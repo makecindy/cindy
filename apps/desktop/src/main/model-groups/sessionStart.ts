@@ -22,6 +22,7 @@ export interface ModelGroupSessionStartPorts {
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  readBoundAccount?(sessionId: string, providerId: string): string | undefined;
   writeNote(sessionId: string, note: ModelGroupRouteNoteBody, options: { clientId: string; anchorClientId: string }): void;
   t: ModelGroupTranslate;
   locale(): string;
@@ -129,13 +130,23 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       attached.set(sessionId, item);
       if (item.result.outcome === 'routed') {
         try {
-          const pickedKey = modelGroupCandidateKey(item.result.route);
+          const route = item.result.route;
+          let bound: string | undefined;
+          if (route.accountId) {
+            try {
+              bound = ports.readBoundAccount?.(sessionId, route.providerId);
+            } catch {
+            }
+          }
+          const accountId = bound ?? route.accountId;
+          const routed = accountId === route.accountId ? route : { ...route, accountId };
+          const pickedKey = modelGroupCandidateKey(routed);
           if (item.bindingOptions) ports.bind(sessionId, item.selection, pickedKey, item.bindingOptions);
           else ports.bind(sessionId, item.selection, pickedKey);
-          if (!item.result.route.agentDeviceId && ports.pinLocalSource) {
+          if (!route.agentDeviceId && ports.pinLocalSource) {
             void Promise.resolve(ports.pinLocalSource(sessionId, {
-              providerId: item.result.route.providerId,
-              ...(item.result.route.accountId ? { accountId: item.result.route.accountId } : {}),
+              providerId: route.providerId,
+              ...(accountId ? { accountId } : {}),
             })).catch(() => undefined);
           }
         } catch {

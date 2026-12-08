@@ -135,6 +135,72 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('GPT-6.2 · OpenAI · second@example.com · Codex');
   });
 
+  it('keeps the account the task is already bound to when the route picks another one', async () => {
+    const pinned: Array<{ sessionId: string; route: { providerId: string; accountId?: string } }> = [];
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-late',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      pinLocalSource: (sessionId, route) => { pinned.push({ sessionId, route }); },
+      readBoundAccount: () => 'first',
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-late', prepared!.token);
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:first');
+    expect(pinned).toEqual([{ sessionId: 's-late', route: { providerId: 'acp-plugin:dsh:dsh', accountId: 'first' } }]);
+  });
+
+  it('leaves a route without an account to the engine pool even when the task is already bound', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-pool',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-pool', prepared!.token);
+    expect(base.calls.bind.mock.calls[0]?.[2]).not.toContain('acct:');
+  });
+
+  it('keeps the route account when reading the bound account fails', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-read-fail',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => { throw new Error('binding file unreadable'); },
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-read-fail', prepared!.token);
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:second');
+  });
+
   it('formats switch-offer labels with the remote computer or share location name', () => {
     const t = (key: string, values?: Record<string, unknown>) =>
       key === 'newChat.modelSelector.unified.railRemoteProvider'
