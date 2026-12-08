@@ -9,7 +9,6 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { captureDirIdentity, lockDomainKey, verifyDirIdentity } from './fsDomainKey.ts';
 
-const userScope = { kind: 'os-user' } as const;
 const resource = 'project-automations';
 const mountedHfs = process.env.CINDY_TEST_FS_DOMAIN_HFS_DIR;
 
@@ -28,28 +27,33 @@ function snapshotVolume(root: string): boolean {
 test('OS account location comes from the injected account provider', t => {
   const homedir = fixture(t);
   t.mock.method(os, 'userInfo', () => ({ homedir }));
-  const expected = path.join(homedir, '.cindy-host', '.locks', resource + '.lock');
-  assert.deepEqual(lockDomainKey(userScope, resource), { kind: 'key', key: resource, lockPath: expected });
-  assert.deepEqual(lockDomainKey(userScope, resource, () => ({ homedir })),
+  const expected = path.join(homedir, '.cindy', '.locks', resource + '.lock');
+  assert.deepEqual(lockDomainKey(resource), { kind: 'key', key: resource, lockPath: expected });
+  assert.deepEqual(lockDomainKey(resource, () => ({ homedir })),
     { kind: 'key', key: resource, lockPath: expected });
   assert.equal(fs.existsSync(path.dirname(expected)), false);
 });
 
-test('unavailable OS account roots refuse a lock and owner roots are scoped independently', t => {
-  const scratch = fixture(t);
+test('OS user locks share the existing Cindy directory without reusing its file names', t => {
+  const homedir = fixture(t);
+  const shared = path.join(homedir, '.cindy');
+  const existing = path.join(shared, 'ghost-skill-projection-boundary.json.lock');
+  const names = ['project-automations', 'ssh-directory-writer', 'companion-skills-migration'];
+  const paths = names.map(name => {
+    const domain = lockDomainKey(name, () => ({ homedir }));
+    assert.ok(domain.kind === 'key');
+    assert.equal(path.dirname(path.dirname(domain.lockPath)), shared);
+    return domain.lockPath;
+  });
+  assert.equal(new Set([...paths, existing]).size, names.length + 1);
+});
+
+test('unavailable OS account roots refuse a lock', () => {
   const failed = () => { throw new Error('account unavailable'); };
   for (const account of [failed, () => ({ homedir: '' }), () => ({ homedir: 'relative' })]) {
-    assert.deepEqual(lockDomainKey(userScope, resource, account), { kind: 'unavailable' });
+    assert.deepEqual(lockDomainKey(resource, account), { kind: 'unavailable' });
   }
-  for (const owner of ['A', 'B']) {
-    const stateRoot = path.join(scratch, 'owners', owner);
-    const scope = { kind: 'owner', stateRoot } as const;
-    assert.deepEqual(lockDomainKey(scope, 'companion-skills-migration', failed), {
-      kind: 'key', key: 'companion-skills-migration',
-      lockPath: path.join(stateRoot, '.locks', 'companion-skills-migration.lock'),
-    });
-  }
-  assert.throws(() => lockDomainKey(userScope, '../bad', failed), TypeError);
+  assert.throws(() => lockDomainKey('../bad', failed), TypeError);
 });
 
 test('trusted snapshots detect directory replacement and refuse untrusted filesystems', t => {
@@ -76,7 +80,7 @@ test('trusted snapshots detect directory replacement and refuse untrusted filesy
   t.mock.method(fs, 'statfsSync', (input: string) => Object.assign(realStatfs(input, { bigint: true }), { type: 0n }));
   assert.equal(captureDirIdentity(name).kind, 'uncertain');
   assert.equal(verifyDirIdentity(original).kind, 'uncertain');
-  assert.equal(lockDomainKey(userScope, resource, () => ({ homedir: root })).kind, 'key');
+  assert.equal(lockDomainKey(resource, () => ({ homedir: root })).kind, 'key');
 });
 
 for (const [caller, name] of [
@@ -86,7 +90,7 @@ for (const [caller, name] of [
     const root = fixture(t, mountedHfs);
     if (!snapshotVolume(root)) return t.skip('requires a known local identity source');
     const target = path.join(root, 'Protected');
-    const lock = () => lockDomainKey(userScope, name, () => ({ homedir: root }));
+    const lock = () => lockDomainKey(name, () => ({ homedir: root }));
     fs.mkdirSync(target);
     const before = captureDirIdentity(target);
     assert.ok(before.kind === 'directory');
@@ -163,7 +167,7 @@ async function compareWriters(t: TestContext, scratch: string, project: string, 
   assert.notEqual(left.home, right.home);
   assert.notEqual(left.tmpdir, right.tmpdir);
   assert.equal(left.lockPath, right.lockPath);
-  assert.equal(left.lockPath, path.join(homedir, '.cindy-host', '.locks', resource + '.lock'));
+  assert.equal(left.lockPath, path.join(homedir, '.cindy', '.locks', resource + '.lock'));
   assert.equal(right.held, false);
   assert.equal(right.reason, 'busy');
   assert.deepEqual(publications, ['desktop']);

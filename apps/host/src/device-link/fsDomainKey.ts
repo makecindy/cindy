@@ -2,25 +2,19 @@ import fs, { type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-type LockScope = { kind: 'owner'; stateRoot: string } | { kind: 'os-user' };
 type AccountInfoProvider = () => { homedir: string };
 type LockDomain = { kind: 'key'; key: string; lockPath: string } | { kind: 'unavailable' };
 
 const systemAccount: AccountInfoProvider = () => os.userInfo();
 
-export function lockDomainKey(
-  scope: LockScope,
-  resource: string,
-  accountInfo = systemAccount,
-): LockDomain {
+export function lockDomainKey(resource: string, accountInfo = systemAccount): LockDomain {
   if (!/^[a-z][a-z0-9-]*$/.test(resource)) throw new TypeError('Invalid lock resource');
   try {
-    const root = scope.kind === 'owner' ? scope.stateRoot : accountInfo().homedir;
-    if (!path.isAbsolute(root) || (process.platform === 'win32' && path.parse(root).root.length === 1)) {
+    const { homedir } = accountInfo();
+    if (!path.isAbsolute(homedir) || (process.platform === 'win32' && path.parse(homedir).root.length === 1)) {
       return { kind: 'unavailable' };
     }
-    const state = scope.kind === 'owner' ? root : path.join(root, '.cindy-host');
-    return { kind: 'key', key: resource, lockPath: path.join(state, '.locks', resource + '.lock') };
+    return { kind: 'key', key: resource, lockPath: path.join(homedir, '.cindy', '.locks', resource + '.lock') };
   } catch {
     return { kind: 'unavailable' };
   }

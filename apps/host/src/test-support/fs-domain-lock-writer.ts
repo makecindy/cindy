@@ -7,7 +7,7 @@ import { withCrossProcessLock } from '../../../desktop/src/main/device-link/cros
 import { captureDirIdentity, lockDomainKey } from '../device-link/fsDomainKey.ts';
 
 const [scratch, homedir, role, view, project, omitInode] = process.argv.slice(2);
-const domain = lockDomainKey({ kind: 'os-user' }, 'project-automations', () => ({ homedir }));
+const domain = lockDomainKey('project-automations', () => ({ homedir }));
 assert.ok(domain.kind === 'key');
 const relative = path.relative(scratch, domain.lockPath);
 assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
@@ -18,7 +18,7 @@ if (omitInode === 'true') {
 const snapshot = captureDirIdentity(project).kind;
 mock.restoreAll();
 
-fs.mkdirSync(path.dirname(domain.lockPath), { recursive: true, mode: 0o700 });
+fs.mkdirSync(path.dirname(domain.lockPath), { recursive: true });
 await withCrossProcessLock(domain.lockPath, { label: 'project-automations', waitMs: 0 }, async status => {
   if (status.held) fs.appendFileSync(path.join(project, 'publications'), role + '\n');
   process.stdout.write(JSON.stringify({ ...status, snapshot, view, lockPath: domain.lockPath,
