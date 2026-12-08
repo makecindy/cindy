@@ -1,13 +1,14 @@
 import { openSystemBrowser } from '../browser-open.mjs';
 import { createHostGithubService, type GithubHostDeps } from '../git-context/github.js';
-import {
-  captureGithubReplyScope, GIT_GITHUB_RESULT_FIELDS, gitGithubIpcBindings,
-} from '../ipc-bindings/git-github.js';
+import { GIT_GITHUB_RESULT_FIELDS, gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
 import { resolveHostRegion } from '../profile-path.mjs';
-import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly } from './context.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 
 export interface HostGithubAssemblyPorts extends Pick<GithubHostDeps,
   'owner' | 'isBoundaryPending' | 'profileHoldGeneration' | 'held' | 'serverApi'> {
+  readonly deviceId: () => string;
+  readonly captureGitlabCredentialReader?: GithubHostDeps['captureGitlabCredentialReader'];
+  readonly readGitlabToken?: GithubHostDeps['readGitlabToken'];
   readonly realm: () => string | null | undefined;
   readonly onHold: (listener: () => void) => void;
   readonly onOwnerStop: (listener: () => void) => void;
@@ -23,6 +24,7 @@ function githubFor(ctx: HostAssemblyContext) {
   const github = createHostGithubService({
     owner: ports.owner, isBoundaryPending: ports.isBoundaryPending,
     profileHoldGeneration: ports.profileHoldGeneration, held: ports.held,
+    deviceId: ports.deviceId, readGitlabToken: ports.readGitlabToken, captureGitlabCredentialReader: ports.captureGitlabCredentialReader,
     profileDir: ctx.profileDir, assertWritable: ctx.assertWritable, serverApi: ports.serverApi,
     region() {
       const realm = ports.realm();
@@ -38,13 +40,8 @@ function githubFor(ctx: HostAssemblyContext) {
 }
 
 export const gitGithubFamily: HostFamilyAssembly = {
-  family: 'git-github',
+  ...gitGithubReplyClaim(githubFor),
   resultFields: GIT_GITHUB_RESULT_FIELDS,
   bind: ctx => gitGithubIpcBindings({ github: githubFor(ctx) }),
+  nativeOwnerPushChannels: [connectedChannel],
 };
-
-export const captureAssembledGithubReplyScope = (ctx: HostAssemblyContext, channel: string) =>
-  captureGithubReplyScope(channel, githubFor(ctx));
-
-export const isGithubConnectedEvent = (event: HostAssemblyEvent) =>
-  event.type === 'plugin_push' && event.channel === connectedChannel;

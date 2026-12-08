@@ -38,7 +38,6 @@ interface BrowserBackendIpcDeps<Event> {
   openExtensionStore(): Promise<BrowserExtensionStoreOpenResult>;
 }
 
-/** Pure handler factory so trust gates and response contracts stay testable. */
 export function createBrowserBackendIpcHandlers<Event>(deps: BrowserBackendIpcDeps<Event>) {
   return {
     getState(event: Event) {
@@ -58,7 +57,6 @@ export function createBrowserBackendIpcHandlers<Event>(deps: BrowserBackendIpcDe
       try {
         return { ok: true as const, enabled: await deps.setUseRealProfile(enabled) };
       } catch (err) {
-        // Known login-copy failures keep their code so Settings can say what went wrong.
         if (isRealProfileError(err) && isBrowserOpenForLoginErrorCode(err.code)) {
           throwIpcError(err.code, err.message);
         }

@@ -1,8 +1,5 @@
-/*
- * 测试价值：用生产 Host HTTP 和临时 SQLite、profile 验证目录读取没有副作用。
- * 最小失败输入是被更换的软链接、跨账号路径和读取中切号。tier: 无窗口联调。
- */
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -16,12 +13,16 @@ import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-s
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createProjectFromTask } from '../../../desktop/src/main/createProjectFromTask.js';
+import { runOwnerLocationPicker } from '../../../desktop/src/main/owner-location-picker.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { isManagedDialogueWorkspacePath } from '../../../desktop/src/main/localDb/dialogueWorkdirSelfHeal.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { dialogueConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { holdError } from '../agent/profile-hold.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -69,22 +70,41 @@ async function fixture(context: TestContext, { linkedHome = false, linkedProfile
     configureHostOwner({ userDataDir: profileDir, ownerId: null });
   });
   let userId = OWNER;
-  const entries = HOST_IPC_FAMILIES['owner-location-reads'];
+  let holdGeneration = 0;
+  let held = true;
+  const assertWritable = () => { if (held) throw holdError('Desktop is using the profile'); };
+  const locations = { profileDir, homeDir, appDataDir, getAccountUser: () => ({ id: userId, name: 'Fixture', avatar: null }) };
+  const admission = {
+    assertWritable, profileHoldGeneration: () => holdGeneration,
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  };
+  const contextPorts = testAssemblyContext({
+    profileDir, assertWritable, ownerLocationResets: () => ({ ...locations, ...admission }),
+  });
+  const entries = [...HOST_IPC_FAMILIES['owner-location-reads'], ...HOST_IPC_FAMILIES['owner-location-resets']];
   const instanceId = 'owner-location-fixture';
   const token = 'synthetic-token';
   const outcomes: string[] = [];
   const ipcRoute = createHostIpcRoute({
     instanceId,
     entries,
-    bindings: ownerLocationIpcBindings({ ownerLocations: {
-      profileDir, homeDir, appDataDir, getAccountUser: () => ({ id: userId, name: 'Fixture', avatar: null }),
-    } }),
+    bindings: {
+      ...ownerLocationIpcBindings({ ownerLocations: locations }),
+      ...assembleHostFamilies(HOST_FAMILY_ASSEMBLY, contextPorts)['owner-location-resets'],
+    },
+    captureReplyScope: createHostReplyScopes(contextPorts),
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    assertWritable: () => assert.fail('Hold forbids writes'),
+    assertWritable,
     log: event => outcomes.push(event.outcome),
   });
-  const server = createHostServer({ instanceId, token, probe: () => ({}), ipcRoute,
+  let beforeReply: (() => Promise<void>) | undefined;
+  const server = createHostServer({ instanceId, token, probe: () => ({}),
+    ipcRoute: { ...ipcRoute, async handle(request: Parameters<typeof ipcRoute.handle>[0]) {
+      const result = await ipcRoute.handle(request);
+      if (request.channel.endsWith(':reset')) await beforeReply?.();
+      return result;
+    } },
     isOwnerReady: () => true, events: createEventHub(), webAuth: createWebAuth(),
     getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
   });
@@ -124,13 +144,31 @@ async function fixture(context: TestContext, { linkedHome = false, linkedProfile
     assert.deepEqual(outcome.value, body.result);
     return { status, body };
   }
+  async function pick(channel: string, directory: string | null, args: unknown[] = []) {
+    return runOwnerLocationPicker(channel, args, {
+      check() {},
+      pick: async () => directory,
+      invoke: (entry, forwarded) => invoke(entry.channel, ...forwarded),
+    });
+  }
   const fingerprint = () => fs.readdirSync(root, { recursive: true }).map(String).sort().map(name => {
     const abs = path.join(root, name);
     const info = fs.lstatSync(abs);
     return [name, info.isSymbolicLink() ? fs.readlinkSync(abs) : info.isFile() ? fs.readFileSync(abs) : null];
   });
   const put = (file: string, value: unknown) => fs.writeFileSync(path.join(ownerRoot, file), JSON.stringify(value));
-  return { root, profileDir, homeDir, appDataDir, ownerRoot, otherRoot, sqlite, mkdir, put, invoke, fingerprint, selectOwner, outcomes,
+  return { root, profileDir, homeDir, appDataDir, ownerRoot, otherRoot, sqlite, mkdir, put, invoke, pick, fingerprint, selectOwner, outcomes,
+    release() { held = false; },
+    hold() { held = true; holdGeneration++; },
+    changeOwnerStamp(id: string) { configureHostOwner({ userDataDir: profileDir, ownerId: id }); },
+    replaceDatabase() { setCurrentDbClient(client, getActiveDataOwnerPushStamp().dataOwnerId!); },
+    pauseReply() {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      beforeReply = () => { entered.resolve(); return release.promise; };
+      t.after(() => release.resolve());
+      return { entered: entered.promise, release: release.resolve };
+    },
     setUser: (id: string) => { userId = id; }, changes: () => sqlite.prepare('SELECT total_changes()').pluck().get() };
 }
 
@@ -485,4 +523,221 @@ test('the route drops the old owner result when a directory read crosses an owne
   assert.match(response.proxyError?.message ?? '', /OWNER_CHANGED/);
   assert.deepEqual(f.fingerprint(), before);
   assert.equal(f.changes(), 0);
+});
+
+test('reset returns the paired read state and preserves current and historical task directories', async t => {
+  const f = await fixture(t);
+  f.release();
+  const suffix = path.basename(f.ownerRoot);
+  const picked = f.mkdir(path.join(f.root, 'picked'));
+  const previous = f.mkdir(path.join(f.root, 'previous', 'dialogues', suffix));
+  const buddy = f.mkdir(path.join(picked, 'buddy-workspaces', suffix));
+  const dialogue = f.mkdir(path.join(picked, 'dialogues', suffix));
+  for (const dir of [picked, previous, buddy, dialogue]) fs.writeFileSync(path.join(dir, 'keep.txt'), 'kept');
+  f.put('projects-root-settings.json', { directory: picked, future: 'kept' });
+  f.put('dialogue-workspace-settings.json', { directory: dialogue, previousDirectories: [previous] });
+  f.put('buddy-workspace-settings.json', { directory: buddy });
+  const taskDirectory = f.mkdir(path.join(dialogue, '2026-12-06', 'existing-task'));
+  fs.writeFileSync(path.join(taskDirectory, 'note.txt'), 'kept');
+  f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)').run('existing-task', 'Old', taskDirectory, 'dialogue', null);
+  const changes = f.changes();
+  for (const family of ['projects-root', 'buddy-workspace', 'dialogue-workspace']) {
+    const reset = await f.invoke(family + ':reset');
+    assert.deepEqual(reset, await f.invoke(family + ':get'), family);
+  }
+  assert.deepEqual((await f.invoke(PROJECTS)).body.result,
+    { path: path.join(f.homeDir, 'Projects'), source: 'default', exists: false });
+  const settings = (file: string) => JSON.parse(fs.readFileSync(path.join(f.ownerRoot, file), 'utf8'));
+  assert.deepEqual(settings('projects-root-settings.json'), { future: 'kept' });
+  assert.deepEqual(settings('dialogue-workspace-settings.json'), { previousDirectories: [previous, dialogue] });
+  assert.deepEqual(settings('buddy-workspace-settings.json'), { previousDirectories: [buddy] });
+  assert.equal((await f.invoke(PREPARE, 'existing-task')).body.result.movesFiles, true);
+  for (const dir of [picked, previous, buddy, dialogue]) assert.equal(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8'), 'kept');
+  assert.equal(f.changes(), changes);
+});
+
+test('reset refuses hold, extra arguments and linked settings without writing', async t => {
+  const f = await fixture(t);
+  const name = 'projects-root-settings.json';
+  const file = path.join(f.ownerRoot, name);
+  const other = path.join(f.otherRoot, name);
+  const before = f.fingerprint();
+  for (const family of ['projects-root', 'buddy-workspace', 'dialogue-workspace']) {
+    assert.equal((await f.invoke(family + ':reset')).status, 409);
+  }
+  assert.deepEqual(f.fingerprint(), before);
+  f.release();
+  assert.equal((await f.invoke('projects-root:reset', f.otherRoot)).status, 400);
+  assert.deepEqual(f.fingerprint(), before);
+  fs.writeFileSync(file, '{malformed');
+  const malformed = f.fingerprint();
+  assert.equal((await f.invoke('projects-root:reset')).status, 409);
+  assert.deepEqual(f.fingerprint(), malformed);
+  fs.unlinkSync(file);
+  fs.writeFileSync(other, '{"directory":null}');
+  fs.linkSync(other, file);
+  const linked = f.fingerprint();
+  assert.equal((await f.invoke('projects-root:reset')).status, 403);
+  assert.deepEqual(f.fingerprint(), linked);
+});
+
+for (const boundary of ['owner', 'hold', 'database'] as const) {
+  test('reset queued before a ' + boundary + ' change cannot commit', async t => {
+    const f = await fixture(t);
+    f.release();
+    const name = 'projects-root-settings.json';
+    const selected = f.mkdir(path.join(f.root, 'selected'));
+    f.put(name, { directory: selected });
+    const before = f.fingerprint();
+    const latch = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    t.after(() => resume.resolve());
+    const actualOpen = fsPromises.open;
+    t.mock.method(fsPromises, 'open', async (...args: Parameters<typeof actualOpen>) => {
+      if (args[0] === path.join(f.ownerRoot, name + '.lock') && args[1] === 'wx') {
+        latch.resolve();
+        await resume.promise;
+      }
+      return actualOpen(...args);
+    });
+    const pending = f.invoke('projects-root:reset');
+    await Promise.race([latch.promise, pending.then(() => assert.fail('reset never reached its lock'))]);
+    if (boundary === 'owner') { f.changeOwnerStamp(OTHER); f.changeOwnerStamp(OWNER); }
+    if (boundary === 'hold') { f.hold(); f.release(); }
+    if (boundary === 'database') f.replaceDatabase();
+    resume.resolve();
+    assert.equal((await pending).status, 409);
+    assert.deepEqual(f.fingerprint(), before);
+  });
+}
+
+test('reset drops its committed reply if the same owner gets a new database before HTTP writes bytes', async t => {
+  const f = await fixture(t);
+  f.release();
+  f.put('projects-root-settings.json', { directory: f.root });
+  const gate = f.pauseReply();
+  const pending = f.invoke('projects-root:reset');
+  await Promise.race([gate.entered, pending.then(() => assert.fail('reset never reached the HTTP reply'))]);
+  f.replaceDatabase();
+  gate.release();
+  assert.equal((await pending).status, 409);
+  assert.equal(fs.existsSync(path.join(f.ownerRoot, 'projects-root-settings.json')), false);
+});
+
+test('projects-root reset uses the projects registered while a second process holds the settings lock', { timeout: 20_000 }, async context => {
+  const t = lifoCleanup(context);
+  const f = await fixture(t);
+  f.release();
+  const file = 'projects-root-settings.json';
+  const explicit = f.mkdir(path.join(f.root, 'explicit'));
+  const inferred = f.mkdir(path.join(f.root, 'work'));
+  f.put(file, { directory: explicit });
+  const add = f.sqlite.prepare('INSERT INTO recent_workdirs(path, last_used_at) VALUES (?, ?)');
+  add.run(f.mkdir(path.join(inferred, 'first')), 1);
+  const second = f.mkdir(path.join(inferred, 'second'));
+
+  const lockPath = path.join(f.ownerRoot, file + '.lock');
+  const holder = fork(new URL('../test-support/owner-location-lock-holder.ts', import.meta.url), [lockPath], {
+    execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exited = once(holder, 'exit');
+  let pending: ReturnType<typeof f.invoke> | undefined;
+  t.after(async () => {
+    if (holder.connected) holder.disconnect();
+    await exited;
+    await pending?.catch(() => undefined);
+  });
+  const [ready] = await Promise.race([
+    once(holder, 'message'), exited.then(() => assert.fail('The lock holder exited before acquiring the lock')),
+  ]);
+  assert.equal(ready, 'held');
+
+  const contended = Promise.withResolvers<void>();
+  const open = fsPromises.open;
+  t.mock.method(fsPromises, 'open', async (...args: Parameters<typeof open>) => {
+    try {
+      return await open(...args);
+    } catch (error) {
+      if (args[0] === lockPath && args[1] === 'wx' && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+        contended.resolve();
+      }
+      throw error;
+    }
+  });
+  pending = f.invoke('projects-root:reset');
+  await Promise.race([
+    contended.promise, pending.then(() => assert.fail('The Host did not contend on the settings lock')),
+  ]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.ownerRoot, file), 'utf8')), { directory: explicit });
+  add.run(second, 2);
+  holder.send('release');
+  assert.deepEqual(await exited, [0, null]);
+  const reset = await pending;
+  const current = await f.invoke(PROJECTS);
+  assert.equal(reset.status, 200);
+  assert.equal(current.status, 200);
+  assert.deepEqual(current.body.result, { path: inferred, source: 'inferred', exists: true });
+  assert.deepEqual(reset.body.result, current.body.result);
+  assert.equal(fs.existsSync(path.join(f.ownerRoot, file)), false);
+});
+
+test('same-owner hold after reset commits keeps all three receipts', async t => {
+  for (const channel of ['buddy-workspace:reset', 'dialogue-workspace:reset', 'projects-root:reset']) {
+    await t.test(channel, async subtest => {
+      const f = await fixture(subtest);
+      f.release();
+      const file = channel.replace(':reset', '-settings.json');
+      f.put(file, { directory: path.join(f.root, 'previous') });
+      const gate = f.pauseReply();
+      const reply = f.invoke(channel);
+      await Promise.race([gate.entered, reply.then(() => assert.fail('reset never reached the HTTP reply'))]);
+      const stored = path.join(f.ownerRoot, file);
+      assert.equal(fs.existsSync(stored) && Object.hasOwn(JSON.parse(fs.readFileSync(stored, 'utf8')), 'directory'), false);
+      f.hold();
+      gate.release();
+      assert.equal((await reply).status, 200);
+    });
+  }
+});
+
+test('project reset returns default state when sidebar settings are malformed', async t => {
+  const f = await fixture(t);
+  f.release();
+  f.put('projects-root-settings.json', { directory: f.mkdir(path.join(f.root, 'explicit')) });
+  const sidebar = path.join(f.ownerRoot, 'sidebar-settings.json');
+  fs.writeFileSync(sidebar, '{broken');
+  const reply = await f.invoke('projects-root:reset');
+  assert.equal(reply.status, 200);
+  assert.deepEqual(reply.body.result, { path: path.join(f.homeDir, 'Projects'), source: 'default', exists: false });
+  assert.equal(fs.readFileSync(sidebar, 'utf8'), '{broken');
+});
+
+const CHOOSERS = ['buddy-workspace:choose', 'dialogue-workspace:choose', 'projects-root:choose'] as const;
+
+test('only a native folder selection reaches the guarded Host writer, and hold leaves all files untouched', async t => {
+  const f = await fixture(t);
+  const selected = f.mkdir(path.join(f.root, 'chosen'));
+  const before = f.fingerprint();
+  for (const channel of CHOOSERS) {
+    await assert.rejects(f.pick(channel, selected, ['/unapproved']), { code: 'INVALID_PARAMS' });
+    assert.equal((await f.pick(channel, selected) as { status: number }).status, 409);
+    assert.deepEqual(f.fingerprint(), before);
+    assert.equal((await f.pick(channel, null) as { status: number }).status, 200);
+    assert.deepEqual(f.fingerprint(), before);
+  }
+  f.release();
+  for (const channel of CHOOSERS) {
+    const picked = await f.pick(channel, selected);
+    assert.equal((picked as { status: number }).status, 200);
+    assert.deepEqual((picked as { body: unknown }).body, (await f.invoke(channel.replace(':choose', ':get'))).body);
+  }
+});
+
+test('directory writes have one registered reply scope per channel', () => {
+  const capture = createHostReplyScopes(testAssemblyContext());
+  for (const entry of HOST_IPC_FAMILIES['owner-location-resets']) {
+    assert.equal(typeof capture(entry.channel), 'function', entry.channel);
+  }
+  const assembly = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'owner-location-resets')!;
+  assert.throws(() => createHostReplyScopes(testAssemblyContext(), [assembly, assembly]), /two reply scopes/);
 });

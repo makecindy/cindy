@@ -4,8 +4,6 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } fro
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
-// Ordinary app builds use the exact source-matched artifact, without requiring a Rust toolchain.
-// Core changes explicitly refresh it; a stale/missing artifact never silently ships older code.
 const sources = [];
 function visit(relative) {
   const absolute = join(root, relative);

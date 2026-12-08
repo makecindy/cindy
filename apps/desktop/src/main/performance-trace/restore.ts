@@ -11,8 +11,6 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-/** Accept SLS JSON/JSONL export rows (scope/msg). Only one complete attempt is restored.
- * Duplicate identical rows are harmless; missing, conflicting or corrupt rows fail closed. */
 export function restorePerformanceFiles(rows: unknown[], reportId: string, attemptId?: string) {
   requireValue(rows.length <= 100_000, 'Too many records');
   const attempts = new Map<string, Map<number, Record<string, unknown>>>();

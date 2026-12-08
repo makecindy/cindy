@@ -1,9 +1,3 @@
-/** Electron-free bot-group outbox coordinator.
- *
- * The owner-scoped queue, claim token and settlement rules are shared by the
- * embedded desktop adapter and cindy-host. Network calls never run inside the
- * serial commit queue.
- */
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -63,7 +57,6 @@ function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
-/** Same business identity as botGroupSendSignature, calculated here, never trusted from the UI. */
 function signature(entry: BotGroupOutboxStoredEntry): string {
   const files = entry.files as Array<Record<string, unknown>>;
   return canonical([{ ...entry.input, clientId: undefined }, files.map(file => [file.id, file.url ?? file.path, file.annotationStrokes ?? null])]);
@@ -86,7 +79,6 @@ const sameOwner = (a: BotGroupOutboxOwner, b: BotGroupOutboxOwner) =>
 const retryBlocked = (row: BotGroupOutboxStoredEntry) =>
   row.retryAt !== undefined && (row.status === 'failed' || row.retryAt > Date.now());
 
-/** The IPC adapter already authenticates a complete application window. Identity is the actual object. */
 export type BotGroupOutboxSender = {
   isDestroyed(): boolean;
   on(event: string, listener: (...args: any[]) => void): void;
@@ -126,24 +118,20 @@ export interface StorageDependencies {
   holdGeneration?: () => number;
   assertWritable?: () => void;
   ownerRoot: () => string;
-  /** Add references before replacement. The returned rollback releases only references just added. */
   retain: (entry: BotGroupOutboxStoredEntry, check: () => void) => Promise<() => Promise<void>>;
   release: (groupId: string, clientId: string) => void | Promise<void>;
   releaseReplaced?: (replacement: BotGroupOutboxStoredEntry) => Promise<void>;
   readReceipt?: (input: BotGroupOutboxStoredEntry['input'], assertCurrent: () => void) => string | undefined;
   publish?: (event: BotGroupOutboxChanged) => void;
-  /** Embedded Desktop preserves parent adoption. Host keeps legacy rows until explicit submit. */
   legacyPolicy?: 'adopt' | 'preserve';
 }
 
-/** The validated execution's owner, hold generation, document and request lifetime. */
 export interface BotGroupOutboxSendAuthority {
   assertCurrent(): void;
   signal: AbortSignal;
   acknowledge(messageId: string, confirm: CommitChatSendReceipt): void;
 }
 
-/** One existing outbox, one storage queue. No network await ever runs inside serial(). */
 export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   const instanceId = randomUUID();
   const accounts = new Map<string, Account>();
@@ -183,7 +171,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     state.revision += 1;
     const owner = deps.currentOwner();
     if (!deps.boundaryPending() && owner.dataOwnerId === state.ownerId) {
-      try { deps.publish?.({ owner: { ...owner }, instanceId, revision: state.revision }); } catch { /* Invalidation hints cannot undo a commit. */ }
+      try { deps.publish?.({ owner: { ...owner }, instanceId, revision: state.revision }); } catch { }
     }
   };
   function encode(entry: BotGroupOutboxStoredEntry): string {
@@ -214,7 +202,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     const row = state.rows.get(key);
     if (!row) return;
     mkdirSync(state.root, { recursive: true, mode: 0o700 });
-    // A committed null wins over .bak even when reference release/cleanup subsequently fails.
     atomicWriteFileSync(filename(state, key), 'null');
     state.rows.delete(key); state.claims.delete(key); state.intents.delete(key);
     state.journalReceipts.delete(key);
@@ -254,7 +241,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (old && (!old.editHold || old.editHold.revision !== source.revision)) {
         state.blocked.add(queueKey(row)); continue;
       }
-      // Never expose an already-consumed hold for a second edit, even if its cleanup fails.
       state.protected.add(key); state.claims.delete(key);
       try {
         if (old) await erase(state, key, assertCurrent);
@@ -266,7 +252,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         }
         const cleaned = { ...row }; delete cleaned.editSource;
         await save(state, cleaned, assertCurrent);
-      } catch { assertCurrent(); /* Source relation stays durable; retry before any later cleanup. */ }
+      } catch { assertCurrent(); }
     }
   }
   function finishSettlement(state: Account, key: string): void {
@@ -275,7 +261,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   function observeOwner(): void {
     const current = deps.currentOwner();
     if (lastOwner && sameOwner(lastOwner, current)) return;
-    // Only continuous same-account generation repair may retry a failed cancellation intent.
     for (const previous of accounts.values()) {
       if (lastOwner?.dataOwnerId !== current.dataOwnerId) { previous.claims.clear(); previous.intents.clear(); }
       if (!preserveLegacy) continue;
@@ -315,7 +300,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       state.inFlight.clear(); state.settlements.clear();
     }
     if (state.loaded) return state;
-    // Interrupted owner bootstrap is retried from disk, never from a partial directory index.
     state.rows.clear(); state.high.clear(); state.blocked.clear(); state.migrationFailed.clear(); state.operations.clear();
     state.journalReceipts.clear();
     let names: string[];
@@ -326,8 +310,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     for (let i = 0; i < files.length; i++) {
       if (i > 0 && i % 16 === 0) await new Promise<void>(resolve => setImmediate(resolve));
       assertCurrent();
-      // An unreadable file may contain the durable queue head. Fail bootstrap so
-      // a later command retries the complete index instead of letting a successor send.
       const raw = readAtomicFileSync(path.join(state.root, files[i]!), { repair: !preserveLegacy });
       try {
         if (!raw || Buffer.byteLength(raw) > 8 * 1024 * 1024) continue;
@@ -341,17 +323,13 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         }
         const row = parsed.data as BotGroupOutboxStoredEntry;
         if (`${hash(rowKey(row))}.json` !== files[i]) continue;
-        // Legacy rows receive an in-memory revision so the user can edit or
-        // remove a permanently failed queue head. The legacy file stays
-        // byte-for-byte unchanged until an explicit command writes a replacement.
         const normalized = requiresSubmit(row) && (!Number.isSafeInteger(row.entryRevision) || row.entryRevision! <= 0)
           ? { ...row, entryRevision: row.editHold?.revision ?? 1 } : row;
         const key = rowKey(normalized);
         state.rows.set(key, normalized);
         if (normalized.coordinated) state.protected.add(key);
         if (normalized.enqueueOperationId && !requiresSubmit(normalized)) state.operations.set(normalized.enqueueOperationId, acceptedOperation(normalized));
-      } catch { /* One damaged row must not prevent recovery of unrelated rooms. */ }
-      // Cold payload reads are batched; idle retries only use this in-memory index.
+      } catch { }
     }
     if (!preserveLegacy) await finishTransfers(state, assertCurrent);
     const ordinals = new Map<string, Set<number>>();
@@ -422,7 +400,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       for (const [key, claim] of state.claims) if (claim.sender === sender && !state.inFlight.has(key)) {
         state.claims.delete(key); changed = true;
       }
-      // Main in-flight entries deliberately survive a renderer crash/navigation/destruction.
       if (changed) publish(state);
     }
   }
@@ -472,11 +449,9 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         const next = sent(pending, receipt);
         const contents = encode(next);
         if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) continue;
-        // The old row already owns its media. Both CAS writes run in this synchronous segment.
         writeRow(state, next, contents, assertCurrent);
         state.settlements.delete(key);
       } finally {
-        // A confirmed send frees the queue even when its receipt cannot be saved yet.
         state.inFlight.delete(key);
         state.claims.delete(key);
       }
@@ -512,7 +487,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       try { await cleanupReplacedRefs(state, row, assertCurrent); } catch { assertCurrent(); }
     }
     await finishTransfers(state, assertCurrent);
-    // Retry durable cancellation intentions before opening recovery, including same-owner repairs.
     for (const [key, intent] of [...state.intents]) {
       const row = state.rows.get(key);
       if (!row || row.entryRevision !== intent.revision) { state.intents.delete(key); continue; }
@@ -523,7 +497,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
             editHold: { operationId: intent.operationId!, revision: intent.revision + 1 } }, assertCurrent);
           state.claims.delete(key); state.intents.delete(key);
         }
-      } catch { assertCurrent(); /* Remains frozen and blocks the queue; caller must not report success. */ }
+      } catch { assertCurrent(); }
     }
     for (const [key, settlement] of [...state.settlements]) {
       const row = state.rows.get(key);
@@ -535,13 +509,9 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (result.ok) {
         settled = { ...row, status: 'sent', messageId: result.messageId, baseline: undefined, retryAt: undefined, postRateLimited: undefined };
       } else if (rateLimitRetryAt !== undefined && (row.retryAt === undefined || result.postRateLimited && !row.postRateLimited)) {
-        // A throttled preflight read does not consume the retry for the first actual POST.
         settled = { ...row, status: 'sending', retryAt: rateLimitRetryAt, postRateLimited: result.postRateLimited,
           baseline: undefined, errorKey: undefined };
       } else {
-        // Only a rate-limit retryAt from this attempt locks automatic retries behind manual retry;
-        // once an earlier cooldown expired and the retry failed for a non-429 reason (e.g. AUTH_REQUIRED),
-        // drop the stale retryAt so auth/network recovery does not wedge the room's FIFO queue.
         settled = { ...row, status: 'failed', retryable: !permanent.has(result.errorCode),
           retryAt: rateLimitRetryAt,
           postRateLimited: rateLimitRetryAt !== undefined ? (result.postRateLimited ?? row.postRateLimited) : undefined,
@@ -556,7 +526,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       try {
         await save(state, { ...settled, deliveryPending: undefined }, assertCurrent);
         finishSettlement(state, key);
-      } catch { assertCurrent(); /* Keep known result/in-flight gate until the commit succeeds. */ }
+      } catch { assertCurrent(); }
     }
   }
   async function command(sender: Sender, input: unknown, signal?: AbortSignal): Promise<BotGroupOutboxCommandResult> {
@@ -575,7 +545,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const state = await account(owner, assertCurrent);
       if (!readOnly && (!preserveLegacy || request.action !== 'release')) await flush(state, assertCurrent);
       assertCurrent();
-      // Embedded Desktop keeps the parent adoption behavior. Host preserves legacy rows until explicit enqueue.
       if (!preserveLegacy) for (const row of [...state.rows.values()]) {
         if (row.coordinated) continue;
         const queue = queueKey(row);
@@ -622,7 +591,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         if (state.blocked.has(queue) || state.migrationFailed.has(queue)) fail('QUEUE_INVALID');
         const ordinal = (state.high.get(queue) ?? 0) + 1;
         if (!Number.isSafeInteger(ordinal)) fail('QUEUE_INVALID');
-        state.high.set(queue, ordinal); // Failed commits may leave gaps, never reorder committed rows.
+        state.high.set(queue, ordinal);
         const row: BotGroupOutboxStoredEntry = { ...original, coordinated: true, entryRevision: (source?.entryRevision ?? existing?.entryRevision ?? 0) + 1,
           queueOrdinal: ordinal, status: 'sending', retryable: true, enqueueOperationId: request.enqueueOperationId,
           retryAt: source && rowKey(source) === key ? source.retryAt : undefined,
@@ -633,8 +602,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         await save(state, row, assertCurrent);
         state.claims.delete(key);
         if (source) state.claims.delete(rowKey(source));
-        // The committed marker survives a failed prune or a Host restart.
-        try { await cleanupReplacedRefs(state, row, assertCurrent); } catch { /* Retry on the next writable call. */ }
+        try { await cleanupReplacedRefs(state, row, assertCurrent); } catch { }
         if (row.editSource) await finishTransfers(state, assertCurrent);
         return { ...result(state, owner, state.rows.get(key)), accepted: true };
       }
@@ -654,7 +622,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         if (!claim) {
           claim = { sender, token: randomUUID(), revision: row.entryRevision!, owner: { ...owner } };
           state.claims.set(key, claim); publish(state);
-        } else claim.owner = { ...owner }; // Same account generation repair does not steal a living claim.
+        } else claim.owner = { ...owner };
         return result(state, owner, row, executionOf(row, claim));
       }
       if (request.action === 'prepared' || request.action === 'fail') {
@@ -720,7 +688,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (preserveLegacy && sender.isDestroyed()) fail('WINDOW_GONE');
     };
     const assertCurrent = deliverySignal === signal ? assertAdmission : assertDeliveryWrite;
-    // Legacy callers that do not use this outbox keep their original path, but cannot touch a coordinated identity.
     const admitted = await serial(async () => {
       const state = await account(owner, assertAdmission);
       if (executionInput === undefined || executionInput === null) {
@@ -742,8 +709,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       })) fail('WAITING_FOR_HEAD');
       const files = (row.prepared ?? []) as Array<Record<string, unknown>>;
       if ((row.files as unknown[]).length && !row.prepared) fail('NOT_PREPARED');
-      // Match toBotGroupAttachmentInputs(serializeAttachedFiles): originalName defaults to name,
-      // and a recovered already-annotated base is still an annotated attachment.
       const attachments = files.map(file => ({ ...Object.fromEntries(['id', 'name', 'path', 'ext', 'size', 'category', 'mimeType']
         .filter(field => file[field] !== undefined).map(field => [field, file[field]])),
         ...(file.url ? { url: file.url } : {}),
@@ -751,7 +716,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}) }));
       const savedInput = { ...row.input, ...(attachments.length ? { attachments } : {}) } as unknown as BotGroupSendInput;
       if (canonical(input) !== canonical(savedInput)) fail('INPUT_CONFLICT');
-      // A restart cannot recover a live receipt if the profile was held during settlement.
       const pending = { ...row, status: 'sending' as const, deliveryPending: preserveLegacy ? true as const : undefined };
       await save(state, pending, assertAdmission);
       state.inFlight.set(key, row.entryRevision!);
@@ -763,7 +727,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       assertCurrent, signal: deliverySignal,
       acknowledge(messageId, confirm) {
         acknowledged = { messageId, confirm };
-        try { confirm(messageId, assertCurrent); } catch { /* Settle the acknowledged send when writable. */ }
+        try { confirm(messageId, assertCurrent); } catch { }
       },
     };
     const deliver = (saved: BotGroupSendInput) => typeof service === 'function' ? service(saved) : service.send(saved, authority);
@@ -794,7 +758,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       state.settlements.set(key, { entryRevision: revision, result: outcome, resultUnknown, confirmed });
       if (!deps.boundaryPending() && current.dataOwnerId === state.ownerId) {
         const assertSettlement = captureWrite(current);
-        try { await flush(state, assertSettlement); } catch { /* Keep the receipt for the next writable call. */ }
+        try { await flush(state, assertSettlement); } catch { }
       }
       if (confirmed && state.settlements.has(key)) publish(state);
     }).catch(storageFailure);
@@ -814,7 +778,6 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const key = keyOf(id.groupId, id.clientId);
       if (state.protected.has(key)) fail('EXECUTION_REQUIRED');
       if (request.action === 'put') {
-        // Metadata is Main-owned; old uncoordinated clients cannot mint an execution generation.
         const row = { ...request.entry } as BotGroupOutboxStoredEntry;
         for (const field of ['coordinated', 'entryRevision', 'queueOrdinal', 'editHold', 'editSource', 'enqueueSource', 'enqueueOperationId', 'businessSignature', 'retryAt', 'postRateLimited', 'mediaCleanupPending', 'deliveryPending']) delete row[field];
         await save(state, row, assertCurrent);
@@ -834,7 +797,6 @@ export interface BotGroupOutboxMediaPorts {
   parseBlobUrl?(url: string): { hash: string; ext: string } | null;
 }
 
-/** Retain blob references before an outbox row becomes visible. */
 export async function retainBotGroupOutboxMedia(
   entry: BotGroupOutboxStoredEntry,
   check: () => void,

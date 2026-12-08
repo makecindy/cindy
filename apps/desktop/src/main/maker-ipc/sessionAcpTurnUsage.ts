@@ -1,6 +1,3 @@
-// The desktop's sessionAcpTurnUsage: its core (sessionAcpTurnUsageCore.ts, shared with the Node Host),
-// with the desktop functions it imported before bound to its ports (turnUsagePorts.ts), each resolved
-// when called.
 import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';

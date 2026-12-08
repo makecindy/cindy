@@ -1,13 +1,3 @@
-/**
- * ChatEmbeddingCell — TipsSection 内的 "启用聊天记录语义索引" cell row。
- * ---------------------------------------------------------------------------
- * 仅渲染 cell row 本身; 卡片背景 / 标题描述 / cell 之间的 divider 都由
- * TipsSection 容器统一负责 (形态与 CompatModeCell 对齐)。
- *
- * 行为差异 (vs CompatModeCell):
- *   - 不带 "需新会话生效" 后缀: 嵌入开关立即生效 (下一条新消息即可)
- *   - 不带 confirm dialog: 关闭只是停止入队, 已嵌入的向量不删, 用户无可见副作用
- */
 import { additionalSettings } from './AdditionalSettings.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { useCallback, useState } from 'react';
@@ -93,7 +83,6 @@ export function ChatEmbeddingCell() {
   );
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function ChatEmbeddingCellView({
   enabled,
   isCustomized,

@@ -48,7 +48,6 @@ describe('Agent prewarm lifecycle', () => {
     const { prewarmer, closeIfUnused, fireAll, start } = harness();
     await prewarmer.request('idle', {});
     await prewarmer.request('used', {});
-    // Typing again in a warm task only extends its window; it does not start twice.
     await expect(prewarmer.request('idle', {})).resolves.toBe('warm');
     prewarmer.markUsed('used');
     fireAll();
@@ -61,7 +60,6 @@ describe('Agent prewarm lifecycle', () => {
   it('starts again when the warm runtime was closed by a settings change, without closing anything', async () => {
     const { prewarmer, start, closeIfUnused, closedRuntimes } = harness();
     await prewarmer.request('a', {});
-    // e.g. the user switched model: the runtime switch closed the old runtime.
     closedRuntimes.add('a');
     const next = prewarmer.request('a', { model: 'new' });
     closedRuntimes.delete('a');
@@ -94,7 +92,6 @@ describe('Agent prewarm lifecycle', () => {
     fireAll();
     await Promise.resolve();
     expect(closeIfUnused).not.toHaveBeenCalled();
-    // A later prewarm of the same task starts tracking normally again.
     await prewarmer.request('racing', {});
     expect(prewarmer.warmSessionIds()).toEqual(['racing']);
   });
@@ -103,7 +100,6 @@ describe('Agent prewarm lifecycle', () => {
     const finish: Array<(started: boolean) => void> = [];
     start.mockImplementation(() => new Promise<boolean>((resolve) => finish.push(resolve)));
     const outcomes = ['a', 'b', 'c', 'd'].map((id) => prewarmer.request(id, {}));
-    // Only two may be launched at once; the rest are skipped, not queued behind them.
     expect(start).toHaveBeenCalledTimes(2);
     await expect(outcomes[2]).resolves.toBe('skipped');
     await expect(outcomes[3]).resolves.toBe('skipped');
@@ -136,9 +132,6 @@ describe('Agent prewarm lifecycle', () => {
       expect(isAgentPrewarmEligible(row(patch))).toBe(false);
     });
 
-    // 测试价值：用户驱动与否分工。Orca lead 是用户直接打字的会话，应与普通任务一样预热；
-    // worker 由 orcaWorkerResumeScheduler 负责，必须继续排除。最小失败输入 = orcaRole 'lead'
-    // 期望 true / 'worker' 期望 false；改回 !orcaRole 时第一条断言会红。tier: unit。
     it('prewarms an Orca lead session but not a worker', () => {
       expect(isAgentPrewarmEligible(row({ orcaRole: 'lead' }))).toBe(true);
       expect(isAgentPrewarmEligible(row({ orcaRole: 'worker' }))).toBe(false);
@@ -157,7 +150,6 @@ describe('Agent prewarm lifecycle', () => {
     await prewarmer.request('racing', {});
     fireAll();
     await Promise.resolve();
-    // The idle close is queued behind the send lock; the send marks the runtime used first.
     expect(stillUnused()).toBe(true);
     prewarmer.markUsed('racing');
     expect(stillUnused()).toBe(false);

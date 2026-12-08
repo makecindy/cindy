@@ -266,9 +266,12 @@
     "retry": "載入失敗，重試",
     "moved": "任務已移動",
     "failed": "無法移動任務。請停止任務，檢查目標目錄後重試。",
-    "menuItem": "在另一台電腦繼續…",
     "otherComputers": "在另一台電腦繼續",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "這一輪結束後再移",
+      "description": "這一輪結束後才能移到 {{name}}。可以等它結束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台電腦繼續",
       "description": "任務會連同對話和專案檔案移到那台電腦，並在那裡繼續。這台電腦上的任務將變為唯讀。",
@@ -1786,6 +1789,8 @@
     },
     "detail": {
       "balanceCaption": "餘額",
+      "allowanceCredits": "{{remaining}} / {{total}} 點數",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期剩餘配額",
       "apiKey": "API Key",
       "subscription": "訂閱",
@@ -2977,7 +2982,8 @@
           "zoomOut": "縮小",
           "exportFailed": "未能匯出調整後的頭像"
         }
-      }
+      },
+      "myQrCode": "我的 QR 碼"
     },
     "contactChange": {
       "phone": {
@@ -3176,7 +3182,7 @@
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內，未公開的模型名稱、管道名稱和服務位址也不會上傳。",
+      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。我們也會彙總插件的安裝來源、解除安裝、停用、啟用、使用及呼叫失敗情形，僅使用短期帳號代號避免重複計數。統計不會上傳你的對話、檔案、提示詞、搜尋字詞、錯誤詳細資訊，也不會上傳未公開的模型名稱、管道名稱和服務位址。",
       "analyticsEnabledToast": "已開啟使用統計",
       "analyticsDisabledToast": "已關閉使用統計",
       "analyticsSaveFailed": "儲存使用統計設定失敗",
@@ -3235,6 +3241,9 @@
         "databaseSectionTitle": "資料庫",
         "overviewTitle": "本機儲存空間",
         "overviewDescription": "資料庫和媒體快取保存在這台電腦上，Cindy 不會自動刪除歷史記錄。",
+        "locationsSectionTitle": "儲存位置",
+        "locationsSectionHint": "變更僅套用於之後新建的內容",
+        "databaseThresholdStatus": "資料庫已達提醒閾值的 {{percent}}%（閾值 {{threshold}} G）",
         "mediaSectionHint": "單獨管理；清理前請先確認內容",
         "databaseUsage": "佔用 {{size}}",
         "databaseWarningNote": "請先掃描，再選擇要清理的內容。掃描不會立即刪除檔案。",
@@ -4424,8 +4433,6 @@
           "apiKeyEditPlaceholder": "保持不變（已儲存）",
           "apiKeyHelp": "選填。如果你透過請求標頭管理認證，可留空。",
           "apiKeySaved": "已儲存",
-          "models": "模型",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "顯示名稱",
           "modelContextWindowPlaceholder": "上下文（tokens）",
           "modelType": "模型類型",
@@ -4508,7 +4515,8 @@
           "updated": "已更新供應商",
           "saveFailed": "儲存失敗",
           "deleted": "已刪除供應商",
-          "deleteFailed": "刪除失敗"
+          "deleteFailed": "刪除失敗",
+          "credentialsNotWritten": "Cindy 桌面端正在使用設定，這個連線沒有完整儲存，可能缺少金鑰。請稍後打開它檢查，並重新填寫金鑰。"
         },
         "deleteConfirm": {
           "title": "刪除供應商？",
@@ -4941,7 +4949,6 @@
       "wizard": {
         "title": "新增供應商",
         "titleWith": "新增 · {{name}}",
-        "closeAria": "關閉",
         "stepPick": "選擇供應商",
         "stepConnect": "連線",
         "stepModels": "選擇模型",
@@ -4955,14 +4962,12 @@
           "subscription": "訂閱帳號"
         },
         "groupApiKey": "更多供應商",
-        "groupCustom": "自訂",
         "metaOAuth": "訂閱帳號",
         "metaApiKey": "API key",
         "metaNoAuth": "本機 / 自行託管 · 無需驗證",
         "customAction": "找不到？新增自訂",
         "oauthDesc": "在瀏覽器中登入帳號，無需 API key。",
         "deviceOAuthDesc": "使用一次性裝置碼，在供應商驗證頁面完成授權",
-        "authorizeInBrowser": "在瀏覽器中授權",
         "authorizeWithDeviceCode": "使用裝置碼",
         "copilot": {
           "hostLabel": "GitHub 帳號類型",
@@ -7273,7 +7278,8 @@
         "allowInboundAria": "切換是否允許 {{name}} 控制本機",
         "peerControlOff": "對方未允許遠端控制",
         "masterOffHint": "需先開啟上方總開關",
-        "controllingThisMac": "已連接到 Cindy"
+        "controllingThisMac": "已連接到 Cindy",
+        "identityUntrustedHint": "該裝置未通過 Agent-Net 身分驗證，連線已被安全攔截。請在該裝置的「遠端連線」中重新加入 Agent-Net；如仍被拒，可先在本頁移除該裝置後再重新加入。"
       },
       "toast": {
         "revoked": "已撤銷該裝置的存取權限",
@@ -7644,7 +7650,8 @@
           "offline": "離線"
         },
         "attention": {
-          "unresponsive": "連線無回應，正在重試"
+          "unresponsive": "連線無回應，正在重試",
+          "identityUntrusted": "Agent-Net 身分未通過驗證"
         },
         "relay": {
           "official": "Cindy 中轉"
@@ -7955,7 +7962,12 @@
           "agentNet": "支援端對端加密（E2EE）與區域網路/P2P 直連最佳化，延遲更低，並可檢視即時連線拓撲、延遲與最近活動。",
           "deviceLink": "一律經中轉伺服器轉發（中轉鏈路不提供端對端加密），適用於特殊網路排查或相容舊版裝置；切換後不顯示連線拓撲。",
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
-        }
+        },
+        "refused": "這台裝置的 Agent-Net 身分被拒絕，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。",
+        "refusedNeedsApproval": "這台裝置的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedRejoin": "重新加入 Agent-Net",
+        "refusedRejoining": "正在重新加入…",
+        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。"
       },
       "sshAccess": {
         "title": "允許我的其他裝置透過 SSH 連線這台電腦",
@@ -8226,7 +8238,35 @@
         "activityTasksOnly_other": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
         "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
         "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
-        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。"
+        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。",
+        "cloudHost": {
+          "statusUpdating": "正在更新",
+          "statusBlocked": "暫時無法更新",
+          "availableNote": "可從 {{current}} 更新至 {{target}}。更新會重新啟動 Cindy 背景服務，約 1–2 分鐘。",
+          "availableNoteNoCurrent": "可更新至 {{target}}。更新會重新啟動 Cindy 背景服務，約 1–2 分鐘。",
+          "updatingNote": "正在更新至 {{version}}，期間 Cindy 背景服務會重新啟動。可關閉視窗在背景等待。",
+          "updatingNoteNoVersion": "正在更新，期間 Cindy 背景服務會重新啟動。可關閉視窗在背景等待。",
+          "readFailed": "暫時無法取得更新狀態，請稍後重試。",
+          "reasonNotRunning": "雲主機開機後才能更新。",
+          "reasonNotDelivered": "雲主機交付完成後才能更新。",
+          "reasonExpired": "雲主機已到期，續費後才能更新。",
+          "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
+          "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
+          "outcomeUpdated": "已更新至 {{version}}。",
+          "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
+          "outcomeBusy": "有任務正在執行，這次沒有更新。",
+          "outcomeNotChanged": "沒有更新成功，仍在執行原版本。",
+          "outcomeRolledBack": "新版本沒有正常啟動，已自動還原為原版本。",
+          "outcomeFailed": "更新失敗，請稍後重試。",
+          "outcomeUnreachable": "暫時連不上這台雲主機，請確認它已開機後重試。",
+          "forceUpdate": "仍然更新",
+          "confirmDescription": "將從 {{from}} 更新至 {{to}}。Cindy 背景服務會重新啟動約 1–2 分鐘；有任務正在執行時不會更新。",
+          "confirmDescriptionNoCurrent": "將更新至 {{to}}。Cindy 背景服務會重新啟動約 1–2 分鐘；有任務正在執行時不會更新。",
+          "forceConfirmDescription": "Cindy 背景服務會立即重新啟動，正在執行的任務會被中斷。",
+          "toastUnavailable": "目前無法更新，請重新檢查後再試。",
+          "toastResultUnknown": "更新請求可能已送出，請稍後查看結果。",
+          "toastFailed": "未能送出更新，請稍後重試。"
+        }
       },
       "remotePowerControl": "允許遠端休眠與重新啟動",
       "remotePowerControlHint": "預設關閉，以防意外斷電或中斷執行中的任務。開啟後，同帳號下的其他裝置經二次確認可請求本機休眠或重新啟動；遠端喚醒（WOL）無需開啟此開關。",
@@ -9457,7 +9497,8 @@
         "composer": "輸入框與模型",
         "workspace": "工作區與面板",
         "document": "文件與編輯",
-        "browser": "內建瀏覽器"
+        "browser": "內建瀏覽器",
+        "companions": "夥伴直達"
       },
       "conflictBar": {
         "message": "「{{combo}}」目前是「{{name}}」的快速鍵",
@@ -9497,6 +9538,30 @@
           "label": "訊息傳送快速鍵",
           "description": "在一般設定中選擇按 Enter 或組合鍵傳送訊息"
         }
+      },
+      "cheatsheetButton": "速查表",
+      "clearBinding": "清除快速鍵",
+      "customizedBadge": "已自訂",
+      "recordingHint": "Esc 取消 · ⌫ 清除",
+      "recordingHintUnset": "Esc 取消",
+      "recordingWaitKey": "繼續按鍵…",
+      "emptyFilterReset": "清除篩選",
+      "captureSearch": {
+        "enable": "按鍵查鍵：按下組合鍵直接篩選",
+        "active": "正在監聽按鍵（按 Esc 離開）",
+        "placeholder": "按下任意組合鍵直接定位（Esc 離開）…"
+      },
+      "unsetGroup": {
+        "expand": "還有 {{count}} 項未設定命令",
+        "collapse": "收合未設定命令",
+        "optionalTag": "按需設定"
+      },
+      "jumpNav": {
+        "aria": "快速跳轉快速鍵分組"
+      },
+      "resetAllConfirm": {
+        "heading": "恢復全部預設快速鍵？",
+        "message": "這會還原已自訂的 {{count}} 項快速鍵，恢復為預設組合。"
       }
     },
     "ghosts": {
@@ -10013,6 +10078,8 @@
         "agentModelPreferencesDetail": "可讀取這台電腦上的模型收藏和最近使用的模型（含推理強度與 Fast 設定），並新增、修改或移除收藏，變更會同步顯示在 Cindy 的模型選擇器裡。在插件裡選擇的模型不會記入最近使用。不包含你其他電腦上或別人分享給你的模型，也不提供任何憑證。",
         "harnesses": "提供執行引擎：{{names}}",
         "harnessesDetail": "可以在你的任務裡讀寫工作目錄、執行命令，並使用與內建 Pi 相同範圍的 Cindy 工具。",
+        "byokModelRelay": "使用企業 BYOK 模型：{{names}}",
+        "byokModelRelayDetail": "這些任務引擎可以透過 Cindy 呼叫企業為你設定的 BYOK 模型。用量計入目前的任務，插件不會取得金鑰。",
         "runtimeDefaultOn": "對本機所有任務預設生效",
         "runtimeDefaultOnDetail": "可以讀取並調整本機所有任務裡發給模型的內容，包括系統提示詞和對話歷史；出錯或逾時時請求原樣發出。停用或解除安裝該插件後不再生效。",
         "agentErrand": "可建立任務、執行工作並讀取結果",
@@ -10739,27 +10806,7 @@
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。",
-        "author": {
-          "title": "活躍裝置",
-          "average": "近 7 天日平均",
-          "caption": "按 UTC 日曆日統計。同一裝置可出現在多個分項。總數每日只計每台裝置一次。",
-          "kind": "分項",
-          "below_minimum": "少於 5",
-          "suppressed": "已隱藏",
-          "unavailable": "暫無資料",
-          "kinds": {
-            "total": "總數",
-            "tool": "工具呼叫",
-            "execution": "執行",
-            "main-view": "插件頁面",
-            "panel": "側欄面板",
-            "task-view": "任務頁面",
-            "card-action": "卡片操作",
-            "control-point": "控制點",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。"
       },
       "contribution": {
         "unreadReview": "有新的處理結果",
@@ -11258,11 +11305,17 @@
     "worktreeRecycle": {
       "title": "worktree 回收",
       "refresh": "重新整理",
-      "empty": "沒有等待回收的 worktree",
       "loadFailed": "無法讀取回收狀態",
       "actionFailed": "未能更新回收狀態，請重新整理後再試",
       "retry": "重試回收",
       "keep": "保留目錄",
+      "attentionTitle": "待處理的回收項目",
+      "attentionSummary": "{{count}} 項未能自動回收，可批次重試或展開單獨處理。",
+      "attentionKeptSummary": "{{count}} 個已保留目錄，可按需展開重新回收。",
+      "retryAll": "全部重試",
+      "showDetails": "檢視明細",
+      "hideDetails": "收合明細",
+      "openDirectory": "開啟目錄",
       "state": {
         "retrying": "等待回收",
         "waiting": "等待釋放",
@@ -11408,7 +11461,8 @@
       "lastRun": "上次執行 {{time}}",
       "expired": "已過期",
       "resumed": "已恢復排程任務「{{name}}」",
-      "paused": "已暫停排程任務「{{name}}」"
+      "paused": "已暫停排程任務「{{name}}」",
+      "manageInAutomations": "在自動化中管理"
     },
     "menu": {
       "devicesStatus": "狀態與裝置"
@@ -12468,6 +12522,7 @@
       "restart": "重啟",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "無法啟動終端：{{detail}}",
+      "restoreFailed": "無法恢復終端輸出。",
       "remoteUnavailableTitle": "遠端任務暫不可用",
       "remoteUnavailableDescription": "終端目前僅適用於在此裝置上執行的本機任務。"
     },
@@ -12911,7 +12966,32 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暫無進度詳情"
+      "noProgress": "暫無進度詳情",
+      "serviceRunning": "常駐服務 · 執行中",
+      "exitCode": "結束代碼 {{code}}",
+      "duration": "耗時 {{duration}}",
+      "startedAt": "開始於",
+      "endedAt": "結束於",
+      "lastOutput": "最近輸出",
+      "ago": "{{time}} 前",
+      "outputSize": "輸出大小",
+      "runsOn": "在 {{name}} 上執行",
+      "serviceUrlHint": "從輸出中辨識到的本機位址",
+      "openInSidebar": "在側欄開啟",
+      "command": "命令",
+      "output": "輸出",
+      "outputUpdated": "{{time}} 前更新",
+      "finalOutput": "最終結果",
+      "wrap": "自動換行",
+      "revealOutput": "在資料夾中顯示完整輸出",
+      "truncated": "僅顯示最後 {{limit}} · 完整輸出 {{size}}",
+      "jumpToLatest": "回到最新",
+      "locateInChat": "在對話中定位",
+      "viewInChat": "在對話中檢視",
+      "hintWork": "執行完後 {{appName}} 會自動接著完成任務",
+      "hintService": "服務會持續執行，不會自動結束",
+      "hintEnded": "{{appName}} 已收到這個結果",
+      "outputUnavailableTitle": "暫時看不到輸出"
     },
     "resourceUsage": {
       "sections": {
@@ -14754,6 +14834,7 @@
       "switchDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
       "switchAction": "換到「{{device}}」",
       "switched": "{{name}} 已換到「{{device}}」執行",
+      "operationResultUnknown": "夥伴操作的結果尚未確認。請先更新狀態，再決定是否重試。",
       "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
       "switchOffline": "連線不上，{{name}} 的主力電腦沒有變",
       "switchFailed": "未能把 {{name}} 換到「{{device}}」",
@@ -14808,6 +14889,30 @@
         "backupFailed": "原始資料備份失敗，尚未套用更正。請檢查可用磁碟空間後重試。",
         "saveFailed": "夥伴尚未恢復，你填寫的內容仍保留在這裡。請稍後重試。",
         "reload": "重新讀取"
+      },
+      "sync": {
+        "label": "雲端同步",
+        "onHint": "對話、資料和記憶在雲端存一份，換電腦或這台電腦離線時也能接著用",
+        "offHint": "只在這台電腦上執行，對話和資料不經過雲端",
+        "clearing": "只在這台電腦上執行 · 正在刪除雲端保存的內容…",
+        "cleared": "只在這台電腦上執行 · 雲端保存的內容已刪除",
+        "clearAction": "刪除雲端保存的內容",
+        "offTitle": "關閉「{{name}}」的雲端同步？",
+        "offDescription": "之後 {{name}} 只在這台電腦上執行，對話、資料、記憶和技能都不再上傳，其他裝置透過裝置互聯找它。",
+        "offDescriptionClear": "之後 {{name}} 只在這台電腦上執行，對話、資料、記憶和技能都不再上傳，其他裝置透過裝置互聯找它。訊息裡的附件檔案要等伺服器支援後才能徹底刪除。",
+        "offLimits": "關閉期間，{{name}} 不能加入群組，也不能換主力電腦；這台電腦離線時，其他裝置看不到它。",
+        "offClear": "同時刪除雲端已保存的對話和資料",
+        "offConfirm": "關閉同步",
+        "onTitle": "開啟「{{name}}」的雲端同步？",
+        "onDescription": "資料、記憶和技能會重新上傳；只有開啟之後的新對話會同步到雲端。",
+        "onConfirm": "開啟同步",
+        "clearTitle": "刪除「{{name}}」在雲端保存的內容？",
+        "clearDescription": "會刪除雲端保存的對話、資料、記憶和技能，這台電腦上的紀錄不受影響。訊息裡的附件檔案要等伺服器支援後才能徹底刪除。",
+        "clearConfirm": "刪除",
+        "notHere": "只能在 {{name}} 執行的電腦上更改雲端同步",
+        "offline": "連不上雲端，請稍後再試",
+        "stillClearing": "雲端內容還在刪除，刪完後再開啟同步",
+        "failed": "沒能更改 {{name}} 的雲端同步，請稍後再試"
       }
     },
     "market": {
@@ -15704,6 +15809,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "任務"
         },
+        "remoteAgent": {
+          "offlineNamed": "執行 Agent 的電腦「{{device}}」目前離線，這個任務暫時無法繼續。",
+          "accessDeniedNamed": "未獲准遠端存取電腦「{{device}}」，這個任務暫時無法繼續。",
+          "unresponsiveNamed": "執行 Agent 的電腦「{{device}}」多次未回應，呼叫已暫時暫停。",
+          "recoveryModelCommand": "傳送 /model 為目前任務更換模型，再重發這則訊息。",
+          "recoveryOpenTaskOrNew": "在 Cindy 裡開啟這個任務更換模型，或傳送 /new 開啟新任務。",
+          "recoveryOpenTask": "在 Cindy 裡開啟這個任務更換模型，再回到這裡重發這則訊息。"
+        },
         "outputLimit": {
           "usage": "本次模型請求已輸出 {{outputTokens}} tokens。",
           "usageWithReasoning": "本次模型請求已輸出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用於思考。",
@@ -16006,6 +16119,7 @@
         },
         "agent": {
           "completedNoText": "✅ 跑完囉（這一輪 Agent 沒說話）",
+          "deliveryUnconfirmed": "尚未確認飛書送達。結果保留在本任務中，請核對原對話和訊息回執後再決定是否補發。",
           "runtimeError": "⚠️ Agent 出狀況了：{{error}}",
           "sendInternalError": "❌ 內部出 bug 了：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 還沒設定喔~\n到桌面端的「設定 → 模型供應商」連接 Cindy AI，再來 ping 我",
@@ -16926,6 +17040,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此視窗暫不支援收回接管。",
+      "desktopOnly": "任務接管與收回僅在桌面執行模式可用。",
+      "bindingUnavailable": "暫時無法取得接管狀態。",
       "remoteUser": "遠端使用者",
       "channels": {
         "feishu": "飛書"
@@ -18044,6 +18161,7 @@
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+      "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",
@@ -18160,6 +18278,35 @@
       "remoteStopUnsupported": "遠端電腦上的 {{appName}} 版本過舊，暫不支援在這裡停止背景任務，請更新後重試",
       "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
     },
+    "backgroundCommands": {
+      "title": "背景命令",
+      "viewTooltip": "檢視背景命令",
+      "workingCount_one": "{{count}} 個正在工作",
+      "workingCount_other": "{{count}} 個正在工作",
+      "serviceCount_one": "{{count}} 個服務",
+      "serviceCount_other": "{{count}} 個服務",
+      "openInPanel": "在面板中檢視",
+      "groupWork": "正在工作",
+      "groupService": "常駐服務",
+      "service": "常駐服務",
+      "outputAgo": "{{time}} 前有輸出",
+      "stalled": "{{time}} 無新輸出",
+      "expand": "展開詳情",
+      "collapse": "收合詳情",
+      "stop": "停止這個命令",
+      "copyCommand": "複製命令",
+      "copyOutput": "複製輸出",
+      "copied": "已複製",
+      "openService": "在側欄瀏覽器中開啟 {{url}}",
+      "serviceOnOtherComputer": "這個位址在執行命令的那台電腦上，在這台電腦上無法開啟",
+      "footerWork": "命令執行完後，{{appName}} 會自動接著完成這個任務",
+      "footerMixed": "工作類命令執行完後 {{appName}} 會自動繼續；服務會持續執行，不用時可以停止",
+      "footerService": "任務已經完成，服務仍在執行。不用時可以停止，釋放連接埠和資源",
+      "outputUnavailable": "暫時讀不到這個命令的輸出",
+      "outputUnavailableRemote": "暫時看不到另一台電腦上的輸出，對方的 {{appName}} 版本可能較舊，更新後即可檢視",
+      "outputUnavailableEnded": "命令已經結束，這次的輸出已無法讀取",
+      "outputCleaned": "輸出檔案已被清除"
+    },
     "interruptedBanner": {
       "text": "任務執行到一半時應用程式結束，已被中斷。",
       "continueAction": "繼續任務",
@@ -18213,6 +18360,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
+      "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",
       "restoreAction": "恢復 worktree",
       "applySnapshotAction": "恢復更改",
@@ -18746,13 +18894,6 @@
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
     },
-    "pluginRecommendation": {
-      "title": "推薦插件",
-      "install": "安裝 {{name}}",
-      "mute": "不再推薦",
-      "muteNamed": "不再推薦 {{name}}",
-      "installed": "已安裝"
-    },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
       "legend": "高亮 = 插件注入(來自身份卡)· 其餘為系統固定模板",
@@ -19194,6 +19335,13 @@
       "untitled": "未命名任務",
       "startedOne": "開了任務",
       "handedToOne": "交給任務",
+      "orcaHandedTo": "已交給",
+      "orcaSeparator": "、",
+      "orcaAnd": " 和 ",
+      "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
+      "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
+      "orcaMore": "等 {{count}}\u00a0位 Worker",
+      "orcaCollapse": "收合",
       "status": {
         "running": "執行中",
         "needsAction": "待確認",
@@ -19355,7 +19503,19 @@
       "costHint": "較大的視窗可容納更多內容，也可能增加費用。",
       "technical": "技術詳情",
       "auto": "自動壓縮",
-      "autoHelp": "Codex 會在接近壓縮門檻時自動整理上下文。"
+      "autoHelp": "Codex 會在接近壓縮門檻時自動整理上下文。",
+      "breakdownTitle": "上下文分佈",
+      "breakdownEstimated": "估算值",
+      "breakdownTopItems": "主要占用項",
+      "breakdownNote": "分類與主要佔用項用量由本地對話歷史估算得出，總 Token 數以模型執行階段回報為準。",
+      "breakdownCategoryUser": "使用者",
+      "breakdownCategoryAssistant": "助手",
+      "breakdownCategoryTools": "工具",
+      "breakdownCategoryMedia": "媒體",
+      "breakdownCategoryUnattributed": "未歸因",
+      "breakdownTruncatedBadge": "已截斷",
+      "breakdownTruncatedNote": "部分工具輸出在儲存時已截斷，僅按已保存片段估算；未計入部分歸入「未歸因」。",
+      "breakdownJumpHint": "前往對話中的對應訊息"
     },
     "contextWindowBudget": {
       "menuTitle": "任務上下文視窗",
@@ -19423,7 +19583,9 @@
         "version-mismatch": "與伺服器協定版本不一致，請更新應用程式後重試",
         "unstable": "本機連線反覆斷開又重連，遠端操作可能一直逾時；請檢查網路，或重新啟動 Cindy 後重試",
         "agent-net-relay-down": "本機連不上 Agent-Net 中轉，正在重新連線；對方電腦不是直連時，遠端操作會失敗"
-      }
+      },
+      "identityUntrusted": "該裝置未通過 Agent-Net 身分驗證，已暫停同步；請在該裝置重新加入 Agent-Net",
+      "openRemoteSettings": "前往設定處理"
     },
     "common": {
       "openFolderFailed": "開啟資料夾失敗",
@@ -19473,6 +19635,11 @@
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",
       "markedAsRead_other": "已將 {{count}} 筆執行記錄標為已讀",
       "markAllReadFailed": "全部標記已讀失敗：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "遠端連線狀態已變更，請重試",
+        "gaveUp": "遠端電腦暫時無法連線，請檢查連線後重試",
+        "revoked": "對這台電腦的存取權已撤銷"
+      },
       "apiKeyDialog": {
         "title": "需要連線 Cindy AI",
         "description": "傳送訊息前需要先在「模型供應商」連線 Cindy AI，點選下方前往設定",
@@ -19608,7 +19775,8 @@
         "deselect": "取消勾選",
         "menuTrigger": "任務範圍",
         "selectedCount_one": "{{count}} 臺裝置",
-        "selectedCount_other": "{{count}} 臺裝置"
+        "selectedCount_other": "{{count}} 臺裝置",
+        "tasksIdentityUntrusted": "{{device}} 未通過 Agent-Net 身分驗證，已拒絕連線；請在該裝置的「遠端連線」中重新加入 Agent-Net"
       },
       "pinned": "置頂",
       "pinnedToggleExpand": "展開置頂",
@@ -20018,7 +20186,6 @@
         "moveToProjectFailed": "移動到專案失敗",
         "moveToDialogueDone": "已移到對話",
         "moveToDialogueFailed": "移到對話失敗",
-        "moveToProjectRunningBlocked": "任務正在執行，結束後再移動",
         "moveToProjectAttachedBlocked": "任務正在被接管，結束接管後再移動",
         "moveToProjectRemoteUnsupported": "暫不支援移動遠端任務",
         "moveToProjectWorktreeBlocked": "此任務的工作目錄是 worktree，暫不支援移動到其他專案",
@@ -20902,7 +21069,8 @@
     },
     "empty": {
       "promptHeading": "暫無自動化",
-      "promptDescription": "建立一個 cron 自動化，按計劃執行你的 Prompt。"
+      "promptDescription": "建立一個 cron 自動化，按計劃執行你的 Prompt。",
+      "remoteHeading": "{{device}} 還沒有自動化任務"
     },
     "template": {
       "useTemplate": "新手幫助",
@@ -20919,7 +21087,8 @@
         "pr": "PR 自動化",
         "web": "Web 搜尋",
         "params": "可自訂"
-      }
+      },
+      "dialogTitle": "從範本建立自動化"
     },
     "projectAutomation": {
       "import": {
@@ -20948,7 +21117,10 @@
       "edit": "編輯",
       "enable": "啟用",
       "disable": "停用",
-      "delete": "刪除"
+      "delete": "刪除",
+      "moreCreateOptionsAria": "更多建立方式",
+      "newBlankAutomation": "新建空白自動化",
+      "createFromTemplate": "從範本建立…"
     },
     "list": {
       "filterAria": "篩選（狀態：{{status}}）",
@@ -20967,7 +21139,9 @@
         "openConfigFailed": "開啟檔案失敗",
         "reload": "重新載入",
         "reloadAria": "重新載入專案自動化設定",
-        "teammate": "{{name}} · 夥伴"
+        "teammate": "{{name}} · 夥伴",
+        "copyConfigPath": "複製設定檔路徑",
+        "copyConfigPathAria": "複製自動化設定檔路徑"
       },
       "promote": {
         "menu": "提升為專案自動化",
@@ -20991,7 +21165,15 @@
         "demote": "移除並保留個人副本",
         "demoteSuccess": "已從專案移除，並保留為個人自動化"
       },
-      "resizeAria": "調整任務列表寬度"
+      "resizeAria": "調整任務列表寬度",
+      "deviceOfflineCached": "{{device}} 目前離線 · 僅檢視快取任務",
+      "searchPlaceholder": "搜尋自動化…",
+      "searchAria": "搜尋自動化任務",
+      "clearSearchAria": "清除搜尋",
+      "clearSearch": "清除搜尋",
+      "noSearchResults": "沒有符合的自動化任務",
+      "markAllRead": "已讀",
+      "markAllReadTitle": "將目前清單中的未讀執行結果全部標為已讀"
     },
     "cell": {
       "subtitlePaused": "已暫停",
@@ -21009,7 +21191,8 @@
         "rename": "重新命名",
         "resume": "恢復",
         "pause": "暫停",
-        "deleteAutomation": "刪除自動化"
+        "deleteAutomation": "刪除自動化",
+        "duplicate": "複製到其他裝置…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "插件事件"
@@ -21026,7 +21209,22 @@
         "pause": "暫停",
         "deleteAutomation": "刪除自動化"
       },
-      "openWorkdirFailed": "開啟資料夾失敗"
+      "openWorkdirFailed": "開啟資料夾失敗",
+      "deviceOfflineBanner": "{{device}} 目前離線，上線後可執行、編輯、啟停或刪除此任務。",
+      "copyRemotePathTitle": "複製遠端路徑：{{path}}",
+      "remotePathCopied": "已複製路徑",
+      "remotePathCopyFailed": "複製路徑失敗",
+      "selectPrompt": "選取左側自動化任務以檢視詳情與執行紀錄",
+      "moreActionsAria": "更多操作",
+      "brief": {
+        "promptLabel": "指令",
+        "scriptLabel": "腳本",
+        "precheckOnly": "已設定前置檢查",
+        "hasPrecheck": "前置檢查",
+        "modelLabel": "模型：",
+        "precheckCommandLabel": "前置腳本：",
+        "workdirLabel": "目錄："
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "自動化未能使用插件引擎執行。展開錯誤詳情查看原因。",
@@ -21096,7 +21294,21 @@
         "stderr": "stderr",
         "truncated": "輸出已截斷",
         "noOutput": "無輸出"
-      }
+      },
+      "sparkbarAria": "近期執行狀態",
+      "filterAria": "篩選執行紀錄",
+      "filter": {
+        "all": "全部",
+        "actionable": "有產出",
+        "actionableCount": "有產出 ({{count}})",
+        "failed": "失敗",
+        "failedCount": "失敗 ({{count}})",
+        "showAll": "檢視全部紀錄"
+      },
+      "filterEmpty": "此篩選條件下尚無執行紀錄",
+      "skippedGroupSummary": "連續略過 {{count}} 次（{{start}} – {{end}}，條件不符）",
+      "expandSkippedGroup": "展開",
+      "collapseSkippedGroup": "收合"
     },
     "editor": {
       "reviewModelReadFailed": "無法讀取自動化的模型設定，請關閉編輯器後重新開啟重試。",
@@ -21174,7 +21386,8 @@
         "configFeishu": "設定飛書機器人",
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "執行裝置"
       },
       "runSession": {
         "label": "執行任務",
@@ -21241,7 +21454,8 @@
             "requestFailed": "請求失敗"
           }
         },
-        "browse": "選擇指令碼檔案（也可直接拖曳到輸入框）"
+        "browse": "選擇指令碼檔案（也可直接拖曳到輸入框）",
+        "remoteTestDisabled": "前置檢查的測試執行與 AI 生成需在目標裝置本機操作。"
       },
       "preRunPlugin": {
         "sourceLabel": "檢查方式",
@@ -21490,7 +21704,9 @@
         "timed": "定時",
         "event": "事件"
       },
-      "runSettings": "執行設定"
+      "runSettings": "執行設定",
+      "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
     },
     "chips": {
       "selectProject": "選擇專案",
@@ -21582,7 +21798,11 @@
       "renameFailed": "重新命名失敗：{{error}}",
       "deleteFailed": "刪除失敗：{{error}}",
       "restartFailed": "重啟失敗：{{error}}",
-      "pluginDraftIgnoredFormOpen": "「{{name}}」請你新建自動化，但當前有正在編輯的自動化表單。已保留你填寫的內容；儲存或關閉後請再點一次。"
+      "pluginDraftIgnoredFormOpen": "「{{name}}」請你新建自動化，但當前有正在編輯的自動化表單。已保留你填寫的內容；儲存或關閉後請再點一次。",
+      "markedAllRead": "已將未讀執行結果標為已讀",
+      "markAllReadFailed": "標記已讀失敗",
+      "markAllReadPartial": "已標記 {{processed}} 條為已讀，{{failed}} 項失敗",
+      "hydrateFailed": "讀取自動化詳情失敗：{{error}}"
     },
     "deleteDialog": {
       "title": "刪除自動化「{{name}}」？",
@@ -21781,7 +22001,8 @@
         "reconnectConfirmHint": "將占用一個名額並產生新的接收位址。請將新位址和金鑰更新至傳送方。",
         "reconnectFailed": "暫時無法重新連線，請檢查剩餘名額後再試。"
       },
-      "pluginTitle": "插件事件觸發"
+      "pluginTitle": "插件事件觸發",
+      "remoteManageHint": "Webhook 金鑰設定與網址輪換需在目標裝置上操作。"
     },
     "pause": {
       "prBarTitle": "{{count}} 條已暫停的 PR 跟進",
@@ -21830,6 +22051,31 @@
       "RATE_LIMITED": "傳送過於頻繁。",
       "UNKNOWN": "未能確認是否已送達群組。",
       "FAILED": "群組服務未接受本次傳送。"
+    },
+    "devicePicker": {
+      "heading": "執行裝置",
+      "ariaLabel": "切換裝置範圍：{{device}}",
+      "allDevices": "全部裝置",
+      "thisComputer": "本機",
+      "thisComputerNamed": "本機（{{name}}）",
+      "offline": "離線",
+      "revoked": "無控制權限",
+      "revokedHint": "{{name}} 已關閉遠端控制權限。",
+      "loadFailedShort": "載入失敗",
+      "deviceLoadFailed": "無法讀取此裝置的自動化任務。",
+      "deviceEmptyInFilter": "目前篩選下無任務",
+      "retry": "重試",
+      "offlineActionHint": "目標裝置目前離線，上線後即可操作。",
+      "offlineStateTitle": "{{device}} 目前離線",
+      "offlineStateDesc": "裝置上線後將自動同步其自動化任務。",
+      "errorStateTitle": "無法載入 {{device}} 的自動化任務",
+      "loadingDevice": "正在讀取 {{device}} 的自動化任務…",
+      "backToThisComputer": "切回本機",
+      "onlineSection": "線上裝置",
+      "offlineSection": "離線裝置"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}}（副本）"
     }
   },
   "issueTracker": {
@@ -22593,6 +22839,7 @@
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
       "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
+      "resultUnknown": "操作結果尚未確認，請先重新整理確認後再試一次。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {
@@ -23224,7 +23471,8 @@
       "remoteDirLabel": "{{device}} 上的工作目錄",
       "remoteDirChat": "對話",
       "remoteDirPath": "指定目錄",
-      "remoteDirChatHint": "在 {{device}} 上建立對話任務，不連結專案。",
+      "remoteDirChatHint": "Worker 會在 {{device}} 上使用自己的新目錄工作，不更動任何專案。",
+      "remoteDirProjectHint": "將直接在 {{device}} 的 {{project}} 中修改。其他電腦上暫不支援為 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上檢查；不存在時報錯，不會換成這台電腦的目錄。",
       "remoteDirInvalid": "請輸入 {{device}} 上的絕對路徑。",
       "errors": {
@@ -23774,9 +24022,42 @@
         "emailSubject": "Cindy 退款申請 - {{orderId}}",
         "sendAction": "寄送退款申請",
         "gmailFallbackDescription": "退款申請中包含訂單資訊。開啟 Gmail 會將這些資訊分享給 Google，是否繼續？",
-        "emailBody": "您好，我想申請以下訂單的退款，請協助處理。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n付款金額：{{amount}}\n\n遇到的問題：\n（請簡單描述您遇到的情況）\n\n謝謝。",
+        "emailBody": "您好，我想申請以下訂單的退款，請協助處理。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n付款金額：{{amount}}\n\n遇到的問題：\n{{reason}}\n\n謝謝。",
         "fields": {
           "amount": "付款金額"
+        }
+      },
+      "refundRequest": {
+        "title": "申請退款",
+        "progressTitle": "退款進度",
+        "viewAction": "查看進度",
+        "description": "請簡單說明退款原因。核查通過後，款項會原路退回，處理結果會透過電子郵件通知你。",
+        "reasonLabel": "退款原因",
+        "reasonPlaceholder": "例如：誤購、重複付款、功能不符合預期",
+        "submit": "提交申請",
+        "submitted": "退款申請已提交",
+        "submitFailed": "提交失敗，請稍後再試",
+        "notAvailable": "這筆訂單暫時無法申請退款",
+        "cancelAction": "撤回申請",
+        "canceled": "已撤回退款申請",
+        "cancelFailed": "撤回失敗，請稍後再試",
+        "status": {
+          "SUBMITTED": "退款審核中",
+          "WAITING_INVOICE_VOID": "等待作廢發票",
+          "REFUNDING": "退款處理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未通過",
+          "ESCALATED": "人工複核中",
+          "CANCELED": "已撤回"
+        },
+        "statusHint": {
+          "SUBMITTED": "已收到申請，正在核查，結果會透過電子郵件通知你。",
+          "WAITING_INVOICE_VOID": "這筆訂單已開立發票，需先作廢發票，完成後會自動退款。",
+          "REFUNDING": "退款已發起，正在等待支付管道入帳。",
+          "REFUNDED": "款項已原路退回。",
+          "REJECTED": "這次申請未通過。如有疑問，可補充說明後再次申請。",
+          "ESCALATED": "需要人工進一步核查，結果會透過電子郵件通知你。",
+          "CANCELED": "你已撤回這次申請。"
         }
       },
       "invoice": {
@@ -26553,7 +26834,32 @@
     "keepEditing": "繼續編輯",
     "discard": "放棄修改",
     "colors": {
-      "default": "預設色（跟隨主題）"
+      "default": "預設色（跟隨主題）",
+      "soft": "柔和",
+      "vivid": "鮮明",
+      "gradient": "漸層",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黃",
+      "lime": "青檸",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "長春花",
+      "lilac": "丁香",
+      "orchid": "蘭花",
+      "sakura": "櫻粉",
+      "rosy": "薔薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青檸",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "極地",
+      "gradient-tropic": "熱帶"
     },
     "directories": "專案目錄",
     "directoriesHint": "從下一輪起套用至此專案的所有任務。既有任務個別加入的目錄會保留。",

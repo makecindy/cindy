@@ -1,7 +1,3 @@
-/**
- * Agent 在另一台电脑运行的任务:换模型时不拿本机模型目录去校验那台的模型(那台的 Agent 裁决),
- * 点选仍只记意图、在发送边界落地;建任务与恢复时同样跳过本机路由检查。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -9,9 +5,6 @@ import { describe, expect, it } from 'vitest';
 
 const source = fs.readFileSync(path.join(__dirname, '../maker-ipc/register.ts'), 'utf8').replace(/\r\n?/g, '\n');
 
-// handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts; register.ts keeps the binding
-// (createHandleSetModel) and what follows it. The handler body is the moved function followed by that
-// register.ts tail, in their former order.
 const runtimeSelectionApplySource = fs
   .readFileSync(path.join(__dirname, '../maker-ipc/sessionRuntimeSelectionApply.ts'), 'utf8')
   .replace(/\r\n?/g, '\n');
@@ -87,24 +80,17 @@ describe('agent-device model selection wiring', () => {
   it('keeps tasks created from these tasks on the same computer', () => {
     const start = source.indexOf('async function sendToSessionInternal(');
     const body = source.slice(start, source.indexOf('assertDesktopSendDispatched(sendResult', start));
-    // 来源位置(SSH 除外)交给 resolveSendToSessionCreateRoute；不指定 agent_device_id 时原样继承(单测见
-    // sendToSessionExecutionConfig.test.ts)，解析出的位置写进新任务。
     expect(body).toContain('const sourceAgentDeviceId = meta.agentDeviceId && !meta.remoteHostId ? meta.agentDeviceId : null;');
     expect(body).toContain('inheritedAgentDeviceId = route.agentDeviceId ?? undefined;');
     expect(body).toContain('...(inheritedAgentDeviceId ? { agentDeviceId: inheritedAgentDeviceId } : {}),');
-    // 换模型或换电脑时按那台的目录校验，而不是本机目录。
     expect(body).toContain('availableModels: deviceRouting.remoteCodexModels ?? maker.getCapabilities(agentKind).availableModels,');
     expect(body).toContain('providerRouting: deviceRouting,');
   });
 
   it("lists the other computer's models for Orca leads whose agent runs there", () => {
-    // Locate the protocol adapter by its name, independent of optional inputs.
-    // Worker discovery behavior is covered by orcaRemoteWorkers unit tests.
     const start = source.indexOf('listAvailableModels: async (');
     expect(start).toBeGreaterThan(0);
     const body = source.slice(start, source.indexOf('const providerRouting = await getProviderRoutingContext();', start));
-    // 不指定位置时列 Lead 所在位置(Lead 归在供应商组里时列组那一项所在电脑)；Lead 也可以指定别的电脑 / 分享，
-    // 或 null(任务所在电脑)。
     expect(body).toContain('readLeadProviderGroupEntry(callerSessionId, null).providerGroupEntry');
     expect(body).toMatch(/const leadAgentDeviceId = leadGroupEntry\s+\? leadGroupEntry\.agentDeviceId\s+: callerSessionId \? await readSessionAgentDeviceId\(callerSessionId\) : null;/);
     expect(body).toMatch(/requestedAgentDeviceId === undefined\s+\? leadAgentDeviceId/);

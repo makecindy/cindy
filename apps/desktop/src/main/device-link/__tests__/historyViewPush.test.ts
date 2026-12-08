@@ -53,7 +53,7 @@ describe('per-controller deferred history', () => {
     view.update(['first', 'second']);
     view.setExpanded(['second']);
     expect(subscriptions.projectsHistoryDetails('a', 's')).toBe(false);
-    expect(subscriptions.projectsHistoryDetails('b', 's')).toBe(false); // legacy
+    expect(subscriptions.projectsHistoryDetails('b', 's')).toBe(false);
     view.setExpanded(['completed']);
     expect(subscriptions.projectsHistoryDetails('a', 's')).toBe(true);
     view.setExpanded(['second']);

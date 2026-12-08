@@ -112,7 +112,6 @@ test('Pi updater rejects corrupt streamed archives', async (t) => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const archive = path.join(root, 'corrupt.tar.gz');
   const outputDir = path.join(root, 'output');
-  // Keep the source multi-chunk so the pipeline also covers tar closing before all input is written.
   fs.writeFileSync(archive, Buffer.alloc(4 * 1024 * 1024, 0x61));
   fs.mkdirSync(outputDir);
 
@@ -137,15 +136,12 @@ test('Pi updater re-verifies same-tag asset digest so a swapped upstream asset i
   const digest = 'c'.repeat(64);
   fs.writeFileSync(path.join(dir, '.asset-digest.bin'), `sha256:${digest}\n`);
 
-  // 读回归一化(容忍 sha256: 前缀 / 大小写 / 结尾换行)。
   assert.equal(readCachedAssetDigest(dir), digest);
-  assert.equal(readCachedAssetDigest(tempDir()), null); // 无标记(旧缓存)→ null
+  assert.equal(readCachedAssetDigest(tempDir()), null);
 
   const asset = { digest: `sha256:${digest}` };
   assert.equal(assetDigestMatchesUpstream(readCachedAssetDigest(dir), asset), true);
-  // 同 tag 资产被替换:上游 digest 变 → 不匹配,快速路径/跳过分支据此重下。
   assert.equal(assetDigestMatchesUpstream(readCachedAssetDigest(dir), { digest: `sha256:${'d'.repeat(64)}` }), false);
-  // 缓存无标记 或 上游无 digest → 一律 false(fail-closed,重下核验)。
   assert.equal(assetDigestMatchesUpstream(null, asset), false);
   assert.equal(assetDigestMatchesUpstream(digest, { digest: undefined }), false);
 });

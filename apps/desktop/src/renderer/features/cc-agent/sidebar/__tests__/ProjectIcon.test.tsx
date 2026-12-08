@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit: review #10636, duplicate manual-image downloads and stale account/device results.
-// Existing host tests do not mount icon consumers. Two simultaneous icons and one owner switch
-// are the minimal regression; only transport and native presentation are replaced.
 import React, { act } from 'react';
 import { renderToString } from 'react-dom/server';
 import { createRoot } from 'react-dom/client';
@@ -12,6 +9,37 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
 }));
 import { __resetProjectIconCacheForTests, ProjectIcon } from '../ProjectIcon';
+import { projectSymbolPaintNode } from '@cindy/maker-shared/project-symbol-icons';
+it('isolates gradient IDs and applies multistop paint to strokes and brand fills', () => {
+  const props = { projectKey: 'local:/repo', projectName: 'Repo', automaticEnabled: false };
+  const html = renderToString(<>
+    <ProjectIcon {...props} value="symbol:Folder:gradient-holo" />
+    <ProjectIcon {...props} value="symbol:CindyMark:gradient-holo" />
+  </>);
+  const ids = [...html.matchAll(/<linearGradient id="([^"]+)"/g)].map((match) => match[1]);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(html).toContain(`stroke="url(#${ids[0]})"`);
+  expect(html).toContain(`fill="url(#${ids[1]})"`);
+  expect(html).toContain('offset="33%"');
+  expect(html).toContain('offset="67%"');
+  expect((html.match(/<stop /g) ?? [])).toHaveLength(8);
+});
+it('paints Palette currentColor nodes while preserving explicit SVG paint', () => {
+  const html = renderToString(<ProjectIcon value="symbol:Palette:gradient-holo" projectKey="local:/repo" projectName="Repo" automaticEnabled={false} />);
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  const gradient = root.querySelector('linearGradient');
+  const paint = `url(#${gradient?.id})`;
+  expect(root.querySelectorAll('circle[fill]')).toHaveLength(4);
+  expect([...root.querySelectorAll('circle[fill]')].every((node) => node.getAttribute('fill') === paint)).toBe(true);
+  const nodes = projectSymbolPaintNode([
+    ['circle', { fill: 'none', stroke: '#123456' }],
+    ['path', { fill: '#abcdef', stroke: 'currentColor' }],
+  ], paint);
+  expect(nodes[0]?.[1]).toEqual({ fill: 'none', stroke: '#123456' });
+  expect(nodes[1]?.[1]).toEqual({ fill: '#abcdef', stroke: paint });
+});
 it('shares image downloads and never displays bytes belonging to the previous owner or device', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
@@ -41,7 +69,6 @@ it('shares image downloads and never displays bytes belonging to the previous ow
           resolve = done;
         }),
     );
-    // A remount must paint the image before effects, including during a slow refresh.
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
     try {
       expect(renderToString(<ProjectIcon {...props} />)).toContain(image);
@@ -127,7 +154,6 @@ it('uses persistent Main cachedIconImage and cachedAutoIcon without 60-second re
       `cindy-media://blobs/${'e'.repeat(64)}.png`,
     ]);
 
-    // 2 hours later (> old 60s TTL): remount reuses both cached icons with zero extra IPC/RPC calls.
     await act(async () => root.render(null));
     now.mockReturnValue(baseTime + 2 * 60 * 60_000);
     await act(async () => {
@@ -303,8 +329,6 @@ it.each(['manual', 'automatic'] as const)('revalidates a failed %s file URL once
   }
 });
 
-// Unit: an expired image remains during refresh, but authoritative empty/error must remove it.
-// Mount two real icons; no network, timers, or native image decoder required.
 it.each(['empty', 'denied'] as const)('removes cached images after a %s refresh', async (result) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
@@ -332,5 +356,59 @@ it.each(['empty', 'denied'] as const)('removes cached images after a %s refresh'
   } finally {
     now.mockRestore();
     await act(async () => root.unmount());
+  }
+});
+
+it('rejects non-image icon URIs returned over IPC and falls back to the monogram', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'unsafe-uri' };
+  h.read.mockResolvedValue('javascript:alert(1)');
+  Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectIcon
+          value={`cindy-media://blobs/${'e'.repeat(64)}.png`}
+          projectKey="local:/repo"
+          projectName="Repo"
+          deviceId="pc"
+        />,
+      ),
+    );
+    expect(element.querySelectorAll('img')).toHaveLength(0);
+    expect(element.querySelectorAll('[data-project-monogram]')).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
+it('accepts host-returned base64 PNG icons up to 300,000 decoded bytes (>300,000 data-URL chars)', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'large-host-png' };
+  const largePng = `data:image/png;base64,${'A'.repeat(320_000)}`;
+  h.read.mockResolvedValue(largePng);
+  Object.assign(window, { electronAPI: { hostClientMode: true, deviceLink: { invoke: h.read } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectIcon
+          value={`cindy-media://blobs/${'d'.repeat(64)}.png`}
+          projectKey="local:/repo"
+          projectName="Repo"
+          deviceId="pc"
+        />,
+      ),
+    );
+    expect(element.querySelector('img')?.getAttribute('src')).toBe(largePng);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
   }
 });

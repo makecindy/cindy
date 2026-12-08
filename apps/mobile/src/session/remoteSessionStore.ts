@@ -113,55 +113,27 @@ interface DeviceShard {
 
 export interface RemoteNewMakerWorktreePreference {
   enabled: boolean;
-  /**
-   * 每次 pull / push / 本机显式点击都递增。新建页用它给在途 one-shot pull 做 fence，
-   * 防止较早发出的响应覆盖后来到达的工作端 push 或用户选择。
-   */
   revision: number;
 }
 
 const EMPTY_NEW_MAKER_WORKTREE_PREFERENCE: RemoteNewMakerWorktreePreference =
   Object.freeze({ enabled: false, revision: 0 });
 
-/**
- * 工作端拥有的 New Maker worktree 源分支镜像。null 表示该 device + canonical
- * baseRepo 尚无显式选择；revision 完全采用工作端快照，手机不自行递增。
- */
 export type RemoteNewMakerWorktreeBranchPreference = {
   baseRepo: string;
   sourceBranch: string;
   revision: number;
 } | null;
 
-/**
- * 会话元数据在途写登记(app 级单例):首页乐观写(置顶/归档/删除/重命名)begin 时
- * track、settle 时 release;`sessions:patched` push 应用前经 filterPatch 遮蔽在途
- * 字段,防止同字段旧写的 push 回流把本机更新的乐观意图滚回(review P2)。
- */
 export const sessionPendingWrites = createPendingWriteTracker();
-// List-only previews reuse the existing counted tracker. Raw rows remain available
-// to details and metadata reconciliation until archive is actually confirmed.
 let sessionListRemovalPreviews = createPendingWriteTracker();
 const EMPTY_INBOX_COMPLETE_PREVIEWS: ReadonlySet<string> = new Set();
 let inboxCompletePreviewCounts = new Map<string, number>();
 let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_PREVIEWS;
 
-/**
- * 会话元数据写序守卫与出网队列(app 级单例):首页滑动操作与会话详情页菜单是同一组
- * 元数据写的两个入口,写序状态与同字段串行必须**跨页面共享**(review P1:首页置顶
- * 在退避中,进详情页取消置顶——组件实例级守卫感知不到对方,退避恢复后旧写覆盖新写)。
- */
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
 
-/**
- * 会话元数据写的两个设备 id(首页 / 设备详情 / 会话页菜单 / 协同 Worker 归档共用):
- *  - rpcDeviceId:出网目标,默认取展示用规范 id(re-link 后认领回当前设备);调用方已按
- *    路由连着某台设备(会话页)时传 preferredRpcDeviceId 沿用它;
- *  - shardId:乐观 patch 与失败回滚落的**物理** shard(行真实所在)。re-link 后两者可能
- *    不同:按规范 id 落 shard 会让乐观移行落空、回滚插进另一个 shard 成重复行。
- * 都解析不到时返回 null(调用方按「找不到设备」处理)。
- */
 export function resolveSessionWriteDevices(
   sessionId: string,
   session: Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId'> | null | undefined,
@@ -176,13 +148,8 @@ export function resolveSessionWriteDevices(
 
 export interface RemoteSessionRunStatus {
   isRunning: boolean;
-  /** Local display evidence from maker status / list-active.isTurnRunning only.
-   * Activity's running preview also covers enqueue and cold startup. Keep this
-   * separate from the maker-event boundary used to clear stale turn content. */
   runtimeTurnRunning?: boolean;
-  /** Terminal failure remains sticky until the next run, even after read acknowledgement. */
   hasTerminalError?: boolean;
-  /** Existing maker:event identity, retained locally for live/history error deduplication. */
   terminalError?: { clientId: string; message: string } | null;
   reconnectAttempt: RemoteSessionReconnectAttempt | null;
   sideTaskRunning: boolean;
@@ -193,14 +160,12 @@ export interface RemoteSessionRunStatus {
   generationDurationMs: number;
   generationActive: boolean;
   generationReliable: boolean;
-  /** 电脑端测得的实时速度（Pi 扩展算法）；旧版电脑不发。 */
   tokenSpeed?: TokenSpeedSnapshot;
 }
 
 export type RemoteSessionReconnectAttempt = {
   attempt?: number;
   maxAttempts?: number;
-  /** Legacy counted transport retries have no kind. */
   kind?: 'reconnect' | 'overload' | 'rate-limit' | 'retry';
 };
 
@@ -211,24 +176,13 @@ interface SessionMessageSyncMarker {
 }
 
 export interface SetLatestMessageWindowOptions {
-  /** 读取发起时捕获的详情代际；失焦或重新聚焦后旧响应必须拒写。 */
   authority?: SessionMessageAuthority;
-  /**
-   * 本页**上沿之外服务端还有历史**(满页,或被 device-link 裁过行)。
-   *
-   * 真为真时,早于本页最旧行的缓存段一律不保留 —— 它与本页之间可能隔着从未加载的行,保留就会
-   * 在窗口里留下孤岛(详见 `setLatestMessageWindow` 里的说明与 #1222)。调用方用既有的
-   * `hasMoreOlderMessages` / `shouldKeepOlderMessagesAffordance` 判定即可,不需要自己数。
-   *
-   * 省略时按 false 处理(保持旧行为):调用方拿不到分页元信息时不该因此丢历史。
-   */
   moreBeyondWindow?: boolean;
 }
 
 export interface SessionMessageWriteOptions {
   listMessage?: boolean;
   authority?: SessionMessageAuthority;
-  /** 本行是否携带主机时间域的 createdAt；本地临时卡必须显式关闭。 */
   hostTimeAuthoritative?: boolean;
 }
 
@@ -252,9 +206,6 @@ const EMPTY_SESSION_RUN_STATUS: RemoteSessionRunStatus = Object.freeze({
 });
 
 const shards = new Map<string, DeviceShard>();
-// Per-device list mutation fence. A sessions:list request may start before a live
-// sessions:created/patched push and settle after it; that older whole-list snapshot must
-// never overwrite the newer push. Epochs stay monotonic across account/store resets.
 const deviceSessionListMutationEpochs = new Map<string, number>();
 let deviceSessionListMutationEpochFloor = 0;
 let nextDeviceSessionListMutationEpoch = 0;
@@ -267,57 +218,20 @@ function bumpDeviceSessionListMutationEpoch(deviceId: string): void {
 function readDeviceSessionListMutationEpoch(deviceId: string): number {
   return deviceSessionListMutationEpochs.get(deviceId) ?? deviceSessionListMutationEpochFloor;
 }
-// 工作端拥有的 New Maker worktree 偏好按设备隔离；这里只是不持久化的显示镜像，
-// push 属 sessions topic，无 sessionId。唯一持久副本仍在被控端现有 Cindy 配置里。
 const newMakerWorktreePreferences = new Map<string, RemoteNewMakerWorktreePreference>();
-// deviceId → canonical baseRepo → 工作端权威分支快照。分支与 checkbox 是两份独立镜像；
-// 任一分支 pull / push / write-back 都不得改动 newMakerWorktreePreferences。
+const orcaWorkerActivityHosts = new Set<string>();
 const newMakerWorktreeBranchPreferences = new Map<
   string,
   Map<string, Exclude<RemoteNewMakerWorktreeBranchPreference, null>>
 >();
 const messages = new Map<string, RemoteMessage[]>();
-// Rows a never-opened session received from list pushes. While the mirror holds only these,
-// it is not a loaded window: opening the task still merges the disk cache underneath them.
 const listMessageKeys = new Map<string, Set<string>>();
-// The maker event is broadcast before its async DB create/update completes. Keep the latest
-// plan snapshot briefly in the session mirror so a late initial `messages:created` row cannot
-// overwrite a newer live state with the first stale 0/N snapshot.
 const livePlanSnapshots = new Map<string, Map<string, LivePlanSnapshot>>();
 const pendingInteractions = new Map<string, PendingInteraction[]>();
-// Editing is local to the controller. It must not keep a provider turn alive.
-// Every edited async question keeps its own snapshot; lists are replaced, never mutated, so the cache can compare identity.
 const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
-/**
- * 这个会话的 pending 列表当前是不是**权威**的(来自被控端的一次全量快照)。
- *
- * 空列表有两种来源,消费方光看 `getPendingInteractions()` 分辨不了:
- * - 权威的空:被控端确认所有请求都已回答 / 撤销;
- * - 非权威的空:`markDeviceOffline` / `removeDevice` 按设计清掉了这份投影(它依赖
- *   实时连接),此刻我们其实不知道被控端还在等什么。
- *
- * 凡是「空快照才能做的清理」都必须先问这里,否则短暂离线会被误判成「都处理完了」。
- * 不能退化成看全局 relay status:目标设备 offline 时 relay 仍可能 online(#1493 review)。
- */
 const pendingInteractionsAuthoritative = new Set<string>();
-/**
- * 乐观 resolve 在途抑制集合:交互卡批准 / 拒绝已在本地乐观撤卡、被控端还没有
- * 确认的 requestId。这个窗口里权威流(全量快照 setPendingInteractions / push
- * 重放 applyInteractionRequest)可能把同一张卡重新灌回来造成「闪回」——凡在
- * 集合中的 request 一律过滤。失败复原时由 InteractionPanel 显式移除;成功时
- * 转入 confirmedInteractionDismissals 延长抑制(见下)。
- * key = `${sessionId}\u0000${requestId}`。
- */
 const inFlightInteractionResolves = new Set<string>();
-/**
- * 已确认 dismiss 的延长抑制集合:resolve 成功后**不能立即**解除过滤——在决定
- * 提交前发出、resolve 之后才返回的慢权威读取(syncSession 的 getPendingInteractions,
- * 弱网正是高发场景)仍持有含这张卡的旧快照,直接落地会闪回(codex review P2)。
- * 条目留到「一轮不含该 requestId 的全量快照」到达(被控端已确认移除,自然过期)
- * 才删除;interaction-dismissed push **不**提前回收——push 之后仍可能有更早发出
- * 的在途旧快照晚到(见 applyRemotePush 该分支注释)。
- */
 const confirmedInteractionDismissals = new Set<string>();
 
 type OptimisticInteractionMessageRollback =
@@ -438,9 +352,6 @@ function preserveInFlightOptimisticInteraction(
       ...(incoming.rowid !== undefined ? { rowid: incoming.rowid } : {}),
     };
   }
-  // Keep an optimistic async answer anchored at the tail across the gap between
-  // Host's ask_user update and the matching question-reply:answered: push
-  // (including queued async replies whose user row persists after the current turn).
   if (
     existing.role === 'ask_user'
     && existing.agentMeta?.optimisticAsyncAnswer === true
@@ -469,7 +380,6 @@ function buildResolvedInteractionContent(
 ): Record<string, unknown> {
   const existing = isRecord(existingContent) ? existingContent : {};
   if (kind === 'ask_user_question') {
-    // Same verdict the Host persists: Close sends `{}`, which is a cancel, not an answer.
     const cancelled = isAskUserDecisionCancelled(decision);
     const answers = isRecord(decision.answers) ? decision.answers : {};
     const skippedKeys = cancelled ? undefined : normalizeAskSkippedKeys(decision.skippedKeys);
@@ -673,45 +583,13 @@ function rollbackOptimisticInteractionMessage(sessionId: string, requestId: stri
   return true;
 }
 
-/**
- * revision 化交互(当前只有 plugin_setup)的**决定下限**:本端已经对某个 revision
- * 提交过决定后,该 request 还能接受的最低 revision。
- *
- * 只有一个来源:本端对 revision R 提交过决定(plugin_setup 取消)→ 下限抬到 R+1。
- * R 及更旧的快照正是我决定之前的那批,滤掉才不会在决定生效后把卡带回来
- * (取消成功的 dismiss push 先到、取消前发出的慢快照后到)。
- *
- * 为什么不是「取消后无条件抑制该 requestId」(confirmedInteractionDismissals 那种):
- * 这类决定不是终局 —— 被控端按 `expectedRevision` 裁决,对不上时改为重新体检并推
- * 更高 revision 的新快照。无条件抑制会让那张仍需用户处理的卡永久隐身;下限则天然
- * 放行 R+1 及以后的快照。
- *
- * 下限只升不降,也**不按单轮快照回收**:一旦允许回落,晚到的旧快照就又拿回了覆盖权
- * (#530 review)。条目数等于会话里被取消过的 plugin_setup 请求数(极小),随
- * removeDevice / clear 清理。
- *
- * 注意它只管「成员能不能回来」。快照之间的乱序(没有任何决定,单纯弱网早发晚到)由
- * pickFresherInteraction 就地比较 revision 解决,不走这张表。
- */
 const interactionRevisionFloors = new Map<string, number>();
 
-/**
- * 合法的交互 revision:非负整数,与被控端对 `expectedRevision` 的要求一致
- * (parseGhostSetupInteractionCommand)。负数 / 小数不参与新旧比较与抑制判定,
- * 免得非法快照混进 revision 语义里(#530 review)。
- */
 function interactionRevision(item: PendingInteraction): number | null {
   const revision = item.request.revision;
   return typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 ? revision : null;
 }
 
-/**
- * 同一 request 的两份快照取较新者。
- *
- * dedupe 只按 requestId、后写覆盖,所以一份早发晚到的旧快照会把 UI 从 revision 6
- * 换回 4,用户随后点取消还会发出过期的 expectedRevision(#530 review)。成员关系仍
- * 以权威快照为准,这里只保证**内容不回退**。
- */
 function pickFresherInteraction(
   incoming: PendingInteraction,
   existing: PendingInteraction | undefined,
@@ -719,11 +597,7 @@ function pickFresherInteraction(
   if (!existing) return incoming;
   const incomingRevision = interactionRevision(incoming);
   const existingRevision = interactionRevision(existing);
-  // 手上那份不带 revision(非 revision 化交互)→ 沿用既有的后写覆盖语义。
   if (existingRevision === null) return incoming;
-  // 手上那份已进入 revision 语义,而来的一份连 revision 都没有(旧被控端 / 非法
-  // 快照)→ 它没有资格覆盖:否则同样会把内容换回旧版本,并让取消发出过期的
-  // expectedRevision(#530 review)。
   if (incomingRevision === null) return existing;
   return incomingRevision < existingRevision ? existing : incoming;
 }
@@ -736,8 +610,6 @@ function isInteractionResolveSuppressed(sessionId: string, item: PendingInteract
   const floor = interactionRevisionFloors.get(key);
   if (floor === undefined) return false;
   const revision = interactionRevision(item);
-  // revision 缺失(旧被控端 / 非法快照)时保守过滤:这个 request 已经进入 revision
-  // 语义,一份连 revision 都没有的快照没有资格把它带回来。
   return revision === null || revision < floor;
 }
 
@@ -750,15 +622,7 @@ function interactionsByRequestId(list: readonly PendingInteraction[]): Map<strin
   return byId;
 }
 const inputProjections = new Map<string, InputProjection>();
-/**
- * 新建任务第一帧标题预览。权威行在自动起名写库前仍是 New Maker；入队成功后
- * pendingLocalCreation 必须清掉才能解禁，所以预览不能绑在那根标上。权威标题
- * 一旦离开哨兵（智能标题或用户改名）就让位。
- */
 const pendingTitlePreview = new Map<string, string>();
-// Projection queries can resolve after a newer push or terminal boundary. Keep
-// a monotonic per-session authority epoch so late snapshots cannot overwrite
-// current queue / continuation state (mirrors Desktop makerChatStore).
 const inputProjectionAuthorityEpochs = new Map<string, number>();
 let nextInputProjectionAuthorityEpoch = 0;
 let inputProjectionAuthorityEpochFloor = 0;
@@ -770,80 +634,20 @@ const INPUT_PROJECTION_REMOTE_EVIDENCE_LIMIT = 256;
 const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
 const sessionRunning = new Map<string, boolean>();
 const sessionRunStatus = new Map<string, RemoteSessionRunStatus>();
-// Pushes can precede the first task list. Keep their provenance until list
-// reconciliation can decide whether they belong to the selected task row.
 const sessionRuntimeSources = new Map<string, string>();
 const sessionInteractionSources = new Map<string, string>();
-// `maker:list-active` snapshots race live maker pushes during reconnect hydration. A snapshot
-// may clear an older transient reconnect attempt, but must not erase a newer retry event that
-// arrived after the request started.
 const sessionMakerActivityEpochs = new Map<string, number>();
-// Authoritative turn start/stop transitions (`maker:status`, `done`, terminal
-// `error`, terminal activity). Kept distinct from broad activity/stream pushes
-// so a mid-fetch `session-activity(running)` or `tool_use` does not discard a
-// reconnect snapshot that proves `isTurnRunning: true`.
 const sessionTurnBoundaryEpochs = new Map<string, number>();
 let makerActivityEpoch = 0;
 const sessionMessageSyncMarkers = new Map<string, SessionMessageSyncMarker>();
-/**
- * 每会话「已验证连续覆盖区间」:`[since, until]`(闭区间,ISO createdAt)内的**所有**服务端行都在
- * 窗口里 —— 中间没有服务端有、本地没加载的行。缺省(未登记)= 未知,窗口不被信任为连续。
- *
- * 为什么需要它:`setLatestMessageWindow` 判断"要不要保留早于本页的旧段"时,只有两种旧段
- *  - **来源不明的缓存**(冷开 hydrate 的那页):与本页的关系无从确认,本页上沿之外还有服务端历史
- *    时必须丢弃,否则窗口留下孤岛(#1222);
- *  - **已验证连续的历史**(整窗替换的那一页、用户一路「加载更早」翻出来的、以及订阅未断时收到的
- *    实时 push):与本页确实相接。把它一并丢掉会让用户正在看的历史和滚动锚点凭空消失,而且自动
- *    补齐也不会拉回(裁完窗口里已经没有内部跳变可发现了)——#1210 review 实测到的回归。
- * 区间就是区分这两者的那条线:旧行落在 `[since, until]` 内、**且本页最旧行不晚于 `until`**
- * (两段首尾相接)时才保留。
- *
- * 为什么不能只记下界:下界断言的是"从它到**窗口最新端**连续",而"窗口最新端"会被断流期间漏收的
- * 行悄悄作废 —— 旧窗 1–80,断线漏收 81–200,重连后先到一条 push 201,再收到最新页 122–201:
- * 窗口最新端已经跳到 201,下界仍指着 1,旧结论于是给"1–80 + 122–201"这个孤岛背了书。把上界显式
- * 记下来,这类"接不上"就是一次比较(#1210 review)。
- *
- * `liveTailTrusted`:自 `until` 建立以来实时推送链路没断过 —— 只有这时新到的 push 才能把 `until`
- * 往后推(订阅内的推送是顺序且完整的)。它由**权威页落库那一刻订阅是否已 ACK**决定:屏幕侧的
- * `openAndSubscribe` 与 `startFocusedTopicSubscription` 都是 `void subscribe(...)`,刻意不等 ACK
- * (订阅只管之后的推送,不该挡数据读),所以页比订阅先到是常态 —— 这个空窗里被控端写下的行既不会
- * 进这一页、也不会被推过来,之后一条 push 就会把 `until` 抬过它们,而等尾部涨过一页后最新页已不含
- * 那几行,事实自检也发现不了(#1210 review)。反过来重连补齐路径(`rehydrate`)是 `await subscribe`
- * 之后才拉页的,所以那条路径拿到的是可信尾部。
- * 断流(socket 掉线、退后台释放 session 订阅、离开会话取消订阅)一律清掉信任位与 ACK 记录:之后
- * 收到的 push 与 `until` 之间可能漏了任意多行,不能续算。区间本身保留 —— 断流不会让断流前已验证
- * 的那段失效。信任位只能由「ACK 之后落库的权威页」重新点亮(ACK 本身不行:ACK 之前的空窗里可能
- * 已经漏了行,只有新的权威页能重新确定尾部)。
- *
- * 建立 / 扩展点(都对应"服务端一次给出的连续段"或"订阅内的顺序推送"):整窗替换 `setMessages`、
- * 最新窗口 `setLatestMessageWindow`、「加载更早」`mergeEarlierMessages`、实时 push `appendMessage`。
- * 冷开 hydrate 与空洞补齐 `mergeMessages` 刻意不登记:前者来源不明;后者补的是窗口内部的洞,补完
- * 要算准新区间得先确认窗口里没有别的洞——而这正是补齐本身在解决的问题(保守不动的代价是补回来
- * 的段可能在下一次满页同步时被丢弃,下次打开会重新补,方向上是安全的那一侧)。
- * 清空 / rewind / 会话回收一律删除(重置为未知),下次最新窗口同步会重建。被控端提示漏推
- * (`resyncRequired`)只收缩到下界那一点(见 `narrowWindowCoverageToStart`):行没有被改写,只是
- * `until` 不再可信。最新页接不上时,同步方先沿 before 补读到上界再提交(`bridgeLatestMessagePage`),
- * 接上的旧段得以保留;补读不到才按未知处置。
- *
- * 事实自检:最新页若在 `[since, until]` 内带来窗口没有的行,说明旧结论已被服务端事实推翻(桌面侧
- * 改写历史、迟到落库等),当次按"未知"处置,见 `joinableWindowCoverage`。
- */
 type SessionWindowCoverage = {
-  /** 区间下界(含)。 */
   since: string;
-  /** 区间上界(含)。 */
   until: string;
-  /** 见上:实时推送链路自 `until` 建立以来未断过,`until` 可被新 push 续推。 */
   liveTailTrusted: boolean;
 };
 const sessionWindowCoverage = new Map<string, SessionWindowCoverage>();
-/**
- * 远端已 ACK「该会话实时流」订阅(topic `session:<id>`)的会话集合。只用来决定新落库的权威页能否
- * 把尾部标成可信(见 `liveTailTrusted`);由 device-link 的订阅 ACK / 释放两侧记账。
- */
 const sessionLiveStreamAcked = new Set<string>();
 
-/** 取一批行里最旧的 createdAt(空列表 → undefined)。 */
 function oldestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   let oldest: string | undefined;
   for (const item of list) {
@@ -853,7 +657,6 @@ function oldestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   return oldest;
 }
 
-/** 取一批行里最新的 createdAt(空列表 → undefined)。 */
 function newestCreatedAt(list: readonly RemoteMessage[]): string | undefined {
   let newest: string | undefined;
   for (const item of list) {
@@ -867,27 +670,16 @@ function forgetWindowCoverage(sessionId: string): void {
   sessionWindowCoverage.delete(sessionId);
 }
 
-/**
- * 被控端提示漏推(`resyncRequired`):订阅内的推送不再完整,`until` 可能已被漏推之后的 push 越过空洞
- * 往后推,区间内部不能再信。但区间下界那一行确实来自权威页,只保留这一点 —— 下一次最新窗口同步
- * 必须补读到 `since`、用权威页重新覆盖整段后才能相接(见 `latestMessageWindowNeedsBridge`),
- * 补读不到时与整段遗忘相同。整段遗忘会让满页同步直接丢掉用户正在看的旧历史。
- */
 function narrowWindowCoverageToStart(sessionId: string): void {
   const current = sessionWindowCoverage.get(sessionId);
   if (!current) return;
   sessionWindowCoverage.set(sessionId, { since: current.since, until: current.since, liveTailTrusted: false });
 }
 
-/**
- * 这一页落库时尾部是否可信:订阅已 ACK → 之后的行会被推过来,`until` 可由 push 续推;订阅还没
- * ACK(页比订阅先到,屏幕侧的常态)→ 空窗里被控端写下的行既不在这一页、也不会被推来,尾部不可信。
- */
 function liveTailTrustedForPage(sessionId: string): boolean {
   return sessionLiveStreamAcked.has(sessionId);
 }
 
-/** 整窗替换:窗口就是这一页,区间即这一页 —— 不与旧结论求并(旧内容已经不在窗口里了)。 */
 function coverReplacedWindow(sessionId: string, list: readonly RemoteMessage[]): void {
   const since = oldestCreatedAt(list);
   const until = newestCreatedAt(list);
@@ -902,13 +694,6 @@ function coverReplacedWindow(sessionId: string, list: readonly RemoteMessage[]):
   });
 }
 
-/**
- * 最新页对账后登记:本页自身是连续段。`joined` 是本次**实际采纳**的旧结论(与本页首尾相接、
- * 因此其覆盖的旧段被保留),undefined 表示旧段没被采纳、区间收敛到本页。
- *
- * 保留判据与这里必须用同一个 `joined`:否则"保留了旧段却不声明覆盖它"(下次同步照丢)或"声明了
- * 覆盖却已经把它丢掉"(凭空背书出一个孤岛)两个方向都会让区间与窗口对不上。
- */
 function coverLatestPage(
   sessionId: string,
   pageOldest: string,
@@ -917,7 +702,6 @@ function coverLatestPage(
 ): void {
   const since = joined && joined.since.localeCompare(pageOldest) < 0 ? joined.since : pageOldest;
   const until = joined && joined.until.localeCompare(pageNewest) > 0 ? joined.until : pageNewest;
-  // 采纳的旧结论若已经是可信尾部(它的 until 就是本次上界),沿用它;否则由本页落库时的 ACK 状态决定。
   const inheritsTrustedTail = joined?.liveTailTrusted === true
     && joined.until.localeCompare(pageNewest) >= 0;
   sessionWindowCoverage.set(sessionId, {
@@ -927,17 +711,9 @@ function coverLatestPage(
   });
 }
 
-/**
- * 「加载更早」:沿 `before` 从窗口最旧端连续取的一页,把下界前移。
- *
- * 还没有任何结论时(冷开 hydrate 的窗口上翻),这一页只能证明"从它到它接上的那一行"连续 ——
- * `joinsAt` 就是合并前窗口的最旧行;窗口更上面的部分来源仍然不明,上界不能顺手抬到窗口最新端。
- */
 function coverEarlierPage(sessionId: string, pageOldest: string, joinsAt: string | undefined): void {
   const current = sessionWindowCoverage.get(sessionId);
   if (current) {
-    // A page before an unverified cache island cannot bridge that island to a
-    // newer verified window. Only extend coverage through an anchor inside it.
     if (!joinsAt || joinsAt.localeCompare(current.since) < 0
       || joinsAt.localeCompare(current.until) > 0) return;
     if (pageOldest.localeCompare(current.since) < 0) {
@@ -949,22 +725,15 @@ function coverEarlierPage(sessionId: string, pageOldest: string, joinsAt: string
   sessionWindowCoverage.set(sessionId, { since: pageOldest, until: joinsAt, liveTailTrusted: false });
 }
 
-/** 订阅内到达的实时 push:顺序且完整,可把上界往后推。 */
 function coverLiveRow(sessionId: string, message: RemoteMessage): void {
   const current = sessionWindowCoverage.get(sessionId);
   if (!current || !current.liveTailTrusted) return;
-  // 本地系统卡(/learn、/context 等)没有服务端对应行:用它推上界等于凭空声明"服务端到这一刻的
-  // 行都在窗口里"。
   if (messageKey(message).startsWith('mobile-system-')) return;
   const createdAt = message.createdAt;
   if (!createdAt || createdAt.localeCompare(current.until) <= 0) return;
   sessionWindowCoverage.set(sessionId, { ...current, until: createdAt });
 }
 
-/**
- * 实时推送链路中断:ACK 记录作废,上界也不再能被 push 续算(见 `liveTailTrusted`)。区间本身保留。
- * 省略 sessionId = 全部会话(socket 掉线影响所有订阅)。
- */
 function noteLiveStreamInterrupted(sessionId?: string): void {
   if (sessionId !== undefined) {
     sessionLiveStreamAcked.delete(sessionId);
@@ -982,10 +751,6 @@ function noteLiveStreamInterrupted(sessionId?: string): void {
   }
 }
 
-/**
- * 取本次可采纳的旧结论:必须与本页首尾相接(本页最旧行不晚于上界),且没有被本页的事实推翻
- * (本页在区间内带来了窗口里没有的行)。任一不成立 → undefined,按"未知"处置。
- */
 function joinableWindowCoverage(
   sessionId: string,
   existingIndex: MessageIdentityIndex,
@@ -1004,45 +769,19 @@ function joinableWindowCoverage(
   }
   return coverage;
 }
-// Per-session live sub-agent task state, decoded from `agent_task_update` events (live-only,
-// never persisted — see @cindy/maker-shared/agent-task). Keyed taskId/parentToolUseId → update.
 const sessionTaskUpdates = new Map<string, ReadonlyMap<string, AgentTaskUpdate>>();
-// `maker:event` reaches the control phone before the desktop's async DB write completes.
-// Keep one temporary assistant row per session and reconcile it with the persisted row by
-// clientId/persistId when the database push arrives.
 const streamingAssistantClientIds = new Map<string, string>();
-// Identities known to be separate from the current anonymous stream: rows present
-// at its start, plus persisted rows kept separate from it. Retain until it resolves.
 const generatedStreamPriorIdentities = new Map<string, Set<string>>();
-// Existing provider item identity can link a legacy delta without persistId to
-// its final. null means the anonymous batch did not establish one identity.
 const generatedStreamAgentIdentities = new Map<string, {
   agentMessageId: string;
   source: string | null;
   deviceId: string | undefined;
 } | null>();
-// The same persisted streaming identity can be replayed by a stale transport after
-// re-link. Track the transport currently assembling that identity so a device switch
-// replaces the stale live text instead of concatenating two transports into one row.
 const streamingAssistantDeviceIds = new Map<string, Map<string, string>>();
 const pendingLiveAssistantClientIds = new Map<string, Set<string>>();
-// 首个 live 行可能早于 getSession / listMessages 到达。此时只能暂用手机时间，待第一份
-// 主机时间水位到达后重锚；否则快手机时钟会让短且无 persistId 的旧 live 行长期占据尾部。
-// value 记录这条 provisional 回复首次关联到的 userSendAt；重连期间 desktop 若已推进到
-// 下一轮，旧回复不能被新轮 user 行认领。null 表示 live 行早于任何 session 元数据到达，
-// 首份 userSendAt 会在 recomputeSessions 中完成一次性绑定，之后不再随新轮次前移；若
-// null 身份先经历软离线，则禁止用重连后的“首份”元数据绑定，因为它可能已经是下一轮。
 type PendingHostAnchorIdentity = {
   bindOnMetadata: boolean;
-  /** Transports that have produced this provisional identity. */
   deviceIds: ReadonlySet<string>;
-  /**
-   * Local maker-turn cohort used only while host session metadata is unavailable.
-   * Distinct assistant rows emitted by one running turn share this id, so the first
-   * authoritative user row can consume the whole reply block without claiming rows
-   * from a later turn. Once sendAt is known it remains as the stronger pre-metadata
-   * grouping key; identities created with host metadata use sendAt directly.
-   */
   unboundRoundId: number | null;
   sendAt: string | null;
 };
@@ -1059,7 +798,6 @@ const VISIBLE_DETAIL_TEXT_DELTA_BATCH_INTERVAL_MS = 32;
 const BACKGROUND_TEXT_DELTA_BATCH_INTERVAL_MS = 96;
 const DEVICE_LINK_TRUNCATED_FLAG = '__deviceLinkTruncated';
 const pendingTextDeltaBatches = new Map<string, {
-  /** Keep deltas as chunks; joining once per flush avoids O(n²) string copies. */
   chunks: string[];
   persistId?: string;
   deviceId?: string;
@@ -1106,20 +844,11 @@ function clearStreamingAssistantState(sessionId: string): boolean {
   return clientIdChanged || deviceIdChanged;
 }
 
-// 目标模式状态镜像:null = 已确认无 goal(get-status 拉过 / push 清除);缺项 = 尚未拉取。
 const sessionGoalStatus = new Map<string, MobileGoalStatusPayload | null>();
-// maker `status` 事件驱动的权威 turn 边界(与 sessionRunning 分开):sessionRunning 还会被
-// activity 推送 / 活跃快照置 true,重连或 activity 先到时会污染 false→true 的 turn-start 检测,
-// 导致 stale taskUpdates 清理被跳过。孤儿 agent_task 卡的渲染 gate 与 turn-start 清理都只认
-// 这份边界,构成闭环:孤儿只在 maker turn 运行中渲染,而 maker turn start 必然先清 stale。
 const sessionMakerTurnRunning = new Map<string, boolean>();
 const sessionDeviceIndex = new Map<string, string>();
-// 已收到历史脏信号且缓存消息仍在的会话。token 让多个历史读取者各自观察每次失效,
-// 检测到自身 sessionId 被加入时调 load() 触发整窗刷新(含 error 行),避免先清空导致空白帧。
 const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
-// A whole-list read after app start or a reconnect reseed may follow a gap in live pushes.
-// Listeners read changed tasks ahead; ordinary list refreshes while pushes flow do not fire.
 const sessionListRefreshListeners = new Set<(deviceId: string, sessionId?: string) => void>();
 const sessionRemovalListeners = new Set<(deviceId: string, sessionId: string) => void>();
 const sessionListRefreshArmed = new Set<string>();
@@ -1167,7 +896,6 @@ const messageListBudgetStatsCache = new WeakMap<
 >();
 const sessionLastAccessOrder = new Map<string, number>();
 let nextSessionAccessOrder = 0;
-/** 用户打开过详情的任务；定时任务进入此集合后按普通任务驻留。 */
 const sessionsOpenedInDetail = new Set<string>();
 const messageStructureTokens = new WeakMap<readonly RemoteMessage[], object>();
 const messageStructureChangedIndexes = new WeakMap<
@@ -1267,7 +995,6 @@ function inheritMessageListBudgetStats(
   if (!before || !after) return;
   const beforeIntrinsic = isIntrinsicMessageWindowProtectedRow(before);
   const afterIntrinsic = isIntrinsicMessageWindowProtectedRow(after);
-  // Removing the only intrinsic protected row requires a fresh list scan to prove none remain.
   if (beforeIntrinsic && !afterIntrinsic) return;
   messageListBudgetStatsCache.set(next, {
     bytes: cached.bytes - estimateMessageBytes(before) + estimateMessageBytes(after),
@@ -1310,14 +1037,6 @@ function touchSessionAccess(sessionId: string): void {
   sessionLastAccessOrder.set(sessionId, ++nextSessionAccessOrder);
 }
 
-/**
- * Budget accounting runs on every regular-session sweep.  Do not serialize the
- * whole payload here: streaming rows replace their object on every flush, so a
- * stringify would allocate a second copy of every large tool result and make
- * the accounting pass itself a noticeable GC source.  This intentionally
- * conservative walk counts primitive payloads and container overhead without
- * materializing a large temporary string.
- */
 function estimateValueBytes(value: unknown, maxBytes = MESSAGE_BYTES_ESTIMATE_LIMIT): number {
   type ContainerFrame =
     | { kind: 'array'; value: readonly unknown[]; nextIndex: number }
@@ -1329,12 +1048,8 @@ function estimateValueBytes(value: unknown, maxBytes = MESSAGE_BYTES_ESTIMATE_LI
   let bytes = 0;
   let current: unknown = value;
 
-  // Walk one child at a time instead of recursively visiting or pushing an
-  // entire container. Deep payloads cannot overflow the JS stack, and large
-  // arrays do not create a second array-sized work queue just for accounting.
   while (true) {
     if (current == null) {
-      // null/undefined carry no payload bytes beyond their container slot.
     } else if (typeof current === 'string') {
       bytes += current.length * 2;
     } else if (typeof current === 'number' || typeof current === 'boolean') {
@@ -1413,10 +1128,6 @@ function isMessageWindowProtectedRow(sessionId: string, message: RemoteMessage):
   return message.role === 'user' && !message.id;
 }
 
-/**
- * 软窗口：不可重取的本地/在途行全部保留，剩余额度给最新服务端行。保护行较多时
- * 允许略超上限，数据安全优先于精确条数。
- */
 function trimMessageWindow(
   sessionId: string,
   list: readonly RemoteMessage[],
@@ -1467,8 +1178,6 @@ function messageWriteAllowed(
     sessionMessageLifecycle.isVisible(sessionId)
     || sessionMessageLifecycle.hasLocalWork(sessionId)
   ) return true;
-  // schedule 从未打开时也不能被全局 push 灌入正文；regular 在详情离场后同样
-  // 拒绝旧订阅/流式 flush，未曾打开的普通任务仍保留既有全局镜像行为。
   if (retentionForSession(sessionId) === 'schedule') return false;
   return !sessionMessageLifecycle.hasEntered(sessionId);
 }
@@ -1479,7 +1188,6 @@ function listMessageWriteAllowed(sessionId: string, deviceId?: string): boolean 
     && retentionForSession(sessionId) === 'regular';
 }
 
-/** Match live state to the same selected host as the merged task row. */
 function sessionStateWriteAllowed(sessionId: string, deviceId?: string): boolean {
   const indexedDeviceId = sessionDeviceIndex.get(sessionId);
   return !deviceId || !indexedDeviceId || indexedDeviceId === deviceId
@@ -1513,7 +1221,7 @@ function acceptSessionStateSource(
   sources: Map<string, string>,
 ): boolean {
   if (!sessionStateWriteAllowed(sessionId, deviceId)) return false;
-  if (!deviceId) return true; // Local optimistic updates retain their remote provenance.
+  if (!deviceId) return true;
   const previous = sources.get(sessionId);
   if (previous && previous !== deviceId && !(sessionDeviceIndex.has(sessionId)
     && sessionStateWriteAllowed(sessionId, previous))) {
@@ -1539,7 +1247,6 @@ function clearSessionMessageCache(sessionId: string, deviceId?: string): void {
   void replaceCachedSessionMessages(resolvedDeviceId, sessionId, []).catch(() => undefined);
 }
 
-/** Track list-only rows within the current window; budget/retention trims drop their keys. */
 function retainListMessageKeys(sessionId: string, added: string): void {
   const present = new Set((messages.get(sessionId) ?? []).map(messageKey));
   const keys = new Set([...(listMessageKeys.get(sessionId) ?? []), added].filter((key) => present.has(key)));
@@ -1603,8 +1310,6 @@ function removeSessionRuntimeState(sessionId: string): void {
   sessionsOpenedInDetail.delete(sessionId);
   sessionDeviceIndex.delete(sessionId);
   dropPendingTitlePreview(sessionId);
-  // revision 下限按会话回收:它不参与单轮快照回收(那会把覆盖权还给晚到的
-  // 旧快照),所以只能在会话本身消失时清,保持有界。
   const sessionPrefix = interactionResolveKey(sessionId, '');
   for (const key of interactionRevisionFloors.keys()) {
     if (key.startsWith(sessionPrefix)) interactionRevisionFloors.delete(key);
@@ -1711,13 +1416,8 @@ function releaseSessionDetailProjections(sessionId: string): boolean {
   let changed = livePlanSnapshots.delete(sessionId);
   changed = sessionTaskUpdates.delete(sessionId) || changed;
   changed = sessionParkedTaskUpdates.delete(sessionId) || changed;
-  // Goal status is queried when the context sheet opens; retaining a full
-  // status payload for every backgrounded task only keeps detail-only data
-  // alive and can show stale state after a long absence.
   changed = sessionGoalStatus.delete(sessionId) || changed;
   changed = inputProjections.delete(sessionId) || changed;
-  // 即使投影已经为空也要抬升 authority：离场/LRU 前启动的慢查询不能在下一次
-  // 打开同一任务后把旧 pending queue 或 continuation owner 写回来。
   bumpInputProjectionAuthorityEpoch(sessionId);
   return changed;
 }
@@ -1766,8 +1466,6 @@ function enforceRegularMessageBudget(): boolean {
       totalCount <= REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET
       && totalBytes <= REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET
     ) break;
-    // LRU 是整窗淘汰；只要含无服务端副本/尚未落库的保护行，就跳过整个会话。
-    // 标志来自消息数组缓存与 pending identity，不再为每次流式文本重复扫描整窗。
     if (candidate.hasProtectedRows) continue;
     if (!messages.delete(candidate.sessionId)) continue;
     listMessageKeys.delete(candidate.sessionId);
@@ -1779,18 +1477,10 @@ function enforceRegularMessageBudget(): boolean {
     totalCount -= candidate.count;
     totalBytes -= candidate.bytes;
     changed = true;
-    // 这里只淘汰内存，不删除磁盘缓存。重开仍可乐观 hydrate 最新窗口。
   }
   return changed;
 }
 
-/**
- * A regular task nobody is looking at still receives list pushes while it runs,
- * and running tasks are exempt from the global LRU budget. Without a per-task
- * cap that window grows for as long as the app stays alive, and every push
- * copies and re-sorts all of it. Keep only the latest page; reopening the task
- * re-syncs from the host like any other trimmed window.
- */
 function hiddenRegularWindowOverCap(sessionId: string, list: readonly RemoteMessage[]): boolean {
   return list.length > MESSAGE_PAGE_SIZE
     && retentionForSession(sessionId) === 'regular'
@@ -1815,13 +1505,8 @@ function applyMessageWriteRetention(sessionId: string): void {
 }
 
 let mergedSessions: RemoteSession[] = [];
-/** Raw mirrors stay available to transport/reconciliation; UI hooks consume this filtered view. */
 let visibleSessions: RemoteSession[] = [];
-// Retention and live-row anchoring run for every message write. Looking up each
-// cached window in the full list makes bulk hydration approach cubic work.
 const mergedSessionById = new Map<string, RemoteSession>();
-// List-only projection. Detail consumers keep reading mergedSessions, including
-// live usage. Usage pushes must not rebuild Home's grouping/localization tree.
 let homeSessions: RemoteSession[] = [];
 const SESSION_USAGE_FIELDS = new Set([
   'totalMoney',
@@ -1831,8 +1516,6 @@ const SESSION_USAGE_FIELDS = new Set([
   'contextTokens',
   'contextWindow',
 ]);
-// These fields cannot change shard ownership, visibility, retention, or unpin reseed.
-// Updating only the patched session avoids rebuilding the full merged list across all hosts.
 const SESSION_METADATA_FIELDS = new Set([
   ...SESSION_USAGE_FIELDS,
   'title',
@@ -1916,21 +1599,13 @@ subscribeMobileOfflineInboxIntents(() => {
 });
 let messageVersion = 0;
 let storeVersion = 0;
-// A single remote snapshot often updates both the session shard and its
-// activity projection. Keep the writes synchronous, but notify subscribers
-// once after the snapshot is complete so the home screen does not render the
-// same device twice in one turn.
 let emitBatchDepth = 0;
 let emitBatchPending = false;
-// A running task pushes `sessions:activity` for every step (about once a second per task, in
-// bursts when several run). Its state is written at once; subscribers are told within this
-// window, or sooner when anything else emits. Phase changes that need the user still emit now.
 const RUNNING_ACTIVITY_EMIT_WINDOW_MS = 200;
 let runningActivityEmitTimer: ReturnType<typeof setTimeout> | null = null;
 
 type LiveRowCreatedAtAnchor = {
   createdAt: string | undefined;
-  /** 会话列表快照可能早于本次发送，只能临时钳制；消息水位才可完成重锚。 */
   provisional: boolean;
 };
 
@@ -1953,8 +1628,6 @@ function liveRowCreatedAtAnchor(sessionId: string): LiveRowCreatedAtAnchor {
       : undefined;
     return {
       createdAt: newerUserSendAt ?? messageWatermark,
-      // user 尾行只有在没有更晚的 session.userSendAt 时才可认作本轮问题；否则它
-      // 属于旧轮次，当前 user push 仍在途。assistant / tool 尾行同样只能提供临时时间锚。
       provisional: newerUserSendAt !== undefined || latestAuthoritativeMessage?.role !== 'user',
     };
   }
@@ -1993,18 +1666,11 @@ function userMessageCanConsumePendingLiveReply(
 ): boolean {
   if (message.role !== 'user') return false;
   const userSendAt = latestUserSendAt(sessionId);
-  // Before session metadata arrives, preserve the existing realtime ordering semantics.
-  // Once a send marker exists, an older delayed push normally belongs to a previous round.
-  // The exception is an unbound reply frozen by an offline transition: only an older user
-  // row can identify that reply's original round after reconnect metadata has moved ahead.
   return !userSendAt
     || message.createdAt.localeCompare(userSendAt) >= 0
     || hasOfflineUnboundPendingHostAnchor(sessionId);
 }
 
-// 当前权威设备列表(由首页从设备列表 API reconcile 后注入)。每次重算会话时基于它 + 当前 shards(stale 侧)
-// 重建身份索引,用于给会话算展示用 canonicalDeviceId(把 re-link 后残留 stale shard 认领回当前设备);
-// 为 null 时不归一,安全退化。
 export interface RemoteDeviceDirectoryEntry {
   deviceId: string;
   name: string;
@@ -2159,12 +1825,6 @@ function recomputeSessions(): void {
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
   sessionDeviceIndex.clear();
-  // 跨 shard 去重 + 设备身份归一化。re-link 后同一 session.id 可能同时存在于 stale / current 两个 shard;
-  // 保留「物理 deviceId 是当前已知设备」的那条(current shard 优先,它路由正确且是真身),都不是已知设备
-  // 时保留先遇到的。canonicalDeviceId 写展示用规范 id(认领回当前设备),deviceLinkDeviceId 保物理不动。
-  // sessionDeviceIndex 记保留条的物理 shard —— applySessionPatch / 活动推送按真实来源设备路由。
-  // 每次重算都基于当前设备列表 + 当前 shards(stale 侧)重建身份索引:认领要求当前设备侧名字唯一 + stale 侧
-  // 同名也唯一(避免把两台同名旧机并到一台当前设备),placeholder 名(unknown / no)不参与匹配。
   const identity = deviceList
     ? buildDeviceIdentity(deviceList, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
     : null;
@@ -2176,7 +1836,6 @@ function recomputeSessions(): void {
     const known = identity ? identity.knownDeviceIds.has(shard.deviceId) : false;
     for (const session of shard.sessions) {
       const existing = byId.get(session.id);
-      // 已有记录时,只有「当前 shard 已知、而已存条来自未知 shard」才覆盖(current 顶掉 stale);否则保留先到。
       if (existing && !(known && !existing.known)) continue;
       byId.set(session.id, {
         session: session.canonicalDeviceId === canonicalDeviceId ? session : { ...session, canonicalDeviceId },
@@ -2185,12 +1844,6 @@ function recomputeSessions(): void {
       });
     }
   }
-  // 引用调和:与上一轮 mergedSessions 逐会话浅比较,内容未变的保留旧对象引用。
-  // 每次重算若无脑换新引用(尤其身份归一化分支的 {...session, canonicalDeviceId} 会给
-  // 所有会话铸新对象),首页/设备详情页会话行的 memo 全部失效——一次 store 更新 =
-  // 全列表重渲染;桌面端活跃期 push 高频触发重算,渲染队列滚雪球把 JS 线程打满
-  // 10~90s(2026-07-18 风暴 trace 实锤,React DevTools 逐行供词:item.session
-  // "referentially unequal but deeply equal, consider memoization")。
   const prevById = new Map(mergedSessions.map((s) => [s.id, s]));
   const next: RemoteSession[] = [];
   for (const { session, physicalDeviceId } of byId.values()) {
@@ -2204,10 +1857,6 @@ function recomputeSessions(): void {
   for (const sessionId of [...sessionLiveActivity.keys()]) {
     if (!sessionDeviceIndex.has(sessionId)) deleteSessionLiveActivity(sessionId);
   }
-  // 预览不因列表短暂缺席回收:旧 sessions:list 可能在远端建会话前发出、入队成功后才回来。
-  // 权威标题落地、明确失败撤回、归档/删除、设备移除、clear() 才会丢掉。
-  // 数组级同样调和:全部元素引用与序都未变时保留旧数组引用——useRemoteSessions 的
-  // useSyncExternalStore 快照经 Object.is 即可短路,消费屏对无关 emit 零重渲染。
   const sessionsChanged = !sameElementRefs(mergedSessions, next);
   if (sessionsChanged) mergedSessions = next;
   reconcileVisibleSessions();
@@ -2220,8 +1869,6 @@ function recomputeSessions(): void {
       }
     }
   }
-  // Usage-only patches bypass this projection and cannot change Home fields.
-  // Reuse the list comparison above to skip its scan and allocations entirely.
   if (sessionsChanged) reconcileHomeSessions();
   let liveRowsReanchored = false;
   for (const session of mergedSessions) {
@@ -2233,8 +1880,6 @@ function recomputeSessions(): void {
     ) || liveRowsReanchored;
     const nextRetention = retentionForSession(session.id);
     if (nextRetention !== 'schedule' || previousRetention.get(session.id) === 'schedule') continue;
-    // source 晚到后立即切断旧缓存路径。旧 hydrate / debounce 回调还会在提交前
-    // 二次检查 retention；这里的串行删除负责收掉已经开始的旧写。
     clearSessionMessageCache(session.id, session.deviceLinkDeviceId);
     const current = messages.get(session.id);
     if (!current) continue;
@@ -2253,7 +1898,6 @@ function recomputeSessions(): void {
   emit();
 }
 
-/** 数组元素引用逐位相等(长度 + Object.is)。 */
 function sameElementRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -2262,8 +1906,6 @@ function sameElementRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   return true;
 }
 
-// Ordinary task-list snapshots do not describe these detail-only conversations.
-// Share the omission rule with reconciliation: absence from Home is not deletion.
 function isDetailOnlySession(session: RemoteSession): boolean {
   return session.source === 'side-chat' || (session.source === 'bot' && !isTeammateTask(session));
 }
@@ -2292,8 +1934,6 @@ function isDraftSentinelTitle(title: string | undefined): boolean {
 function applyPendingTitlePreview(session: RemoteSession): RemoteSession {
   const preview = pendingTitlePreview.get(session.id);
   if (!preview) return session;
-  // 分片里可能已经是乐观原文(合成行),也可能仍是哨兵。只有权威标题变成
-  // 另一串(智能标题 / 用户改名)才让位;不能把「分片 == 预览」当成终态丢掉。
   if (isDraftSentinelTitle(session.title) || session.title === preview) {
     return session.title === preview ? session : { ...session, title: preview };
   }
@@ -2301,11 +1941,6 @@ function applyPendingTitlePreview(session: RemoteSession): RemoteSession {
   return session;
 }
 
-/**
- * 老 Desktop 的 SQLite session 快照不包含 main 内存里的 pending Agent intent / runtime
- * projection。全量列表 / getSession 对账只能刷新它实际携带的字段，不能顺手抹掉已由 push /
- * 权威查询写入的运行时镜像；新 Desktop 显式携带这些字段时仍优先（包括 null）。
- */
 function preserveSessionRuntimeFields(
   fresh: RemoteSession,
   local: RemoteSession | undefined,
@@ -2401,7 +2036,6 @@ function completeLivePlanSnapshotOnDone(
   return true;
 }
 
-/** End any pre-compaction streaming rows without changing the overall running turn. */
 function finishMessageStreamingAtCompactBoundary(message: RemoteMessage): RemoteMessage {
   let agentMeta = message.agentMeta;
   let content = message.content;
@@ -2417,7 +2051,6 @@ function finishMessageStreamingAtCompactBoundary(message: RemoteMessage): Remote
   return changed ? { ...message, agentMeta, content } : message;
 }
 
-/** Apply a repeated Codex plan snapshot to the one persisted tool row used by desktop. */
 interface LivePlanToolUseResult {
   handled: boolean;
   changed: boolean;
@@ -2460,11 +2093,6 @@ function applyLivePlanToolUseMessage(
   return { handled: true, changed: true };
 }
 
-/**
- * 同 key 消息合并时优先保留内容完整的一侧:被控端结果帧超限会把历史行内容截成
- * 占位串并打 agentMeta.remoteContentTruncated 标记(device-link dispatch),这种
- * 截断行不能覆盖已通过实时 push 拿到的完整内容;反向(完整行到达)照常覆盖。
- */
 function preferCompleteMessage(existing: RemoteMessage | undefined, incoming: RemoteMessage): RemoteMessage {
   if (!existing) return incoming;
   const incomingTruncated = incoming.agentMeta?.remoteContentTruncated === true;
@@ -2487,8 +2115,6 @@ function preferCompleteMessage(existing: RemoteMessage | undefined, incoming: Re
     }
   }
   if (existingTruncated) return content === incoming.content ? incoming : { ...incoming, content };
-  // Keep the complete payload, but do not throw away newer authoritative metadata
-  // (for example an Agent/Task terminal state patched after the original push).
   return {
     ...existing,
     content,
@@ -2521,13 +2147,6 @@ function findMessageMergeKey(byKey: ReadonlyMap<string, RemoteMessage>, target: 
   return null;
 }
 
-/**
- * 「这一行在不在那一批里」的线性判据。`messageKey` 是常态路径;单独的 id / clientId 集合保留
- * clientId→id 迁移那一档,不必退回 O(n×m) 嵌套扫描。
- *
- * 交集探测(`messageWindowsOverlap`)与覆盖区间的事实自检(`joinableWindowCoverage`)问的是同一件
- * 事,共用这一份索引 —— 两处各写一遍迟早会在迁移档上分叉。
- */
 type MessageIdentityIndex = {
   keys: Set<string>;
   ids: Set<string>;
@@ -2604,8 +2223,6 @@ function rememberPendingHostAnchorLiveAssistantClientId(
           activePendingHostAnchorRoundIds.set(sessionId, resolvedRoundId);
         }
       } else {
-        // Older producers may omit maker status boundaries. Preserve their historical
-        // one-row-per-user fallback instead of grouping unrelated unbound replies.
         resolvedRoundId = ++nextPendingHostAnchorRoundId;
       }
     }
@@ -2708,15 +2325,10 @@ function reanchorPendingLiveAssistantRows(
   sessionId: string,
   hostCreatedAtWatermark: string | undefined,
   options: {
-    /** 快照默认只临时重锚；实时消息或已匹配最新 userSendAt 的窗口才可消费身份。 */
     consumePending?: boolean;
-    /** user 行与 live 回复同戳时，明确把回复放在触发它的 user 行之后。 */
     afterMessage?: RemoteMessage;
-    /** 权威窗口可一次带回多轮 user；从窗口尾部向前与 pending 回复按序一对一配对。 */
     afterMessages?: readonly RemoteMessage[];
-    /** 权威窗口已覆盖到会话起点；否则最旧 user 可能已被窗口上沿截断。 */
     afterMessagesStartIsComplete?: boolean;
-    /** 已知本轮发送标记时，实时 user push 也只认领最新的 pending 回复。 */
     pairPendingFromEnd?: boolean;
   } = {},
 ): boolean {
@@ -2811,14 +2423,7 @@ function reanchorPendingLiveAssistantRows(
     && orderedOfflineUnboundRoundGroups.reduce((count, rows) => count + rows.length, 0)
       === pendingRows.length
     && reconnectWindowUsers.length > 0;
-  // A bounded latest window represents the newest user rows, so pair it with the
-  // newest pending replies. Realtime pushes do the same once the latest send marker
-  // is known, except delayed users restoring multiple offline-unbound rounds: those
-  // must consume the oldest eligible cohort first to preserve arrival order.
   if (pairsPendingFromEnd && pairsOfflineUnboundWindowInOrder) {
-    // A reconnect window can deliver several delayed users in one authoritative page.
-    // Pair only when that page accounts for every offline cohort; a truncated latest
-    // suffix cannot prove whether its first user belongs to the oldest pending round.
     if (
       options.afterMessagesStartIsComplete === true
       && reconnectWindowUsers.length === orderedOfflineUnboundRoundGroups.length
@@ -2864,9 +2469,6 @@ function reanchorPendingLiveAssistantRows(
       pairs.push({ pendingRow: pendingRows[index], afterMessage: afterMessages[index] });
     }
   }
-  // A single realtime/latest-window user row identifies one send round. All live
-  // assistant blocks carrying that non-null send marker belong after the same user;
-  // move them as one ordered block instead of consuming only the last block.
   if (afterMessages.length === 1 && pairs.length === 1) {
     const groupedIdentity = pairs[0].pendingRow.identity;
     if (groupedIdentity.unboundRoundId !== null || groupedIdentity.sendAt !== null) {
@@ -3009,11 +2611,6 @@ function generatedFallbackMatchesPersistedMessage(
   const liveText = contentToPreview(fallback.content);
   const persistedText = contentToPreview(persisted.content);
   if (!liveText || !persistedText) return false;
-  // A short common prefix is not enough evidence: a delayed row from an older
-  // assistant block can easily start with the same token (for example `Sure`).
-  // Only let a persisted row retire a generated fallback when the DB row is an
-  // authoritative continuation with enough accumulated text to make the prefix
-  // unambiguous. Never replace a longer live row with a shorter persisted prefix.
   return liveText.length >= GENERATED_FALLBACK_MIN_PREFIX_LENGTH
     && persistedText.startsWith(liveText);
 }
@@ -3109,14 +2706,10 @@ function upsertMessage(
   sessionId: string,
   message: RemoteMessage,
   options: {
-    /** Caller already resolved this exact identity in the current message array. */
     knownIndex?: number;
     retirePendingAssistantIdentityOnEqual?: boolean;
-    /** An older final with no proven link must not retire an anonymous new stream. */
     preserveGeneratedStreamingFallback?: boolean;
-    /** A streaming text replacement changes row content but not list structure or identities. */
     preserveStructureOnReplace?: boolean;
-    /** Streaming replacement preserves the already sorted message order. */
     preserveOrderOnReplace?: boolean;
   } = {},
 ): boolean {
@@ -3149,8 +2742,6 @@ function upsertMessage(
       && !preservesGeneratedStream
       && generatedFallbackMatchesPersistedMessage(existing[fallbackIndex], message)
     ) {
-      // A producer without persistId creates a temporary mobile-stream-* row. The
-      // matching DB create is authoritative even though its id cannot match that row.
       const next = existing.slice();
       next[fallbackIndex] = message;
       messages.set(sessionId, normalizeMessages(next));
@@ -3162,7 +2753,6 @@ function upsertMessage(
   }
   if (isPersistedAssistantMessage(message)
     && isGeneratedStreamingClientId(streamingAssistantClientIds.get(sessionId))) {
-    // This row did not merge with the live fallback. Keep that separation on replay.
     excludeFromGeneratedStream(sessionId, message.id, message.clientId);
     preservesGeneratedStream = true;
   }
@@ -3207,9 +2797,6 @@ function upsertMessage(
   const base = clearOptimisticAsyncAnswerForReply(existing, replacement) ?? existing;
   const next = base.slice();
   next[index] = replacement;
-  // A live delta only changes content/metadata; sorting the whole window on
-  // every 32 ms flush needlessly allocates and scans all rows.  Callers that
-  // replace an authoritative row keep the historical normalization path.
   const committed = options.preserveOrderOnReplace ? next : normalizeMessages(next);
   if (options.preserveStructureOnReplace) inheritMessageStructure(existing, committed, index);
   if (options.preserveOrderOnReplace) {
@@ -3252,8 +2839,6 @@ function applyRemoteTextEvent(
   const changed = mergeRemoteTextEvent(sessionId, event, persistId, deviceId);
   const list = messages.get(sessionId);
   if (list && list !== previous) {
-    // Cache provenance with the extracted text, not with a lingering streaming
-    // pointer. Any later session metadata makes this live preview yield to Host.
     messagePreviewCache.set(list, {
       preview: buildSessionMessagePreviewIndex([sessionId], () => list).get(sessionId),
       liveSession: sessionById(sessionId),
@@ -3271,8 +2856,6 @@ function mergeRemoteTextEvent(
   const data = isRecord(event.data) ? event.data : null;
   const text = typeof data?.text === 'string' ? data.text : '';
   const isFinal = data?.isFinal === true;
-  // Legacy hosts already send isFullText on final events. Keep their existing
-  // reconciliation semantics; only the new in-flight snapshot replaces text.
   const snapshot = readRemoteTextSnapshot(event);
   if (snapshot?.truncated) return false;
   const isFullText = snapshot !== undefined;
@@ -3306,8 +2889,6 @@ function mergeRemoteTextEvent(
 
   const previousStreamingClientId = streamingAssistantClientIds.get(sessionId);
   const normalizedPersistId = persistId?.trim();
-  // A completed older item may deliver its full text after a newer stream has
-  // started. Its exact row owns this correction, not the current stream pointer.
   const priorIdentities = generatedStreamPriorIdentities.get(sessionId);
   const finalReusesExistingItem = isFinal && data?.isFullText === true && normalizedPersistId
     && (priorIdentities?.has(normalizedPersistId) === true
@@ -3319,9 +2900,6 @@ function mergeRemoteTextEvent(
     && previousStreamingClientId !== normalizedPersistId
     ? previousStreamingClientId
     : undefined;
-  // A DB/history arrival alone cannot identify an anonymous stream. A final
-  // carrying the same provider item from the same transport can, even when the
-  // text is short or the authoritative final corrects it to a different prefix.
   const hasGeneratedStream = isGeneratedStreamingClientId(previousStreamingClientId);
   const agentMessageId = data ? readString(data, 'agentMessageId') : null;
   const source = readString(event, 'source');
@@ -3363,7 +2941,6 @@ function mergeRemoteTextEvent(
   const matchedExistingIsPersisted = matchedExisting !== undefined
     && !matchedExistingIsPending
     && isPersistedAssistantMessage(matchedExisting);
-  // A DB row is stronger than an earlier subscription snapshot still in flight.
   if (isFullText && matchedExistingIsPersisted) return clientIdResolution.changed;
   const rejectsNonAuthoritativeTransportReplay = deviceId !== undefined
     && authoritativeDeviceId !== undefined
@@ -3400,9 +2977,6 @@ function mergeRemoteTextEvent(
     hasDeviceLinkTruncationMarker(event) || hasDeviceLinkTruncationMarker(data)
   );
   if (isFinal && !existing) {
-    // Device-clock stamp on a brand-new live row: anchor it to the newest known message,
-    // or to host-domain session activity when the message window is still empty. Otherwise
-    // an ahead device clock can dominate the first later host-persisted row.
     const hostCreatedAtAnchor = liveRowCreatedAtAnchor(sessionId);
     const createdAt = clampLiveRowCreatedAt(
       new Date().toISOString(),
@@ -3479,8 +3053,6 @@ function mergeRemoteTextEvent(
   const hostAnchorIdentity = existing
     ? pendingHostAnchorIdentity(sessionId, existing.id, existing.clientId, clientId)
     : resetHostAnchorIdentity;
-  // A subscription snapshot knows the block's real host time. An earlier
-  // provisional row may be anchored to old history, so repair its position too.
   const changesCreatedAt = snapshotCreatedAt !== undefined && snapshotCreatedAt !== existing?.createdAt;
   const changed = upsertMessage(sessionId, {
     id: existing?.id ?? clientId,
@@ -3490,9 +3062,6 @@ function mergeRemoteTextEvent(
     content: nextText,
     toolUseId: null,
     agentMeta: nextMeta,
-    // Existing rows keep their already-stamped createdAt unchanged (it may already be a
-    // clamped value from the first delta). Only a brand-new row's fresh device-clock stamp
-    // needs the clamp — see clampLiveRowCreatedAt doc comment in messagePaging.ts.
     createdAt: snapshotCreatedAt ?? existing?.createdAt ?? clampLiveRowCreatedAt(
       new Date().toISOString(),
       hostCreatedAtAnchor?.createdAt,
@@ -3515,18 +3084,12 @@ function mergeRemoteTextEvent(
     rememberPendingLiveAssistantClientId(sessionId, clientId);
   }
   if (snapshotCreatedAt) {
-    // An identical snapshot can make upsert a no-op. Its authoritative time
-    // still retires any provisional anchor, without retiring the live identity.
     const anchors = pendingHostAnchorLiveAssistantClientIds.get(sessionId);
     for (const id of [existing?.id, existing?.clientId, clientId]) {
       if (id) anchors?.delete(id);
     }
     if (anchors?.size === 0) pendingHostAnchorLiveAssistantClientIds.delete(sessionId);
   }
-  // upsertMessage intentionally clears pending reconciliation identities when it
-  // replaces an assistant row. A live delta/final is not host-authoritative, so
-  // carry the provisional anchor forward until metadata or a persisted row lands.
-  // Even an unchanged replay can add a second transport owner for the same identity.
   if (needsHostAnchor) {
     rememberPendingHostAnchorLiveAssistantClientId(
       sessionId,
@@ -3715,9 +3278,6 @@ function finalizeRemoteStreamingMessages(
   const next = existing.map((message) => {
     if (message.role !== 'assistant' || message.agentMeta?.isStreaming !== true) return message;
     changed = true;
-    // Match desktop persistence semantics: metadata already observed on the
-    // streaming block wins, while metadata carried only by the boundary event
-    // fills missing fields (parentUuid/uuid are needed for rewind/fork).
     const mergedMeta = boundaryAgentMeta
       ? { ...boundaryAgentMeta, ...(message.agentMeta ?? {}) }
       : message.agentMeta;
@@ -3737,23 +3297,9 @@ function bumpMessageVersion(sessionId?: string): void {
   else pendingMessagePreviewSessionIds.add(sessionId);
 }
 
-// turn start 时暂存的 running codex collab worker 条目:map key → update。核心不变量是
-// 「孤儿卡只渲染当前 maker turn 边界打开之后到达的 update(post-boundary evidence)」——
-// 错过终态推送的 stale running 与活 worker 在数据上不可区分,任何按新鲜度/宽限的近似都
-// 留有重放窗口。暂存条目不出现在 getSessionTaskUpdates(不渲染、inline 也不吃,inline 卡
-// 状态由持久化的 tool_use/tool_result 自行推断);边界后收到同任务的新 update 即被召回参
-// 与 merge(保住 title/description 等历史字段);到下一次 turn start 仍未被召回的直接丢弃
-// (跨两个边界无任何存活证据)。live-only,随 removeDevice / clear 一起清。
 const sessionParkedTaskUpdates = new Map<string, Map<string, AgentTaskUpdate>>();
 
-// maker turn 边界 false→true 时的清扫:每个 turn 的 live task 状态从零开始。claude
-// Task/Agent 子代理不跨 turn,残留即 stale,直接清;终态条目的 spawn tool_use / tool_result
-// 已持久化,inline 渲染可接管,直接清;running codex collab worker(跑在独立会话、跨 turn
-// 存活,update 推到主会话事件流——codex 的 agent_task_update 只由 collab:* 工具产生,见
-// codex translator 的 handleCollabAgentToolCall)挪进暂存区等待 post-boundary 存活证据,
-// 活 worker 的下一条 update 会立即召回它,卡片仅在边界到该条 update 之间短暂缺席。
 function sweepStaleTaskUpdates(sessionId: string): boolean {
-  // 上一轮暂存的条目到此作废:跨两个边界都没有等到任何新 update,判死。
   sessionParkedTaskUpdates.delete(sessionId);
   const map = sessionTaskUpdates.get(sessionId);
   if (!map || map.size === 0) return false;
@@ -3766,8 +3312,6 @@ function sweepStaleTaskUpdates(sessionId: string): boolean {
   return true;
 }
 
-// 暂存召回:边界后到达的 update 是同任务仍存活的证据。把暂存里按 alias 匹配的历史条目
-// 取回并入 prevMap,让 applyAgentTaskUpdateEvent 的 merge 吃到历史字段;未匹配的留在暂存。
 function recallParkedTaskUpdates(
   sessionId: string,
   data: unknown,
@@ -3789,18 +3333,10 @@ function recallParkedTaskUpdates(
   return recalled ?? prevMap;
 }
 
-/**
- * `markDeviceOffline` / `markDevicesOffline` 共用的清扫主体:逐台执行离线清理,
- * 返回是否有任何投影变化。调用方负责决定 emit 一次(批量)还是逐台 emit。
- */
 function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   let changed = false;
   const idSet = new Set(deviceIds);
   if (idSet.size === 0) return false;
-  // A first text delta can still be waiting in the 32ms batch before any session
-  // metadata/index exists. Flush batches from this transport first so they create a
-  // device-owned host anchor, then freeze that identity before reconnect metadata can
-  // bind it to a newer send round.
   for (const [sessionId, batch] of [...pendingTextDeltaBatches]) {
     if (batch.deviceId === undefined || !idSet.has(batch.deviceId)) continue;
     changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
@@ -3816,7 +3352,6 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
     changed = livePlanSnapshots.delete(sessionId) || changed;
     changed = pendingRefreshSessions.delete(sessionId) || changed;
     changed = deletePendingInteractionState(sessionId) || changed;
-    // 投影没了,这份(空)列表就不再权威:重连拿到全量快照前不许据此做清理。
     changed = pendingInteractionsAuthoritative.delete(sessionId) || changed;
     changed = invalidateInputProjectionForOffline(sessionId) || changed;
     bumpInputProjectionAuthorityEpoch(sessionId);
@@ -3828,16 +3363,8 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
     changed = sessionTurnBoundaryEpochs.delete(sessionId) || changed;
     changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
     changed = clearStreamingAssistantPointer(sessionId) || changed;
-    // The message window survives a soft offline transition, so both pending
-    // identities must survive too: one protects the live row during latest-window
-    // reconciliation, and the other lets a reconnecting authoritative user row
-    // restore question → reply order. Persisted reconciliation, explicit window
-    // invalidation, or actual device removal will retire them.
     changed = freezeUnboundPendingHostAnchorsForOffline(sessionId, indexedDeviceId) || changed;
     changed = writeMakerTurnRunning(sessionId, false) || changed;
-    // Soft offline keeps history. Keep its known terminal identity too: reconnect
-    // restores the error projection without replaying the terminal maker event.
-    // The next running transition or session/device removal still retires it.
     const terminalError = readSessionRunStatus(sessionId).terminalError;
     changed = writeSessionRunStatus(sessionId, terminalError
       ? { ...EMPTY_SESSION_RUN_STATUS, hasTerminalError: true, terminalError }
@@ -3865,22 +3392,15 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   messageStateChanged = releaseSessionDetailProjections(sessionId) || messageStateChanged;
   sessionMessageLifecycle.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
-  // Clear legacy raw cache on both archive and delete so reopening an archived
-  // task after history-views-v1 is cleared never falls back to stale raw rows.
   clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
 }
 
 export const remoteSessionStore = {
-  /** Coalesce notifications for one logically atomic remote snapshot. */
   batch<T>(work: () => T): T {
     return batch(work);
   },
 
-  /**
-   * 新建任务第一帧标题预览。只盖哨兵,权威标题一旦离开哨兵就让位。
-   * 失败撤回走 {@link clearPendingTitlePreview}。
-   */
   setPendingTitlePreview(sessionId: string, title: string): void {
     const next = title.trim();
     if (!sessionId || !next) return;
@@ -3895,17 +3415,10 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  /**
-   * 读当前权威设备身份列表(setDeviceIdentity 注入的那份;未注入过为空)。
-   * 会话页抽屉等在首页之外调 buildMobileHomePresentation 时传入,保证展示归一化
-   * (canonicalDeviceId 认领)与首页/本 store 同一口径——不传 devices 的空列表会把
-   * store 已算好的规范 id 覆盖成仅凭会话内嵌名字推出的弱结果(re-link 后路由错设备)。
-   */
   getDeviceIdentity(): readonly { deviceId: string; name: string }[] {
     return deviceList ?? EMPTY_DEVICE_IDENTITY;
   },
 
-  /** Live device directory with online/self flags and authoritative status; null until populated. */
   getDeviceDirectory(): RemoteDeviceDirectorySnapshot | null {
     return deviceDirectory;
   },
@@ -3926,7 +3439,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /** Apply a confirmed account-level deletion to the current directory. */
   removeDeviceFromDirectory(deviceId: string): void {
     if (!deviceDirectory?.devices.some((device) => device.deviceId === deviceId)) return;
     deviceDirectory = {
@@ -3990,10 +3502,6 @@ export const remoteSessionStore = {
     return left;
   },
 
-  /**
-   * rewind 等远端权威改写后，目标详情已不再拥有可证明正确的连续窗口。
-   * 清内存与磁盘预览并登记一次刷新；页面可见时立即 load，隐藏时下次打开再拉。
-   */
   invalidateSessionMessageWindow(sessionId: string, deviceId?: string): void {
     const removedDraft = protectedQuestions.delete(sessionId);
     visibleInteractionCache.delete(sessionId);
@@ -4075,8 +3583,6 @@ export const remoteSessionStore = {
     return true;
   },
 
-  // 注入当前权威设备列表(首页从 /api/device-link/devices reconcile 后调用),用于设备身份归一化。
-  // 仅在身份索引实际变化时重算,避免每次设备列表引用变动都刷新全部会话。
   setDeviceIdentity(devices: readonly { deviceId: string; name: string }[]): void {
     if (deviceListsEqual(deviceList, devices)) return;
     deviceList = devices.map((d) => ({ deviceId: d.deviceId, name: d.name }));
@@ -4098,12 +3604,6 @@ export const remoteSessionStore = {
         localById.get(session.id),
       ));
     }
-    // 在途乐观创建行保护:pendingLocalCreation 行由 newSessionCreation 管线负责生命
-    // 周期(enqueue 落定清标 / 失败撤行),全量列表对账不能越权处置——(a) 比被控端
-    // 建成更早发出的旧列表不含该 id,直接替换会让刚进入的会话从列表消失;(b) 建成后
-    // enqueue 落定前的新列表含该 id 但无标,直接替换会提前解开禁发通道。缓存 hydrate
-    // 白名单不含此标(mobileHomeListCache.coerceCachedSession),标只存在于本进程内存,
-    // 不会出现「无管线接管的孤儿标」。
     const pendingRows = existing?.sessions.filter((s) => s.pendingLocalCreation === true) ?? [];
     if (pendingRows.length > 0) {
       const pendingIds = new Set(pendingRows.map((s) => s.id));
@@ -4112,11 +3612,6 @@ export const remoteSessionStore = {
       const missingRows = pendingRows.filter((s) => !nextIds.has(s.id));
       if (missingRows.length > 0) nextSessions = [...missingRows, ...nextSessions];
     }
-    // 在途元数据写保护(review P1):重连触发的全量对账 / reseed 拉到的可能是被控端
-    // 尚未处理本机写的旧快照,整表替换不得冲掉乐观意图——
-    //  - 行仍在本地:在途字段用本地当前值覆盖快照值(其余字段照常吃快照);
-    //  - 行已被本地乐观移出(归档/删除在途):不随旧快照复活,终态由该写的结局负责
-    //    (失败回滚 upsert 插回 + reseed;成功后新快照自然无此行)。
     nextSessions = nextSessions.flatMap((s) => {
       const pendingFields = sessionPendingWrites.pendingFields(s.id);
       if (pendingFields.length === 0) return [s];
@@ -4126,8 +3621,6 @@ export const remoteSessionStore = {
       for (const field of pendingFields) {
         const localValue = (local as unknown as Record<string, unknown>)[field];
         overlay[field] = localValue;
-        // overlay 藏起的权威快照值与 push 遮蔽同样可能是外部并发更新:差异留痕,
-        // 由对应写的结局 consume 后 reseed 收敛(review P2)。
         sessionPendingWrites.noteMaskedValue(
           s.id,
           field,
@@ -4137,15 +3630,10 @@ export const remoteSessionStore = {
       }
       return [{ ...s, ...overlay } as RemoteSession];
     });
-    // 对称保护(review P2):restore 在途把行乐观加回了当前列表,旧快照(被控端未
-    // 处理该写)不含它——status 在途且本地有行、快照缺失时保留本地行,终态由该写
-    // 的结局负责(成功后新快照自然包含;失败回滚还原 status,applySessionPatch 会
-    // 把行移出)。其它字段在途的缺失行照常吃快照删除(外部删除是权威)。
     {
       const snapshotIds = new Set(nextSessions.map((s) => s.id));
       const pendingStatusRows = (existing?.sessions ?? []).filter((row) =>
         !snapshotIds.has(row.id) && (sessionPendingWrites.pendingFields(row.id).includes('status')
-          // These details are deliberately omitted from the host's ordinary task list.
           || (isDetailOnlySession(row) && (row.status === 'active' || row.status === 'archived'))));
       if (pendingStatusRows.length > 0) nextSessions = [...pendingStatusRows, ...nextSessions];
     }
@@ -4160,9 +3648,6 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  // 单条详情/发件箱恢复不代表整份首页列表已经加载。首轮列表尚未到达时，缓存可以
-  // 补齐缺失行，但已有行始终优先。收到列表或列表变更后不再种入旧快照（含权威空列表、
-  // 归档/删除与设备移除），复用现有列表刷新记录和 mutation fence。
   hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
     if (!deviceId || rawSessions.length === 0 || sessionListRefreshSeen.has(deviceId)
       || deviceSessionListMutationEpochs.has(deviceId)) return;
@@ -4175,9 +3660,6 @@ export const remoteSessionStore = {
     shards.set(deviceId, {
       deviceId,
       deviceName: currentDeviceName,
-      // cacheSeeded 打标:缓存行字段经瘦身/截断(240 字符),只能撑首屏渲染与跳转,
-      // 不能作为发送参数;会话页据此在 fresh 元数据到达前禁发(codex review R15)。
-      // fresh 路径(setDeviceSessions / upsertDeviceSession)用服务器新对象,天然无标自净。
       sessions: [...(existing?.sessions ?? []), ...missing.map((s) =>
         stamp({ ...s, cacheSeeded: true }, deviceId, currentDeviceName))],
     });
@@ -4188,11 +3670,6 @@ export const remoteSessionStore = {
     let stamped = stamp(rawSession, deviceId, deviceName);
     const shard = shards.get(deviceId);
     const existing = shard?.sessions.find((s) => s.id === rawSession.id);
-    // 在途元数据写保护(与 setDeviceSessions 同口径):单条读回(会话页 getSession、资源页、
-    // 发件箱回包)可能是被控端尚未处理本机写的旧值——
-    //  - 行已被本地乐观移出且 status 在途(归档/删除):不插回,终态由该写的结局负责;
-    //  - 行仍在本地:在途字段用本地当前值覆盖,差异留痕由该写的结局 consume 后 reseed。
-    // 写失败的整行回滚必须先 release 自己的在途登记再 upsert,否则会被这里当成旧读回挡掉。
     const pendingFields = sessionPendingWrites.pendingFields(rawSession.id);
     if (pendingFields.length > 0) {
       if (!existing) {
@@ -4253,7 +3730,6 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  /** Hide only the list projection; release never restores an old metadata snapshot. */
   beginSessionListRemovalPreview(sessionId: string): () => void {
     const release = sessionListRemovalPreviews.track(sessionId, ['status']);
     const refresh = () => {
@@ -4265,11 +3741,6 @@ export const remoteSessionStore = {
     return () => { release(); refresh(); };
   },
 
-  /**
-   * Optimistically hide a task only from the Inbox pending section while Done settles
-   * (e.g. pinned / active-automation / Orca lead rows that do not archive immediately).
-   * Pinned and other sections keep the task intact; releasing on failure restores it cleanly.
-   */
   beginInboxCompletePreview(sessionId: string): () => void {
     const counts = inboxCompletePreviewCounts;
     counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1);
@@ -4295,7 +3766,6 @@ export const remoteSessionStore = {
     return inboxCompletePreviewIdsSnapshot;
   },
 
-  /** Clear local completed/error attention once explicit mark-read succeeds without racing newer events. */
   clearSessionAttentionIfUnchanged(
     sessionId: string,
     expected: RemoteSessionLiveActivity | null | undefined,
@@ -4312,8 +3782,6 @@ export const remoteSessionStore = {
   },
 
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
-    // Local optimistic removals must fence a late startup cache just like remote pushes,
-    // even when the removed row has not reached this shard yet.
     if (patch.status === 'deleted' || patch.status === 'archived') bumpDeviceSessionListMutationEpoch(deviceId);
     const shard = shards.get(deviceId);
     const idx = shard?.sessions.findIndex((s) => s.id === sessionId) ?? -1;
@@ -4321,8 +3789,6 @@ export const remoteSessionStore = {
       if (patch.status === 'deleted' || patch.status === 'archived') {
         sessionRemovalListeners.forEach(listener => listener(deviceId, sessionId));
       }
-      // Separate host-owned lists can include children never opened in this mirror.
-      // Terminal changes invalidate those lists just as unseen creations do.
       if (patch.status === 'active' || patch.status === 'deleted' || patch.status === 'archived') {
         reseedHandlers.get(deviceId)?.forEach((handler) => handler());
       }
@@ -4343,8 +3809,6 @@ export const remoteSessionStore = {
       if (remoteSessionEqual(shard.sessions[idx], patched)) return;
       shard.sessions = shard.sessions.map((s) => (s.id === sessionId ? patched : s));
       if (Object.keys(patch).every((key) => SESSION_USAGE_FIELDS.has(key))) {
-        // Usage cannot change routing, retention, previews, grouping or unread.
-        // Preserve the canonical shard winner and notify detail selectors only.
         if (sessionDeviceIndex.get(sessionId) === deviceId) {
           mergedSessions = mergedSessions.map((session) => {
             if (session.id !== sessionId) return session;
@@ -4404,9 +3868,6 @@ export const remoteSessionStore = {
     const textFlushed = flushPendingTextDelta(sessionId);
     const next = normalizeWindowForRetention(sessionId, normalizeMessages(list));
     const projectionSettled = settleInputProjectionFromMessages(sessionId, next);
-    // 记账在相等早退**之前**:这一页是服务端一次给出的连续段,它带来的连续性结论与"窗口内容有没有
-    // 变"无关。冷开缓存恰好与服务端最新页逐行相同时(常态)若被早退跳过,这次权威响应就白来了 ——
-    // 之后会话涨过一页、再遇一次满页重连刷新,本可保留的历史会被当成来源不明全丢(#1210 review)。
     coverReplacedWindow(sessionId, next);
     if (next.length === 0) clearSessionMessageCache(sessionId);
     if (remoteMessageListsEqual(messages.get(sessionId) ?? emptyMessages, next)) {
@@ -4419,14 +3880,11 @@ export const remoteSessionStore = {
     emit();
   },
 
-  // 乐观 hydrate:仅当该会话当前还没有任何消息时,用本地缓存(冷开预览)种入。
-  // 「if empty」是关键不变量——fresh 数据若已先到则不覆盖;fresh 之后到也会按 messageKey 对账替换。
   hydrateMessagesIfEmpty(
     sessionId: string,
     list: readonly RemoteMessage[],
     options: SessionMessageWriteOptions = {},
   ): void {
-    // schedule 从不读取长期完整消息缓存，即使当前详情可见也不例外。
     if (retentionForSession(sessionId) === 'schedule') return;
     if (!messageWriteAllowed(sessionId, options.authority)) return;
     const textFlushed = flushPendingTextDelta(sessionId);
@@ -4454,12 +3912,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /**
-   * 这一页最新窗口是否值得先往前补读：满页、窗口里有已验证连续段，但本页最旧行晚于该段上界 ——
-   * 直接提交时 `joinableWindowCoverage` 判不相接，`setLatestMessageWindow` 会丢掉整段旧历史。
-   * 补读到本页最旧行不晚于上界后就能相接（区间内的事实自检仍由提交时判定）。schedule 窗口本就
-   * 按条数裁剪，不补读。
-   */
   latestMessageWindowNeedsBridge(
     sessionId: string,
     list: readonly RemoteMessage[],
@@ -4484,12 +3936,7 @@ export const remoteSessionStore = {
     const latestWindow = normalizeWindowForRetention(sessionId, normalizeMessages(list));
     const projectionSettled = settleInputProjectionFromMessages(sessionId, latestWindow);
     if (latestWindow.length === 0) {
-      // 空窗口仍需保留本地系统卡(mobile-system-*):新会话首条消息发出后服务端
-      // 消息列表可能仍为空,下一次 setLatestMessageWindow 传空数组不能把刚追加的
-      // 本地卡擦掉。
       const existing = messages.get(sessionId) ?? [];
-      // A live assistant row is not yet represented in the DB window. Do not erase it
-      // while the persistence push is still in flight.
       if (hasLiveAssistantMessage(sessionId)) {
         if (textFlushed || projectionSettled) emit();
         return false;
@@ -4497,7 +3944,6 @@ export const remoteSessionStore = {
       const preserved = existing.filter((item) => messageKey(item).startsWith('mobile-system-'));
       const next = preserved.length > 0 ? preserved : [];
       if (!remoteMessageListsEqual(existing, next)) {
-        // 服务端行被清空(只余本地卡):旧覆盖区间连同它背书的那些行一起没了,不能留着背书。
         forgetWindowCoverage(sessionId);
         messages.set(sessionId, next);
         applyMessageWriteRetention(sessionId);
@@ -4514,16 +3960,9 @@ export const remoteSessionStore = {
     const latestNewestCreatedAt = latestWindow[latestWindow.length - 1].createdAt;
     const currentCoverage = sessionWindowCoverage.get(sessionId);
     if (currentCoverage && latestNewestCreatedAt.localeCompare(currentCoverage.since) < 0) {
-      // Concurrent latest reads (detail + reconnect) can finish in reverse order.
-      // An entirely older page cannot describe the current tail. Joining it to
-      // retained newer rows, then trusting live pushes, would certify the gap.
-      // Rewind/clear invalidates coverage explicitly, so it does not use this path.
       if (textFlushed || projectionSettled) emit();
       return false;
     }
-    // A triggering user row must be inserted before its live assistant reply is
-    // tied to the same host timestamp. Other authoritative tail rows keep the
-    // existing live-before-persisted arrival order when their timestamps tie.
     const latestTailMessage = latestWindow[latestWindow.length - 1];
     const latestTailIsUser = latestTailMessage.role === 'user';
     const latestSendAt = latestUserSendAt(sessionId);
@@ -4532,9 +3971,6 @@ export const remoteSessionStore = {
       && latestSendAt !== undefined
       && !latestTailMatchesSend;
     const reanchorAfterMerge = latestTailIsUser && !latestTailIsKnownStaleUser;
-    // A latest-window request may have started before the current send. Only a user tail
-    // at/after the session's send marker may move or finish this pending identity; an older
-    // user tail belongs to a previous round and leaves the current reply untouched.
     const consumeReanchorAfterMerge = reanchorAfterMerge && latestTailMatchesSend;
     const reanchorAfterMessages = consumeReanchorAfterMerge
       ? latestWindow.filter((message) => message.role === 'user')
@@ -4550,37 +3986,9 @@ export const remoteSessionStore = {
     const existingIdentityIndex = buildMessageIdentityIndex(existing);
     const hasOverlap = latestWindow.some((item) => messageIdentityIndexHas(existingIdentityIndex, item));
     const byKey = new Map<string, RemoteMessage>();
-    // 截断保护的比较基准必须覆盖全部 existing 行:下面的循环只把窗口外(更新/更旧)
-    // 的行 seed 进 byKey,窗口内重叠的完整行若不在基准里,payload 超限的窗口刷新
-    // (remoteContentTruncated)会拿 undefined 比较而照样覆盖它们。
     const existingByKey = new Map(existing.map((item) => [messageKey(item), item] as const));
 
-    // A latest-page sync is authoritative for the tail of the conversation.
-    // Only keep older cached pages when they overlap that page; otherwise stale
-    // old windows can be rendered as if they were adjacent to fresh pushes.
-    //
-    // 「有交集」这个判据不足以保证**连续**:交集只说明两段有共同的行,不排除更早那一段与本页
-    // 之间还隔着服务端仍有、本地从未加载的行。于是窗口会留下"首段 + 尾段"的孤岛,中间几百行
-    // 缺失(手机端实测:整场会话的 6 轮对话在界面上凭空消失)。
-    //
-    // `moreBeyondWindow` 是调用方给的结构信号:本页是满页、或被 device-link 裁过行 —— 两者都
-    // 意味着**本页上沿之外服务端还有历史**。这时任何早于本页最旧行的缓存段都无法确认与本页
-    // 相接,一律丢弃,窗口于是始终是"某点 → 最新"的连续区间。代价是用户可见的历史变少(丢掉的
-    // 是不可信的那一段),「加载更早」入口仍在、可以按连续分页重新取回。
-    //
-    // 反之本页不满页时,服务端从会话起点到最新已经全给了,不存在中间缺口,旧段照原判据保留。
-    //
-    // 为什么不靠时间阈值判断空洞:那只能发现"两侧间隔很久"的孤岛。断连期间漏收几十上百条、
-    // 而它们在半小时内快速产生时(一个长 turn 里的连续工具调用就是),两侧间隔根本不大,检测不到
-    // (#1222)。从源头保证连续区间才覆盖得住。
-    //
-    // 例外(#1210 review):已验证连续的历史(整窗替换的那页、用户一路「加载更早」翻出来的、订阅
-    // 未断时收到的实时 push)与本页确实相接 —— 它由 `sessionWindowCoverage` 的覆盖区间标出。把这种
-    // 段也丢掉会让用户正在看的历史与滚动锚点凭空消失,而且补齐不会拉回它(裁完已无内部跳变可
-    // 发现)。所以判据是"在已验证覆盖区间内、且本页与该区间首尾相接 → 保留;否则才按
-    // moreBeyondWindow 处置"。
     const keepUnverifiedOlderPages = hasOverlap && options.moreBeyondWindow !== true;
-    // 相接与否是一次判断,保留判据与下面的记账共用它:两处分开算迟早会让区间与窗口对不上。
     const joinedCoverage = joinableWindowCoverage(
       sessionId,
       existingIdentityIndex,
@@ -4594,8 +4002,6 @@ export const remoteSessionStore = {
         && createdAt.localeCompare(joinedCoverage.since) >= 0;
       const isOlderLoadedPage = createdAt.localeCompare(latestOldestCreatedAt) < 0
         && (isVerifiedContiguous || keepUnverifiedOlderPages);
-      // 本地系统卡(/learn、/context 等)没有服务端对应行:不管时序落在窗口哪里都
-      // 不会出现在 latestKeys 里,若不单独保留会被 window 刷新时静默丢弃。
       const isLocalSystemCard = messageKey(item).startsWith('mobile-system-');
       const isPendingLiveAssistant = isPendingLiveAssistantMessage(sessionId, item);
       if (
@@ -4617,10 +4023,6 @@ export const remoteSessionStore = {
           || (item.clientId ? priorIdentities?.has(item.clientId) === true : false)
           || messageIdentityIndexHas(existingIdentityIndex, item);
         if (fallback && !knownSeparateIdentity && generatedFallbackMatchesPersistedMessage(fallback, item)) {
-          // History sync may be the first place the authoritative DB identity
-          // arrives. Remove the generated key before inserting the persisted row;
-          // otherwise the newer temporary row is kept as a tail and the DB row
-          // becomes a duplicate assistant bubble.
           byKey.delete(messageKey(fallback));
           const directKey = messageKey(item);
           const existingMatch = byKey.get(directKey) ?? findMessageByIdentity(existing, item);
@@ -4683,8 +4085,6 @@ export const remoteSessionStore = {
       sessionId,
       normalizeMessages(clearPairedOptimisticAsyncAnswers([...byKey.values()])),
     );
-    // 记账在相等早退**之前**(同 setMessages):这一页是服务端一次给出的连续段,它带来的结论与
-    // "窗口内容有没有变"无关。被早退跳过时这次权威响应就白来了(#1210 review)。
     coverLatestPage(sessionId, latestOldestCreatedAt, latestNewestCreatedAt, joinedCoverage);
     if (remoteMessageListsEqual(existing, next)) {
       const liveRowsReanchoredAfterMerge = reanchorAfterMerge
@@ -4736,22 +4136,17 @@ export const remoteSessionStore = {
     return sessionMessageSyncMarkersEqual(marker, buildSessionMessageSyncMarker(session));
   },
 
-  /** session 页面检测自身是否需要整窗刷新(收到 error-persisted 但消息未被清空)。 */
   hasPendingRefresh(sessionId: string): boolean {
     return pendingRefreshSessions.has(sessionId);
   },
 
-  /** Non-consuming signal: group histories must not steal the task page's repair. */
   getHistoryInvalidationToken(sessionId: string): object | undefined {
     return pendingRefreshSessions.get(sessionId);
   },
 
-  /** 消费 pending refresh 标记,返回 true 表示确实有待刷新,由调用方触发 load()。 */
   consumePendingRefresh(sessionId: string): boolean {
     if (!pendingRefreshSessions.has(sessionId)) return false;
     pendingRefreshSessions.delete(sessionId);
-    // A history read already in flight when the dirty push arrived may have
-    // reinstalled its older marker. The queued repair must still read history.
     if (sessionMessageSyncMarkers.delete(sessionId)) {
       bumpMessageVersion(sessionId);
       emit();
@@ -4825,15 +4220,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /**
-   * 「加载更早」拉回的一页:沿 `before` 游标**从窗口最旧端连续**往前取,所以它与既有窗口相接。
-   *
-   * 与 `mergeMessages` 的唯一差别是它会把「已验证连续」覆盖区间的下界前移到这一页的最旧行
-   * (见 `sessionWindowCoverage`):这样后续满页的最新窗口同步就不会把用户一路翻出来的历史
-   * 当成来源不明的缓存丢掉(#1210 review 实测到的回归)。
-   *
-   * 只有真正沿窗口最旧端连续翻页的调用方可以用它;补内部空洞请继续用 `mergeMessages`。
-   */
   mergeEarlierMessages(
     sessionId: string,
     list: readonly RemoteMessage[],
@@ -4843,12 +4229,7 @@ export const remoteSessionStore = {
     if (!messageWriteAllowed(sessionId, options.authority)) return false;
     const current = messages.get(sessionId) ?? emptyMessages;
     const anchor = options.before ? current.find((row) => row.id === options.before) : undefined;
-    // A latest-window refresh can remove the request's anchor without changing
-    // detail authority. Joining that old page to the NEW oldest row invents a
-    // contiguous interval across missing history. Let the caller retry from the
-    // current window instead, and do not let a stale empty page close pagination.
     if (options.before && !anchor) return false;
-    // 合并前窗口的最旧行 = 这一页接上的那一行,尚无结论时它就是区间上界(见 coverEarlierPage)。
     const joinsAt = anchor?.createdAt ?? oldestCreatedAt(current);
     this.mergeMessages(sessionId, list, options);
     const pageOldest = oldestCreatedAt(list);
@@ -4899,7 +4280,6 @@ export const remoteSessionStore = {
       bumpMessageVersion(sessionId);
       changed = true;
     }
-    // 订阅内到达的实时行可以把覆盖区间的上界往后推;断流后收到的不行(见 liveTailTrusted)。
     coverLiveRow(sessionId, message);
     if (changed) {
       applyMessageWriteRetention(sessionId);
@@ -4908,28 +4288,14 @@ export const remoteSessionStore = {
     if (options.listMessage) retainListMessageKeys(sessionId, messageKey(message));
   },
 
-  /**
-   * 该会话的实时流订阅已被远端 ACK。只影响**此后**落库的权威页能否把尾部标成可信 —— ACK 之前的
-   * 空窗里可能已经漏了行,所以 ACK 本身不点亮既有区间的信任位(见 `sessionWindowCoverage`)。
-   */
   noteLiveStreamAcked(sessionId: string): void {
     if (sessionId) sessionLiveStreamAcked.add(sessionId);
   },
 
-  /**
-   * 实时推送链路中断:socket 掉线(省略 sessionId = 全部会话)、退后台释放 `session:<id>` 订阅、
-   * 或离开会话取消订阅。此后到达的 push 与覆盖区间上界之间可能漏了任意多行,不能再续算
-   * (见 `sessionWindowCoverage` 的 `liveTailTrusted`)。
-   */
   noteLiveStreamInterrupted(sessionId?: string): void {
     noteLiveStreamInterrupted(sessionId);
   },
 
-  /**
-   * 被控端已原子清除一轮消息后，按稳定 clientId 集合移除控制端镜像。
-   * 同时失效 latest-window marker；sessions patch 与 deletion push 无顺序保证，
-   * 不能让旧 marker 把已变更的窗口误判为已同步。
-   */
   removeMessages(sessionId: string, clientIds: readonly string[], deviceId?: string): void {
     const deletedClientIds = new Set(clientIds.filter(Boolean));
     if (!sessionId || deletedClientIds.size === 0) return;
@@ -4954,8 +4320,6 @@ export const remoteSessionStore = {
       }
     }
     const syncMarkerChanged = sessionMessageSyncMarkers.delete(sessionId);
-    // 连续性结论随窗口一起失效:rewind 可能删掉中间的行,清空/回收更是整窗重来。
-    // 重置为未知,下一次最新窗口同步会重建(见 sessionWindowCoverage)。
     forgetWindowCoverage(sessionId);
     const messagesChanged = next.length !== existing.length;
     if (messagesChanged) messages.set(sessionId, next);
@@ -4990,9 +4354,6 @@ export const remoteSessionStore = {
     for (const deletedClientId of deletedClientIds) {
       forgetPendingLiveAssistantMessageIdentity(sessionId, deletedClientId);
     }
-    // 磁盘窗口可能在 regular LRU 后仍存在，即使当前内存里找不到被删行，也必须
-    // 失效缓存，避免下次 hydrate 把远端已删除的正文复活。显式替换会推进 cache
-    // epoch，使更晚触发的旧 debounce/unmount flush 失去提交资格。
     if (retentionForSession(sessionId) === 'schedule' || !messagesChanged) {
       clearSessionMessageCache(sessionId, deviceId);
     } else if (resolvedDeviceId) {
@@ -5007,7 +4368,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /** 旧调用点兼容：精确移除一个 clientId。 */
   removeMessage(sessionId: string, clientId: string, deviceId?: string): void {
     this.removeMessages(sessionId, [clientId], deviceId);
   },
@@ -5059,10 +4419,6 @@ export const remoteSessionStore = {
     options: { finalizeStreaming?: boolean; deviceId?: string } = {},
   ): void {
     if (!acceptSessionStateSource(sessionId, options.deviceId, sessionInteractionSources)) return;
-    // 已确认 dismiss 的延长抑制条目按「缺席即过期」回收:本轮快照不含该
-    // requestId = 被控端已确认移除,慢的旧快照此后不可能再带着它(权威读取按
-    // 请求序返回),条目可以安全解除;仍含 = 这是 resolve 前发出的旧快照,保留
-    // 抑制继续过滤(codex review P2「早发晚到」闪回)。
     const sessionPrefix = interactionResolveKey(sessionId, '');
     const presentIds = new Set(list
       .map((item) => item.request.requestId)
@@ -5071,9 +4427,6 @@ export const remoteSessionStore = {
       if (!key.startsWith(sessionPrefix)) continue;
       if (!presentIds.has(key.slice(sessionPrefix.length))) confirmedInteractionDismissals.delete(key);
     }
-    // 全量快照也要过在途抑制:决定已乐观提交、被控端还没确认时,快照仍会带着
-    // 这张卡,不过滤就闪回。成员关系仍以本轮快照为准(缺席 = 被控端已移除),但
-    // revision 化的条目取较新者,避免早发晚到的旧快照把内容换回旧版本。
     const currentByRequestId = interactionsByRequestId(pendingInteractions.get(sessionId) ?? emptyPendingInteractions);
     const next = dedupeInteractions(list
       .filter((item) => !isInteractionResolveSuppressed(sessionId, item))
@@ -5084,15 +4437,9 @@ export const remoteSessionStore = {
           typeof requestId === 'string' ? currentByRequestId.get(requestId) : undefined,
         );
       }));
-    // Only a reconnect snapshot that actually restores a visible pending card may
-    // finalize streaming. A snapshot containing only an already-dismissed stale
-    // request must not close the current assistant row.
     const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
-    // 权威性先落:哪怕内容一字未变(典型是重连后的 [] → []),消费方也必须知道
-    // 「这份空列表已经被被控端确认过」——否则离线期收起态的清理永远等不到时机
-    // (#1493 review)。因此 authority 的翻转本身就是一次需要通知的变化。
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
     pendingInteractionsAuthoritative.add(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
@@ -5111,7 +4458,6 @@ export const remoteSessionStore = {
     commitInputProjection(sessionId, next);
   },
 
-  /** Apply local UI state without claiming that the controlled device accepted it. */
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
     const next = normalizeInputProjection(projection, sessionId);
     bumpInputProjectionAuthorityEpoch(sessionId);
@@ -5168,12 +4514,7 @@ export const remoteSessionStore = {
   ): void {
     if (!sessionId) return;
     recordInputProjectionRemoteEvidence(sessionId, []);
-    // A maker turn boundary supersedes any projection query that started
-    // before it. This is the terminal fence for late owner snapshots.
     bumpInputProjectionAuthorityEpoch(sessionId);
-    // The terminal event is also authoritative for the continuation owner. A
-    // paired projection clear push may be lost during a disconnect, so clear a
-    // known owner here instead of leaving the mobile row live until rehydrate.
     let continuationOwnerCleared = false;
     if (!running) {
       const currentProjection = inputProjections.get(sessionId);
@@ -5186,10 +4527,6 @@ export const remoteSessionStore = {
         if (continuationOwnerCleared) inputProjections.set(sessionId, nextProjection);
       }
     }
-    // 本方法只被 maker 权威信号调用(done / terminal error / status-changed closed),
-    // 与 maker turn 边界同步;activity / 快照流走 writeSessionRunStatus,不经过这里。
-    // 边界变化必须独立参与 emit 判定:activity 流可能已把宽 run status 置 false,此时
-    // writeSessionRunStatus 无变化,若不 emit,useSessionMakerTurnRunning 的订阅者会卡旧值。
     const streamingChanged = running
       ? false
       : flushAndFinalizeRemoteStreamingMessages(sessionId, boundaryAgentMeta);
@@ -5227,8 +4564,6 @@ export const remoteSessionStore = {
     response: unknown,
     activityEpochAtFetchStart = makerActivityEpoch,
   ): void {
-    // Only the opted-in v2 envelope asserts a complete runtime list. Legacy
-    // arrays can come from old hosts, where absence must retain its old meaning.
     const completeResponse = isRecord(response) && response.format === 'active-sessions-v2'
       && Array.isArray(response.sessions) ? response : null;
     const list: readonly unknown[] = completeResponse
@@ -5257,10 +4592,6 @@ export const remoteSessionStore = {
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
-      // A snapshot requested before a live turn start/stop must not undo it, and
-      // an older idle snapshot must not roll back newer live activity. Mid-fetch
-      // non-boundary pushes (activity preview, tool_use, text) still allow an
-      // authoritative `isTurnRunning: true` snapshot to restore run evidence.
       const skipRunStatus = hasNewerTurnBoundary || (!running && hasNewerMakerActivity);
       acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources);
       if (!running && !skipRunStatus) {
@@ -5268,8 +4599,6 @@ export const remoteSessionStore = {
         changed = writeMakerTurnRunning(sessionId, false) || changed;
       }
       const current = readSessionRunStatus(sessionId);
-      // A fresh host snapshot can repair a missed activity clear while the phone was
-      // backgrounded. Old hosts omit these optional fields, so keep their push-only path.
       if (!hasNewerMakerActivity && typeof activityAttention === 'boolean'
         && (isRemoteSessionLiveActivityPhase(activityPhase) || activityPhase === 'idle')) {
         if (activityPhase === 'running' || activityPhase === 'needs-interaction'
@@ -5303,8 +4632,6 @@ export const remoteSessionStore = {
       for (const sessionId of sessionDeviceIndex.keys()) {
         if (!sessionStateWriteAllowed(sessionId, deviceId) || snapshotStates.has(sessionId)
           || (sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
-        // A runtime absent from a complete host snapshot has ended. Do not
-        // discard a newer live push that arrived while this read was in flight.
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
         changed = deleteSessionLiveActivity(sessionId) || changed;
@@ -5322,14 +4649,11 @@ export const remoteSessionStore = {
   },
 
   applyInteractionRequest(sessionId: string, item: PendingInteraction): void {
-    // push 重放 / reseed 在乐观提交窗口内不得复活这张卡(见 inFlightInteractionResolves);
-    // 本端已对某 revision 做过决定时,更旧的快照也不得把它带回来(见 interactionRevisionFloors)。
     if (isInteractionResolveSuppressed(sessionId, item)) return;
     const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
     const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
     const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
-    // 早发晚到的旧 push 不得把手上更新的那份换回旧版本。
     const requestId = item.request.requestId;
     const fresher = pickFresherInteraction(
       item,
@@ -5355,11 +4679,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /**
-   * 交互卡乐观 dismiss(批准 / 拒绝点击即撤卡):撤卡 + 登记在途抑制,让权威流
-   * 在被控端确认前无法把同一张卡灌回来。结果落定后必须调 settleOptimistic-
-   * InteractionDismiss 收口,否则该 requestId 的卡被永久抑制。
-   */
   beginOptimisticInteractionDismiss(
     sessionId: string,
     requestId: string,
@@ -5394,12 +4713,6 @@ export const remoteSessionStore = {
     }
   },
 
-  /**
-   * 乐观 dismiss 收口:失败(restore)解除抑制并把原卡复原回面板供重试;成功
-   * (confirmed)**不立即解除**——转入延长抑制集合,挡「resolve 前发出、resolve
-   * 后才返回」的慢权威快照(否则旧快照会把已解决的卡灌回面板闪回),条目仅由
-   * setPendingInteractions 的「缺席即过期」回收。
-   */
   settleOptimisticInteractionDismiss(
     sessionId: string,
     requestId: string,
@@ -5418,28 +4731,13 @@ export const remoteSessionStore = {
     }
   },
 
-  /**
-   * 非乐观提交(revision 化交互,当前只有 plugin_setup)的收口:不撤卡,只把下限
-   * 抬到 revision+1,让本次决定作用的那份快照及更旧的都失去覆盖权。
-   *
-   * 为什么不能复用 settleOptimisticInteractionDismiss 的 confirmed:那是无条件
-   * 抑制该 requestId,而这里的决定可能没生效(被控端按 expectedRevision 裁决,
-   * 对不上就改为重新体检并推更高 revision),无条件抑制会让卡永久隐身。判据见
-   * interactionRevisionFloors。
-   */
   markInteractionRevisionResolved(sessionId: string, requestId: string, revision: number): void {
-    // 同 interactionRevision:只接受非负整数,与被控端 expectedRevision 契约一致。
     if (!requestId || !Number.isInteger(revision) || revision < 0) return;
     const key = interactionResolveKey(sessionId, requestId);
     const floor = revision + 1;
     const current = interactionRevisionFloors.get(key);
-    // 只升不降:重复取消 / 乱序收口都不能把下限拉回去。
     if (current !== undefined && current >= floor) return;
     interactionRevisionFloors.set(key, floor);
-    // 下限只挡「后来写入」的过期快照,列表里可能已经躺着一份:dismiss push 早于
-    // resolve promise 落定时,一份在途旧快照能在这个方法跑到之前把 revision R 重新
-    // 填回去。不一起清掉,那张卡会继续显示,而对它点取消只是「看起来成功」的
-    // no-op(被控端已 complete,resolve 不再受理)。见 #530 review。
     const existing = pendingInteractions.get(sessionId);
     if (!existing?.length) return;
     const next = existing.filter((item) => item.request.requestId !== requestId
@@ -5450,10 +4748,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /**
-   * 单条 maker:event push payload 的消费(逐帧与微批拆包**共用**唯一实现——
-   * 两条路径若各自解析,批的语义就会随逐帧演进而漂移)。
-   */
   applyMakerEventPush(payload: Record<string, unknown>, deviceId?: string): void {
     const sessionId = readString(payload, 'sessionId');
     const event = isRecord(payload.event) ? payload.event : null;
@@ -5500,8 +4794,6 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'maker:session-model-pref:changed') {
-      // 被控端会话「非选中模型」effort/fast 变更(被控端本地改 / 应用了任一控制端写穿)→
-      // 刷新会话模型列表镜像(payload 自带 sessionId,镜像按会话隔离,非法 payload 静默忽略)。
       applySessionModelPrefPush(payload);
       return;
     }
@@ -5523,10 +4815,6 @@ export const remoteSessionStore = {
       if (sessionId && patch) {
         applyMobileSessionRebalancePreferencePatch(deviceId, sessionId, patch);
         bumpDeviceSessionListMutationEpoch(deviceId);
-        // 遮蔽本机在途写的字段:旧写的无差别 push 回流不得滚回更新的乐观意图,
-        // 被遮字段的终态由对应写的对账 / 后续 push 收敛;全部被遮时跳过应用。
-        // localRow 供差异留痕判定:本笔 echo push(同值)不留痕,避免每次成功写
-        // 都误触发 reseed(review P2)。
         const localRow = shards.get(deviceId)?.sessions.find((s) => s.id === sessionId);
         const filtered = sessionPendingWrites.filterPatch(
           sessionId,
@@ -5534,8 +4822,6 @@ export const remoteSessionStore = {
           localRow as unknown as Record<string, unknown> | undefined,
         );
         if (Object.keys(filtered).length > 0) {
-          // 意图投影拆成内置 / 插件引擎两个字段(sessionAgentSwitchIntentPatch)，既有内置链路
-          // 永远看不到 targetAgentKind = 'acp'。
           const split = Object.prototype.hasOwnProperty.call(filtered, 'agentSwitchIntent')
             ? { ...filtered, ...sessionAgentSwitchIntentPatch(filtered.agentSwitchIntent) }
             : filtered;
@@ -5579,25 +4865,13 @@ export const remoteSessionStore = {
       const sessionId = readString(payload, 'sessionId');
       if (sessionId) {
         if (messages.has(sessionId)) {
-          // 会话有缓存消息:保留消息(避免先清空导致空白帧),仅失效 sync marker + 标记待刷新。
-          // session 页面监听到 pendingRefreshSessions 变化后调 load(),走 reopen 路径:
-          // sync marker 已失效 → metaChanged=true → 拉最新消息窗口(含 error 行)整窗替换。
           sessionMessageSyncMarkers.delete(sessionId);
-          // 连续性结论随窗口一起失效:rewind 可能删掉中间的行,清空/回收更是整窗重来。
-          // 重置为未知,下一次最新窗口同步会重建(见 sessionWindowCoverage)。
           forgetWindowCoverage(sessionId);
           pendingRefreshSessions.set(sessionId, {});
         } else {
-          // 未缓存:清 sync marker + 标记待刷新。
-          // 若 session 页面正在首次 listMessages(messages 尚未填充),需要 pendingRefreshSessions
-          // 保证：即使那次 in-flight 请求的响应在 error 行写入之前发出（返回旧历史），
-          // session 页面挂载/useSyncExternalStore 检测到 pending 后仍会重新调 load()，
-          // 触发同步失效 → metaChanged=true → 整窗替换，error 卡正常浮现。
           messages.delete(sessionId);
           listMessageKeys.delete(sessionId);
           sessionMessageSyncMarkers.delete(sessionId);
-          // 连续性结论随窗口一起失效:rewind 可能删掉中间的行,清空/回收更是整窗重来。
-          // 重置为未知,下一次最新窗口同步会重建(见 sessionWindowCoverage)。
           forgetWindowCoverage(sessionId);
           pendingRefreshSessions.set(sessionId, {});
         }
@@ -5610,13 +4884,7 @@ export const remoteSessionStore = {
       this.applyMakerEventPush(payload, deviceId);
       return;
     }
-    // 微批帧:被控端把同一会话的连续 maker:event 合并成一帧(能力协商见
-    // CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1)。逐条按原顺序走与逐帧**完全
-    // 相同**的处理路径——批只是传输层的聚合,不引入新的应用语义;单条形状不符
-    // 时跳过该条而不丢整批。
     if (channel === MAKER_EVENT_BATCH_CHANNEL) {
-      // 拆包与 fail-closed 的 topic 隔离判据在共享包里(desktop 作为控制端时也用
-      // 同一份,见 expandMakerEventBatchPayload 注释)。
       for (const event of expandMakerEventBatchPayload(payload)) {
         if (!isRecord(event)) continue;
         this.applyMakerEventPush(event, deviceId);
@@ -5634,15 +4902,9 @@ export const remoteSessionStore = {
       const clientId = readString(payload, 'clientId');
       const turnMoney = normalizeRemoteMoney(payload.turnMoney);
       const turnCostUsd = readNumber(payload, 'turnCostUsd');
-      // 用量明细与金额各自独立:桌面算不出报价时只推 turnUsageDetails,操作行据此
-      // 退回显示本轮 token(与 messageNormalize.readTurnCost 同口径)。
       const turnUsageDetails = isRecord(payload.turnUsageDetails)
         ? payload.turnUsageDetails
         : undefined;
-      // 用户轮累计与当前 segment 金额是两个独立事实:自动续跑的收尾轮只带 userTurnMoney
-      // (前面的 segment 记了账、收尾这个缺报价)。所以独立投影,由
-      // messageNormalize.readTurnCost 单点决定操作行显示哪一个
-      // (不变量正本见 apps/desktop/src/shared/turnCostPayload.ts)。
       const userTurnMoney = normalizeRemoteMoney(payload.userTurnMoney);
       const userTurnCostUsd = readNumber(payload, 'userTurnCostUsd');
       const userTurnCostIsEstimate = payload.userTurnCostIsEstimate === true;
@@ -5679,9 +4941,6 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'usage:session-spend-changed' && isRecord(payload)) {
-      // session 终身累计 cost 镜像:被控端 sessionSpendBroadcaster 走裸 UPDATE、不发
-      // sessions:patched,这条(sessions topic,列表订阅常开)是唯一更新通道;不处理则
-      // 会话菜单用量摘要停在旧值直到 reseed。readNumber 已挡 NaN,负数不入镜像。
       const sessionId = readString(payload, 'sessionId');
       const totalMoney = normalizeRemoteMoney(payload.totalMoney);
       const totalCostUsd = readNumber(payload, 'totalCostUsd');
@@ -5702,7 +4961,6 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'usage:session-tokens-changed' && isRecord(payload)) {
-      // 同上:session 终身累计 token 镜像。
       const sessionId = readString(payload, 'sessionId');
       const totalTokens = readNumber(payload, 'totalTokens');
       if (sessionId && totalTokens !== null && totalTokens >= 0) {
@@ -5712,8 +4970,6 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'usage:message-model-mismatch' && isRecord(payload)) {
-      // 本轮模型改派标记(桌面被控端 turn 结束检测命中时推送):patch 进
-      // agent_meta,messageNormalize 的 readModelMismatch 据此渲染提示行。
       const sessionId = readString(payload, 'sessionId');
       const clientId = readString(payload, 'clientId');
       const mm = isRecord(payload.modelMismatch) ? payload.modelMismatch : null;
@@ -5772,11 +5028,6 @@ export const remoteSessionStore = {
           clearAskUserDraft(requestId);
         }
         clearIssueConfirmDraft(requestId);
-        // 注意:这里**不**提前回收延长抑制条目——push 到达只说明被控端已确认,
-        // 不排除仍有「决定提交前发出、此刻还在途」的旧 getPendingInteractions
-        // 快照晚于本 push 返回(弱网高发);提前回收会让那份旧快照把已解决的卡
-        // 灌回面板闪回(codex review P2)。条目一律等 setPendingInteractions 的
-        // 「缺席即过期」自然回收。
         this.dismissInteraction(sessionId, requestId);
         if (messageChanged && !pendingItem) emit();
       }
@@ -5835,10 +5086,6 @@ export const remoteSessionStore = {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       }
     } else {
-      // completed / error 的未读态(attention=true)保留 liveActivity 条目 —— 会话行
-      // 右侧状态槽靠 phase+attention 点亮完成绿点 / 出错红点(与桌面侧栏同语义);
-      // 已读(attention=false,桌面侧真实展示后 relay 会重发)或收尾包才删除条目。
-      // isRunning 等运行态照常收敛,不受保留影响。
       const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
         ? payload.turnInboxPolicy : undefined;
       if (payload.attention === true || turnInboxPolicy !== undefined) {
@@ -5853,8 +5100,6 @@ export const remoteSessionStore = {
       } else {
         changed = deleteSessionLiveActivity(sessionId) || changed;
       }
-      // 权威 idle 恢复路径(completed / error 活动推送)同步关闭 maker turn 边界(只关不开):
-      // 后台/断连错过终态 maker 事件后,边界会卡在 true、孤儿渲染 gate 常开,stale 得以重放。
       markSessionTurnBoundary(sessionId);
       changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       changed = writeMakerTurnRunning(sessionId, false) || changed;
@@ -5882,12 +5127,9 @@ export const remoteSessionStore = {
   ): void {
     const type = readString(event, 'type');
     if (type === 'error' && event.turnScope === 'background' && !isTerminalMakerErrorEvent(event)) return;
-    // Text has its own transport replacement/retention rules; only fence the
-    // runtime signals here, so reconnecting transports keep their existing data path.
     if ((type === 'status' || type === 'done' || type === 'error')
       && !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
     markSessionMakerActivity(sessionId);
-    // Account updates, child tasks and background status heartbeats can arrive during backoff.
     const hasRetryRecoveryOutput = readSessionRunStatus(sessionId).reconnectAttempt && event.turnScope !== 'background' && (
       ((type === 'text' || type === 'thinking') && !!readString(event.data, 'text')?.trim())
       || (type === 'tool_use' && !readString(event.data, 'toolName')?.startsWith('collab:'))
@@ -5911,8 +5153,6 @@ export const remoteSessionStore = {
       return;
     }
 
-    // setSessionRunning owns the final flush/finalize and run-state transition;
-    // keeping the done path in one call avoids notifying subscribers twice.
     if (
       isProductTurnDoneEvent(event)
       || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
@@ -5956,10 +5196,6 @@ export const remoteSessionStore = {
           }
         }
       } else if (fullMessageWriteAllowed && readString(event, 'source') === 'codex') {
-        // 没有 done 的 codex 终态 error:这一轮的计划行等不到章,也等不到
-        // persistCodexPlanOnDone 的 turnCompleted:false。与 desktop renderer 的
-        // markCodexPlanTurnFailed 同款补印记,否则全勾完的失败计划会按旧数据
-        // 兜底退场——任务还活着,用户正要接着指挥。
         const currentMessages = messages.get(sessionId) ?? [];
         const failed = markCodexPlanTurnFailed(currentMessages);
         terminalPlanChanged = failed.changed;
@@ -5969,9 +5205,6 @@ export const remoteSessionStore = {
             if (message.toolUseId === failed.toolUseId) return true;
             return readString(message.content, 'toolUseId') === failed.toolUseId;
           });
-          // 印记也要进 live-plan 缓存:overlayLivePlanSnapshot 用缓存内容整体
-          // 替换 content,缓存不补就会把 main 随后广播的落库 turnCompleted:false
-          // 盖回去,本连接周期内再也纠不回来。
           if (failed.toolUseId && isRecord(failedMessage?.content)) {
             rememberLivePlanContent(sessionId, failed.toolUseId, failedMessage.content);
           }
@@ -6001,7 +5234,6 @@ export const remoteSessionStore = {
     if (type === 'error') {
       const data = isRecord(event.data) ? event.data : null;
       const current = readSessionRunStatus(sessionId);
-      // A late retry from a settled turn cannot reopen it. A new turn has its own running boundary.
       if (!current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) return;
       const retry = readModelRequestRetry(data);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
@@ -6023,8 +5255,6 @@ export const remoteSessionStore = {
         if (reconnectCleared) emit();
         return;
       }
-      // Finalize before applying update_plan so its row update and the streaming
-      // row transition are published in one snapshot notification.
       const streamingChanged = finalizeRemoteStreamingMessages(
         sessionId,
         isRecord(event.agentMeta) ? event.agentMeta : null,
@@ -6067,21 +5297,15 @@ export const remoteSessionStore = {
       }
       const data = isRecord(event.data) ? event.data : {};
       const boundaryId = readString(data, 'boundaryId');
-      // 新 producer 都会给 provider boundaryId；兼容旧事件时以完整 data 的 canonical
-      // fingerprint 生成可重放身份，不能再用随机 id（同一 replay 会错误结束新工作）。
       const clientId = boundaryId
         ? `mobile-system-compact:${boundaryId}`
         : `mobile-system-compact:fallback:${compactBoundaryFingerprint(data)}`;
       const existing = messages.get(sessionId) ?? [];
-      // Transcript replay and the live stream may forward the same provider boundary.
-      // De-duplicate before finalizing, otherwise a replay could end post-compact work.
       if (existing.some((message) => messageKey(message) === clientId)) {
         if (textFlushed || reconnectCleared) emit();
         return;
       }
       const backgroundCompact = readString(event, 'turnScope') === 'background';
-      // Background compact belongs to the previous idle cycle. Finalizing here
-      // would seal a product turn that started after compaction_start.
       if (!backgroundCompact) {
         clearStreamingAssistantPointer(sessionId);
       }
@@ -6123,17 +5347,11 @@ export const remoteSessionStore = {
       }
       const isRunning = typeof data?.isRunning === 'boolean' ? data.isRunning : current.isRunning;
       if (!isRunning && isTurnContinuationBoundaryEvent(event)) {
-        // A claimed status(false) closes only the provider SDK segment. Keep the
-        // mobile product turn and its streaming projection alive until an
-        // unclaimed terminal event arrives, matching the desktop lifecycle.
         if (textFlushed || reconnectCleared) emit();
         return;
       }
       const rawTokenUsage = readNumber(data, 'tokenUsage');
       const rawStatus = readString(data, 'status');
-      // turn-start 检测用 maker 自己的边界(不用 current.isRunning):activity 推送 / 活跃
-      // 快照会先把 sessionRunning 置 true,重连场景首个 status 到达时宽状态已是 true,按它
-      // 判定会漏掉真 turn start,stale 清理被跳过。
       const isTurnStart = isRunning && sessionMakerTurnRunning.get(sessionId) !== true;
       const turnBoundaryChanged = writeMakerTurnRunning(sessionId, isRunning);
       const tokenUsage = rawTokenUsage !== null && rawTokenUsage > 0
@@ -6146,10 +5364,6 @@ export const remoteSessionStore = {
         rawGenerationDurationMs !== null ||
         typeof data?.generationActive === 'boolean' ||
         typeof data?.generationReliable === 'boolean';
-      // turn 边界清的是上一轮残留,不是本条 status 自带的 live 字段。
-      // 重连/前台恢复会先清 maker-turn,活跃快照只恢复宽 isRunning,于是下一条
-      // 用量刷新被当成 isTurnStart;若这里无条件归零,权威 output / duration
-      // 会被丢掉,紧接着的终态也来不及再显示 tok/s。
       const outputTokens = rawOutputTokens !== null
         ? rawOutputTokens
         : (isTurnStart ? 0 : current.outputTokens);
@@ -6164,16 +5378,8 @@ export const remoteSessionStore = {
       const generationReliable = typeof data?.generationReliable === 'boolean'
         ? data.generationReliable
         : (isTurnStart ? true : current.generationReliable);
-      // 速度属于产生它的那一轮：新一轮清掉，没带字段的帧沿用最近一次（含收尾平均）。
-      // 标记不可靠又不带速度的帧，表示电脑端撤回了速度（休眠／时钟异常）。
       const tokenSpeed = receiveTokenSpeedSnapshot(data?.tokenSpeed, isTurnStart ? undefined : current.tokenSpeed)
         ?? (isTurnStart || data?.generationReliable === false ? undefined : current.tokenSpeed);
-      // maker turn 边界 false→true 时清掉上一轮残留的 live task updates:它们是 turn 级
-      // live 状态,残留到下一轮会被渲染层的孤儿兜底当作"仍在运行的子 agent"追加到消息流
-      // 末尾(桌面端靠 idle demote / clear 清,手机 store 是常驻单例,只能在 turn 边界收口)。
-      // side task 拉起(skipTurnReset)不豁免:边界置 true 即打开孤儿渲染 gate,不清扫会让
-      // 残留立刻重放;而选择性 sweep 本身保留 running codex worker(side task 主体),对
-      // side task 无误伤。本轮真实存活的任务也会随后续 update 重建。
       let taskUpdatesCleared = false;
       if (isTurnStart) {
         taskUpdatesCleared = sweepStaleTaskUpdates(sessionId);
@@ -6217,21 +5423,11 @@ export const remoteSessionStore = {
     if (textFlushed || reconnectCleared) emit();
   },
 
-  /**
-   * 短暂离线只失效依赖实时连接的投影,保留 shard / session / messages / 路由索引。
-   * 恢复后会话页因此走 reopen(旧内容立即可见),而 marker 已删除会强制后台核对
-   * 最新消息窗口,不会把断线前缓存误判为 fresh。
-   */
   markDeviceOffline(deviceId: string): void {
     if (!sweepDevicesOffline([deviceId])) return;
     emit();
   },
 
-  /**
-   * 批量离线:同一波(如 presence 整批离线)只 emit 一次。逐台 markDeviceOffline
-   * 时每台各 notify 一轮,叠加 schedule store 的逐台失效,设备数超过 React 嵌套
-   * 更新上限即致命退出(2026-09-10 Android 冷启动,40/80 台隔离复现)。
-   */
   markDevicesOffline(deviceIds: readonly string[]): void {
     if (!sweepDevicesOffline(deviceIds)) return;
     emit();
@@ -6244,10 +5440,6 @@ export const remoteSessionStore = {
     const hadShard = shards.delete(deviceId);
     const hadWorktreePreference = newMakerWorktreePreferences.delete(deviceId);
     const hadWorktreeBranchPreferences = newMakerWorktreeBranchPreferences.delete(deviceId);
-    // A maker event may precede the session list, so transport-owned batches, host anchors,
-    // and streaming identities are also authoritative ownership evidence. Sweep their sessions
-    // even when no shard or sessionDeviceIndex entry exists yet; otherwise the 32ms timer can
-    // recreate messages after hard removal, or an already-flushed live row can survive.
     const indexedDeviceSessionIds = new Set<string>();
     const transportOwnedSessionIds = new Set<string>();
     for (const [sessionId, indexedDeviceId] of sessionDeviceIndex) {
@@ -6268,13 +5460,8 @@ export const remoteSessionStore = {
     }
     let removedTransportState = false;
     for (const sessionId of indexedDeviceSessionIds) {
-      // Keep the authority reset explicit in this hard-remove boundary: consumers must
-      // never interpret the now-empty interaction list as an authoritative snapshot.
       pendingInteractionsAuthoritative.delete(sessionId);
       if (hasTransportOwnedSessionStateFromOtherDevice(sessionId, deviceId)) {
-        // The stale shard may still own sessionDeviceIndex while a re-linked transport has
-        // already started streaming before its own session list arrives. Preserve that
-        // replacement batch/row and remove only state owned by the stale transport.
         sessionDeviceIndex.delete(sessionId);
         removedTransportState = discardTransportOwnedPendingSessionState(
           sessionId,
@@ -6286,10 +5473,6 @@ export const remoteSessionStore = {
     }
     for (const sessionId of transportOwnedSessionIds) {
       if (indexedDeviceSessionIds.has(sessionId)) continue;
-      // A re-linked current shard may already own the same session id. In that case
-      // remove only the stale transport's provisional rows/batch and keep the current
-      // device's authoritative window and runtime projections intact. The same precise
-      // cleanup also preserves a second pre-metadata transport when no shard exists yet.
       removedTransportState = discardTransportOwnedPendingSessionState(
         sessionId,
         deviceId,
@@ -6329,6 +5512,7 @@ export const remoteSessionStore = {
     deviceSessionListMutationEpochs.clear();
     shards.clear();
     newMakerWorktreePreferences.clear();
+    orcaWorkerActivityHosts.clear();
     newMakerWorktreeBranchPreferences.clear();
     messages.clear();
     listMessageKeys.clear();
@@ -6351,8 +5535,6 @@ export const remoteSessionStore = {
     inputProjectionRemoteEpochFloor = ++nextInputProjectionRemoteEpoch;
     inputProjectionRemoteEpochs.clear();
     inputProjectionRemoteQueuedEvidence.clear();
-    // Keep authority tombstones monotonic across a global store reset so an
-    // old in-flight query cannot be accepted after the session is recreated.
     if (sessionLiveActivity.size > 0 || sessionRunning.size > 0) {
       sessionLiveActivity.clear();
       sessionRunning.clear();
@@ -6407,9 +5589,6 @@ export const remoteSessionStore = {
     emit();
   },
 
-  // Register a reseed handler for a device. Returns an unregister fn that removes only THIS
-  // handler — multiple screens (Home + device detail) can subscribe the same device
-  // concurrently without one's unmount clobbering the other's subscription.
   registerReseedHandler(deviceId: string, handler: () => void): () => void {
     let set = reseedHandlers.get(deviceId);
     if (!set) {
@@ -6430,13 +5609,11 @@ export const remoteSessionStore = {
     reseedHandlers.get(deviceId)?.forEach((handler) => handler());
   },
 
-  /** First/reconnected lists, or a specific task whose durable turn just ended. */
   onSessionHistoryPrefetchRequested(listener: (deviceId: string, sessionId?: string) => void): () => void {
     sessionListRefreshListeners.add(listener);
     return () => { sessionListRefreshListeners.delete(listener); };
   },
 
-  /** Explicit lifecycle changes only: a missing snapshot or disconnect is not deletion. */
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
@@ -6466,11 +5643,6 @@ export const remoteSessionStore = {
     return messages.get(sessionId) ?? emptyMessages;
   },
 
-  /**
-   * Stable across ordinary streaming text replacements. Consumers use this to keep structural
-   * transcript projections out of the per-token render path. Any append, prepend, reset, final
-   * transition, or authoritative rewrite naturally receives a new token.
-   */
   getSessionMessageStructureToken(sessionId: string): object {
     const list = messages.get(sessionId) ?? emptyMessages;
     if (list.length > 0) return messageStructureToken(list);
@@ -6481,13 +5653,11 @@ export const remoteSessionStore = {
     return token;
   },
 
-  /** Distinct content-only replacement positions accumulated under the current structure token. */
   getSessionMessageStructureChangedIndexes(sessionId: string): ReadonlySet<number> {
     return messageStructureChangedIndexes.get(messages.get(sessionId) ?? emptyMessages)
       ?? EMPTY_MESSAGE_STRUCTURE_CHANGED_INDEXES;
   },
 
-  /** Latest loaded user/assistant preview, cached by the session's message-array identity. */
   getSessionMessagePreview(sessionId: string): string | undefined {
     const list = messages.get(sessionId) ?? emptyMessages;
     const cached = messagePreviewCache.get(list);
@@ -6497,13 +5667,10 @@ export const remoteSessionStore = {
     return preview;
   },
 
-  /** Lists must not let an old message mirror hide fresh history-view metadata. */
   getSessionListMessagePreview(sessionId: string, session = sessionById(sessionId)): string | undefined {
     const loaded = this.getSessionMessagePreview(sessionId);
     if (!session || (this.isSessionMessageWindowSynced(sessionId, session)
       && sessionMessageSyncMarkers.get(sessionId)?.preview === session.preview)) return loaded;
-    // Only text received against the current metadata may outrun its preview.
-    // A missed done event must not let an old stream win after foreground refresh.
     const cached = messagePreviewCache.get(messages.get(sessionId) ?? emptyMessages);
     if (cached?.liveSession === session) return loaded;
     return sessionRowMessagePreview(session) ?? (typeof session.preview === 'string' ? '' : loaded);
@@ -6537,7 +5704,6 @@ export const remoteSessionStore = {
       enabled,
       revision: (current?.revision ?? 0) + 1,
     });
-    // 同值 push 仍需推进 revision：它可能比在途 pull 更新，必须让旧响应失去写权。
     emit();
   },
 
@@ -6566,8 +5732,6 @@ export const remoteSessionStore = {
     let byRepo = newMakerWorktreeBranchPreferences.get(deviceId);
     const current = byRepo?.get(baseRepo);
     if (current) {
-      // revision 由 host 按 canonical repo 单调递增。旧快照不能覆盖；相等只接受
-      // 完全相同的幂等 echo，同 revision 的冲突值也必须拒绝。
       if (snapshot.revision < current.revision) return;
       if (snapshot.revision === current.revision) return;
     }
@@ -6580,15 +5744,9 @@ export const remoteSessionStore = {
       sourceBranch,
       revision: snapshot.revision,
     });
-    // 同一 sourceBranch 的新 host revision 也必须发布：它给在途 pull / apply 回包做 fence。
     emit();
   },
 
-  /**
-   * GET 的 null 是工作端对该 repo「当前没有偏好」的权威回答，不是漏包。
-   * 桌面进程重启后 host revision 会从头开始；先删掉手机保存的旧高 revision，
-   * 后续 rev1 snapshot / push 才有资格成为新进程的真相。
-   */
   clearNewMakerWorktreeBranchPreference(
     deviceId: string,
     baseRepo: string,
@@ -6632,10 +5790,8 @@ export const remoteSessionStore = {
     emit();
   },
 
-  /** Both the resolve receipt and a resolved push complete the same draft. */
   confirmProtectedQuestion(sessionId: string, requestId: string): void {
     if (!protectedQuestions.get(sessionId)?.some((q) => q.request.requestId === requestId)) return;
-    // Register the existing stale-snapshot suppression before publishing removal.
     this.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
     clearAskUserDraft(requestId);
     this.dismissInteraction(sessionId, requestId);
@@ -6654,10 +5810,6 @@ export const remoteSessionStore = {
     return result;
   },
 
-  /**
-   * pending 列表当前是否权威(见 pendingInteractionsAuthoritative 的注释)。
-   * 空列表要用来做清理判断时必须先问这里。
-   */
   hasAuthoritativePendingInteractions(sessionId: string): boolean {
     return pendingInteractionsAuthoritative.has(sessionId);
   },
@@ -6675,8 +5827,18 @@ export const remoteSessionStore = {
     return sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources) && sessionRunning.get(sessionId) === true;
   },
 
-  /** A history page can carry old streaming metadata. Only a live text event
-   * owns the current stream pointer, and turn completion releases it. */
+  setOrcaWorkerActivityHost(deviceId: string, supported: boolean): void {
+    if (!deviceId || orcaWorkerActivityHosts.has(deviceId) === supported) return;
+    if (supported) orcaWorkerActivityHosts.add(deviceId);
+    else orcaWorkerActivityHosts.delete(deviceId);
+    bumpHomeStatusVersion();
+    emit();
+  },
+
+  hasOrcaWorkerActivity(deviceId: string | null | undefined): boolean {
+    return !!deviceId && orcaWorkerActivityHosts.has(deviceId);
+  },
+
   isCurrentReplyStreaming(sessionId: string, since?: number): boolean {
     const clientId = streamingAssistantClientIds.get(sessionId);
     if (!clientId) return false;
@@ -6699,14 +5861,10 @@ export const remoteSessionStore = {
     return sessionTaskUpdates.get(sessionId) ?? EMPTY_TASK_UPDATES;
   },
 
-  // undefined = 尚未拉取(unknown),null = 已确认无 goal——两者必须区分:压平成 null 会让
-  // 目标视图在首次快照未返回时就放行创建,把被控端已有目标静默覆盖。
   getGoalStatus(sessionId: string): MobileGoalStatusPayload | null | undefined {
     return sessionGoalStatus.get(sessionId);
   },
 
-  // maker status 驱动的权威 turn 边界(不含 activity / 快照流的宽 running)。孤儿 agent_task
-  // 卡的渲染 gate 用它:与 turn-start 清理同源,保证「渲染开启时 map 必已清过 stale」。
   isSessionMakerTurnRunning(sessionId: string): boolean {
     return sessionMakerTurnRunning.get(sessionId) === true;
   },
@@ -6844,21 +6002,6 @@ function parseAttemptPair(
   return match ? modelRetryCounts(Number(match[1]), Number(match[2])) : null;
 }
 
-/**
- * 非终止 error 的 message → 重试进度。
- *
- * 三类各有自己的标记:
- *  - 传输层重连: `Reconnecting... N/M`;
- *  - 上游过载退避重投: `(auto-retry N/M)`(maker-core 的
- *    agents/shared/overload-error.ts 统一后缀, Codex 与 Claude 两侧同款)。
- *  - daemon 终态 429 外层重投: reason=`terminal-rate-limit-retry` +
- *    `(rate-limit-retry N/M)`；reason 与 marker 必须同时命中。
- *
- * 过载 marker 不认的话, 整个退避窗口(交互式最长约 30s)手机端只显示笼统的「思考中」, 用户看不出
- * 是在等上游容量(review #844 codex P1)。这里刻意在 mobile 侧独立实现一份判定, 与
- * renderer 的 utils/overloadError.ts 同规 —— maker-core 是 desktop/node 侧包, 不跨
- * bundle 共享。
- */
 const TERMINAL_RATE_LIMIT_RETRY_REASON = 'terminal-rate-limit-retry';
 
 function parseReconnectAttemptMessage(
@@ -6875,8 +6018,6 @@ function parseReconnectAttemptMessage(
   const reconnect = parseAttemptPair(
     /\bReconnecting(?:\.{3}|…)\s*(\d+)\s*\/\s*(\d+)\b/i.exec(message),
   );
-  // 重连保持不带 kind: 既有投影/用例把它当 { attempt, maxAttempts } 精确比较, 而
-  // 「缺省即 reconnect」本来就是这个字段的语义(见类型注释)。
   if (reconnect) return reconnect;
   const overload = parseAttemptPair(/\(auto-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message));
   if (overload) return { ...overload, kind: 'overload' };
@@ -6884,17 +6025,11 @@ function parseReconnectAttemptMessage(
   return null;
 }
 
-// 写 maker turn 边界,返回是否实际变化——变化必须参与调用方的 emit 判定(宽 run status
-// 可能已被 activity / 快照流改到相同值,单靠 writeSessionRunStatus 的返回值会漏通知)。
 function clearLiveGenerationOnWideRunStart(
   current: RemoteSessionRunStatus,
   next: RemoteSessionRunStatus,
 ): RemoteSessionRunStatus {
   if (current.isRunning || !next.isRunning) return next;
-  // Activity / snapshot / setSessionRunning can flip the wide running flag
-  // before the next maker status. Leftover tok/s belongs to the previous
-  // turn and must not flash. Maker status still writes authoritative live
-  // fields afterwards (including reconnect first-status).
   return {
     ...next,
     outputTokens: 0,
@@ -6919,8 +6054,6 @@ function writeMakerTurnRunning(sessionId: string, running: boolean): boolean {
 
 function writeSessionRunStatus(sessionId: string, next: RemoteSessionRunStatus): boolean {
   const current = readSessionRunStatus(sessionId);
-  // All existing terminal/reset paths clear execution evidence together. A later
-  // enqueue preview must not inherit the previous turn's runtime state.
   if (!next.isRunning && next.runtimeTurnRunning) next = { ...next, runtimeTurnRunning: false };
   if (next.isRunning && !current.isRunning && current.hasTerminalError) {
     next = { ...next, hasTerminalError: false, terminalError: null };
@@ -7019,7 +6152,6 @@ function safeStableStringify(value: unknown): string {
   }
 }
 
-/** 旧 compact_boundary 没有 provider id 时的确定性 replay identity。 */
 function compactBoundaryFingerprint(data: Record<string, unknown>): string {
   const canonical = canonicalJson(data);
   return `${fnv1aHex(canonical, 0x811c9dc5)}${fnv1aHex(canonical, 0x9e3779b9)}`;
@@ -7098,12 +6230,6 @@ function readNumber(value: unknown, key: string): number | null {
 
 const RemoteSessionStoreSubscriptionContext = createContext<PausableSubscriptions | null>(null);
 
-/**
- * Keep a mounted route's remote-session projection stable while it is covered by another screen.
- * The store itself keeps receiving data; consumers resubscribe and jump to the latest snapshot when
- * the route regains focus. This preserves native list state without rendering hidden row trees for
- * every streaming token.
- */
 export function RemoteSessionStoreSubscriptionGate({
   children,
   enabled,
@@ -7127,11 +6253,6 @@ export function RemoteSessionStoreSubscriptionGate({
 
 const NOOP_SUBSCRIBE = () => () => undefined;
 
-/**
- * Visibility of the surrounding route (RemoteSessionStoreSubscriptionGate). Covered routes keep
- * their rows mounted without re-rendering them, so side effects such as remote polling must
- * check `isActive()` before running and use `onResume` to catch up when the route is shown again.
- */
 export function useRemoteSessionStoreVisibility(): {
   isActive: () => boolean;
   onResume: (callback: () => void) => () => void;
@@ -7173,7 +6294,6 @@ export function useRemoteSessions(): RemoteSession[] {
   return usePausableRemoteSessionStoreSnapshot('sessions', remoteSessionStore.getVisibleSessions);
 }
 
-/** Native deep links must resolve hidden/detail-only sessions after the mirror hydrates. */
 export function useRemoteSessionLinkTarget(sessionId: string): RemoteSession | null {
   const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
     session.id === sessionId,
@@ -7181,7 +6301,6 @@ export function useRemoteSessionLinkTarget(sessionId: string): RemoteSession | n
   return usePausableRemoteSessionStoreSnapshot(read, read);
 }
 
-/** Link chips observe only their visible targets, not every task's activity. */
 export function useRemoteSessionTitles(ids: readonly string[]): Record<string, string> | undefined {
   const read = useCallback(() => {
     if (ids.length === 0) return undefined;
@@ -7193,15 +6312,12 @@ export function useRemoteSessionTitles(ids: readonly string[]): Record<string, s
     }
     return Object.keys(titles).length > 0 ? JSON.stringify(titles) : undefined;
   }, [ids]);
-  // A primitive snapshot stays equal on unrelated pushes. Reuse the route's
-  // subscription gate so covered conversations remain frozen until resumed.
   const json = usePausableRemoteSessionStoreSnapshot(
     read, read, ids.length > 0 ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE,
   );
   return useMemo(() => json === undefined ? undefined : JSON.parse(json) as Record<string, string>, [json]);
 }
 
-/** A hidden child can be opened without making it an ordinary Home list row. */
 export function useRemoteSessionDetail(deviceId: string, sessionId: string): RemoteSession | null {
   const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
     session.id === sessionId && (session.deviceLinkDeviceId === deviceId
@@ -7233,7 +6349,6 @@ export function useLinkedSession(sessionId: string | undefined, deviceId: string
   return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
-/** Home rows/actions do not consume usage; session details must use useRemoteSessions. */
 export function useRemoteHomeSessions(): RemoteSession[] {
   return usePausableRemoteSessionStoreSnapshot(
     'home-sessions', remoteSessionStore.getHomeSessions, remoteSessionStore.subscribeHomeStatus,
@@ -7253,11 +6368,6 @@ function sessionUsageEqual(a: RemoteSessionUsage, b: RemoteSessionUsage): boolea
     && a.totalMoney?.approximate === b.totalMoney?.approximate;
 }
 
-/**
- * One task's live usage for list rows. Home projections strip usage so usage pushes do not
- * rebuild grouping; a row that displays tokens or cost subscribes here instead and only
- * re-renders when its own numbers change.
- */
 export function useRemoteSessionUsage(sessionId: string, enabled = true): RemoteSessionUsage {
   const previousRef = useRef<RemoteSessionUsage>(EMPTY_SESSION_USAGE);
   const readUsage = useCallback(() => {
@@ -7272,17 +6382,14 @@ export function useRemoteSessionUsage(sessionId: string, enabled = true): Remote
   return usePausableRemoteSessionStoreSnapshot(readUsage, readUsage);
 }
 
-/** Device identity can change without changing any session's reconciled reference. */
 export function useRemoteDeviceIdentity() {
   return usePausableRemoteSessionStoreSnapshot('device-identity', remoteSessionStore.getDeviceIdentity);
 }
 
-/** Live device directory (names, online state, authoritative flag) without re-computing session lists. */
 export function useRemoteDeviceDirectory() {
   return usePausableRemoteSessionStoreSnapshot('device-directory', remoteSessionStore.getDeviceDirectory);
 }
 
-/** Search reachability changes independently of message and home-status updates. */
 export function useRemoteConversationSearchDeviceModels() {
   return usePausableRemoteSessionStoreSnapshot(
     'conversation-search-devices',
@@ -7290,7 +6397,6 @@ export function useRemoteConversationSearchDeviceModels() {
   );
 }
 
-/** Subscribe to one session's message mirror without triggering cache hydration side effects. */
 export function useRemoteSessionMessages(sessionId: string): RemoteMessage[] {
   return useSyncExternalStore(
     remoteSessionStore.subscribe,
@@ -7298,7 +6404,6 @@ export function useRemoteSessionMessages(sessionId: string): RemoteMessage[] {
   );
 }
 
-/** Subscribe to one session's loaded message preview without waking the home-list root. */
 export function useRemoteSessionMessagePreview(sessionId: string): string | undefined {
   const subscribe = useCallback(
     (cb: () => void) => remoteSessionStore.subscribeSessionMessagePreview(sessionId, cb),
@@ -7311,7 +6416,6 @@ export function useRemoteSessionMessagePreview(sessionId: string): string | unde
   );
 }
 
-// 本地「最近消息」缓存持久化的去抖间隔:消息流式更新很频繁,只在静默一小段后落盘一次。
 const SESSION_MESSAGE_CACHE_PERSIST_DEBOUNCE_MS = 600;
 
 export function useSessionMessages(sessionId: string, deviceId?: string): RemoteMessage[] {
@@ -7328,8 +6432,6 @@ function isHistoryViewOwned(deviceId: string | undefined, sessionId: string): bo
   return snapshot?.ready === true && !isHistoryViewUnavailable(snapshot.error);
 }
 
-// 数据层接线:首次访问某 (deviceId, sessionId) 时从本地缓存乐观 hydrate;消息更新后去抖持久化。
-// 写在 store 层(非 render 层),屏幕只管把已有的 deviceId 传进来。
 function useSessionMessageCacheSync(
   sessionId: string,
   deviceId: string | undefined,
@@ -7337,8 +6439,6 @@ function useSessionMessageCacheSync(
 ): void {
   const hydratedKeyRef = useRef<string | null>(null);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Set when the debounce was skipped because a reply was still streaming: there is no timer,
-  // but the latest snapshot is still unsaved, so unmount must flush it like a pending timer.
   const persistDeferredWhileStreamingRef = useRef(false);
   const retention = useSyncExternalStore(
     remoteSessionStore.subscribe,
@@ -7348,7 +6448,6 @@ function useSessionMessageCacheSync(
     sessionMessageLifecycle.subscribe,
     () => sessionMessageLifecycle.getSnapshot(sessionId),
   );
-  // 持久化在定时器回调里读最新值,避免把每次渲染的 messages 都闭包进 timer。
   const ctxRef = useRef<{ deviceId?: string; sessionId: string; messages: RemoteMessage[] }>({
     deviceId,
     sessionId,
@@ -7356,7 +6455,6 @@ function useSessionMessageCacheSync(
   });
   ctxRef.current = { deviceId, sessionId, messages };
 
-  // 乐观 hydrate:每个 (deviceId, sessionId) 只跑一次;缓存回来时若 store 仍为空才种入。
   useEffect(() => {
     if (!deviceId || !sessionId || retention !== 'regular') return;
     const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
@@ -7370,9 +6468,6 @@ function useSessionMessageCacheSync(
     void getCachedSessionMessages(deviceId, sessionId)
       .then((cached) => {
         if (cancelled || cached.length === 0) return;
-        // 消息 authority 只表示页面仍是同一详情代际；权威空窗口、删除、rewind 或
-        // schedule 改判不会撤销页面本身。缓存 key epoch 必须另行校验，防止这些
-        // 事件发生前启动的旧 getItem 在清空后把已删除正文重新 hydrate 回内存。
         if (!isSessionMessageCacheWriteAuthorityCurrent(cacheAuthority)) return;
         if (remoteSessionStore.getSessionRetention(sessionId) !== 'regular') return;
         if (!remoteSessionStore.isSessionMessageAuthorityCurrent(authority)) return;
@@ -7385,8 +6480,6 @@ function useSessionMessageCacheSync(
     };
   }, [authoritySnapshot, deviceId, retention, sessionId]);
 
-  // schedule 不读写长期完整消息缓存。分类晚到时也会走这条定点删除；缓存模块
-  // 对同 key 串行，能保证删除排在已经开始的旧写之后。
   useEffect(() => {
     if (!deviceId || !sessionId || retention !== 'schedule') return;
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
@@ -7394,23 +6487,14 @@ function useSessionMessageCacheSync(
     void replaceCachedSessionMessages(deviceId, sessionId, []).catch(() => undefined);
   }, [deviceId, retention, sessionId]);
 
-  // 去抖持久化:messages 变化时重排定时器,静默后落盘最新快照。
   useEffect(() => {
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
     persistTimerRef.current = null;
     persistDeferredWhileStreamingRef.current = false;
     if (!deviceId || !sessionId || retention !== 'regular') return;
-    // Once history-views-v1 owns this task, raw messages only carry sparse live
-    // overlays and must not write stale snapshots into legacy session-messages-v1.
     if (isHistoryViewOwned(deviceId, sessionId)) return;
     const key = `${deviceId}::${sessionId}`;
-    // 空内存可能只是 regular LRU 淘汰，绝不能据此删除磁盘缓存。真正的远端
-    // 删除由 removeMessages / 权威空窗显式处理。
     if (messages.length === 0) return;
-    // A streaming reply rewrites this snapshot every flush, and each write re-reads, normalizes
-    // and stringifies the whole window on the JS thread. Wait for the final flush (the row loses
-    // isStreaming), which changes `messages` again and schedules the write; unmount flushes the
-    // deferred snapshot via the ref below.
     if (messages.some((message) => message.agentMeta?.isStreaming === true)) {
       persistDeferredWhileStreamingRef.current = true;
       return;
@@ -7427,7 +6511,6 @@ function useSessionMessageCacheSync(
     }, SESSION_MESSAGE_CACHE_PERSIST_DEBOUNCE_MS);
   }, [deviceId, messages, retention, sessionId]);
 
-  // 卸载或退后台时把尚未落盘的最新快照立即 flush(防止快速返回或锁屏杀进程导致最后一次更新丢失)。
   useEffect(() => {
     const flushPending = () => {
       if (!persistTimerRef.current && !persistDeferredWhileStreamingRef.current) return;
@@ -7438,8 +6521,6 @@ function useSessionMessageCacheSync(
       if (!ctx.deviceId || !ctx.sessionId) return;
       if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
       if (isHistoryViewOwned(ctx.deviceId, ctx.sessionId)) return;
-      // Store ingress can precede the last React render. A fresh write authority
-      // must use fresh rows, never the render snapshot from before an outbox handoff.
       const latestMessages = remoteSessionStore.getMessages(ctx.sessionId);
       if (latestMessages.length === 0) return;
       const cacheAuthority = captureSessionMessageCacheWriteAuthority(ctx.deviceId, ctx.sessionId);
@@ -7466,7 +6547,6 @@ export function useRemoteMessageVersion(enabled = true): number {
   );
 }
 
-/** Home-list invalidation for pending/live/running state; ordinary text deltas do not advance it. */
 export function useRemoteHomeStatusVersion(): number {
   return usePausableRemoteSessionStoreSnapshot(
     'home-status-version',
@@ -7544,7 +6624,6 @@ export function useSessionTaskUpdates(sessionId: string): ReadonlyMap<string, Ag
   );
 }
 
-/** 目标模式状态镜像(undefined = 尚未拉取,null = 已确认无 goal;页面打开时用 goal.getStatus 补一次拉取)。 */
 export function useSessionGoalStatus(sessionId: string): MobileGoalStatusPayload | null | undefined {
   return useSyncExternalStore(
     remoteSessionStore.subscribe,

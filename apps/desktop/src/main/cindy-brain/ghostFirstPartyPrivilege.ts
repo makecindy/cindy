@@ -1,17 +1,9 @@
-/**
- * Enterprise Broker authorization from approved installation facts.
- * Names, bundled origin and public-market origin grant no generic Host capability.
- * Current-organization market and explicit Forge installs retain their existing
- * enterprise checks. Historical source helpers below are used only for approved
- * package compatibility and one-time credential-alias migration.
- */
 import type { PluginScope } from '@cindy/plugin-protocol';
 
 import { GHOST_OFFICIAL_ID_PREFIX, isOfficialGhostId } from '../../shared/ghost.js';
 
 const PACKAGE_SHA256_RE = /^[a-f0-9]{64}$/;
 
-/** Historical alias owners, retained only for migration and compatibility evidence. */
 export const FIRST_PARTY_ALIAS_GHOST_IDS = Object.freeze(['cindy-web-search', 'xd-mivo'] as const);
 
 export type GhostFirstPartyBasis =
@@ -35,28 +27,22 @@ export interface GhostFirstPartyMarketRecord {
   organizationId: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   installed: boolean;
-  /** Release package hash retained by the server-market ledger row. */
   sha256: string;
-  /** Approved receipt hash; null includes legacy/reapproved receipts without package evidence. */
   approvedPackageSha256: string | null;
 }
 
 export interface GhostFirstPartyCurrentOrganization {
   organizationId: string;
   pluginPrefix?: string | null;
-  /** Permanent org slug; required to bind Forge self-test to the install namespace. */
   orgSlug?: string | null;
 }
 
 export interface GhostFirstPartyFacts {
   ghostId: string;
-  /** Install namespace. null is root; a string is the bound orgSlug. */
   namespace: string | null;
-  /** True when the id is on the bundled seed roster (`InstalledGhost.builtin`). */
   builtin: boolean;
   marketRecord: GhostFirstPartyMarketRecord | null;
   currentOrganization: GhostFirstPartyCurrentOrganization | null;
-  /** 仅显式 ghost_forge_install 写入 agent-forge；其它入口均为 manual。 */
   installOrigin: 'manual' | 'agent-forge';
   legacyPendingForge?: boolean;
   legacyPendingNamespace?: boolean;
@@ -123,11 +109,6 @@ function isCurrentOrganizationRecord(
   );
 }
 
-/**
- * The single byte-identity gate for organization server-market Broker access.
- * `manifestDigest` is intentionally absent: an attacker can keep ghost.json
- * unchanged while replacing executable package bytes.
- */
 export function marketInstallationMatchesApprovedPackage(
   record: GhostFirstPartyMarketRecord,
   currentOrganization: GhostFirstPartyCurrentOrganization | null,
@@ -150,7 +131,6 @@ export function isTrustedMivoSecretAlias(facts: GhostFirstPartyFacts, pendingLeg
   const record = facts.marketRecord;
   if (!record || record.source !== 'market' || record.scope !== 'organization' ||
       !record.installed || !record.organizationId) return false;
-  // Org id is an install fact. The session slug is not: a relabel must not move the key.
   if (facts.currentOrganization &&
       record.organizationId !== facts.currentOrganization.organizationId) return false;
   if (!(facts.namespace === 'xd' || (facts.namespace === null && pendingLegacy))) return false;
@@ -177,15 +157,6 @@ export function matchesPendingLegacyForge(
   return pending && namespace === null && !!pluginPrefix && ghostId.startsWith(pluginPrefix + '-');
 }
 
-/**
- * Pure first-party privilege conclusion from already-collected facts.
- * Does not read disk, ledger, or Electron.
- */
-/**
- * Installed from the public market with the bytes the user approved (root namespace, not a Forge
- * self-test). Unlike isTrustedPublicCindyResource it does not require the reserved `cindy-` prefix:
- * the official Cindy Chrome plugin predates it. This is source evidence, not a privilege grant.
- */
 export function isTrustedPublicMarketPackage(facts: GhostFirstPartyFacts): boolean {
   const record = facts.marketRecord;
   return facts.namespace === null && facts.installOrigin === 'manual' &&
@@ -209,9 +180,6 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
     return allow('legacy-existing-install', false);
   }
 
-  // 企业作者的显式 Forge 自测资格来自本次安装来源与当前组织身份，和市场账本
-  // 是否已有同 id、是否仍标记 installed 无关。它只开放 Broker / oidc-token，
-  // 宿主原语仍保持拒绝。
   if (facts.installOrigin === 'agent-forge') {
     const orgSlug = facts.currentOrganization?.orgSlug;
     const legacyMatchesCurrentOrg = matchesPendingLegacyForge(
@@ -229,26 +197,14 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
   const record = facts.marketRecord;
   if (record !== null) {
     if (!record.installed) {
-      // Uninstalled ledger rows stay denied. Explicit Forge self-test is
-      // decided above from origin + current organization, before this market branch.
       return deny('denied-unknown-origin');
     }
     if (record.scope === 'organization') {
-      // Same discipline as the public branch: scope is only meaningful together
-      // with source. `legacy-adopted` rows are synthesized after a successful
-      // market listing for official-prefix plugins that predate the market
-      // (`plugin-market/service.ts::adoptLegacyInstallations`) — they attest
-      // "this id exists on this machine", not "these bytes were distributed by
-      // that organization's server market". `git-market` / `local-market` rows
-      // carry a placeholder scope, which is likewise not a trust statement.
       if (record.source !== 'market') return deny('denied-unknown-origin');
       const organization = facts.currentOrganization;
-      // Same gate as OIDC: a known namespace must be the current orgSlug.
-      // A missing namespace is only the upgrade census, not an implicit root.
       if (facts.namespace === null) {
         if (facts.legacyPendingNamespace !== true) return deny('denied-unknown-origin');
       } else if (organization?.orgSlug != null && facts.namespace !== organization.orgSlug) {
-        // Old tokens omit orgSlug. Reject only an explicit different slug.
         return deny('denied-foreign-org');
       }
       if (!isCurrentOrganizationRecord(record, organization)) {
@@ -265,10 +221,15 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
   return deny('denied-unknown-origin');
 }
 
-/**
- * Broker gate from collected facts. Prefixes are not a grant.
- * Unavailable facts are fail-closed.
- */
+export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
+  const organization = facts.currentOrganization;
+  if (!organization?.orgSlug || facts.namespace !== organization.orgSlug || facts.namespace === 'local'
+    || facts.builtin || facts.legacyPendingForge || facts.legacyPendingNamespace) return null;
+  const { basis } = resolveGhostFirstPartyPrivilege(facts);
+  return basis === 'market-organization-current' || basis === 'forge-current-org'
+    ? organization.organizationId : null;
+}
+
 export function authorizeGhostTokenBroker(
   _ghostId: string,
   load: { kind: 'ready'; facts: GhostFirstPartyFacts } | { kind: string },
@@ -277,7 +238,6 @@ export function authorizeGhostTokenBroker(
   return resolveGhostFirstPartyPrivilege(load.facts).brokerEligible;
 }
 
-/** Port reclaim / identity avatar download. Prefixes are not a grant. */
 export function authorizeGhostHostPrimitive(
   _ghostId: string,
   load: { kind: 'ready'; facts: GhostFirstPartyFacts } | { kind: string },

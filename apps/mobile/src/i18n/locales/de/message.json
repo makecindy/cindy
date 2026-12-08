@@ -806,6 +806,13 @@
     "untitled": "Unbenannte Aufgabe",
     "startedOne": "Gestartet",
     "handedToOne": "Übergeben an",
+    "orcaHandedTo": "Übergeben an",
+    "orcaSeparator": ", ",
+    "orcaAnd": " und ",
+    "orcaUnnamed_one": "{{count}} unbenannten Worker",
+    "orcaUnnamed_other": "{{count}} unbenannte Worker",
+    "orcaMore": "insgesamt {{count}} Worker",
+    "orcaCollapse": "Weniger anzeigen",
     "status": {
       "running": "Läuft",
       "needsAction": "Wartet auf dich",

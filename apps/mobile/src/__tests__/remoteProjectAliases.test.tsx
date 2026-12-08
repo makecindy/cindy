@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// #6916, unit: mount the production hook and observe names, invalidation, reconnect
-// and late replies. Existing project-order tests do not cover alias snapshots.
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

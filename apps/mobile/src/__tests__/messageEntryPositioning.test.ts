@@ -4,9 +4,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
-// Execute the production component's layout/passive callbacks in their real
-// order. Only native list/animation APIs are injected; no positioning logic is
-// copied into this fixture and no reveal deadline is advanced.
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -76,10 +73,6 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
   });
 
-  // Regression: retained history can stay blank on reentry after native reveal
-  // cancellation. Existing tests never settled the native fallback as cancelled.
-  // Execute the production layout callback with that minimum native result;
-  // unit tier checks visible reveal state, including stale-generation isolation.
   it.each([true, false])('reveals the current history when native animation settles (finished=%s)', (finished) => {
     const h = fixture();
     let settle!: (result: { finished: boolean }) => void;
@@ -169,7 +162,6 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
       isDraggingRef: ref(false),
       historyPrependTransactionRef: ref(null),
-      // Companion receipt behavior is covered by the mounted MessageRenderer tests.
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
@@ -178,21 +170,21 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     };
     const resize = callback('contentHeight: height', bindings);
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);
-    resize(390, 1800); // Attachment acquired dimensions after first display.
+    resize(390, 1800);
     expect(correct).toHaveBeenLastCalledWith(956);
-    layout({ nativeEvent: { layout: { height: 534 } } }); // Keyboard appears.
+    layout({ nativeEvent: { layout: { height: 534 } } });
     await vi.advanceTimersByTimeAsync(200);
     expect(correct).toHaveBeenLastCalledWith(1266);
-    resize(390, 1980); // Expanded composer adds measured space to the same list.
+    resize(390, 1980);
     expect(correct).toHaveBeenLastCalledWith(1446);
     layout({ nativeEvent: { layout: { height: 844 } } });
     await vi.advanceTimersByTimeAsync(200);
     expect(correct).toHaveBeenLastCalledWith(1136);
     nearBottom.current = false;
     correct.mockClear();
-    resize(390, 2280); // Later media measurement while deliberately reading older rows.
+    resize(390, 2280);
     readingOlder.current = true;
-    resize(390, 3280); // History page prepend.
+    resize(390, 3280);
     layout({ nativeEvent: { layout: { height: 534 } } });
     await vi.advanceTimersByTimeAsync(200);
     expect(correct).not.toHaveBeenCalled();

@@ -22,9 +22,8 @@ import {
   taskMoveErrorCode,
   writeTaskMoveAutoContinue,
 } from './taskMoveClient';
+import { moveTaskNow } from './taskMoveDispatch';
 
-// Same action-button treatment as the shared confirm dialog: this dialog paints the
-// confirmation surface, where the default button palette has almost no contrast.
 const actionButton = {
   size: 'lg',
   palette: 'confirmation',
@@ -32,20 +31,16 @@ const actionButton = {
     'h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5',
 } as const;
 
-/** How often the open dialog checks again whether the task is running. */
 const MOVE_INFO_REFRESH_MS = 2000;
 
-/** Why a computer cannot take the task, or null when it can. */
 type Unavailable = 'offline' | 'remoteControl' | 'upgrade' | 'model' | 'unreachable' | 'checking';
 interface Candidate {
   device: DeviceLinkDeviceView;
   unavailable: Unavailable | null;
   projects: string[];
-  /** Takes a repository's changes alone and rebuilds the rest from its remote. */
   gitMove: boolean;
 }
 
-/** A well-formed estimate from the source, else throws so the dialog shows no numbers. */
 const checkedEstimate = (value: TaskMigrationView['estimate']) => {
   if (
     !value ||
@@ -58,21 +53,15 @@ const checkedEstimate = (value: TaskMigrationView['estimate']) => {
   return value;
 };
 
-/** Without a chosen project, a chat stays a chat and a project task gets a new project folder. */
 export const moveDefaultLabelKey = (session: Pick<Session, 'workspaceKind'>) =>
   session.workspaceKind === 'dialogue' ? 'taskMigration.dialogue' : 'taskMigration.newProject';
 
-/**
- * "Continue on another computer": pick a computer and how the task arrives. Starting closes the
- * dialog; the banner on the task follows the move from there.
- */
 export function TaskMoveDialog({
   session,
   initialDeviceId,
   onDismiss,
 }: {
   session: Session;
-  /** Preselected computer: picked in the Move menu, or when trying a failed move again. */
   initialDeviceId?: string;
   onDismiss(): void;
 }) {
@@ -89,7 +78,6 @@ export function TaskMoveDialog({
   const [whenRunning, setWhenRunning] = useState<'wait' | 'stop'>('wait');
   const [estimate, setEstimate] = useState<TaskMigrationView['estimate']>();
   const [estimateError, setEstimateError] = useState('');
-  /** The whole folder, counted only for a computer that would receive it all. */
   const [wholeEstimate, setWholeEstimate] = useState<TaskMigrationView['estimate']>();
   const [wholeEstimateError, setWholeEstimateError] = useState('');
   const wholeRequested = useRef(false);
@@ -124,7 +112,6 @@ export function TaskMoveDialog({
           }),
         );
         setCandidates(base);
-        // Each computer answers for itself; one slow or old computer never holds up the rest.
         base.forEach((candidate, index) => {
           if (candidate.unavailable !== 'checking') return;
           const { device } = candidate;
@@ -166,7 +153,6 @@ export function TaskMoveDialog({
       .catch((e: unknown) => {
         if (alive()) setSourceError((prev) => prev || taskMoveErrorCode(e));
       });
-    // A repository whose changes can go alone is counted that way; see `wholeEstimate`.
     void requestTaskMove(session, { action: 'estimate', sessionId: session.id, changesOnly: true })
       .then((view) => {
         const value = checkedEstimate(view.estimate);
@@ -180,9 +166,6 @@ export function TaskMoveDialog({
       live.current = false;
     };
   }, [session.id, session.deviceLinkDeviceId]);
-  // A turn can start or end while the dialog is open: keep asking, so the "task is running"
-  // choice appears and disappears with it. The move itself checks again when it starts.
-  // Paused while the window is hidden; asks right away when it shows again.
   useEffect(() => {
     let disposed = false;
     let timer: number | undefined;
@@ -225,9 +208,6 @@ export function TaskMoveDialog({
       unsubscribe?.();
     };
   }, [session.id, session.deviceLinkDeviceId]);
-  // The first computer that can take the task, unless the user already chose one. A computer
-  // picked before the dialog opened stays chosen even when it cannot take the task, so its reason
-  // shows instead of another computer quietly taking its place.
   useEffect(() => {
     if (!candidates) return;
     const chosen = candidates.find((c) => c.device.deviceId === target);
@@ -237,7 +217,6 @@ export function TaskMoveDialog({
   }, [candidates, target]);
   useEffect(() => setProject(''), [target]);
   const selected = candidates?.find((c) => c.device.deviceId === target && c.unavailable === null);
-  // Only the changes go when the source can send them alone and the chosen computer takes them.
   const changesOnly = !!estimate?.changesOnly && selected?.gitMove !== false;
   const needsWholeEstimate = !!estimate?.changesOnly && selected?.gitMove === false;
   useEffect(() => {
@@ -259,12 +238,15 @@ export function TaskMoveDialog({
     setError('');
     writeTaskMoveAutoContinue(autoContinue);
     try {
-      await requestTaskMove(session, {
-        action: 'start',
-        sessionId: session.id,
-        targetDeviceId: selected.device.deviceId,
-        targetProject: project || null,
-        move: { autoContinue, ...(info?.running ? { whenRunning } : {}) },
+      await moveTaskNow(session.id, session.deviceLinkDeviceId, async () => {
+        if (!current()) return;
+        await requestTaskMove(session, {
+          action: 'start',
+          sessionId: session.id,
+          targetDeviceId: selected.device.deviceId,
+          targetProject: project || null,
+          move: { autoContinue, ...(info?.running ? { whenRunning } : {}) },
+        });
       });
       if (current()) onDismiss();
     } catch (e) {
@@ -290,7 +272,6 @@ export function TaskMoveDialog({
                 size: formatTaskMoveBytes(shownEstimate.bytes),
               })
             : t('taskMigration.estimating');
-  // Lands in the same repository there when only the changes go and no project is chosen.
   const sameRepository = changesOnly && session.workspaceKind !== 'dialogue';
   const name = selected
     ? selected.device.name
@@ -314,7 +295,6 @@ export function TaskMoveDialog({
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
-          // 按 DESIGN.md 关闭规则:点遮罩不关闭,只能用取消按钮或 Esc。
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <Dialog.Title className="text-lg font-medium text-[var(--confirm-title)]">
@@ -395,7 +375,6 @@ export function TaskMoveDialog({
                               size={14}
                             />
                           </span>
-                          {/* On a narrow window the reason wraps under the name instead of cutting it. */}
                           <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                             <span
                               className={cn(

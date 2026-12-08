@@ -1,5 +1,3 @@
-// Unit: production file-player adapter must retain only a local stream receipt,
-// release staging ranges, and stop on scope change. Transfer tests do not open players.
 import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   peer: vi.fn(), bytes: vi.fn(), release: vi.fn(), create: vi.fn(),
@@ -86,9 +84,6 @@ it('reserves the four native slots while probes are still pending', async () => 
   expect(h.peer).toHaveBeenCalledTimes(5);
 });
 
-// #10142: existing dedup tests never exercised in-flight file queue/progress.
-// Actual adapter read must fan out progress and preserve a shared read when one
-// HTTP consumer cancels. Unit: deferred peer boundary, no filesystem or sleeps.
 it('shares file queue/progress with duplicate readers and cancels only the last consumer', async () => {
   await open();
   const reader = await h.bridge.mock.calls[0][2]({});

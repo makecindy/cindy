@@ -18,7 +18,6 @@ export function usePrDetails({ prRef, status, deviceLinkDeviceId }: {
   useEffect(() => {
     if (!status?.ok || prRef.provider === 'gitlab' || isSharedTaskPeer(deviceLinkDeviceId)) return;
     let active = true;
-    // Ignore a pointer sweeping over cards. Closing the popover cancels this timer.
     const timer = setTimeout(() => {
       void cache.read(scope, prRef, status, args => deviceLinkDeviceId
         ? window.electronAPI.deviceLink.invoke(deviceLinkDeviceId, GITHUB_READ_CHANNEL, [{ method: 'get_pr_details', args }])

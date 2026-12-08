@@ -98,8 +98,6 @@ it('preserves archives and finished unintegrated changes, and completely removes
       manageCindyMakeWorkspace(profile, 'discarded', 'end', env, signal),
     ).resolves.toBe(true);
     await expect(access(discarded)).rejects.toThrow();
-    // Match Windows' failed removal: no registration/.git, but dependencies and
-    // the task branch survive. Preparation metadata is the recovery authority.
     const linkedProfile = path.join(profile, 'linked-profile');
     await symlink(profile, linkedProfile, process.platform === 'win32' ? 'junction' : 'dir');
     const prepared = await createCindyMakeWorktree(linkedProfile, 'partial', signal, {
@@ -126,9 +124,6 @@ it('preserves archives and finished unintegrated changes, and completely removes
     await expect(
       manageCindyMakeWorkspace(profile, 'partial', 'delete', env, signal),
     ).rejects.toMatchObject({ code: 'unavailable' });
-    // #9845, git-integration: profile aliases survive in persisted preparation
-    // records after Git registration/.git are gone. The old residue fixture used
-    // canonical paths on both sides, so it missed this recovery failure.
     await expect(
       manageCindyMakeWorkspace(linkedProfile, 'partial', 'end', env, signal, {
         preparedWorkspace: { path: outside, branch: partialBranch },

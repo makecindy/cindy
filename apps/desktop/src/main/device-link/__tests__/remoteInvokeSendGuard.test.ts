@@ -10,12 +10,11 @@ import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
 
-// Run the production adapter with only its host dependencies injected, without
-// importing Electron startup. The shared-client tests cover actual queue admission.
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
@@ -63,6 +62,8 @@ function loadAdapters(overrides: Record<string, unknown>) {
     canUpgradeLinkedShareBackgroundLink: () => false,
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
+    broadcast: vi.fn(),
+    DEVICE_LINK_PUSH,
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
@@ -72,10 +73,6 @@ function loadAdapters(overrides: Record<string, unknown>) {
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
 const loadBackgroundInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteBackgroundInvoke;
 
-// Unit regression #11345: a shared target rechecks ownership after its RPC result.
-// The real RunClient + background adapter must cancel an unsent input, but retain
-// an accepted result after Stop/signal. Earlier queue tests missed this post-RPC
-// adapter boundary. Only client admission and its acknowledgement are deferred.
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
     const callId = randomUUID();
@@ -113,41 +110,35 @@ it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s 
   }
 });
 
-// PR #10895 / unit: real closeRemoteLink must wake a hung startup after changing
-// its epoch, without notifying other peers or retaining disposed subscriptions.
 it('notifies only the explicitly closed peer after invalidating pending startup', () => {
   const epochs = new Map<string, number>();
   const listeners = new Map<string, Set<() => void>>();
   const closeLink = vi.fn();
+  const broadcast = vi.fn();
   const { closeRemoteLink, onRemoteLinkClosed } = loadAdapters({ openLinkCloseEpochs: epochs,
-    remoteLinkCloseListeners: listeners, client: { closeLink } });
+    remoteLinkCloseListeners: listeners, client: { closeLink }, broadcast });
   const observedEpochs: Array<number | undefined> = [];
   const cancel = vi.fn(() => { observedEpochs.push(epochs.get('owner')); });
   const off = onRemoteLinkClosed('owner', cancel);
   closeRemoteLink('unrelated');
   expect(cancel).not.toHaveBeenCalled();
-  closeRemoteLink('owner');
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'unrelated', closeEpoch: 1 });
+  expect(closeRemoteLink('owner', 'win-a:c:1')).toBe(1);
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(observedEpochs).toEqual([1]);
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'owner', closeEpoch: 1, closeToken: 'win-a:c:1' });
   expect(closeLink).toHaveBeenLastCalledWith('owner', 'user');
   off();
   expect(listeners.size).toBe(0);
-  closeRemoteLink('owner');
+  expect(closeRemoteLink('owner')).toBe(2);
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
-// #10826, unit: the production background adapter must recover the model directory
-// when presence says online but the owner's data link fails. The availability tests
-// cover projection only and mock this adapter; they cannot catch this routing gap.
 const sharePeer = providerShareHostPeer('share', 'host');
 const receivedShare = { shareId: 'share', hostDeviceId: 'host', status: 'active', hostOnline: true, standbyOnline: true };
 const standbyCatalog = { providers: [{ id: 'shared', agents: ['codex'], routing: {}, source: 'user',
   models: { codex: [{ id: 'model', name: 'Model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high', supportsFastMode: true }] } }] };
 
-// #12686 / unit: raw-code poller tests missed the production adapter translating
-// authoritative owner refusals into IPC_ERROR + SHARE_UNAVAILABLE. Execute that
-// adapter and the real invoker/poller: a denial must stop, not start read retries.
-// Recognition is injected here; providerShareRuntime.test.ts covers its real three cases.
 it.each([
   { code: 'ACCESS_REVOKED', differentRegion: false, mode: 'result' },
   { code: 'REMOTE_DISABLED', differentRegion: true, mode: 'result' },
@@ -243,10 +234,6 @@ it.each(['direct success', 'denied', 'unsupported standby', 'other channel', 'li
   },
 );
 
-// PR #10895 review: unlike the existing transport-failure case, a terminal HTTPS
-// catalog failure must reach the caller and only a real denial retires the share.
-// Unit, production remoteBackgroundInvoke: minimal input is an unreachable owner
-// followed by a rejected catalog, including the offline-owner shortcut.
 it.each(['result', 'throw', 'offline'])(
   'preserves terminal standby errors and retires only denied access (%s)', async mode => {
     for (const [failure, denied] of [
@@ -306,8 +293,6 @@ it.each(['account', 'late denial', 'permission', 'closed', 'cancelled', 'disable
   },
 );
 
-// Unit: compile all production adapters together, not just the former public body.
-// Minimal regression: a live recovery probe must reach RPC exactly once and bypass metadata snapshots.
 it.each(['host', providerShareHostPeer('share', 'host')])('sends a live recovery probe to %s without recursion or cached metadata', async target => {
   const invoke = vi.fn(async () => ({ ok: true, result: { providers: [] } }));
   const metadata = vi.fn(() => { throw new Error('live probe used metadata snapshot'); });
@@ -404,9 +389,6 @@ it.each([false, true])('never reopens a link for late file cleanup (ready=%s)', 
   expect(reopen).not.toHaveBeenCalled();
 });
 
-// The direct connection keeps this invoke and calls it later from timers (idle close),
-// where `void invoke(...).catch(() => {})` only absorbs rejections. A synchronous throw
-// there escaped as an uncaughtException and shut the app down.
 it('rejects instead of throwing when a stored direct-connection invoke outlives its caller', async () => {
   let current = true;
   let stored!: PeerInvoke;
@@ -471,7 +453,6 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
     if (mode === 'unsubscribed') topics = [];
     if (mode.startsWith('closed')) epochs.set('host', 1);
   });
-  // As in production: control turned off during the reopen tears the link down again and throws.
   const teardown = vi.fn();
   const deps = {
     DeviceLinkError, sharedTaskTopics: (_id: string, topics: string[]) => topics,
@@ -497,12 +478,10 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
   else await expect(pending).resolves.toEqual({ ok: true, result: null });
   expect(invoke).toHaveBeenCalledTimes(['first-listing', 'recovery'].includes(mode) ? 1 : 0);
   expect(reopen).toHaveBeenCalledTimes(mode === 'first-listing' ? 0 : 1);
-  // A subscription the user's close already superseded fails as closed and never tears the link down again.
   expect(teardown).not.toHaveBeenCalled();
 });
 
 
-// #15631: a guarded retry must fail rather than wait for or recreate a link.
 it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', async state => {
   const wait = vi.fn();
   const open = vi.fn();
@@ -524,9 +503,6 @@ it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', a
   expect(open).not.toHaveBeenCalled();
 });
 
-// 依据：PR #14634 第八轮复审 P2 回归（首次后台建链与断链恢复在 openRemoteLink 等待上线期间若调用授权失效，必须在发送 openLink 控制帧前拦住）。
-// 覆盖缺口：此前 openRemoteLink 未接收 preSend，等待 ensureOnlineForRequest 期间撤权仍会发出 client.openLink 控制帧。
-// 最小失败输入（unit）：真实编译 openRemoteLink + backgroundInvokeDeviceLive + remoteInvokeLive，在延迟上线期间撤销 preSend，断言 client.openLink 为 0 次。
 it.each([
   ['initial', true],
   ['initial', false],
@@ -593,10 +569,9 @@ it.each([
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         onlineWaitCount += 1;
-        // For 'initial', the 1st wait is inside openRemoteLink; for 'recovery', the 1st wait is inside remoteInvokeLive
-        // (before the LINK_NOT_OPEN failure) and the 2nd wait is inside recovery's openRemoteLink.
         const isOpenLinkWait = phase === 'initial' ? onlineWaitCount === 1 : onlineWaitCount === 2;
         if (isOpenLinkWait) {
           enteredOpenWait.resolve();
@@ -653,9 +628,6 @@ it.each([
   },
 );
 
-// 依据：PR #14634 第九轮复审回归（经过真实 routeSessionPeers 选路层等待 sessionWait 期间撤权或显式关链，须阻断最终会话/Device Link 握手）。
-// 覆盖缺口：此前 client.openLink 仅在 mock 上立即返回，未验证 routeSessionPeers.openLink 的 sessionWait 之后复验 preSend 与 closeEpoch。
-// 最小失败输入（unit）：真实编译 openRemoteLink + 真实 routeSessionPeers，在 sessionWait 延迟期间触发撤权或 closeRemoteLink，断言会话和 Device Link 握手均为 0。
 it.each(['revoked', 'closed', 'valid'] as const)(
   'enforces preSend and closeEpoch across real routeSessionPeers sessionWait (%s)',
   async (outcome) => {
@@ -792,6 +764,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,
@@ -841,9 +814,6 @@ it.each(['revoked', 'closed', 'valid'] as const)(
   },
 );
 
-// 依据：PR #14634 第九轮复审回归（冷链路上并行读取内置与 ACP 目录必须共用单次在途握手，且其中一路撤权不影响另一路仍获授权的调用完成）。
-// 覆盖缺口：此前带 preSend 的调用跳过 openLinkInFlight，导致同设备并行目录读取触发两次底层建链。
-// 最小失败输入（unit）：冷链路上并行发起两路带独立 preSend 的 remoteBackgroundInvoke，分别验证双路有效、首路撤权二路有效、双路撤权三种交错。
 it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
   'shares one in-flight handshake across parallel cold-link directory reads (%s)',
   async (scenario) => {
@@ -906,6 +876,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         waitCalls += 1;
         if (waitCalls === 1) {
@@ -985,14 +956,6 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
   },
 );
 
-// 测试价值
-// - 生产入口与可观察结果：真实编译 device-link/index.ts 的 openRemoteLink + remoteInvokeLive + remoteBackgroundInvoke，
-//   在 isDelegatedToLiveDaemon() === true 时验证冷链路建链与目录调用都把 preSend 透传给独立守护进程桥接。
-// - 规则/Bug 依据：Review #14634 (6193109919) P2：桌面交接给独立守护进程时此前未透传 preSend，导致守护进程无法复核授权。
-// - 现有覆盖缺口：本文件所有测试此前固定 isDelegatedToLiveDaemon: () => false，从未覆盖独立守护进程委派路径。
-// - 最小失败输入：isDelegatedToLiveDaemon() 返回 true，带 preSend 调 remoteBackgroundInvoke，断言 open/invoke 桥接均收到
-//   options.preSend 并在守护进程侧复验失败时中止派发。
-// - tier：unit（真实编译生产函数 + 守护进程桥接桩）。
 it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
   'forwards preSend through delegated remote-daemon openOutboundLink and invokeOutbound (%s)',
   async (scenario) => {
@@ -1053,6 +1016,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,

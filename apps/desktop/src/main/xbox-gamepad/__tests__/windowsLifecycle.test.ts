@@ -24,7 +24,6 @@ interface Step {
   };
 }
 
-/** The Rust producer validates the same fixture against its real snapshot/message functions. */
 describe('Windows snapshot → NDJSON host → controller lifecycle contract', () => {
   it.each(['disable', 'background', 'preview'] as const)(
     '%s releases held input once and blocks further dispatch',
@@ -118,7 +117,6 @@ describe('Windows snapshot → NDJSON host → controller lifecycle contract', (
               const bytes = Buffer.from(
                 messages.map((message) => JSON.stringify(message)).join('\n') + '\n',
               );
-              // Fragment both JSON lines and UTF-8 device names through the actual stream decoder.
               for (let offset = 0; offset < bytes.length; offset += 7)
                 child.stdout.write(bytes.subarray(offset, offset + 7));
             }

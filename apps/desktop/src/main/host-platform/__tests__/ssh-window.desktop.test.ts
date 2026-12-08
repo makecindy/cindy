@@ -71,8 +71,6 @@ function windowFixture() {
   return { source, window: source as unknown as BrowserWindow };
 }
 
-// Unit: exercise the production Main adapter with native widgets replaced.
-// Minimal failures are a single decision with no parent, then an answer after navigation.
 describe('Host SSH window authorization', () => {
   it('requires a visible trusted window and defaults to declining a fingerprint', async () => {
     const { source, window } = windowFixture();
@@ -121,7 +119,6 @@ describe('Host SSH window authorization', () => {
       parent: window, modal: true, show: false,
       webPreferences: expect.objectContaining({ sandbox: true, nodeIntegration: false, devTools: false }),
     }));
-    // Its renderer crashing must leave Desktop running, like other auxiliary windows.
     const modal = native.window.mock.lastCall![0] as unknown as { webContents: unknown };
     expect(native.isolated).toHaveBeenCalledWith(modal.webContents, expect.any(String));
     expect(native.hidden).toHaveBeenCalled();

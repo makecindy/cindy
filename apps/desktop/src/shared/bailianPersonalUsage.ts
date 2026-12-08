@@ -4,7 +4,6 @@ const PERSONAL_PRESET = 'aliyun-bailian-token-plan-cn';
 const PERSONAL_ORIGIN = 'https://token-plan.cn-beijing.maas.aliyuncs.com';
 const PERSONAL_PATHS = new Set(['/apps/anthropic', '/compatible-mode/v1']);
 
-/** Personal and team presets share the same host, so the host alone is not plan identity. */
 export function isBailianPersonalUsageRoute(route: Pick<RoutingDescriptor, 'catalogPresetId' | 'usagePresetId' | 'upstream' | 'disabled'> | undefined): boolean {
   if (!route || route.disabled) return false;
   const { catalogPresetId, usagePresetId } = route;
