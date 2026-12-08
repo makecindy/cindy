@@ -4,6 +4,7 @@ import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
 import type { ResidentLease, ResidentLeaseStore } from '../resident-lease-store';
 import { ResidentSupervisor, sumProcessTreeKb } from '../resident-supervisor';
+import { SCRIPT_RESULT_CAP } from '../script-protocol';
 import { QUIT_RESWEEP_BUDGET_MS } from '../../quit-budget';
 import type { ResidentExecutorOptions, ResidentScriptExecutor } from '../resident-script-runner';
 
@@ -433,6 +434,41 @@ describe('ResidentSupervisor lifecycle', () => {
       signal: signal(),
     })).resolves.toMatchObject({ resultText: 'ok' });
     expect(finalize).not.toHaveBeenCalled();
+  });
+
+  it('releases in-flight capability grants when a released executor retires', async () => {
+    const finalize = vi.fn();
+    const { supervisor } = harness({ supervisor: { finalizeCapabilityCalls: finalize } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const released = supervisor.release({ schedule: input, signal: signal() });
+    await vi.advanceTimersByTimeAsync(50);
+    await released;
+    expect(finalize).toHaveBeenCalledWith('resident:sched-lifecycle:g1');
+  });
+
+  it('caps an oversized event summary before persisting it', async () => {
+    const { supervisor } = harness({
+      fake: {
+        ready: true,
+        sendEvent: seq => Promise.resolve({
+          type: 'event_result',
+          protocol: 'cindy-script/1',
+          seq,
+          ok: true,
+          summary: 'x'.repeat(SCRIPT_RESULT_CAP * 4),
+        }),
+      },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const result = await supervisor.deliver(input, {
+      runId: 'run-oversized',
+      firedAt: Date.now(),
+      timed: true,
+      signal: signal(),
+    });
+    expect(result.resultText).toHaveLength(SCRIPT_RESULT_CAP);
   });
 
   it('rejects capability calls from a cancelled event until the next event starts', async () => {

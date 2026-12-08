@@ -20,6 +20,7 @@ import type {
   ResidentLeaseStore,
 } from './resident-lease-store.js';
 import { scanOsProcesses } from '../process-monitor/agent-scan.js';
+import { SCRIPT_RESULT_CAP } from './script-protocol.js';
 import {
   ResidentScriptExecutor,
   type ResidentExecutorOptions,
@@ -241,7 +242,7 @@ export class ResidentSupervisor {
         }
         return {
           sessionId: '',
-          resultText: outcome.frame.summary ?? '',
+          resultText: (outcome.frame.summary ?? '').slice(0, SCRIPT_RESULT_CAP),
           ...(outcome.frame.quiet ? { quiet: true } : {}),
         };
       }
@@ -812,8 +813,8 @@ export class ResidentSupervisor {
       const pending = inst.pendingEvent;
       inst.pendingEvent = null;
       pending.reject(new Error('执行体已退出'));
-      this.finalizeCapabilityCalls(pending.capabilityRunId);
     }
+    this.finalizeCapabilityCalls(residentRunId(inst));
     if (inst.stopping) {
       inst.state = 'stopped';
       this.settleReady(inst);
