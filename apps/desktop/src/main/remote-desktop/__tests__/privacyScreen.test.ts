@@ -135,8 +135,21 @@ import {
   onLocalPrivacyScreenChange,
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
-import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
-import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
+import {
+  AWAY_GUARD_ACTIVATE_CHANNEL,
+  AWAY_GUARD_ACTIVATE_DELAY_MS,
+  AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_PREVIEW_DELAY_MS,
+} from '../../../shared/awayGuard';
+import { AWAY_GUARD_PREVIEW_MS } from '../awayGuard';
+import {
+  activateAwayGuardNow,
+  canActivateAwayGuard,
+  isAwayCoverUp,
+  registerAwayGuardIpc,
+  startAwayGuard,
+} from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
@@ -737,10 +750,11 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
   let enabled = true;
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
+  const notifyFailure = vi.fn();
   try {
     startAwayGuard({
       excludedWindows: () => {},
-      notifyFailure: vi.fn(),
+      notifyFailure,
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
@@ -752,16 +766,42 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
+    const activate = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_ACTIVATE_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;
+    expect(canActivateAwayGuard()).toBe(true);
     away.permission.mockResolvedValue('unknown');
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
     await expect(readState(event)).resolves.toMatchObject({
       permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',
     });
     expect(await preview(event)).toEqual({ ok: false, reason: 'checkFailed' });
+    expect(await activate(event)).toEqual({ ok: false, reason: 'checkFailed' });
+    expect(notifyFailure).not.toHaveBeenCalled();
     away.permission.mockResolvedValue('missing');
     expect(await preview(event)).toEqual({ ok: false, reason: 'permission' });
+    expect(await activate(event)).toEqual({ ok: false, reason: 'permission' });
+    expect(notifyFailure).not.toHaveBeenCalled();
+    expect(await activateAwayGuardNow({ notifyOnFailure: true })).toEqual({ ok: false, reason: 'permission' });
+    expect(notifyFailure).toHaveBeenLastCalledWith('permission');
     away.permission.mockResolvedValue('granted');
+    enabled = false;
+    const windowsBeforeActivate = state.windows.length;
+    const firstActivate = activate(event);
+    const secondActivate = activate(event);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_ACTIVATE_DELAY_MS - 1);
+    expect(isAwayCoverUp()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await Promise.all([firstActivate, secondActivate])).toEqual([{ ok: true }, { ok: true }]);
+    expect(isAwayCoverUp()).toBe(true);
+    expect(state.windows.length - windowsBeforeActivate).toBe(1);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_MS * 2);
+    expect(isAwayCoverUp()).toBe(true);
+    expect(enabled).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await settle();
+    expect(isAwayCoverUp()).toBe(false);
+    enabled = true;
     const displays = state.displays;
     state.displays = [];
     const result = preview(event);

@@ -13,6 +13,7 @@ export interface QuotaTrayBridge {
   updateSettings(patch: MenubarSettingsPatch): void;
   openProviderSettings(): void;
   openDeviceManagement(): void;
+  activatePrivacyScreen(): void;
   resize(height: number): void;
   onWindowHiddenChange(listener: (hidden: boolean) => void): () => void;
   subscribe(listener: (view: MenubarView | null) => void): () => void;

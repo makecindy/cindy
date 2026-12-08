@@ -1248,7 +1248,11 @@
     },
     "hintWindows": "いずれかのキーを押すとロック解除画面が表示されます",
     "hintLinux": "いずれかのキーを押すとロック解除画面が表示されます",
-    "verifyReason": "プライバシースクリーンを外す"
+    "verifyReason": "プライバシースクリーンを外す",
+    "quickAction": {
+      "label": "プライバシースクリーンを開く",
+      "starting": "プライバシースクリーンを準備しています。マウスとキーボードから手を離してください。"
+    }
   },
   "appBadge": {
     "attentionCount": "対応が必要なセッション：{{count}}"
@@ -2053,7 +2057,8 @@
       "moreRunning": "ほか {{n}} 件実行中",
       "runningCount_other": "{{n}} 件実行中",
       "listPlans": "プラン",
-      "plansNote": "公開 API 参考価格とこの端末で観測したクォータ変動に基づくローカル推定値です。"
+      "plansNote": "公開 API 参考価格とこの端末で観測したクォータ変動に基づくローカル推定値です。",
+      "privacyScreen": "プライバシースクリーンを開く"
     },
     "plans": {
       "meta": "残り {{remaining}} · 約 {{tokens}} トークン · {{percent}}%",

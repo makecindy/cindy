@@ -23,12 +23,15 @@ import { PrivacyScreen } from './privacyScreen';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
+  AWAY_GUARD_ACTIVATE_CHANNEL,
+  AWAY_GUARD_ACTIVATE_DELAY_MS,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_PREVIEW_DELAY_MS,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
   isAwayGuardDelaySeconds,
+  type AwayGuardActivateResult,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
@@ -97,8 +100,60 @@ async function readWindowsDisplayOff(): Promise<number[]> {
 }
 
 let controller: AwayGuardController | null = null;
+let notifyAwayGuardFailure: ((reason: AwayGuardFailure) => void) | null = null;
+let pendingActivation: Promise<AwayGuardActivateResult> | null = null;
+let pendingActivationShouldNotify = false;
 let hostPolicy: { enabled(): boolean; awayAfterMs(): number; needsDisplay(): boolean } | null =
   null;
+
+export function canActivateAwayGuard(): boolean {
+  return supportsAwayGuard() && controller !== null;
+}
+
+export function activateAwayGuardNow(options?: {
+  notifyOnFailure?: boolean;
+  delayMs?: number;
+}): Promise<AwayGuardActivateResult> {
+  if (options?.notifyOnFailure) pendingActivationShouldNotify = true;
+  if (pendingActivation) return pendingActivation;
+  pendingActivationShouldNotify = Boolean(options?.notifyOnFailure);
+  const delayMs = options?.delayMs ?? AWAY_GUARD_ACTIVATE_DELAY_MS;
+  const run = (async (): Promise<AwayGuardActivateResult> => {
+    const target = controller;
+    if (!supportsAwayGuard() || !target) {
+      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.('unavailable');
+      return { ok: false, reason: 'unavailable' };
+    }
+    const permission = await prepareAwayGuardPermission();
+    if (permission === 'missing') {
+      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.('permission');
+      return { ok: false, reason: 'permission' };
+    }
+    if (permission === 'unknown') {
+      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.('unavailable');
+      return { ok: false, reason: 'checkFailed' };
+    }
+    if (!target.inputShielded && delayMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    }
+    try {
+      await target.coverRemoteExit();
+      return { ok: true };
+    } catch (error) {
+      log.warn('away guard activation failed', error);
+      const reason = awayGuardFailure(error);
+      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.(reason);
+      return { ok: false, reason };
+    }
+  })().finally(() => {
+    if (pendingActivation === run) {
+      pendingActivation = null;
+      pendingActivationShouldNotify = false;
+    }
+  });
+  pendingActivation = run;
+  return run;
+}
 
 export function privacyScreenEnabled(): boolean {
   return privacyScreenAvailable() && hostPolicy?.enabled() === true;
@@ -326,6 +381,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     return awayAfterMs;
   }
   hostPolicy = { enabled: deps.enabled, awayAfterMs: currentAwayAfterMs, needsDisplay: deps.needsDisplay };
+  notifyAwayGuardFailure = deps.notifyFailure;
   keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
 
   controller = new AwayGuardController({
@@ -392,6 +448,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     stopUnlockScreen();
     stopLockScreen();
     monitor?.lockOnExit();
+    notifyAwayGuardFailure = null;
   });
 }
 
@@ -471,5 +528,9 @@ export function registerAwayGuardIpc(settings: {
       log.warn('away guard preview failed', error);
       return { ok: false, reason: awayGuardFailure(error) };
     }
+  });
+  ipcMain.handle(AWAY_GUARD_ACTIVATE_CHANNEL, async (event): Promise<AwayGuardActivateResult> => {
+    assertTrustedAppRendererEvent(event);
+    return activateAwayGuardNow();
   });
 }

@@ -393,6 +393,7 @@ struct MBView: Decodable, Equatable {
   let attentionCount: Int?
   let activities: [MBActivity]?
   let remotelyControlled: Bool?
+  let privacyScreenAvailable: Bool?
   let devices: [MBDevice]?
   let deviceIcons: [String: String]?
   let updatedAtMs: Double?
@@ -1722,7 +1723,7 @@ struct PanelRoot: View {
   private func pages(_ view: MBView) -> some View {
     ZStack(alignment: .topTrailing) {
       if store.page == .main, view.gate != nil {
-        GatePage(store: store, controller: controller)
+        GatePage(store: store, view: view, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.asymmetric(
             insertion: .offset(x: -store.narrowWidth * 0.3).combined(with: .opacity),
@@ -2642,6 +2643,11 @@ struct MainPage: View {
     HStack(spacing: 6) {
       InkPillButton(title: store.s("openApp"), shortcut: "⌘O", brandMark: true, replayToken: store.fillToken) { controller.openApp() }
       Spacer(minLength: 0)
+      if view.privacyScreenAvailable == true {
+        IconButton(systemName: "eye.slash", label: store.s("privacyScreen"), help: store.s("privacyScreen")) {
+          controller.emitAndClose(["type": "activate-privacy-screen"])
+        }
+      }
       IconButton(systemName: "gearshape", label: store.s("settings"), help: store.s("settings") + " ⌘,") {
         store.go(.manage)
       }
@@ -2652,6 +2658,7 @@ struct MainPage: View {
 
 struct GatePage: View {
   @ObservedObject var store: MenubarStore
+  let view: MBView
   let controller: StatusController
 
   var body: some View {
@@ -2682,6 +2689,11 @@ struct GatePage: View {
       HStack(spacing: 6) {
         InkPillButton(title: store.s("openApp"), shortcut: "⌘O", brandMark: true, replayToken: store.fillToken) { controller.openApp() }
         Spacer(minLength: 0)
+        if view.privacyScreenAvailable == true {
+          IconButton(systemName: "eye.slash", label: store.s("privacyScreen"), help: store.s("privacyScreen")) {
+            controller.emitAndClose(["type": "activate-privacy-screen"])
+          }
+        }
         IconButton(systemName: "gearshape", label: store.s("settings"), help: store.s("settings") + " ⌘,") {
           store.go(.manage)
         }
