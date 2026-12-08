@@ -46,8 +46,6 @@ describe('Agent Island native contracts', () => {
     expect(source).toContain('payload["forceRefresh"] = true');
   });
 
-  // Agent Island ACP icon contract: keep native Antigravity mark synced with branding
-  // and prevent acp/unknown sessions from silently falling back to the Claude crab mark.
   it('maps acp, antigravity, and unknown session vendors explicitly without falling back to Claude', () => {
     const source = fs.readFileSync(
       new URL('../../../../native/agent-island/macos-agent-island-helper.swift', import.meta.url),

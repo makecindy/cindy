@@ -8808,8 +8808,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
 
-  // Agent Island ACP icon regression (unit): ensureMetadata backfills providerId/agentKind when
-  // absent on cold events, while explicit live providerId (including null) always takes priority.
   it('backfills Antigravity providerId from DB snapshot without overriding live route changes', async () => {
     const { AgentIslandService } = await import('../service.js');
     const published: AgentIslandDisplayState[] = [];
@@ -8838,7 +8836,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     });
     service.setEnabled(true);
 
-    // Cold event omitting both agentKind and providerId gets both backfilled from DB.
     service.handleAgentEvent({ sessionId: 'cold-agy' }, {
       type: 'status',
       data: { isRunning: true, status: 'Running' },
@@ -8850,7 +8847,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       vendorIcon: 'antigravity',
     });
 
-    // Live explicit non-Antigravity providerId is never overwritten by the cached Antigravity DB row.
     service.handleUserPrompt(
       { sessionId: 'live-override', agentKind: 'acp', providerId: 'acp-plugin:other:harness' },
       'run',
@@ -8863,7 +8859,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
       .toBeUndefined();
 
-    // Live explicit null providerId (e.g. default built-in route) also wins over stale DB cache.
     service.handleUserPrompt(
       { sessionId: 'live-null', agentKind: 'acp', providerId: null },
       'run',
@@ -8873,7 +8868,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-null')?.vendorIcon)
       .toBeUndefined();
 
-    // ID-only follow-up events (e.g. plugin setup interaction) must not overwrite an explicit live providerId with stale DB cache.
     service.handlePluginSetupInteraction('live-override', 'req-override', 'Authorize plugin');
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
       .toBeUndefined();
@@ -8881,7 +8875,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-null')?.vendorIcon)
       .toBeUndefined();
 
-    // After island state is pruned while metadataCache stays warm, an ID-only event restores both agentKind and providerId.
     service.handleSessionClosed('cold-agy');
     service.handlePluginSetupInteraction('cold-agy', 'req-warm', 'Authorize Antigravity');
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')).toMatchObject({
@@ -8889,7 +8882,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       vendorIcon: 'antigravity',
     });
 
-    // Missing DB row on the first ensureMetadata read leaves providerId unknown so a later successful DB read can backfill it.
     mocks.getSessionRowSnapshot
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
@@ -8915,8 +8907,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       vendorIcon: 'antigravity',
     });
 
-    // Provider-only cold events (missing agentKind) preserve live providerId (Antigravity or explicit null)
-    // across DB agentKind backfill and subsequent ID-only follow-up events.
     mocks.getSessionRowSnapshot.mockResolvedValueOnce({
       status: 'active',
       title: 'Provider-only agy',
@@ -8955,8 +8945,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'provider-only-null')?.vendorIcon)
       .toBeUndefined();
 
-    // Live provider changes refresh the warm metadataCache so recreating a pruned/closed task
-    // via an ID-only event does not resurrect the earlier Antigravity provider.
     service.handleUserPrompt(
       { sessionId: 'cold-agy', agentKind: 'acp', providerId: 'acp-plugin:other:harness' },
       'switch to other plugin',
@@ -8969,8 +8957,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')?.vendorIcon)
       .toBeUndefined();
 
-    // Even when live provider arrived before the stale Antigravity DB snapshot resolved,
-    // closing and recreating the task via an ID-only event preserves the live provider.
     service.handleSessionClosed('live-override');
     service.handlePluginSetupInteraction('live-override', 'req-recreated', 'Authorize other');
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')).toMatchObject({
@@ -8979,7 +8965,6 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
       .toBeUndefined();
 
-    // Switching from Antigravity to Codex without providerId clears stale cached providerId across close/recreate.
     mocks.getSessionRowSnapshot.mockResolvedValueOnce({
       status: 'active',
       title: 'Switch to Codex',

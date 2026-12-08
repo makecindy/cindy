@@ -3646,8 +3646,6 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(buildAgentIslandDisplayState(state, 1_900).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
   });
 
-  // Agent Island ACP icon regression (unit): Antigravity ACP cards need an explicit
-  // vendorIcon while other ACP plugins omit it, and switching engines must clear stale providerId.
   it('emits vendorIcon for Antigravity ACP tasks and clears stale providerId across engine switches', () => {
     const state = createAgentIslandState();
     applyAgentIslandUserPrompt(
@@ -3667,7 +3665,6 @@ describe('sidebar-hidden tasks on Agent Island', () => {
       vendorIcon: 'antigravity',
     });
 
-    // Extracted single-account Antigravity providerId keeps the Antigravity mark.
     applyAgentIslandUserPrompt(
       state,
       {
@@ -3682,8 +3679,6 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(buildAgentIslandDisplayState(state, 1_200).sessions.find((s) => s.sessionId === 'agy-extracted')?.vendorIcon)
       .toBe('antigravity');
 
-    // Switching the same task to Codex without providerId drops the Antigravity mark;
-    // later switching to a different ACP plugin without providerId does not resurrect it.
     applyAgentIslandUserPrompt(state, { sessionId: 'agy-1', agentKind: 'codex' }, 'switch to codex', 1_300);
     expect(buildAgentIslandDisplayState(state, 1_350).sessions.find((s) => s.sessionId === 'agy-1')?.vendorIcon)
       .toBeUndefined();
@@ -3692,7 +3687,6 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(buildAgentIslandDisplayState(state, 1_450).sessions.find((s) => s.sessionId === 'agy-1')?.vendorIcon)
       .toBeUndefined();
 
-    // Non-Antigravity ACP plugin never receives the Antigravity mark.
     applyAgentIslandUserPrompt(
       state,
       { sessionId: 'other-acp', agentKind: 'acp', providerId: 'acp-plugin:demo:deepseek' },
@@ -3704,7 +3698,6 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(buildAgentIslandDisplayState(state, 1_550).sessions.find((s) => s.sessionId === 'other-acp')?.vendorIcon)
       .toBeUndefined();
 
-    // Cold metadata backfill reports dirty only when providerId meaningfully changes.
     applyAgentIslandUserPrompt(state, { sessionId: 'cold-acp', agentKind: 'acp' }, 'run', 1_600);
     expect(patchAgentIslandMetadata(state, { sessionId: 'cold-acp', providerId: null })).toBe(false);
     expect(
@@ -3716,7 +3709,6 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(buildAgentIslandDisplayState(state, 1_650).sessions.find((s) => s.sessionId === 'cold-acp')?.vendorIcon)
       .toBe('antigravity');
 
-    // Resolving placeholder 'agent' -> 'acp' preserves an existing live providerId (including explicit null).
     applyAgentIslandUserPrompt(
       state,
       { sessionId: 'provider-only-agy', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },

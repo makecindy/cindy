@@ -130,8 +130,6 @@ describe('Agent Island device sessions', () => {
     expect(display.sessions[0]?.vendorIcon).toBeUndefined();
   });
 
-  // Agent Island ACP icon regression (unit): remote Antigravity tasks must carry vendorIcon,
-  // providerId changes must mark state dirty, and unknown/empty agentKind must not coerce to Claude.
   it('propagates remote Antigravity vendorIcon and keeps unknown or empty agentKind out of claude-code', () => {
     const state = createAgentIslandState();
     syncAgentIslandDeviceSessions(
@@ -155,7 +153,6 @@ describe('Agent Island device sessions', () => {
     expect(initial.find((s) => s.sessionId === 'remote-unknown')?.agentKind).toBe('future-engine');
     expect(initial.find((s) => s.sessionId === 'remote-empty')?.agentKind).toBe('agent');
 
-    // Switching the remote task to another ACP plugin marks dirty and removes Antigravity vendorIcon.
     const switched = syncAgentIslandDeviceSessions(
       state,
       [
