@@ -116,15 +116,15 @@ function ReceiptFiles({
   items,
   omitted,
   remote,
+  onOpen,
 }: {
   items: Array<{ path: string; name?: string; openable?: boolean }>;
   omitted: number;
   remote: boolean;
+  onOpen: (file: { path: string; name?: string }) => void;
 }) {
   const { t } = useTranslation();
-  const [preview, setPreview] = useState<{ path: string; name?: string } | null>(null);
   return (
-    <>
     <ul className="mt-1 flex flex-col">
       {items.map((file) => (
         <li key={file.path}>
@@ -136,7 +136,7 @@ function ReceiptFiles({
             <button
               type="button"
               className="min-h-8 w-full truncate rounded-lg px-1 text-left text-sm text-[var(--text-primary)] hover:bg-titlebar-button-hover"
-              onClick={() => setPreview({ path: file.path, name: file.name })}
+              onClick={() => onOpen({ path: file.path, name: file.name })}
             >
               {file.name || file.path}
             </button>
@@ -149,14 +149,6 @@ function ReceiptFiles({
         </li>
       )}
     </ul>
-    {preview && (
-      <TextLightbox
-        filePath={preview.path}
-        fileName={preview.name}
-        onClose={() => setPreview(null)}
-      />
-    )}
-    </>
   );
 }
 
@@ -179,6 +171,7 @@ export function DeliveryReceiptDialog({
   const [session, setSession] = useState<Session | null>(null);
   const [facts, setFacts] = useState<ReceiptFacts | null>(null);
   const [failed, setFailed] = useState(false);
+  const [preview, setPreview] = useState<{ path: string; name?: string } | null>(null);
   const remoteActivity = useRemoteSessionActivity(sessionId, session?.deviceLinkDeviceId);
 
   useEffect(() => {
@@ -252,10 +245,12 @@ export function DeliveryReceiptDialog({
       <Dialog.Portal>
         <Dialog.Overlay
           className="modal-scrim fixed inset-0 z-modal"
+          style={preview ? { zIndex: 0, pointerEvents: 'none' } : undefined}
           onClick={(event) => event.stopPropagation()}
         />
         <Dialog.Content
           className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[85vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-y-auto p-4 text-[var(--text-primary)]"
+          style={preview ? { zIndex: 0, pointerEvents: 'none' } : undefined}
           onClick={(event) => event.stopPropagation()}
           onOpenAutoFocus={dialog.onOpenAutoFocus}
           onCloseAutoFocus={dialog.onCloseAutoFocus}
@@ -295,7 +290,7 @@ export function DeliveryReceiptDialog({
               {receipt.changes.shown && (
                 <section>
                   <h2 className="font-medium">{t('deliveryReceipt.changes')}</h2>
-                  <ReceiptFiles items={receipt.changes.items} omitted={receipt.changes.omitted} remote={Boolean(session?.remoteHostId)} />
+                  <ReceiptFiles items={receipt.changes.items} omitted={receipt.changes.omitted} remote={Boolean(session?.remoteHostId)} onOpen={setPreview} />
                 </section>
               )}
               {receipt.verification.shown && (
@@ -319,7 +314,7 @@ export function DeliveryReceiptDialog({
               {receipt.outputs.shown && (
                 <section>
                   <h2 className="font-medium">{t('deliveryReceipt.outputs')}</h2>
-                  <ReceiptFiles items={receipt.outputs.items} omitted={receipt.outputs.omitted} remote={Boolean(session?.remoteHostId)} />
+                  <ReceiptFiles items={receipt.outputs.items} omitted={receipt.outputs.omitted} remote={Boolean(session?.remoteHostId)} onOpen={setPreview} />
                 </section>
               )}
               <p className="break-all">
@@ -347,6 +342,13 @@ export function DeliveryReceiptDialog({
             </Dialog.Close>
           </div>
         </Dialog.Content>
+        {preview && (
+          <TextLightbox
+            filePath={preview.path}
+            fileName={preview.name}
+            onClose={() => setPreview(null)}
+          />
+        )}
       </Dialog.Portal>
     </Dialog.Root>
   );

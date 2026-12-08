@@ -1230,7 +1230,7 @@ function ImageLightboxContent({
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS['modal-nested'],
+        zIndex: Z_INDEX_LAYERS.fullscreen,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
