@@ -413,6 +413,7 @@ import {
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
+  invalidateScheduleIndexForExplicitRefresh,
   isCurrentSessionScheduleIndex,
   archivedPageNeedsScheduleHistory,
   loadDeviceSessionScheduleIndex,
@@ -1358,17 +1359,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       expectedHomeSyncGeneration === undefined
       || !isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)
     ) return;
-    void homeDeviceSyncLimiterRef.current.run(async () => {
-      if (
-        !screenFocusedRef.current || AppState.currentState !== 'active'
-        || homeAccountGenerationRef.current !== expectedAccountGeneration
-        || !isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)
-      ) return null;
-      return loadDeviceSessionScheduleIndex(deviceId, invoke,
-        () => screenFocusedRef.current && AppState.currentState === 'active'
-          && homeAccountGenerationRef.current === expectedAccountGeneration
-          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration), includeHistory);
-    })
+    void loadDeviceSessionScheduleIndex(deviceId, invoke,
+      () => screenFocusedRef.current && AppState.currentState === 'active'
+        && homeAccountGenerationRef.current === expectedAccountGeneration
+        && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration),
+      {
+        includeHistory,
+        run: (task) => homeDeviceSyncLimiterRef.current.run(task),
+      })
       .then((nextIndex) => {
         if (!nextIndex) return;
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
@@ -1910,6 +1908,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const scope = displayOrderScopeRef.current;
     validatedHomeCollectionsRef.current = { key: '', at: new Map() };
     setHomeCollectionsRefreshNonce((nonce) => nonce + 1);
+    const refreshDeviceIds = homeSyncTargetDeviceIdsRef.current.size > 0
+      ? [...homeSyncTargetDeviceIdsRef.current]
+      : selectedDeviceIdRef.current ? [selectedDeviceIdRef.current] : [];
+    for (const deviceId of refreshDeviceIds) invalidateScheduleIndexForExplicitRefresh(deviceId);
     const completion = loadHome({ visible: true }).then(async () => {
       while (syncInFlightRef.current) await syncInFlightRef.current;
       if (homeAccountGenerationRef.current !== owner || displayOrderScopeRef.current !== scope) return;

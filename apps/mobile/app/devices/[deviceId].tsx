@@ -94,6 +94,7 @@ import {
 import {
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
+  invalidateScheduleIndexForExplicitRefresh,
   isCurrentSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
@@ -393,6 +394,10 @@ function DeviceDetailScreenContent() {
     }
   }, [canLoadScheduleIndex, deviceId, deviceName, getSubscriptionIdentity, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
+  const refreshSessions = useCallback(() => {
+    invalidateScheduleIndexForExplicitRefresh(deviceId);
+    return loadSessions();
+  }, [deviceId, loadSessions]);
 
   useEffect(() => {
     const unregisterReseed = remoteSessionStore.registerReseedHandler(deviceId, () => void loadSessions());
@@ -604,7 +609,7 @@ function DeviceDetailScreenContent() {
             issue={connectionIssue}
             lastSyncedAt={lastSyncedAt}
             loading={loading}
-            onSync={() => void loadSessions()}
+            onSync={() => void refreshSessions()}
             status={status}
           />
         ) : (
@@ -614,7 +619,7 @@ function DeviceDetailScreenContent() {
           {...simpleScrollInsetProps}
           sections={runItems.length > 0 ? [{ key: 'automation-runs', title: '', data: runItems }] : []}
           keyExtractor={(item) => item.session.id}
-          refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshSessions} tintColor={colors.textSecondary} />}
           stickySectionHeadersEnabled={false}
           renderSectionHeader={() => null}
           contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
@@ -661,7 +666,7 @@ function DeviceDetailScreenContent() {
         issue={connectionIssue}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
-        onSync={() => void loadSessions()}
+        onSync={() => void refreshSessions()}
         status={status}
       />
     ) : (
@@ -703,7 +708,7 @@ function DeviceDetailScreenContent() {
             sections={displaySections}
             keyExtractor={(item) => item.automationGroup?.key ?? item.session.id}
             removeClippedSubviews={false}
-            refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+            refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshSessions} tintColor={colors.textSecondary} />}
             stickySectionHeadersEnabled={false}
             renderSectionHeader={() => null}
             contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}

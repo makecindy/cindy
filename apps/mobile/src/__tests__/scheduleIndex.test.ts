@@ -8,6 +8,7 @@ import {
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
+  invalidateScheduleIndexForExplicitRefresh,
   invalidateScheduleIndexesAfterLinkRecovery,
   loadDeviceSessionScheduleIndex,
   loadLightweightSessionScheduleIndex,
@@ -1115,6 +1116,71 @@ it('throttles repeated link-recovery invalidations within the cooldown while pre
   invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
   await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { now })).resolves.toBeInstanceOf(Map);
   expect(transientLoad).toHaveBeenCalledTimes(2);
+});
+
+it('flushes coalesced refreshes and bypasses throttle TTL on explicit refresh without holding limiter slots during coalesce waits', async () => {
+  vi.useFakeTimers();
+  try {
+    resetScheduleIndexThrottleForTesting();
+    let runVersion = 0;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        runVersion += 1;
+        return {
+          runs: runVersion === 1
+            ? []
+            : [{ runId: `run-${runVersion}`, scheduleId: 's1', scheduleName: 'Heartbeat', sessionId: 'task-1', status: 'success', firedAt: runVersion * 1000 }],
+        };
+      }
+      throw new Error(channel);
+    });
+    let activeLimiterSlots = 0;
+    let maxLimiterSlots = 0;
+    let limiterCallCount = 0;
+    const limiterRuns = async <T,>(task: () => Promise<T>): Promise<T> => {
+      limiterCallCount += 1;
+      activeLimiterSlots += 1;
+      maxLimiterSlots = Math.max(maxLimiterSlots, activeLimiterSlots);
+      try {
+        return await task();
+      } finally {
+        activeLimiterSlots -= 1;
+      }
+    };
+
+    await loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, { run: limiterRuns });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(limiterCallCount).toBe(1);
+
+    for (let i = 0; i < 8; i += 1) {
+      noteScheduleEventInIndexCache('dev-explicit', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    }
+    const pending = Array.from({ length: 8 }, () =>
+      loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, { run: limiterRuns }),
+    );
+    expect(activeLimiterSlots).toBe(0);
+    expect(limiterCallCount).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    invalidateScheduleIndexForExplicitRefresh('dev-explicit');
+    const settled = await Promise.all(pending);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(limiterCallCount).toBe(2);
+    expect(maxLimiterSlots).toBe(1);
+    expect(settled[0]?.get('task-1')?.unreadRunIds).toEqual(['run-2']);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    invalidateScheduleIndexForExplicitRefresh('dev-explicit');
+    const refreshed = await loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, { run: limiterRuns });
+    expect(invoke).toHaveBeenCalledTimes(6);
+    expect(limiterCallCount).toBe(3);
+    expect(refreshed.get('task-1')?.unreadRunIds).toEqual(['run-3']);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
 });
 
 it('preserves running, unread, and failure-notice semantics from compact sidebar index snapshots', async () => {
