@@ -153,6 +153,7 @@ export type ReconnectAudioBuffer = {
   hasSpeech: boolean;
   overflowed: boolean;
   inputId?: string;
+  requiresSpeakerGate?: true;
 };
 
 export function createReconnectAudioBuffer(): ReconnectAudioBuffer {
@@ -695,7 +696,7 @@ export class RealtimeVoiceSession {
   private adapter!: RealtimeProtocolAdapter;
   private totalBuffered = 0;
   private gate?: AudioGate;
-  private replayBytesInGate = 0;
+  private gateRecoverySkipBytes = 0;
   private gatePreRollSilenceBytes = 0;
   private ping?: ReturnType<typeof setInterval>;
   private pong?: ReturnType<typeof setTimeout>;
@@ -852,7 +853,9 @@ export class RealtimeVoiceSession {
   }
 
   replayAudio(buffer: ReconnectAudioBuffer): number {
-    if (this.stopped || !this.ready || this.muted || this.question) return 0;
+    if (this.stopped || !this.ready || this.muted || this.question || (buffer.requiresSpeakerGate && !this.gate)) {
+      return 0;
+    }
     this.pendingUserAudio = { ...buffer, chunks: buffer.chunks.slice(), replayed: true };
     this.replayedAudioThroughMs = this.inputAudioMs + buffer.bytes / 32;
     let replayedBytes = 0;
@@ -862,6 +865,29 @@ export class RealtimeVoiceSession {
       replayedBytes += chunk.pcm.byteLength;
     }
     return replayedBytes;
+  }
+
+  private capturePendingUserAudio(): ReconnectAudioBuffer | null {
+    const buffered = this.pendingUserAudio ?? (
+      !this.response && !this.awaitingResponse ? this.preRollAudio : createReconnectAudioBuffer()
+    );
+    let skipBytes = this.gateRecoverySkipBytes;
+    for (const { pcm, trace } of this.gate?.pendingAudioChunks?.() ?? []) {
+      const offset = Math.min(skipBytes, pcm.byteLength);
+      skipBytes -= offset;
+      if (offset < pcm.byteLength) {
+        buffered.requiresSpeakerGate = true;
+        appendReconnectAudioChunk(buffered, offset ? pcm.slice(offset) : pcm, trace);
+      }
+      if (buffered.overflowed) break;
+    }
+    return buffered.hasSpeech ? buffered : null;
+  }
+
+  private excludeQueuedGateAudioFromRecovery(): void {
+    let queuedBytes = 0;
+    for (const { pcm } of this.gate?.pendingAudioChunks?.() ?? []) queuedBytes += pcm.byteLength;
+    this.gateRecoverySkipBytes = Math.max(this.gateRecoverySkipBytes, queuedBytes);
   }
 
   private canonicalInputId(id: string): string {
@@ -1252,15 +1278,14 @@ export class RealtimeVoiceSession {
     });
   }
   private startGate(): void {
-    this.replayBytesInGate = 0;
+    this.gateRecoverySkipBytes = 0;
     this.gate = this.deps.createAudioGate?.();
     this.gate?.begin((pcm, trace) => {
       if (this.stopped || this.muted) return;
-      // SpeakerGate releases PCM in order and replaces rejected samples with silence.
-      const replayBytes = Math.min(this.replayBytesInGate, pcm.byteLength);
-      this.replayBytesInGate -= replayBytes;
-      if (replayBytes < pcm.byteLength) {
-        this.retainAudio(replayBytes ? pcm.slice(replayBytes) : pcm, trace);
+      const skipBytes = Math.min(this.gateRecoverySkipBytes, pcm.byteLength);
+      this.gateRecoverySkipBytes -= skipBytes;
+      if (skipBytes < pcm.byteLength) {
+        this.retainAudio(skipBytes ? pcm.slice(skipBytes) : pcm, trace);
       }
       this.sendAudio(pcm);
     });
@@ -1284,7 +1309,6 @@ export class RealtimeVoiceSession {
       appendPreRollAudioChunk(this.preRollAudio, pcm, trace);
       return;
     }
-    // Keep a released speech burst while server VAD catches up, then roll again after quiet.
     this.gatePreRollSilenceBytes = this.preRollAudio.hasSpeech && !hasSpeechEnergy(pcm)
       ? this.gatePreRollSilenceBytes + pcm.byteLength
       : 0;
@@ -1298,7 +1322,7 @@ export class RealtimeVoiceSession {
     try {
       this.deps.assertCurrent();
       if (this.gate) {
-        if (replay) this.replayBytesInGate += pcm.byteLength - (pcm.byteLength % 2);
+        if (replay) this.gateRecoverySkipBytes += pcm.byteLength - (pcm.byteLength % 2);
         this.gate.push(pcm, trace);
       } else {
         if (!replay) this.retainAudio(pcm, trace);
@@ -1344,6 +1368,7 @@ export class RealtimeVoiceSession {
     } else this.startGate();
   }
   setQuestion(pending: boolean): void {
+    if (this.question && !pending) this.excludeQueuedGateAudioFromRecovery();
     this.question = pending;
     if (pending) {
       this.preRollAudio = createReconnectAudioBuffer();
@@ -2443,6 +2468,7 @@ export class RealtimeVoiceSession {
     this.clearServerUserResponseWait();
     this.preRollAudio = createReconnectAudioBuffer();
     this.clearPendingUserAudio();
+    this.excludeQueuedGateAudioFromRecovery();
     this.playbackBusyUntilMs = 0;
     this.activePlaybackKind = null;
     this.flushPendingChatSync();
@@ -3012,11 +3038,7 @@ export class RealtimeVoiceSession {
     };
     this.lastDisconnect = info;
     if (wasReady && recoverable && !this.muted && !this.question) {
-      if (this.pendingUserAudio) {
-        this.disconnectedPendingAudio = this.pendingUserAudio;
-      } else if (this.preRollAudio.hasSpeech && !this.response && !this.awaitingResponse) {
-        this.disconnectedPendingAudio = this.preRollAudio;
-      }
+      this.disconnectedPendingAudio = this.capturePendingUserAudio();
     }
     if (this.adapter?.isDashScope) {
       for (const [id, output] of this.outputs) {

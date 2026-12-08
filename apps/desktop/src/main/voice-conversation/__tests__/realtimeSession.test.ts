@@ -6,7 +6,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { EventEmitter, once } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import { VoiceCallContext } from '@cindy/maker-core';
-import type { AudioGateEmit } from '@cindy/voice-input-core';
+import { SpeakerGate, type AudioGate, type AudioGateEmit } from '@cindy/voice-input-core';
 import {
   RealtimeVoiceSession,
   clearOpeningGreetingAudioCache,
@@ -118,6 +118,69 @@ async function fixture(
   };
 }
 
+async function speakerGateFixture(gate: AudioGate) {
+  const disconnected = Promise.withResolvers<ReconnectAudioBuffer | null>();
+  const connection = await fixture('openai-realtime', {}, {
+    createAudioGate: () => gate,
+    onDisconnect: () => {
+      disconnected.resolve(connection.session.takePendingUserAudio());
+      return true;
+    },
+  });
+  return { ...connection, disconnected: disconnected.promise };
+}
+
+function speakerGateTone(sample: number): ArrayBuffer {
+  return new Int16Array(6_400).fill(sample).buffer;
+}
+
+it.each(['none', 'question', 'text', 'mute'] as const)(
+  'recovers speech still awaiting local verification (boundary: %s)',
+  async (boundary) => {
+    const engineReady = Promise.withResolvers<void>();
+    const gate = new SpeakerGate({
+      engine: {
+        resetVad: () => engineReady.promise,
+        detectSpeech: async () => [],
+        embed: async () => null,
+      },
+      enrolledEmbedding: Float32Array.of(1),
+    });
+    try {
+      const call = await speakerGateFixture(gate);
+      call.session.audio(speakerGateTone(900));
+      if (boundary === 'question') {
+        call.session.setQuestion(true);
+        call.session.audio(speakerGateTone(1000));
+        call.session.setQuestion(false);
+      } else if (boundary === 'text') {
+        call.session.sendTextTurn('Use this input instead');
+      } else if (boundary === 'mute') {
+        call.session.setMuted(true);
+        call.session.setMuted(false);
+      }
+      call.session.audio(speakerGateTone(1200));
+      await call.drainEvents();
+      const appendEvents = call.received.filter(({ type }) => type === 'input_audio_buffer.append');
+      expect(appendEvents).toHaveLength(0);
+      call.closePeer(1001);
+      const pending = await call.disconnected;
+      expect(pending).toMatchObject({ requiresSpeakerGate: true });
+      expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual(
+        boundary === 'none' ? [900, 1200] : [1200],
+      );
+      if (boundary === 'none') {
+        const withoutGate = await fixture('openai-realtime');
+        expect(withoutGate.session.replayAudio(pending!)).toBe(0);
+        await withoutGate.drainEvents();
+        expect(withoutGate.received.filter(({ type }) => type === 'input_audio_buffer.append')).toHaveLength(0);
+      }
+    } finally {
+      engineReady.resolve();
+    }
+  },
+);
+
 it.each([false, true])(
   'retains a delayed speaker-gate release across two disconnects (after quiet: %s)',
   async (afterQuiet) => {
@@ -129,8 +192,9 @@ it.each([false, true])(
         push: (pcm: ArrayBuffer) => { held.push(pcm); },
         finish: async () => {},
         abort: () => { held.length = 0; },
-        release: (filterFirst = false) => {
-          held.splice(0).forEach((pcm, index) => {
+        pendingAudioChunks: () => held.map((pcm) => ({ pcm })),
+        release: (filterFirst = false, count = held.length) => {
+          held.splice(0, count).forEach((pcm, index) => {
             emit(filterFirst && index === 0 ? new ArrayBuffer(pcm.byteLength) : pcm);
           });
         },
@@ -138,26 +202,14 @@ it.each([false, true])(
     };
     const firstGate = makeGate();
     const reconnectGate = makeGate();
-    const start = async (gate: ReturnType<typeof makeGate>) => {
-      const disconnected = Promise.withResolvers<ReconnectAudioBuffer | null>();
-      const connection = await fixture('openai-realtime', {}, {
-        createAudioGate: () => gate,
-        onDisconnect: () => {
-          disconnected.resolve(connection.session.takePendingUserAudio());
-          return true;
-        },
-      });
-      return { ...connection, disconnected: disconnected.promise };
-    };
-    const first = await start(firstGate);
-    const reconnect = await start(reconnectGate);
-    const tone = (sample: number) => new Int16Array(6_400).fill(sample).buffer;
+    const first = await speakerGateFixture(firstGate);
+    const reconnect = await speakerGateFixture(reconnectGate);
     if (afterQuiet) {
-      first.session.audio(tone(600));
+      first.session.audio(speakerGateTone(600));
       for (let second = 0; second < 13; second += 1) first.session.audio(new ArrayBuffer(32_000));
       firstGate.release();
     }
-    for (const sample of [900, 1_200, 1_500, 1_800]) first.session.audio(tone(sample));
+    for (const sample of [900, 1_200, 1_500, 1_800]) first.session.audio(speakerGateTone(sample));
     firstGate.release(true);
     first.send({ type: 'input_audio_buffer.speech_started', item_id: 'before-drop' });
     await first.drainEvents();
@@ -167,8 +219,8 @@ it.each([false, true])(
     expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([0, 1_200, 1_500, 1_800]);
 
     expect(reconnect.session.replayAudio(pending!)).toBe(51_200);
-    reconnect.session.audio(tone(2_100));
-    reconnectGate.release();
+    reconnect.session.audio(speakerGateTone(2_100));
+    reconnectGate.release(false, 2);
     reconnect.send({ type: 'input_audio_buffer.speech_started', item_id: 'replayed', audio_start_ms: 0 });
     await reconnect.drainEvents();
     reconnect.closePeer(1001);
