@@ -473,6 +473,7 @@ export interface ChatMessage {
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
   botTaskResults?: import('@cindy/maker-shared/botCollaboration').BotCollaborationMeta[];
   botStartedTasks?: { sessionId: string; title: string | null; created: boolean; orcaDispatch?: true; orcaWorkerRef?: true; orcaWorkerId?: string }[];
+  replyAccess?: readonly { block: 'remote-control' | 'controller-revoked'; deviceId: string | null; delivered: boolean }[];
   clientId: string;
   id?: string;
   quotesEncoded?: boolean;
@@ -5840,7 +5841,7 @@ export function handleStreamEvent(
       let groupReply: SessionChatState['lastGroupTaskReply'];
       if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
         && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
-        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length && !answer.replyAccess
         && !answer.botTaskResults?.length && !answer.botLearning?.length) {
         const input = doneMessages.findLastIndex(row => row.role === 'user');
         if (doneMessages[input]?.clientId === accepted

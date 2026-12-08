@@ -254,11 +254,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.restartConnection(reason);
   }
 
-  override suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
-    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason);
-    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason);
-    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason);
+  override suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
+    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason, onHoldExpired);
+    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason, onHoldExpired);
+    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason, onHoldExpired);
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
