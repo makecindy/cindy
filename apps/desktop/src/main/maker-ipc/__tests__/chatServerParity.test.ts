@@ -1212,19 +1212,21 @@ describe('server group feature parity', () => {
     executionStatus = 'running';
     holdNextPatch = 'before_commit';
     const delayedPatchDuringManualContinuePromise = service.chatServer!.editMessage!({
-      groupId: roomId, messageId: msgId, text: 'v32 delayed patch survives manual continue', expectedRevision: 31, clientId: 'edit-patch-survives-manual-continue-1',
+      groupId: roomId, messageId: msgId, text: 'v32 delayed patch serializes manual continue', expectedRevision: 31, clientId: 'edit-patch-survives-manual-continue-1',
     });
     await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
     expect(storedMessage.revision).toBe(31);
-    const manualContinueBeforePatch = await service.continueRound(roomId);
-    expect(manualContinueBeforePatch).toEqual({ ok: true });
-    expect(continueOps).toHaveLength(19);
-    executionId = '90000000-0000-4000-8000-000000000100';
-    executionStatus = 'succeeded';
+    const manualContinueDuringBeforeCommitPromise = service.continueRound(roomId);
+    await Promise.resolve();
+    expect(continueOps).toHaveLength(18);
     releaseHeldPatch!();
-    const delayedPatchDuringManualContinue = await delayedPatchDuringManualContinuePromise;
-    expect(delayedPatchDuringManualContinue).toEqual({ ok: true, revision: 32, rerun: 'restarted' });
-    expect(continueOps).toHaveLength(20);
+    const [manualContinueBeforePatch, delayedPatchDuringManualContinue] = await Promise.all([
+      manualContinueDuringBeforeCommitPromise,
+      delayedPatchDuringManualContinuePromise,
+    ]);
+    expect(manualContinueBeforePatch).toEqual({ ok: true });
+    expect(delayedPatchDuringManualContinue).toEqual({ ok: true, revision: 32, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(19);
 
     executionStatus = 'running';
     failNextPatchAfterCommit = true;
@@ -1239,7 +1241,7 @@ describe('server group feature parity', () => {
       groupId: roomId, messageId: msgId, text: 'v33 remotely fulfilled before retry', expectedRevision: 32, clientId: 'edit-remote-fulfilled-1',
     });
     expect(retryAfterRemoteFulfilled).toEqual({ ok: true, revision: 33, unchanged: true });
-    expect(continueOps).toHaveLength(20);
+    expect(continueOps).toHaveLength(19);
 
     releaseHeldPatch = null;
     executionStatus = 'running';
@@ -1249,14 +1251,43 @@ describe('server group feature parity', () => {
     });
     await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
     expect(storedMessage.revision).toBe(34);
-    const manualContinueAfterCommit = await service.continueRound(roomId);
-    expect(manualContinueAfterCommit).toEqual({ ok: true });
-    expect(continueOps).toHaveLength(21);
-    executionId = '90000000-0000-4000-8000-000000000102';
-    executionStatus = 'succeeded';
+    const manualContinueAfterCommitPromise = service.continueRound(roomId);
+    await Promise.resolve();
+    expect(continueOps).toHaveLength(19);
     releaseHeldPatch!();
-    const delayedPatchManualContinueAfterCommit = await delayedPatchManualContinueAfterCommitPromise;
+    const [manualContinueAfterCommit, delayedPatchManualContinueAfterCommit] = await Promise.all([
+      manualContinueAfterCommitPromise,
+      delayedPatchManualContinueAfterCommitPromise,
+    ]);
+    expect(manualContinueAfterCommit).toEqual({ ok: true });
     expect(delayedPatchManualContinueAfterCommit).toEqual({ ok: true, revision: 34, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(20);
+
+    executionStatus = 'running';
+    failNextPatchAfterCommit = true;
+    const committedTimedOutBeforeConcurrentManual = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v35 matching retry awaits manual continue', expectedRevision: 34, clientId: 'edit-retry-waits-manual-1',
+    });
+    expect(committedTimedOutBeforeConcurrentManual.ok).toBe(false);
+    expect(storedMessage.revision).toBe(35);
+    releaseHeldContinue = null;
+    executionStatus = 'cancelled';
+    holdNextContinue = 'ok_succeeded';
+    const concurrentManualContinuePromise = service.continueRound(roomId);
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(continueOps).toHaveLength(21);
+    const matchingRetryDuringManualPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v35 matching retry awaits manual continue', expectedRevision: 34, clientId: 'edit-retry-waits-manual-1',
+    });
+    await Promise.resolve();
+    expect(continueOps).toHaveLength(21);
+    releaseHeldContinue!();
+    const [concurrentManualContinue, matchingRetryDuringManual] = await Promise.all([
+      concurrentManualContinuePromise,
+      matchingRetryDuringManualPromise,
+    ]);
+    expect(concurrentManualContinue).toEqual({ ok: true });
+    expect(matchingRetryDuringManual).toEqual({ ok: true, revision: 35, unchanged: true });
     expect(continueOps).toHaveLength(21);
   });
 
