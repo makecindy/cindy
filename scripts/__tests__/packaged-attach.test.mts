@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { request } from 'node:https';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { pickArchive } from '../packaged-attach/artifacts.mts';
 import { parseDriverArgs } from '../packaged-attach/driver.mts';
@@ -78,6 +79,31 @@ test('runs need CI and the GUI flag, and run-dirs are claimed exactly once', asy
   assert.equal(exitCodeOf(new assert.AssertionError({ message: 'x' })), EXIT.assertion);
   assert.equal(exitCodeOf(new Error('x')), EXIT.crash);
   assert.deepEqual([settleExit(EXIT.ok, EXIT.cleanup), settleExit(EXIT.assertion, EXIT.cleanup), settleExit(EXIT.ok, EXIT.ok)], [EXIT.cleanup, EXIT.assertion, EXIT.ok]);
+});
+
+test('every command that can start a Host refuses to run outside CI and creates nothing', async () => {
+  const driver = fileURLToPath(new URL('../packaged-attach/driver.mts', import.meta.url));
+  const base = { ...process.env };
+  for (const key of ['CI', 'CINDY_TEST_ALLOW_GUI', 'CINDY_TEST_HEADLESS_ONLY']) delete base[key];
+  const gates = [{}, { CINDY_TEST_ALLOW_GUI: '1' }, { CI: 'true' }, { CI: 'true', CINDY_TEST_ALLOW_GUI: '1', CINDY_TEST_HEADLESS_ONLY: '1' }];
+  await withTemp(async dir => {
+    const runs = ['start', 'scenario host-contract', '__serve'].flatMap(command => gates.map(gate => ({ command, gate })));
+    await Promise.all(runs.map(({ command, gate }, index) => new Promise<void>((resolve, reject) => {
+      const run = path.join(dir, `run-${index}`);
+      const child = spawn(process.execPath, ['--experimental-strip-types', driver, ...command.split(' '), '--run-dir', run, '--host', run, '--commit', 'c'],
+        { env: { ...base, ...gate }, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.on('error', reject).on('close', code => {
+        try {
+          assert.equal(code, EXIT.environment, `${command} ${JSON.stringify(gate)}: ${stderr}`);
+          assert.match(stderr, /need CI=true and CINDY_TEST_ALLOW_GUI=1/);
+          resolve();
+        } catch (error) { reject(error); }
+      });
+    })));
+    assert.deepEqual(await readdir(dir), []);
+  });
 });
 
 test('driver arguments reject anything that is not a complete request', async () => {

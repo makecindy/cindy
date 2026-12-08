@@ -65,6 +65,7 @@ async function start(args: Args) {
 }
 
 async function serve(args: Args) {
+  assertRunAllowed(process.env);
   try {
     const { serveDriver } = await import('./daemon.mts');
     await serveDriver(args);

@@ -55,15 +55,14 @@ export async function runHostContract(runDir: string, summary: DriverSummary, co
     { [HOST_INSTANCE_HEADER]: summary.hostInstance, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) });
   const stale = await ipc({ ...stamp, ownerGeneration: stamp.ownerGeneration + 1 });
   check(stale.status === 409 && stale.body?.error?.code === HOST_IPC_REJECTION.ownerScopeChanged, 'A8 stale owner stamp was not rejected', stale);
+  passed.push('A8');
   const created = await ipc(stamp);
   check(created.status === 200 && created.body?.ok === true, 'A3 custom provider was not created', created);
 
   const sessionId = (await hostCall(host, '/api/sessions/create', { title: 'Packaged attach', workingDir: path.join(runDir, 'workspace'),
     model: 'fixture-model', agentKind: 'codex', providerId: 'cprov-attach' }, 'A3'))?.id ?? fail('assertion', 'A3 session create returned no id');
-  const ownerHeaders = (generation: number) => ({ authorization: `Bearer ${host.token}`, [HOST_INSTANCE_HEADER]: summary.hostInstance,
-    'x-cindy-host-owner': stamp.dataOwnerId, 'x-cindy-host-owner-generation': String(generation) });
-  const live = openEvents(host.baseUrl, ownerHeaders(stamp.ownerGeneration));
-  const old = openEvents(host.baseUrl, ownerHeaders(stamp.ownerGeneration + 1));
+  const live = openEvents(host.baseUrl, { authorization: `Bearer ${host.token}`, [HOST_INSTANCE_HEADER]: summary.hostInstance,
+    'x-cindy-host-owner': stamp.dataOwnerId, 'x-cindy-host-owner-generation': String(stamp.ownerGeneration) });
   try {
     await hostCall(host, '/api/input/enqueue', { sessionId, item: { clientId: 'first', text: summary.taskInput } }, 'A3');
     const held = await control({ op: 'wait', event: 'turn-held', turn: 'first' });
@@ -84,15 +83,13 @@ export async function runHostContract(runDir: string, summary: DriverSummary, co
     checkCounts((await control({ op: 'status' })).latch, 'A5', 'queued', { requests: 1, commits: 1 });
     passed.push('A5');
   } finally {
-    await Promise.all([live.close(), old.close()]);
+    await live.close();
   }
   const frames = readEventFrames(live.state.text);
   const ids = frames.flatMap(frame => (frame.id === undefined ? [] : [frame.id]));
   check(live.state.status === 200 && frames.some(frame => frame.type === 'message_created'), 'A2 event stream carried no message_created', frames.map(f => f.type));
   check(ids.every((id, index) => index === 0 || id > ids[index - 1]), 'A2 event ids are not increasing', ids);
-  const staleFrames = readEventFrames(old.state.text);
-  check(!staleFrames.some(frame => frame.type === 'message_created'), 'A8 stale-generation stream received live messages', staleFrames.map(f => f.type));
-  passed.push('A2', 'A8');
+  passed.push('A2');
 
   const restarted = await control({ op: 'restart-host' });
   check(restarted.hostInstance !== summary.hostInstance && restarted.hostPid !== summary.hostPid, 'A7 restart kept the old instance', restarted);
@@ -105,7 +102,7 @@ export async function runHostContract(runDir: string, summary: DriverSummary, co
   const history = await hostCall(next, '/api/messages/list', { sessionId, limit: 200 }, 'A7');
   check(countReplies(history, 'first') === 1 && countReplies(history, 'queued') === 1, 'A7 history after restart', 'reply count changed');
   passed.push('A7');
-  const result = { sessionId, passed, events: frames.length, staleStream: { status: old.state.status, ended: old.state.ended, frames: staleFrames.length } };
+  const result = { sessionId, passed, events: frames.length };
   await writeJsonAtomic(path.join(runDir, 'contract.json'), result);
   return result;
 }

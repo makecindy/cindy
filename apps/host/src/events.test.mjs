@@ -174,3 +174,47 @@ test('native terminal SSE only replays and streams the requested owner', { timeo
   assert.equal(text.includes(`id: ${liveCurrent.seq}`), true);
   await reader.cancel();
 });
+
+test('a native stream on a stale owner generation still gets broadcasts and is ended only by an owner-private event', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const instanceId = 'fixture-host-stale-generation';
+  const server = createHostServer({
+    token: TOKEN, instanceId, events, probe: () => ({}),
+    requiresNativeOwnerEvent: event => event.type === 'terminal_data',
+    readSessionOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 3 }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const open = async generation => {
+    const response = await fetch(`${base}/events?protocol=2`, { headers: {
+      authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': instanceId,
+      'x-cindy-host-owner': 'owner-a', 'x-cindy-host-owner-generation': String(generation),
+    } });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const stream = { text: '', ended: false, reader, async until(predicate) {
+      while (!predicate(stream.text)) {
+        const { value, done } = await reader.read();
+        if (done) { stream.ended = true; return; }
+        stream.text += decoder.decode(value, { stream: true });
+      }
+    } };
+    return stream;
+  };
+  const current = await open(3);
+  const stale = await open(4);
+  await Promise.all([current, stale].map(stream => stream.until(text => text.includes('"phase":"ready"'))));
+  events.publish({ type: 'message_created', sessionId: 's1', messageId: 'm1', message: { id: 'm1', role: 'assistant' } });
+  await Promise.all([current, stale].map(stream => stream.until(text => text.includes('"message_created"'))));
+  assert.deepEqual([current.ended, stale.ended], [false, false]);
+  assert.equal(stale.text.includes('"messageId":"m1"'), true);
+  events.publish({ type: 'terminal_data', id: 'tab', chunk: 'private-current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  await stale.until(() => false);
+  await current.until(text => text.includes('private-current'));
+  assert.equal(stale.ended, true);
+  assert.equal(stale.text.includes('private-current'), false);
+  assert.equal(current.ended, false);
+  await current.reader.cancel();
+});
