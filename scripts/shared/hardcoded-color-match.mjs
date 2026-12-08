@@ -125,6 +125,12 @@ function markdownLinkLabels(source) {
     }
 
     const quote = ch;
+    // JSX text may contain contractions such as "Don't". A single quote
+    // between word characters is an apostrophe, not a source-string opener.
+    if (quote === "'" && /[\w$]/.test(source[i - 1] ?? '') && /[\w$]/.test(source[i + 1] ?? '')) {
+      i++;
+      continue;
+    }
     if (quote === '"' || quote === "'" || quote === '`') {
       // Parse each source literal independently. A quote of another kind inside
       // the literal is ordinary text, and neither labels nor destinations can
@@ -171,7 +177,7 @@ function markdownLinkLabels(source) {
         }
 
         const open = opens.pop();
-        if (open === undefined || open + 1 === cursor || /[\w$.\]]/.test(source[open - 1] ?? '')) {
+        if (open === undefined || open + 1 === cursor) {
           cursor++;
           continue;
         }
