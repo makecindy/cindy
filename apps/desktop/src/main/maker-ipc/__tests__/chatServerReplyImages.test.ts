@@ -149,6 +149,22 @@ describe('generated reply image attachments', () => {
     expect(f.canRead).not.toHaveBeenCalled();
   });
 
+  it('removes private sources from annotation images as well', async () => {
+    const web = 'https://example.test/ok.png';
+    const privateSource = 'file:///private/scan.png';
+    const source = rich(
+      { kind: 'annotate', props: { src: privateSource, label: 'Scan' } },
+      { op: 'patch', id: 'n0', props: { label: 'Marked scan' } },
+      { kind: 'annotate', props: { src: web, label: 'Web' } },
+    );
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], false);
+    const doc = components(result.text);
+    expect(doc.issues).toBe(0);
+    expect(doc.nodes.get('n0')?.props).toEqual({ label: 'Marked scan' });
+    expect(doc.nodes.get('n2')?.props).toEqual({ src: web, label: 'Web' });
+    expect(result.text).not.toContain(privateSource);
+  });
+
   it.each(['realpath', 'stat'] as const)('propagates transient %s errors so image delivery can retry', async operation => {
     const error = Object.assign(new Error('temporary I/O failure'), { code: 'EIO', syscall: operation });
     f[operation].mockRejectedValueOnce(error);

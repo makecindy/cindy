@@ -21,7 +21,8 @@ import {
 } from './briefing.js';
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
-import { expandPluginEngineSkillInvocation } from './skill-invocation.js';
+import { expandPluginEngineSkillInvocation, formatPluginEngineAgentSkills } from './skill-invocation.js';
+import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
 import {
@@ -210,18 +211,7 @@ export class AcpAgent extends BaseAgent {
 
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
-    const skills = await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir });
-    return {
-      skills: skills.flatMap((skill) => skill.path ? [{
-        kind: 'agent-skill' as const,
-        name: skill.name,
-        ...(skill.description ? { description: skill.description } : {}),
-        source: 'skill' as const,
-        path: skill.path,
-        scope: skill.scope ?? 'user',
-        enabled: true,
-      }] : []),
-    };
+    return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
@@ -367,14 +357,14 @@ export class AcpAgent extends BaseAgent {
         return null;
       }
     };
+    const readSkills = () => this.readSessionSkills(opts.workingDir, hosted, logger);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
       if (reviewMode || application || isolatedBotProfile(opts.botRuntimeProfile)) return null;
-      if (hosted) {
-        return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
-      }
       return {
-        pluginRoster: this.readPluginRoster(opts.workingDir, logger),
-        skills: await this.readSessionSkills(opts.workingDir, logger),
+        pluginRoster: hosted
+          ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => '')
+          : this.readPluginRoster(opts.workingDir, logger),
+        skills: await readSkills(),
       };
     };
     const renderMemoryText = (
@@ -421,10 +411,10 @@ export class AcpAgent extends BaseAgent {
     const initialContextWatermark = watermarkStore && opts.resumeSessionId
       ? watermarkStore.read(opts.resumeSessionId)
       : undefined;
-    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted ? undefined
+    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || application ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
-          () => this.readSessionSkills(opts.workingDir, logger),
+          readSkills,
           (message) => logger.warn('acp: Skill invocation left unexpanded', { message }),
         );
     const extraDirs = reviewMode || hosted ? [] : (opts.extraDirs ?? []);
@@ -546,9 +536,17 @@ export class AcpAgent extends BaseAgent {
     }
   }
 
-  private async readSessionSkills(workingDir: string, logger: AgentDeps['logger']): Promise<readonly PluginEngineBriefingSkill[]> {
+  private async readSessionSkills(
+    workingDir: string,
+    hosted: StartSessionOptions['deviceHosted'],
+    logger: AgentDeps['logger'],
+  ): Promise<readonly PluginEngineBriefingSkill[]> {
     try {
-      return await this.acpDeps.listSessionSkills?.({ workingDir }) ?? [];
+      return hosted
+        ? await listHostedPluginEngineSkills(workingDir, {
+            managedSkillDirs: hosted.controllerManagedSkills?.hostedManagedSkillDirs,
+          })
+        : await this.acpDeps.listSessionSkills?.({ workingDir }) ?? [];
     } catch (error) {
       logger.warn('acp: Skill list unavailable; starting without it', { message: error instanceof Error ? error.message : String(error) });
       return [];

@@ -401,6 +401,17 @@ describe('group list activity', () => {
     expect(orderedBotGroups([old, fresh, topic], '', 'zh-CN').map(row => row.item.ref.id)).toEqual([id(2), id(1), id(3)]);
   });
 
+  it('carries an HTTPS group picture to the list row and the group view, and ignores other values', () => {
+    const picture = 'https://cdn.example.invalid/group.png';
+    const pictured = { ...room(), avatar: picture };
+    expect(chatRoomRow(pictured, { ...snapshot(), room: pictured }).item.display.avatar).toEqual({ kind: 'image', value: picture, fallbackText: 'D' });
+    expect(chatGroupView({ snapshot: { ...snapshot(), room: pictured }, messages: [], before: null }, id(10)).avatarUrl).toBe(picture);
+    for (const other of [{ ...room(), avatar: 'http://cdn.example.invalid/group.png' }, { ...room(), avatar: null }, { ...room(), kind: 'direct', avatar: picture }]) {
+      expect(chatRoomRow(other, { ...snapshot(), room: other }).item.display.avatar).toBeUndefined();
+      expect(chatGroupView({ snapshot: { ...snapshot(), room: other }, messages: [], before: null }, id(10))).not.toHaveProperty('avatarUrl');
+    }
+  });
+
   it('orders a new empty group by creation, without inventing a creation message or bumping on edits', () => {
     const empty = { ...room(), created_at: '2026-10-10T12:00:00Z', updated_at: '2026-10-20T12:00:00Z' };
     const row = chatRoomRow(empty, { ...snapshot(), room: empty });
