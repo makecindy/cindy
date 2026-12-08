@@ -492,6 +492,7 @@ function SocialLinksPanel() {
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2.5">
         <button
+          id={aboutSettings.officialGroup.targetId}
           data-settings-search-action="Open the selected help link or legal document"
           className={cardClassName}
           onClick={handleOfficialGroupClick}
