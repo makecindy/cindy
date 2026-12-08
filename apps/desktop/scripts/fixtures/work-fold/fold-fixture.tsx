@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
 import { isPlanTurnWorking } from '../../../src/renderer/features/cc-agent/lib/planTurnActivity';
-import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '../../../src/renderer/lib/makerChatStore';
+import { CindyMakeTabBody } from '../../../src/renderer/features/right-sidebar/plugins/cindy-make/CindyMakeTabBody';
+import { EMPTY_SESSION_STATE, handleStreamEvent, makerChatStore, type ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 
 const startedAt = Date.now() - 95_000;
 const at = (seconds: number) => new Date(startedAt + seconds * 1000).toISOString();
@@ -41,32 +42,35 @@ function rowsFor(scenario: string): ChatMessage[] {
 }
 
 const todoSessionId = 'todo-activity-fixture';
-const todoPlan = call('todo-plan', 1, 'update_plan', {
+const todoPlanInput = {
   plan: [
     { step: 'Read the source data', status: 'completed' },
     { step: 'Generate the summary', status: 'in_progress' },
     { step: 'Check the output', status: 'pending' },
   ],
-});
+};
+const todoPlan = call('todo-plan', 1, 'update_plan', todoPlanInput);
 const runningTodo = { ...EMPTY_SESSION_STATE, isStreaming: true, messages: [phases[0], todoPlan] };
+const todoQuestion = {
+  sessionId: todoSessionId, type: 'ask_user_question', source: 'codex', persistId: 'question',
+  data: {
+    requestId: 'question',
+    questions: [{ id: 'scope', header: 'Scope', question: 'Which report?', multiSelect: false }],
+  },
+} as const;
+const endTodoTurn = (cancelled: boolean) => ({
+  sessionId: todoSessionId, type: 'done', source: 'claude-code', data: { cancelled },
+} as const);
 
 function TodoActivityFixture() {
   const [state, setState] = useState(runningTodo);
-  const settle = (cancelled: boolean) => setState((current) => handleStreamEvent(current, {
-    sessionId: todoSessionId, type: 'done', source: 'claude-code', data: { cancelled },
-  }));
+  const settle = (cancelled: boolean) => setState((current) => handleStreamEvent(current, endTodoTurn(cancelled)));
 
   return (
     <div className="flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
       <div data-ui-page-control>
         <button type="button" onClick={() => setState(runningTodo)}>Resume work</button>
-        <button type="button" onClick={() => setState((current) => handleStreamEvent(current, {
-          sessionId: todoSessionId, type: 'ask_user_question', source: 'codex', persistId: 'question',
-          data: {
-            requestId: 'question',
-            questions: [{ id: 'scope', header: 'Scope', question: 'Which report?', multiSelect: false }],
-          },
-        }))}>Wait for input</button>
+        <button type="button" onClick={() => setState((current) => handleStreamEvent(current, todoQuestion))}>Wait for input</button>
         <button type="button" onClick={() => settle(true)}>Stop work</button>
         <button type="button" onClick={() => settle(false)}>Complete turn</button>
         <button type="button" onClick={() => setState({
@@ -75,6 +79,46 @@ function TodoActivityFixture() {
       </div>
       <MessageStream workingDir="/repo" historyLoaded sessionId={todoSessionId} messages={state.messages}
         isSessionStreaming isPlanTurnWorking={isPlanTurnWorking(state)} contentWidth={720} />
+    </div>
+  );
+}
+
+const cindyMakeTodoContext = {
+  tabId: 'cindy-make-todo',
+  sessionId: todoSessionId,
+  workdir: '/repo',
+  remoteHostId: null,
+  deviceLinkDeviceId: null,
+  patchState: () => {},
+  onVisibilityChange: () => {},
+  setCloseInterceptor: () => () => {},
+};
+
+function resumeCindyMakeTodo() {
+  makerChatStore.__applyStreamEventForTest(todoSessionId, {
+    sessionId: todoSessionId, type: 'permission_dismissed',
+    data: { requestId: 'question', reason: 'resolved', decision: { answers: { scope: 'Summary' } } },
+  });
+  makerChatStore.__applyStatusUpdateForTest(todoSessionId, {
+    sessionId: todoSessionId, status: 'Working', isRunning: true, tokenUsage: 0, costUsd: 0,
+    contextTokens: 0, contextWindow: 0,
+  });
+}
+
+function CindyMakeTodoActivityFixture() {
+  const emit = (event: Parameters<typeof makerChatStore.__applyStreamEventForTest>[1]) =>
+    makerChatStore.__applyStreamEventForTest(todoSessionId, event);
+  return (
+    <div className="mx-auto flex h-screen w-full max-w-[480px] flex-col bg-[var(--surface)]" data-ui-page-subject>
+      <div data-ui-page-control>
+        <button type="button" onClick={resumeCindyMakeTodo}>Resume work</button>
+        <button type="button" onClick={() => emit(todoQuestion)}>Wait for input</button>
+        <button type="button" onClick={() => emit(endTodoTurn(true))}>Stop work</button>
+        <button type="button" onClick={() => emit(endTodoTurn(false))}>Complete turn</button>
+      </div>
+      <div className="min-h-0 flex-1">
+        <CindyMakeTabBody state={{ taskSessionId: null }} ctx={cindyMakeTodoContext} />
+      </div>
     </div>
   );
 }
@@ -91,6 +135,7 @@ function WorkFoldFixture({ scenario }: { scenario: string }) {
       ) : null}
       <MessageStream workingDir="/repo" historyLoaded sessionId="work-fold-fixture" messages={rowsFor(scenario)}
         isSessionStreaming={scenario === 'default' || scenario === 'single' || scenario === 'focus'}
+        isPlanTurnWorking={false}
         focusMessageClientId={focus?.clientId} focusMessageRequestId={focus?.requestId ?? 0}
         onJumpToMessage={locate} contentWidth={720} />
     </div>
@@ -99,12 +144,31 @@ function WorkFoldFixture({ scenario }: { scenario: string }) {
 
 void mountPage({
   route: '/fixture',
-  host: () => ({
+  host: (ctx) => ({
     agentIsland: { onSessionActivity: subscription('activity') },
-    maker: { polishWorkingStatus: async () => null },
+    maker: {
+      polishWorkingStatus: async () => null,
+      getPendingInteractions: async () => [],
+      onTurnChangeSetUpdated: subscription('turn-change-set'),
+      listTurnChangeSets: async () => [],
+    },
     onSelectionContextMenuAddToChat: subscription('selection'),
+    ...(ctx.case === 'cindy-make-todo-activity' && {
+      localDb: {
+        sessions: { get: async (id: string) => ({ id, agentKind: 'codex', sdkSessionId: null }) },
+        messages: { list: async () => [] },
+      },
+    }),
   }),
-  render: (ctx) => ctx.case === 'todo-activity'
-    ? <TodoActivityFixture />
-    : <WorkFoldFixture scenario={ctx.case} />,
+  render: (ctx) => {
+    if (ctx.case === 'cindy-make-todo-activity') {
+      resumeCindyMakeTodo();
+      makerChatStore.__applyStreamEventForTest(todoSessionId, {
+        sessionId: todoSessionId, type: 'tool_use', source: 'codex', persistId: 'todo-plan',
+        data: { toolUseId: 'todo-plan', toolName: 'update_plan', input: todoPlanInput },
+      });
+      return <CindyMakeTodoActivityFixture />;
+    }
+    return ctx.case === 'todo-activity' ? <TodoActivityFixture /> : <WorkFoldFixture scenario={ctx.case} />;
+  },
 });

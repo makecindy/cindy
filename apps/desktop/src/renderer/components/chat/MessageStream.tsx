@@ -414,7 +414,7 @@ import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
-interface MessageStreamProps {
+type MessageStreamProps = {
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   header?: ReactNode;
@@ -449,8 +449,6 @@ interface MessageStreamProps {
   historyCleared?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
-  isSessionStreaming?: boolean;
-  isPlanTurnWorking?: boolean;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
@@ -474,7 +472,10 @@ interface MessageStreamProps {
   isLocalUserSend?: (clientId: string) => boolean;
   ownsHardwareScrollActions?: boolean;
   onInlinePlanVisibilityChange?: (state: InlinePlanVisibility | null) => void;
-}
+} & (
+  | { isSessionStreaming?: false; isPlanTurnWorking?: false }
+  | { isSessionStreaming: boolean; isPlanTurnWorking: boolean }
+);
 
 export interface InlinePlanVisibility {
   key: string;
