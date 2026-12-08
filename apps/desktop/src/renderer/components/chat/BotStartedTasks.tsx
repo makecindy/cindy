@@ -40,6 +40,7 @@ export interface BotStartedTask {
   created: boolean;
   orcaDispatch?: true;
   orcaWorkerRef?: true;
+  orcaWorkerId?: string;
 }
 
 function isSendToSession(message: ChatMessage): boolean {

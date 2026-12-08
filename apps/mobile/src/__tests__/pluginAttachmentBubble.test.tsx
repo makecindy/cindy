@@ -146,10 +146,12 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
     const history = show([
       rows[0]!,
       msg('create', 'tool_use', { toolName: 'mcp:cindy_orca:create_worker', toolUseId: 'create' }),
-      msg('created', 'tool_result', { ok: true, worker_session_id: 'archived', role: 'archived tester',
+      msg('created', 'tool_result', { ok: true, worker_session_id: 'archived', worker_id: 'archived-worker-ref', role: 'archived tester',
         initial_task_state: 'delivered' }, { toolUseId: 'create' }),
       msg('send', 'tool_use', { toolName: 'mcp:cindy_orca:send_to_worker', toolUseId: 'send' }),
       msg('sent', 'tool_result', { ok: true, target_session_id: 'archived' }, { toolUseId: 'send' }),
+      msg('interrupt', 'tool_use', { toolName: 'mcp:cindy_orca:interrupt_worker', toolUseId: 'interrupt' }),
+      msg('interrupted', 'tool_result', { ok: true, target_session_id: 'archived-worker-ref', target_title: 'archived tester' }, { toolUseId: 'interrupt' }),
     ]);
     expect(history.textContent).toBe('已交给 archived tester');
     act(() => history.querySelector<HTMLElement>('[aria-label]')!.click());

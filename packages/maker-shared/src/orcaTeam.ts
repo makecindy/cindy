@@ -457,6 +457,7 @@ export interface OrcaDispatchTask {
   created: boolean;
   orcaDispatch: true;
   orcaWorkerRef?: true;
+  orcaWorkerId?: string;
 }
 
 export interface OrcaDispatchEvidence {
@@ -472,7 +473,11 @@ function confirmedBatchTasks(values: unknown, single = false): OrcaDispatchTask[
     if (!item || (!single && item.status !== 'created') ||
         (item.initial_task_state !== 'delivered' && item.initial_task_state !== 'queued')) return [];
     const sessionId = receiptText(item.worker_session_id);
-    return sessionId ? [{ sessionId, title: receiptText(item.label) ?? receiptText(item.role), created: true, orcaDispatch: true as const }] : [];
+    const orcaWorkerId = receiptText(item.worker_id);
+    return sessionId ? [{
+      sessionId, title: receiptText(item.label) ?? receiptText(item.role), created: true, orcaDispatch: true as const,
+      ...(orcaWorkerId && { orcaWorkerId }),
+    }] : [];
   });
 }
 
@@ -516,14 +521,20 @@ export interface OrcaDispatchWorkerRef {
   role: string;
 }
 
-export function resolveOrcaDispatchTargets(tasks: readonly {
-  sessionId: string; title: string | null; orcaWorkerRef?: true;
-}[], workers: readonly OrcaDispatchWorkerRef[]): { key: string; sessionId?: string; title: string | null }[] {
+export function resolveOrcaDispatchTargets(tasks: readonly Pick<OrcaDispatchTask, 'sessionId' | 'title' | 'orcaWorkerRef' | 'orcaWorkerId'>[], workers: readonly OrcaDispatchWorkerRef[]): { key: string; sessionId?: string; title: string | null }[] {
   const targets = new Map<string, { key: string; sessionId?: string; title: string | null }>();
+  const createdSessions = new Set<string>();
+  const createdByWorkerId = new Map<string, string>();
+  for (const task of tasks) {
+    if (task.orcaWorkerRef) continue;
+    createdSessions.add(task.sessionId);
+    if (task.orcaWorkerId) createdByWorkerId.set(task.orcaWorkerId, task.sessionId);
+  }
   for (const task of tasks) {
     const worker = workers.find(worker => worker.sessionId === task.sessionId)
       ?? (task.orcaWorkerRef ? workers.find(worker => worker.workerId === task.sessionId) : undefined);
-    const sessionId = worker?.sessionId ?? (task.orcaWorkerRef ? undefined : task.sessionId);
+    const sessionId = worker?.sessionId ?? (!task.orcaWorkerRef || createdSessions.has(task.sessionId)
+      ? task.sessionId : createdByWorkerId.get(task.sessionId));
     const key = sessionId ?? task.sessionId;
     const previous = targets.get(key);
     const title = receiptText(worker?.label) ?? receiptText(worker?.role) ?? task.title;
