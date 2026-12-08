@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertRevocationCurrent, captureRevocation, closeControlSettingTarget, DeviceLinkRevocationError, deviceLinkRevocationKey,
-  normalizeControlSettingTarget, recordAuthenticatedSharePeerClose, type DeviceLinkCommittedSettings,
+  normalizeControlSettingTarget, recordAuthenticatedSharePeerClose, DEVICE_LINK_REVOCATION_COUNTS_V1,
+  type DeviceLinkCommittedSettings, type DeviceLinkReadTarget,
 } from './deviceLinkRevocation.js';
 
 const scope = { ownerId: 'owner-a', profileKey: 'profile-a' };
 const ready = (disabledControlDeviceIds: string[]): DeviceLinkCommittedSettings =>
   ({ status: 'ready', ownerId: 'owner-a', profileKey: 'profile-a', disabledControlDeviceIds });
+const counted = (counts: unknown, disabledControlDeviceIds: string[] = [], format: unknown = DEVICE_LINK_REVOCATION_COUNTS_V1): DeviceLinkCommittedSettings =>
+  ({ ...ready(disabledControlDeviceIds), evidence: { format, counts } } as DeviceLinkCommittedSettings);
 
 describe('Device Link revocation contract', () => {
   it('maps the committed control list to device and share targets and keeps the persisted count monotonic', () => {
@@ -54,5 +57,41 @@ describe('Device Link revocation contract', () => {
     expect((closed as DeviceLinkRevocationError).capture).toMatchObject({ state: 'closed', closedBy: ['device', 'mini'] });
     const forged = { state: 'current', target: ['device', 'mini'], stamp: 'x' } as const;
     expect(() => assertRevocationCurrent(forged, ready([]), scope)).toThrow('DEVICE_LINK_REVOCATION_UNKNOWN');
+  });
+
+  it('binds authoritative counts and the scoped close epoch so each closure invalidates only the reads it covers', () => {
+    const shareA: DeviceLinkReadTarget = ['share-peer', 'share-a', 'desk'];
+    const shareB: DeviceLinkReadTarget = ['share-peer', 'share-b', 'desk'];
+    const device: DeviceLinkReadTarget = ['device', 'desk'];
+    const base = counted({});
+    const captures = [device, shareA, shareB].map(target => captureRevocation(target, base, scope));
+    expect(captures.map(capture => capture.state)).toEqual(['current', 'current', 'current']);
+    const stillCurrent = (settings: DeviceLinkCommittedSettings, epochs?: ReadonlyMap<string, number>) => captures.map(capture => {
+      try { assertRevocationCurrent(capture, settings, scope, epochs); return true; } catch { return false; }
+    });
+    expect(stillCurrent(base)).toEqual([true, true, true]);
+    expect(stillCurrent(counted({ '["owner"]': 1 }))).toEqual([false, false, false]);
+    expect(stillCurrent(counted({ '["device","desk"]': 1 }))).toEqual([false, false, false]);
+    expect(stillCurrent(counted({ '["device","mini"]': 4 }))).toEqual([true, true, true]);
+    expect(stillCurrent(counted({ '["share","share-a"]': 2 }))).toEqual([true, false, true]);
+    const closedA = recordAuthenticatedSharePeerClose(new Map(), { shareId: 'share-a', hostDeviceId: 'desk' }, 'peer-closed');
+    expect(stillCurrent(base, closedA)).toEqual([true, false, true]);
+    expect(stillCurrent(base, recordAuthenticatedSharePeerClose(new Map(), { shareId: 'share-a', hostDeviceId: 'desk' }, 'transport-timeout')))
+      .toEqual([true, true, true]);
+    expect(captureRevocation(shareA, base, scope, closedA)).toMatchObject({ state: 'current' });
+    expect(captureRevocation(shareA, counted({}, ['share:share-a']), scope)).toMatchObject({ state: 'closed' });
+  });
+
+  it('treats a reopen, an old writer and corrupt counts as unknown instead of current', () => {
+    const before = captureRevocation(['device', 'desk'], counted({ '["device","desk"]': 3 }), scope);
+    expect(before.state).toBe('current');
+    expect(() => assertRevocationCurrent(before, counted({ '["device","desk"]': 4 }), scope)).toThrow('DEVICE_LINK_REVOCATION_UNKNOWN');
+    expect(() => assertRevocationCurrent(before, ready([]), scope)).toThrow('DEVICE_LINK_REVOCATION_UNKNOWN');
+    expect(captureRevocation(['device', 'desk'], ready([]), scope)).toMatchObject({ state: 'unknown', reason: 'evidence-unavailable' });
+    expect(captureRevocation(['device', 'desk'], counted({}, [], 'revocation-counts-v2'), scope)).toMatchObject({ reason: 'evidence-unavailable' });
+    for (const corrupt of [[], null, 'x', { '["owner"]': -1 }, { '["device","desk"]': 1.5 }, { '["owner"]': '2' }]) {
+      expect(captureRevocation(['device', 'desk'], counted(corrupt), scope)).toMatchObject({ state: 'unknown', reason: 'evidence-invalid' });
+    }
+    expect(captureRevocation(['device', 'desk'], counted({}), { ...scope, ownerId: 'owner-b' })).toMatchObject({ reason: 'owner-changed' });
   });
 });
