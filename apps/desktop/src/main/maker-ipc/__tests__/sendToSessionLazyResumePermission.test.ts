@@ -340,6 +340,7 @@ function botTaskDispatchHarness(
     rollbackAgentIslandUserPrompt: noop,
     createDbMessage: asyncNoop,
     persistUserTurnMessage: asyncNoop,
+    patchMessageAgentMeta: asyncNoop,
     runAcceptedCallback: async (callback?: () => unknown) => {
       await callback?.();
     },
@@ -2099,6 +2100,102 @@ describe('stored-mode Host dispatch keeps the persisted permission and Plan', ()
     expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
     expect(setPermissionMode).not.toHaveBeenCalled();
     expect(setPlanMode).not.toHaveBeenCalled();
+  });
+});
+
+describe('a completion wake the provider never accepted', () => {
+  const wakeClientId = 'bot-delegation-completion:fixture:1';
+  const liveBuddy = () => ({
+    id: 'child',
+    agentKind: 'claude-code',
+    remoteHostId: null,
+    isTurnRunning: () => false,
+    getStatus: () => 'active',
+  });
+
+  it('marks the wake as not dispatched when the provider rejects it before dispatch', async () => {
+    const patchMeta = vi.fn(async () => true);
+    const live = {
+      ...liveBuddy(),
+      send: async (_message: unknown, opts: SessionSendOptions) => {
+        await opts.onAccepted?.(new AbortController().signal);
+        return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+      },
+    };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, { child: live }, {
+      patchMessageAgentMeta: patchMeta,
+      assertDesktopSendDispatched,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'child',
+      message: 'Fixture completion notice',
+      clientId: wakeClientId,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+    expect(patchMeta).toHaveBeenCalledWith('child', wakeClientId, { botCompletionNotDispatched: true });
+  });
+
+  it('leaves a delivered wake unmarked', async () => {
+    const patchMeta = vi.fn(async () => true);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, { child: liveBuddy() }, {
+      patchMessageAgentMeta: patchMeta,
+      assertDesktopSendDispatched,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'child',
+      message: 'Fixture completion notice',
+      clientId: wakeClientId,
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(patchMeta).not.toHaveBeenCalledWith('child', wakeClientId, { botCompletionNotDispatched: true });
+  });
+
+  it('clears the not-dispatched mark when the same wake is delivered again', async () => {
+    const patchMeta = vi.fn(async (_sessionId: string, _clientId: string, _patch: Record<string, unknown>) => true);
+    let attempts = 0;
+    const live = {
+      ...liveBuddy(),
+      send: async (_message: unknown, opts: SessionSendOptions) => {
+        await opts.onAccepted?.(new AbortController().signal);
+        attempts += 1;
+        return attempts === 1
+          ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+          : { accepted: true };
+      },
+    };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, { child: live }, {
+      patchMessageAgentMeta: patchMeta,
+      assertDesktopSendDispatched,
+    });
+    await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Fixture completion notice', clientId: wakeClientId });
+    await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Fixture completion notice', clientId: wakeClientId });
+    expect(patchMeta.mock.calls.map(call => call[2])).toEqual([
+      { botCompletionNotDispatched: false },
+      { botCompletionNotDispatched: true },
+      { botCompletionNotDispatched: false },
+    ]);
+  });
+
+  it('does not mark an ordinary message that was not dispatched', async () => {
+    const patchMeta = vi.fn(async () => true);
+    const live = {
+      ...liveBuddy(),
+      send: async (_message: unknown, opts: SessionSendOptions) => {
+        await opts.onAccepted?.(new AbortController().signal);
+        return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+      },
+    };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, { child: live }, {
+      patchMessageAgentMeta: patchMeta,
+      assertDesktopSendDispatched,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'child',
+      message: 'Fixture ordinary message',
+      clientId: 'ordinary-client-id',
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(patchMeta).not.toHaveBeenCalled();
   });
 });
 

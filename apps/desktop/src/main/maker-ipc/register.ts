@@ -15049,8 +15049,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             clientId,
             delivery: 'direct',
           });
+          await patchMessageAgentMeta(targetSessionId, clientId, { botCompletionNotDispatched: false });
         }
         await runAcceptedCallback(onAccepted, targetSessionId, clientId);
+      };
+      const markCompletionWakeNotDispatched = async (): Promise<void> => {
+        if (!isBotCompletionWakeClientId(clientId)) return;
+        await patchMessageAgentMeta(targetSessionId, clientId, { botCompletionNotDispatched: true });
       };
 
       lockStage = 'prepare-unhealthy-session';
@@ -15147,6 +15152,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (live) {
         lockStage = 'live-send';
+        let notDispatched = false;
         try {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(live, message, clientId, {
             ...(params.autoReviewUserText !== undefined ? {
@@ -15160,6 +15166,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             onAccepted: persistUserMessage,
             onDispatching: onInternalDispatching,
           }, directSource);
+          notDispatched = !sendResult.accepted;
           if (userPromptPreviewStarted) {
             if (sendResult.accepted) {
               commitAgentIslandUserPrompt(targetSessionId, clientId);
@@ -15219,6 +15226,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
             };
           }
+          if (notDispatched) await markCompletionWakeNotDispatched();
           if (userPromptPreviewStarted) {
             rollbackAgentIslandUserPrompt(
               targetSessionId,
@@ -15237,6 +15245,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       lockStage = 'lazy-resume-bootstrap';
       const storedEffort = dbRow.effort ?? meta.effort;
       const storedFastMode = dbRow.fastMode ?? meta.fastMode;
+      let notDispatched = false;
       try {
         const createOpts = buildCreateOptsWithStderr({
           id: targetSessionId,
@@ -15287,6 +15296,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           onAccepted: persistUserMessage,
           onDispatching: onInternalDispatching,
         }, directSource);
+        notDispatched = !sendResult.accepted;
         if (userPromptPreviewStarted) {
           if (sendResult.accepted) {
             commitAgentIslandUserPrompt(targetSessionId, clientId);
@@ -15346,6 +15356,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
         }
+        if (notDispatched) await markCompletionWakeNotDispatched();
         if (userPromptPreviewStarted) {
           rollbackAgentIslandUserPrompt(
             targetSessionId,

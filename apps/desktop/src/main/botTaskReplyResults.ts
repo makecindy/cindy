@@ -48,6 +48,7 @@ async function recoverCompletionInputIds(
       AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
         OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
       AND input.client_id GLOB 'bot-delegation-completion:*'
+      AND COALESCE(json_extract(CASE WHEN json_valid(input.agent_meta) THEN input.agent_meta ELSE '{}' END, '$.botCompletionNotDispatched'), 0) <> 1
       AND (? IS NULL OR input.created_at > ?)
   `, [
     sessionId,
@@ -83,6 +84,7 @@ export async function findLatestCompletionWakeInCurrentRound(
       AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
         OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
       AND input.client_id GLOB 'bot-delegation-completion:*'
+      AND COALESCE(json_extract(CASE WHEN json_valid(input.agent_meta) THEN input.agent_meta ELSE '{}' END, '$.botCompletionNotDispatched'), 0) <> 1
     ORDER BY input.created_at DESC, input.rowid DESC
     LIMIT 1
   `, [sessionId, now, sessionId, now]);

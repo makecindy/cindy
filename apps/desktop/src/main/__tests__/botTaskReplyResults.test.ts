@@ -160,6 +160,30 @@ it('recovers every wake of the current turn', async () => {
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('a'), card('b')]);
 });
 
+it('does not recover a completion wake that never reached the session', async () => {
+  receipt('undispatched');
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionNotDispatched: true }), ids.completionRun('undispatched', 1));
+  receipt('delivered');
+  row('final', 'assistant', 'The delivered report is ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('delivered')]);
+});
+
+it('does not fall back to a completion wake that never reached the session', async () => {
+  receipt('undispatched');
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionNotDispatched: true }), ids.completionRun('undispatched', 1));
+  expect(await findLatestCompletionWakeInCurrentRound('chat', db)).toEqual([]);
+});
+
+it('recovers a completion wake that was delivered again after an earlier failed attempt', async () => {
+  receipt();
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionNotDispatched: false }), ids.completionRun('job', 1));
+  row('final', 'assistant', 'The report is ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
+});
+
 it('does not recover a wake that a sealed reply already consumed', async () => {
   receipt(); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
   row('final', 'assistant', 'Second answer');
