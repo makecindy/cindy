@@ -24,7 +24,9 @@ export interface UseHiddenProjectsReturn {
   setProjectHidden: (projectKey: string, hidden: boolean) => Promise<boolean>;
 }
 
-export function useHiddenProjects(): UseHiddenProjectsReturn {
+export function useHiddenProjects(
+  onReconcile?: (projectKeys: ReadonlySet<string>, ownerStamp: DataOwnerPushStamp) => void,
+): UseHiddenProjectsReturn {
   const { dataOwnerGeneration } = useAuth();
   const [mountedOwner] = useState(getDataOwnerGeneration);
   const initialSnapshot = useMemo<SidebarSettingsSnapshot>(() => {
@@ -71,6 +73,7 @@ export function useHiddenProjects(): UseHiddenProjectsReturn {
     const reconcile = (projectKeys: readonly string[], nextOwnerStamp: DataOwnerPushStamp) => {
       if (!isBoundOwnerStampCurrent(nextOwnerStamp)) return;
       const next = normalizeHiddenProjectKeys(projectKeys);
+      onReconcile?.(next, nextOwnerStamp);
       setHiddenProjectKeys((current) => {
         if (current.size !== next.size) return next;
         for (const projectKey of next) {
@@ -83,7 +86,7 @@ export function useHiddenProjects(): UseHiddenProjectsReturn {
     const latest = window.electronAPI.sidebarSettings.loadSnapshot();
     reconcile(latest.hiddenProjectKeys, latest);
     return unsubscribe;
-  }, [isBoundOwnerStampCurrent]);
+  }, [isBoundOwnerStampCurrent, onReconcile]);
 
   const setProjectHidden = useCallback(
     (projectKey: string, hidden: boolean) =>

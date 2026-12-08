@@ -2,13 +2,45 @@ import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwner
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { mountPage, subscription, ctx } from '../../ui-page/harness';
-import { useProjectPickerOptions } from '../../../src/renderer/hooks/useProjectPickerOptions';
+import { getProjectPickerDisplayName, useProjectPickerOptions } from '../../../src/renderer/hooks/useProjectPickerOptions';
+import { getLastCreatedTaskWorkspace, rememberCreatedTaskWorkspace } from '../../../src/renderer/state/lastCreatedTaskWorkspace';
+import { patchDraft, setNewMakerDraftOwner, useNewMakerDraft } from '../../../src/renderer/state/newMakerDraft';
+import { clearHiddenLocalProjectWorkspace } from '../../../src/renderer/state/removedProjectWorkspace';
 import { FolderPickerPopover } from '../../../src/renderer/components/new-chat/FolderPickerPopover';
 import { SessionProjectMoveSubmenu } from '../../../src/renderer/features/cc-agent/sidebar/SessionProjectMoveSubmenu';
 import { Button } from '../../../src/renderer/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../../src/renderer/components/ui/dropdown-menu';
 
 setDataOwnerGeneration('fixture', 1);
+const localProject = 'D:/work/cindy';
+const removalCase = ctx.case === 'removed-local';
+if (removalCase) {
+  setNewMakerDraftOwner('fixture');
+  const workspace = { deviceId: null, deviceName: null, remoteHostId: null, workingDir: localProject };
+  rememberCreatedTaskWorkspace('fixture', workspace);
+  patchDraft({ workingDir: localProject, explicitNoProject: false });
+}
+
+function RemovedLocalProjectFixture() {
+  const options = useProjectPickerOptions();
+  const savedDraft = useNewMakerDraft();
+  const [open, setOpen] = useState(false);
+  const { t } = useTranslation();
+  const reopen = () => {
+    clearHiddenLocalProjectWorkspace('fixture', ['local:d:/work/cindy'], 'win32');
+    const saved = getLastCreatedTaskWorkspace('fixture');
+    if (saved) patchDraft({ workingDir: saved.workingDir, explicitNoProject: saved.workingDir === null });
+  };
+  return <div className="space-y-4 p-8">
+    <Button data-testid="reopen-new-chat" onClick={reopen}>{t('ccAgent.sidebar.newDialogue')}</Button>
+    <FolderPickerPopover open={open} onOpenChange={setOpen} projectOptions={options}
+      onSelect={workingDir => patchDraft({ workingDir, explicitNoProject: !workingDir })}>
+      <Button data-testid="open-picker">
+        {getProjectPickerDisplayName(savedDraft.workingDir, options) ?? t('newChat.folderPicker.dialogue')}
+      </Button>
+    </FolderPickerPopover>
+  </div>;
+}
 
 function PickerFixture() {
   const options = useProjectPickerOptions();
@@ -36,7 +68,7 @@ mountPage({
     platform: 'win32',
     localDb: {
       recentWorkdirs: { list: async () => [
-        { path: 'D:/work/cindy', exists: true, lastUsedAt: '2026-10-29T00:00:00.000Z' },
+        ...(!removalCase ? [{ path: localProject, exists: true, lastUsedAt: '2026-10-29T00:00:00.000Z' }] : []),
         { path: 'D:/archive/cindy', exists: true, lastUsedAt: '2026-10-28T00:00:00.000Z' },
       ] },
       projectAliases: {
@@ -49,5 +81,5 @@ mountPage({
       },
     },
   }),
-  render: () => <PickerFixture />,
+  render: () => removalCase ? <RemovedLocalProjectFixture /> : <PickerFixture />,
 });

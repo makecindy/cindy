@@ -140,10 +140,7 @@ function readDeviceWorkspaceMap(ownerId: string): Record<string, DeviceTaskWorks
   }
 }
 
-export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspace | null {
-  if (!ownerId) return null;
-  const pending = findLatestPendingWorkspace(ownerId);
-  if (pending) return pending;
+function readPersistedCreatedTaskWorkspace(ownerId: string): TaskWorkspace | null {
   try {
     const raw = localStorage.getItem(storageKey(ownerId));
     if (!raw) return null;
@@ -162,6 +159,12 @@ export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspa
   } catch {
     return null;
   }
+}
+
+export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspace | null {
+  return ownerId
+    ? findLatestPendingWorkspace(ownerId) ?? readPersistedCreatedTaskWorkspace(ownerId)
+    : null;
 }
 
 export function rememberDeviceTaskWorkspace(
@@ -239,18 +242,45 @@ export function resolveDeviceSwitchWorkspace(
   };
 }
 
+function writeCreatedTaskWorkspace(ownerId: string, workspace: TaskWorkspace): void {
+  try {
+    localStorage.setItem(storageKey(ownerId), JSON.stringify(workspace));
+  } catch {
+  }
+}
+
 export function rememberCreatedTaskWorkspace(ownerId: string | null, workspace: TaskWorkspace): void {
   if (!ownerId) return;
   const { deviceId, deviceName, remoteHostId, workingDir } = workspace;
   const normalizedDir = normalizeWorkingDirForProjectSettings(workingDir);
-  try {
-    localStorage.setItem(storageKey(ownerId), JSON.stringify({
-      deviceId, deviceName, remoteHostId, workingDir: normalizedDir,
-    }));
-  } catch {
-  }
+  writeCreatedTaskWorkspace(ownerId, {
+    deviceId, deviceName, remoteHostId, workingDir: normalizedDir,
+  });
   rememberDeviceTaskWorkspace(ownerId, deviceId, {
     remoteHostId,
     workingDir: normalizedDir,
   });
+}
+
+export function clearMatchingLocalTaskWorkspaces(
+  ownerId: string,
+  matches: (workingDir: string | null) => boolean,
+): void {
+  const noFolder = { remoteHostId: null, workingDir: null };
+  const local = readDeviceWorkspaceMap(ownerId).local;
+  if (local && local.remoteHostId === null && matches(local.workingDir)) {
+    rememberDeviceTaskWorkspace(ownerId, null, noFolder);
+  }
+
+  const persisted = readPersistedCreatedTaskWorkspace(ownerId);
+  if (persisted && persisted.deviceId === null && persisted.remoteHostId === null && matches(persisted.workingDir)) {
+    writeCreatedTaskWorkspace(ownerId, { deviceId: null, deviceName: null, ...noFolder });
+  }
+
+  for (const entry of pendingCreatedWorkspaces) {
+    const { deviceId, remoteHostId, workingDir } = entry.workspace;
+    if (entry.ownerId === ownerId && deviceId === null && remoteHostId === null && matches(workingDir)) {
+      entry.workspace = { deviceId: null, deviceName: null, ...noFolder };
+    }
+  }
 }

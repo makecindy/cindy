@@ -4,6 +4,7 @@ import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { clearHiddenLocalProjectWorkspace } from '@/state/removedProjectWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import {
@@ -3441,6 +3442,7 @@ function ExpandedView({
             if (!isDataOwnerGenerationCurrent(owner)) return;
             await setProjectHidden(project.projectKey, true);
             if (!isDataOwnerGenerationCurrent(owner)) return;
+            clearHiddenLocalProjectWorkspace(owner.dataOwnerId, [project.projectKey], localPlatform);
             handleClearSelection();
             railPanelStore.closeAll();
           },

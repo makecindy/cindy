@@ -6,18 +6,31 @@ import assert from 'node:assert/strict';
 
 export default {
   name: 'project-picker-aliases', entry: './picker-fixture.tsx', viewport: { width: 620, height: 440 },
-  real: 'useProjectPickerOptions, useProjectAliases, FolderPickerPopover and SessionProjectMoveSubmenu',
+  real: 'useProjectPickerOptions, useProjectAliases, FolderPickerPopover, SessionProjectMoveSubmenu and hidden project workspace reconciliation',
   notCovered: 'Real database persistence, full new-task submission and task relocation; fixture host supplies saved aliases and paths.',
   stubs: {'src/renderer/contexts/AuthContext': {partial: 'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});'}},
   cases: {
     automatic: {data: {avatarData}, about: 'Auto image and theme-based initials in the real project picker'},
     default: { about: 'New-task project picker displays the saved alias and selects the original directory' },
     move: { about: 'Move-task menu displays the same saved alias and selects the original directory' },
+    'removed-local': { about: 'New Chat recovers Dialogue from a stored local project removed from the picker list' },
     'move-explicit-project': { about: 'Explicit membership is disabled even when execution uses a checkout' },
   },
   async ready(page) { await page.getByTestId('open-picker').waitFor(); },
   async check(page, ui) {
-    await page.getByTestId('open-picker').click();
+    const picker = page.getByTestId('open-picker');
+    if (ui.case === 'removed-local') {
+      assert.equal(await picker.textContent(), 'cindy');
+      await ui.capture('remembered-project');
+      await page.getByTestId('reopen-new-chat').click();
+      await page.getByRole('button', { name: await ui.t('newChat.folderPicker.dialogue'), exact: true }).waitFor();
+      await ui.capture('dialogue-after-removal');
+      await picker.click();
+      await page.getByText('D:/archive/cindy', { exact: true }).waitFor();
+      assert.equal(await page.getByText('D:/work/cindy', { exact: true }).count(), 0);
+      return;
+    }
+    await picker.click();
     await page.getByText('D:/work/cindy', { exact: true }).waitFor();
     if (!ui.case.startsWith('move')) {
       const project = page.getByRole('button').filter({ hasText: '项目新名称 · Cindy' });

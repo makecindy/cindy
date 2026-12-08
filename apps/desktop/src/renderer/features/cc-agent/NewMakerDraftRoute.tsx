@@ -386,6 +386,9 @@ import {
   useProjectPickerOptions,
 } from '@/hooks/useProjectPickerOptions';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
+import { useHiddenProjects } from './hooks/useHiddenProjects';
+import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
+import { clearHiddenLocalProjectWorkspace } from '@/state/removedProjectWorkspace';
 import {
   resolveFastSupported,
   filterChatBridgedCodexProviders,
@@ -770,6 +773,13 @@ interface DraftTargetRequest {
   };
 }
 
+function reconcileHiddenProjectWorkspace(
+  projectKeys: ReadonlySet<string>,
+  owner: DataOwnerPushStamp,
+): void {
+  clearHiddenLocalProjectWorkspace(owner.dataOwnerId, projectKeys, window.electronAPI.platform);
+}
+
 export function NewMakerDraftRoute() {
   const { state } = useLocation();
   const id = state?.remoteCreationRecoveryId;
@@ -781,6 +791,7 @@ export function NewMakerDraftRoute() {
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
+  useHiddenProjects(reconcileHiddenProjectWorkspace);
   const savedDraft = useNewMakerDraft();
   const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
