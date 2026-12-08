@@ -66,6 +66,11 @@ function skipJsxOpeningTag(source, start) {
     if (ch === '"' || ch === "'") { quote = ch; cursor++; continue; }
     if (ch === '{') { expressionDepth++; cursor++; continue; }
     if (ch === '}' && expressionDepth > 0) { expressionDepth--; cursor++; continue; }
+    // A less-than inside a tag's top-level attribute list is not valid JSX.
+    // Stop this probe here so a comparison such as `a < b` cannot consume a
+    // later, independent JSX element's closing `>` and hide its text node.
+    if (ch === '<' && expressionDepth === 0) return -1;
+    if (ch === ';' && expressionDepth === 0) return -1;
     if (ch === '>' && expressionDepth === 0) return cursor + 1;
     cursor++;
   }
@@ -116,6 +121,10 @@ function markdownLinksInText(source, start, end) {
       continue;
     }
     if (ch === '{') {
+      // Text before a JSX expression is not contiguous with text after it for
+      // Markdown label purposes. Never let a later `](url)` exempt executable
+      // HEX inside the expression.
+      opens.length = 0;
       cursor = skipJsxExpression(source, cursor, end);
       continue;
     }
@@ -222,7 +231,6 @@ function markdownLinkLabels(source) {
   if (rawText) appendRanges(ranges, markdownLinksInText(source, 0, source.length));
   let i = 0;
   let previousToken = null;
-  let noMoreOpeningTagEnds = false;
 
   const setToken = (kind, text) => {
     previousToken = { kind, text };
@@ -244,7 +252,7 @@ function markdownLinkLabels(source) {
         setToken('value');
         continue;
       }
-      const openingTagEnd = noMoreOpeningTagEnds ? -1 : skipJsxOpeningTag(source, i);
+      const openingTagEnd = skipJsxOpeningTag(source, i);
       if (openingTagEnd >= 0) {
         // `Array.of<string>(...)` resembles a JSX opening tag lexically, but
         // the parenthesized call immediately after `>` proves it is a type
@@ -266,11 +274,6 @@ function markdownLinkLabels(source) {
         }
         setToken('value');
         continue;
-      }
-      // A failed opening-tag probe has scanned the suffix through EOF without
-      // finding a valid terminator, so no later candidate can complete either.
-      if (!noMoreOpeningTagEnds && /[A-Za-z_$]/.test(source[i + 1] ?? '')) {
-        noMoreOpeningTagEnds = true;
       }
     }
 

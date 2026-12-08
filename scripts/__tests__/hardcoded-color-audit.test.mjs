@@ -205,6 +205,33 @@ test('CSS ID selector lookahead crosses long whitespace without reporting a colo
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+// Test value
+// - Production entry: inspectFile must block HEX inside JSX expressions embedded in link-like copy.
+// - Bug basis: PR #8543 review; the JSX text label scanner carried `[` across `{ ... }`.
+// - Existing gap: no Markdown-looking label whose text crossed an executable JSX expression.
+// - Minimal input: expression assigning a style color between `[` and `](...)`.
+// - Tier: unit; checks matcher and added-line audit.
+test('JSX expressions break Markdown label exemptions', () => {
+  const source = "const view = <p>[{(node.style.color = '#fff', 'copy')}](help.md)</p>;";
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const findings = inspect(`${renderer}components/Example.tsx`, source).filter(f => f.rule === 'bare-color');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].value, '#fff');
+  assert.equal(findings[0].disposition, 'block');
+});
+
+// Test value
+// - Production entry: inspectFile keeps PR link labels excluded after an earlier `<` comparison.
+// - Bug basis: PR #8543 review; one failed JSX probe incorrectly disabled later, valid JSX probes.
+// - Existing gap: no failed comparison probe before an independent JSX text node.
+// - Minimal input: `a < b`, a template literal, and a later `<p>[#4022](pr.md)</p>`.
+// - Tier: unit; checks matcher and added-line audit.
+test('a failed JSX probe stays local and does not suppress later tag text', () => {
+  const source = 'const smaller = a<b; const token = `' + '{`' + '`; const view = <p>[#4022](pr.md)</p>;';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
