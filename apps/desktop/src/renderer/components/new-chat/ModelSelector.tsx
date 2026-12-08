@@ -5997,6 +5997,7 @@ export function ModelSelector({
   if (morphEnabled) {
     return (
       <MorphPopover
+        motion="fade"
         open={open || keepOpenForAgentSwitch}
         onOpenChange={handleOpenChange}
         side={popoverSide}

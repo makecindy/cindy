@@ -361,10 +361,12 @@ export function createHostServer(input) {
           request.once('aborted', onAborted);
           response.once('close', onClose);
           if (request.aborted || response.destroyed || response.closed) controller.abort();
+          const replyCleanup = [];
           try {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
+              onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
@@ -377,6 +379,7 @@ export function createHostServer(input) {
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
+            for (const release of replyCleanup) release();
           }
           return;
         }
