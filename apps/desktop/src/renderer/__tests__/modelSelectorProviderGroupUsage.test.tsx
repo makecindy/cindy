@@ -301,6 +301,29 @@ describe('模型列表里供应商组那一项的用量', () => {
     }
   });
 
+  // Review regression: disabled catalog models are not selectable even when their
+  // visibility preferences remain enabled. The pool read must follow the final
+  // admission-filtered model list, not just the display preference.
+  // tier: unit; production entry: ModelSelectorContent and observable account-pool IPC.
+  it('不会为全部模型停用的本机 Anthropic 来源读取账号池', async () => {
+    catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'local@example.test', {
+      models: {
+        'claude-code': [
+          { id: 'opus', name: 'Opus', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high', disabled: true },
+        ],
+      },
+    }));
+    const api = setAnthropicPoolConfigRead({ configured: true, accounts: [{ id: 'local', paused: false }] });
+    try {
+      renderTask({ deviceId: null, providerId: 'a-local' }, false);
+      await act(async () => {});
+      expect(api.command).not.toHaveBeenCalled();
+    } finally {
+      catalogs.local.pop();
+      api.restore();
+    }
+  });
+
   // Bug #9798 review: a remote catalog must not trigger quota reads from the
   // controller's local Anthropic pool. Existing local-source checks do not cover
   // a remote-only model list while local Anthropic is configured.
