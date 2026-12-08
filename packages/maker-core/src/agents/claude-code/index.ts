@@ -211,6 +211,7 @@ import {
 } from '../shared/sensitive-credential-paths.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants,
   resolveReviewReadPath,
   type ReviewReadGrant,
@@ -6042,6 +6043,11 @@ export class ClaudeCodeAgent extends BaseAgent {
               opts.workingDir,
               reviewReadGrants,
             );
+          } else if (readOnlyTools) {
+            message = {
+              ...message,
+              content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+            };
           }
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           let providerContent = message.content;
@@ -6124,6 +6130,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             opts.workingDir,
             reviewReadGrants,
           );
+        } else if (readOnlyTools) {
+          message = {
+            ...message,
+            content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+          };
         }
         const content = await toClaudeSdkContent(
           message.content,
