@@ -21,6 +21,7 @@ import { useStableTranslation as useTranslation } from '@/hooks/useStableTransla
 import { cn } from '@/lib/utils';
 import { themeDecorRowProps } from '@/themes/decorationHooks';
 import type { Session } from '@/lib/ccAgent.types';
+import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { SessionRenameInput } from '../SessionRenameInput';
@@ -262,6 +263,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 
 export interface SessionItemProps {
   inboxMode?: boolean;
+  pinnedRow?: boolean;
   inboxRemoteRank?: number;
   hideInboxActions?: boolean;
   navigationOnly?: boolean;
@@ -306,6 +308,7 @@ export function hasSessionSelectionModifier(modifiers?: SessionClickModifiers): 
 export const SessionItem = withSidebarNavigation<SessionItemProps>(function SessionItem({
   navigate,
   inboxMode = false,
+  pinnedRow = false,
   inboxRemoteRank,
   hideInboxActions = false,
   session,
@@ -346,6 +349,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const rowIdentity = resolveSidebarRowIdentity({
     session,
     taskInfoFields,
+    pinnedRow,
     inboxMode,
     sourceLabel,
     hideRemoteIcon,
@@ -690,6 +694,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const handleUnarchiveSelect = useStableCallback(() => {
+    if (isArchivedOrcaWorkerSession(session)) return;
     if (remoteWritesBlocked && !pendingOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
@@ -790,7 +795,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   ) : null;
 
   const canSnooze = inboxMode && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
-  const showUnarchiveAction = isArchived && (!remoteWritesBlocked || pendingOfflineArchive);
+  const showUnarchiveAction = isArchived && !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const showArchiveAction = canQuickArchive && !inboxMode;
   const hasHoverActions =

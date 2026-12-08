@@ -17,6 +17,8 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     'startsWith:/api/auth/': 'service',
     'startsWith:/api/relaunch/': 'service',
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
+    '/api/sessions/create': 'refused: SSH creation checks write admission before committing; otherwise uses the service creation gate',
+    '/api/input/enqueue': 'refused: the queue checks write admission before accepting input, including SSH input',
     '/logout': 'exception: same sign-out as /api/auth/logout',
     'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',
     NATIVE_SKILL_UNINSTALL_PATH: 'exception: only an already-executing native uninstall may settle through an owner drain or hold handoff (other phases 409; skillhub-ipc-route settlement exception)',

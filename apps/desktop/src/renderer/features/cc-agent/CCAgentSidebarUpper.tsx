@@ -201,7 +201,7 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
@@ -656,7 +656,7 @@ export function CCAgentSidebarUpper() {
         allSessionsForAttention,
         remoteProjectSessions,
         selectedMachineId,
-      ).filter((session) => !isOrcaWorkerSession(session)),
+      ).filter((session) => isTaskListSession(session)),
     [allSessionsForAttention, remoteProjectSessions, selectedMachineId],
   );
   const projectAliases = useProjectAliases();
@@ -768,7 +768,7 @@ export function CCAgentSidebarUpper() {
     [hiddenProjectKeys, localPlatform],
   );
   const docModeSwitchProjects = useMemo(() => {
-    const switchableSessions = allSessionsForAttention.filter((s) => !isOrcaWorkerSession(s));
+    const switchableSessions = allSessionsForAttention.filter((s) => isTaskListSession(s));
     return buildDocModeSwitchProjects(switchableSessions).filter(
       (project) =>
         !projectKeyComparisonSetHas(hiddenProjectComparisonKeys, project.projectKey, localPlatform),
@@ -1596,7 +1596,7 @@ function ExpandedView({
     () =>
       selectVisibleSessions(sessions, remoteProjectSessions, selectedMachineId)
         .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)).filter(
-        (s) => !isOrcaWorkerSession(s) && matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived),
+        (s) => isTaskListSession(s) && matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived),
       ),
     [sessions, remoteProjectSessions, selectedMachineId, filter.status, effectiveIncludeArchived],
   );
@@ -1627,7 +1627,7 @@ function ExpandedView({
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
     const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
       .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
-      .filter(session => !isOrcaWorkerSession(session)
+      .filter(session => isTaskListSession(session)
         && matchesSidebarSessionStatus(session, filter.status, effectiveIncludeArchived));
     const tasks = filterSidebarTasks(
       sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform),
@@ -1650,7 +1650,7 @@ function ExpandedView({
   );
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
-      .filter(session => !isOrcaWorkerSession(session)
+      .filter(session => isTaskListSession(session)
         && session.status !== 'deleted'
         && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
@@ -1735,9 +1735,9 @@ function ExpandedView({
 
   const unfilteredProjectSessions = useMemo(
     () => taskListMode === 'inbox'
-      ? projectAliasMembers.filter(s => !isOrcaWorkerSession(s) && s.status !== 'deleted')
+      ? projectAliasMembers.filter(s => isTaskListSession(s) && s.status !== 'deleted')
       : [...sessions, ...remoteProjectSessions].filter(
-          (s) => !isOrcaWorkerSession(s) && matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived),
+          (s) => isTaskListSession(s) && matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived),
         ),
     [taskListMode, projectAliasMembers, sessions, remoteProjectSessions, filter.status, effectiveIncludeArchived],
   );
@@ -3636,8 +3636,8 @@ function ExpandedView({
               overflowAnchor: 'none',
               ...(topFade && !search.trimmed
                 ? {
-                    WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
                     maskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
+                    maskPosition: '0 var(--sidebar-scroll-fade-start, 0px)',
                   }
                 : null),
             } as React.CSSProperties
@@ -4047,36 +4047,38 @@ function CollapsedView({
         '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
       )}
     >
-      <SidebarIconButton
-        icon={CirclePlus}
-        label={t('ccAgent.layout.new')}
-        onClick={handleNewCCS}
-        onContextMenu={newTaskMenu.onContextMenu}
-        onKeyDown={newTaskMenu.onKeyDown}
-        aria-haspopup="menu"
-        className={newTaskMenu.menuOpen ? '[--button-face-bg:hsl(var(--sidebar-item-hover))]' : undefined}
-      />
-      {newTaskMenu.contextMenu}
-      <SidebarRailNavigation
-        forceSearch={isCollapsed && projectFilterRequest != null}
-        renderSearch={({ defaultOpen, onOpenChange }) => (
-          <ConversationSearchBox
-            navigate={navigate}
-            allKnownProjects={allSearchProjects}
-            pinnedSessions={pinnedSearchSessions}
-            allowedSessionIds={searchableSessionIds}
-            pluginSources={pluginSources}
-            hiddenProjectKeys={hiddenProjectKeys}
-            projectFilterRequest={isCollapsed ? projectFilterRequest : null}
-            machineSelection={selectedMachineId}
-            searchDevices={searchDevices}
-            triggerClassName={SIDEBAR_RAIL_ICON_BUTTON_CLASS}
-            defaultOpen={defaultOpen}
-            onOpenChange={onOpenChange}
-            taskMenu={searchResultTaskMenu}
-          />
-        )}
-      />
+      <div data-sidebar-icon-motion="" className="flex flex-col items-center gap-0.5">
+        <SidebarIconButton
+          icon={CirclePlus}
+          label={t('ccAgent.layout.new')}
+          onClick={handleNewCCS}
+          onContextMenu={newTaskMenu.onContextMenu}
+          onKeyDown={newTaskMenu.onKeyDown}
+          aria-haspopup="menu"
+          className={newTaskMenu.menuOpen ? '[--button-face-bg:hsl(var(--sidebar-item-hover))]' : undefined}
+        />
+        {newTaskMenu.contextMenu}
+        <SidebarRailNavigation
+          forceSearch={isCollapsed && projectFilterRequest != null}
+          renderSearch={({ defaultOpen, onOpenChange }) => (
+            <ConversationSearchBox
+              navigate={navigate}
+              allKnownProjects={allSearchProjects}
+              pinnedSessions={pinnedSearchSessions}
+              allowedSessionIds={searchableSessionIds}
+              pluginSources={pluginSources}
+              hiddenProjectKeys={hiddenProjectKeys}
+              projectFilterRequest={isCollapsed ? projectFilterRequest : null}
+              machineSelection={selectedMachineId}
+              searchDevices={searchDevices}
+              triggerClassName={SIDEBAR_RAIL_ICON_BUTTON_CLASS}
+              defaultOpen={defaultOpen}
+              onOpenChange={onOpenChange}
+              taskMenu={searchResultTaskMenu}
+            />
+          )}
+        />
+      </div>
 
       <SidebarIconButton
         icon={Bot}

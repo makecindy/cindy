@@ -1,3 +1,4 @@
+import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
@@ -6,13 +7,18 @@ import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
+import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
+export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
+export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
+import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
-import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
+import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
+import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -41,9 +47,11 @@ import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscript
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
+import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
 export type HostIpcAudience = 'local';
@@ -54,9 +62,13 @@ export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
+  readonly focus?: HostIpcFocusRequest;
+  readonly assertCallerAuthorized?: () => void;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
   readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
+  readonly onReplyFinished?: (release: () => void) => void;
 }
 
 export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';
@@ -112,6 +124,26 @@ export const HOST_IPC_PROTOCOL = 1;
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
+export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
+export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
+
+export interface HostIpcFocusRequest {
+  readonly generation: number;
+  readonly ticket?: string;
+}
+
+export function isHostIpcFocusTicket(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+}
+
+export function readHostIpcFocusRequest(value: unknown): HostIpcFocusRequest | undefined {
+  if (typeof value !== 'string') return;
+  const [sequence, ticket, extra] = value.split(':');
+  if (!sequence || !/^[1-9][0-9]{0,15}$/.test(sequence) || extra !== undefined
+    || (ticket !== undefined && !isHostIpcFocusTicket(ticket))) return;
+  const generation = Number(sequence);
+  if (Number.isSafeInteger(generation)) return { generation, ticket };
+}
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;
@@ -156,11 +188,14 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'builtin-api-key': BUILTIN_API_KEY_IPC,
   'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
+  'companion-cloud': COMPANION_CLOUD_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'ghosts': GHOSTS_IPC,
   'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'im-bindings': IM_BINDINGS_IPC,
+  learn: LEARN_IPC,
+  'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
@@ -189,8 +224,10 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
+  'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  profile: PROFILE_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,

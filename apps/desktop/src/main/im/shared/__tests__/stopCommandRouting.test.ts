@@ -89,7 +89,7 @@ describe('messageHandler !stop routing', () => {
 
   function wire(
     threadScoped: boolean,
-    notificationSessionId?: string,
+    notificationSessionId?: string | null,
     prepareAgentTurnText?: ImChannelAdapter['prepareAgentTurnText'],
     turnPermissionPolicyFor?: ImChannelAdapter['turnPermissionPolicyFor'],
     options: {
@@ -119,7 +119,7 @@ describe('messageHandler !stop routing', () => {
 
     const adapter = {
       channel: options.channel ?? 'slack',
-      ...(notificationSessionId ? {
+      ...(notificationSessionId !== undefined ? {
         resolveNotificationReply: async () => notificationSessionId,
         notificationReplyText: { unavailable: 'unavailable', commands: 'topic commands' },
       } : {}),
@@ -293,6 +293,16 @@ describe('messageHandler !stop routing', () => {
     deliver(makeEvent({ text: '/new', replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic' } }));
     await vi.waitFor(() => expect(sendMarkdownText).toHaveBeenCalledWith('U123456789', 'topic commands', { threadTs: 'om_root' }));
     expect(handleSlashCommand).not.toHaveBeenCalled();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(['/stop', '/model', '/new'])('routes %s in ordinary private topics without a notification receipt', async (text) => {
+    wire(false, null, undefined, undefined, { channel: 'feishu' });
+    deliver(makeEvent({ channelName: 'feishu', senderId: 'ou_owner', text,
+      replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic' } }));
+    await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
+    expect(handleSlashCommand).toHaveBeenCalledWith(text, expect.objectContaining({ scopeKey: 'om_root' }));
+    expect(sendMarkdownText).not.toHaveBeenCalled();
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
