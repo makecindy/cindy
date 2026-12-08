@@ -3053,6 +3053,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
   getGhostsIpcService: () => ghostsIpcService,
+  gitReview: { getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
   worktreeWrites: {
     ...taskWriteAdmission,
     getLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),

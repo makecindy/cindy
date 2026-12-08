@@ -45,7 +45,7 @@ export function readSessionReviewRowSnapshot(sessionId: string): SessionReviewRo
   return snapshot?.id === sessionId ? snapshot : null;
 }
 
-function makeReviewScope(
+export function makeReviewScope(
   sessionId: string,
   patch: Partial<ReviewScope> & {
     disabledReason: ReviewScope['disabledReason'];

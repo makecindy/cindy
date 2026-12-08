@@ -10540,6 +10540,7 @@ app.on('ready', async () => {
   });
   registerGitContextIpc({ readGitlabPluginToken });
   registerGitReviewIpc({
+    hostClientMode,
     isSessionRunning: (sessionId) => {
       try {
         return getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() === true;
