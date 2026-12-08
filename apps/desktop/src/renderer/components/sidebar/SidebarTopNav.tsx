@@ -390,6 +390,7 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
   const scroller = row?.parentElement;
   if (!row || !scroller) return;
 
+  const originalScrollPadding = scroller.style.scrollPaddingTop;
   const originalClips = new Map<HTMLElement, string>();
   const restoreClips = () => {
     for (const [element, clip] of originalClips) element.style.clipPath = clip;
@@ -397,6 +398,7 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
   };
   const updateClip = () => {
     const rowRect = row.getBoundingClientRect();
+    scroller.style.scrollPaddingTop = `${rowRect.height}px`;
     const scrollTopEdge = scroller.getBoundingClientRect().top;
     const fadeStart = rowRect.top < scrollTopEdge + 24 ? rowRect.bottom - scrollTopEdge : 0;
     for (const [sibling, clip] of originalClips) {
@@ -426,6 +428,7 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
     scroller.removeEventListener('scroll', updateClip);
     resizeObserver.disconnect();
     mutationObserver.disconnect();
+    scroller.style.scrollPaddingTop = originalScrollPadding;
     scroller.style.removeProperty('--sidebar-scroll-fade-start');
     restoreClips();
   };
