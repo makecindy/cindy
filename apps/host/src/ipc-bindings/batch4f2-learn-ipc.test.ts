@@ -22,6 +22,7 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { Maker } from '@cindy/maker-core';
+import { buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -49,7 +50,7 @@ const seedRun = (runId: string, status: LearnRunPublic['status']): LearnRunPubli
   input: 'Release workflow', usedSessionEvidence: false, createdAt: 1, updatedAt: Date.now(),
 });
 
-async function fixture(context: TestContext, options: { replyChannel?: string; drop?: string } = {}) {
+async function fixture(context: TestContext, options: { replyChannel?: string; drop?: string; provider?: ProviderView } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-learn-ipc-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -79,10 +80,14 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
   const maker = {
     ...fake,
     on: () => () => {},
+    async getSessionMeta(id: string) {
+      const meta = await fake.getSessionMeta(id);
+      return id === 'origin' && options.provider ? { ...meta, providerId: options.provider.id } : meta;
+    },
     async createSession(opts: Parameters<Maker['createSession']>[0]) {
       creations++;
-      raw.prepare(`INSERT INTO sessions(id, status, title, agent_kind, working_dir, created_at, updated_at)
-        VALUES (?, 'active', 'Learn fixture', 'cc', ?, 1, 1)`).run(opts.id, opts.workingDir);
+      raw.prepare(`INSERT INTO sessions(id, status, title, agent_kind, working_dir, provider_id, created_at, updated_at)
+        VALUES (?, 'active', 'Learn fixture', 'cc', ?, ?, 1, 1)`).run(opts.id, opts.workingDir, opts.providerId ?? null);
       return fake.createSession(opts);
     },
   } as unknown as Maker;
@@ -105,7 +110,10 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     isOwnerBoundaryPending: () => false, log: quiet, maskPath: (value: string) => value,
   };
   const ports = {
-      listProviders: async () => { throw new Error('fixture: use the stored route'); },
+      listProviders: async () => {
+        if (options.provider) return [options.provider];
+        throw new Error('fixture: use the stored route');
+      },
       draft: () => undefined, admitPluginEngine: () => assert.fail('unexpected plugin engine'),
       market: () => async () => assert.fail('unexpected network call'),
       pendingHandoff: { peek: async () => null, consume() {} },
@@ -120,7 +128,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     getDatabase: storageDeps.getDatabase, readOwnerStamp: storageDeps.readOwnerStamp,
     profileHoldGeneration: storageDeps.profileHoldGeneration, isOwnerBoundaryPending: storageDeps.isOwnerBoundaryPending,
     isReady: () => ready, isEnabled: () => enabled, maker: () => maker,
-    listProviders: async () => { throw new Error('fixture: use the stored route'); },
+    listProviders: async () => ({ providers: await ports.listProviders() }),
     readGateway: () => null, readOwnerScopeKey: () => owner.dataOwnerId, readDraft: () => null,
     listPluginEngines: () => assert.fail('unexpected plugin engine'), readModelDisableOverrides: () => undefined,
     market: ports.market, pendingHandoff: ports.pendingHandoff, insertMessage: ports.insertMessage,
@@ -269,6 +277,23 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
 
 const list = (f: Awaited<ReturnType<typeof fixture>>) =>
   f.invoke<{ ready: boolean; runs: LearnRunPublic[] }>('list-runs');
+
+test('Learn backfill preserves the custom provider persisted by Maker', async t => {
+  const provider = buildUserProvider({ id: 'learn-fixture', name: 'Learn fixture', runtimes: {
+    'claude-code': { baseUrl: 'http://127.0.0.1:1', wireProtocol: 'anthropic-messages',
+      models: [{ id: 'stored-model', name: 'Stored model' }] },
+  } });
+  const f = await fixture(t, { provider: { ...provider, connected: true } });
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  await f.invoke('start', { input: 'learn this', sourceKind: 'freetext', originSessionId: origin.id });
+  await f.provider;
+  const { sessionId } = await f.when('distilling').promise;
+  assert.ok(sessionId);
+  assert.equal(f.fake.getSession(sessionId)?.options.providerId, provider.id);
+  assert.deepEqual(f.raw.prepare('SELECT source, workspace_kind, provider_id FROM sessions WHERE id = ?').get(sessionId), {
+    source: 'learn', workspace_kind: 'dialogue', provider_id: provider.id,
+  });
+});
 
 test('Learn history is read-only during hold and cold recovery never dispatches interrupted work', async t => {
   const f = await fixture(t);

@@ -126,7 +126,7 @@ export function createLearnPorts(
       const session = maker.getSession(id);
       const provider = getSessionProvider(id);
       await db.exec(
-        'UPDATE sessions SET source = ?, workspace_kind = ?, provider_id = ?, updated_at = ? WHERE id = ?',
+        'UPDATE sessions SET source = ?, workspace_kind = ?, provider_id = COALESCE(?, provider_id), updated_at = ? WHERE id = ?',
         ['learn', 'dialogue', provider, Date.now(), id], scope.assertWrite,
       );
       scope.assertWrite();
