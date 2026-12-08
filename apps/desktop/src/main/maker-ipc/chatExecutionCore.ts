@@ -1669,19 +1669,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           && (mask === undefined || (mask === 'own' ? run.execution.mask_owner_id === ports.selfId : !!run.execution.mask_owner_id))) void checkLease(run);
       }
     },
-    hasActiveSource(roomId: string, sourceMessageId: string) {
-      for (const run of running.values()) {
-        if (
-          run.execution.conversation_id === roomId
-          && run.execution.source_message_id === sourceMessageId
-          && !run.execution.plan_id
-          && !run.settlement
-        ) {
-          return true;
-        }
-      }
-      return false;
-    },
     failureSnapshot, readMessage, settleLaneTurn,
     ...plans,
     dispose() {

@@ -760,6 +760,7 @@ describe('server group feature parity', () => {
     const continueOps: string[] = [];
     let executionStatus: 'running' | 'stopping' | 'succeeded' | 'cancelled' = 'running';
     let failExecutionsLookup = false;
+    let failNextPatchBeforeCommit = false;
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
     let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | null = null;
@@ -805,6 +806,10 @@ describe('server group feature parity', () => {
         return { body: storedMessage };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        if (failNextPatchBeforeCommit) {
+          failNextPatchBeforeCommit = false;
+          throw new Error('REQUEST_TIMEOUT');
+        }
         storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
         if (moveExecutionToStoppingOnPatch) {
           moveExecutionToStoppingOnPatch = false;
@@ -1011,6 +1016,72 @@ describe('server group feature parity', () => {
     expect(failedExecutionsCheck.ok).toBe(false);
     expect(storedMessage.revision).toBe(18);
     expect(continueOps).toHaveLength(10);
+
+    executionStatus = 'running';
+    failNextPatchBeforeCommit = true;
+    const losingTimedOutPatch = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v19 losing draft', expectedRevision: 18, clientId: 'edit-lose-same-rev-1',
+    });
+    expect(losingTimedOutPatch.ok).toBe(false);
+    expect(storedMessage.revision).toBe(18);
+    const winningSameRevPatch = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v19 winning draft', expectedRevision: 18, clientId: 'edit-win-same-rev-2',
+    });
+    expect(winningSameRevPatch).toEqual({ ok: true, revision: 19, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(11);
+    executionStatus = 'succeeded';
+    const editAfterWinningFinished = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v20 after finished winning edit', expectedRevision: 19, clientId: 'edit-after-win-3',
+    });
+    expect(editAfterWinningFinished).toEqual({ ok: true, revision: 20 });
+    expect(continueOps).toHaveLength(11);
+  });
+
+  it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {
+    arrange();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const roomId = execution.conversation_id;
+    const msgId = execution.source_message_id;
+    let storedMessage = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'v1' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    const continueCalls: string[] = [];
+    const base = fixture.handle.getMockImplementation()!;
+    vi.mocked(deps.dispatch).mockImplementationOnce(async () => new Promise(() => {}));
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: [{ id: execution.id, source_message_id: msgId, status: 'stopping', plan_id: null }] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        return { body: { id: msgId, revision: storedMessage.revision } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        continueCalls.push(route);
+        return { body: { round: 2 } };
+      }
+      return base(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+    const edited = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v2 after remote stop', expectedRevision: 1, clientId: 'edit-remote-stopped-1',
+    });
+    expect(edited).toEqual({ ok: true, revision: 2 });
+    expect(continueCalls).toHaveLength(0);
   });
 
   it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {

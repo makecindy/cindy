@@ -838,9 +838,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const roomEditStopGenerations = new Map<string, number>();
   const messageEditStopGenerations = new Map<string, number>();
   const messageEditKey = (roomId: string, messageId: string) => `${roomId}:${messageId}`;
-  const retirePendingEditReruns = (roomId: string, messageId: string, minRevision = Number.POSITIVE_INFINITY) => {
+  const retirePendingEditReruns = (
+    roomId: string,
+    messageId: string,
+    minRevision = Number.POSITIVE_INFINITY,
+    winningKey?: string,
+  ) => {
     for (const [key, entry] of pendingEditReruns) {
-      if (entry.room === roomId && entry.messageId === messageId && entry.targetRevision < minRevision) {
+      if (entry.room !== roomId || entry.messageId !== messageId) continue;
+      if (entry.targetRevision < minRevision || (winningKey !== undefined && entry.targetRevision === minRevision && key !== winningKey)) {
         pendingEditReruns.delete(key);
       }
     }
@@ -856,12 +862,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     messageEditStopGenerations.set(key, (messageEditStopGenerations.get(key) ?? 0) + 1);
     retirePendingEditReruns(roomId, messageId);
   };
-  const observeEditRevision = (roomId: string, messageId: string, revision: unknown) => {
+  const observeEditRevision = (roomId: string, messageId: string, revision: unknown, winningKey?: string) => {
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision <= 0) return;
     const key = messageEditKey(roomId, messageId);
     const prev = latestObservedEditRevisions.get(key) ?? 0;
     if (revision > prev) latestObservedEditRevisions.set(key, revision);
-    retirePendingEditReruns(roomId, messageId, revision);
+    retirePendingEditReruns(roomId, messageId, revision, winningKey);
   };
   const forgetRoomThreadIndex = (roomId: string) => {
     threads.forgetRoom(roomId);
@@ -3298,11 +3304,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             && entry.targetRevision === currentRevision
             && (entry.phase === 'patching' || entry.phase === 'waiting_stop'),
         );
-        const hasLocalActiveExecution = executionCore.hasActiveSource(room, i.messageId);
         const shouldRerun = i.rerunIfActive !== false && !stoppedSinceCheck() && (
           hasLocalPlanning
           || hasUnfulfilledPendingRerun
-          || hasLocalActiveExecution
           || (await api<Execution[]>(`/conversations/${room}/executions`)).some(e =>
             e.source_message_id === i.messageId
             && !e.plan_id
@@ -3336,7 +3340,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             }),
           );
           const alreadySuperseded = (latestObservedEditRevisions.get(msgKey) ?? 0) > patched.revision;
-          observeEditRevision(room, i.messageId, patched.revision);
+          observeEditRevision(room, i.messageId, patched.revision, rerunKey);
           if (!alreadySuperseded) {
             const updated: Message = { ...source, content: built.content, revision: patched.revision };
             await history()?.mergeMessage(room, updated).catch(() => undefined);
