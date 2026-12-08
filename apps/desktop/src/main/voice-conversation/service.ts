@@ -92,6 +92,7 @@ type Call = {
   pendingRealtimeResults?: Array<{ taskId: string; text: string }>;
   reconnectAudio?: ReconnectAudioBuffer;
   subtitleInput?: VoiceConversationInput | null;
+  subtitleInputReady?: Promise<void>;
   subtitleInputGeneration?: number;
   subtitleInputTeardown?: Promise<unknown>;
   subtitleFailureReason?: string;
@@ -790,6 +791,9 @@ export class VoiceConversationService {
     if (call.realtimeReconnecting) return;
     const delays = this.deps.realtimeReconnectDelaysMs ?? DEFAULT_REALTIME_RECONNECT_DELAYS_MS;
     const maxAttempts = delays.length;
+    const seededChunksAlreadyTranscribed = call.subtitleInput
+      ? (seededAudio?.chunks.length ?? 0)
+      : 0;
     call.realtimeReconnecting = true;
     call.realtime = undefined;
     call.reconnectAudio =
@@ -913,9 +917,10 @@ export class VoiceConversationService {
           event: { type: 'realtime-reconnected' },
         });
         call.subtitleRestartAttempts = 0;
-        if (!call.subtitleInput && !call.realtimeMuted && !call.suspendedForDictation) {
-          this.startRealtimeSubtitleSidecar(call);
-        }
+        const subtitleReady =
+          !call.subtitleInput && !call.realtimeMuted && !call.suspendedForDictation
+            ? this.startRealtimeSubtitleSidecar(call)
+            : (call.subtitleInputReady ?? Promise.resolve());
         if (
           bufferedAudio?.hasSpeech &&
           !call.realtimeMuted &&
@@ -945,8 +950,21 @@ export class VoiceConversationService {
                 replayFailed = true;
                 break;
               }
-              call.subtitleInput?.appendAudio(chunk.pcm, chunk.trace);
               replayedBytes += chunk.pcm.byteLength;
+            }
+            if (!replayFailed) {
+              await subtitleReady;
+              const sidecar = call.subtitleInput;
+              if (sidecar) {
+                for (
+                  let index = seededChunksAlreadyTranscribed;
+                  index < bufferedAudio.chunks.length;
+                  index += 1
+                ) {
+                  const chunk = bufferedAudio.chunks[index];
+                  sidecar.appendAudio(chunk.pcm, chunk.trace);
+                }
+              }
             }
             if (replayFailed) {
               this.deps.log?.warn('realtime reconnect audio lost', {
@@ -1111,7 +1129,7 @@ export class VoiceConversationService {
     }, delayMs);
   }
 
-  private startRealtimeSubtitleSidecar(call: Call): void {
+  private startRealtimeSubtitleSidecar(call: Call): Promise<void> {
     this.clearSubtitleRestartTimer(call);
     if (
       this.call !== call ||
@@ -1123,7 +1141,7 @@ export class VoiceConversationService {
       call.realtimeStandby ||
       this.deps.owner() !== call.owner
     )
-      return;
+      return Promise.resolve();
     const sidecarGeneration = (call.subtitleInputGeneration ?? 0) + 1;
     call.subtitleInputGeneration = sidecarGeneration;
     call.subtitleFailureReason = undefined;
@@ -1193,7 +1211,7 @@ export class VoiceConversationService {
     });
     call.subtitleInput = input;
     const prevTeardown = call.subtitleInputTeardown ?? Promise.resolve();
-    void prevTeardown
+    const ready = prevTeardown
       .catch(() => undefined)
       .then(async () => {
         if (!isCurrent() || call.subtitleInput !== input) {
@@ -1218,6 +1236,8 @@ export class VoiceConversationService {
           );
         }
       });
+    call.subtitleInputReady = ready;
+    return ready;
   }
 
   private async stopRealtimeSubtitleSidecar(
@@ -1229,6 +1249,7 @@ export class VoiceConversationService {
     }
     const input = call.subtitleInput;
     call.subtitleInput = null;
+    call.subtitleInputReady = undefined;
     call.subtitleInputGeneration = (call.subtitleInputGeneration ?? 0) + 1;
     call.subtitleInputTeardown = Promise.allSettled([call.subtitleInputTeardown, input?.stop()]);
     await call.subtitleInputTeardown;

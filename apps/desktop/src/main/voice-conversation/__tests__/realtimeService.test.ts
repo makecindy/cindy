@@ -2020,3 +2020,252 @@ it('buffers and replays spoken PCM across seamless reconnect, skips silence, and
     expect.objectContaining({ event: { type: 'realtime-reconnect-audio-lost' } }),
   );
 });
+
+it('replays only the reconnect window into an already started subtitle sidecar', async () => {
+  const tone = (bytes: number, amplitude: number): ArrayBuffer => {
+    const samples = new Int16Array(bytes / 2);
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = i % 2 === 0 ? amplitude : -amplitude;
+    }
+    return samples.buffer;
+  };
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const peers: WebSocket[] = [];
+  const socketAppends: number[][] = [];
+  let holdSessionUpdate: (() => void) | null = null;
+  const sessionUpdateGate: { release?: () => void } = {};
+  server.on('connection', (socket) => {
+    const idx = peers.length;
+    peers.push(socket);
+    socketAppends.push([]);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        const reply = () =>
+          socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+        if (holdSessionUpdate) {
+          const notify = holdSessionUpdate;
+          holdSessionUpdate = null;
+          sessionUpdateGate.release = reply;
+          notify();
+        } else {
+          reply();
+        }
+      } else if (e.type === 'input_audio_buffer.append') {
+        socketAppends[idx]!.push(Buffer.from(e.audio, 'base64').byteLength);
+      }
+    });
+  });
+  const emit = vi.fn();
+  const appendAudio = vi.fn();
+  const provider = {
+    start: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
+    dispose: vi.fn(async () => {}),
+    appendAudio,
+    flushAudio: vi.fn(async () => {}),
+    onSegment: vi.fn(),
+    onEvent: vi.fn(),
+  };
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => ({ companionName: 'Cindy', identity: '', locale: 'zh-CN' }),
+    nativeReconnectContext: () => ({ companionName: 'Cindy', identity: '', locale: 'zh-CN' }),
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+  };
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: 'ws://127.0.0.1:' + address.port,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [10],
+    createProvider: vi.fn(async () => provider as any),
+    connection: vi.fn((): never => {
+      throw new Error('no tts');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'sidecar-replay-call',
+  });
+  await vi.waitFor(() => expect(provider.start).toHaveBeenCalled());
+  peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'u_1' }));
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ event: { type: 'realtime-input-start', itemId: 'u_1' } }),
+    ),
+  );
+  service.audio(1, 'sidecar-replay-call', tone(1_280, 1_000), undefined, 0);
+  await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledTimes(1));
+
+  const reconnectDialed = new Promise<void>((resolve) => {
+    holdSessionUpdate = resolve;
+  });
+  peers[0]!.close(1001, 'Going away');
+  await reconnectDialed;
+  service.audio(1, 'sidecar-replay-call', tone(1_280, 2_000), undefined, 0);
+  service.audio(1, 'sidecar-replay-call', tone(1_280, 2_000), undefined, 0);
+  sessionUpdateGate.release?.();
+
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ event: { type: 'realtime-reconnected' } }),
+    ),
+  );
+  await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledTimes(3));
+  expect(
+    appendAudio.mock.calls.map((call) => new Int16Array(call[0])[0]),
+  ).toEqual([1_000, 2_000, 2_000]);
+  expect(socketAppends[1]).toHaveLength(3);
+});
+
+it('waits for a rebuilt subtitle sidecar before replaying the reconnect buffer', async () => {
+  const tone = (bytes: number, amplitude: number): ArrayBuffer => {
+    const samples = new Int16Array(bytes / 2);
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = i % 2 === 0 ? amplitude : -amplitude;
+    }
+    return samples.buffer;
+  };
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const peers: WebSocket[] = [];
+  let holdSessionUpdate: (() => void) | null = null;
+  const sessionUpdateGate: { release?: () => void } = {};
+  server.on('connection', (socket) => {
+    peers.push(socket);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type !== 'session.update') return;
+      const reply = () =>
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      if (holdSessionUpdate) {
+        const notify = holdSessionUpdate;
+        holdSessionUpdate = null;
+        sessionUpdateGate.release = reply;
+        notify();
+      } else {
+        reply();
+      }
+    });
+  });
+  let releaseStart: () => void = () => undefined;
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+  const emit = vi.fn();
+  const appendAudio = vi.fn();
+  const provider = {
+    start: vi.fn(() => startGate),
+    stop: vi.fn(async () => {}),
+    dispose: vi.fn(async () => {}),
+    appendAudio,
+    flushAudio: vi.fn(async () => {}),
+    onSegment: vi.fn(),
+    onEvent: vi.fn(),
+  };
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => ({ companionName: 'Cindy', identity: '', locale: 'zh-CN' }),
+    nativeReconnectContext: () => ({ companionName: 'Cindy', identity: '', locale: 'zh-CN' }),
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+  };
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: 'ws://127.0.0.1:' + address.port,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [10],
+    createProvider: vi.fn(async () => provider as any),
+    connection: vi.fn((): never => {
+      throw new Error('no tts');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'sidecar-wait-call',
+  });
+  await vi.waitFor(() => expect(provider.start).toHaveBeenCalled());
+  peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'u_1' }));
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ event: { type: 'realtime-input-start', itemId: 'u_1' } }),
+    ),
+  );
+  service.audio(1, 'sidecar-wait-call', tone(1_280, 1_000), undefined, 0);
+  const reconnectDialed = new Promise<void>((resolve) => {
+    holdSessionUpdate = resolve;
+  });
+  peers[0]!.close(1001, 'Going away');
+  await reconnectDialed;
+  service.audio(1, 'sidecar-wait-call', tone(200_000, 2_000), undefined, 0);
+  sessionUpdateGate.release?.();
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ event: { type: 'realtime-reconnected' } }),
+    ),
+  );
+  expect(
+    appendAudio.mock.calls.every((call) => call[0].byteLength === 1_280),
+  ).toBe(true);
+  expect(appendAudio).toHaveBeenCalledTimes(1);
+  releaseStart();
+  await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledTimes(2));
+  expect(appendAudio.mock.calls[1]![0].byteLength).toBe(200_000);
+  expect(new Int16Array(appendAudio.mock.calls[1]![0])[0]).toBe(2_000);
+});
