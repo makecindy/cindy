@@ -147,8 +147,8 @@ async function createToolSession(
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   return {
-    call: async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
-      parseToolPayload(await client.callTool({ name, arguments: args })),
+    call: async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> =>
+      parseToolPayload(await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined)),
     close: async () => {
       await client.close();
       await server.close();
@@ -802,6 +802,66 @@ describe('cindy_feishu_local MCP server', () => {
       expected_row_hash: rowHash(identityRow),
       scope: 'content',
     };
+
+    it('stops a clear cancelled during the guard read in the host runtime', async () => {
+      const { port, state } = makeFakePort();
+      const server = createFeishuLocalMcpServer({ port, getSessionId: () => undefined });
+      try {
+        const dryRun = parseToolPayload(await server.hostTools.call('clear_cells', clearBase));
+        const controller = new AbortController();
+        const originalRunCli = port.runCli;
+        port.runCli = async invocation => {
+          const result = await originalRunCli(invocation);
+          if (invocation.argv.includes('+cells-get')) controller.abort();
+          return result;
+        };
+        const before = state.calls.length;
+
+        const result = await server.hostTools.call('clear_cells', {
+          ...clearBase,
+          dry_run: false,
+          confirm: true,
+          confirmation_token: dryRun.confirmation_token,
+        }, controller.signal);
+
+        expect(parseToolPayload(result)).toMatchObject({ ok: false, reason_code: 'CLI_FAILED', message: expect.stringContaining('cancelled') });
+        expect(state.calls.slice(before).some(call => call.argv.includes('+cells-clear'))).toBe(false);
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
+    it('cleans up an image handoff without dispatching a write cancelled over MCP', async () => {
+      const { port, state } = makeFakePort();
+      const session = await createToolSession(port);
+      try {
+        const dryRun = await session.call('set_cell_image', setImageBase);
+        const controller = new AbortController();
+        const originalResolve = port.resolveImage;
+        port.resolveImage = async (ref, operation) => {
+          const handoff = await originalResolve(ref, operation);
+          controller.abort();
+          return handoff;
+        };
+        state.cleanup.mockClear();
+        const cleaned = new Promise<void>(resolve => {
+          state.cleanup.mockImplementation(async () => resolve());
+        });
+        const before = state.calls.length;
+
+        await expect(session.call('set_cell_image', {
+          ...setImageBase,
+          dry_run: false,
+          confirmation_token: dryRun.confirmation_token,
+        }, controller.signal)).rejects.toThrow();
+        await cleaned;
+
+        expect(state.cleanup).toHaveBeenCalledTimes(1);
+        expect(state.calls.slice(before).some(call => call.argv.includes('+cells-set-image'))).toBe(false);
+      } finally {
+        await session.close();
+      }
+    });
 
     it('rejects a set_cell_image write when the owner changes during image handoff', async () => {
       const { port, state } = makeFakePort();

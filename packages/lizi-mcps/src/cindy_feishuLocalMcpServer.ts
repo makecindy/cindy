@@ -27,7 +27,7 @@ interface ToolDefinition {
   category: string;
   description: string;
   inputShape: InputShape;
-  handler(args: Record<string, unknown>): Promise<unknown>;
+  handler(args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
 }
 
 const REASON_CODES = [
@@ -88,15 +88,15 @@ function resultIsFailure(payload: unknown): boolean {
 function wrapHandler(
   definition: ToolDefinition,
   inputSchema: z.ZodTypeAny,
-): (args: unknown) => Promise<XdtHelperToolResult> {
-  return async (args: unknown) => {
+): (args: unknown, signal?: AbortSignal) => Promise<XdtHelperToolResult> {
+  return async (args, signal) => {
     let parsed: Record<string, unknown>;
     try {
       parsed = inputSchema.parse(args ?? {}) as Record<string, unknown>;
     } catch {
       return invalidArgs();
     }
-    const payload = await definition.handler(parsed);
+    const payload = await definition.handler(parsed, signal);
     return textResult(payload, resultIsFailure(payload));
   };
 }
@@ -147,7 +147,7 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
         confirmation_token: confirmationToken,
         verify: z.boolean().default(true),
       },
-      handler: args => runner.setCellImage(args as unknown as FeishuLocalSetCellImageInput),
+      handler: (args, signal) => runner.setCellImage(args as unknown as FeishuLocalSetCellImageInput, signal),
     },
     {
       name: 'clear_cells',
@@ -166,7 +166,7 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
         confirm: z.boolean().optional(),
         verify: z.boolean().default(true),
       },
-      handler: args => runner.clearCells(args as unknown as FeishuLocalClearCellsInput),
+      handler: (args, signal) => runner.clearCells(args as unknown as FeishuLocalClearCellsInput, signal),
     },
     {
       name: 'connect',
@@ -189,10 +189,11 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
   for (const definition of definitions) {
     const inputSchema = z.object(definition.inputShape).strict();
     schemas.set(definition.name, inputSchema);
+    const handler = wrapHandler(definition, inputSchema);
     server.registerTool(definition.name, {
       description: definition.description,
       inputSchema,
-    }, wrapHandler(definition, inputSchema));
+    }, (args, extra) => handler(args, extra.signal));
   }
 
   return Object.assign(server, {
@@ -202,11 +203,11 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
         const definition = definitions.find(item => item.name === name);
         return definition ? { name: definition.name, category: definition.category } : undefined;
       },
-      call: async (name: string, args?: Record<string, unknown>) => {
+      call: async (name: string, args?: Record<string, unknown>, signal?: AbortSignal) => {
         const definition = definitions.find(item => item.name === name);
         const inputSchema = schemas.get(name);
         if (!definition || !inputSchema) return invalidArgs();
-        return wrapHandler(definition, inputSchema)(args ?? {});
+        return wrapHandler(definition, inputSchema)(args ?? {}, signal);
       },
       close: () => server.close(),
     },

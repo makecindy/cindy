@@ -174,13 +174,21 @@ function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationP
 export class FeishuLocalRunner {
   constructor(private readonly port: FeishuLocalHostPort) {}
 
-  private operationBinding(): FeishuLocalOperationBinding {
+  private operationBinding(signal?: AbortSignal): FeishuLocalOperationBinding {
+    signal?.throwIfAborted();
     const binding = this.port.bindOperation
       ? this.port.bindOperation()
       : { ownerKey: 'local', assertCurrent: () => {} };
     if (!binding) throw new OperationOwnerChangedError();
-    this.assertOperation(binding);
-    return binding;
+    const operation = signal ? {
+      ownerKey: binding.ownerKey,
+      assertCurrent: () => {
+        binding.assertCurrent();
+        signal.throwIfAborted();
+      },
+    } : binding;
+    this.assertOperation(operation);
+    return operation;
   }
 
   private assertOperation(operation: FeishuLocalOperationBinding): void {
@@ -203,6 +211,10 @@ export class FeishuLocalRunner {
 
   private ownerError(targetDevice?: string): FeishuLocalError {
     return error('SETUP_REQUIRED', 'The Feishu Local CLI owner changed; retry the operation.', targetDevice);
+  }
+
+  private cancelledError(targetDevice?: string): FeishuLocalError {
+    return error('CLI_FAILED', 'The Feishu request was cancelled; an already-started write cannot be confirmed.', targetDevice);
   }
 
   private async target(requested?: string): Promise<TargetInfo> {
@@ -368,10 +380,10 @@ export class FeishuLocalRunner {
     }
   }
 
-  async setCellImage(input: FeishuLocalSetCellImageInput): Promise<SetCellImageResult> {
+  async setCellImage(input: FeishuLocalSetCellImageInput, signal?: AbortSignal): Promise<SetCellImageResult> {
     let target: TargetInfo | undefined;
     try {
-      const operation = this.operationBinding();
+      const operation = this.operationBinding(signal);
       target = await this.guarded(operation, () => this.target(input.device_id));
       try {
         return await this.setCellImageForTarget(input, target, operation);
@@ -379,6 +391,7 @@ export class FeishuLocalRunner {
         this.assertOperation(operation);
       }
     } catch (cause) {
+      if (signal?.aborted) return this.cancelledError(target?.target_device);
       if (cause instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
       throw cause;
     }
@@ -480,7 +493,7 @@ export class FeishuLocalRunner {
     }
   }
 
-  async clearCells(input: FeishuLocalClearCellsInput): Promise<FeishuLocalResult<{
+  async clearCells(input: FeishuLocalClearCellsInput, signal?: AbortSignal): Promise<FeishuLocalResult<{
     preview?: { range: string; row_range: string; scope: string };
     confirmation_token?: string;
     verified?: boolean;
@@ -492,7 +505,7 @@ export class FeishuLocalRunner {
     }
     let target: TargetInfo | undefined;
     try {
-      const operation = this.operationBinding();
+      const operation = this.operationBinding(signal);
       target = await this.guarded(operation, () => this.target(input.device_id));
       const ready = await this.guarded(operation, () => this.ensureReady(target!, operation));
       if (ready) return ready;
@@ -582,6 +595,7 @@ export class FeishuLocalRunner {
       this.assertOperation(operation);
       return { ok: true, reason_code: 'OK', verified, target_device: target!.target_device };
     } catch (error) {
+      if (signal?.aborted) return this.cancelledError(target?.target_device);
       if (error instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
       throw error;
     }
