@@ -40,6 +40,7 @@ export interface TabKindMenuMeta {
   enabled: boolean;
   hiddenFromMenu?: boolean;
   singleton?: boolean;
+  detachable?: boolean;
 }
 
 export interface TabKindHostContext {

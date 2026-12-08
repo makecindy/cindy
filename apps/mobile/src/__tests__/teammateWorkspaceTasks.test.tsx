@@ -349,4 +349,104 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     await act(async () => taskBtn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tErr);
   });
+
+  it('groups default group Cindy tasks under the group and keeps group-partner tasks under their own teammate while claiming snoozed partner tasks', () => {
+    const now = Date.parse('2026-12-06T10:00:00Z');
+    const teammateRow: HostedRemoteCollectionItem = {
+      key: 'mac-1:bot-1',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+        display: { title: 'Mimi' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'main-bot-1' } }],
+        revision: '1',
+      },
+    };
+    const groupRow: HostedRemoteCollectionItem = {
+      key: 'mac-1:group-1',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { collectionId: 'bot-groups', kind: 'group', id: 'group-1' },
+        display: { title: 'Dev Group' },
+        links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group-cindy-main' } }],
+        revision: '1',
+      },
+    };
+
+    const groupMain = makeSession({
+      id: 'group-cindy-main',
+      title: 'Group Cindy Main',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:50:00Z',
+    });
+    const groupChild = makeSession({
+      id: 'group-cindy-child',
+      title: 'Group Cindy Child',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:51:00Z',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main' },
+    });
+    const partnerGroupTask = makeSession({
+      id: 'partner-group-child',
+      title: 'Partner Group Child',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:52:00Z',
+      createdBySession: { kind: 'session', sessionId: 'lane-1', botId: 'bot-1', botName: 'Mimi' },
+    });
+    const partnerSnoozed = makeSession({
+      id: 'partner-snoozed',
+      title: 'Snoozed Partner Task',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      snoozedUntil: '2026-12-06T18:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
+    });
+    const partnerPinned = makeSession({
+      id: 'partner-pinned',
+      title: 'Pinned Partner Task',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:53:00Z',
+      pinnedAt: '2026-12-06T09:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
+    });
+
+    const grouped = groupHomeTeammateTasks({
+      sessions: [groupMain, groupChild, partnerGroupTask, partnerSnoozed, partnerPinned],
+      teammates: [teammateRow],
+      groups: [groupRow],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+      signals: {
+        runningSessionIds: new Set(),
+        getLiveActivity: () => null,
+      },
+      nowMs: now,
+    });
+
+    const groupSummary = grouped.byGroupId.get('group-1');
+    expect(groupSummary?.sidebarTasks.map((t) => t.session.id).sort()).toEqual([
+      'group-cindy-child',
+      'group-cindy-main',
+    ]);
+
+    const botKey = JSON.stringify(['mac-1', 'bot-1']);
+    const botSummary = grouped.byTeammateKey.get(botKey);
+    expect(botSummary?.sidebarTasks.map((t) => t.session.id)).toEqual(['partner-group-child']);
+    expect(botSummary?.snoozed.map((t) => t.session.id)).toEqual(['partner-snoozed']);
+
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:partner-group-child')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:partner-snoozed')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:partner-pinned')).toBe(false);
+  });
 });

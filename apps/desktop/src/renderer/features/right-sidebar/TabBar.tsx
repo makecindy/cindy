@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
 import type { TabCreationMenu } from './lib/useTabCreationMenu';
-import { getTabKind, hydrateTabState } from './registry';
+import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import { TAB_GROUP_IDS, tabGroupLabelKey, type TabGroupId } from './tabGroups';
 import type { BuiltinTabKindId, TabKindId, TabState } from './types';
 
@@ -291,6 +291,14 @@ export function TabStrip({
     pinned: boolean;
   } | null>(null);
   const closeContextMenu = () => setContextMenu(null);
+  const contextTab = contextMenu
+    ? (tabs.find((tab) => tab.id === contextMenu.tabId) ??
+        pinnedTabs.find((tab) => tab.id === contextMenu.tabId) ??
+        null)
+    : null;
+  const canDetachContextTab = Boolean(
+    onDetachTab && contextTab && isTabKindDetachable(contextTab.kind),
+  );
 
   const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
   const updateEdgeFade = useCallback(() => {
@@ -521,7 +529,7 @@ export function TabStrip({
                     })}
                   </DropdownMenuItem>
                 ))}
-              {onDetachTab && (
+              {canDetachContextTab && onDetachTab && (
                 <DropdownMenuItem
                   onClick={() => {
                     const id = contextMenu.tabId;
@@ -532,7 +540,8 @@ export function TabStrip({
                   {t('rightSidebar.tabs.contextMenu.openInWindow')}
                 </DropdownMenuItem>
               )}
-              {onDetachTab &&
+              {canDetachContextTab &&
+                onDetachTab &&
                 popoutWindows?.map((option) => (
                   <DropdownMenuItem
                     key={option.windowId}

@@ -1628,11 +1628,11 @@ function ExpandedView({
       return next;
     });
   }, []);
-  const dedupeNestedTasks = !filter.isSessionContentFiltered && selectedMachineId === MACHINE_ALL && nestedTaskKeys.size > 0;
+  const dedupeNestedTasks = !filter.isSessionContentFiltered && nestedTaskKeys.size > 0;
   const alreadyShownWithPartner = useCallback((session: Session) => (
-    session.status === 'active' && !session.pinnedAt && session.id !== activeSessionId &&
+    session.status === 'active' && !session.pinnedAt &&
     nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
-  ), [activeSessionId, nestedTaskKeys]);
+  ), [nestedTaskKeys]);
   const baseActivityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,

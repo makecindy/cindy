@@ -2359,7 +2359,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       device.id === selfDeviceId && device.name === device.id ? { ...device, name: localDeviceName() } : device);
     if (assistantComputers && selfDeviceId && !assistantComputers.some(device => device.id === selfDeviceId))
       assistantComputers.unshift({ id: selfDeviceId, name: localDeviceName() });
-    return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
+    const assistantIds = !direct ? assistantSessionIdsForRoom(roomId) : [];
+    return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, ...(assistantIds.length ? { assistantSessionIds: assistantIds } : {}), reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
       teammateActivity: teammateChatActivity({ executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)), plans: serverPlans, planning: !!deciding,
         archived: s.room.archived, lastMessageAt: projected.lastMessage?.createdAt ?? 0 }),
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
@@ -2395,6 +2396,36 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   });
   const { sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning, hasPlanning } = groupSend;
   const executionPorts = desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current);
+  function assistantSessionIdsForRoom(roomId: string): string[] {
+    if (!current()) return [];
+    const ids = new Set<string>();
+    const threadPrefix = `${roomId}:thread:`;
+    try {
+      const assistants = executionPorts.assistantSessionStore().read();
+      for (const [key, record] of Object.entries(assistants)) {
+        if ((key === roomId || key.startsWith(threadPrefix)) && record.sessionId) {
+          ids.add(record.sessionId);
+        }
+      }
+    } catch {
+    }
+    try {
+      const cards = executionPorts.taskCardStore().read();
+      for (const card of Object.values(cards)) {
+        if (card.roomId !== roomId || !card.taskId) continue;
+        const isAssistantCard =
+          (assistantActorId !== null && card.botId === assistantActorId)
+          || (!localBot(card.botId) && Boolean(card.openerTaskId && ids.has(card.openerTaskId)));
+        if (!isAssistantCard) continue;
+        const qualified = card.deviceId && card.deviceId !== selfDeviceId
+          ? `${card.deviceId}::${card.taskId}`
+          : card.taskId;
+        ids.add(qualified);
+      }
+    } catch {
+    }
+    return [...ids].sort().slice(0, 200);
+  }
   const executionCore = createChatExecutionCore({
     ...executionPorts,
     current, runtime: deps,

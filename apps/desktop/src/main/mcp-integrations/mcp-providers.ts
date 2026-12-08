@@ -93,7 +93,7 @@ import type { createBotCapabilityService } from '../maker-ipc/botCapabilityServi
 import { join as pathJoin } from 'node:path';
 import { homedir } from 'node:os';
 import { app } from 'electron';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 
 import {
   createLiziMcpProviders,
@@ -189,6 +189,7 @@ import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.j
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
 import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
@@ -351,16 +352,36 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return { kind: 'plugin' as const, pluginId: plugin.caller.pluginId };
     }
     const dbClient = tryGetDbClient();
-    const [[row], messageClientId] = await Promise.all([
+    const [[row], [botRow], messageClientId] = await Promise.all([
       dbClient
-        ? dbClient.drizzle.select({ title: sessions.title }).from(sessions)
+        ? dbClient.drizzle.select({ title: sessions.title, createdBySession: sessions.createdBySession }).from(sessions)
           .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
+        : Promise.resolve([]),
+      dbClient
+        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName })
+          .from(botSessionLinks)
+          .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+          .where(and(
+            eq(botSessionLinks.sessionId, dispatcherSessionId),
+            isNull(botSessionLinks.archivedAt),
+            inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+            ne(botProfiles.status, 'deleting'),
+          ))
+          .limit(1).catch(() => [])
         : Promise.resolve([]),
       readSessionSenderMessageAnchor(dbClient?.drizzle, dispatcherSessionId),
     ]);
+    const inheritedOrigin = parseSessionCreatedBy(row?.createdBySession ?? null);
+    const botId = botRow?.botId ?? undefined;
+    const botName = botId ? (botRow?.botName || botId) : undefined;
+    const sourceGroup = botId ? undefined : readGroupToolSource(dispatcherSessionId);
+    const groupId = botId ? undefined : (sourceGroup?.groupId ?? inheritedOrigin?.groupId);
+    const groupName = groupId ? (sourceGroup?.name ?? inheritedOrigin?.groupName) : undefined;
     return {
       sessionId: dispatcherSessionId,
       ...(row?.title ? { title: row.title } : {}),
+      ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
+      ...(groupId ? { groupId, ...(groupName ? { groupName } : {}) } : {}),
       ...(messageClientId ? { messageClientId } : {}),
     };
   };

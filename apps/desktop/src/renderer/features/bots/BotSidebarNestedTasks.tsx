@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -206,7 +206,7 @@ export function BotNestedExpandToggle({
 }
 
 export interface BotSidebarNestedTasksProps {
-  bot: BotChatIdentity;
+  bot?: BotChatIdentity | null;
   partnerRoute: string | null;
   partnerRouteState?: unknown;
   partnerSelected: boolean;
@@ -233,12 +233,13 @@ export function BotSidebarNestedTasks({
   const location = useLocation();
   const rightSidebarHost = useRightSidebarHost();
   const [contextMenu, setContextMenu] = useState<NestedTaskContextMenuState | null>(null);
+  const [showAllInline, setShowAllInline] = useState(false);
   const closeMenu = useCallback(() => setContextMenu(null), []);
 
   const activeTasks = summary.sidebarTasks;
   if (activeTasks.length === 0) return null;
 
-  const partnerSessionId = bot.sessionId ?? null;
+  const partnerSessionId = bot?.sessionId ?? null;
 
   const ensureOnPartnerRoute = () => {
     const settingsOpen = new URLSearchParams(location.search).get('settings') === '1';
@@ -266,7 +267,7 @@ export function BotSidebarNestedTasks({
   };
 
   const openTaskInPanel = (item: BotWorkspaceTaskItem) => {
-    if (!partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
+    if (!bot || !partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
       void openTaskInMain(item, false);
       return;
     }
@@ -282,9 +283,11 @@ export function BotSidebarNestedTasks({
   };
 
   const openOverview = () => {
-    if (!partnerRoute) return;
+    if (!bot || !partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
+      setShowAllInline((value) => !value);
+      return;
+    }
     ensureOnPartnerRoute();
-    if (!partnerSessionId || rightSidebarHost?.isDetached?.()) return;
     void openBotGlanceTab({
       sessionId: partnerSessionId,
       bot,
@@ -300,8 +303,11 @@ export function BotSidebarNestedTasks({
     setContextMenu({ item, x: event.clientX, y: event.clientY });
   };
 
-  const visibleTasks = activeTasks.slice(0, MAX_NESTED_VISIBLE);
-  const hiddenCount = activeTasks.length - visibleTasks.length;
+  const canOpenGlanceOverview = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
+  const visibleTasks = !canOpenGlanceOverview && showAllInline
+    ? activeTasks
+    : activeTasks.slice(0, MAX_NESTED_VISIBLE);
+  const hiddenCount = activeTasks.length - MAX_NESTED_VISIBLE;
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
@@ -399,15 +405,18 @@ export function BotSidebarNestedTasks({
             );
           })}
 
-          {hiddenCount > 0 && partnerRoute ? (
+          {hiddenCount > 0 && (partnerRoute || !canOpenGlanceOverview) ? (
             <button
               type="button"
               data-testid="bot-nested-view-all"
+              aria-expanded={!canOpenGlanceOverview ? showAllInline : undefined}
               onClick={openOverview}
               className="flex h-7 items-center gap-1 rounded-lg px-2 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <span className="tabular-nums">
-                {t('bots.workspace.viewAllTasks', { count: activeTasks.length })}
+                {!canOpenGlanceOverview && showAllInline
+                  ? t('bots.list.showLess')
+                  : t('bots.workspace.viewAllTasks', { count: activeTasks.length })}
               </span>
             </button>
           ) : null}
@@ -425,7 +434,8 @@ export function BotSidebarNestedTasks({
 
 export interface IconStripPartnerTaskEntry {
   partnerKey: string;
-  bot: BotChatIdentity;
+  bot?: BotChatIdentity | null;
+  groupName?: string;
   partnerRoute: string | null;
   partnerRouteState?: unknown;
   partnerSelected: boolean;
@@ -487,8 +497,8 @@ export function BotIconStripActiveTasks({
   };
 
   const openEntryInPanel = (entry: IconStripPartnerTaskEntry) => {
-    const partnerSessionId = entry.bot.sessionId ?? null;
-    if (!partnerSessionId || !entry.partnerRoute || rightSidebarHost?.isDetached?.()) {
+    const partnerSessionId = entry.bot?.sessionId ?? null;
+    if (!entry.bot || !partnerSessionId || !entry.partnerRoute || rightSidebarHost?.isDetached?.()) {
       void openTaskInMain(entry.item, false);
       return;
     }
@@ -595,7 +605,19 @@ export function BotIconStripActiveTasks({
                 className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} />
-                {uniquePartnerCount > 1 ? <BotAvatar bot={bot} size="xs" /> : null}
+                {uniquePartnerCount > 1 ? (
+                  bot ? (
+                    <BotAvatar bot={bot} size="xs" />
+                  ) : (
+                    <span
+                      aria-hidden
+                      title={entry.groupName}
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-tertiary)]"
+                    >
+                      <Users size={10} />
+                    </span>
+                  )
+                ) : null}
                 <span
                   title={title}
                   className={cn(

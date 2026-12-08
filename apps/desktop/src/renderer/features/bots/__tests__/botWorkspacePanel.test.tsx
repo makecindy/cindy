@@ -2,7 +2,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
-import { botTaskLiveDetail, classifyBotWorkspaceTasks } from '../useBotWorkspaceData';
+import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
+import { parseQualifiedSessionRef } from '../botFollowScopes';
+import { isTabKindDetachable } from '@/features/right-sidebar/registry';
+import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
 import { resolveEmbeddedSidebarHost } from '@/features/right-sidebar/lib/embeddedSidebarHost';
 
 const h = vi.hoisted(() => ({
@@ -114,7 +117,8 @@ vi.mock('@/contexts/PrRefsContext', () => ({
 vi.mock('@/lib/orcaSessionIdentity', () => ({
   resolveSessionRoute: async (id: string) => `/cc-agent/${id}`,
 }));
-vi.mock('../botFollowScopes', () => ({
+vi.mock('../botFollowScopes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../botFollowScopes')>()),
   useTaskCreatorIndex: () => new Map([['creator:["local","bot-1"]', new Set(['local:bot-1'])]]),
   matchesTaskCreators: () => true,
 }));
@@ -639,5 +643,125 @@ describe('BotSidebarNestedTasks', () => {
         selectedTaskId: 't-run',
       }),
     );
+  });
+
+  it('marks bot-glance as non-detachable while keeping standard sidebar tabs detachable', () => {
+    expect(isTabKindDetachable('bot-glance')).toBe(false);
+    expect(isTabKindDetachable('file-browser')).toBe(true);
+    expect(isTabKindDetachable('terminal')).toBe(true);
+  });
+
+  it('keeps botId strictly ahead of groupId in SessionCreatedBy and parses qualified cross-device refs', () => {
+    const groupOnly = buildSessionCreatedBy({
+      sessionId: 's-group-main',
+      title: 'Dev Group · Cindy',
+      groupId: 'group-1',
+      groupName: 'Dev Group',
+    });
+    expect(groupOnly).toEqual({
+      kind: 'session',
+      sessionId: 's-group-main',
+      title: 'Dev Group · Cindy',
+      groupId: 'group-1',
+      groupName: 'Dev Group',
+    });
+    expect(parseSessionCreatedBy(JSON.stringify(groupOnly))).toEqual(groupOnly);
+
+    const botWins = buildSessionCreatedBy({
+      sessionId: 's-group-bot-lane',
+      botId: 'bot-a',
+      botName: 'Alpha',
+      groupId: 'group-1',
+      groupName: 'Dev Group',
+    });
+    expect(botWins?.botId).toBe('bot-a');
+    expect(botWins?.groupId).toBeUndefined();
+
+    expect(parseQualifiedSessionRef('mac-b::s-remote', 'mac-a')).toEqual({
+      deviceId: 'mac-b',
+      sessionId: 's-remote',
+    });
+    expect(parseQualifiedSessionRef('s-local', 'mac-a')).toEqual({
+      deviceId: 'mac-a',
+      sessionId: 's-local',
+    });
+  });
+
+  it('assigns group default Cindy tasks (and their child tasks) to the group while keeping group-partner tasks exclusively under partners', () => {
+    const groupMain = makeSession({ id: 'g-main', title: 'Group Cindy Main' });
+    const groupChildByTag = makeSession({
+      id: 'g-child-tag',
+      title: 'Group Cindy Direct Child',
+      createdBySession: { kind: 'session', sessionId: 'g-main', groupId: 'group-1', groupName: 'Dev Group' },
+    });
+    const groupChildByParent = makeSession({
+      id: 'g-child-hop',
+      title: 'Group Cindy Derived Child',
+      createdBySession: { kind: 'session', sessionId: 'g-main' },
+    });
+    const groupPartnerLane = makeSession({
+      id: 'bot-group-lane',
+      source: 'bot',
+      companion: { id: 'bot-1', role: 'group' },
+      title: 'Partner Group Lane',
+    });
+    const groupPartnerChild = makeSession({
+      id: 'bot-group-child',
+      title: 'Partner Group Child',
+      createdBySession: { kind: 'session', sessionId: 'bot-group-lane', botId: 'bot-1', botName: 'Mimi' },
+    });
+    const indexedPartnerChild = makeSession({
+      id: 'bot-indexed-child',
+      title: 'Indexed Partner Child',
+    });
+    const plainTask = makeSession({ id: 'plain-1', title: 'Ordinary Task' });
+
+    const creatorIndex = new Map<string, ReadonlySet<string>>([
+      [JSON.stringify([null, 'bot-indexed-child']), new Set(['bot-1'])],
+    ]);
+
+    const byGroup = collectGroupAssistantSessions(
+      [
+        groupMain,
+        groupChildByTag,
+        groupChildByParent,
+        groupPartnerLane,
+        groupPartnerChild,
+        indexedPartnerChild,
+        plainTask,
+      ],
+      [{ id: 'group-1', assistantSessionIds: ['g-main'] }],
+      creatorIndex,
+    );
+
+    const groupIds = (byGroup.get('group-1') ?? []).map((item) => item.id).sort();
+    expect(groupIds).toEqual(['g-child-hop', 'g-child-tag', 'g-main']);
+  });
+
+  it('supports inline expand/collapse and direct main open for group nested tasks when bot is null', () => {
+    const tasks = Array.from({ length: 5 }, (_, index) =>
+      makeSession({
+        id: `gt-${index + 1}`,
+        title: `Group task ${index + 1}`,
+        userSendAt: `2026-12-06T09:5${index}:00Z`,
+      }),
+    );
+    const summary = classifyBotWorkspaceTasks(tasks, new Set(), new Map(), new Map(), () => null);
+    render(
+      <BotSidebarNestedTasks
+        bot={null}
+        partnerRoute="/bots/groups/group-1"
+        partnerSelected={false}
+        cloudHome={false}
+        summary={summary}
+        expanded
+        activeTaskId={null}
+        now={Date.now()}
+      />,
+    );
+
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(4);
+    fireEvent.click(screen.getByTestId('bot-nested-view-all'));
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(5);
   });
 });

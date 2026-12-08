@@ -10,11 +10,11 @@ import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
   BotSidebarNestedTasks,
-  MAX_NESTED_VISIBLE,
   type IconStripPartnerTaskEntry,
 } from './BotSidebarNestedTasks';
 import {
   useBotNestedTasksMap,
+  useGroupNestedTasksMap,
   type BotWorkspaceTasksSummary,
   type SidebarPartnerDescriptor,
 } from './useBotWorkspaceData';
@@ -543,9 +543,8 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
     }));
   };
   const nestedPartners = useMemo<SidebarPartnerDescriptor[]>(() => {
-    const sourceChats = showIconStrip ? iconChats : displayedChats;
     const list: SidebarPartnerDescriptor[] = [];
-    for (const entry of sourceChats) {
+    for (const entry of visibleChats) {
       if (entry.kind === 'group') continue;
       if (entry.kind === 'cindy') {
         if (!currentCindy) continue;
@@ -574,28 +573,31 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
       });
     }
     return list;
-  }, [currentCindy, displayedChats, iconChats, showIconStrip]);
+  }, [currentCindy, visibleChats]);
+  const visibleActiveGroups = useMemo(
+    () =>
+      visibleChats
+        .filter(
+          (entry): entry is Extract<(typeof visibleChats)[number], { kind: 'group' }> =>
+            entry.kind === 'group' && !entry.group.archived && !entry.group.dissolvedAt,
+        )
+        .map((entry) => entry.group),
+    [visibleChats],
+  );
   const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners);
-  const partnerHasSessionByKey = useMemo(() => {
-    const map = new Map<string, boolean>();
-    for (const partner of nestedPartners) {
-      map.set(partner.rowKey, Boolean(partner.bot.sessionId));
-    }
-    return map;
-  }, [nestedPartners]);
-  const visibleNestedTaskKeys = JSON.stringify([...new Set(
-    collapsed || (showIconStrip && !iconTasksExpanded) ? [] :
-      [...nestedTasksByPartner].flatMap(([key, summary]) => {
-        if (!showIconStrip && nestedExpandOverrides[key] === false) return [];
-        const reachable =
-          showIconStrip || partnerHasSessionByKey.get(key)
-            ? summary.sidebarTasks
-            : summary.sidebarTasks.slice(0, MAX_NESTED_VISIBLE);
-        return reachable
-          .filter(({ session }) => !session.pinnedAt)
-          .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`);
-      }),
-  )].sort());
+  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups);
+  const visibleNestedTaskKeys = JSON.stringify([...new Set([
+    ...[...nestedTasksByPartner.values()].flatMap((summary) =>
+      [...summary.allTasks, ...summary.sidebarTasks]
+        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
+        .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
+    ),
+    ...[...nestedTasksByGroup.values()].flatMap((summary) =>
+      summary.sidebarTasks
+        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
+        .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
+    ),
+  ])].sort());
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
@@ -849,20 +851,60 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
   });
 
   const menuGroup = contextMenu?.kind === 'group' ? groups.find(item => item.id === contextMenu.id) : undefined;
-  const renderGroupRow = (group: BotGroupSummary) => (
-    <BotGroupSidebarRow key={'group:' + group.id} group={group} bots={bots}
-      islandActivity={islandActivity} now={now} selected={group.id === selectedGroupId}
-      pinned={Boolean(pinnedGroups[group.id])}
-      onOpenGroup={(id, event) => {
-        const route = '/bots/groups/' + encodeURIComponent(id);
-        if (event && isSidebarNewWindowActivation(event)) {
-          void openTargetInNewWindow(route);
-          return;
+  const renderGroupRow = (group: BotGroupSummary) => {
+    const groupKey = 'group:' + group.id;
+    const groupSummary = nestedTasksByGroup.get(group.id);
+    const hasGroupNested = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0);
+    const groupExpanded = isNestedExpanded(groupKey);
+    const groupRoute = '/bots/groups/' + encodeURIComponent(group.id);
+    const groupStatus = mergeWithNestedStatus(
+      groupTeammateStatus(group, bots, islandActivity, isBotGroupUnread(group)),
+      groupSummary,
+    );
+    return (
+      <BotGroupSidebarRow
+        key={groupKey}
+        group={group}
+        bots={bots}
+        islandActivity={islandActivity}
+        now={now}
+        selected={group.id === selectedGroupId}
+        pinned={Boolean(pinnedGroups[group.id])}
+        statusOverride={groupStatus}
+        trailingAction={
+          hasGroupNested ? (
+            <BotNestedExpandToggle
+              expanded={groupExpanded}
+              count={groupSummary!.sidebarTasks.length}
+              onToggle={() => toggleNestedExpand(groupKey, groupExpanded)}
+            />
+          ) : undefined
         }
-        navigate(route);
-      }}
-      {...groupMenuProps(group.id)} />
-  );
+        onOpenGroup={(id, event) => {
+          const route = '/bots/groups/' + encodeURIComponent(id);
+          if (event && isSidebarNewWindowActivation(event)) {
+            void openTargetInNewWindow(route);
+            return;
+          }
+          navigate(route);
+        }}
+        {...groupMenuProps(group.id)}
+      >
+        {hasGroupNested ? (
+          <BotSidebarNestedTasks
+            bot={null}
+            partnerRoute={groupRoute}
+            partnerSelected={group.id === selectedGroupId}
+            cloudHome={false}
+            summary={groupSummary!}
+            expanded={groupExpanded}
+            activeTaskId={activeMainTaskId}
+            now={now}
+          />
+        ) : null}
+      </BotGroupSidebarRow>
+    );
+  };
 
   const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
   const toggleLabel = collapsed ? t('bots.list.sectionExpand') : t('bots.list.sectionCollapse');
@@ -1192,7 +1234,9 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
               const nestedKey = entry.kind === 'group' ? null
                 : entry.kind === 'cindy' ? 'cindy-devices'
                   : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`;
-              const nestedSummary = nestedKey ? nestedTasksByPartner.get(nestedKey) : undefined;
+              const nestedSummary = entry.kind === 'group'
+                ? nestedTasksByGroup.get(entry.group.id)
+                : nestedKey ? nestedTasksByPartner.get(nestedKey) : undefined;
               const name = entry.kind === 'group' ? entry.group.name
                 : entry.kind === 'cindy' ? currentCindy?.bot.name ?? '' : entry.bot.name;
               const selected = entry.kind === 'group' ? entry.group.id === selectedGroupId
@@ -1329,7 +1373,23 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
         {!collapsed ? (() => {
           const iconTaskEntries: IconStripPartnerTaskEntry[] = [];
           for (const entry of iconChats) {
-            if (entry.kind === 'group') continue;
+            if (entry.kind === 'group') {
+              const summary = nestedTasksByGroup.get(entry.group.id);
+              if (!summary || summary.sidebarTasks.length === 0) continue;
+              const groupRoute = `/bots/groups/${encodeURIComponent(entry.group.id)}`;
+              for (const item of summary.sidebarTasks) {
+                iconTaskEntries.push({
+                  partnerKey: `group:${entry.group.id}`,
+                  bot: null,
+                  groupName: entry.group.name,
+                  partnerRoute: groupRoute,
+                  partnerSelected: entry.group.id === selectedGroupId,
+                  cloudHome: false,
+                  item,
+                });
+              }
+              continue;
+            }
             if (entry.kind === 'cindy') {
               if (!currentCindy) continue;
               const bot = currentCindy.bot;

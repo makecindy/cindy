@@ -1,3 +1,4 @@
+import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL } from '@cindy/maker-shared/botGroupChat';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
   classifyPartnerTaskList,
@@ -88,7 +89,19 @@ export function classifyMobileTeammateTasks(
 
 export interface MobileHomeTeammateTasksGrouping {
   byTeammateKey: ReadonlyMap<string, MobileTeammateTasksSummary>;
+  byGroupId: ReadonlyMap<string, MobileTeammateTasksSummary>;
   claimedSessionKeys: ReadonlySet<string>;
+}
+
+function parseMobileQualifiedSessionRef(
+  rawId: string,
+  defaultDeviceId?: string,
+): { deviceId: string; sessionId: string } {
+  const sep = rawId.indexOf('::');
+  if (sep > 0 && sep + 2 < rawId.length) {
+    return { deviceId: rawId.slice(0, sep), sessionId: rawId.slice(sep + 2) };
+  }
+  return { deviceId: defaultDeviceId ?? '', sessionId: rawId };
 }
 
 export function createMobileTeammateKeyResolver(input: {
@@ -117,9 +130,10 @@ export function createMobileTeammateKeyResolver(input: {
       if (link.rel === 'conversation' && link.target.kind === 'session') {
         mainSessionKeys.add(`${row.host.deviceId}:${link.target.sessionId}`);
       } else if (link.rel === 'following' && link.target.kind === 'session' && link.target.sessionId) {
-        followingToKey.set(JSON.stringify([row.host.deviceId, link.target.sessionId]), tmKey);
-        if (!anyDeviceFollowingToKey.has(link.target.sessionId)) {
-          anyDeviceFollowingToKey.set(link.target.sessionId, tmKey);
+        const parsed = parseMobileQualifiedSessionRef(link.target.sessionId, row.host.deviceId);
+        followingToKey.set(JSON.stringify([parsed.deviceId, parsed.sessionId]), tmKey);
+        if (!anyDeviceFollowingToKey.has(parsed.sessionId)) {
+          anyDeviceFollowingToKey.set(parsed.sessionId, tmKey);
         }
       }
     }
@@ -157,53 +171,138 @@ export function createMobileTeammateKeyResolver(input: {
     return undefined;
   };
 
-  return { visibleKeys, mainSessionKeys, resolveKey };
+  const isOwnedByAnyPartner = (session: RemoteSession): boolean => {
+    if (isTeammateTask(session)) return true;
+    if (session.companion?.role === 'collab' && session.orcaRole !== 'worker') return true;
+    if (session.createdBySession?.botId) return true;
+    if (teammateFolderOfProjectPath(sessionProjectDirectory(session)) !== null) return true;
+    return resolveKey(session) !== undefined;
+  };
+
+  return { visibleKeys, mainSessionKeys, resolveKey, isOwnedByAnyPartner };
 }
 
 export function groupHomeTeammateTasks(input: {
   sessions: readonly RemoteSession[];
   teammates: readonly HostedRemoteCollectionItem[];
+  groups?: readonly HostedRemoteCollectionItem[];
   cloudIds: ReadonlySet<string>;
   cindyIds: ReadonlySet<string>;
   signals: MobileTeammateTaskSignals;
   nowMs: number;
 }): MobileHomeTeammateTasksGrouping {
-  const { sessions, teammates, cloudIds, cindyIds, signals, nowMs } = input;
-  const { visibleKeys, mainSessionKeys, resolveKey } = createMobileTeammateKeyResolver({
+  const { sessions, teammates, groups = [], cloudIds, cindyIds, signals, nowMs } = input;
+  const { visibleKeys, mainSessionKeys, resolveKey, isOwnedByAnyPartner } = createMobileTeammateKeyResolver({
     teammates,
     cloudIds,
     cindyIds,
   });
 
-  if (visibleKeys.size === 0) {
-    return { byTeammateKey: new Map(), claimedSessionKeys: new Set() };
+  const validGroupIds = new Set<string>();
+  const groupOwnerBySessionKey = new Map<string, string>();
+  for (const row of groups) {
+    if (row.item.ref.kind !== 'group') continue;
+    const groupId = row.item.ref.id;
+    validGroupIds.add(groupId);
+    for (const link of row.item.links) {
+      if (
+        link.rel === BOT_GROUP_ASSISTANT_SESSION_LINK_REL &&
+        link.target.kind === 'session' &&
+        link.target.sessionId
+      ) {
+        const parsed = parseMobileQualifiedSessionRef(link.target.sessionId, row.host.deviceId);
+        const key = `${parsed.deviceId}:${parsed.sessionId}`;
+        if (!groupOwnerBySessionKey.has(key)) groupOwnerBySessionKey.set(key, groupId);
+      }
+    }
+  }
+
+  if (visibleKeys.size === 0 && validGroupIds.size === 0) {
+    return { byTeammateKey: new Map(), byGroupId: new Map(), claimedSessionKeys: new Set() };
   }
 
   const sessionsByKey = new Map<string, RemoteSession[]>();
+  const nonPartnerSessions: RemoteSession[] = [];
   for (const session of sessions) {
     if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
     if (mainSessionKeys.has(mobileSessionIdentityKey(session))) continue;
     const key = resolveKey(session);
-    if (!key) continue;
-    const bucket = sessionsByKey.get(key);
+    if (key) {
+      const bucket = sessionsByKey.get(key);
+      if (bucket) bucket.push(session);
+      else sessionsByKey.set(key, [session]);
+      continue;
+    }
+    if (!isOwnedByAnyPartner(session)) {
+      nonPartnerSessions.push(session);
+    }
+  }
+
+  for (const session of nonPartnerSessions) {
+    const key = mobileSessionIdentityKey(session);
+    if (groupOwnerBySessionKey.has(key)) continue;
+    const groupId = session.createdBySession?.groupId;
+    if (groupId && validGroupIds.has(groupId)) {
+      groupOwnerBySessionKey.set(key, groupId);
+    }
+  }
+
+  for (let hop = 0; hop < 3; hop += 1) {
+    let changed = false;
+    for (const session of nonPartnerSessions) {
+      const key = mobileSessionIdentityKey(session);
+      if (groupOwnerBySessionKey.has(key)) continue;
+      const origin = session.createdBySession;
+      if (!origin?.sessionId) continue;
+      const parsedOrigin = parseMobileQualifiedSessionRef(
+        origin.sessionId,
+        origin.deviceId ?? session.deviceLinkDeviceId ?? '',
+      );
+      const parentGroupId =
+        groupOwnerBySessionKey.get(`${parsedOrigin.deviceId}:${parsedOrigin.sessionId}`) ??
+        groupOwnerBySessionKey.get(`${session.deviceLinkDeviceId ?? ''}:${parsedOrigin.sessionId}`);
+      if (parentGroupId && validGroupIds.has(parentGroupId)) {
+        groupOwnerBySessionKey.set(key, parentGroupId);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const sessionsByGroupId = new Map<string, RemoteSession[]>();
+  for (const session of nonPartnerSessions) {
+    const groupId = groupOwnerBySessionKey.get(mobileSessionIdentityKey(session));
+    if (!groupId) continue;
+    const bucket = sessionsByGroupId.get(groupId);
     if (bucket) bucket.push(session);
-    else sessionsByKey.set(key, [session]);
+    else sessionsByGroupId.set(groupId, [session]);
   }
 
   const byTeammateKey = new Map<string, MobileTeammateTasksSummary>();
+  const byGroupId = new Map<string, MobileTeammateTasksSummary>();
   const claimedSessionKeys = new Set<string>();
 
   for (const [key, list] of sessionsByKey) {
     const summary = classifyMobileTeammateTasks(list, signals, nowMs);
     byTeammateKey.set(key, summary);
-    for (const item of summary.sidebarTasks) {
-      if (!item.session.pinnedAt) {
+    for (const item of summary.allTasks) {
+      if (item.session.status === 'active' && !item.session.pinnedAt) {
         claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
       }
     }
   }
 
-  return { byTeammateKey, claimedSessionKeys };
+  for (const [groupId, list] of sessionsByGroupId) {
+    const summary = classifyMobileTeammateTasks(list, signals, nowMs);
+    byGroupId.set(groupId, summary);
+    for (const item of summary.sidebarTasks) {
+      if (item.session.status === 'active' && !item.session.pinnedAt) {
+        claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
+      }
+    }
+  }
+
+  return { byTeammateKey, byGroupId, claimedSessionKeys };
 }
 
 export function mergeMobileTeammateStatus(

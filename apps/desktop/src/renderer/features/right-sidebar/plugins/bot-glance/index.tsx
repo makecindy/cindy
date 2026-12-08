@@ -25,6 +25,7 @@ const plugin: TabKindPlugin<BotGlanceTabState> = {
     enabled: true,
     hiddenFromMenu: true,
     singleton: true,
+    detachable: false,
   },
   TabPillTitle: BotGlanceTabPillTitle,
   TabBody: BotGlanceTabBody,

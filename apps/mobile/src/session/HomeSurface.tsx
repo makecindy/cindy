@@ -2900,12 +2900,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [deviceModels]);
+  const visibleGroupRows = teammatesSectionContext.shared?.groups.items ?? [];
   const teammateTaskGrouping = useMemo(
     () => {
       void homeStatusVersion;
       return groupHomeTeammateTasks({
         sessions: homeSessions,
         teammates: visibleTeammateRows,
+        groups: visibleGroupRows,
         cloudIds: cloudTeammateIds,
         cindyIds: cindyTeammateIds,
         signals: {
@@ -2927,6 +2929,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [
       homeSessions,
       visibleTeammateRows,
+      visibleGroupRows,
       cloudTeammateIds,
       cindyTeammateIds,
       runningSessionIds,
@@ -2980,12 +2983,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
   const dedupeTeammateTasksInHome =
-    taskListMode !== 'inbox' &&
     teammatesSectionVisible &&
     !searchQuery.trim() &&
     contentFilterCount === 0 &&
     effectiveTeammateFilter === 'all' &&
-    visibleTeammateRows.length > 0;
+    (visibleTeammateRows.length > 0 || visibleGroupRows.length > 0);
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
     setNestedTaskKeys((prev) => {
@@ -3026,7 +3028,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
       ? buildInboxHomeSections(
-          filteredHome,
+          homeForTaskList,
           EMPTY_INBOX_COLLAPSED,
           priorityContext,
           inboxNow,
@@ -3035,7 +3037,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           inboxCompletePreviewIds,
         )
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
+    [taskListMode, homeForTaskList, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
@@ -4352,6 +4354,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           runDisclosure={runDisclosure}
           prepareDisclosure={prepareListDisclosure}
           activeTasksByTeammate={teammateTaskGrouping.byTeammateKey}
+          activeTasksByGroup={teammateTaskGrouping.byGroupId}
           cloudTeammateIds={cloudTeammateIds}
           cindyTeammateIds={cindyTeammateIds}
           onOpenTask={openTeammateTask}

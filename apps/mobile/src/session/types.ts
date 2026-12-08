@@ -88,6 +88,8 @@ export interface RemoteSession {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   parentSessionId?: string | null;
   forkedAtMessageId?: string | null;

@@ -41,6 +41,7 @@ interface TeammateRowOptions {
   groups?: TeammateListGroups;
   activities?: ReadonlyMap<string, string>;
   taskSummaries?: ReadonlyMap<string, MobileTeammateTasksSummary>;
+  groupTaskSummaries?: ReadonlyMap<string, MobileTeammateTasksSummary>;
   teammateKeyForRow?(row: HostedRemoteCollectionItem): string;
   expandedTasksByKey?: Readonly<Record<string, boolean>>;
   onToggleTeammateTasks?(teammateKey: string, currentExpanded: boolean): void;
@@ -83,9 +84,10 @@ export function useTeammateEntries(items: readonly HostedRemoteCollectionItem[],
 
 export function useTeammateRowRenderer({
   items, isOnline, connectionState, quietPresence, onSelect, groups, activities: provided,
-  taskSummaries, teammateKeyForRow, expandedTasksByKey, onToggleTeammateTasks, onOpenTask,
+  taskSummaries, groupTaskSummaries, teammateKeyForRow, expandedTasksByKey, onToggleTeammateTasks, onOpenTask,
 }: TeammateRowOptions) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
   const { user } = useAuth();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
@@ -157,8 +159,70 @@ export function useTeammateRowRenderer({
   };
   return (entry: TeammateListEntry, last: boolean) => {
     if (entry.kind === 'bot' || !groups) return renderBot(entry.row, last);
-    return <BotGroupListRow key={`group:${entry.row.key}`} row={entry.row} online={groups.isOnline(entry.row.host)} last={last}
-      onPress={() => groups.onSelect(entry.row)} />;
+    const groupId = entry.row.item.ref.id;
+    const groupTaskKey = `group:${groupId}`;
+    const groupSummary = groupTaskSummaries?.get(groupId);
+    const hasGroupTasks = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0 && onOpenTask);
+    const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? true;
+    const groupTitle = resolveRemoteText(entry.row.item.display.title, i18n.language);
+    const groupOnline = groups.isOnline(entry.row.host);
+    const groupMainUnread = isRemoteResourceUnread(
+      user?.id ?? '',
+      entry.row.host.deviceId,
+      groupId,
+      entry.row.item.display.lastReplyAt,
+      entry.row.lastReplySequence,
+    );
+    const groupUnreadCount = entry.row.chatUnread
+      ? (groupMainUnread ? entry.row.chatUnread.count : entry.row.chatUnread.threadCount)
+      : undefined;
+    const groupUnread = groupUnreadCount !== undefined ? groupUnreadCount > 0 : groupMainUnread;
+    const groupActivity =
+      entry.row.item.display.teammateActivity?.phase === 'running'
+        ? undefined
+        : entry.row.item.display.teammateActivity;
+    const groupBaseStatus = resolveTeammateStatus({
+      online: groupOnline,
+      unread: groupUnread,
+      activities: [groupActivity],
+    });
+    const groupStatus = mergeMobileTeammateStatus(groupBaseStatus, groupSummary);
+    return (
+      <Fragment key={`group:${entry.row.key}`}>
+        <BotGroupListRow
+          row={entry.row}
+          online={groupOnline}
+          last={last || (hasGroupTasks && groupTasksExpanded)}
+          statusOverride={groupStatus}
+          trailingAction={
+            hasGroupTasks && onToggleTeammateTasks ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: groupTasksExpanded }}
+                accessibilityLabel={`${groupTitle}, ${groupTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${groupSummary!.sidebarTasks.length})`}
+                onPress={() => onToggleTeammateTasks(groupTaskKey, groupTasksExpanded)}
+                style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                testID={`botGroups.tasksToggle.${entry.row.host.deviceId}.${groupId}`}
+              >
+                {groupTasksExpanded
+                  ? <ChevronDown size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
+                  : <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.medium} />}
+              </Pressable>
+            ) : undefined
+          }
+          onPress={() => groups.onSelect(entry.row)}
+        />
+        {hasGroupTasks && groupSummary && onOpenTask ? (
+          <HomeTeammateNestedTasks
+            teammateKey={groupTaskKey}
+            summary={groupSummary}
+            expanded={groupTasksExpanded}
+            lastPartner={last}
+            onOpenTask={onOpenTask}
+          />
+        ) : null}
+      </Fragment>
+    );
   };
 }
 

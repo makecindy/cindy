@@ -41,8 +41,14 @@ type LocalSessionActivity = ReturnType<typeof useAgentIslandActivityMap> extends
   : never;
 import { readWorkingPhase, WORKING_PHASE_KEYS } from '../../../shared/workingStatus';
 import type { BotDelegationView } from '../../../shared/botDelegation';
+import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { useBotDelegationRecords } from './botDelegationHistory';
-import { matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import {
+  isSessionOwnedByAnyPartner,
+  matchesTaskCreators,
+  parseQualifiedSessionRef,
+  useTaskCreatorIndex,
+} from './botFollowScopes';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import type { BotTaskVisualStatus } from './BotTaskStatusIcon';
@@ -610,6 +616,154 @@ export function useBotNestedTasksMap(
     return result;
   }, [
     partnerKeys,
+    allSessions,
+    creators,
+    displayRunningSessionIds,
+    attentionKinds,
+    localActivityMap,
+    remoteActivityRevision,
+    localRunningSnapshot,
+    inboxContext,
+  ]);
+}
+
+export function collectGroupAssistantSessions(
+  sessions: readonly Session[],
+  groups: readonly Pick<BotGroupSummary, 'id' | 'assistantSessionIds'>[],
+  taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
+  extraGroupSessionKeys?: ReadonlyMap<string, ReadonlySet<string>>,
+): Map<string, Session[]> {
+  const result = new Map<string, Session[]>();
+  const validGroupIds = new Set(groups.map((group) => group.id));
+  if (validGroupIds.size === 0) return result;
+
+  const sessionKey = (id: string, deviceId?: string | null) => `${deviceId ?? ''}:${id}`;
+  const ownerBySessionKey = new Map<string, string>();
+
+  for (const group of groups) {
+    for (const rawId of group.assistantSessionIds ?? []) {
+      const parsed = parseQualifiedSessionRef(rawId);
+      const key = sessionKey(parsed.sessionId, parsed.deviceId);
+      if (!ownerBySessionKey.has(key)) ownerBySessionKey.set(key, group.id);
+    }
+    const extras = extraGroupSessionKeys?.get(group.id);
+    if (extras) {
+      for (const key of extras) {
+        if (!ownerBySessionKey.has(key)) ownerBySessionKey.set(key, group.id);
+      }
+    }
+  }
+
+  const eligible = sessions.filter(
+    (session) =>
+      session.status !== 'deleted' &&
+      session.orcaRole !== 'worker' &&
+      !isSessionOwnedByAnyPartner(session, taskCreatorIndex),
+  );
+
+  for (const session of eligible) {
+    const key = sessionKey(session.id, session.deviceLinkDeviceId);
+    if (ownerBySessionKey.has(key)) continue;
+    const groupId = session.createdBySession?.groupId;
+    if (groupId && validGroupIds.has(groupId)) {
+      ownerBySessionKey.set(key, groupId);
+    }
+  }
+
+  for (let hop = 0; hop < 3; hop += 1) {
+    let changed = false;
+    for (const session of eligible) {
+      const key = sessionKey(session.id, session.deviceLinkDeviceId);
+      if (ownerBySessionKey.has(key)) continue;
+      const origin = session.createdBySession;
+      if (!origin?.sessionId) continue;
+      const parsedOrigin = parseQualifiedSessionRef(
+        origin.sessionId,
+        origin.deviceId ?? session.deviceLinkDeviceId ?? undefined,
+      );
+      const parentKey = sessionKey(parsedOrigin.sessionId, parsedOrigin.deviceId);
+      const parentGroupId =
+        ownerBySessionKey.get(parentKey) ??
+        ownerBySessionKey.get(sessionKey(parsedOrigin.sessionId, session.deviceLinkDeviceId));
+      if (parentGroupId && validGroupIds.has(parentGroupId)) {
+        ownerBySessionKey.set(key, parentGroupId);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  for (const session of eligible) {
+    const groupId = ownerBySessionKey.get(sessionKey(session.id, session.deviceLinkDeviceId));
+    if (!groupId) continue;
+    const bucket = result.get(groupId);
+    if (bucket) bucket.push(session);
+    else result.set(groupId, [session]);
+  }
+
+  return result;
+}
+
+export function useGroupNestedTasksMap(
+  groups: readonly BotGroupSummary[],
+  extraGroupSessionKeys?: ReadonlyMap<string, ReadonlySet<string>>,
+): ReadonlyMap<string, BotWorkspaceTasksSummary> {
+  const { sessions: local } = useCCSessions({ includeArchived: 'active' });
+  const remote = useRemoteProjectSessions();
+  const creators = useTaskCreatorIndex();
+
+  const allSessions = useMemo(
+    () =>
+      [...local, ...remote].filter(
+        (task) => task.orcaRole !== 'worker' && task.status === 'active',
+      ),
+    [local, remote],
+  );
+
+  const localRunningSnapshot = useLocalRunningSnapshot();
+  const localRunningIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [id, info] of localRunningSnapshot) {
+      if (info.isRunning) ids.add(id);
+    }
+    return ids;
+  }, [localRunningSnapshot]);
+  const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
+  const attentionKinds = useSessionAttentionKinds();
+  const localActivityMap = useAgentIslandActivityMap();
+  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const inboxContext = useBotWorkspaceInboxContext(allSessions);
+
+  return useMemo(() => {
+    void remoteActivityRevision;
+    const result = new Map<string, BotWorkspaceTasksSummary>();
+    if (groups.length === 0) return result;
+    const byGroup = collectGroupAssistantSessions(
+      allSessions,
+      groups,
+      creators,
+      extraGroupSessionKeys,
+    );
+    for (const [groupId, matched] of byGroup) {
+      if (matched.length === 0) continue;
+      result.set(
+        groupId,
+        classifyBotWorkspaceTasks(
+          matched,
+          displayRunningSessionIds,
+          attentionKinds,
+          localActivityMap,
+          getRemoteSessionActivity,
+          localRunningSnapshot,
+          Infinity,
+          inboxContext,
+        ),
+      );
+    }
+    return result;
+  }, [
+    groups,
+    extraGroupSessionKeys,
     allSessions,
     creators,
     displayRunningSessionIds,

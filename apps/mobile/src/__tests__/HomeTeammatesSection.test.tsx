@@ -422,27 +422,46 @@ it.each([
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
 });
 
-it('does not claim an overflow teammate’s task until their row is reachable', async () => {
+it('consistently claims visible teammate and group tasks even when collapsed or behind show-all', async () => {
   const items = ['one', 'two', 'three', 'four'].map(id => ({
     ...item, key: `host:${id}`, item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: id } },
   }));
+  const groupRow = {
+    host: item.host,
+    key: 'host:group-1',
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'group', id: 'group-1' },
+      display: { title: 'Dev Group', timestamp: 10 },
+      links: [],
+      revision: '1',
+    },
+  };
   const onNestedTaskKeys = vi.fn();
   const options = {
-    context: { navigation: null, route: null, shared: { roster: { ...roster, items }, groups } },
+    context: {
+      navigation: null,
+      route: null,
+      shared: { roster: { ...roster, items }, groups: { ...groups, items: [groupRow] } },
+    },
     onOpenTask: vi.fn(),
     onNestedTaskKeys,
     activeTasksByTeammate: new Map([[JSON.stringify(['host', 'four']), {
-      sidebarTasks: [{ session: { id: 'follow-up', deviceLinkDeviceId: 'host', title: 'Follow-up' }, status: 'running' }],
-      needsYou: [], inProgress: [], done: [], allTasks: [],
-      needsYouCount: 0, inProgressCount: 1, unreadDoneCount: 0,
+      sidebarTasks: [{ session: { id: 'follow-up', status: 'active', deviceLinkDeviceId: 'host', title: 'Follow-up' }, status: 'running' }],
+      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+      inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
+    }]]),
+    activeTasksByGroup: new Map([['group-1', {
+      sidebarTasks: [{ session: { id: 'group-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Group Cindy task' }, status: 'pending' }],
+      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+      inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
     }]]),
   } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
   await render(0, options);
-  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set());
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
   await act(async () => byId('home.teammatesShowAll')!.click());
-  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up']));
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
   await act(async () => byId('home.teammatesHeader')!.click());
-  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set());
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
 });
 
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {
