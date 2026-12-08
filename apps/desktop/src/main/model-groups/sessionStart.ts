@@ -19,10 +19,11 @@ const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
   resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
-  commit(decisionId: string): void;
+  commit(decisionId: string, adopted?: ModelGroupResolveResult): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   readBoundAccount?(sessionId: string, providerId: string): string | undefined;
+  sourceNameFor?(candidate: { agentKind: ModelGroupAgentKind; providerId: string; model: string; accountId: string }): string | undefined;
   writeNote(sessionId: string, note: ModelGroupRouteNoteBody, options: { clientId: string; anchorClientId: string }): void;
   t: ModelGroupTranslate;
   locale(): string;
@@ -53,6 +54,7 @@ export interface ModelGroupStartPrepared {
 interface Pending {
   selection: ModelGroupSelection;
   result: ModelGroupResolveResult;
+  adopted?: Extract<ModelGroupResolveResult, { outcome: 'routed' }>;
   keptModelName: string;
   bindingOptions?: AppliedModelGroupBinding['options'];
   at: number;
@@ -139,7 +141,17 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
             }
           }
           const accountId = bound ?? route.accountId;
-          const routed = accountId === route.accountId ? route : { ...route, accountId };
+          if (accountId && accountId !== route.accountId) {
+            const sourceName = ports.sourceNameFor?.({
+              agentKind: route.agentKind, providerId: route.providerId, model: route.model, accountId,
+            });
+            item.adopted = {
+              ...item.result,
+              route: { ...route, accountId },
+              ...(sourceName ? { sourceName } : {}),
+            };
+          }
+          const routed = item.adopted?.route ?? route;
           const pickedKey = modelGroupCandidateKey(routed);
           if (item.bindingOptions) ports.bind(sessionId, item.selection, pickedKey, item.bindingOptions);
           else ports.bind(sessionId, item.selection, pickedKey);
@@ -158,14 +170,15 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       if (!item) return;
       attached.delete(sessionId);
       try {
-        if (item.result.decisionId) ports.commit(item.result.decisionId);
-        const note = buildModelGroupRouteNote(item.result, item.keptModelName, ports.t, ports.locale(), ports.locationName);
+        const result = item.adopted ?? item.result;
+        if (item.result.decisionId) ports.commit(item.result.decisionId, item.adopted);
+        const note = buildModelGroupRouteNote(result, item.keptModelName, ports.t, ports.locale(), ports.locationName);
         if (note) {
           const write = (body: ModelGroupRouteNoteBody) => ports.writeNote(sessionId, body, {
             clientId: `model-group-route:${sessionId}:${item.result.decisionId ?? item.at}`,
             anchorClientId: clientId,
           });
-          const route = item.result.outcome === 'routed' ? item.result.route : null;
+          const route = result.outcome === 'routed' ? result.route : null;
           if (!route || route.agentDeviceId || route.accountId || !ports.innerChoice) write(note);
           else {
             let timer: ReturnType<typeof setTimeout> | undefined;

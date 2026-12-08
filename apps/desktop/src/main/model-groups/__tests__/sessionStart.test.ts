@@ -53,7 +53,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(calls.bind).toHaveBeenCalledWith('task-1', { type: 'route', id: 'daily' }, 'codex\u0000openai-work\u0000gpt-astra\u0000desk-2');
     expect(calls.commit).not.toHaveBeenCalled();
     start.dispatched('task-1', 'msg-1');
-    expect(calls.commit).toHaveBeenCalledWith('d1');
+    expect(calls.commit).toHaveBeenCalledWith('d1', undefined);
     expect(calls.bind).toHaveBeenCalledOnce();
     const [, note, options] = calls.writeNote.mock.calls[0]!;
     expect(note).toMatchObject({ pluginName: 'Daily mode', outcome: 'routed', source: 'model-group' });
@@ -157,6 +157,35 @@ describe('a mode picks the first source of a new task and is settled when its fi
     start.attach('s-late', prepared!.token);
     expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:first');
     expect(pinned).toEqual([{ sessionId: 's-late', route: { providerId: 'acp-plugin:dsh:dsh', accountId: 'first' } }]);
+  });
+
+  it('names the account the task is already bound to, not the one the route picked', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-adopted',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: ({ accountId }) => `OpenAI · ${accountId}@example.com`,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-adopted', prepared!.token);
+    start.dispatched('s-adopted', 'user-1');
+    const note = base.calls.writeNote.mock.calls[0]?.[1];
+    expect(note?.modelName).toBe('DSH · OpenAI · first@example.com');
+    expect(note?.modelName).not.toContain('second@example.com');
+    expect(base.calls.commit).toHaveBeenCalledWith('dec-adopted', expect.objectContaining({
+      route: expect.objectContaining({ accountId: 'first' }),
+      sourceName: 'OpenAI · first@example.com',
+    }));
   });
 
   it('leaves a route without an account to the engine pool even when the task is already bound', async () => {

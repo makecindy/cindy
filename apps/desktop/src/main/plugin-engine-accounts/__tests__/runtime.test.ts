@@ -666,9 +666,10 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:late-task')?.accountId).toBe(A);
     expect(readPluginEngineBinding(ENGINE, 'native:native-late')?.accountId).toBe(A);
 
+    const notes: string[] = [];
     const group = createModelGroupSessionStart({
       resolve: async () => ({
-        outcome: 'routed', decisionId: 'd-late', groupName: 'DSH', modelName: 'DSH', sourceName: 'DSH',
+        outcome: 'routed', decisionId: 'd-late', groupName: 'DSH', modelName: 'DSH', sourceName: `DSH · ${B}`,
         route: { agentKind: 'acp', providerId: PROVIDER, model, accountId: B },
         why: 'order', quota: null, trace: [],
       }),
@@ -678,7 +679,8 @@ describe('plugin engine account pool', () => {
         if (route.accountId) void bindSessionPluginEngineAccount(sessionId, route.providerId, route.accountId).catch(() => undefined);
       },
       readBoundAccount: (sessionId, providerId) => readSessionBoundPluginEngineAccount(sessionId, providerId),
-      writeNote: () => {},
+      sourceNameFor: ({ accountId }) => `DSH · ${accountId}`,
+      writeNote: (_sessionId, note) => { notes.push(note.modelName); },
       t: (key) => key,
       locale: () => 'en',
       locationName: () => 'Studio',
@@ -689,6 +691,9 @@ describe('plugin engine account pool', () => {
     group.attach(sid, prepared!.token);
     expect(await readModelGroupRoutedAccount(sid, PROVIDER)).toBe(A);
     expect(readPluginEngineBinding(ENGINE, 'task:late-task')?.accountId).toBe(A);
+    group.dispatched(sid, 'user-1');
+    expect(notes[0]).toContain(A);
+    expect(notes[0]).not.toContain(B);
     await expect(agent.startSession({ ...options, resumeSessionId: 'native-late' })).resolves.toBeTruthy();
   });
 

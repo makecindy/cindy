@@ -5,6 +5,7 @@ import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { formatPluginEngineAccountLabel, formatProviderAccountLabel } from '../../shared/subscriptionProviderName.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
@@ -521,6 +522,23 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
   };
+}
+
+export function localAccountSourceName(candidate: {
+  agentKind: ModelGroupAgentKind;
+  providerId: string;
+  model: string;
+  accountId: string;
+}): string | undefined {
+  const agent = candidate.agentKind === 'acp' ? 'acp' : (candidate.agentKind === 'cc' ? 'claude-code' as const : candidate.agentKind);
+  const fact = readLocalAccountFact(candidate.providerId, candidate.accountId, candidate.model, agent);
+  if (!fact) return undefined;
+  if (candidate.agentKind === 'acp') {
+    const engine = pluginEnginesIpc.listPluginEngineViewsWithDetails().find((item) => item.providerId === candidate.providerId);
+    return formatPluginEngineAccountLabel(engine ?? { name: candidate.providerId, providerId: candidate.providerId }, fact.label);
+  }
+  const view = localProviderView(candidate.providerId);
+  return formatProviderAccountLabel(view ?? { id: candidate.providerId, name: candidate.providerId }, fact.label);
 }
 
 function innerQuota(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null> {

@@ -13,7 +13,7 @@ import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } f
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
-import { localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
+import { localAccountSourceName, localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
 import { bindModelGroupSession } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
@@ -31,9 +31,9 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
   resolve: (request) => resolver.resolve(request),
-  commit: (decisionId) => {
+  commit: (decisionId, adopted) => {
     try {
-      resolver.commit(decisionId);
+      resolver.commit(decisionId, adopted);
     } catch (error) {
       log.warn('model group start commit failed', { error: String(error) });
     }
@@ -54,6 +54,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   readBoundAccount: (sessionId, providerId) => pluginEngineKeyFromProviderId(providerId)
     ? readSessionBoundPluginEngineAccount(sessionId, providerId)
     : readSessionBoundSubscriptionAccount(sessionId, providerId),
+  sourceNameFor: (candidate) => localAccountSourceName(candidate),
   writeNote: (sessionId, note, { clientId, anchorClientId }) => {
     void (async () => {
       const userAt = await userMessageAt(sessionId, anchorClientId).catch(() => null);
