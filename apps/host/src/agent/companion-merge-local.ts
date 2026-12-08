@@ -53,6 +53,10 @@ interface ReceiptRow {
   input: string | null;
   receipt: string;
 }
+type OperationStepRow = Pick<OperationRow, 'id' | 'intentId'> & (
+  | { source: string; stepId: string; receipt: string }
+  | { source: null; stepId: null; receipt: null }
+);
 interface ImportReceipt {
   status: 'committed';
   memories: number;
@@ -152,19 +156,20 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
   const { database } = ports;
   const { ownerId, ownerGeneration, databaseIdentity } = ports.readScope() ?? fail('MERGE_OWNER_CHANGED');
   const owner = identifier(ownerId);
+  const admissions = new WeakMap<object, number>();
   function checkOwner(): Scope {
     const now = ports.readScope();
     if (now?.ownerId !== owner || now.ownerGeneration !== ownerGeneration
       || now.databaseIdentity !== databaseIdentity) return fail('MERGE_OWNER_CHANGED');
     return now;
   }
-  function write<T>(run: () => T): T {
-    const hold = checkOwner().holdGeneration;
+  function write<T>(hold: number, run: () => T): T {
     const check = () => {
       if (checkOwner().holdGeneration !== hold) fail('MERGE_HOLD_CHANGED');
       ports.assertWritable();
     };
     check();
+    if (database.inTransaction) fail('MERGE_NESTED_TRANSACTION');
     if (database.pragma('busy_timeout', { simple: true }) !== 0) fail('INVALID_MERGE_DATABASE_TIMEOUT');
     return database.transaction(() => {
       check();
@@ -193,11 +198,14 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       'SELECT input, receipt FROM merge_local_receipts WHERE operationId = ? AND source = ? AND stepId = ?',
     ).get(operationId, source, stepId);
   }
-  function writeStep(step: Step, input: string | null, apply: (target: Selection['keep'], actorId: string) => Receipt): Receipt {
+  function writeStep(
+    step: Step, admission: object, input: string | null, apply: (target: Selection['keep'], actorId: string) => Receipt,
+  ): Receipt {
+    const hold = admissions.get(admission) ?? fail('MERGE_ADMISSION_REQUIRED');
     const operationId = identifier(step.operationId);
     const source = installationKey(step.source);
     const stepId = identifier(step.stepId);
-    return write(() => {
+    return write(hold, () => {
       ensureOwner();
       const row = operation(operationId) ?? fail('MERGE_OPERATION_MISSING');
       const { keep, sources } = JSON.parse(row.selection) as Selection;
@@ -218,7 +226,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
 
   return {
     initialize() {
-      write(() => {
+      write(checkOwner().holdGeneration, () => {
         const application = database.pragma('application_id', { simple: true });
         if (application === APPLICATION_ID) return ensureOwner();
         if (application !== 0 || database.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) {
@@ -230,9 +238,10 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       });
     },
     begin(start: Start): string {
+      const hold = checkOwner().holdGeneration;
       const selection = JSON.stringify(normalize(start));
       const intent = identifier(start.intentId);
-      return write(() => {
+      return write(hold, () => {
         ensureOwner();
         const previous = database.prepare<[string], OperationRow>(
           'SELECT * FROM merge_local_operations WHERE intentId = ?',
@@ -254,19 +263,58 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
         'SELECT id, intentId FROM merge_local_operations WHERE selection = ? ORDER BY rowid',
       ).all(key));
     },
+    readOperation(operationId: string) {
+      return read(() => {
+        const rows = database.prepare<[string], OperationStepRow>(`
+          SELECT operations.id, operations.intentId, receipts.source, receipts.stepId, receipts.receipt
+          FROM merge_local_operations AS operations
+          LEFT JOIN merge_local_receipts AS receipts ON receipts.operationId = operations.id
+          WHERE operations.id = ?
+          ORDER BY receipts.source, receipts.stepId
+        `).all(identifier(operationId));
+        const operation = rows[0];
+        if (!operation) return undefined;
+        const stats: Omit<ImportReceipt, 'status'> = { memories: 0, attachments: 0, messages: 0, renamed: [] };
+        const pending: Array<Omit<Step, 'operationId'>> = [];
+        const steps: Array<Omit<Step, 'operationId'> & { receipt: Receipt }> = [];
+        for (const row of rows) {
+          if (row.source === null) continue;
+          const [actorId, installationId]: [string, string] = JSON.parse(row.source);
+          const step = { source: { actorId, installationId }, stepId: row.stepId };
+          const receipt: Receipt = JSON.parse(row.receipt);
+          steps.push({ ...step, receipt });
+          if (receipt.status === 'RESULT_UNKNOWN') {
+            pending.push(step);
+          } else {
+            stats.memories += receipt.memories;
+            stats.attachments += receipt.attachments;
+            stats.messages += receipt.messages;
+            stats.renamed.push(...receipt.renamed);
+          }
+        }
+        return { id: operation.id, intentId: operation.intentId, steps, stats, pending };
+      });
+    },
     receipt(step: Step): Receipt | undefined {
       return read(() => {
         const row = stepRow(identifier(step.operationId), installationKey(step.source), identifier(step.stepId));
         return row && JSON.parse(row.receipt);
       });
     },
-    rememberUnknown(step: Step) {
-      return writeStep(step, null, () => ({ status: 'RESULT_UNKNOWN' }));
+    captureWriteAdmission() {
+      const hold = checkOwner().holdGeneration;
+      ports.assertWritable();
+      const admission = {};
+      admissions.set(admission, hold);
+      return admission;
     },
-    importLocal(batch: Batch): Receipt {
+    rememberUnknown(step: Step, admission: object) {
+      return writeStep(step, admission, null, () => ({ status: 'RESULT_UNKNOWN' }));
+    },
+    importLocal(batch: Batch, admission: object): Receipt {
       const prepared = prepareBatch(batch.entries);
       const source = installationKey(batch.source);
-      return writeStep(batch, prepared.input, ({ sessionId }, actorId) => {
+      return writeStep(batch, admission, prepared.input, ({ sessionId }, actorId) => {
         const findName = database.prepare<[string, string, string], EntryRow>(
           'SELECT body, removed FROM merge_local_entries WHERE sessionId = ? AND kind = ? AND name = ?',
         );
