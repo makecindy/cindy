@@ -926,10 +926,16 @@ export function startCompanionCloud(input: {
       }
       if (mode === 'background' && Date.now() < (autoRetryAt.get(retryKey) ?? 0)) return;
       if (clear?.stage === 'values') {
+        if (mode === 'background') {
+          try { input.backgroundMirror?.check(); } catch (error) {
+            if (input.backgroundIdentity?.isDeferred(error)) return;
+            throw error;
+          }
+        }
         state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'values', disablePending: true }; });
         await patch(false);
         try {
-          if (!state.bot(botId)?.roomId) await mirror.ensureRoom(botId, actor.id, actor.name);
+          await mirror.ensureRoom(botId, actor.id, actor.name, fence.assertCurrent, api);
           await clearCompanionValues({ api, state, ...(store ? { store } : {}), botId, actorId: actor.id, keep: new Set([COMPANION_INSTALL_KEY]) });
           state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room', disablePending: true }; });
         } finally {

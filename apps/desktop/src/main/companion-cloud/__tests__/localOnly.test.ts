@@ -129,7 +129,7 @@ let runtime: CompanionCloudRuntime | undefined;
 afterEach(() => { runtime?.dispose(); runtime = undefined; vi.useRealTimers(); });
 
 function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; handler?: ApiHandler; retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
-  patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void; backgroundIdentityGate?: () => void;
+  patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void; backgroundIdentityGate?: (route: string) => void;
   writeCloudSync?: CompanionCloudHost['writeCloudSync'];
   rows?: Array<{ id: string; createdAt: number }> } = {}) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null,
@@ -168,7 +168,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     ...(options.storeEnabled ? { store: { enabled: options.storeEnabled } } : {}),
     ...(options.backgroundCheck ? { backgroundMirror: { api, check: options.backgroundCheck } } : {}),
     ...(options.backgroundIdentityGate ? { backgroundIdentity: { api: async (route, method, data, actorId) => {
-      options.backgroundIdentityGate!();
+      options.backgroundIdentityGate!(route);
       return api(route, method, data, actorId);
     }, isDeferred: error => error instanceof Error && error.message === 'DEFERRED' } } : {}),
     bots: () => actors.filter(a => !a.disabled && a.homeDeviceId === 'desk').map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
@@ -329,6 +329,44 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(attempts).toBe(1);
     expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled: boolean }).disabled))
       .toEqual(disableDeferred ? [false, true, true] : [false, true]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reconcile();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it.each(['list', 'write'])('honors a long store rate limit during a background clear (%s)', async rateLimitedPhase => {
+    vi.useFakeTimers();
+    let retryAt = 0;
+    const storeList = '/companion-store/changes?after=0&limit=200', storeWrite = '/companion-store/entry';
+    const gatedRoutes: string[] = [];
+    const check = () => { if (Date.now() < retryAt) throw new Error('DEFERRED'); };
+    const t = setup({ sync: { off: true }, storeEnabled: () => true, backgroundCheck: check, backgroundIdentityGate: route => {
+      check();
+      gatedRoutes.push(route);
+    }, handler: route => {
+      if (route === (rateLimitedPhase === 'list' ? storeList : storeWrite) && retryAt === 0) {
+        retryAt = Date.now() + 120_000;
+        throw rejection(429, 'RATE_LIMIT');
+      }
+      if (route === storeList) return { entries: [{ key: 'companion.memory.v1:large', hash: 'old', revision: 1 }], cursor: '1', hasMore: false };
+      if (route === storeWrite) return { revision: 2 };
+      if (route === '/conversations') return { id: ROOM };
+      if (route === '/preferences' || route.includes('/messages?')) return [];
+      throw new Error(`unexpected ${route}`);
+    } });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage: 'values' }; });
+    const reconcile = () => t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await reconcile();
+    expect(t.actors[0]?.disabled).toBe(true);
+    expect(gatedRoutes).toContain('/conversations');
+    expect(gatedRoutes).toContain(rateLimitedPhase === 'list' ? storeList : storeWrite);
+    const requests = t.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reconcile();
+    expect(t.calls).toHaveLength(requests);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values' });
     await vi.advanceTimersByTimeAsync(60_000);
     await reconcile();
     await vi.advanceTimersByTimeAsync(30_000);

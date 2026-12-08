@@ -56,10 +56,10 @@ export async function clearCompanionValues(input: {
     ))) throw new Error('COMPANION_STORE_UNAVAILABLE');
     return;
   }
-  const revisions = await store.revisions(actorId);
+  const revisions = await store.revisions(actorId, api);
   for (const [key, entry] of revisions) {
     if (input.keep.has(key)) continue;
-    const revision = entry.hash === TOMBSTONE_HASH ? entry.revision : await store.write(actorId, key, null, entry.revision);
+    const revision = entry.hash === TOMBSTONE_HASH ? entry.revision : await store.write(actorId, key, null, entry.revision, 0, api);
     rememberTombstone('stored', key, revision);
   }
 }
