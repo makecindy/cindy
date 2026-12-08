@@ -715,7 +715,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
   const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
   const threadIndexRevisions = new Map<string, string>();
-  const pendingEditReruns = new Map<string, { clientId: string; targetRevision: number; continueOpId: string; createdAt: number }>();
+  const pendingEditReruns = new Map<string, { room: string; messageId: string; clientId: string; targetRevision: number; continueOpId: string; createdAt: number }>();
   const forgetRoomThreadIndex = (roomId: string) => {
     threads.forgetRoom(roomId);
     threadIndexCache.forget(roomId);
@@ -2942,20 +2942,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             threadIndexCache.save(room, { ...cachedIndex, entries: nextEntries });
           }
         };
-        const rerunKey = `${room}:${i.messageId}`;
+        const rerunKey = `${room}:${i.messageId}:${i.clientId}`;
         const now = Date.now();
         for (const [key, entry] of pendingEditReruns) {
           if (now - entry.createdAt > 5 * 60_000) pendingEditReruns.delete(key);
         }
-        const clearPendingEditRerun = (match: { clientId: string; targetRevision: number; continueOpId: string }) => {
-          const entry = pendingEditReruns.get(rerunKey);
-          if (
-            entry
-            && entry.clientId === match.clientId
-            && entry.targetRevision === match.targetRevision
-            && entry.continueOpId === match.continueOpId
-          ) {
-            pendingEditReruns.delete(rerunKey);
+        const clearMessagePendingEditReruns = () => {
+          for (const [key, entry] of pendingEditReruns) {
+            if (entry.room === room && entry.messageId === i.messageId) pendingEditReruns.delete(key);
           }
         };
         const runPendingEditRerun = async (continueOpId: string) => {
@@ -2999,7 +2993,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         };
         const source = await api<Message>(`/conversations/${room}/messages/${i.messageId}`);
         if (source.deleted) {
-          pendingEditReruns.delete(rerunKey);
+          clearMessagePendingEditReruns();
           await history()?.mergeMessage(room, source).catch(() => undefined);
           invalidateMessage(i.messageId, source.threadRootId, true);
           changed(room);
@@ -3016,11 +3010,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           changed(room);
           if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
             const pending = pendingEditReruns.get(rerunKey);
-            if (pending && pending.clientId === i.clientId && pending.targetRevision === currentRevision) {
+            if (pending && pending.targetRevision === currentRevision) {
               if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
               executionCore.checkRoomLeases(room);
               const rerun = await runPendingEditRerun(pending.continueOpId);
-              clearPendingEditRerun({ clientId: pending.clientId, targetRevision: pending.targetRevision, continueOpId: pending.continueOpId });
+              pendingEditReruns.delete(rerunKey);
               return { ok: true, revision: currentRevision, unchanged: true, rerun };
             }
             return { ok: true, revision: currentRevision, unchanged: true };
@@ -3046,16 +3040,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const targetRevision = currentRevision + 1;
         const existingPending = pendingEditReruns.get(rerunKey);
         const continueOpId = shouldRerun
-          ? (existingPending && existingPending.clientId === i.clientId && existingPending.targetRevision === targetRevision
+          ? (existingPending && existingPending.targetRevision === targetRevision
               ? existingPending.continueOpId
               : randomUUID())
           : undefined;
-        const ownedPending = continueOpId
-          ? { clientId: i.clientId, targetRevision, continueOpId }
-          : undefined;
-        if (ownedPending) {
+        if (continueOpId) {
           pendingEditReruns.set(rerunKey, {
-            ...ownedPending,
+            room,
+            messageId: i.messageId,
+            clientId: i.clientId,
+            targetRevision,
+            continueOpId,
             createdAt: Date.now(),
           });
         }
@@ -3074,19 +3069,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
           executionCore.checkRoomLeases(room);
           changed(room);
-          if (!ownedPending) {
-            const stalePending = pendingEditReruns.get(rerunKey);
-            if (stalePending && stalePending.targetRevision <= patched.revision) {
-              pendingEditReruns.delete(rerunKey);
-            }
-            return { ok: true, revision: patched.revision };
-          }
-          const rerun = await runPendingEditRerun(ownedPending.continueOpId);
-          clearPendingEditRerun(ownedPending);
+          if (!continueOpId) return { ok: true, revision: patched.revision };
+          const rerun = await runPendingEditRerun(continueOpId);
+          pendingEditReruns.delete(rerunKey);
           return { ok: true, revision: patched.revision, rerun };
         } catch (error) {
           if (error instanceof ChatResponseError && error.message === 'REVISION_CONFLICT') {
-            if (ownedPending) clearPendingEditRerun(ownedPending);
+            pendingEditReruns.delete(rerunKey);
             const fresh = await api<Message>(`/conversations/${room}/messages/${i.messageId}`).catch(() => undefined);
             if (fresh) {
               await history()?.mergeMessage(room, fresh).catch(() => undefined);
@@ -3105,14 +3094,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             return { ok: false, errorCode: 'REVISION_CONFLICT' };
           }
           if (error instanceof ChatResponseError && error.message === 'MESSAGE_DELETED') {
-            pendingEditReruns.delete(rerunKey);
+            clearMessagePendingEditReruns();
             invalidateMessage(i.messageId, source.threadRootId, true);
             history()?.invalidate(room);
             changed(room);
             return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
           }
-          if (ownedPending && error instanceof ChatResponseError && !retryableResponse(error)) {
-            clearPendingEditRerun(ownedPending);
+          if (error instanceof ChatResponseError && !retryableResponse(error)) {
+            pendingEditReruns.delete(rerunKey);
           }
           throw error;
         }

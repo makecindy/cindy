@@ -1671,7 +1671,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     },
     hasActiveSource(roomId: string, sourceMessageId: string) {
       for (const run of running.values()) {
-        if (run.execution.conversation_id === roomId && run.execution.source_message_id === sourceMessageId && !run.execution.plan_id) {
+        if (
+          run.execution.conversation_id === roomId
+          && run.execution.source_message_id === sourceMessageId
+          && !run.execution.plan_id
+          && !run.settlement
+        ) {
           return true;
         }
       }
