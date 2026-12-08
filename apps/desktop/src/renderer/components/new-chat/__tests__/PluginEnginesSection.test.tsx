@@ -1899,6 +1899,9 @@ describe('plugin engine favorites', () => {
     );
     expect(resolvedRemote?.engine.deviceId).toBe('computer-b');
     expect(resolvedRemote?.effort).toBe('max');
+    expect(resolvePluginEngineFavorite(
+      { uid: 'fav-r1', ...remoteConfig! }, [leveled, remoteEngine], { localOnly: true, homeDeviceId: 'computer-b' },
+    )?.engine).toBe(leveled);
 
     const resolvedShared = resolvePluginEngineFavorite(
       { uid: 'fav-s1', ...sharedConfig! },
@@ -1907,6 +1910,9 @@ describe('plugin engine favorites', () => {
     );
     expect(resolvedShared?.engine.deviceId).toBe('share:s1');
     expect(resolvedShared?.effort).toBe('low');
+    expect(resolvePluginEngineFavorite(
+      { uid: 'fav-s1', ...sharedConfig! }, [leveled, sharedEngine], { localOnly: true, sharedFavoriteSources },
+    )).toBeNull();
 
     expect(
       resolvePluginEngineFavorite({ uid: 'fav-s1', ...sharedConfig! }, [leveled, remoteEngine, sharedEngine]),
