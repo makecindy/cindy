@@ -112,6 +112,7 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
 }
 
 type SnoozeFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'>;
+type SnoozeReceiptFields = SnoozeFields & Partial<Pick<Session, 'status'>>;
 const pendingSnoozeReceipts = new Set<{ deviceId: string; sessionId: string }>();
 const pendingSessionLists = new Set<{ deviceId: string; protectedIds: Set<string> }>();
 
@@ -1228,7 +1229,7 @@ const actions = {
     const receipt = { deviceId, sessionId };
     if (status !== undefined) pendingSnoozeReceipts.add(receipt);
     return {
-      apply: (fields: SnoozeFields) => {
+      apply: (fields: SnoozeReceiptFields) => {
         if (!pendingSnoozeReceipts.has(receipt) || !isDataOwnerGenerationCurrent(owner) ||
           actions.getDeviceLifecycleEpoch(deviceId) !== epoch || currentRow()?.status !== status) return;
         for (const pending of pendingSnoozeReceipts) {

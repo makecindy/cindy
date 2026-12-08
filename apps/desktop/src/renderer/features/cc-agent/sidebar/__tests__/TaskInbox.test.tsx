@@ -36,7 +36,7 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxA
 const patchMeta = vi.hoisted(() => vi.fn(async (
   _id: string,
   meta: { snoozedUntil: string | null },
-): Promise<Pick<Session, 'snoozedUntil' | 'snoozedAt'>> => meta));
+): Promise<Pick<Session, 'snoozedUntil' | 'snoozedAt'> & Partial<Pick<Session, 'status'>>> => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
@@ -796,6 +796,22 @@ describe('clearing Pending', () => {
     if (status === 'deleted') expect(mirrored).toBeUndefined();
     else expect(mirrored).toMatchObject({ status, pinnedAt: saved.snoozedAt,
       snoozedUntil: status === 'active' ? saved.snoozedUntil : null });
+  });
+
+  it.each(['archived', 'deleted'] as const)('applies a terminal status returned by a snooze acknowledgement (%s)', async (status) => {
+    const row = task('terminal-ack', { snoozedUntil: null, snoozedAt: null });
+    const until = '2026-12-08T10:00:00.000Z';
+    const saved = { status, snoozedUntil: until, snoozedAt: '2026-12-08T09:00:00.000Z' };
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
+    const reply = Promise.withResolvers<typeof saved>();
+    patchMeta.mockImplementationOnce(() => reply.promise);
+    let write!: Promise<void>;
+    act(() => { write = result.current.snooze(until); });
+    await act(async () => { reply.resolve(saved); await write; });
+    const mirrored = remoteProjectsStore.getDeviceSessions('studio')[0];
+    if (status === 'deleted') expect(mirrored).toBeUndefined();
+    else expect(mirrored).toMatchObject({ status, snoozedUntil: until, snoozedAt: saved.snoozedAt });
   });
 
   it.each(['older', 'newer'] as const)('keeps the later snooze choice when the %s reply comes first', async (first) => {
