@@ -456,7 +456,9 @@ export function registerScheduleCreateTool(
             const source = await deps.getSessionProject(caller);
             if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
           }
-          created = await scheduler.create(input);
+          created = await (caller && input.targetSessionId === caller && deps.withReplyOrigin
+            ? deps.withReplyOrigin(caller, () => scheduler.create(input))
+            : scheduler.create(input));
         } catch (err) {
           if (provisioned) {
             await provisioned.rollback().catch(() => undefined);

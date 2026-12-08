@@ -23,11 +23,6 @@ import {
   type DatabaseSizeWarningDeps,
 } from './database-size-warning.js';
 import {
-  GHOSTS_RESULT_FIELDS,
-  ghostsIpcBindings,
-  type GhostsIpcDeps,
-} from './ghosts.js';
-import {
   MAKER_BROWSER_RESULT_FIELDS,
   makerBrowserIpcBindings,
   type MakerBrowserDeps,
@@ -124,8 +119,12 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
 
-export type { HostIpcHandlerContext };
-export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext & { readonly uiLocale?: SupportedLocale }) => unknown;
+type HostBindingContext = HostIpcHandlerContext & {
+  readonly uiLocale?: SupportedLocale;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
+};
+export type { HostBindingContext as HostIpcHandlerContext };
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;
 
 export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K> ? 'optional' : 'required' };
 
@@ -139,7 +138,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
-  ...GHOSTS_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
@@ -184,7 +182,6 @@ export type HostIpcBindingsDeps =
   & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
-  & GhostsIpcDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
   & Partial<MakerBotGroupOutboxDeps>
@@ -218,7 +215,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
-    'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),

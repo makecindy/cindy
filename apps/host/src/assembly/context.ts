@@ -1,4 +1,5 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
@@ -37,6 +38,7 @@ export interface HostAssemblyContext {
   readonly ownerId: () => string | null;
   readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
   readonly assertWritable: () => void;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
   readonly publish: (event: HostAssemblyEvent) => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
@@ -72,6 +74,7 @@ export interface HostAssemblySources {
   readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
   readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
   readonly agentBinaries: HostAgentBinariesAssemblyPorts;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -88,6 +91,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     companionCloudReads: () => sources.companionCloudReads?.(),
     assertWritable: () => sources.assertWritable(),
     profileHoldGeneration: () => sources.profileHoldGeneration(),
+    getGhostsIpcService: () => sources.getGhostsIpcService(),
     publish: (event) => {
       sources.eventHub.publish(event);
     },
