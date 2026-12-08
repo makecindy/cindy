@@ -16,6 +16,10 @@ export default {
     await page.locator('[data-session-id="i16627-normal-child"]').first().waitFor();
     await page.locator('[data-session-id="i16627-worker-child"]').first().waitFor();
     assert.equal(await page.locator('[data-session-id="i16627-live-worker"]').count(), 0);
+    const workerRow = page.locator('[data-session-id="i16627-worker-child"]').first();
+    const normalRow = page.locator('[data-session-id="i16627-normal-child"]').first();
+    assert.equal(await workerRow.getByRole('button', { name: '取消归档', exact: true }).count(), 0);
+    assert.equal(await normalRow.getByRole('button', { name: '取消归档', exact: true }).count(), 1);
     await ui.capture('retained-workers');
     await page.locator('[data-session-id="i16627-worker-child"]').first().click();
     await page.getByTestId('current-route').filter({ hasText: '/cc-agent/i16627-worker-child' }).waitFor();
