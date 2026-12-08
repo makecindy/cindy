@@ -765,7 +765,7 @@ describe('server group feature parity', () => {
     let failNextPatchBeforeCommit = false;
     let failNextPatchAfterCommit = false;
     let patchCount = 0;
-    let holdNextPatch = false;
+    let holdNextPatch: 'before_commit' | 'after_commit' | null = null;
     let releaseHeldPatch: (() => void) | null = null;
     let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | null = null;
     let releaseHeldContinue: (() => void) | null = null;
@@ -818,6 +818,20 @@ describe('server group feature parity', () => {
           failNextPatchBeforeCommit = false;
           throw new Error('REQUEST_TIMEOUT');
         }
+        if (holdNextPatch === 'before_commit') {
+          holdNextPatch = null;
+          const nextContent = (body as { content: typeof storedMessage.content }).content;
+          return new Promise<{ body: { id: string; revision: number } }>((resolve) => {
+            releaseHeldPatch = () => {
+              storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: nextContent };
+              if (moveExecutionToStoppingOnPatch) {
+                moveExecutionToStoppingOnPatch = false;
+                executionStatus = 'stopping';
+              }
+              resolve({ body: { id: msgId, revision: storedMessage.revision } });
+            };
+          }) as unknown as { status?: number; body?: unknown };
+        }
         storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
         if (failNextPatchAfterCommit) {
           failNextPatchAfterCommit = false;
@@ -828,8 +842,8 @@ describe('server group feature parity', () => {
           executionStatus = 'stopping';
         }
         const rev = storedMessage.revision;
-        if (holdNextPatch) {
-          holdNextPatch = false;
+        if (holdNextPatch === 'after_commit') {
+          holdNextPatch = null;
           return new Promise<{ body: { id: string; revision: number } }>((resolve) => {
             releaseHeldPatch = () => resolve({ body: { id: msgId, revision: rev } });
           }) as unknown as { status?: number; body?: unknown };
@@ -880,7 +894,7 @@ describe('server group feature parity', () => {
     expect(laggingSpeakerEdit).toEqual({ ok: true, revision: 3, rerun: 'restarted' });
     expect(continueOps).toHaveLength(1);
 
-    holdNextPatch = true;
+    holdNextPatch = 'after_commit';
     const delayedEditPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v4 delayed', expectedRevision: 3, clientId: 'edit-delayed-1',
     });
@@ -912,7 +926,7 @@ describe('server group feature parity', () => {
 
     releaseHeldPatch = null;
     executionStatus = 'running';
-    holdNextPatch = true;
+    holdNextPatch = 'after_commit';
     moveExecutionToStoppingOnPatch = true;
     const delayedStoppingFirstPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v8 stopping transfer first', expectedRevision: 7, clientId: 'edit-transfer-1',
@@ -931,7 +945,7 @@ describe('server group feature parity', () => {
 
     releaseHeldPatch = null;
     executionStatus = 'running';
-    holdNextPatch = true;
+    holdNextPatch = 'after_commit';
     moveExecutionToStoppingOnPatch = true;
     const delayedVetoFirstPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v10 veto first', expectedRevision: 9, clientId: 'edit-veto-1',
@@ -949,7 +963,7 @@ describe('server group feature parity', () => {
 
     releaseHeldPatch = null;
     executionStatus = 'running';
-    holdNextPatch = true;
+    holdNextPatch = 'after_commit';
     const delayedStoppedByUserPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v12 stopped while patching', expectedRevision: 11, clientId: 'edit-stopped-by-user-1',
     });
@@ -1160,7 +1174,7 @@ describe('server group feature parity', () => {
     await backoffStarted;
     expect(continueOps).toHaveLength(17);
     releaseHeldPatch = null;
-    holdNextPatch = true;
+    holdNextPatch = 'after_commit';
     const stopOnlyDelayedPatchPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v30 stop-only cancels backoff before patch', expectedRevision: 29, clientId: 'edit-backoff-stop-only-2', rerunIfActive: false,
     });
@@ -1196,14 +1210,17 @@ describe('server group feature parity', () => {
 
     releaseHeldPatch = null;
     executionStatus = 'running';
-    holdNextPatch = true;
+    holdNextPatch = 'before_commit';
     const delayedPatchDuringManualContinuePromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v32 delayed patch survives manual continue', expectedRevision: 31, clientId: 'edit-patch-survives-manual-continue-1',
     });
     await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    expect(storedMessage.revision).toBe(31);
     const manualContinueBeforePatch = await service.continueRound(roomId);
     expect(manualContinueBeforePatch).toEqual({ ok: true });
     expect(continueOps).toHaveLength(19);
+    executionId = '90000000-0000-4000-8000-000000000100';
+    executionStatus = 'succeeded';
     releaseHeldPatch!();
     const delayedPatchDuringManualContinue = await delayedPatchDuringManualContinuePromise;
     expect(delayedPatchDuringManualContinue).toEqual({ ok: true, revision: 32, rerun: 'restarted' });
@@ -1226,11 +1243,12 @@ describe('server group feature parity', () => {
 
     releaseHeldPatch = null;
     executionStatus = 'running';
-    holdNextPatch = true;
+    holdNextPatch = 'after_commit';
     const delayedPatchManualContinueAfterCommitPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v34 manual continue fulfills after commit', expectedRevision: 33, clientId: 'edit-manual-after-commit-1',
     });
     await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    expect(storedMessage.revision).toBe(34);
     const manualContinueAfterCommit = await service.continueRound(roomId);
     expect(manualContinueAfterCommit).toEqual({ ok: true });
     expect(continueOps).toHaveLength(21);
@@ -1240,6 +1258,216 @@ describe('server group feature parity', () => {
     const delayedPatchManualContinueAfterCommit = await delayedPatchManualContinueAfterCommitPromise;
     expect(delayedPatchManualContinueAfterCommit).toEqual({ ok: true, revision: 34, rerun: 'skipped' });
     expect(continueOps).toHaveLength(21);
+  });
+
+  it('keeps another message pending edit rerun when manual continue resumes a different source', async () => {
+    arrange();
+    const msgAId = '20000000-0000-4000-8000-000000000081';
+    const msgBId = '20000000-0000-4000-8000-000000000082';
+    let msgA = {
+      id: msgAId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'msg A' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    let msgB = {
+      id: msgBId,
+      seq: '11',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'msg B' }],
+      createdAt: '2026-10-03T00:00:01Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    let executionsBody: Array<Record<string, unknown>> = [{
+      id: '90000000-0000-4000-8000-000000000182',
+      bot_id: '30000000-0000-4000-8000-000000000009',
+      requester_id: selfId,
+      source_message_id: msgBId,
+      status: 'running',
+      plan_id: null,
+    }];
+    let failNextPatchBAfterCommit = true;
+    const continuedSources: string[] = [];
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: executionsBody };
+      }
+      if (route.includes('/messages?') && method === 'GET') {
+        return { body: [msgA, msgB] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgAId}` && method === 'GET') {
+        return { body: msgA };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgBId}` && method === 'GET') {
+        return { body: msgB };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgBId}` && method === 'PATCH') {
+        msgB = { ...msgB, revision: msgB.revision + 1, content: (body as { content: typeof msgB.content }).content };
+        if (failNextPatchBAfterCommit) {
+          failNextPatchBAfterCommit = false;
+          throw new Error('REQUEST_TIMEOUT');
+        }
+        return { body: { id: msgBId, revision: msgB.revision } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgAId}/continue` && method === 'POST') {
+        continuedSources.push(msgAId);
+        return { body: { round: 2 } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgBId}/continue` && method === 'POST') {
+        continuedSources.push(msgBId);
+        return { body: { round: 2 } };
+      }
+      return base(route, method, body);
+    });
+
+    const timedOutEditB = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgBId, text: 'msg B edited', expectedRevision: 1, clientId: 'edit-msg-b-1',
+    });
+    expect(timedOutEditB.ok).toBe(false);
+    expect(msgB.revision).toBe(2);
+
+    executionsBody = [{
+      id: '90000000-0000-4000-8000-000000000181',
+      bot_id: '30000000-0000-4000-8000-000000000009',
+      requester_id: selfId,
+      source_message_id: msgAId,
+      status: 'succeeded',
+      plan_id: null,
+    }];
+    expect(await service.continueRound(roomId)).toEqual({ ok: true });
+    expect(continuedSources).toEqual([msgAId]);
+
+    executionsBody = [];
+    const retriedEditB = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgBId, text: 'msg B edited', expectedRevision: 1, clientId: 'edit-msg-b-1',
+    });
+    expect(retriedEditB).toEqual({ ok: true, revision: 2, unchanged: true, rerun: 'restarted' });
+    expect(continuedSources).toEqual([msgAId, msgBId]);
+  });
+
+  it('preserves newer cached reactions when merging a delayed edit result', async () => {
+    const historyStates = new Map<string, unknown>();
+    deps.chatHistoryStore = () => ({
+      read: async (key: string) => historyStates.get(key) as never,
+      write: async (key: string, value: unknown) => {
+        if (value === null) historyStates.delete(key);
+        else historyStates.set(key, structuredClone(value));
+      },
+    });
+    service.dispose();
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+
+    const msgId = '20000000-0000-4000-8000-000000000083';
+    let storedMessage: {
+      id: string;
+      seq: string;
+      authorId: string;
+      author: { kind: string; name: string };
+      content: Array<{ type: string; text: string }>;
+      createdAt: string;
+      deleted: boolean;
+      threadRootId: string | null;
+      revision: number;
+      origin: string;
+      reactions: Array<{ emoji: string; count: number; me: boolean }>;
+    } = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'v1 original' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+      reactions: [],
+    };
+    let releasePatch: (() => void) | null = null;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/snapshot` && method === 'GET') {
+        return {
+          body: {
+            room: room(roomId),
+            members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }],
+            messages: [storedMessage],
+            cursor: '10',
+          },
+        };
+      }
+      if (route.startsWith(`/conversations/${roomId}/changes`) && method === 'GET') {
+        return { body: { cursor: '11', changes: [] } };
+      }
+      if (route.startsWith(`/conversations/${roomId}/messages?`) && method === 'GET') {
+        return { body: [storedMessage] };
+      }
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: [] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        const nextContent = (body as { content: typeof storedMessage.content }).content;
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: nextContent };
+        const rev = storedMessage.revision;
+        return new Promise<{ body: { id: string; revision: number } }>((resolve) => {
+          releasePatch = () => resolve({ body: { id: msgId, revision: rev } });
+        }) as unknown as { status?: number; body?: unknown };
+      }
+      return base(route, method, body);
+    });
+
+    const initial = await service.getGroup(roomId);
+    expect(initial.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets.at(-1)!;
+    socket.readyState = 1;
+    socket.emit('open');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const editPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v2 keeps reaction', expectedRevision: 1, clientId: 'edit-reaction-preserve-1',
+    });
+    await vi.waitFor(() => expect(releasePatch).not.toBeNull());
+
+    const reactionUpdate = {
+      ...storedMessage,
+      revision: 1,
+      content: [{ type: 'text', text: 'v1 original' }],
+      reactions: [{ emoji: '👍', count: 1, me: false }],
+    };
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '11',
+      changes: [{ type: 'reaction.changed', entityId: msgId, data: { message: reactionUpdate } }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    releasePatch!();
+    const edited = await editPromise;
+    expect(edited).toEqual({ ok: true, revision: 2 });
+
+    const persisted = historyStates.get(roomId) as { messages: Record<string, typeof storedMessage> } | undefined;
+    expect(persisted?.messages[msgId]).toMatchObject({
+      id: msgId,
+      revision: 2,
+      content: [{ type: 'text', text: 'v2 keeps reaction' }],
+      reactions: [{ emoji: '👍', count: 1, me: false }],
+    });
   });
 
   it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {

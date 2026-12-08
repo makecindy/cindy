@@ -547,7 +547,9 @@ export function createChatHistory(input: {
     }),
     mergeMessage: (room: string, message: ChatHistoryMessage): Promise<void> => serial(room, async () => {
       const state = states.get(room) ?? await restore(room);
-      if (!state || !state.messages[message.id]) return;
+      const existing = state?.messages[message.id];
+      if (!state || !existing) return;
+      if (existing.deleted && !message.deleted) return;
       merge(state, message);
       state.snapshot.messages = state.snapshot.messages.map(m => state.messages[m.id] ?? m);
       await save(room, state);

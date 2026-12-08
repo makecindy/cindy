@@ -602,5 +602,16 @@ describe('durable chat history', () => {
     expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 2, content: [{ type: 'text', text: 'edited' }] });
     await cache.mergeMessage('room', { ...f.message('1', 1), content: [{ type: 'text', text: 'stale' }] } as never);
     expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 2, content: [{ type: 'text', text: 'edited' }] });
+    await cache.mergeMessage('room', { ...f.message('1', 2), reactions: [{ emoji: '👍', count: 1, me: false }] } as never);
+    await cache.mergeMessage('room', { id: '1', seq: '1', revision: 3, content: [{ type: 'text', text: 'edited again' }] } as never);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({
+      id: '1',
+      revision: 3,
+      content: [{ type: 'text', text: 'edited again' }],
+      reactions: [{ emoji: '👍', count: 1, me: false }],
+    });
+    await cache.mergeMessage('room', { id: '1', seq: '1', revision: 3, deleted: true });
+    await cache.mergeMessage('room', { id: '1', seq: '1', revision: 4, content: [{ type: 'text', text: 'late edit' }] } as never);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 3, deleted: true });
   });
 });
