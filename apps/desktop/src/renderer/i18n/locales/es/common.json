@@ -14746,6 +14746,16 @@
           "release": "Versión",
           "repo": "Repositorio"
         }
+      },
+      "failureHint": {
+        "title": "Respuestas fallidas",
+        "one": "{{name}} no pudo responder",
+        "oneAnonymous": "1 respuesta fallida",
+        "many_one": "{{count}} respuesta fallida",
+        "many_many": "{{count}} respuestas fallidas",
+        "many_other": "{{count}} respuestas fallidas",
+        "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
+        "dismissAll": "Borrar todo"
       }
     },
     "joined": {

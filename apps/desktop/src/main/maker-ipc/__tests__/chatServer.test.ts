@@ -450,6 +450,117 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
+  it('builds own failureAlerts with resolved threadRootId and caches off-window source lookups across getGroup calls', async () => {
+    const peerId = '10000000-0000-4000-8000-000000000099';
+    const peerBotId = '20000000-0000-4000-8000-000000000099';
+    const rootMsgId = '30000000-0000-4000-8000-000000000020';
+    const offWindowMsgId = '30000000-0000-4000-8000-000000000021';
+    const missingMsgId = '30000000-0000-4000-8000-000000000022';
+    const peerFail = { ...execution, id: '40000000-0000-4000-8000-000000000094', bot_id: peerBotId, requester_id: peerId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:01:00Z' };
+    const resolvedFail = { ...execution, id: '40000000-0000-4000-8000-000000000095', source_message_id: offWindowMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' };
+    const missingFail = { ...execution, id: '40000000-0000-4000-8000-000000000096', source_message_id: missingMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:03:00Z' };
+    let offWindowFetches = 0;
+    let missingFetches = 0;
+    let offWindowDeleted = false;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/executions')) return { body: [peerFail, resolvedFail, missingFail] };
+      if (route.endsWith(`/messages/${offWindowMsgId}`)) {
+        offWindowFetches += 1;
+        return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: offWindowDeleted, threadRootId: rootMsgId, content: offWindowDeleted ? [] : [{ type: 'text', text: '@Bot check' }] } };
+      }
+      if (route.endsWith(`/messages/${missingMsgId}`)) {
+        missingFetches += 1;
+        return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      }
+      if (route.endsWith('/snapshot')) return { body: {
+        ...response(route).body,
+        members: [
+          { id: selfId, kind: 'human', name: 'Me', state: 'joined', ownerActorId: selfId },
+          { id: botId, kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: selfId },
+          { id: peerBotId, kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: peerId },
+        ],
+        messages: [],
+      } };
+      return response(route);
+    });
+
+    const first = await service.getGroup(roomId);
+    const second = await service.getGroup(roomId);
+    expect(offWindowFetches).toBe(1);
+    expect(missingFetches).toBe(1);
+    expect(first.ok && first.group.failureAlerts).toEqual([
+      expect.objectContaining({ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId, code: 'RUNTIME_TIMEOUT' }),
+    ]);
+    expect(second.ok && second.group.failureAlerts).toEqual(first.ok ? first.group.failureAlerts : []);
+
+    offWindowDeleted = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets.at(-1);
+    expect(socket).toBeTruthy();
+    socket!.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '10',
+      changes: [{ type: 'message.deleted', entityId: offWindowMsgId }],
+    }));
+    const third = await service.getGroup(roomId);
+    expect(offWindowFetches).toBe(2);
+    expect(third.ok && third.group.failureAlerts).toEqual([]);
+  });
+
+  it('surfaces metadataRetryAt on transient failure source lookup errors and invalidates failureSourceCache on RESET_REQUIRED', async () => {
+    const rootMsgId = '30000000-0000-4000-8000-000000000030';
+    const offWindowMsgId = '30000000-0000-4000-8000-000000000031';
+    const failRow = { ...execution, id: '40000000-0000-4000-8000-000000000097', source_message_id: offWindowMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' };
+    let sourceMode: 'busy' | 'ok' | 'deleted' = 'busy';
+    let sourceFetches = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/executions')) return { body: [failRow] };
+      if (route.endsWith(`/messages/${offWindowMsgId}`)) {
+        sourceFetches += 1;
+        if (sourceMode === 'busy') return { status: 503, body: { error: { code: 'BUSY' } } };
+        return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: sourceMode === 'deleted', threadRootId: rootMsgId, content: sourceMode === 'deleted' ? [] : [{ type: 'text', text: '@Bot check' }] } };
+      }
+      if (route.endsWith('/snapshot')) return { body: {
+        ...response(route).body,
+        cursor: sourceMode === 'deleted' ? '20' : '5',
+        members: [
+          { id: selfId, kind: 'human', name: 'Me', state: 'joined', ownerActorId: selfId },
+          { id: botId, kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: selfId },
+        ],
+        messages: [],
+      } };
+      return response(route);
+    });
+
+    const first = await service.getGroup(roomId);
+    expect(first.ok && first.group.failureAlerts).toEqual([]);
+    expect(first.ok && first.group.metadataRetryAt).toBeGreaterThan(Date.now());
+    const retryDelay = Math.max(0, ((first.ok ? first.group.metadataRetryAt : 0) ?? 0) - Date.now()) + 100;
+
+    sourceMode = 'ok';
+    await vi.advanceTimersByTimeAsync(retryDelay);
+    const recovered = await service.getGroup(roomId);
+    expect(recovered.ok && recovered.group.metadataRetryAt).toBeUndefined();
+    expect(recovered.ok && recovered.group.failureAlerts).toEqual([
+      expect.objectContaining({ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId }),
+    ]);
+    const fetchesBeforeReset = sourceFetches;
+
+    sourceMode = 'deleted';
+    const socket = fixture.sockets.at(-1);
+    expect(socket).toBeTruthy();
+    socket!.emit('message', JSON.stringify({
+      type: 'scope_error',
+      scope: `conversation:${roomId}`,
+      error: { code: 'RESET_REQUIRED' },
+    }));
+    await vi.advanceTimersByTimeAsync(100);
+    const afterReset = await service.getGroup(roomId);
+    expect(sourceFetches).toBeGreaterThan(fetchesBeforeReset);
+    expect(afterReset.ok && afterReset.group.failureAlerts).toEqual([]);
+  });
+
   it.each([false, true])('ignores peer-only failures and clears exact acknowledgements (legacy timestamp: %s)', async legacyTimestamp => {
     const peerId = '10000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';
