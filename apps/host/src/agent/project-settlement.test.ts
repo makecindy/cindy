@@ -265,30 +265,47 @@ for (const phase of ['before publish', 'before apply', 'after commit'] as const)
   });
 }
 
-test('new config follows Desktop create mode and apply deadline fences late work', localVolume, async t => {
-  const project = fixture(t), a = project('project'), b = project('other');
-  const started = latch(), finish = latch(), drained = latch();
-  let lateWrites = 0;
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const task = settleProjectConfiguration(a.ports, async () => ({
-    next: 'pending', definitelyNotCommitted: noCommit, async apply(check) {
-      started.release();
-      await finish.ready;
-      try { check(); lateWrites++; } finally { drained.release(); }
-    },
-  }));
-  try {
-    await started.ready;
-    fs.writeFileSync(path.join(a.dir, 'desktop-default'), '');
-    assert.equal(fs.statSync(a.file).mode, fs.statSync(path.join(a.dir, 'desktop-default')).mode);
-    t.mock.timers.tick(30_000);
-    await assert.rejects(task, { code: 'RESULT_UNKNOWN' });
+for (const checksBeforeCommit of [true, false]) {
+  test('apply timeout keeps the settlement locked until apply exits: checksBeforeCommit=' + checksBeforeCommit, localVolume, async t => {
+    const project = fixture(t), a = project('project'), b = project('other');
+    const started = latch(), finish = latch(), drained = latch();
+    const key = lockDomainKey('project-automations', a.ports.accountInfo);
+    assert.equal(key.kind, 'key');
+    let lateWrites = 0;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const task = settleProjectConfiguration(a.ports, async () => ({
+      next: 'pending', definitelyNotCommitted: noCommit, async apply(check) {
+        started.release();
+        await finish.ready;
+        try {
+          if (checksBeforeCommit) check();
+          lateWrites++;
+        } finally { drained.release(); }
+      },
+    }));
+    try {
+      await started.ready;
+      fs.writeFileSync(path.join(a.dir, 'desktop-default'), '');
+      assert.equal(fs.statSync(a.file).mode, fs.statSync(path.join(a.dir, 'desktop-default')).mode);
+      t.mock.timers.tick(30_000);
+      await assert.rejects(task, { code: 'RESULT_UNKNOWN' });
+      const contender = await withSecurityBoundaryLock(key.lockPath, { label: 'reconcile-contender', waitMs: 0 }, async status => status);
+      assert.equal(contender.held, false);
+      assert.equal(fs.readFileSync(a.file, 'utf8'), 'pending');
+    } finally {
+      finish.release();
+      await drained.ready;
+      t.mock.timers.reset();
+    }
     await assert.rejects(settleProjectConfiguration(a.ports, async () => assert.fail('replayed')), { code: 'RESULT_UNKNOWN' });
+    assert.equal(lateWrites, checksBeforeCommit ? 0 : 1);
+    const terminal = lateWrites ? 'committed' : 'not-committed';
+    assert.equal(await reconcileProjectSettlement(a.ports, async () => terminal), terminal);
+    assert.equal(fs.existsSync(a.file), !checksBeforeCommit);
+    if (!checksBeforeCommit) assert.equal(fs.readFileSync(a.file, 'utf8'), 'pending');
     await settleProjectConfiguration(b.ports, async () => ({ next: 'ok', definitelyNotCommitted: noCommit, async apply() {} }));
-    assert.equal(fs.readFileSync(a.file, 'utf8'), 'pending');
-  } finally { finish.release(); await drained.ready; }
-  assert.equal(lateWrites, 0);
-});
+  });
+}
 
 test('an explicit DB rejection restores prior bytes and permissions after replacing or deleting a config', localVolume, async t => {
   const a = fixture(t)('modes');

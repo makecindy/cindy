@@ -25,7 +25,7 @@ export interface SettlementPlan<T> {
 }
 
 const resource = 'project-automations';
-const holdLimitMs = 30_000;
+const settlementDeadlineMs = 30_000;
 const conflict = () => createIpcError('PRECONDITION_FAILED', 'Project configuration changed; reload the project');
 const uncertain = () => createIpcError('RESULT_UNKNOWN', 'Project settlement requires reconciliation');
 const unavailable = () => createIpcError('UNSUPPORTED_CAPABILITY', 'Project write ownership cannot be verified');
@@ -102,11 +102,12 @@ function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string
   const lock = path.join(locks, path.basename(domain.lockPath));
   const { dev, ino, birthtimeNs } = ports.root.identity;
   const journal = path.join(locks, resource + '-' + digest([dev, ino, birthtimeNs].join(':')) + '.pending');
-  return withSecurityBoundaryLock(lock, { label: resource, beforeAttempt: check }, async status => {
+  const callerDeadline = Promise.withResolvers<never>();
+  const settlement = withSecurityBoundaryLock(lock, { label: resource, beforeAttempt: check }, async status => {
     if (!status.held) throw createIpcError('PRECONDITION_FAILED', 'Project settlement lock is unavailable');
     const acquired = fs.lstatSync(lock, { bigint: true });
     let active = true;
-    const deadline = performance.now() + holdLimitMs;
+    const deadline = performance.now() + settlementDeadlineMs;
     const checkLock = () => {
       if (!active || performance.now() >= deadline) throw uncertain();
       const stat = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
@@ -114,13 +115,11 @@ function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string
     };
     const checkHeld = () => { check(); checkLock(); };
     checkHeld();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { active = false; reject(uncertain()); }, holdLimitMs);
-    });
-    try { return await Promise.race([run(journal, checkHeld, checkLock), expired]); }
+    const timer = setTimeout(() => { active = false; callerDeadline.reject(uncertain()); }, settlementDeadlineMs);
+    try { return await run(journal, checkHeld, checkLock); }
     finally { active = false; clearTimeout(timer); }
   });
+  return Promise.race([settlement, callerDeadline.promise]);
 }
 
 export async function settleProjectConfiguration<T>(
