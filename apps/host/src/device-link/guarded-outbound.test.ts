@@ -147,7 +147,8 @@ async function startPeer(t: TestContext, url: string, name: string) {
   t.after(() => peer.stop());
   peer.start();
   await peer.waitUntilOnline(4_000);
-  return { state, replies, finish: (frame: Envelope) => peer.sendInvokeResult('host', frame.id!, { ok: true, result: CATALOG }) };
+  return { state, replies, finish: (frame: Envelope) => peer.sendInvokeResult('host', frame.id!, { ok: true, result: CATALOG }),
+    openToHost: () => peer.openLink('host', { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'fixture' }) };
 }
 
 async function fixture(t: TestContext, names: string[], settingsAuthority: 'desktop' | 'host' = 'desktop', prepareProfile?: (profile: string) => void) {
@@ -290,8 +291,13 @@ test('default assembly keeps status closed with zero frames', { timeout: 8_000 }
   const f = await fixture(t, ['ready'], 'host');
   assert.equal(f.host.settingsRevocation, null);
   await assert.rejects(f.host.invokeGuardedAgentStatus('ready', 'codex', startRequest().guard), DeviceLinkRevocationError);
-  assert.deepEqual(await f.catalog('ready'), { ok: true, result: CATALOG });
-  assert.equal(JSON.parse(f.host.guardedReadPartitions()[0] ?? '[0,0,0,null]')[3], null);
+  const open = gateOpenLink(t);
+  const read = f.catalog('ready');
+  await open.entered;
+  const stamps = f.host.guardedReadPartitions().map(entry => (JSON.parse(entry) as unknown[])[3]);
+  open.release();
+  assert.deepEqual(stamps, ['']);
+  assert.deepEqual(await read, { ok: true, result: CATALOG });
   await f.settle();
   assert.deepEqual(invoked.map(([name, payload]) => [name, payload.channel]), [['ready', 'maker:provider:list']]);
 });
@@ -342,16 +348,22 @@ test('two shares on one device: global, physical, single-share, authenticated sc
     return captures.map(capture => f.alive(capture));
   };
   const close = (src: string, reason: string) => f.relay.inject(src, 'link-close', { reason });
+  const closedPeers: string[] = [], pushes: string[] = [];
+  t.after(f.host.onRemoteLinkClosed(peer => { closedPeers.push(peer); }));
+  t.after(f.host.onRemotePushChannel((peer, channel) => { pushes.push(peer + ' ' + channel); }));
   let barriers = 0;
-  const closed = async (src: string, reason: string) => {
-    const captures = both();
+  const processed = async (inject: () => void) => {
     const barrier = `barrier-${++barriers}`;
-    const processed = new Promise<void>(resolve => {
+    const seen = new Promise<void>(resolve => {
       const off = f.host.onRemoteLinkClosed(peer => { if (peer === barrier) { off(); resolve(); } });
     });
-    close(src, reason);
+    inject();
     close(barrier, 'peer-closed');
-    await processed;
+    await seen;
+  };
+  const closed = async (src: string, reason: string) => {
+    const captures = both();
+    await processed(() => close(src, reason));
     return captures.map(capture => f.alive(capture));
   };
   assert.deepEqual(await closed(SHARE_A, 'transport-timeout'), [true, true]);
@@ -374,7 +386,24 @@ test('two shares on one device: global, physical, single-share, authenticated sc
   assert.deepEqual(survives(() => f.bump('["owner"]')), [false, false]);
   f.peers['share-a']!.state.hold = false;
   assert.deepEqual(await f.shareRead('share-b'), { ok: true, result: CATALOG });
+  await processed(() => {
+    f.relay.inject(SHARE_A, 'push', { channel: 'subscription-accounts:changed', payload: { providerId: 'openai' } });
+    f.relay.inject(IDENTITIES.guest!, 'push', { channel: 'subscription-accounts:changed', payload: { providerId: 'openai' } });
+  });
+  assert.ok(closedPeers.length > 0 && closedPeers.every(peer => peer.startsWith('barrier-')), 'scoped closes never reach same-account listeners');
+  assert.deepEqual(pushes, [], 'scoped pushes are not dispatched');
+  assert.deepEqual([SHARE_A, SHARE_B, IDENTITIES.guest!].map(peer => f.host.getRemoteLinkCloseEpoch(peer)), [0, 0, 0]);
   await f.settle();
+});
+
+test('a link the peer opened afterwards is not covered by the capability its earlier accept declared', { timeout: 8_000 }, async t => {
+  const f = await fixture(t, ['ready']);
+  if (!f.trusted) return f.refusesUntrusted();
+  assert.deepEqual(await f.host.invokeGuardedAgentStatus('ready', 'codex', startRequest().guard), { ok: true, result: CATALOG });
+  await f.peers.ready!.openToHost();
+  await assert.rejects(f.host.invokeGuardedAgentStatus('ready', 'codex', startRequest().guard), /UNSUPPORTED_CAPABILITY/);
+  await f.settle();
+  assert.deepEqual(invoked.map(([name, payload]) => [name, payload.channel]), [['ready', 'maker:agent:status']]);
 });
 
 test('a Node Host declares read-only status and maps only an explicit binaryOnly, also during hold', { timeout: 8_000 }, async t => {
