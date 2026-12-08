@@ -1,0 +1,10 @@
+{
+  "local-db:bots:model-chain-settings-get": "94e8033fa6152d2f",
+  "local-db:bots:model-chain-settings-reset": "756e6e6432337950",
+  "local-db:bots:model-chain-settings-set": "a29019f7370c553e",
+  "local-db:bots:read-state:get": "08320264acce472f",
+  "local-db:bots:read-state:update": "ac5f0de5275860d1",
+  "maker:im-default-settings:get": "192f0ba31601c6c6",
+  "maker:im-default-settings:reset": "36b41552f0bc2779",
+  "maker:im-default-settings:set": "2f99cf797f957f96"
+}

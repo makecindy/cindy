@@ -13,6 +13,7 @@ export function useSidebarPresentation(
   collapsed: boolean,
   ready: boolean,
   expansionWidth: () => number,
+  skipNextNativeCollapseRef?: { current: boolean },
 ): SidebarPresentation {
   const [presentation, setPresentation] = useState<SidebarPresentation>({ collapsed, instant: false });
   const expansion = useRef(expansionWidth);
@@ -28,6 +29,12 @@ export function useSidebarPresentation(
     if (ready && wasCollapsed === collapsed) return;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
+    if (collapsed && skipNextNativeCollapseRef?.current) {
+      skipNextNativeCollapseRef.current = false;
+      preExpandViewport.current = null;
+      setPresentation({ collapsed: true, instant: false });
+      return;
+    }
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     if (!ready || (wasCollapsed === null && collapsed) || !resize || width <= 0) {
       if (!ready && wasCollapsed === false && resize) {
