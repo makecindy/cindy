@@ -1127,6 +1127,47 @@ describe('server group feature parity', () => {
     });
     expect(editAfterManualContinue).toEqual({ ok: true, revision: 27 });
     expect(continueOps).toHaveLength(14);
+
+    releaseHeldContinue = null;
+    executionStatus = 'cancelled';
+    holdNextContinue = 'ok_running';
+    const delayedManualContinuePromise = service.continueRound(roomId);
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(continueOps).toHaveLength(15);
+    const editDuringManualContinuePromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v28 edit after manual continue starts run', expectedRevision: 27, clientId: 'edit-during-manual-continue-1',
+    });
+    releaseHeldContinue!();
+    const [delayedManualContinue, editDuringManualContinue] = await Promise.all([
+      delayedManualContinuePromise,
+      editDuringManualContinuePromise,
+    ]);
+    expect(delayedManualContinue).toEqual({ ok: true });
+    expect(editDuringManualContinue).toEqual({ ok: true, revision: 28, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(16);
+
+    executionStatus = 'running';
+    firstContinueReturnsActive = true;
+    const backoffStarted = new Promise<void>(resolve => { firstContinueStarted = resolve; });
+    const backoffEditPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v29 backoff before stop-only', expectedRevision: 28, clientId: 'edit-backoff-stop-only-1',
+    });
+    await backoffStarted;
+    expect(continueOps).toHaveLength(17);
+    releaseHeldPatch = null;
+    holdNextPatch = true;
+    const stopOnlyDelayedPatchPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v30 stop-only cancels backoff before patch', expectedRevision: 29, clientId: 'edit-backoff-stop-only-2', rerunIfActive: false,
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(200);
+    const backoffEdit = await backoffEditPromise;
+    expect(backoffEdit).toEqual({ ok: true, revision: 29, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(17);
+    releaseHeldPatch!();
+    const stopOnlyDelayedPatch = await stopOnlyDelayedPatchPromise;
+    expect(stopOnlyDelayedPatch).toEqual({ ok: true, revision: 30 });
+    expect(continueOps).toHaveLength(17);
   });
 
   it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {
