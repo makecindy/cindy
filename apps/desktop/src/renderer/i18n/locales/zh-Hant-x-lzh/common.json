@@ -2982,7 +2982,8 @@
           "zoomOut": "縮之",
           "exportFailed": "調後之頭像未能匯出"
         }
-      }
+      },
+      "myQrCode": "吾之二維碼"
     },
     "contactChange": {
       "phone": {
@@ -19310,6 +19311,13 @@
       "untitled": "無名之差事",
       "startedOne": "已啟差事",
       "handedToOne": "付與差事",
+      "orcaHandedTo": "已付與",
+      "orcaSeparator": "、",
+      "orcaAnd": "及",
+      "orcaUnnamed_one": "未名 Worker {{count}} 人",
+      "orcaUnnamed_other": "未名 Worker {{count}} 人",
+      "orcaMore": "凡 Worker {{count}} 人",
+      "orcaCollapse": "斂",
       "status": {
         "running": "方行",
         "needsAction": "候君示下",
@@ -26795,7 +26803,32 @@
     "keepEditing": "繼續編輯",
     "discard": "放棄修改",
     "colors": {
-      "default": "本色（隨主題）"
+      "default": "本色（隨主題）",
+      "soft": "柔和",
+      "vivid": "鮮明",
+      "gradient": "漸層",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黃",
+      "lime": "青檸",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "長春花",
+      "lilac": "丁香",
+      "orchid": "蘭花",
+      "sakura": "櫻粉",
+      "rosy": "薔薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青檸",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "極地",
+      "gradient-tropic": "熱帶"
     },
     "directories": "專案目錄",
     "directoriesHint": "自下輪起用於本專案諸任務；各任務既有目錄仍存。",

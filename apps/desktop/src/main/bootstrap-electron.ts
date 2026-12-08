@@ -129,7 +129,7 @@ import {
   setWindowWallpaperCovered,
 } from './vibrancyConfig';
 import { getSessionThinkingSnapshots, getHistoryToolName, drainPersistQueue } from './messagePersistBroadcaster.desktop';
-import { applyVibrancyToSecondaryWindows } from './secondary-windows';
+import { applyVibrancyToSecondaryWindows, NARROW_CHAT_WINDOW_MIN_WIDTH } from './secondary-windows';
 import { rememberResolvedAppTheme, resolveAppThemeIsDark } from './resolved-app-theme';
 import {
   parseWindowThemeVibrancyPayload,
@@ -4869,6 +4869,7 @@ const createWindow = () => {
   const persistedMaximized = readPersistedWindowMaximized(
     path.join(app.getPath('userData'), mainWindowStateFile),
   );
+  const minimumSize = { width: process.platform === 'darwin' ? NARROW_CHAT_WINDOW_MIN_WIDTH : 800, height: 600 };
   const defaultWindowWidth = 1280;
   const defaultWindowHeight = 800;
   const mainWindowState = windowStateKeeper({
@@ -4912,8 +4913,8 @@ const createWindow = () => {
           width: mainWindowState.width,
           height: mainWindowState.height,
         }),
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: minimumSize.width,
+    minHeight: minimumSize.height,
     title: BRAND_NAME,
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'icon.png')
@@ -5055,7 +5056,7 @@ const createWindow = () => {
   installMacFullscreenDesyncRecovery(mainWindow, {
     windowLabel: 'main',
     trafficLightPosition: { x: 12, y: 16 },
-    minSize: { width: 800, height: 600 },
+    minSize: minimumSize,
     shouldShowWindowButtons: () => {
       const regions = readPluginUiRegions(mainWindow);
       return regions.workspace && regions.windowControls;
