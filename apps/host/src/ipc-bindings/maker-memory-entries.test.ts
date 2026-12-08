@@ -281,11 +281,11 @@ test('createHostMemoryReceipts shares the global botLearningTracker so V2 teamma
       VALUES ('m-bot', 'reply-bot-1', 'bot-v2-task', 'assistant', 'saved', '{}', 1000);
   `);
 
-  const published: unknown[] = [];
+  const published = Promise.withResolvers<unknown>();
   const history = createHostEventPersistence({
     isCurrent: () => true,
     persistMessage: async () => { throw new Error('unused'); },
-    publish: (event) => published.push(event),
+    publish: published.resolve,
     onPersistenceError: () => {},
   });
 
@@ -319,12 +319,11 @@ test('createHostMemoryReceipts shares the global botLearningTracker so V2 teamma
     data: { toolUseId: 'tu-1', isError: false },
   } as unknown as AgentEvent, history);
   receipts.sealTurn(session, { type: 'done', sessionTurnGeneration: 1 } as unknown as AgentEvent, 'reply-bot-1');
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(await published.promise);
   await history.drain();
 
   assert.deepEqual(observedPaths, [memoryFile]);
   const row = f.sqlite.prepare('SELECT agent_meta FROM messages WHERE client_id = ?').get('reply-bot-1') as { agent_meta: string };
   const meta = JSON.parse(row.agent_meta) as { botLearning?: Array<{ key: string; title: string; scope?: string }> };
   assert.deepEqual(meta.botLearning, [{ kind: 'memory', key: 'project_deploy.md', title: 'Deploy rules', action: 'created', scope: 'project' }]);
-  assert.ok(published.length >= 1);
 });

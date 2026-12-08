@@ -79,7 +79,8 @@ import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 import path from 'node:path';
 import os from 'node:os';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import * as ownerContext from '../../ownerContext.js';
 import ts from 'typescript';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery';
 import { createPreflightHarness, filesystemError } from './helpers/workingDirectoryPreflightHarness';
@@ -5023,6 +5024,50 @@ describe('message source notes', () => {
       expect(coldDirty.deps.bootstrapSession).not.toHaveBeenCalled();
     } finally {
       forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it.each(['acp', 'codex'] as const)('checks persisted shared state before resuming %s and starts fresh after recovery', async (agentKind) => {
+    const { forgetNotedChannelSessionsForTest, noteSharedChannelSession } = await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'persisted-shared-task';
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-send-'));
+    const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+    try {
+      await noteSharedChannelSession(sessionId);
+      forgetNotedChannelSessionsForTest();
+
+      const session = createSession({ id: sessionId, agentKind });
+      const { deps } = createDeps({
+        getSession: vi.fn(() => undefined),
+        bootstrapSession: vi.fn(async () => ({
+          session,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        })),
+      });
+      const transaction = createMakerSendTransaction(deps);
+      const supplied = { agentKind, workingDir: '/tmp/w', resumeSessionId: 'old-native' };
+      expect(await transaction.prewarmSession(sessionId, supplied)).toBe(false);
+      const blocked = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
+      expect(blocked).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+
+      let nativeId: string | undefined = 'old-native';
+      deps.prepareUnhealthySession = vi.fn(async () => {
+        nativeId = undefined;
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async (_id, opts) => {
+        opts.resumeSessionId = nativeId;
+      });
+      const sent = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
+      expect(sent).toMatchObject({ accepted: true });
+      expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ resumeSessionId: undefined }));
+      expect(session.send).toHaveBeenCalledTimes(1);
+    } finally {
+      forgetNotedChannelSessionsForTest();
+      ownerPath.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

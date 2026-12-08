@@ -103,7 +103,6 @@ import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGua
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
   SharedMemoryScrubBlockedError,
-  isNotedSharedChannelSessionInProcess,
   noteSharedChannelSession,
   sharedNativeSessionNeedsAccountIndexScrub,
   sharedSessionCarriesAccountIndex,
@@ -816,6 +815,21 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
   }
 
+  function checkSharedNativeResume(sessionId: string, opts: CreateOpts): ResolveSessionResult | undefined {
+    if (sharedNativeSessionNeedsAccountIndexScrub(sessionId, {
+      agentKind: opts.agentKind,
+      sdkSessionId: opts.resumeSessionId,
+      remoteHostId: opts.remoteHostId,
+    }, isSessionSharedTaskActive(sessionId))) {
+      return {
+        kind: 'failure',
+        result: toCompatibleMakerSendResult(
+          createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+        ),
+      };
+    }
+  }
+
   async function rehydrateActiveSession(
     sessionId: string,
     createOpts: CreateOpts,
@@ -853,6 +867,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           evidence: 'no-provider-turn-accepted',
         });
       }
+      const blocked = checkSharedNativeResume(sessionId, createOpts);
+      if (blocked) return blocked;
       const session = await deps.withRehydrateCloseSuppressed(sessionId, async () => {
         await deps.closeSession(sessionId);
         createOpts.preserveStartupStoppedError = true;
@@ -977,28 +993,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, createOpts);
     await loadExtraDirsIfNeeded(sessionId, createOpts, 'lazy-create');
     assertStartupCurrent?.();
-    const isSharedForCreate = isSessionSharedTaskActive(sessionId) || isNotedSharedChannelSessionInProcess(sessionId);
-    if (
-      isSharedForCreate
-      && !createOpts.remoteHostId
-      && createOpts.resumeSessionId
-      && sharedNativeSessionNeedsAccountIndexScrub(
-        sessionId,
-        {
-          agentKind: createOpts.agentKind,
-          sdkSessionId: createOpts.resumeSessionId,
-          remoteHostId: createOpts.remoteHostId,
-        },
-        isSharedForCreate,
-      )
-    ) {
-      return {
-        kind: 'failure',
-        result: toCompatibleMakerSendResult(
-          createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
-        ),
-      };
-    }
+    const blocked = checkSharedNativeResume(sessionId, createOpts);
+    if (blocked) return blocked;
     try {
       createOpts.preserveStartupStoppedError = true;
       const {

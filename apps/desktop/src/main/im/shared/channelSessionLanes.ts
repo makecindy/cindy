@@ -181,10 +181,6 @@ export async function noteSessionStartAccountIndex(
   }
 }
 
-export function isNotedSharedChannelSessionInProcess(sessionId: string): boolean {
-  return Boolean(sessionId) && notedThisProcess.has(sessionId);
-}
-
 export function sharedSessionCarriesAccountIndex(sessionId: string, isShared?: boolean): boolean {
   return startedWithAccountIndex.has(sessionId) && (isShared === true || isSharedChannelSession(sessionId));
 }
