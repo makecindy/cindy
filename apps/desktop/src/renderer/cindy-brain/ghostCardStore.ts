@@ -2,6 +2,7 @@ import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } fr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
+import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 
 export type GhostCardEntry =
   | {
@@ -23,6 +24,8 @@ export interface GhostRemoteCardSource {
   revision: string;
   externalLinks: boolean;
   mailUpload?: boolean;
+  /** `undefined`: that computer does not report clicks. */
+  pending?: GhostCardPendingView | null;
 }
 
 export interface GhostLiveCard {
@@ -50,6 +53,10 @@ let snapshot: GhostCardSnapshot = { version, byCallId, liveCards };
 const listeners = new Set<() => void>();
 let subscribed = false;
 const loadedSessions = new Set<string>();
+/** Clicks on this computer's cards that the host is tracking. */
+const localPending = new Map<string, GhostCardPendingView>();
+/** How many distinct clicks the host has reported per card on this computer. */
+const localReportSeq = new Map<string, number>();
 
 const localViews = new Map<string, number>();
 const viewedIds = new Map<string, Set<string>>();
@@ -253,6 +260,49 @@ function ensureSubscribed(): void {
     electronAPI?: { ghosts?: { onCardUpdated?: (cb: (p: never) => void) => () => void } };
   }).electronAPI;
   api?.ghosts?.onCardUpdated?.((payload) => ingestCardPush(payload as Parameters<typeof ingestCardPush>[0]));
+  const ghosts = window.electronAPI?.ghosts;
+  let pushed = false;
+  ghosts?.onCardPending?.((payload) => {
+    pushed = true;
+    ingestCardPending(payload.callId, payload.pending);
+  });
+  const owner = getDataOwnerGeneration();
+  void ghosts?.getCardPendingSnapshot?.().then((views) => {
+    // A push that arrived first is newer than this snapshot.
+    if (pushed || !isDataOwnerGenerationCurrent(owner) || !views) return;
+    for (const [callId, view] of Object.entries(views)) localPending.set(callId, view);
+    if (Object.keys(views).length) bump();
+  }).catch(() => {});
+}
+
+export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
+  if (pending && localPending.get(callId)?.clickId !== pending.clickId)
+    localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
+  if (pending) localPending.set(callId, pending);
+  else if (!localPending.delete(callId)) return;
+  bump();
+}
+
+/**
+ * The host's record of the latest click on a card. `null`: nothing in flight; `undefined`: the
+ * computer holding the card does not report clicks (an older version), so the card falls back to
+ * its own short lock.
+ */
+export function getGhostCardPending(callId: string): GhostCardPendingView | null | undefined {
+  const entry = byCallId.get(callId);
+  if (entry?.status === 'ready' && entry.remote) return entry.remote.pending;
+  return localPending.get(callId) ?? null;
+}
+
+/**
+ * Count of clicks the host has reported for one of this computer's cards; `undefined` for cards
+ * read from another device or when this app's host does not report clicks.
+ */
+export function getGhostCardReportSeq(callId: string): number | undefined {
+  const entry = byCallId.get(callId);
+  if (entry?.status === 'ready' && entry.remote) return undefined;
+  if (!window.electronAPI?.ghosts?.onCardPending) return undefined;
+  return localReportSeq.get(callId) ?? 0;
 }
 
 export function subscribeGhostCards(cb: () => void): () => void {
@@ -387,7 +437,8 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
         sessionId,
         html: card.html,
         height: current?.status === 'ready' && current.html === card.html ? current.height : card.height,
-        remote: { deviceId, sessionId, revision: card.revision, externalLinks: card.externalLinks, ...(card.mailUpload ? { mailUpload: true } : {}) },
+        remote: { deviceId, sessionId, revision: card.revision, externalLinks: card.externalLinks, ...(card.mailUpload ? { mailUpload: true } : {}),
+          ...(card.pending !== undefined ? { pending: card.pending } : {}) },
       });
       bump();
       return;
@@ -484,6 +535,8 @@ export function __resetGhostCardStoreForTest(): void {
   listeners.clear();
   subscribed = false;
   loadedSessions.clear();
+  localPending.clear();
+  localReportSeq.clear();
   unsupportedRemoteHosts.clear();
   remoteRetryAt.clear();
   remoteAttempted.clear();

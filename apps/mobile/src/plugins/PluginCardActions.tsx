@@ -82,6 +82,16 @@ import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw,
 import { prStatusVisual } from '@/session/prStatusVisual';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
+import {
+  GHOST_CARD_PENDING_LEGACY_MS,
+  ghostCardPendingNotice,
+  normalizeGhostCardPendingLabel,
+  parseGhostCardPendingView,
+  resolveGhostCardBusy,
+  shouldReleaseGhostCardLocalClick,
+  type GhostCardLocalClick,
+  type GhostCardPendingView,
+} from '@cindy/maker-shared/ghost-card-action';
 
 interface Action extends StructuredAction {
   id: string;
@@ -95,6 +105,8 @@ interface Action extends StructuredAction {
   toggle?: { on: boolean; title: string; hint?: string };
   displayParts?: string[];
   prState?: PrStatusKind;
+  /** Text the button shows while its click is being handled. */
+  pendingLabel?: string;
 }
 interface PrSettingsMeta { title?: string; lines: string[] }
 const PR_STATES: readonly PrStatusKind[] = ["open", "draft", "merged", "closed"];
@@ -152,6 +164,8 @@ function parse(value: unknown): {
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
   structured?: StructuredParts;
+  /** The computer's record of the latest click; `undefined` when it does not report clicks. */
+  pending?: GhostCardPendingView | null;
 } | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
@@ -193,9 +207,11 @@ function parse(value: unknown): {
         typeof rawClear.selected === "boolean"
         ? { id: rawClear.id, label: rawClear.label, selected: rawClear.selected }
         : undefined;
-      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, ...rest } = item;
+      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, pendingLabel: rawPendingLabel, ...rest } = item;
+      const pendingLabel = normalizeGhostCardPendingLabel(rawPendingLabel);
       return {
         ...rest,
+        ...(pendingLabel ? { pendingLabel } : {}),
         ...parseStructuredActionHints(item as unknown as Record<string, unknown>),
         displayParts: displayParts?.length ? displayParts : undefined,
         ...(clearAction ? { clearAction } : { clearAction: undefined }),
@@ -218,6 +234,7 @@ function parse(value: unknown): {
     prStatus: parsePrStatusSlots(data.prStatus),
     ...(isTaskArchive(data.taskArchive) ? { taskArchive: { auto: data.taskArchive.auto } } : {}),
     ...(structured ? { structured } : {}),
+    pending: parseGhostCardPendingView(data),
   };
 }
 function isTaskArchive(value: unknown): value is TaskArchive {
@@ -268,6 +285,7 @@ function CardControls({
   prStatus,
   taskArchive,
   structured,
+  pending,
   deviceId,
   sessionId,
   callId,
@@ -276,6 +294,7 @@ function CardControls({
   text,
 }: {
   structured?: StructuredParts;
+  pending?: GhostCardPendingView | null;
   text?: string;
   live?: string;
   prSettings?: PrSettingsMeta;
@@ -422,14 +441,34 @@ function CardControls({
   const lastAnsweredModel = useRef<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<Extract<NativeIntent, { kind: 'preview' }>>();
   const dismissedPreviews = useRef(new Set<string>());
-  const [busyAction, setBusyAction] = useState<string>(),
+  // The click in flight: the computer's record (pending) wins; this phone's own click covers the gap
+  // until that record arrives with the card, and stays while the request is still on its way.
+  const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null),
     [unknown, setUnknown] = useState(false),
     [actionFailed, setActionFailed] = useState(false),
     [answering, setAnswering] = useState(false);
+  const inFlightClick = useRef<GhostCardLocalClick | null>(null);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const busyState = resolveGhostCardBusy(localClick, pending);
+  const busyAction = busyState?.actionId;
   const busy = busyAction !== undefined;
-  const mailSendingPending = Boolean(
-    mail && (busyAction === `mail:send:${mail.key}` || busyAction === `mail:now:${mail.key}`),
-  );
+  const busyText = (action: Action, fallback: string) => (busyAction === action.id && busyState?.label) || fallback;
+  const pendingNotice = busy ? null : ghostCardPendingNotice(pending);
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClick.current === localClick;
+    const release = () => {
+      if (shouldReleaseGhostCardLocalClick(localClick, {
+        revision: revisionRef.current, host: pendingRef.current, now: inFlight ? localClick.startedAt : Date.now(),
+      })) setLocalClick(currentClick => currentClick === localClick ? null : currentClick);
+    };
+    release();
+    if (inFlight) return;
+    // Only for computers that never report the click: the earlier short lock, counted from delivery.
+    const timer = setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [localClick, revision, pending]);
   useEffect(() => {
     if (!mail?.pendingSend || busyAction === `mail:now:${mail.key}`) return;
     setCountdownNow(Date.now());
@@ -441,7 +480,6 @@ function CardControls({
   useEffect(() => {
     sending.current = false;
     unconfirmedChange.current = false;
-    setBusyAction(undefined);
     setUnknown(false);
     setActionFailed(false);
   }, [revision]);
@@ -543,11 +581,22 @@ function CardControls({
       token.active &&
       lifetime.current === token &&
       isMobileAuthOwnerCurrent(token.owner);
+    let click: GhostCardLocalClick | null = null;
     if (!passive) {
       sending.current = true;
-      setBusyAction(action.id);
+      const seenClickId = pendingRef.current?.clickId;
+      click = {
+        actionId: action.id, ...(action.pendingLabel ? { label: action.pendingLabel } : {}), startedAt: Date.now(), revision,
+        ...(seenClickId ? { seenClickId } : {}),
+      };
+      inFlightClick.current = click;
+      setLocalClick(click);
       setActionFailed(false);
     }
+    const endClick = () => {
+      if (inFlightClick.current === click) inFlightClick.current = null;
+      setLocalClick(currentClick => currentClick === click ? null : currentClick);
+    };
     let leaseFailed = false;
     try {
       if (!passive && action.submit) {
@@ -627,11 +676,26 @@ function CardControls({
       if (valid() && revisionRef.current === expectedRevision) {
         setPrompt(undefined);
         setDraft("");
-        const waitForRevision = Boolean(action.submit || (mail && action.id === `mail:now:${mail.key}`));
-        if (!waitForRevision) {
+        if (pendingRef.current !== undefined) {
+          // The computer reports this click: keep it busy until its record or a new card says otherwise.
           sending.current = false;
-          setBusyAction(undefined);
+          if (click && inFlightClick.current === click) {
+            const delivered = { ...click, startedAt: Date.now() };
+            inFlightClick.current = null;
+            setLocalClick(currentClick => currentClick === click ? delivered : currentClick);
+          }
+        } else if (!(action.submit || (mail && action.id === `mail:now:${mail.key}`))) {
+          sending.current = false;
+          endClick();
+        } else if (click && inFlightClick.current === click) {
+          // Older computers: Send waits for the next card, as before, with the short lock as a backstop.
+          const delivered = { ...click, startedAt: Date.now() };
+          inFlightClick.current = null;
+          setLocalClick(currentClick => currentClick === click ? delivered : currentClick);
         }
+      } else if (click && inFlightClick.current === click) {
+        inFlightClick.current = null;
+        setLocalClick(currentClick => currentClick === click ? { ...click, startedAt: Date.now() } : currentClick);
       }
       if (valid()) {
         setActionFailed(false);
@@ -656,7 +720,7 @@ function CardControls({
           setUnknown(true);
         }
         if (!passive) {
-          setBusyAction(undefined);
+          endClick();
           sending.current = false;
         }
       }
@@ -811,6 +875,7 @@ function CardControls({
           items={items}
           liveStatus={live ? <LiveStatus label={live} /> : undefined}
           busyAction={busyAction}
+          busyLabel={busyState?.label}
           locked={busy || unknown || status !== "online"}
           choose={choose}
         />
@@ -977,7 +1042,7 @@ function CardControls({
               <Text style={styles.note}>{mail.attachments.join(' · ')}</Text>
             ) : null}
             <Text style={[styles.note, styles.mailStatusNote]}>
-              {mailSendingPending ? t("plugins.mailSending") : mailCardStatus(mail, countdownNow)}
+              {mailCardStatus(mail, countdownNow)}
             </Text>
           </View>
         ) : null}
@@ -1294,7 +1359,7 @@ function CardControls({
                 ) : null}
                 <View style={styles.buttonContent}>
                   {busyAction === action.id ? <ActivityIndicator size="small" color={primary ? colors.ctaText : colors.textPrimary} /> : null}
-                  <Text style={[styles.label, styles.buttonText, compact && styles.compactLabel, primary && styles.sendLabel, host && styles.quietLabel]}>{label}</Text>
+                  <Text style={[styles.label, styles.buttonText, compact && styles.compactLabel, primary && styles.sendLabel, host && styles.quietLabel]}>{busyText(action, label)}</Text>
                 </View>
               </Pressable>
             );
@@ -1316,6 +1381,12 @@ function CardControls({
       {unknown || actionFailed ? (
         <Text style={styles.note}>
           {t(unknown ? "plugins.pageUnconfirmed" : "plugins.actionFailed")}
+        </Text>
+      ) : busyState?.slow || pendingNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.note}>
+          {busyState?.slow ? t("plugins.actionSlow")
+            : pendingNotice?.kind === "rejected" ? (pendingNotice.note ?? t("plugins.actionRejected"))
+              : t("plugins.actionUnconfirmed")}
         </Text>
       ) : null}
       <Modal

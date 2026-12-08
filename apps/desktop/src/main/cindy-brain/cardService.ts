@@ -79,6 +79,8 @@ export interface GhostCardServiceDeps {
   sanitize(html: string): SanitizeCardResult;
   persist(row: GhostCardRow): Promise<void>;
   broadcast(payload: GhostCardPush): void;
+  /** Called once a new card version has been written (or the write failed), after `broadcast`. */
+  onStored?(callId: string, html: string): void;
   onActivity?(info: {
     callId: string;
     ghostId: string;
@@ -348,7 +350,10 @@ export class GhostCardService {
         callId: p.callId,
         error: err instanceof Error ? err.message : String(err),
       });
-    }).finally(() => this.pendingWrites.delete(pending));
+    }).finally(() => {
+      this.pendingWrites.delete(pending);
+      this.deps.onStored?.(row.callId, row.html);
+    });
     this.pendingWrites.set(pending, senderGhostId);
     this.deps.broadcast({
       callId: p.callId,

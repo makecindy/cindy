@@ -1,4 +1,5 @@
 import { parseGhostCardFormValues, readMailCard } from '@cindy/maker-shared/ghost-card-form';
+import { readGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
 import type { MailAttachmentUpload, PreparedMailAttachment, prepareMailAttachmentUpload } from './mailAttachmentUpload.js';
 import {
   GHOST_CARD_ACTION_ID_RE,
@@ -29,6 +30,12 @@ export interface CardActionDispatchDeps {
   isModelRouteAvailable?(route: GhostCardModelSelection): Promise<boolean>;
   pickMailAttachment?(inline: boolean, sessionId: string): Promise<PreparedMailAttachment | null>;
   prepareMailUpload?: typeof prepareMailAttachmentUpload;
+  /** The host's record of clicks in flight; see cardActionPending.ts. */
+  pending?: {
+    isLocked(callId: string): boolean;
+    begin(input: { callId: string; spawnCallId: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
+    cancel(callId: string, clickId: string): void;
+  };
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -162,6 +169,15 @@ export class GhostCardActionDispatcher {
       selectedModel = route;
     }
 
+    let pendingLabel: string | undefined;
+    if (!change && this.deps.pending) {
+      if (this.deps.pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
+      const stored = await this.deps.resolvePersistedCard(callId);
+      if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
+      pendingLabel = stored?.html ? readGhostCardPendingLabel(stored.html, actionId) : undefined;
+      if (this.deps.pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
+    }
+
     this.deps.reopenForAction(callId, { ghostId, sessionId });
     const root = ghostCardRootCallId(callId);
     let spawnCallId = `${root}${GHOST_CARD_SPAWN_SEP}${this.now().toString(36)}`;
@@ -171,66 +187,77 @@ export class GhostCardActionDispatcher {
       this.deps.reopenForAction(spawnCallId, { ghostId, sessionId });
     }
 
+    // Recorded before waking the plugin: a cold start is part of the wait the user sees.
+    const clickId = !change && this.deps.pending
+      ? this.deps.pending.begin({ callId, spawnCallId, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) })
+      : undefined;
+    let delivered = false;
     try {
-      if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
-      if (!this.deps.isRunning(ghostId)) {
-        await this.deps.wake(ghost);
+      try {
         if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
-      }
-      if (attachmentView && mailAttachment) {
-        const latest = await this.deps.resolvePersistedCard(callId);
-        if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
-        const current = latest?.html ? readMailCard(latest.html) : null;
-        if (!current || latest?.ghostId !== ghostId || latest.sessionId !== sessionId ||
-            current.key !== attachmentView.key || current.supersededBy || !['draft', 'syncing', 'error'].includes(current.state) ||
-            current.fields.length !== attachmentView.fields.length || current.fields.some(f => !attachmentView!.fields.some(base => base.name === f.name))) {
-          await staged?.discard(); return { ok: false, reason: 'mail-view-expired' };
+        if (!this.deps.isRunning(ghostId)) {
+          await this.deps.wake(ghost);
+          if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
         }
-        const rebased: Record<string, string> = {};
-        for (const field of current.fields) {
-          const base = attachmentView.fields.find(f => f.name === field.name)!.value;
-          const local = fields![field.name];
-          if (local !== base && field.value !== base && local !== field.value) {
+        if (attachmentView && mailAttachment) {
+          const latest = await this.deps.resolvePersistedCard(callId);
+          if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
+          const current = latest?.html ? readMailCard(latest.html) : null;
+          if (!current || latest?.ghostId !== ghostId || latest.sessionId !== sessionId ||
+              current.key !== attachmentView.key || current.supersededBy || !['draft', 'syncing', 'error'].includes(current.state) ||
+              current.fields.length !== attachmentView.fields.length || current.fields.some(f => !attachmentView!.fields.some(base => base.name === f.name))) {
             await staged?.discard(); return { ok: false, reason: 'mail-view-expired' };
           }
-          rebased[field.name] = local !== base ? local : field.value;
+          const rebased: Record<string, string> = {};
+          for (const field of current.fields) {
+            const base = attachmentView.fields.find(f => f.name === field.name)!.value;
+            const local = fields![field.name];
+            if (local !== base && field.value !== base && local !== field.value) {
+              await staged?.discard(); return { ok: false, reason: 'mail-view-expired' };
+            }
+            rebased[field.name] = local !== base ? local : field.value;
+          }
+          deliveryFields = rebased;
         }
-        deliveryFields = rebased;
+        const userActionToken = change ? null : this.deps.issueUserActionToken?.(ghostId, sessionId) ?? null;
+        if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
+        this.deps.sendToGhost(ghostId, {
+          type: 'event',
+          name: 'card-action',
+          ...(change ? { formChange: true } : {}),
+          ...(mobilePageId ? { mobilePageId } : {}),
+          callId,
+          actionId,
+          ...(sessionId ? { sessionId } : {}),
+          ...(userActionToken ? { userActionToken } : {}),
+          ...(promptText !== undefined ? { prompt: promptText } : {}),
+          ...(deliveryFields ? { formValues: deliveryFields } : {}),
+          ...(mailAttachment ? { mailAttachment } : {}),
+          ...(selectedModel ? { modelSelection: selectedModel } : {}),
+          spawnCallId,
+          ...(clickId ? { clickId } : {}),
+          ts: this.now(),
+        });
+        delivered = true;
+        try { staged?.accepted(); } catch { }
+      } catch (err) {
+        await staged?.discard();
+        this.deps.log?.warn('card-action deliver failed', {
+          ghostId,
+          callId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { ok: false, reason: 'deliver-failed' };
       }
-      const userActionToken = change ? null : this.deps.issueUserActionToken?.(ghostId, sessionId) ?? null;
-      if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
-      this.deps.sendToGhost(ghostId, {
-        type: 'event',
-        name: 'card-action',
-        ...(change ? { formChange: true } : {}),
-        ...(mobilePageId ? { mobilePageId } : {}),
-        callId,
-        actionId,
-        ...(sessionId ? { sessionId } : {}),
-        ...(userActionToken ? { userActionToken } : {}),
-        ...(promptText !== undefined ? { prompt: promptText } : {}),
-        ...(deliveryFields ? { formValues: deliveryFields } : {}),
-        ...(mailAttachment ? { mailAttachment } : {}),
-        ...(selectedModel ? { modelSelection: selectedModel } : {}),
-        spawnCallId,
-        ts: this.now(),
-      });
-      try { staged?.accepted(); } catch { }
-    } catch (err) {
-      await staged?.discard();
-      this.deps.log?.warn('card-action deliver failed', {
-        ghostId,
-        callId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return { ok: false, reason: 'deliver-failed' };
+
+      if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
+
+      if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
+
+      if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
+      return { ok: true };
+    } finally {
+      if (clickId && !delivered) this.deps.pending?.cancel(callId, clickId);
     }
-
-    if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
-
-    if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
-
-    if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
-    return { ok: true };
   }
 }

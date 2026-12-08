@@ -534,7 +534,7 @@ var cindyMail = (function () {
         attachments: readBack.attachments.map(a => a.filename || a.mimeType || ""),
         ...(readBack.images ? { images: readBack.images } : {}),
         state: sendView ? sendView.state : unconfirmed ? "unconfirmed" : note === copy.syncing ? "syncing" : note && note !== copy.waiting ? "error" : "draft",
-        status: sendView ? sendView.status : note || copy.saved, sendLabel: copy.send, fromLabel: copy.from,
+        status: sendView ? sendView.status : note || copy.saved, sendLabel: copy.send, sendingLabel: copy.sending, fromLabel: copy.from,
         ...(sendView?.cancelLabel ? { cancelLabel: sendView.cancelLabel } : {}),
         ...(sendView?.pendingSend ? { pendingSend: sendView.pendingSend } : {}),
         ...(canAddQuote ? { addQuoteLabel: copy.addQuote } : {}),
