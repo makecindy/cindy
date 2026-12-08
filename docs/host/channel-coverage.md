@@ -346,6 +346,8 @@
 | `dev:sqlite-vec:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `localDb/ipc/dev/sqliteVec.ts` |
 | `device-link:close-link` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-entry` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-host-update` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-host-update-status` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-list` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-power` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-reconnect` | invoke | contract | — | 0 | `device-link/ipc.ts` |
@@ -374,6 +376,7 @@
 | `device-link:plugin-settings:close` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:plugin-settings:open` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:rejoin` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
+| `device-link:remote-control-consent:answer` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/remoteControlConsentPrompt.ts` |
 | `device-link:rename-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:replace-device-identity` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-link:restore` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
@@ -592,12 +595,12 @@
 | `layout:get` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `layout/index.ts` |
 | `layout:reset` | invoke | contract | — | 0 | `layout/index.ts` |
 | `layout:set` | invoke | contract | — | 0 | `layout/index.ts` |
-| `learn:apply` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:cancel` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:discard` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:get-proposal-diff` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:list-runs` | invoke | A（记忆、学习与钩子） | — | 18 | `learn-host/registerIpc.ts` |
-| `learn:start` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:apply` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:cancel` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:discard` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:get-proposal-diff` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:list-runs` | invoke | contract | — | 18 | `learn-host/registerIpc.ts` |
+| `learn:start` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
 | `legacy-migration:confirm` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `legacyUserDataMigration.ts` |
 | `legacy-migration:get-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `legacyUserDataMigration.ts` |
 | `live-screen-embed:channel-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
@@ -669,7 +672,7 @@
 | `local-db:messages:dismiss-error` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:estimatedSessionValue` | invoke | contract | — | 15 | `localDb/ipc/messages.ts` |
 | `local-db:messages:list` | invoke | contract | — | 1 | `localDb/ipc/messages.ts` |
-| `local-db:messages:updateAgentMeta` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
+| `local-db:messages:updateAgentMeta` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:updateContent` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:view` | invoke | contract | — | 16 | `localDb/ipc/messages.ts` |
 | `local-db:messages:view-intent` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
@@ -684,7 +687,7 @@
 | `local-db:project-aliases:list` | invoke | contract | — | 15 | `localDb/ipc/projectAliases.ts` |
 | `local-db:project-aliases:set` | invoke | contract | — | 0 | `localDb/ipc/projectAliases.ts` |
 | `local-db:recent-workdirs:list` | invoke | contract | — | 3 | `localDb/ipc/recentWorkdirs.ts` |
-| `local-db:recent-workdirs:remove` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/recentWorkdirs.ts` |
+| `local-db:recent-workdirs:remove` | invoke | contract | — | 0 | `localDb/ipc/recentWorkdirs.ts` |
 | `local-db:right-sidebar-tabs:close` | invoke | contract | — | 0 | `localDb/ipc/rightSidebarTabs.desktop.ts` |
 | `local-db:right-sidebar-tabs:ensure-singleton` | invoke | contract | — | 0 | `localDb/ipc/rightSidebarTabs.desktop.ts` |
 | `local-db:right-sidebar-tabs:list` | invoke | contract | — | 13 | `localDb/ipc/rightSidebarTabs.desktop.ts` |
@@ -848,6 +851,7 @@
 | `maker:companion-cloud:home-choices` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:merge-cindy` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:repair-profile` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:set-sync` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:state` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:switch-home` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:take-over` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
@@ -1389,7 +1393,7 @@
 | `process-monitor:unsubscribe` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 1 | `process-monitor/ipc.ts` |
 | `profile:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `profile:get-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `profile:update` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `projects-root:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
@@ -1819,7 +1823,7 @@
 | `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:restore-for-session` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-status` | invoke | contract | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |

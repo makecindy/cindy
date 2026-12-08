@@ -56,6 +56,7 @@ import {
 import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { registerSshAccessIpc } from '../ssh-access/ipc.desktop.js';
+import { registerRemoteControlConsentIpc } from './remoteControlConsentPrompt.js';
 import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization.js';
 import { decodeRemoteHistory } from '../../shared/remoteHistoryCache';
@@ -2186,6 +2187,7 @@ export async function retryUnsubscribeAfterWindowGone(
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
   registerSshAccessIpc();
+  registerRemoteControlConsentIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
@@ -2420,6 +2422,18 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         ? (payload as { computerId?: unknown }).computerId
         : undefined;
     return desktopCloudComputerClient.reconnect(computerId);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE_STATUS, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const computerId =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as { computerId?: unknown }).computerId
+        : undefined;
+    return desktopCloudComputerClient.hostUpdateStatus(computerId);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.requestHostUpdate(payload);
   });
   ipcMain.handle(
     DEVICE_LINK_INVOKE.LIST_DEVICES,

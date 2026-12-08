@@ -129,7 +129,7 @@ import {
   setWindowWallpaperCovered,
 } from './vibrancyConfig';
 import { getSessionThinkingSnapshots, getHistoryToolName, drainPersistQueue } from './messagePersistBroadcaster.desktop';
-import { applyVibrancyToSecondaryWindows } from './secondary-windows';
+import { applyVibrancyToSecondaryWindows, NARROW_CHAT_WINDOW_MIN_WIDTH } from './secondary-windows';
 import { rememberResolvedAppTheme, resolveAppThemeIsDark } from './resolved-app-theme';
 import {
   parseWindowThemeVibrancyPayload,
@@ -2009,9 +2009,10 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
-    beforeEvents: async (signal) => {
+    beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
-      const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2075,6 +2076,10 @@ function installHostClientMode(): boolean {
       }
       if (channel === 'skillhub:install-progress') {
         skillInstallProgress.forward(payload, ownerStamp);
+        return;
+      }
+      if (channel === 'learn:event') {
+        if (!authManager.getAuthState().ownerBoundaryPending) deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {
@@ -4869,6 +4874,7 @@ const createWindow = () => {
   const persistedMaximized = readPersistedWindowMaximized(
     path.join(app.getPath('userData'), mainWindowStateFile),
   );
+  const minimumSize = { width: process.platform === 'darwin' ? NARROW_CHAT_WINDOW_MIN_WIDTH : 800, height: 600 };
   const defaultWindowWidth = 1280;
   const defaultWindowHeight = 800;
   const mainWindowState = windowStateKeeper({
@@ -4912,8 +4918,8 @@ const createWindow = () => {
           width: mainWindowState.width,
           height: mainWindowState.height,
         }),
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: minimumSize.width,
+    minHeight: minimumSize.height,
     title: BRAND_NAME,
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'icon.png')
@@ -5055,7 +5061,7 @@ const createWindow = () => {
   installMacFullscreenDesyncRecovery(mainWindow, {
     windowLabel: 'main',
     trafficLightPosition: { x: 12, y: 16 },
-    minSize: { width: 800, height: 600 },
+    minSize: minimumSize,
     shouldShowWindowButtons: () => {
       const regions = readPluginUiRegions(mainWindow);
       return regions.workspace && regions.windowControls;
@@ -7283,19 +7289,25 @@ const registerIpcHandlers = () => {
     }
   };
 
-  ipcMain.handle('profile:get-state', async () => {
-    requireCloudProfile();
-    return profileEdit.getProfileEditState(profileEditDeps);
-  });
+  if (!hostClientMode) {
+    ipcMain.handle('profile:get-state', async () => {
+      requireCloudProfile();
+      return profileEdit.getProfileEditState(profileEditDeps);
+    });
+    ipcMain.handle('profile:update', async (_event, params: unknown) => {
+      requireCloudProfile();
+      return profileEdit.updateProfile(profileEditDeps, params);
+    });
+  }
 
-  ipcMain.handle('profile:choose-avatar', async () => {
+  ipcMain.handle('profile:choose-avatar', async (event, requestedOwner: unknown) => {
     requireCloudProfile();
-    return profileEdit.chooseAvatarFile(profileEditDeps);
-  });
-
-  ipcMain.handle('profile:update', async (_event, params: unknown) => {
-    requireCloudProfile();
-    return profileEdit.updateProfile(profileEditDeps, params);
+    return profileEdit.chooseAvatarFile(profileEditDeps, hostClientMode ? {
+      requestedOwner,
+      assertTrustedSender: () => assertTrustedAppRendererEvent(event),
+      readAuth: authManager.getAuthState,
+      isBoundaryPending: isAppSessionBoundaryPending,
+    } : undefined);
   });
 
   let makerIpcsRegistered = false;

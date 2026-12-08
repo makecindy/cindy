@@ -1,3 +1,4 @@
+import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
@@ -290,7 +291,7 @@ function SidebarPinSpacer({ width }: { width: number }) {
     <div
       aria-hidden
       className="h-full shrink-0 transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0"
-      style={{ width: animatedWidth }}
+      style={{ width: animatedWidth, maxWidth: 'var(--docked-sidebar-max-width)' }}
     />
   );
 }
@@ -2025,6 +2026,12 @@ export function MainLayout() {
       <div
         ref={rowRef}
         data-plugin-ui-element="workspace"
+        style={isMac && !isSettingsRoute ? {
+          '--docked-sidebar-max-width': 'max(40vw, calc(100vw - 320px))',
+          '--docked-sidebar-chrome-overlap': !isFullscreen && !isSidebarCollapsed && !isRailMode
+            ? `max(0px, calc(${CHROME_ACTIONS_MAC_RIGHT_EDGE}px - min(${sidebarWidth}px, var(--docked-sidebar-max-width))))`
+            : '0px',
+        } as React.CSSProperties : undefined}
         className={cn(
           'relative flex h-screen bg-content-area text-foreground',
           isDragging && 'select-none cursor-col-resize',

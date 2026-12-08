@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Die Höchstzahl gleichzeitig laufender Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
     "DEVICE_LINK_NOT_CONNECTED": "Die Remote-Verbindung ist nicht bereit. Prüfe dein Netzwerk und versuche es erneut.",
@@ -3020,7 +3021,8 @@
           "zoomOut": "Verkleinern",
           "exportFailed": "Der angepasste Avatar konnte nicht exportiert werden"
         }
-      }
+      },
+      "myQrCode": "Mein QR-Code"
     },
     "contactChange": {
       "phone": {
@@ -8299,7 +8301,35 @@
         "activityTasksOnly_other": "Derzeit sind {{count}} Aufgaben in Bearbeitung. Durch den Neustart werden sie kurz unterbrochen und lassen sich nach dem Update jeweils über „Aufgabe fortsetzen“ weiterführen.",
         "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Die Aufgabe lässt sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
         "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Aufgaben lassen sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
-        "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet."
+        "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet.",
+        "cloudHost": {
+          "statusUpdating": "Wird aktualisiert",
+          "statusBlocked": "Derzeit nicht möglich",
+          "availableNote": "Update von {{current}} auf {{target}} möglich. Dabei startet der Cindy-Hintergrunddienst für etwa 1–2 Minuten neu.",
+          "availableNoteNoCurrent": "Update auf {{target}} möglich. Dabei startet der Cindy-Hintergrunddienst für etwa 1–2 Minuten neu.",
+          "updatingNote": "Wird auf {{version}} aktualisiert. Der Cindy-Hintergrunddienst startet dabei neu. Sie können dieses Fenster schließen.",
+          "updatingNoteNoVersion": "Wird aktualisiert. Der Cindy-Hintergrunddienst startet dabei neu. Sie können dieses Fenster schließen.",
+          "readFailed": "Update-Status konnte nicht abgerufen werden. Versuchen Sie es später erneut.",
+          "reasonNotRunning": "Starten Sie den Cloud-Computer, um ihn zu aktualisieren.",
+          "reasonNotDelivered": "Ein Update ist möglich, sobald der Cloud-Computer bereitgestellt ist.",
+          "reasonExpired": "Der bezahlte Zeitraum des Cloud-Computers ist abgelaufen. Nach der Verlängerung kann er aktualisiert werden.",
+          "reasonReleaseUnavailable": "Die neue Version ist gerade nicht verfügbar. Versuchen Sie es später erneut.",
+          "reasonUnsupported": "Dieser Cloud-Computer kann hier noch nicht aktualisiert werden.",
+          "outcomeUpdated": "Auf {{version}} aktualisiert.",
+          "outcomeAlreadyCurrent": "Bereits auf dem neuesten Stand.",
+          "outcomeBusy": "Es lief eine Aufgabe, daher wurde nicht aktualisiert.",
+          "outcomeNotChanged": "Das Update wurde nicht durchgeführt. Die bisherige Version läuft weiter.",
+          "outcomeRolledBack": "Die neue Version ist nicht richtig gestartet; die vorherige Version wurde wiederhergestellt.",
+          "outcomeFailed": "Das Update ist fehlgeschlagen. Versuchen Sie es später erneut.",
+          "outcomeUnreachable": "Der Cloud-Computer ist nicht erreichbar. Prüfen Sie, ob er läuft, und versuchen Sie es erneut.",
+          "forceUpdate": "Trotzdem aktualisieren",
+          "confirmDescription": "Update von {{from}} auf {{to}}. Der Cindy-Hintergrunddienst startet für etwa 1–2 Minuten neu; solange eine Aufgabe läuft, wird nicht aktualisiert.",
+          "confirmDescriptionNoCurrent": "Update auf {{to}}. Der Cindy-Hintergrunddienst startet für etwa 1–2 Minuten neu; solange eine Aufgabe läuft, wird nicht aktualisiert.",
+          "forceConfirmDescription": "Der Cindy-Hintergrunddienst startet sofort neu, laufende Aufgaben werden unterbrochen.",
+          "toastUnavailable": "Ein Update ist gerade nicht möglich. Prüfen Sie erneut und versuchen Sie es noch einmal.",
+          "toastResultUnknown": "Das Update wurde möglicherweise bereits angefordert. Prüfen Sie das Ergebnis in Kürze.",
+          "toastFailed": "Das Update konnte nicht angefordert werden. Versuchen Sie es später erneut."
+        }
       },
       "remotePowerControl": "Ruhezustand und Neustart aus der Ferne erlauben",
       "remotePowerControlHint": "Standardmäßig deaktiviert, um versehentliche Unterbrechungen zu vermeiden. Wenn aktiviert, können andere Geräte deines Kontos nach Bestätigung den Ruhezustand oder Neustart dieses Computers anfordern. Wake-on-LAN funktioniert ohne diese Option.",
@@ -12554,6 +12584,7 @@
       "processExited": "Prozess beendet (Code {{code}})",
       "processKilled": "Prozess abgebrochen (Signal {{signal}})",
       "restart": "Neu starten",
+      "capacityReached": "Das Limit für gleichzeitig laufende Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
       "shellNotFound": "Shell nicht gefunden: {{detail}}",
       "spawnFailed": "Terminal konnte nicht gestartet werden: {{detail}}",
       "restoreFailed": "Terminalausgabe konnte nicht wiederhergestellt werden.",
@@ -14331,6 +14362,9 @@
           "myProfile": "Mein Profil in dieser Gruppe",
           "groupAvatar": "Gruppenavatar ändern",
           "groupAvatarHint": "Nur in dieser Gruppe sichtbar. Dein Konto und andere Gruppen bleiben unverändert. Setze den Avatar zurück, um deinen Kontoavatar zu verwenden.",
+          "groupPicture": "Gruppenbild",
+          "changeGroupPicture": "Gruppenbild ändern",
+          "groupPictureHint": "Alle in dieser Gruppe sehen es. Setze es zurück, um die Avatare der Mitglieder anzuzeigen.",
           "editProfile": "Name und Foto bearbeiten",
           "nickname": "Mein Name in dieser Gruppe",
           "nicknameHint": "Nur hier sichtbar. Leer lassen, um deinen Profilnamen zu verwenden.",
@@ -14555,6 +14589,9 @@
         "dissolve": "Gruppe auflösen",
         "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
         "hide": "Aus meiner Liste entfernen",
+        "hiddenGroups": "Ausgeblendete Gruppenchats",
+        "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
+        "unhide": "Einblenden",
         "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
         "leave": "Gruppe verlassen",
         "leaveNote": "Du und deine Freunde verlassen diese Gruppe. Du erhältst keine neuen Nachrichten mehr und verlierst den Zugriff auf den Verlauf.",
@@ -14929,6 +14966,30 @@
         "backupFailed": "Das ursprüngliche Profil konnte nicht gesichert werden. Die Korrektur wurde nicht angewendet. Prüfen Sie den freien Speicherplatz und versuchen Sie es erneut.",
         "saveFailed": "Der Begleiter wurde noch nicht wiederhergestellt. Ihre Änderungen bleiben hier erhalten. Versuchen Sie es erneut.",
         "reload": "Neu laden"
+      },
+      "sync": {
+        "label": "Cloud-Synchronisierung",
+        "onHint": "Bewahrt eine Kopie von Gesprächen, Profil und Erinnerungen in der Cloud auf, damit es auf einem anderen Computer oder offline weitergehen kann",
+        "offHint": "Läuft nur auf diesem Computer. Gespräche und Profil gehen nie über die Cloud",
+        "clearing": "Läuft nur auf diesem Computer · Inhalte in der Cloud werden gelöscht…",
+        "cleared": "Läuft nur auf diesem Computer · Inhalte in der Cloud wurden gelöscht",
+        "clearAction": "Inhalte in der Cloud löschen",
+        "offTitle": "Cloud-Synchronisierung für „{{name}}“ ausschalten?",
+        "offDescription": "{{name}} läuft dann nur auf diesem Computer. Gespräche, Profil, Erinnerungen und Skills werden nicht mehr hochgeladen; deine anderen Geräte erreichen es über die Geräteverbindung.",
+        "offDescriptionClear": "{{name}} läuft dann nur auf diesem Computer. Gespräche, Profil, Erinnerungen und Skills werden nicht mehr hochgeladen; deine anderen Geräte erreichen es über die Geräteverbindung. Dateien in Nachrichten werden erst vollständig entfernt, wenn der Server das unterstützt.",
+        "offLimits": "Solange die Synchronisierung aus ist, kann {{name}} keinen Gruppenchats beitreten und nicht auf einen anderen Computer umziehen. Ist dieser Computer offline, sehen deine anderen Geräte es nicht.",
+        "offClear": "Auch die Gespräche und das Profil in der Cloud löschen",
+        "offConfirm": "Ausschalten",
+        "onTitle": "Cloud-Synchronisierung für „{{name}}“ einschalten?",
+        "onDescription": "Profil, Erinnerungen und Skills werden erneut hochgeladen. Nur Gespräche ab jetzt werden mit der Cloud synchronisiert.",
+        "onConfirm": "Einschalten",
+        "clearTitle": "Inhalte von „{{name}}“ in der Cloud löschen?",
+        "clearDescription": "Löscht Gespräche, Profil, Erinnerungen und Skills in der Cloud. Die Daten auf diesem Computer bleiben. Dateien in Nachrichten werden erst vollständig entfernt, wenn der Server das unterstützt.",
+        "clearConfirm": "Löschen",
+        "notHere": "Die Cloud-Synchronisierung lässt sich nur auf dem Computer ändern, auf dem {{name}} läuft",
+        "offline": "Die Cloud ist nicht erreichbar. Versuche es später erneut",
+        "stillClearing": "Die Inhalte in der Cloud werden noch gelöscht. Schalte die Synchronisierung danach wieder ein",
+        "failed": "Die Cloud-Synchronisierung für {{name}} konnte nicht geändert werden. Versuche es später erneut"
       }
     },
     "market": {
@@ -19271,6 +19332,7 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
+      "mailSending": "Wird gesendet…",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -19385,6 +19447,13 @@
       "untitled": "Unbenannte Aufgabe",
       "startedOne": "Gestartet",
       "handedToOne": "Übergeben an",
+      "orcaHandedTo": "Übergeben an",
+      "orcaSeparator": ", ",
+      "orcaAnd": " und ",
+      "orcaUnnamed_one": "{{count}} unbenannten Worker",
+      "orcaUnnamed_other": "{{count}} unbenannte Worker",
+      "orcaMore": "insgesamt {{count}} Worker",
+      "orcaCollapse": "Weniger anzeigen",
       "status": {
         "running": "Läuft",
         "needsAction": "Wartet auf dich",
@@ -19546,7 +19615,19 @@
       "costHint": "Ein größeres Fenster fasst mehr Inhalt und kann mehr kosten.",
       "technical": "Technische Details",
       "auto": "Automatische Komprimierung",
-      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist."
+      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist.",
+      "breakdownTitle": "Aufschlüsselung",
+      "breakdownEstimated": "Geschätzt",
+      "breakdownTopItems": "Hauptbestandteile",
+      "breakdownNote": "Kategoriewerte und Top-Einträge werden anhand des lokalen Verlaufs geschätzt. Die Gesamttokenanzahl wird von der Modell-Laufzeit gemeldet.",
+      "breakdownCategoryUser": "Benutzer",
+      "breakdownCategoryAssistant": "Assistent",
+      "breakdownCategoryTools": "Werkzeuge",
+      "breakdownCategoryMedia": "Medien",
+      "breakdownCategoryUnattributed": "Nicht zugeordnet",
+      "breakdownTruncatedBadge": "Gekürzt",
+      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {
       "menuTitle": "Kontextfenster der Aufgabe",
@@ -19962,6 +20043,7 @@
       "taskInfo": {
         "harness": "Harness-Symbol",
         "project": "Projektsymbol",
+        "projectPinnedHint": "In Angeheftet immer sichtbar",
         "projectName": "Projektname",
         "automation": "Automatisierungssymbol",
         "teammate": "Avatar des Freundes",
@@ -21006,6 +21088,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unbekannt",
     "off": "Aus",
     "minimal": "Minimal",
     "low": "Niedrig",
@@ -23440,6 +23523,10 @@
       "remoteCodexNoSourceDescription": "Auf „{{device}}“ ist keine Modellquelle für Codex verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, melde dich bei OpenAI an oder verbinde unter Einstellungen → Anbieter eine andere Quelle und versuche es dann erneut.",
       "remoteCcNoSourceTitle": "Keine Claude-Quelle auf dem Remote-Gerät verbunden",
       "remoteCcNoSourceDescription": "Auf „{{device}}“ ist keine Claude-Modellquelle verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, verbinde unter Einstellungen → Anbieter eine Quelle und versuche es dann erneut.",
+      "remoteModelUnavailableTitle": "Dieses Modell kann nicht verwendet werden",
+      "remoteModelUnavailableDescription": "Dieses Modell konnte gerade nicht geladen werden. Versuche es später erneut oder wähle ein anderes Modell, um fortzufahren.",
+      "remotePiNoSourceTitle": "Keine Pi-Quelle auf dem Remote-Gerät verbunden",
+      "remotePiNoSourceDescription": "Auf „{{device}}“ ist keine Pi-Modellquelle verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, verbinde unter Einstellungen → Anbieter eine Quelle und versuche es dann erneut.",
       "gotIt": "Verstanden"
     },
     "fileTypes": {
@@ -26370,6 +26457,7 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Verbleibendes Kontingent aktualisieren",
     "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",
     "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",
@@ -26917,7 +27005,32 @@
     "keepEditing": "Weiter bearbeiten",
     "discard": "Verwerfen",
     "colors": {
-      "default": "Standard (dem Design folgen)"
+      "default": "Standard (dem Design folgen)",
+      "soft": "Sanft",
+      "vivid": "Kräftig",
+      "gradient": "Verlauf",
+      "peach": "Pfirsich",
+      "apricot": "Aprikose",
+      "butter": "Buttergelb",
+      "lime": "Limette",
+      "mint": "Minze",
+      "aqua": "Aquamarin",
+      "sky": "Himmelblau",
+      "periwinkle": "Immergrün",
+      "lilac": "Flieder",
+      "orchid": "Orchidee",
+      "sakura": "Kirschblüte",
+      "rosy": "Rosé",
+      "gradient-sunset": "Sonnenuntergang",
+      "gradient-glow": "Abendrot",
+      "gradient-grape": "Traube",
+      "gradient-ocean": "Ozean",
+      "gradient-forest": "Wald",
+      "gradient-lime": "Limette",
+      "gradient-rainbow": "Regenbogen",
+      "gradient-holo": "Holografisch",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropisch"
     },
     "directories": "Projektverzeichnisse",
     "directoriesHint": "Gilt ab dem nächsten Durchlauf für alle Aufgaben dieses Projekts. Bestehende aufgabenspezifische Verzeichnisse bleiben erhalten.",

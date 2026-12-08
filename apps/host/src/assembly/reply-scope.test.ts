@@ -111,8 +111,12 @@ const REQUIRED_REPLY_CHANNELS = {
   'companion-cloud': [
     'maker:companion-cloud:attachment',
     'maker:companion-cloud:cindy-copies',
+    'maker:companion-cloud:dismiss-notices',
     'maker:companion-cloud:home-choices',
+    'maker:companion-cloud:repair-profile',
     'maker:companion-cloud:state',
+    'maker:companion-cloud:switch-home',
+    'maker:companion-cloud:take-over',
     'maker:companion-cloud:transcript',
   ],
   'ghosts': [
@@ -142,6 +146,18 @@ const REQUIRED_REPLY_CHANNELS = {
     'binding:resolve-session',
     'binding:revoke',
   ],
+  'learn': [
+    'learn:apply',
+    'learn:cancel',
+    'learn:discard',
+    'learn:get-proposal-diff',
+    'learn:list-runs',
+    'learn:start',
+  ],
+  'local-db-records': [
+    'local-db:messages:updateAgentMeta',
+    'local-db:recent-workdirs:remove',
+  ],
   'maker-auxiliary-models': [
     'maker:auxiliary-model-health:dismiss',
     'maker:auxiliary-model-health:get',
@@ -160,6 +176,9 @@ const REQUIRED_REPLY_CHANNELS = {
     'dialogue-workspace:reset',
     'projects-root:choose',
     'projects-root:reset',
+  ],
+  'profile': [
+    'profile:update',
   ],
   'provider-custom': [
     'maker:provider:custom:create',
@@ -212,6 +231,22 @@ test('each ghost projection and focus reply has one scope in the production asse
   }
   assert.equal(scopes('ghosts:reload'), undefined);
   assert.throws(() => createHostReplyScopes(ctx, [...HOST_FAMILY_ASSEMBLY, ghosts]), /two reply scopes/);
+});
+
+test('each Learn channel is claimed only by the Learn family', () => {
+  const scopedFamilies = HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels);
+  const allClaims = [...scopedFamilies, ...HOST_INLINE_REPLY_SCOPES];
+  const channels = HOST_IPC_FAMILIES.learn.map(entry => entry.channel).sort();
+  assert.equal(channels.length, 6);
+  const learn = scopedFamilies.find(entry => entry.family === 'learn')!;
+  assert.deepEqual([...learn.replyChannels!].sort(), channels);
+  for (const channel of channels) {
+    assert.deepEqual(allClaims.filter(claim => claim.replyChannels?.includes(channel)).map(claim => claim.family), ['learn']);
+  }
+  const ctx = testAssemblyContext();
+  assert.throws(() => createHostReplyScopes(ctx, HOST_FAMILY_ASSEMBLY, [{
+    family: 'provider-custom', replyChannels: ['learn:apply'], replyScope: () => () => true,
+  }]), /learn:apply has two reply scopes/);
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {

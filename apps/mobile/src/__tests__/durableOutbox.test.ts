@@ -20,6 +20,7 @@ import {
   isDurableOutboxTimelineAnchor,
   isDurableOutboxUnsent,
   isPendingHostCreation,
+  observeConfirmedCreationCancellation,
   observeDurableOutboxSending,
   shouldDeferPrecreatedWorktreeRecovery,
   type DurableHistoryAnchor,
@@ -2592,6 +2593,10 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     await store.add(message('follow-up', record.item.sessionId));
 
     let cancelCalls = 0;
+    const leave = vi.fn();
+    const other = vi.fn();
+    const unsubscribe = observeConfirmedCreationCancellation(store, record.accountId, record.deviceId, record.item.sessionId, leave);
+    const unsubscribeOther = observeConfirmedCreationCancellation(store, record.accountId, 'other-device', record.item.sessionId, other);
     const delivery = createDurableOutboxDelivery({
       ...deps,
       retryable: isAutoRecoveringRemoteError,
@@ -2619,6 +2624,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     await delivery.run();
     expect(cancelCalls).toBe(2);
     expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
 
     await store.update(store.getSnapshot()[0]!, { state: 'confirming', error: undefined });
     await delivery.run();
@@ -2627,6 +2633,10 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(store.getSnapshot()[0]).toMatchObject({ cleanupOutcome: 'cancelled', item: { clientId: 'follow-up' } });
     await delivery.run();
     expect(store.getSnapshot()).toHaveLength(0);
+    expect(leave).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
+    unsubscribe();
+    unsubscribeOther();
   });
 
   it('device-scoped wake(deviceId) clears backoff only for the recovered device', async () => {

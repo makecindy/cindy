@@ -11,6 +11,7 @@ import type {
 } from '@cindy/maker-core';
 import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
+import type { SessionQueueBlock } from '@cindy/maker-shared/queue';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import {
@@ -83,6 +84,7 @@ export interface SessionRuntimeRouteSource {
 }
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
+  queueBlock?: SessionQueueBlock;
   permissionMode?: PermissionMode;
   runtimeGeneration: number;
   baselineProfile: ToolRuntimeProfile<EngineKind>;
@@ -170,6 +172,7 @@ export interface SessionControlServiceDeps {
   isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
+  readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
   setSessionPermissionMode?(params: { sessionId: string; mode: PermissionMode; beforeMutation?: () => Promise<void> }): Promise<unknown>;
   setSessionRuntime(params: {
@@ -608,6 +611,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         deps.getSessionActivitySnapshot(params.targetSessionId),
         deps.getSessionRuntimeDetails(params.targetSessionId),
       ]);
+      const queueBlock = await deps.readQueueBlock(params.targetSessionId);
       const control = deps.getLiveSession(params.targetSessionId)?.getTurnControlSnapshot();
       const runningWithoutSnapshot = control?.active && control.pendingInteractionCount === 0
         && (activity.source === 'persisted' || activity.source === 'fallback');
@@ -616,6 +620,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         runtime: {
           ...details,
           ...activity,
+          ...(queueBlock && { queueBlock }),
           ...(runningWithoutSnapshot && {
             source: 'live',
             phase: 'running',

@@ -31,6 +31,14 @@ function unavailableModelGroupGuidance(message: string): string | null {
   return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
 }
 
+function companionModelRequiredGuidance(message: string): string | null {
+  const refusal = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  const text = message.trim();
+  return text === refusal || text === `[IPC_ERROR] ${refusal}`
+    ? i18n.t('session.tail.companionModelRequired')
+    : null;
+}
+
 function isRequestContextOverflow(message: string, reason: unknown): boolean {
   return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
     && !isRemoteCompactEncryptedContentError(message, reason);
@@ -54,6 +62,8 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  const companionGuidance = companionModelRequiredGuidance(text);
+  if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);
@@ -113,6 +123,8 @@ export function localizeAgentError(
     retry?: boolean;
   },
 ): string | null {
+  const companionGuidance = companionModelRequiredGuidance(message);
+  if (companionGuidance) return companionGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
