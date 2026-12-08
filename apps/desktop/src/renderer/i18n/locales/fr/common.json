@@ -14833,6 +14833,7 @@
       "unavailableHint": "Indisponible sur cet ordinateur ou cette cible d'exécution. Configurez d'abord sa connexion ou son accès système.",
       "notOnThisComputer": "Non disponible sur cet ordinateur",
       "empty_toolset": "Aucun outil intégré n'est disponible sur cette cible d'exécution.",
+      "mcpLoadFailed": "Impossible de charger la liste des serveurs MCP.",
       "empty_mcp": "Aucun serveur MCP personnalisé n'a été ajouté.",
       "empty_skill": "Aucun skill n'est disponible à la sélection.",
       "inputHandoff": {
