@@ -8,7 +8,7 @@ export interface LocalDirectoryIdentity {
   ino: bigint;
 }
 
-const DARWIN_HFS_TYPE = 17n;
+const DARWIN_HFS_TYPE = 25n;
 const DARWIN_APFS_TYPE = 26n;
 const DARWIN_LOCAL_FILESYSTEMS = new Set([DARWIN_HFS_TYPE, DARWIN_APFS_TYPE]);
 const LINUX_LOCAL_FILESYSTEMS = new Map([
@@ -47,38 +47,63 @@ function linuxDirectoriesAreLocal(directories: readonly LocalDirectoryIdentity[]
   });
 }
 
-function windowsDirectoriesAreLocal(chains: readonly (readonly LocalDirectoryIdentity[])[]): boolean {
-  const driveRoots = new Set<string>();
+type DirectoryChains = readonly (readonly LocalDirectoryIdentity[])[];
+
+function windowsDriveRoots(chains: DirectoryChains) {
+  const roots = new Map<string, bigint>();
   for (const chain of chains) {
     const root = chain.at(-1);
-    if (!root || !/^[A-Za-z]:\\$/.test(root.path) || chain.some(directory => directory.dev !== root.dev)) return false;
-    driveRoots.add(root.path.toUpperCase());
+    if (!root || !/^[A-Za-z]:\\$/.test(root.path) || chain.some(dir => dir.dev !== root.dev)) return null;
+    const drive = root.path.slice(0, 2).toUpperCase();
+    if (roots.has(drive) && roots.get(drive) !== root.dev) return null;
+    roots.set(drive, root.dev);
   }
-  const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = "$ErrorActionPreference = 'Stop'; "
-    + '$roots = ConvertFrom-Json -InputObject $env:CINDY_SSH_PROBE_DRIVES; '
-    + 'foreach ($root in $roots) { '
-    + '$drive = [System.IO.DriveInfo]::new($root); '
-    + "if ($drive.IsReady -and $drive.DriveType -in @('Fixed', 'Removable') -and $drive.DriveFormat -in @('NTFS', 'ReFS')) { 'local' } else { 'unknown' } }";
-  const output = childProcess.execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8', timeout: 5_000, windowsHide: true,
-    env: { ...process.env, CINDY_SSH_PROBE_DRIVES: JSON.stringify([...driveRoots]) },
-  });
-  const results = output.trim().split(/\r?\n/);
-  return results.length === driveRoots.size && results.every(result => result === 'local');
+  return roots.size ? roots : null;
 }
 
-export function directoryChainsAreLocal(
-  chains: readonly (readonly LocalDirectoryIdentity[])[],
-  platform: NodeJS.Platform = process.platform,
-): boolean {
+export async function prepareWindowsVolumeCheck(chains: DirectoryChains) {
+  const roots = windowsDriveRoots(chains);
+  if (!roots) throw new Error('Unverified Windows drive roots');
+  const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = "$ErrorActionPreference = 'Stop'; "
+    + 'foreach ($drive in (ConvertFrom-Json -InputObject $env:CINDY_SSH_PROBE_DRIVES)) { '
+    + '$v = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID=\'$drive\'"; '
+    + "if ($v.DriveType -notin @(2,3) -or $v.FileSystem -notin @('NTFS','ReFS')) { throw 'Unsupported volume' }; "
+    + '"$($v.DeviceID) $($v.VolumeSerialNumber)" }';
+  const output = await new Promise<string>((resolve, reject) => {
+    childProcess.execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', timeout: 5_000, windowsHide: true,
+      env: { ...process.env, CINDY_SSH_PROBE_DRIVES: JSON.stringify([...roots.keys()]) },
+    }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+  const verified = new Map<string, bigint>();
+  for (const line of output.trim().split(/\r?\n/)) {
+    const match = /^([A-Z]:) ([0-9a-f]{4})-?([0-9a-f]{4})$/i.exec(line);
+    if (!match) throw new Error('Unverified Windows volume');
+    const drive = match[1]!.toUpperCase();
+    const serial = BigInt(`0x${match[2]}${match[3]}`);
+    if (serial === 0n || roots.get(drive) !== serial || verified.has(drive)) throw new Error('Unverified volume serial');
+    verified.set(drive, serial);
+  }
+  if (verified.size !== roots.size) throw new Error('Incomplete volume metadata');
+  return (current: DirectoryChains) => {
+    const drives = windowsDriveRoots(current);
+    return drives !== null && [...drives].every(([drive, serial]) => verified.get(drive) === serial);
+  };
+}
+
+export function directoryChainsAreLocal(chains: DirectoryChains, platform: NodeJS.Platform): boolean {
   switch (platform) {
     case 'darwin':
-      return chains.flat().every(directory => DARWIN_LOCAL_FILESYSTEMS.has(fs.statfsSync(directory.path, { bigint: true }).type));
+      return chains.every(chain => chain.every((dir, index) => {
+        if (!DARWIN_LOCAL_FILESYSTEMS.has(fs.statfsSync(dir.path, { bigint: true }).type)) return false;
+        const parent = chain[index + 1];
+        if (!parent || parent.dev === dir.dev) return true;
+        const mount = fs.lstatSync(dir.path, { bigint: true });
+        return mount.isDirectory() && mount.dev === dir.dev && mount.ino === dir.ino;
+      }));
     case 'linux':
       return linuxDirectoriesAreLocal(chains.flat());
-    case 'win32':
-      return windowsDirectoriesAreLocal(chains);
     default:
       return false;
   }

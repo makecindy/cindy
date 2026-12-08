@@ -31,18 +31,11 @@ export function createHostSshPreferences(ports: SshPreferencePorts) {
     };
   };
 
-  const readSnapshot = () => {
-    try {
-      const location = checkSshDirectoryLocation(ports);
-      const snapshot = readSshHostPrefsSnapshot(ports.profileDir, quiet, true);
-      location.assertCurrent();
-      return snapshot;
-    } catch (error) {
-      if (error instanceof SshDirectoryWriteUnavailableError) {
-        throw createIpcError('PRECONDITION_FAILED', 'Cannot verify the SSH preferences location');
-      }
-      throw error;
-    }
+  const readSnapshot = (location: Awaited<ReturnType<typeof checkSshDirectoryLocation>>) => {
+    location.assertCurrent();
+    const snapshot = readSshHostPrefsSnapshot(ports.profileDir, quiet, true);
+    location.assertCurrent();
+    return snapshot;
   };
 
   async function save(id: string, patch: SshHostPrefsPatch, signal: AbortSignal) {
@@ -62,11 +55,10 @@ export function createHostSshPreferences(ports: SshPreferencePorts) {
         assertTarget();
       };
       assertBeforeCommit();
-      const { revision } = readSnapshot();
-      const prefs = await withSshDirectoryWriteLease({
-        ...ports,
-        captureWriteAdmission: () => assertBeforeCommit,
-      }, lease => lease.commitPreferences({ type: 'patch', hostId: id, patch }, quiet, revision));
+      const location = await checkSshDirectoryLocation(ports);
+      assertBeforeCommit();
+      const { revision } = readSnapshot(location);
+      const prefs = await location.withWriteLease(assertBeforeCommit, lease => lease.commitPreferences({ type: 'patch', hostId: id, patch }, quiet, revision));
       saved = prefs[id]!;
     } catch (error) {
       if (isIpcError(error) || signal.aborted) throw error;
@@ -92,7 +84,17 @@ export function createHostSshPreferences(ports: SshPreferencePorts) {
       const assertTarget = await ports.pool.capturePreferenceTarget(id);
       assertOwner();
       assertTarget();
-      return readSnapshot().prefs[id] ?? { autoConnect: false };
+      try {
+        const location = await checkSshDirectoryLocation(ports);
+        assertOwner();
+        assertTarget();
+        return readSnapshot(location).prefs[id] ?? { autoConnect: false };
+      } catch (error) {
+        if (error instanceof SshDirectoryWriteUnavailableError) {
+          throw createIpcError('PRECONDITION_FAILED', 'Cannot verify the SSH preferences location');
+        }
+        throw error;
+      }
     },
     async setAutoConnect(id: string, autoConnect: boolean, signal: AbortSignal) {
       const saved = await save(id, { autoConnect }, signal);

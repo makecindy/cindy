@@ -74,6 +74,7 @@ async function fixture(t: TestContext) {
   let held = false;
   let authorization: object | null = {};
   let launchGeneration = 0;
+  let locationChecks = 0;
   let connection = {};
   let onRequestAbort: (() => void) | undefined;
   let beforeReply: (() => Promise<void>) | undefined;
@@ -117,6 +118,7 @@ async function fixture(t: TestContext) {
   const { route, read } = createClosedSshPreferencesRoute(testAssemblyContext(), {
     ...identityPorts, pool, homeDir, authorization: () => authorization,
     captureLaunchFence() {
+      locationChecks++;
       const generation = launchGeneration;
       return { stateDir, profileDirs: [], assertCurrent() {
         if (generation !== launchGeneration) throw createIpcError('PRECONDITION_FAILED', 'SSH writer lease changed');
@@ -224,6 +226,7 @@ async function fixture(t: TestContext) {
         return accept(prefs.one?.agentProxy);
       };
     },
+    locationChecks: () => locationChecks,
     counts() { return { commits, requests, dials, prompts, readsInProxy, writesInProxy }; },
   };
 }
@@ -239,9 +242,11 @@ test('SSH preferences: older writer, cold Host read, single-field edits and olde
   const bytes = f.raw();
   assert.deepEqual(await f.read('one'), { displayName: 'Old label', autoConnect: false, agentProxy: legacyProxy });
   assert.equal(f.raw(), bytes);
+  assert.equal(f.locationChecks(), 1);
   assert.deepEqual(await f.mutate(UPDATE_SSH_PREFERENCES, { displayName: 'New label' }), {
     displayName: 'New label', autoConnect: false, agentProxy: legacyProxy,
   });
+  assert.equal(f.locationChecks(), 2);
   assert.deepEqual(f.desktopRead().one, { displayName: 'New label', autoConnect: false, agentProxy: legacyProxy });
   assert.deepEqual(await f.mutate(SET_SSH_AUTO_CONNECT, { autoConnect: true }), { ok: true, autoConnect: true });
   const env = { enabled: true, mode: 'env', proxyUrl: 'http://127.0.0.1:8888' };
