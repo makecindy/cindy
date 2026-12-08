@@ -12,6 +12,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useDialogExit } from '@/hooks/useDialogExit';
@@ -120,7 +121,9 @@ function ReceiptFiles({
   remote: boolean;
 }) {
   const { t } = useTranslation();
+  const [preview, setPreview] = useState<{ path: string; name?: string } | null>(null);
   return (
+    <>
     <ul className="mt-1 flex flex-col">
       {items.map((file) => (
         <li key={file.path}>
@@ -132,9 +135,7 @@ function ReceiptFiles({
             <button
               type="button"
               className="min-h-8 w-full truncate rounded-lg px-1 text-left text-sm text-[var(--text-primary)] hover:bg-titlebar-button-hover"
-              onClick={() => {
-                void window.electronAPI.openPath(file.path);
-              }}
+              onClick={() => setPreview({ path: file.path, name: file.name })}
             >
               {file.name || file.path}
             </button>
@@ -147,6 +148,14 @@ function ReceiptFiles({
         </li>
       )}
     </ul>
+    {preview && (
+      <TextLightbox
+        filePath={preview.path}
+        fileName={preview.name}
+        onClose={() => setPreview(null)}
+      />
+    )}
+    </>
   );
 }
 
