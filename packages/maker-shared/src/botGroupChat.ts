@@ -42,6 +42,21 @@ export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
   'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
 ] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
+export const BOT_GROUP_PICTURE_AVATAR_KIND = 'image';
+
+export function botGroupPictureUrl(value: unknown): string | null {
+  return typeof value === 'string' && value.startsWith('https://') ? value : null;
+}
+
+export function botGroupPictureAvatar(name: string, url: string | null | undefined) {
+  const picture = botGroupPictureUrl(url);
+  return picture ? { kind: BOT_GROUP_PICTURE_AVATAR_KIND, value: picture, fallbackText: Array.from(name.trim())[0] ?? '' } : undefined;
+}
+
+export function botGroupPictureFromAvatar(avatar: { kind: string; value: string } | undefined): string | null {
+  return avatar?.kind === BOT_GROUP_PICTURE_AVATAR_KIND ? botGroupPictureUrl(avatar.value) : null;
+}
+
 export function isBotGroupCapabilityNoticeCode(value: unknown): value is BotGroupCapabilityNoticeCode {
   return BOT_GROUP_CAPABILITY_NOTICE_CODES.some(code => code === value);
 }
@@ -266,6 +281,7 @@ export interface BotGroupMessageView {
   mentions: BotGroupMention;
   noticeCode: BotGroupNoticeCode | null;
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
+  failureSourceMessageId?: string;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
   runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
@@ -943,6 +959,8 @@ export interface BotGroupSummary {
   supportsOwnBotRemoval?: boolean;
   supportsListRemoval?: boolean;
   supportsMemberAvatar?: boolean;
+  supportsGroupAvatar?: boolean;
+  avatarUrl?: string | null;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
   assistantSelfDeviceId?: string | null;
@@ -1000,6 +1018,7 @@ export interface BotGroupDetail extends BotGroupSummary {
   messages: BotGroupMessageView[];
   supportsMessageReaders?: boolean;
   executionFailures?: BotGroupExecutionFailureView[];
+  latestFailureAt?: number;
   threadShareUpdates?: Record<string, BotGroupThreadShareView>;
   threadShareVersion?: number;
   hasMoreBefore: boolean;
@@ -1241,6 +1260,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
   supportsGroupExecution?: boolean;
   supportsReadReceipts?: boolean;
+  supportsFailureNoticeRead?: boolean;
   supportsLocalReadSync?: boolean;
   supportsPersonalMask?: boolean;
   supportsAttachments?: boolean;
@@ -1394,13 +1414,14 @@ export interface ChatInvitePreview {
   publicAddress?: string;
 }
 export type ChatGroupAction =
-  | { type: 'read'; messageId: string; conversationKind?: 'direct' }
+  | { type: 'read'; messageId: string; readSeq?: string; conversationKind?: 'direct'; failureReadAt?: number }
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
+  | { type: 'groupAvatar'; avatar: { type: 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member' }
   | { type: 'transfer'; actorId: string }
   | { type: 'botAccess'; actorId: string; access: 'none' | 'chat' | 'tools'; expectedRevision: number }
@@ -1409,6 +1430,7 @@ export type ChatGroupAction =
   | { type: 'archive'; archived: boolean; expectedRevision: number }
   | { type: 'retryAttachment'; mediaId: string; name?: string };
 export interface ChatServerApi {
+  hiddenGroups?(action: import('./chatConversationList.js').HiddenChatGroupsAction): Promise<ChatServerResult<{ groups: import('./chatConversationList.js').HiddenChatGroup[] }>>;
   mask?(input: { groupId: string; action?: ChatMaskAction; operationId?: string }): Promise<ChatServerResult<{ state: ChatMaskState }>>;
   mentions?(input: { groupId: string; history?: boolean; before?: string; readIds?: string[]; operationId?: string; originalId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean; original?: ChatMaskOriginal }>>;
   manage(input: { groupId: string; action: ChatGroupAction }): Promise<ChatServerResult<{ listState?: { conversationId: string; hidden: boolean; revision: number } }>>;

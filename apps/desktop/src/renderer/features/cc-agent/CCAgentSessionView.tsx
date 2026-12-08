@@ -1796,7 +1796,7 @@ function CCAgentSessionContent({
       wd,
       {
         contextReady: !!session,
-        skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
+        skipAgentSkills: isRemoteSession,
         ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
         sessionId: session?.id,
       },
@@ -1881,6 +1881,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    inputNotDispatched,
     worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
@@ -3223,7 +3224,7 @@ function CCAgentSessionContent({
         agentKind,
         session?.workingDir,
         {
-          skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
+          skipAgentSkills: isRemoteSession,
           ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId: session?.id,
           ...(forceReload ? { forceReload } : {}),
@@ -6225,6 +6226,7 @@ function CCAgentSessionContent({
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
+                inputNotDispatched={inputNotDispatched}
                 onRetry={handleRetry}
                 getRecoveryClientId={getCurrentRecoveryClientId}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}

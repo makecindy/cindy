@@ -65,6 +65,15 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedModelGroup?: { type: 'route'; id: string } | null`（仅本机自定义路由，排除 `src:` / `auto:` 与跨机路由；缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）与 `selectedPluginEngine?: { providerId: string; modelId: string; effort?: string; deviceId?: string } | null`（缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）。
 - `maker:apply-new-maker-draft-pref` 追加可选 `modelGroup?: { type: 'route'; id: string } | null`（仅 `active: true` 且无 `taskProviderId` 时有效，支持独立写入 `{ active: true, modelGroup }` 或随内置选模一并清除 `modelGroup: null`），并支持 `agent: 'acp'` 写穿插件引擎默认（需 `active: true`、无 `taskProviderId` 且合法 `acp-plugin:` `providerId` + `modelId`，可选 `effort` / `deviceId`）。旧主机忽略未知字段或以 `INVALID_PARAMS` 拒绝新载荷；桌面控制端保留当前草稿选择，手机端保留原有按设备持久化的模型组兜底。Desktop 与 Node Host 均已接入，自建中转经原通道透传。
 
+## 跨电脑新建任务以任务所在电脑的默认模型为准（含其他设备上的模型）
+
+- `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedAgentDevice?: { deviceId: string; providerId: string | null; model: string; effort: string; fastMode: boolean | 'ultrafast' }`：被控端新建任务的默认模型运行在另一台 Agent 设备（供应商分享或其他电脑）上时，只随该模型所属引擎的 vendor 槽返回；默认模型在被控端本机、属于插件引擎或设备 ID 不合法时缺省。推理强度与快速模式优先取被控端对该设备、该模型记住的调节值，否则沿用默认路由自带的值。
+- 默认模型运行在另一台 Agent 设备上时，`selectedAgentKind` 回报该模型所属引擎（此前此情形下缺省，控制端不会跟随引擎）。
+- 新桌面控制端收到该字段后，只在跨电脑草稿尚未指定 Agent 设备、且自己能读到这台设备时，让草稿跟随到同一台 Agent 设备，并把被控端的这个模型作为草稿默认；被控端默认改回本机时撤掉自己跟随上去的设备，用户另行选择模型或 Agent 设备后不再跟随。
+- Desktop 在 `maker:get-capabilities` 追加申报可选布尔位 `supportsNewMakerAgentDevicePref: true`。新桌面控制端只有收到真值，才在 `maker:apply-new-maker-draft-pref` 上追加可选的 `agentDeviceId?: string`（合法的 Agent 设备 ID）与 `agentDeviceName?: string`（不超过 256 字符），要求 `agent` 为内置引擎且没有 `taskProviderId`：`active: true` 且 `markModelChoice` 不为 `false` 时，被控端把这个模型记成自己的新建任务默认，效果与在本机手动选择它一致，因此本机之后新建任务也用它；只调档的写回只更新被控端对这台设备、这个模型的推理强度与快速模式记忆。被控端不接受时以 `INVALID_PARAMS` 拒绝，控制端忽略该失败。
+- 跨电脑草稿里选了其他 Agent 设备上的模型、已有任务里切换到其他 Agent 设备上的模型或在同一台 Agent 设备上换模型，都按上一条写回任务所在电脑；在已有任务里改回任务所在电脑自己的模型时沿用内置选模写回并带 `selectDraftAgent`，被控端据此清掉其他设备上的默认。本机任务里做同样的切换时直接记进本机新建草稿。
+- 旧控制端不发送 `agentDeviceId`；旧被控端缺省 `selectedAgentDevice`，也不申报 `supportsNewMakerAgentDevicePref`，新控制端对它的行为不变，并保持不写回其他 Agent 设备上的模型。Node Host 没有草稿，不返回 `selectedAgentDevice`、不申报该能力位，并以 `INVALID_PARAMS` 拒绝带 `agentDeviceId` 的写入。手机端忽略这些字段。不新增通道或往返。
+
 ## 远控 Lead 的 Worker 项目选择
 
 - Desktop 在 `maker:get-capabilities` 申报可选布尔位 `supportsOrcaWorkerProject: true`。新桌面控制端只有收到真值才提供现有 Lead 的 Worker 项目选择；SSH、共享任务访客、未解析归属、分离侧栏与草稿不提供。Node Host 不申报；旧桌面和手机忽略该字段，原有运行设备及目录设置照旧。

@@ -152,13 +152,20 @@ describe('display math adaptive fit helpers', () => {
 });
 
 describe('buildMathWebViewHtml — 主题色净化', () => {
-  it('合法 hex / rgba 原样使用', () => {
+  it('合法 hex / rgba / transparent 原样使用', () => {
     const html = buildMathWebViewHtml('x', {
       background: '#1f1f1e',
       textPrimary: 'rgba(212, 212, 212, 0.9)',
     });
     expect(html).toContain('background: #1f1f1e');
     expect(html).toContain('rgba(212, 212, 212, 0.9)');
+
+    const transparentHtml = buildMathWebViewHtml('x', {
+      background: 'transparent',
+      textPrimary: '#ededed',
+    });
+    expect(transparentHtml).toContain('background: transparent');
+    expect(transparentHtml).not.toContain('background: #F9F9F6');
   });
 
   it('非法颜色值(注入尝试)回退默认,不进 CSS/JS', () => {

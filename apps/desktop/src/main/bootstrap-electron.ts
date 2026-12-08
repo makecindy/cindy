@@ -2016,9 +2016,10 @@ function installHostClientMode(): boolean {
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
     onGitWatchStream: gitWatchClient.update,
-    beforeEvents: async (signal) => {
+    beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
-      const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2082,6 +2083,10 @@ function installHostClientMode(): boolean {
       }
       if (channel === 'skillhub:install-progress') {
         skillInstallProgress.forward(payload, ownerStamp);
+        return;
+      }
+      if (channel === 'learn:event') {
+        if (!authManager.getAuthState().ownerBoundaryPending) deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {

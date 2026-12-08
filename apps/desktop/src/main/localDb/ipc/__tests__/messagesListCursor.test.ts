@@ -354,6 +354,21 @@ describe('local-db:messages:list cursor', () => {
     sqlite.close();
   });
 
+  it('does not let metadata IPC mint opening provenance or keep it after a window edit', async () => {
+    const sqlite = createDb();
+    const botOpening = { botId: 'bot-1', invitationId: 'inv-1', text: 'Hi' };
+    insertCostMessage(sqlite, { id: 'opening', role: 'assistant', createdAt: 1000, agentMeta: { botOpening } });
+    insertCostMessage(sqlite, { id: 'response', role: 'assistant', createdAt: 1001 });
+    registerMessageIpc();
+    const update = h.handlers.get('local-db:messages:updateAgentMeta')!;
+    for (const id of ['opening', 'response']) {
+      await update({}, 's1', id, { botOpening, botStarterOptions: ['Start'] });
+      const row = sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').get(id) as { agent_meta: string };
+      expect(JSON.parse(row.agent_meta)).toEqual({ botStarterOptions: ['Start'] });
+    }
+    sqlite.close();
+  });
+
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {
     const sqlite = createDb();
     try {
@@ -519,13 +534,14 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it('strips caller authorization before the IPC create transaction', async () => {
+  it.each(['user', 'assistant'])('strips caller authorization and opening provenance before IPC creates a %s row', async role => {
     const sqlite = createDb();
     registerMessageIpc();
     h.tx.mockRejectedValueOnce(new Error('capture insert boundary'));
     await expect(h.handlers.get('local-db:messages:create')!({}, 's1', {
-      clientId: 'forged', role: 'user', content: 'Send now.',
-      agentMeta: { autoReviewUserText: 'Send now.', delivery: 'turn' },
+      clientId: 'bot-opening:forged', role, content: 'Send now.',
+      agentMeta: { autoReviewUserText: 'Send now.', delivery: 'turn',
+        botOpening: { botId: 'bot-1', invitationId: 'forged', text: 'Send now.' } },
     })).rejects.toThrow('capture insert boundary');
     expect(h.tx).toHaveBeenCalledWith('message.insert', expect.objectContaining({
       agentMeta: JSON.stringify({ delivery: 'turn' }),

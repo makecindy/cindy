@@ -135,6 +135,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const shownGroup = useMemo(() => Object.keys(roles).length ? { ...group, members: group.members.map(m => m.actorId && roles[m.actorId] ? { ...m, role: roles[m.actorId] } : m) } : group, [group, roles]);
   const [nickname, setNickname] = useState(me?.nickname ?? '');
   const [editingProfile, setEditingProfile] = useState(false);
+  const [editingPicture, setEditingPicture] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
@@ -209,6 +210,22 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       refreshBotGroups();
     },
   }), [group.id, me?.actorId, me?.name, me?.groupAvatar, me?.defaultAvatarUrl, t]);
+  const pictureOpenChange = useCallback((open: boolean) => setEditingPicture(open), []);
+  const pictureEditor = useMemo(() => ({
+    title: t(key('groupPicture')),
+    hint: t(key('groupPictureHint')),
+    saveLabel: t(key('save')),
+    placeholder: <BotGroupSidebarAvatar members={group.members} />,
+    getState: async () => ({ name: group.name, avatarUrl: group.avatarUrl ?? null, defaultAvatarUrl: null }),
+    save: async (avatar: Parameters<Window['electronAPI']['profileUpdate']>[0]['avatar']) => {
+      if (avatar.type === 'keep') return;
+      const generation = getDataOwnerGeneration();
+      const result = await api().manage({ groupId: group.id, action: { type: 'groupAvatar', avatar } });
+      if (!mounted.current || !isDataOwnerGenerationCurrent(generation)) throw new Error('OWNER_CHANGED');
+      if (!result.ok) throw new Error(result.errorCode);
+      refreshBotGroups();
+    },
+  }), [group.id, group.name, group.avatarUrl, group.members, t]);
   async function updateWorkSettings(input: { projectDir?: string | null; repository?: string | null }) {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true); setError(''); setProjectNotice('');
@@ -430,7 +447,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     </>;
   } else {
     body = <>
-      <Hero group={group} name={shown.name} me={me} invite={!dissolved && !group.archived && !!me?.actorId} />
+      <Hero group={group} name={shown.name} me={me} invite={!dissolved && !group.archived && !!me?.actorId}
+        onEditPicture={manager && !group.archived && group.supportsGroupAvatar === true ? () => setEditingPicture(true) : undefined} />
       <SegmentedControl role="tablist" fullWidth value={tab} aria-label={t('bots.groupChat.settings.title')} onValueChange={setTab}
         options={[
           { value: 'settings', label: t(key('tabSettings')), id: 'chat-group-tab-settings', 'aria-controls': 'chat-group-tabpanel' },
@@ -523,14 +541,22 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     </div>
     {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--border-default)] px-5 py-3">{footer}</div>}
     <ProfileEditDialog key={group.id} open={editingProfile} onOpenChange={profileOpenChange} avatarEditor={avatarEditor} />
+    <ProfileEditDialog key={`${group.id}:picture`} open={editingPicture} onOpenChange={pictureOpenChange} avatarEditor={pictureEditor} />
   </div>;
 }
 
-function Hero({ group, name, me, invite }: { group: BotGroupSummary; name: string; me?: BotGroupMemberView; invite: boolean }) {
+function Hero({ group, name, me, invite, onEditPicture }: { group: BotGroupSummary; name: string; me?: BotGroupMemberView; invite: boolean; onEditPicture?: () => void }) {
   const { t } = useTranslation();
   const role = me?.role === 'owner' ? t(key('youAreOwner')) : me?.role === 'admin' ? t(key('youAreAdmin')) : null;
+  const picture = <BotGroupSidebarAvatar members={group.members} group={group} compact />;
   return <div className="flex items-center gap-3">
-    <BotGroupSidebarAvatar members={group.members} compact />
+    {onEditPicture
+      ? <button type="button" aria-label={t(key('changeGroupPicture'))} title={t(key('changeGroupPicture'))} onClick={onEditPicture}
+        className="group/picture relative flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)]">
+        {picture}
+        <span aria-hidden className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] transition-colors group-hover/picture:text-[var(--text-primary)]"><Camera size={10} /></span>
+      </button>
+      : picture}
     <div className="min-w-0 flex-1">
       <p className="flex flex-wrap items-center gap-1.5 text-16 font-medium leading-[1.375] text-[var(--text-primary)] [overflow-wrap:anywhere]">
         <span>{name}</span>
