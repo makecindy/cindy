@@ -14912,6 +14912,30 @@
         "backupFailed": "原資料備份未成，更正未用。請查磁碟餘量後再試。",
         "saveFailed": "夥伴未恢復，所改仍存於此，請稍後再試。",
         "reload": "重新讀取"
+      },
+      "sync": {
+        "label": "雲端同步",
+        "onHint": "對話、資料、記憶皆存一份於雲端，易機或此機離線亦可續之",
+        "offHint": "唯行於此機，對話與資料不經雲端",
+        "clearing": "唯行於此機 · 方刪雲端所存…",
+        "cleared": "唯行於此機 · 雲端所存已刪",
+        "clearAction": "刪雲端所存",
+        "offTitle": "閉「{{name}}」之雲端同步乎？",
+        "offDescription": "自此 {{name}} 唯行於此機，對話、資料、記憶、技能皆不復上傳；他器以裝置互聯尋之。",
+        "offDescriptionClear": "自此 {{name}} 唯行於此機，對話、資料、記憶、技能皆不復上傳；他器以裝置互聯尋之。訊息附件，待伺服器能之乃盡刪。",
+        "offLimits": "閉時，{{name}} 不得入群聊，亦不得易主機；此機離線，他器不見之。",
+        "offClear": "並刪雲端已存之對話與資料",
+        "offConfirm": "閉同步",
+        "onTitle": "啟「{{name}}」之雲端同步乎？",
+        "onDescription": "資料、記憶、技能復上傳；唯啟後之新對話同步於雲端。",
+        "onConfirm": "啟同步",
+        "clearTitle": "刪「{{name}}」於雲端所存乎？",
+        "clearDescription": "將刪雲端所存之對話、資料、記憶、技能，此機之錄不改。訊息附件，待伺服器能之乃盡刪。",
+        "clearConfirm": "刪",
+        "notHere": "唯於 {{name}} 所行之機可改雲端同步",
+        "offline": "雲端不通，請少頃再試",
+        "stillClearing": "雲端所存方刪，刪畢乃啟同步",
+        "failed": "未能改 {{name}} 之雲端同步，請少頃再試"
       }
     },
     "market": {

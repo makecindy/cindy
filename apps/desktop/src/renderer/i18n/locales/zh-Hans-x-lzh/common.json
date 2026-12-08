@@ -14912,6 +14912,30 @@
         "backupFailed": "原资料备份未成，更正未用。请查磁盘余量后再试。",
         "saveFailed": "伙伴未恢复，所改仍存于此，请稍后再试。",
         "reload": "重新读取"
+      },
+      "sync": {
+        "label": "云端同步",
+        "onHint": "对话、资料、记忆皆存一份于云端，易机或此机离线亦可续之",
+        "offHint": "唯行于此机，对话与资料不经云端",
+        "clearing": "唯行于此机 · 方删云端所存…",
+        "cleared": "唯行于此机 · 云端所存已删",
+        "clearAction": "删云端所存",
+        "offTitle": "闭「{{name}}」之云端同步乎？",
+        "offDescription": "自此 {{name}} 唯行于此机，对话、资料、记忆、技能皆不复上传；他器以设备互联寻之。",
+        "offDescriptionClear": "自此 {{name}} 唯行于此机，对话、资料、记忆、技能皆不复上传；他器以设备互联寻之。消息附件，待服务器能之乃尽删。",
+        "offLimits": "闭时，{{name}} 不得入群聊，亦不得易主机；此机离线，他器不见之。",
+        "offClear": "并删云端已存之对话与资料",
+        "offConfirm": "闭同步",
+        "onTitle": "启「{{name}}」之云端同步乎？",
+        "onDescription": "资料、记忆、技能复上传；唯启后之新对话同步于云端。",
+        "onConfirm": "启同步",
+        "clearTitle": "删「{{name}}」于云端所存乎？",
+        "clearDescription": "将删云端所存之对话、资料、记忆、技能，此机之录不改。消息附件，待服务器能之乃尽删。",
+        "clearConfirm": "删",
+        "notHere": "唯于 {{name}} 所行之机可改云端同步",
+        "offline": "云端不通，请少顷再试",
+        "stillClearing": "云端所存方删，删毕乃启同步",
+        "failed": "未能改 {{name}} 之云端同步，请少顷再试"
       }
     },
     "market": {
