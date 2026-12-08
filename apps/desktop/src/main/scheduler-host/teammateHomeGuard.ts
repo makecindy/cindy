@@ -70,5 +70,6 @@ export function withTeammateHomeGuard(runner: ScheduleRunner, demotedBotIds: () 
     };
   }
   if (runner.releaseResidentExecutor) guarded.releaseResidentExecutor = input => runner.releaseResidentExecutor!(input);
+  if (runner.refreshResidentSchedule) guarded.refreshResidentSchedule = schedule => runner.refreshResidentSchedule!(schedule);
   return guarded;
 }

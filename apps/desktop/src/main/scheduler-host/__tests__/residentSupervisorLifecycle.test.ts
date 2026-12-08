@@ -494,6 +494,18 @@ describe('ResidentSupervisor lifecycle', () => {
     await expect(options.handleCall('notify', { title: 'late' })).rejects.toThrow(/事件已取消或结束/);
   });
 
+  it('rejects capability calls once the executor is stopping', async () => {
+    const { supervisor, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    await expect(options.handleCall('notify', { title: 'serving' })).resolves.toBeNull();
+
+    supervisor.noteExternalTermination(fakes[0]!.executor.pid!);
+
+    await expect(options.handleCall('notify', { title: 'during stop' })).rejects.toThrow(/执行体正在停止/);
+  });
+
   it('refreshes schedule metadata for capability calls without restarting', async () => {
     const names: string[] = [];
     const { supervisor, fakes } = harness({

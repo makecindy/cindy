@@ -57,3 +57,13 @@ it('does not start or keep a resident executor for a teammate that lives elsewhe
   await guarded.ensureResidentExecutor!(input(project('bot_mia')));
   expect(runner.ensureResidentExecutor).toHaveBeenCalledTimes(2);
 });
+
+it('forwards resident metadata refreshes to the wrapped runner', () => {
+  const refreshed = vi.fn();
+  const guard = withTeammateHomeGuard({ fire: vi.fn(), refreshResidentSchedule: refreshed }, () => []);
+  const next = { ...schedule('/w'), name: 'renamed' } as Schedule;
+
+  guard.refreshResidentSchedule!(next);
+
+  expect(refreshed).toHaveBeenCalledWith(next);
+});

@@ -610,6 +610,9 @@ export class ResidentSupervisor {
         heartbeatIntervalMs: inst.config.heartbeatIntervalMs,
         handleCall: (method, params) => {
           if (!stillCurrent()) return Promise.reject(codeError('STALE_GENERATION', '执行体代次已失效'));
+          if (inst.stopping) {
+            return Promise.reject(codeError('EVENT_FINISHED', '执行体正在停止，不能继续调用能力'));
+          }
           if (inst.eventCancelled) {
             return Promise.reject(codeError('EVENT_FINISHED', '事件已取消或结束，不能继续调用能力'));
           }

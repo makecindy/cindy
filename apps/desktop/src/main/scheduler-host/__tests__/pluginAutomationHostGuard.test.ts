@@ -121,3 +121,13 @@ it('gates the resident executor behind the same host check as fire', async () =>
   expect(started).toHaveBeenCalledTimes(2);
   expect(released).toHaveBeenCalledTimes(2);
 });
+
+it('forwards resident metadata refreshes to the wrapped runner', () => {
+  const refreshed = vi.fn();
+  const guard = withPluginAutomationHost({ fire: vi.fn(), refreshResidentSchedule: refreshed });
+  const next = { ...schedule, name: 'renamed' } as Schedule;
+
+  guard.refreshResidentSchedule!(next);
+
+  expect(refreshed).toHaveBeenCalledWith(next);
+});
