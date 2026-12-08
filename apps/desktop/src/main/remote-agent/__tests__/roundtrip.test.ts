@@ -64,7 +64,10 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../../maker-ipc/orcaSessionStartOptions';
 import { createGroupFastPolicyStore } from '../../provider-group/fastPolicyStore';
 import { sharedTurnReceipt } from '../sharedTurnValue.js';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../shared/providerShareCredentialConsent';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
@@ -1483,6 +1486,103 @@ describe('remote agent round trip', () => {
       expect(localConfirmations).toBe(8);
       await openRunClose(full, 'share:b');
       expect(localConfirmations).toBe(9);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it('trusts a shared provider directly from the credential prompt and resumes confirming once untrusted', async () => {
+    const env = path.join(project, '.env');
+    const envLocal = path.join(project, '.env.local');
+    fs.writeFileSync(env, 'SECRET=1');
+    fs.writeFileSync(envLocal, 'SECRET=2');
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input, [env, envLocal]),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    let trusted = false;
+    const trustCalls: number[] = [];
+    const depsFor = () => ({
+      ...makeDeps(host),
+      credentialConsent: {
+        description: (ownerName?: string) => (ownerName ? `Shared by ${ownerName}.` : 'Shared.'),
+        skip: () => trusted,
+        trustInfo: () => ({ ownerName: 'Li Yi', providerLabel: 'Antigravity' }),
+        trust: async () => {
+          trustCalls.push(trustCalls.length + 1);
+          trusted = true;
+        },
+        grant: credentialGrantFor('trust-task', 'share:a'),
+      },
+    });
+    const runTask = async (
+      sessionId: string,
+      decide: (request: InteractionRequest) => InteractionDecision,
+    ) => {
+      const seen: InteractionRequest[] = [];
+      const outputs: string[] = [];
+      const handle = await startRemoteAgentSession('pi', {
+        sessionId,
+        workingDir: project,
+        model: 'spark/qwen',
+        providerId: 'spark',
+        permissionMode: 'bypassPermissions',
+      }, depsFor());
+      try {
+        handle.setInteractionResolver(async (request) => {
+          if (request.kind === 'permission'
+            && request.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
+            seen.push(request);
+          }
+          return decide(request);
+        });
+        const reader = (async () => {
+          for await (const event of handle.events()) {
+            if (event.type === 'text') {
+              const text = (event.data as { text?: unknown } | null)?.text;
+              if (typeof text === 'string') outputs.push(text);
+            }
+            if (event.type === 'done') return;
+          }
+        })();
+        await handle.send({ type: 'user', content: 'read credentials' });
+        await reader;
+        return { seen, outputs };
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    };
+    try {
+      const first = await runTask('trust-task', () => ({
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      }));
+      expect(trustCalls).toEqual([1]);
+      expect(first.seen).toHaveLength(1);
+      expect(first.seen[0]).toMatchObject({
+        description: 'Shared by Li Yi.',
+        metadata: {
+          hostOwnedConfirmation: 'shared_provider_credential',
+          sharedProviderOwnerName: 'Li Yi',
+          sharedProviderLabel: 'Antigravity',
+        },
+        suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      });
+      expect(first.outputs).toEqual(['credential:200', 'credential:200']);
+
+      const second = await runTask('trust-task-2', () => ({ kind: 'permission', behavior: 'deny' }));
+      expect(second.seen).toHaveLength(0);
+      expect(second.outputs).toEqual(['credential:200', 'credential:200']);
+
+      trusted = false;
+      const third = await runTask('trust-task', () => ({ kind: 'permission', behavior: 'deny' }));
+      expect(third.seen).toHaveLength(2);
+      expect(third.outputs).toEqual(['credential:403', 'credential:403']);
     } finally {
       host.dispose();
     }

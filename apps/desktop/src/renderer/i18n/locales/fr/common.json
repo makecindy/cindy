@@ -17583,7 +17583,13 @@
       "saveEdit": "Enregistrer le texte"
     },
     "sharedProviderCredential": {
-      "description": "Cette tâche utilise un fournisseur partagé : ce que l'Agent lit transite donc par l'ordinateur de la personne qui partage ou par un autre ordinateur qu'elle a désigné. Cette étape peut impliquer des identifiants (comme des clés ou un .env) et nécessite votre confirmation. « Toujours autoriser pour cette session » ignore les confirmations d'identifiants de fournisseur partagé suivantes dans cette tâche. Changer son mode d'autorisation ou le mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation."
+      "description": "Cette tâche utilise un fournisseur partagé : ce que l'Agent lit transite donc par l'ordinateur de la personne qui partage ou par un autre ordinateur qu'elle a désigné. Cette étape peut impliquer des identifiants (comme des clés ou un .env) et nécessite votre confirmation. « Toujours autoriser pour cette session » ignore les confirmations d'identifiants de fournisseur partagé suivantes dans cette tâche. Changer son mode d'autorisation ou le mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
+      "descriptionWithOwner": "Cette tâche utilise un fournisseur partagé par {{name}} : ce que l’Agent lit transite donc par son ordinateur ou un autre ordinateur qu’il désigne. Cette étape peut impliquer des identifiants (comme des clés ou un .env) et nécessite votre confirmation.",
+      "sessionApprovalHint": "Ignore les confirmations d’identifiants suivantes dans cette tâche. Changer de mode d’autorisation ou de mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
+      "trustHint": "Faire confiance à {{name}} pour ne plus demander à chaque fois",
+      "trustHintWithProvider": "Faire confiance à {{name}} ({{provider}}) pour ne plus demander à chaque fois",
+      "trustScope": "S’applique uniquement à ce partage sur cet ordinateur. Modifiable à tout moment dans Paramètres → Fournisseurs.",
+      "trustAction": "Faire confiance et autoriser"
     },
     "mediaDownload": {
       "title": "Télécharger le média généré ?",

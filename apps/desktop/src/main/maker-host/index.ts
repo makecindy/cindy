@@ -180,7 +180,12 @@ import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
 import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../device-link/providerShareCrossRegion.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
-import { parseProviderShareAgentDeviceId, skipsReceivedShareCredentialConsent } from '../device-link/providerShareGuest.js';
+import {
+  parseProviderShareAgentDeviceId,
+  receivedShareCredentialTrustInfo,
+  skipsReceivedShareCredentialConsent,
+  trustReceivedShareCredentialConsent,
+} from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
@@ -2212,8 +2217,12 @@ export function getMaker(): Maker {
         groupSwitch: getProviderGroupGuestSwitch(),
         isSharedProviderDevice: (deviceId) => parseProviderShareAgentDeviceId(deviceId) !== null,
         webFetch: guardedOutboundFetch,
-        sharedProviderCredentialNotice: () => t('newChat.sharedProviderCredential.description'),
+        sharedProviderCredentialNotice: (ownerName) => ownerName
+          ? t('newChat.sharedProviderCredential.descriptionWithOwner').replaceAll('{{name}}', ownerName)
+          : t('newChat.sharedProviderCredential.description'),
         skipSharedProviderCredentialConsent: skipsReceivedShareCredentialConsent,
+        sharedProviderCredentialTrustInfo: receivedShareCredentialTrustInfo,
+        trustSharedProviderCredentialConsent: trustReceivedShareCredentialConsent,
         logger: desktopMakerLogger,
       }),
       makerMemory: makerMemoryManager,

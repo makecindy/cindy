@@ -17583,7 +17583,13 @@
       "saveEdit": "Guardar texto"
     },
     "sharedProviderCredential": {
-      "description": "Esta tarea usa un proveedor compartido, por lo que lo que lee el Agent pasa por la computadora de quien lo comparte o por otra computadora que esa persona disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación. «Permitir siempre durante esta sesión» omite las siguientes confirmaciones de credenciales del proveedor compartido en esta tarea. Si cambias su modo de permisos o el modo Plan, o sales de Cindy, se volverá a solicitar confirmación."
+      "description": "Esta tarea usa un proveedor compartido, por lo que lo que lee el Agent pasa por la computadora de quien lo comparte o por otra computadora que esa persona disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación. «Permitir siempre durante esta sesión» omite las siguientes confirmaciones de credenciales del proveedor compartido en esta tarea. Si cambias su modo de permisos o el modo Plan, o sales de Cindy, se volverá a solicitar confirmación.",
+      "descriptionWithOwner": "Esta tarea usa un proveedor compartido por {{name}}, por lo que lo que lee el Agent pasa por su computadora o por otra computadora que disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación.",
+      "sessionApprovalHint": "Omite futuras confirmaciones de credenciales en esta tarea. Si cambias el modo de permisos o el modo Plan, o sales de Cindy, se volverá a pedir confirmación.",
+      "trustHint": "Confiar en {{name}} para no preguntar cada vez",
+      "trustHintWithProvider": "Confiar en {{name}} ({{provider}}) para no preguntar cada vez",
+      "trustScope": "Solo se aplica a este recurso compartido en esta computadora. Puedes desactivarlo en Configuración → Proveedores.",
+      "trustAction": "Confiar y permitir"
     },
     "mediaDownload": {
       "title": "¿Descargar el contenido multimedia generado?",

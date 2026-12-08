@@ -17583,7 +17583,13 @@
       "saveEdit": "Guardar texto"
     },
     "sharedProviderCredential": {
-      "description": "Esta tarefa utiliza um fornecedor partilhado, pelo que aquilo que o Agent lê passa pelo computador de quem o partilha ou por outro computador disponibilizado por essa pessoa. Este passo pode envolver credenciais (como chaves ou .env) e exige a sua confirmação. “Permitir sempre nesta sessão” dispensa confirmações adicionais de credenciais do fornecedor partilhado nesta tarefa. Alterar o modo de permissões ou o modo de planeamento, ou sair do Cindy, exige nova confirmação."
+      "description": "Esta tarefa utiliza um fornecedor partilhado, pelo que aquilo que o Agent lê passa pelo computador de quem o partilha ou por outro computador disponibilizado por essa pessoa. Este passo pode envolver credenciais (como chaves ou .env) e exige a sua confirmação. “Permitir sempre nesta sessão” dispensa confirmações adicionais de credenciais do fornecedor partilhado nesta tarefa. Alterar o modo de permissões ou o modo de planeamento, ou sair do Cindy, exige nova confirmação.",
+      "descriptionWithOwner": "Esta tarefa utiliza um fornecedor partilhado por {{name}}, pelo que o que o Agent lê passa pelo computador dessa pessoa ou por outro computador disponibilizado por ela. Este passo pode envolver credenciais (como chaves ou .env) e exige a sua confirmação.",
+      "sessionApprovalHint": "Dispensa confirmações adicionais de credenciais nesta tarefa. Alterar o modo de permissões, o modo de planeamento ou sair do Cindy exige nova confirmação.",
+      "trustHint": "Confiar em {{name}} para não perguntar sempre",
+      "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
+      "trustScope": "Aplica-se apenas a esta partilha neste computador. Pode desativar a qualquer momento em Definições → Fornecedores.",
+      "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
       "title": "Transferir o conteúdo multimédia gerado?",

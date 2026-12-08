@@ -17354,7 +17354,13 @@
       "saveEdit": "存文"
     },
     "sharedProviderCredential": {
-      "description": "此差事所用乃分享而来之供方，Agent 所读之内容将经分享者或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。择「此差事恒许」后，此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。"
+      "description": "此差事所用乃分享而来之供方，Agent 所读之内容将经分享者或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。择「此差事恒许」后，此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
+      "descriptionWithOwner": "此差事所用乃 {{name}} 分享之供方，Agent 所读之内容将经其机或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。",
+      "sessionApprovalHint": "此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
+      "trustHint": "信 {{name}}，此后不复逐次弹出",
+      "trustHintWithProvider": "信 {{name}}（{{provider}}），此后不复逐次弹出",
+      "trustScope": "仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
+      "trustAction": "信任并准许"
     },
     "mediaDownload": {
       "title": "许下载所生之媒体？",
