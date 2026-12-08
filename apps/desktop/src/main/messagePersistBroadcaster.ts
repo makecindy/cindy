@@ -34,7 +34,7 @@ import type {
   patchMessageAgentMetaWithResult,
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
-import { getDbClient } from './localDb/client/current.js';
+import { getDbClient, onCurrentDbClientInstalled, tryGetDbClient } from './localDb/client/current.js';
 import {
   markCodexPlanInterrupted,
   markSessionHasPlanSnapshot,
@@ -3225,4 +3225,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   };
 }
 
-void warmPlanSnapshotSet().catch(() => undefined);
+if (tryGetDbClient() !== null) {
+  void warmPlanSnapshotSet().catch(() => undefined);
+} else {
+  onCurrentDbClientInstalled(() => {
+    void warmPlanSnapshotSet().catch(() => undefined);
+  });
+}

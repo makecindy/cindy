@@ -279,6 +279,27 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     expect(snapshot?.state).toBe('interrupted');
   });
 
+  it('尾部 2,000 行翻页窗口外的 terminal error 仍被判到:EXISTS 全尾扫描取代分页上限(JbwS)', async () => {
+    const sessionId = 's-deeper-error';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-deeper',
+      toolName: 'TodoWrite',
+      steps: [{ step: '全部完成', status: 'completed' }],
+      createdAt: 1_000,
+    });
+    for (let index = 0; index < 2_100; index += 1) {
+      insertPlainRow({ sessionId, role: 'assistant', createdAt: 2_000 + index });
+    }
+    insertPlainRow({ sessionId, role: 'error', createdAt: 5_000 });
+
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    const snapshot = snapshotOf(sessionId);
+    expect(snapshot?.turnId).toBe('todo-deeper');
+    expect(snapshot?.state).toBe('interrupted');
+  });
+
   it('已消费的 sealed 快照不被重建复活,新计划照常覆盖', async () => {
     insertSession('s1');
     insertPlanRow({ sessionId: 's1', toolUseId: 'todo-1', toolName: 'TodoWrite', steps: [{ step: '已完成项', status: 'completed' }], createdAt: 100 });

@@ -309,40 +309,19 @@ async function derivePlanLifecycle(
   clearedAt: number | null,
   planCompleted: boolean,
 ): Promise<CodexPlanLifecycle> {
-  let cursor: { createdAt: number; rowid: number } | null = null;
-  let sawTail = false;
-  for (let page = 0; page < 10; page++) {
-    const afterCondition = and(
-      eq(messages.sessionId, sessionId),
-      isNull(messages.rewindAt),
-      or(
-        gt(messages.createdAt, planRow.createdAt),
-        and(eq(messages.createdAt, planRow.createdAt), sql`rowid > ${planRow.rowid}`),
-      ),
-      ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
-      ...(cursor
-        ? [
-            or(
-              lt(messages.createdAt, cursor.createdAt),
-              and(eq(messages.createdAt, cursor.createdAt), sql`rowid < ${cursor.rowid}`),
-            ),
-          ]
-        : []),
-    );
-    const afterRows = await db
-      .select({ role: messages.role, createdAt: messages.createdAt, rowid: sql<number>`rowid` })
-      .from(messages)
-      .where(afterCondition)
-      .orderBy(desc(messages.createdAt), sql`rowid DESC`)
-      .limit(200);
-    if (afterRows.length === 0) break;
-    sawTail = true;
-    if (afterRows.some((entry) => entry.role === 'error')) return 'interrupted';
-    const last = afterRows[afterRows.length - 1]!;
-    cursor = { createdAt: last.createdAt, rowid: last.rowid };
-    if (afterRows.length < 200) break;
-  }
-  if (!sawTail) return 'interrupted';
+  const tailBase = sql`(${messages.createdAt}, rowid) > (${planRow.createdAt}, ${planRow.rowid}) AND ${messages.rewindAt} IS NULL AND ${messages.sessionId} = ${sessionId}`;
+  const clearedClause =
+    clearedAt !== null ? sql` AND ${messages.createdAt} > ${clearedAt}` : sql` AND 1 = 1`;
+  const [tailRow] = await db
+    .select({
+      hasError: sql<number>`EXISTS (SELECT 1 FROM ${messages} WHERE ${tailBase}${clearedClause} AND ${messages.role} = 'error')`,
+      hasAny: sql<number>`EXISTS (SELECT 1 FROM ${messages} WHERE ${tailBase}${clearedClause})`,
+    })
+    .from(sessions)
+    .limit(1);
+  if (!tailRow) return 'interrupted';
+  if (Number(tailRow.hasError) === 1) return 'interrupted';
+  if (Number(tailRow.hasAny) !== 1) return 'interrupted';
   return planCompleted ? 'sealed' : 'active';
 }
 

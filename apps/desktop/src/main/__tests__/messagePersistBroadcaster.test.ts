@@ -2,7 +2,11 @@ import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js'
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
-vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {} })) }));
+vi.mock('../localDb/client/current.js', () => ({
+  getDbClient: vi.fn(() => ({ drizzle: {} })),
+  tryGetDbClient: vi.fn(() => null),
+  onCurrentDbClientInstalled: vi.fn(() => () => undefined),
+}));
 import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
 import type { Message } from '../../renderer/lib/ccAgent.types';
 const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
