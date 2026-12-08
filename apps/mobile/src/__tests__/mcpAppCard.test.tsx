@@ -1158,10 +1158,14 @@ it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:000
     expect(container.querySelector('[data-slot]') === null).toBe(local);
   },
 );
-it.each(['MCP_APP_FILES_LOCAL_ONLY', '[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY'])('renders a local-files Host refusal without a retry error (%s)', async message => {
+it.each([
+  ['MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('keeps the saved summary on an execution-computer-only refusal (%s)', async (message, key) => {
   state.invoke.mockRejectedValueOnce(new Error(message));
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Report" />));
-  expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+  expect(container.textContent).toContain(key);
   expect(container.textContent).toContain('Report');
   expect(container.querySelector('button, [data-testid="mcp-webview"]')).toBeNull();
 });

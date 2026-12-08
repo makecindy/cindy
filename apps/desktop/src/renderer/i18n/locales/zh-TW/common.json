@@ -21140,6 +21140,9 @@
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
+      "githubReviewHint": "審查動態不包含 PR 對話區的一般留言。未接通 GitHub App 事件時，也可能漏掉既有審查討論中的新回覆。",
+      "githubHookTimedHint": "定時輪次僅檢查 PR 狀態，不執行前置檢查指令碼。只有出現所選變化時才執行。若需每輪執行，請選擇「有新動態」。",
+      "githubHookEventHint": "只有出現所選變化時才執行前置檢查指令碼。選擇「有新動態」可由指令碼篩選 PR 事件；若需每輪檢查，還需開啟定時檢查。",
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
       "label": "PR / MR",
       "url": "PR 或 MR 連結",
@@ -21381,6 +21384,7 @@
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
+      "prHookStatusOnlyRecovery": "本輪只核對了 PR 狀態，沒有執行前置檢查指令碼。出現所選變化時才會執行；若需每輪執行，請將觸發條件改成「有新動態」。",
       "automationHost": {
         "notSelected": "尚未為此插件選擇自動化主機。",
         "mismatch": "本輪嘗試執行的電腦不是已選自動化主機。",
@@ -25745,6 +25749,7 @@
     "pluginRevoked": "插件已停用或發生變更，此頁面已失效",
     "invalidCspDomain": "應用程式的內容安全政策中包含無效網域，預覽已遭封鎖。",
     "pluginCspRejected": "頁面要求未宣告的網域，已拒絕載入",
+    "openOnPluginComputer": "請在執行這個插件的電腦上開啟此頁面。",
     "filesOnExecutionComputer": "檔案內容請在執行電腦查看",
     "awaitingApproval": "等待你確認",
     "pendingApprovals": "{{count}} 個待確認",

@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["billing:get-balance", "billing:get-catalog", "billing:get-credit-usage", "billing:get-current-subscription", "billing:get-gift-card-purchase-policy", "billing:get-order", "billing:list-orders", "billing:list-payment-history", "billing:list-purchased-gift-cards", "billing:preview-gift-card"]
+}

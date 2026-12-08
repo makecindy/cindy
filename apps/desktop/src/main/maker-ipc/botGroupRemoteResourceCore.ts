@@ -1,6 +1,7 @@
 import type { SupportedLocale } from '../../shared/locale.js';
 import { groupFailureNoticeReadKey, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
 
@@ -296,7 +297,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
         target: { kind: 'session' as const, sessionId },
       })),
     ],
-    revision: JSON.stringify([
+    revision: createHash('sha256').update(JSON.stringify([
       activity.phase,
       group.updatedAt,
       group.name,
@@ -312,7 +313,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
       group.assistantSessionIds ?? [],
-    ]),
+    ])).digest('hex'),
   };
 }
 

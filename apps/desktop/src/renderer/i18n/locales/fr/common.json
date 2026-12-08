@@ -21529,6 +21529,9 @@
     "remotePiNotFoundHint": "La session Pi sur l’ordinateur distant sélectionné a signalé cette erreur pendant le tour. Vérifiez les journaux Pi et la connexion au modèle sur cet ordinateur.",
     "billingWait": "En attente du rétablissement du crédit ou de l’abonnement. Une fois l’accès rétabli, envoyez un message via cette connexion pour reprendre les tâches planifiées.",
     "prTrigger": {
+      "githubReviewHint": "L’activité de revue n’inclut pas les commentaires ordinaires de la conversation de la PR. Sans événements GitHub App, de nouvelles réponses à des fils de revue existants peuvent aussi passer inaperçues.",
+      "githubHookTimedHint": "Les vérifications planifiées lisent uniquement l’état de la PR. Le script préalable s’exécute lors du changement sélectionné. Choisissez Activité pour l’exécuter à chaque vérification planifiée.",
+      "githubHookEventHint": "Le script préalable s’exécute uniquement lors du changement sélectionné. Choisissez Activité pour que le script filtre les événements de PR et activez les vérifications planifiées pour une exécution régulière.",
       "fallback": "Les vérifications planifiées continuent sans les notifications GitHub App.",
       "label": "PR / MR",
       "url": "URL de la PR ou de la MR",
@@ -21770,6 +21773,7 @@
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la session cible libre, choisissez {{action}} pour l’exécuter.",
+      "prHookStatusOnlyRecovery": "Seul l’état de la PR a été vérifié durant ce cycle, sans exécuter le script préalable. Il s’exécute lors du changement sélectionné. Pour l’exécuter à chaque cycle, choisissez Activité comme déclencheur.",
       "automationHost": {
         "notSelected": "Aucun ordinateur d’automatisation n’a été sélectionné pour ce plugin.",
         "mismatch": "Cet ordinateur n’est pas l’ordinateur d’automatisation sélectionné.",
@@ -26181,6 +26185,7 @@
     "pluginRevoked": "Le plugin a été désactivé ou modifié. Cette page n'est plus disponible.",
     "invalidCspDomain": "L’aperçu a été bloqué car la politique de sécurité du contenu de l’application contient un domaine invalide.",
     "pluginCspRejected": "La page a demandé un domaine non déclaré et a été bloquée.",
+    "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
     "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
     "awaitingApproval": "En attente de votre approbation",
     "pendingApprovals": "{{count}} demandes en attente d’approbation",

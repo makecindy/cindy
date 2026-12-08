@@ -1,6 +1,7 @@
 import { createServerApiClient, RequestNotSentError, type ApiFetchOptions } from '../../desktop/src/main/serverApiClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
+import type { DeviceView } from '@cindy/device-link';
 import { hostOutbound } from './outbound.mjs';
 
 export async function limitHostApiResponse(response: Response, maxBytes: number): Promise<Response> {
@@ -80,4 +81,32 @@ export function createHostServerApi(options: {
     check();
     return result;
   };
+}
+
+export interface DeviceDirectoryReadGuard {
+  signal: AbortSignal;
+  assertCurrent(): void;
+}
+
+export interface AccountDeviceDirectory {
+  devices?: DeviceView[];
+  partial?: boolean;
+  encryptedOnly?: boolean;
+  accountDirectory?: boolean;
+}
+
+export async function requestAccountDeviceDirectory(
+  request: ReturnType<typeof createHostServerApi>, baseUrl: string, guard?: DeviceDirectoryReadGuard,
+): Promise<AccountDeviceDirectory> {
+  const result = await request<AccountDeviceDirectory>('/api/device-link/devices', {
+    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
+    ...(guard && {
+      signal: guard.signal,
+      beforeDispatch: () => guard.assertCurrent(),
+      skipAutoRefresh: true,
+      skipSessionInvalidation: true,
+    }),
+  });
+  guard?.assertCurrent();
+  return result;
 }
