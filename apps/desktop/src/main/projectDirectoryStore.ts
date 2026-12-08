@@ -29,6 +29,11 @@ const store = createOverrideSettingsFile<{ directories: Record<string, ProjectDi
   label: 'project-directories',
 });
 
+export function hasUnreadableProjectDirectories(): boolean {
+  store.invalidateIfChanged();
+  return store.isUnreadable();
+}
+
 export function readProjectDirectories(): Record<string, ProjectDirectory[]> {
   store.invalidateIfChanged();
   return store.read().directories;

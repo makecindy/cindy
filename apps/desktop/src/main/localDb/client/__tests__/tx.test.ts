@@ -69,7 +69,8 @@ CREATE TABLE recent_workdirs (
   directory_identity TEXT,
   last_used_at INTEGER NOT NULL
 );
-CREATE TABLE project_aliases (
+CREATE TABLE relocated_task_workdirs(relocated INTEGER DEFAULT 0 NOT NULL, session_id TEXT PRIMARY KEY, working_dir TEXT NOT NULL, directory_identity TEXT);
+    CREATE TABLE project_aliases (
   project_key TEXT PRIMARY KEY NOT NULL,
   alias TEXT NOT NULL,
   updated_at INTEGER NOT NULL

@@ -24,7 +24,7 @@ import { inferBotTemplatePresetId } from '../../../../shared/botTemplatePreset.j
 import { isEditableVisibleUserRow, isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
 
 import fs from 'node:fs';
-import { MANAGED_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
+import { GROUPING_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
 import { registerLocalDirectory, type RegisterDirectoryInput } from './registerLocalDirectory.js';
 import type Database from 'better-sqlite3';
 
@@ -133,7 +133,7 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
     case 'sessions.setTerminalStatus':
       return sessionsSetTerminalStatus(db, txArgs);
     case 'recentWorkdirs.registerDirectory':
-      return registerLocalDirectory(db, txArgs as RegisterDirectoryInput, fs.lstatSync, fs.realpathSync.native, MANAGED_WORKTREE_DIR_NAMES);
+      return registerLocalDirectory(db, txArgs as RegisterDirectoryInput, fs.lstatSync, fs.realpathSync.native, GROUPING_WORKTREE_DIR_NAMES);
     case 'recentWorkdirs.mergeWindowsIdentity':
       return recentWorkdirsMergeWindowsIdentity(db, txArgs);
     case 'recentWorkdirs.removeWindowsIdentity':

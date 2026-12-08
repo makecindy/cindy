@@ -1,3 +1,4 @@
+import { readRelocationSettingsKeys } from './projectRelocationSettings.js';
 import { inspectProjectFolder, prepareNewProject, projectCreationRoot } from './projectCreation.js';
 import {
   validateLocalProjectDirectory,
@@ -309,6 +310,7 @@ async function writeProjectInfo(
             projectAliasComparisonKey(projectKey, process.platform),
         )?.alias ?? '';
       assertCurrent();
+      const originalKeys = body.create ? readRelocationSettingsKeys() : null;
       const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
       let restoredVisibility = false;
@@ -355,7 +357,8 @@ async function writeProjectInfo(
               Date.now(),
               process.platform,
               getDbClient(),
-              ...dispatchGuard,
+              preSend,
+              { originalKeys, registrationAlias: nameWritten && !previousName && typeof changes.name === 'string' ? changes.name.trim() : undefined },
             ))
           )
             throwIpcError('INVALID_PARAMS', 'Could not register project directory');

@@ -119,6 +119,9 @@ function sanitizeSessionPatch(patch: Partial<Session>): Partial<Session> {
 function mergeSession(prev: Session, rawPatch: Partial<Session>): Session {
   const patch = sanitizeSessionPatch(rawPatch);
   const next: Session = { ...prev, ...patch };
+  if (patch.projectDir && !patch.companion && next.companion?.role === 'group') {
+    next.companion = { ...next.companion, taskProjectDir: patch.projectDir };
+  }
   if (patch._count) {
     next._count = { ...prev._count, ...patch._count };
   }

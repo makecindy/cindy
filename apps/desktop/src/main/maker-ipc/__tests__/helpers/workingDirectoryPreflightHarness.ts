@@ -13,6 +13,7 @@ export function createPreflightHarness() {
   const log = { debug: vi.fn(), warn: vi.fn() };
   const readBoundWorkingDir = vi.fn(async (_id: string): Promise<string | null> => dir);
   const deps: WorkingDirectoryPreflightDeps = {
+    verifyRelocatedTaskWorkdir: async () => false,
     workingDirectoryRecovery: recovery,
     statWorkingDirectory: io.stat,
     readBoundWorkingDir,

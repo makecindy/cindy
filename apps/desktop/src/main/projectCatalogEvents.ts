@@ -1,14 +1,15 @@
 import type { DbClient } from './localDb/client/DbClient.js';
 
 type RelocationListener = (client: DbClient, path: string, sessions: string[]) => void;
-let relocationListener: RelocationListener | undefined;
+const relocationListeners = new Set<RelocationListener>();
 
-export function setProjectRelocationListener(listener: RelocationListener): void {
-  relocationListener = listener;
+export function onLocalProjectRelocated(listener: RelocationListener): () => void {
+  relocationListeners.add(listener);
+  return () => { relocationListeners.delete(listener); };
 }
 
 export function emitLocalProjectRelocated(client: DbClient, path: string, sessions: string[]): void {
-  relocationListener?.(client, path, sessions);
+  for (const listener of relocationListeners) listener(client, path, sessions);
 }
 
 type Listener = () => void;

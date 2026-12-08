@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../../../desktop/src/main/localDb/relocatedTaskWorkdir.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
@@ -526,11 +527,14 @@ export function createHostMakerLifecycleHooks(
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: async session => {
-      if (!checkSshDispatch(session.id, session)) return applyProjectDirectoriesForTurn(session);
+      if (checkSshDispatch(session.id, session)) return;
+      await verifyRelocatedTaskWorkdir(session.id, session.workDir);
+      await applyProjectDirectoriesForTurn(session);
     },
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
       const ssh = checkSshDispatch(id, opts);
+      if (!ssh) await verifyRelocatedTaskWorkdir(id, opts.workingDir);
       if (row) assertHostTaskExecutionSupported(ssh && row.remoteHostId === ssh.remoteHostId
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);

@@ -6,6 +6,8 @@ export interface RegisterDirectoryInput {
   lastUsedAt: number;
   identity: string;
   foldCase: boolean;
+  configuredKeys?: string[] | null;
+  registrationAlias?: string;
 }
 
 export function registerLocalDirectory(
@@ -41,7 +43,8 @@ export function registerLocalDirectory(
         .run(path, lastUsedAt, identity);
       return null;
     };
-    if (!source) return register();
+    if (!source || input.configuredKeys === null || input.configuredKeys?.some(project =>
+      matches(project, 'local:' + source) || matches(project, 'local:' + path))) return register();
     try {
       const previous = lstat(source, { bigint: true });
       if (!previous.isDirectory() || fingerprint(previous) !== identity ||
@@ -63,15 +66,30 @@ export function registerLocalDirectory(
       if (belongsTo(path)) return register();
       if (belongsTo(source)) sessionIds.push(session.id);
     }
-    const aliases = db.prepare('SELECT project_key AS projectKey FROM project_aliases').all() as
-      Array<{ projectKey: string }>;
+    const aliases = db.prepare('SELECT project_key AS projectKey, alias FROM project_aliases').all() as
+      Array<{ projectKey: string; alias: string }>;
     const previousAliases = aliases.filter(row => matches(row.projectKey, 'local:' + source));
-    if (previousAliases.length > 1 || (previousAliases.length && aliases.some(row =>
-      matches(row.projectKey, 'local:' + path)))) return register();
+    const destinationAliases = aliases.filter(row => matches(row.projectKey, 'local:' + path));
+    if (previousAliases.length > 1 || destinationAliases.length > 1 ||
+      (destinationAliases.length && destinationAliases[0]!.alias !== input.registrationAlias)) return register();
+    if (previousAliases.length && destinationAliases.length) {
+      db.prepare('DELETE FROM project_aliases WHERE project_key = ?').run(destinationAliases[0]!.projectKey);
+    }
     db.prepare('UPDATE recent_workdirs SET path = ?, last_used_at = MAX(last_used_at, ?) WHERE path = ?')
       .run(path, lastUsedAt, source);
     const update = db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?');
-    for (const id of sessionIds) update.run(path, id);
+    const remember = db.prepare(`INSERT INTO relocated_task_workdirs(session_id, working_dir, directory_identity, relocated)
+      VALUES (?, ?, ?, 1) ON CONFLICT(session_id) DO UPDATE SET relocated = 1,
+      directory_identity = CASE WHEN working_dir = excluded.working_dir THEN
+        COALESCE(directory_identity, excluded.directory_identity) ELSE excluded.directory_identity END,
+      working_dir = excluded.working_dir`);
+    const affected = new Set(sessionIds);
+    for (const session of sessions) {
+      if (!affected.has(session.id)) continue;
+      update.run(path, session.id);
+      const cwd = session.workingDir;
+      if (cwd) remember.run(session.id, cwd, matches(cwd, source) ? identity : null);
+    }
     if (previousAliases.length) {
       db.prepare('UPDATE project_aliases SET project_key = ? WHERE project_key = ?')
         .run('local:' + path, previousAliases[0]!.projectKey);

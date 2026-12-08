@@ -26,6 +26,11 @@ const store = createOverrideSettingsFile<{ icons: Record<string, string> }>({
   label: 'project-icons',
 });
 
+export function hasUnreadableProjectIcons(): boolean {
+  store.invalidateIfChanged();
+  return store.isUnreadable();
+}
+
 export function readProjectIcons(): Record<string, string> {
   store.invalidateIfChanged();
   return store.read().icons;

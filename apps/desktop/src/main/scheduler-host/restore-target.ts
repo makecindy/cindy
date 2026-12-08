@@ -20,6 +20,7 @@ export function createScheduledTargetRestorer(runtime: {
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   getManagedWorktreeReadinessForSession: typeof getManagedWorktreeReadinessForSession;
+  verifyRelocatedTaskWorkdir: (sessionId: string, dir: string | null | undefined) => Promise<boolean>;
   isWorkingDirectoryFallback?: (sessionId: string, workingDir: string) => boolean;
   recoverUnrestoredWorktree?: (sessionId: string, workingDir: string) => Promise<boolean>;
 }) {
@@ -39,6 +40,7 @@ return async function restoreScheduledTarget(
   await withSessionRouteLock(sessionId, async () => {
     signal?.throwIfAborted();
     let effectiveDir = dir;
+    const protectedDir = !target.remoteHostId && await runtime.verifyRelocatedTaskWorkdir(sessionId, dir);
     if (target.status === 'archived') {
       await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
     } else {
@@ -49,7 +51,7 @@ return async function restoreScheduledTarget(
       if (current.workingDir !== undefined) effectiveDir = current.workingDir;
     }
     if (isManagedDir(effectiveDir) && effectiveDir) {
-      const allowFallback = options?.allowUnrestoredWorktreeFallback !== false;
+      const allowFallback = !protectedDir && options?.allowUnrestoredWorktreeFallback !== false;
       if (allowFallback && runtime.isWorkingDirectoryFallback?.(sessionId, effectiveDir)) {
         const ok = (await runtime.recoverUnrestoredWorktree?.(sessionId, effectiveDir)) === true;
         if (!ok) throw new Error('Scheduled task worktree could not be restored');

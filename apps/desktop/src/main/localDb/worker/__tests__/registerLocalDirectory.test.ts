@@ -1,3 +1,6 @@
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createDbClientForHandle } from '../../client/createDbClientForHandle.js';
+import { verifyRelocatedTaskWorkdir } from '../../relocatedTaskWorkdir.js';
 import Database from 'better-sqlite3';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,10 +13,10 @@ let oldPath: string;
 let newPath: string;
 let db: Database.Database;
 
-function register(path: string) {
+function register(path: string, configuredKeys: string[] = []) {
   const stat = lstatSync(path, { bigint: true });
   return tx(db, { name: 'recentWorkdirs.registerDirectory', args: {
-    path, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':'), lastUsedAt: 123, foldCase: false,
+    path, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':'), lastUsedAt: 123, foldCase: false, configuredKeys,
   } });
 }
 
@@ -34,6 +37,7 @@ beforeEach(() => {
   db.exec(`CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, directory_identity TEXT, last_used_at INTEGER);
     CREATE TABLE sessions(id TEXT PRIMARY KEY, project_dir TEXT, working_dir TEXT,
       remote_host_id TEXT, workspace_kind TEXT DEFAULT 'project');
+    CREATE TABLE relocated_task_workdirs(relocated INTEGER DEFAULT 0 NOT NULL, session_id TEXT PRIMARY KEY, working_dir TEXT NOT NULL, directory_identity TEXT);
     CREATE TABLE project_aliases(project_key TEXT PRIMARY KEY, alias TEXT);
     CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, content TEXT);`);
   register(oldPath);
@@ -97,4 +101,40 @@ it('recognizes a spelling-only rename when the filesystem still resolves the old
   renameSync(oldPath, lower);
   expect(register(lower)).toEqual(['history', 'worktree']);
   expect(aliasPath()).toBe('local:' + lower);
+});
+
+it.each(['source', 'destination'])('keeps both projects separate when the %s has path-scoped settings', side => {
+  renameSync(oldPath, newPath);
+  const configured = side === 'source' ? oldPath : newPath;
+  expect(register(newPath, ['local:' + configured])).toBeNull();
+  expect(projectFor('history')).toBe(oldPath);
+  expect(aliasPath()).toBe('local:' + oldPath);
+  expect(db.prepare('SELECT count(*) FROM relocated_task_workdirs').pluck().get()).toBe(0);
+});
+
+it('blocks resume in a missing or replaced directory and preserves the original worktree binding', async () => {
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  const independent = join(root, 'separate');
+  mkdirSync(independent);
+  db.prepare("UPDATE sessions SET project_dir = ?, working_dir = ? WHERE id = 'worktree'").run(oldPath, independent);
+  expect(await verifyRelocatedTaskWorkdir('worktree', independent, client)).toBe(false);
+  renameSync(oldPath, newPath);
+  expect(register(newPath)).toContain('history');
+  await expect(verifyRelocatedTaskWorkdir('history', oldPath, client)).rejects.toThrow('已不存在');
+  mkdirSync(oldPath);
+  await expect(verifyRelocatedTaskWorkdir('history', oldPath, client)).rejects.toThrow('已指向其他目录');
+  expect(await verifyRelocatedTaskWorkdir('worktree', independent, client)).toBe(true);
+  renameSync(independent, join(root, 'original-worktree'));
+  mkdirSync(independent);
+  await expect(verifyRelocatedTaskWorkdir('worktree', independent, client)).rejects.toThrow('已指向其他目录');
+});
+
+it('leaves an independent directory unconfirmed when first seen after the rename', async () => {
+  const independent = join(root, 'unconfirmed');
+  mkdirSync(independent);
+  db.prepare("UPDATE sessions SET project_dir = ?, working_dir = ? WHERE id = 'worktree'").run(oldPath, independent);
+  renameSync(oldPath, newPath);
+  expect(register(newPath)).toContain('worktree');
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  await expect(verifyRelocatedTaskWorkdir('worktree', independent, client)).rejects.toThrow('身份无法确认');
 });

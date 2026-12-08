@@ -26,6 +26,7 @@ function harness(originalState: 'EACCES' | 'file' | 'ENOENT' | 'ready', saved = 
   const managedBase = vi.fn((_dir: string): string | null => null);
   const isCindyMake = vi.fn(() => false);
   const deps = {
+    verifyRelocatedTaskWorkdir: async () => false,
     workingDirectoryRecovery: recovery,
     statWorkingDirectory: stat,
     readBoundWorkingDir: vi.fn(async () => original),

@@ -1,5 +1,5 @@
 import { registerLocalDirectory } from '../worker/opHandlers/registerLocalDirectory.js';
-import { MANAGED_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
+import { GROUPING_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -553,7 +553,7 @@ function dispatchTransaction(readyDb, payload) {
     case 'sessions.setTerminalStatus':
       return sessionsSetTerminalStatus(readyDb, request.args);
     case 'recentWorkdirs.registerDirectory':
-      return registerLocalDirectory(readyDb, request.args, fs.lstatSync, fs.realpathSync.native, ${JSON.stringify(MANAGED_WORKTREE_DIR_NAMES)});
+      return registerLocalDirectory(readyDb, request.args, fs.lstatSync, fs.realpathSync.native, ${JSON.stringify(GROUPING_WORKTREE_DIR_NAMES)});
     case 'recentWorkdirs.mergeWindowsIdentity':
       return recentWorkdirsMergeWindowsIdentity(readyDb, request.args);
     case 'recentWorkdirs.removeWindowsIdentity':

@@ -102,7 +102,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
-  db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+  db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL, directory_identity TEXT)');
   const insertSession = db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 0; i < nonRepoRoots; i++) {
     const dir = fs.mkdtempSync(path.join(root, 'non-repo-'));

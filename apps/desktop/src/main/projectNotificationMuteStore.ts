@@ -37,6 +37,11 @@ const store = createOverrideSettingsFile<{ mutedProjects: string[] }>({
   label: 'project-notification-mutes',
 });
 
+export function hasUnreadableProjectMutes(): boolean {
+  store.invalidateIfChanged();
+  return store.isUnreadable();
+}
+
 export function readMutedProjects(): string[] {
   store.invalidateIfChanged();
   return store.read().mutedProjects.filter((key) => !key.startsWith('device:'));

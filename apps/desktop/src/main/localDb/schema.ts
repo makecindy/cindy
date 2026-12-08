@@ -1206,6 +1206,13 @@ export const recentWorkdirs = sqliteTable(
   }),
 );
 
+export const relocatedTaskWorkdirs = sqliteTable('relocated_task_workdirs', {
+  relocated: integer('relocated', { mode: 'boolean' }).notNull().default(false),
+  sessionId: text('session_id').primaryKey().references(() => sessions.id, { onDelete: 'cascade' }),
+  workingDir: text('working_dir').notNull(),
+  directoryIdentity: text('directory_identity'),
+});
+
 export const projectAliases = sqliteTable(
   'project_aliases',
   {

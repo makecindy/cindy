@@ -1,3 +1,4 @@
+vi.mock('../projectRelocationSettings.js', () => ({ readRelocationSettingsKeys: () => [] }));
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../projectCreation.js', () => ({
   projectCreationRoot: async () => '/Projects',
@@ -310,6 +311,8 @@ it('creates the project with the saved profile and rejects managed workspaces be
     expect.any(Number),
     process.platform,
     expect.any(Object),
+    undefined,
+    expect.objectContaining({ registrationAlias: 'Updated' }),
   );
   h.register.mockClear();
   h.setDirectories.mockClear();

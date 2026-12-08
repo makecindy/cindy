@@ -25,6 +25,8 @@ const GROUPING_WORKTREE_CONTAINERS: readonly (readonly string[])[] = [
   ...CONVENTIONAL_WORKTREE_CONTAINERS,
 ];
 
+export const GROUPING_WORKTREE_DIR_NAMES = GROUPING_WORKTREE_CONTAINERS.map(parts => parts.join('/'));
+
 interface PathSegment {
   readonly start: number;
   readonly text: string;

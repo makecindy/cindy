@@ -6,6 +6,7 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 import { probeSessionWorkingDirectory, workdirErrorCode, type SessionWorkingDirectoryStat } from './sessionWorkingDirectoryProbe.js';
 
 export interface WorkingDirectoryPreflightDeps {
+  verifyRelocatedTaskWorkdir(sessionId: string, dir: string | null | undefined): Promise<boolean>;
   workingDirectoryRecovery: ReturnType<typeof createWorkingDirectoryRecovery>;
   statWorkingDirectory(dir: string): Promise<SessionWorkingDirectoryStat>;
   readBoundWorkingDir(sessionId: string): Promise<string | null | readonly (string | null)[]>;
@@ -36,6 +37,16 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
     opts?: { suppressMissingBroadcast?: boolean },
   ): Promise<boolean> {
     if (remoteHostId) return true;
+    if (await deps.verifyRelocatedTaskWorkdir(sessionId, requestedWorkingDir)) {
+      workingDirectoryRecovery.discard(sessionId);
+      if (requestedWorkingDir && isCindyMakeWorktreePath(getUserDataPath(), requestedWorkingDir)) {
+        await assertCindyMakeWorkspace(getUserDataPath(), requestedWorkingDir);
+      }
+      if (requestedWorkingDir && getManagedWorktreeBasePath(requestedWorkingDir.replace(/\\/g, '/')) !== null) {
+        return await getManagedWorktreeReadinessForSession(sessionId, requestedWorkingDir) === 'ready';
+      }
+      return true;
+    }
     if (!requestedWorkingDir?.trim()) return true;
     const cindyMakeWorkspace = isCindyMakeWorktreePath(getUserDataPath(), requestedWorkingDir);
     if (cindyMakeWorkspace) workingDirectoryRecovery.discard(sessionId);

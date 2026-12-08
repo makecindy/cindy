@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../localDb/relocatedTaskWorkdir.js';
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
@@ -2213,12 +2214,14 @@ export function getMaker(): Maker {
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
         beforeTurn: async (session, signal) => {
+          if (!session.remoteHostId) await verifyRelocatedTaskWorkdir(session.id, session.workDir);
           if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
             await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
           }
           await applyProjectDirectoriesForTurn(session);
         },
         prepareStartOptions: async (sessionId, opts) => {
+          if (!opts.remoteHostId) await verifyRelocatedTaskWorkdir(sessionId, opts.workingDir);
           pendingBotRuntimeSnapshots.delete(sessionId);
           if (opts.agentDeviceId === undefined && !opts.remoteHostId) {
             try {

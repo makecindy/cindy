@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../../../desktop/src/main/localDb/relocatedTaskWorkdir.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { canRecreateOwnerWorkingDirectory, createWorkingDirectoryRecovery, isUnavailableFilesystemError } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
@@ -35,6 +36,7 @@ export function createHostWorkingDirectory(deps: {
       && canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedPath(), dir),
   }), allocateDialogueRecoveryWorkspace, workdirLog);
   const checkWorkDirExists = createWorkingDirectoryPreflight(explicitPorts<Parameters<typeof createWorkingDirectoryPreflight>[0]>({
+  verifyRelocatedTaskWorkdir,
     workingDirectoryRecovery: recovery,
     statWorkingDirectory: stat,
     readBoundWorkingDir: deps.readBoundWorkingDir,

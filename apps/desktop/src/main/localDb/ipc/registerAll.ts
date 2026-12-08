@@ -14,6 +14,7 @@ import { getCurrentDbClientUserId, tryGetDbClient } from '../client/current';
 import {
   registerSessionIpc,
   broadcastSessionPatched,
+  broadcastRecentWorkdirsChanged,
   type RegisterSessionIpcOpts,
   type SessionWorktreeRecycle,
   setSessionWorktreeBindingLookup,
@@ -24,7 +25,7 @@ import { registerOrcaWorkflowIpc } from './orcaTeams';
 import { registerSessionImportIpc } from '../../session-import/ipc';
 import { registerSessionShareIpc } from './session-share';
 import { registerRecentWorkdirsIpc } from './recentWorkdirs';
-import { setProjectRelocationListener } from '../../projectCatalogEvents.js';
+import { onLocalProjectRelocated } from '../../projectCatalogEvents.js';
 import { captureDataOwnerBroadcastScope } from '../../device-link/broadcast-tap.js';
 import { broadcastProjectAliasesChanged, registerProjectAliasesIpc } from './projectAliases';
 import { registerRightSidebarTabsIpc } from './rightSidebarTabs.desktop';
@@ -214,11 +215,12 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
   registerSessionImportIpc();
   registerSessionShareIpc();
   registerOrcaWorkflowIpc();
-  setProjectRelocationListener((client, path, sessionIds) => {
+  onLocalProjectRelocated((client, path, sessionIds) => {
     if (tryGetDbClient() !== client) return;
     const scope = captureDataOwnerBroadcastScope();
     for (const id of sessionIds) broadcastSessionPatched(id, { projectDir: path }, scope);
     broadcastProjectAliasesChanged(scope);
+    broadcastRecentWorkdirsChanged(path, scope);
   });
   registerRecentWorkdirsIpc();
   registerProjectAliasesIpc();

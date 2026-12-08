@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../localDb/relocatedTaskWorkdir.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { and, eq, isNull, ne } from 'drizzle-orm';
@@ -477,7 +478,9 @@ export function restoreWorktreeForSession(
     return existing.result;
   }
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
-    const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+    const binding = await readSessionWorktreeBinding(sessionId);
+    await verifyRelocatedTaskWorkdir(sessionId, binding?.workingDir);
+    const worktreePath = store.get(sessionId)?.path ?? binding?.worktreePath;
     const { rebuilt, ...result } = await (worktreePath
       ? withWorktreeResourceLock(worktreePath, () => restoreWorktreeForSessionOnce(sessionId))
       : restoreWorktreeForSessionOnce(sessionId));

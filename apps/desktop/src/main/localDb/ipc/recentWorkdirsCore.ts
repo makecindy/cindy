@@ -1,3 +1,6 @@
+import { readRelocationSettingsKeys } from '../../projectRelocationSettings.js';
+import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
 import { lstat, realpath, stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -39,8 +42,13 @@ export async function touchRecentWorkdir(raw: string | null | undefined, at = Da
   const dir = normalizeRecentWorkdirPath(raw, platform);
   if (!dir) return false;
   try {
+    const current = await lstat(dir, { bigint: true }).catch(() => null);
+    const observed = current?.isDirectory() ? [current.dev, current.ino, current.birthtimeNs].join(':') : null;
     const rows = await drizzleForWrite(client, preSend).update(recentWorkdirs)
-      .set({ lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${at})` })
+      .set({
+        lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${at})`,
+        ...(observed && { directoryIdentity: sql`CASE WHEN ${recentWorkdirs.directoryIdentity} = ${observed} THEN ${recentWorkdirs.directoryIdentity} END` }),
+      })
       .where(isCaseInsensitiveWindowsPath(dir, platform)
         ? sql`lower(${recentWorkdirs.path}) = lower(${dir})` : eq(recentWorkdirs.path, dir))
       .returning({ path: recentWorkdirs.path });
@@ -58,6 +66,7 @@ export async function upsertRecentWorkdir(
   localPlatform: NodeJS.Platform = process.platform,
   client?: DbClient,
   preSend?: () => void,
+  lockedSettings?: { originalKeys: string[] | null; registrationAlias?: string },
 ): Promise<boolean> {
   const normalized = normalizeRecentWorkdirPath(path, localPlatform);
   if (!normalized) return false;
@@ -66,10 +75,25 @@ export async function upsertRecentWorkdir(
     const entry = await lstat(normalized, { bigint: true }).catch(() => null);
     if (entry?.isDirectory() && entry.dev > 0n && entry.ino > 0n && entry.birthtimeNs > 0n &&
       normalizeRecentWorkdirPath(await realpath(normalized).catch(() => null)) === normalized) {
-      const sessionIds = await targetClient.tx('recentWorkdirs.registerDirectory', {
-        path: normalized, lastUsedAt: atMs, identity: [entry.dev, entry.ino, entry.birthtimeNs].join(':'),
-        foldCase: isCaseInsensitiveWindowsPath(normalized, localPlatform),
-      }, undefined, preSend);
+      const owner = activeOwnerScopeKey();
+      const register = () => {
+        if (activeOwnerScopeKey() !== owner) throw new Error('Project account changed');
+        const currentKeys = readRelocationSettingsKeys();
+        const configuredKeys = currentKeys && lockedSettings?.originalKeys !== null
+          ? [...currentKeys, ...(lockedSettings?.originalKeys ?? [])] : null;
+        return targetClient.tx('recentWorkdirs.registerDirectory', {
+          path: normalized, lastUsedAt: atMs, identity: [entry.dev, entry.ino, entry.birthtimeNs].join(':'),
+          foldCase: isCaseInsensitiveWindowsPath(normalized, localPlatform), configuredKeys,
+          registrationAlias: lockedSettings?.registrationAlias,
+        }, undefined, preSend);
+      };
+      const sessionIds = lockedSettings ? await register() : await withCrossProcessLock(
+        ownerScopedUserDataPath('project-info-write.lock'), { label: 'project-info', waitMs: 12_000 },
+        async status => {
+          if (!status.held) throw new Error('Project settings are busy');
+          return register();
+        },
+      );
       if (sessionIds) {
         try {
           emitLocalProjectRelocated(targetClient, normalized, sessionIds);

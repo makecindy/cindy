@@ -650,7 +650,7 @@ export function broadcastSessionPatched(
   }
 }
 
-function broadcastRecentWorkdirsChanged(path: string, ownerScope: OwnerScope): void {
+export function broadcastRecentWorkdirsChanged(path: string, ownerScope: OwnerScope): void {
   if (!isOwnerScopeCurrent(ownerScope)) return;
   const hasCapturedScope = ownerScope !== null;
   const ownerStamp = hasCapturedScope ? ownerScope.ownerStamp : getSafeOwnerPushStamp();

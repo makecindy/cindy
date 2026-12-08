@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../localDb/relocatedTaskWorkdir.js';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
@@ -26872,6 +26873,7 @@ function broadcastSyntheticToolEvent(
 
 
 const checkWorkDirExists = createWorkingDirectoryPreflight({
+  verifyRelocatedTaskWorkdir,
   workingDirectoryRecovery,
   statWorkingDirectory,
   readBoundWorkingDir: async (sessionId) => {

@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../../../desktop/src/main/localDb/relocatedTaskWorkdir.js';
 import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
   authorizeSavedCindyGroupSchedule,
@@ -157,6 +158,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     () => i18n.getResolvedMainLocale(),
   );
   const restoreScheduledTarget = createScheduledTargetRestorer({
+  verifyRelocatedTaskWorkdir,
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
     async getManagedWorktreeReadinessForSession(_id, workingDir) {
