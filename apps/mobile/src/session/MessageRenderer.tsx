@@ -2160,6 +2160,7 @@ export function MessageRenderer({
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
+      imageCount: reply.imageCount,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       contentHeight,
       replyGrowthDeltaPx,
@@ -2690,7 +2691,7 @@ export function MessageRenderer({
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
-      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
     if (typeof anchorChecker === 'function') {
       const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
@@ -2714,7 +2715,7 @@ export function MessageRenderer({
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
-      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
     if (typeof anchorChecker === 'function') {
       const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
@@ -2758,6 +2759,16 @@ export function MessageRenderer({
     repinAfterViewportExpand();
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
+      if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+        acknowledgeCompanionReadRef.current();
+        return;
+      }
+    }
     runStickToLatestVerify();
   }, [
     handleScroll,
@@ -2779,7 +2790,7 @@ export function MessageRenderer({
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
-      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
     if (typeof anchorChecker === 'function') {
       const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
@@ -2928,7 +2939,7 @@ export function MessageRenderer({
     refreshReadingPositionAfterResize(previous);
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
-      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
     if (typeof anchorChecker === 'function') {
       const turnTopAction = anchorChecker(height);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
@@ -3168,8 +3179,11 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
     }
     if (!focusedItemKey && decision.shouldAutoFollow && decision.autoFollowTarget === 'content-end') {
-      if (typeof checkTurnTopAnchor === 'function') {
-        const turnTopAction = checkTurnTopAnchor(scrollMetricsRef.current.contentHeight);
+      const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+        ? checkTurnTopAnchorRef.current
+        : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+      if (typeof anchorChecker === 'function') {
+        const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
         if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
           setHasNewMessages(false);
           previousItemKeysRef.current = itemKeys;
@@ -3186,7 +3200,6 @@ export function MessageRenderer({
     }
     previousItemKeysRef.current = itemKeys;
   }, [
-    checkTurnTopAnchor,
     focusedItemKey,
     itemKeys,
     runStickToLatestVerify,

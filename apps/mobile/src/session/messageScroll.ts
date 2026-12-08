@@ -404,7 +404,7 @@ function isNewTurnAssistant(message: NormalizedRemoteMessage | undefined, previo
 
 export function findMobileLatestTurnReply(
   items: readonly MobileMessageRenderItem[],
-): { key: string; index: number; textLength: number; lineCount: number } | null {
+): { key: string; index: number; textLength: number; lineCount: number; imageCount?: number } | null {
   const candidates: TurnReplyCandidate[] = [];
   let hasSeenAssistantInTurn = false;
   let previousAssistantWasCompleted = false;
@@ -492,6 +492,7 @@ export function findMobileLatestTurnReply(
 
   let textLength = 0;
   let lineCount = 0;
+  let imageCount = 0;
   for (let j = index; j < items.length; j += 1) {
     const cur = items[j];
     if (j > index) {
@@ -522,14 +523,22 @@ export function findMobileLatestTurnReply(
     const visibleText = visibleMarkdownTextForHeightEstimate(body);
     textLength += visibleText.length;
     lineCount += visibleText ? visibleText.split('\n').length : 0;
+    const imgMatches = body.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
+    if (imgMatches) {
+      imageCount += imgMatches.length;
+    }
   }
 
-  return {
+  const result: { key: string; index: number; textLength: number; lineCount: number; imageCount?: number } = {
     key: replyKey,
     index,
     textLength,
     lineCount,
   };
+  if (imageCount > 0) {
+    result.imageCount = imageCount;
+  }
+  return result;
 }
 
 export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
@@ -544,6 +553,7 @@ export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
 export function doesMobileReplyOverflowViewport(input: {
   textLength: number;
   lineCount: number;
+  imageCount?: number;
   viewportHeight: number;
   contentHeight: number;
   replyGrowthDeltaPx?: number;
@@ -563,6 +573,9 @@ export function doesMobileReplyOverflowViewport(input: {
   }
   const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
-  const estimatedHeight = estimatedLines * 22;
+  const imagesHeight = typeof input.imageCount === 'number' && Number.isFinite(input.imageCount) && input.imageCount > 0
+    ? input.imageCount * 113
+    : 0;
+  const estimatedHeight = estimatedLines * 22 + imagesHeight;
   return estimatedHeight > threshold;
 }

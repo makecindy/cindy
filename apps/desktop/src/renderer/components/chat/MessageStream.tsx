@@ -4547,6 +4547,12 @@ export function MessageStream({
   const beginChipJump = useCallback(
     (target: Omit<ChipJumpTarget, 'generation'>) => {
       restoringRef.current = false;
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = null;
+      }
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(false);
+      }
       if (chipJumpClearTimerRef.current !== null) {
         window.clearTimeout(chipJumpClearTimerRef.current);
       }

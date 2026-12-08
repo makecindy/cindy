@@ -1257,5 +1257,63 @@ function productionHarness(options: {
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });
+
+    it('retries deferred anchoring after a small drag ends without momentum', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h.nearBottomRef.current = true;
+      h.scrollMetricsRef.current.contentHeight = 800;
+      h.scrollMetricsRef.current.offsetY = 0;
+
+      const longBody = Array.from({ length: 60 }, (_, i) => `Paragraph line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Hello'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+
+      h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 200 } } as any);
+      h.callbacks.handleScrollBeginDrag({
+        nativeEvent: {
+          contentOffset: { x: 0, y: 4 },
+          contentSize: { width: 400, height: 800 },
+          layoutMeasurement: { width: 400, height: 800 },
+        },
+      } as any);
+
+      h.callbacks.handleContentSize(400, 2400);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+
+      h.callbacks.handleHistoryTouchEnd({ nativeEvent: { pageY: 204 } } as any);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+
+      h.callbacks.handleScrollEndDrag({
+        nativeEvent: {
+          contentOffset: { x: 0, y: 4 },
+          contentSize: { width: 400, height: 2400 },
+          layoutMeasurement: { width: 400, height: 800 },
+        },
+      } as any);
+
+      expect(h.isDraggingRef.current).toBe(false);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('includes inline markdown images in overflow calculation', () => {
+      const markdownImages = Array.from({ length: 6 }, (_, i) => `![img${i}](https://example.com/pic${i}.png)`).join('\n\n');
+      const item = makeMessageItem('a-images', 'assistant', `Here are the charts:\n\n${markdownImages}`);
+      const reply = findMobileLatestTurnReply([makeMessageItem('u1', 'user', 'Show charts'), item]);
+      expect(reply?.imageCount).toBe(6);
+      const overflows = doesMobileReplyOverflowViewport({
+        textLength: reply!.textLength,
+        lineCount: reply!.lineCount,
+        imageCount: reply!.imageCount,
+        viewportHeight: 800,
+        contentHeight: 1200,
+        topInsetPx: 96,
+        bottomInsetPx: 132,
+      });
+      expect(overflows).toBe(true);
+    });
   });
 });
