@@ -5641,7 +5641,7 @@ export function ChatInput({
               ...(selectedSlashCommand ? { selectedSlashCommand } : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
-              ...(onDeferredAccepted ? { onDeferredAccepted } : {}),
+              onDeferredAccepted,
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),
             },
           );
