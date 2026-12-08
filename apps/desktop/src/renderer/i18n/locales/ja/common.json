@@ -19907,10 +19907,11 @@
         "expand": "このデバイスを展開"
       },
       "deviceView": {
-        "label": "リストの表示方法",
-        "list": "1 つのリスト",
         "devices": "デバイスごとに表示",
-        "moreDevices": "その他のデバイス"
+        "moreDevices": "その他のデバイス",
+        "deviceBar": "デバイスバー",
+        "barShown": "表示",
+        "barHidden": "非表示"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
