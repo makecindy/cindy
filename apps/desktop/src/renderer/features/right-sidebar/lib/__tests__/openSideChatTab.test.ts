@@ -626,7 +626,6 @@ describe('side chat task entry', () => {
       expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
       expect(revealed).toEqual([['parent', 'tab-0']]);
 
-      // Simulate user switching back to the global plugin tab while addTab is awaiting IPC.
       setGroupActiveTabId('right', 'parent', rightGlobal.id);
       setActiveGlobalTabId(rightGlobal.id);
 
@@ -717,7 +716,6 @@ describe('side chat task entry', () => {
     expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
   });
 
-  // Cross-task async open: switching to another task before getState resolves must not clear its active global tab.
   it('does not clear another task active global plugin tab when switching tasks mid-open', async () => {
     setActiveSidebarSessionId('parent');
     const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
@@ -735,7 +733,6 @@ describe('side chat task entry', () => {
     expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
   });
 
-  // Cross-task fork failure: switching to another task showing a session tab must not restore the old task global tab onto it.
   it('does not restore the cleared global plugin tab after switching to another task', async () => {
     mocks.tabs = [{ id: 'tab-files', kind: 'file-browser', state: null }];
     setActiveSidebarSessionId('parent');

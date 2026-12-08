@@ -471,8 +471,6 @@ export async function openSideChatTab(
     const initialGroupActiveTabId = getGroupActiveTabId(initialGroupId, sessionId);
     const revealForTab = (tabId: string) => {
       pendingReveal.tabId = tabId;
-      // Solo popout windows pass onOptimisticAdd to adopt and focus the tab
-      // inside their own window; do not touch the main window's active slots.
       if (options.placement?.onOptimisticAdd) return;
       const groupId = options.placement?.groupId ?? getTabGroup(tabId);
       pendingReveal.previousGroupActive = { groupId, tabId: getGroupActiveTabId(groupId, sessionId) };
