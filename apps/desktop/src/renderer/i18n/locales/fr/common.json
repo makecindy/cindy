@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "La limite de terminaux en cours d’exécution est atteinte. Fermez-en un et réessayez.",
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
     "DEVICE_LINK_NOT_CONNECTED": "La connexion à distance n’est pas prête. Vérifiez votre réseau et réessayez.",
@@ -3068,7 +3069,8 @@
           "zoomOut": "Zoom arrière",
           "exportFailed": "Impossible d'exporter l'avatar ajusté"
         }
-      }
+      },
+      "myQrCode": "Mon QR code"
     },
     "contactChange": {
       "phone": {
@@ -8389,7 +8391,35 @@
         "activityTasksAndBackground_other": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
         "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
         "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
-        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
+        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "cloudHost": {
+          "statusUpdating": "Mise à jour en cours",
+          "statusBlocked": "Mise à jour impossible pour l’instant",
+          "availableNote": "Mise à jour possible de {{current}} vers {{target}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes.",
+          "availableNoteNoCurrent": "Mise à jour possible vers {{target}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes.",
+          "updatingNote": "Mise à jour vers {{version}} en cours. Le service d’arrière-plan de Cindy va redémarrer. Vous pouvez fermer cette fenêtre.",
+          "updatingNoteNoVersion": "Mise à jour en cours. Le service d’arrière-plan de Cindy va redémarrer. Vous pouvez fermer cette fenêtre.",
+          "readFailed": "Impossible d’obtenir l’état de la mise à jour. Réessayez plus tard.",
+          "reasonNotRunning": "Démarrez l’hôte cloud pour le mettre à jour.",
+          "reasonNotDelivered": "La mise à jour sera possible une fois l’hôte cloud livré.",
+          "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
+          "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
+          "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
+          "outcomeUpdated": "Mis à jour vers {{version}}.",
+          "outcomeAlreadyCurrent": "Déjà à jour.",
+          "outcomeBusy": "Une tâche était en cours, la mise à jour n’a donc pas eu lieu.",
+          "outcomeNotChanged": "La mise à jour n’a pas abouti. La version actuelle continue de fonctionner.",
+          "outcomeRolledBack": "La nouvelle version n’a pas démarré correctement ; la version précédente a été restaurée.",
+          "outcomeFailed": "La mise à jour a échoué. Réessayez plus tard.",
+          "outcomeUnreachable": "Impossible de joindre cet hôte cloud. Vérifiez qu’il est démarré, puis réessayez.",
+          "forceUpdate": "Mettre à jour quand même",
+          "confirmDescription": "Mise à jour de {{from}} vers {{to}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes ; aucune mise à jour tant qu’une tâche est en cours.",
+          "confirmDescriptionNoCurrent": "Mise à jour vers {{to}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes ; aucune mise à jour tant qu’une tâche est en cours.",
+          "forceConfirmDescription": "Le service d’arrière-plan de Cindy redémarre immédiatement et les tâches en cours sont interrompues.",
+          "toastUnavailable": "Mise à jour impossible pour l’instant. Vérifiez à nouveau, puis réessayez.",
+          "toastResultUnknown": "La mise à jour a peut-être déjà été demandée. Consultez le résultat dans un instant.",
+          "toastFailed": "Impossible de demander la mise à jour. Réessayez plus tard."
+        }
       },
       "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
       "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
@@ -12657,6 +12687,7 @@
       "processExited": "Processus terminé (code {{code}})",
       "processKilled": "Processus tué (signal {{signal}})",
       "restart": "Redémarrer",
+      "capacityReached": "La limite de terminaux en cours d’exécution est atteinte. Fermez un terminal actif et réessayez.",
       "shellNotFound": "Shell introuvable : {{detail}}",
       "spawnFailed": "Impossible de démarrer le terminal : {{detail}}",
       "restoreFailed": "Impossible de restaurer la sortie du terminal.",
@@ -15063,6 +15094,30 @@
         "backupFailed": "Impossible de sauvegarder le profil d’origine ; la correction n’a pas été appliquée. Vérifiez l’espace disque disponible et réessayez.",
         "saveFailed": "Le compagnon n’est pas encore restauré. Vos modifications sont conservées ici ; réessayez.",
         "reload": "Recharger"
+      },
+      "sync": {
+        "label": "Synchronisation cloud",
+        "onHint": "Garde une copie des conversations, du profil et des souvenirs dans le cloud pour continuer depuis un autre ordinateur ou quand celui-ci est hors ligne",
+        "offHint": "Fonctionne uniquement sur cet ordinateur. Les conversations et le profil ne passent jamais par le cloud",
+        "clearing": "Uniquement sur cet ordinateur · Suppression du contenu dans le cloud…",
+        "cleared": "Uniquement sur cet ordinateur · Le contenu dans le cloud a été supprimé",
+        "clearAction": "Supprimer le contenu dans le cloud",
+        "offTitle": "Désactiver la synchronisation cloud de « {{name}} » ?",
+        "offDescription": "{{name}} fonctionnera uniquement sur cet ordinateur. Les conversations, le profil, les souvenirs et les compétences ne seront plus envoyés ; vos autres appareils le joindront via la liaison entre appareils.",
+        "offDescriptionClear": "{{name}} fonctionnera uniquement sur cet ordinateur. Les conversations, le profil, les souvenirs et les compétences ne seront plus envoyés ; vos autres appareils le joindront via la liaison entre appareils. Les fichiers joints aux messages ne seront entièrement supprimés que lorsque le serveur le permettra.",
+        "offLimits": "Tant que la synchronisation est désactivée, {{name}} ne peut pas rejoindre de discussions de groupe ni changer d’ordinateur, et vos autres appareils ne le voient pas quand cet ordinateur est hors ligne.",
+        "offClear": "Supprimer aussi les conversations et le profil déjà dans le cloud",
+        "offConfirm": "Désactiver",
+        "onTitle": "Activer la synchronisation cloud de « {{name}} » ?",
+        "onDescription": "Le profil, les souvenirs et les compétences sont envoyés à nouveau. Seules les conversations à partir de maintenant sont synchronisées.",
+        "onConfirm": "Activer",
+        "clearTitle": "Supprimer le contenu de « {{name}} » dans le cloud ?",
+        "clearDescription": "Supprime les conversations, le profil, les souvenirs et les compétences conservés dans le cloud. Les données de cet ordinateur restent. Les fichiers joints aux messages ne seront entièrement supprimés que lorsque le serveur le permettra.",
+        "clearConfirm": "Supprimer",
+        "notHere": "La synchronisation cloud ne peut être modifiée que sur l’ordinateur où fonctionne {{name}}",
+        "offline": "Impossible de joindre le cloud. Réessayez plus tard",
+        "stillClearing": "Le contenu du cloud est encore en cours de suppression. Réactivez la synchronisation une fois terminé",
+        "failed": "Impossible de modifier la synchronisation cloud de {{name}}. Réessayez plus tard"
       }
     },
     "market": {
@@ -19587,6 +19642,14 @@
       "untitled": "Tâche sans titre",
       "startedOne": "Lancée",
       "handedToOne": "Confiée à",
+      "orcaHandedTo": "Confié à",
+      "orcaSeparator": ", ",
+      "orcaAnd": " et ",
+      "orcaUnnamed_one": "{{count}} Worker sans nom",
+      "orcaUnnamed_many": "{{count}} Workers sans nom",
+      "orcaUnnamed_other": "{{count}} Workers sans nom",
+      "orcaMore": "{{count}} Workers au total",
+      "orcaCollapse": "Afficher moins",
       "status": {
         "running": "En cours d'exécution",
         "needsAction": "Attend votre action",
@@ -19748,7 +19811,19 @@
       "costHint": "Une fenêtre plus grande contient plus de contenu et peut coûter plus cher.",
       "technical": "Détails techniques",
       "auto": "Compaction automatique",
-      "autoHelp": "Codex compacte automatiquement le contexte à l'approche de son seuil de compaction."
+      "autoHelp": "Codex compacte automatiquement le contexte à l'approche de son seuil de compaction.",
+      "breakdownTitle": "Répartition",
+      "breakdownEstimated": "Estimation",
+      "breakdownTopItems": "Éléments principaux",
+      "breakdownNote": "Les catégories et éléments principaux sont estimés à partir de l'historique local. Le nombre total de jetons est rapporté par le moteur du modèle.",
+      "breakdownCategoryUser": "Utilisateur",
+      "breakdownCategoryAssistant": "Assistant",
+      "breakdownCategoryTools": "Outils",
+      "breakdownCategoryMedia": "Médias",
+      "breakdownCategoryUnattributed": "Non attribué",
+      "breakdownTruncatedBadge": "Tronqué",
+      "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
+      "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {
       "menuTitle": "Fenêtre de contexte de la tâche",
@@ -27232,7 +27307,32 @@
     "keepEditing": "Continuer",
     "discard": "Abandonner",
     "colors": {
-      "default": "Par défaut (selon le thème)"
+      "default": "Par défaut (selon le thème)",
+      "soft": "Doux",
+      "vivid": "Vif",
+      "gradient": "Dégradé",
+      "peach": "Pêche",
+      "apricot": "Abricot",
+      "butter": "Beurre",
+      "lime": "Citron vert",
+      "mint": "Menthe",
+      "aqua": "Aqua",
+      "sky": "Ciel",
+      "periwinkle": "Pervenche",
+      "lilac": "Lilas",
+      "orchid": "Orchidée",
+      "sakura": "Sakura",
+      "rosy": "Rosé",
+      "gradient-sunset": "Coucher de soleil",
+      "gradient-glow": "Lueur du soir",
+      "gradient-grape": "Raisin",
+      "gradient-ocean": "Océan",
+      "gradient-forest": "Forêt",
+      "gradient-lime": "Citron vert",
+      "gradient-rainbow": "Arc-en-ciel",
+      "gradient-holo": "Holographique",
+      "gradient-polar": "Polaire",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Dossiers du projet",
     "directoriesHint": "S’applique à toutes les tâches de ce projet dès le prochain tour. Les dossiers propres à chaque tâche sont conservés.",
