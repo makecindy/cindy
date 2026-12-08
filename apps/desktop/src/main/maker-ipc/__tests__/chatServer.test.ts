@@ -606,6 +606,38 @@ describe('Chat Server result delivery and refresh', () => {
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
   });
 
+  it.each(['registry refresh', 'resolved failure'] as const)('can acknowledge a displayed failure after %s', async refresh => {
+    const message = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
+      content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
+    const failed = { ...execution, status: 'failed', updated_at: '2026-10-03T00:00:05Z' };
+    let executions = [failed];
+    let botName = 'Bot';
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botId, kind: 'bot', externalId: 'local-bot', name: botName }] };
+      if (route.endsWith('/executions')) return { body: executions };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body, messages: [message],
+        reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      if (route.includes('/messages?')) return { body: [message] };
+      return response(route);
+    });
+    const failureReadAt = Date.parse(failed.updated_at);
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { latestFailureAt: failureReadAt } });
+    if (refresh === 'registry refresh') {
+      botName = 'Renamed bot';
+      const priorActorReads = fixture.handle.mock.calls.filter(([route]) => route === '/actors').length;
+      signalBotProfilesChanged();
+      expect(await service.chatServer!.ownedBots()).toMatchObject({ ok: true });
+      expect(fixture.handle.mock.calls.filter(([route]) => route === '/actors')).toHaveLength(priorActorReads + 1);
+    } else {
+      executions = [];
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
+    }
+    expect(await service.chatServer!.manage({ groupId: roomId,
+      action: { type: 'read', messageId: message.id, failureReadAt } })).toMatchObject({ ok: true });
+    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: failureReadAt });
+    expect(fixture.handle.mock.calls.some(([route, method]) => route.endsWith('/read') && method === 'POST')).toBe(false);
+  });
+
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
     const planId = '60000000-0000-4000-8000-000000000001';
     const plan = { id: planId, revision: 4, kind: 'talk', source_message_id: execution.source_message_id,
