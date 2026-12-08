@@ -89,6 +89,11 @@ function refreshPluginApps(
         title: ghost.manifest.name,
         trust: ghost.trust?.level ?? 'unverified',
         installationSource: ghost.installationSource ?? { kind: 'unknown' },
+        assetPage(uri) {
+          const page = getPluginToolUi(ghost.manifest)?.resources.find(resource => resource.uri === uri);
+          return page?.assetRoot ? { file: page.file, assetRoot: page.assetRoot } : undefined;
+        },
+        browserFeatures: () => undefined,
         domains: pluginUiDomains(ghost.manifest),
         assertCurrent,
         createTransport: () =>

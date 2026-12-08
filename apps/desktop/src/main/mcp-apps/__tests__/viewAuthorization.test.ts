@@ -22,7 +22,7 @@ const hosts: McpAppsHost[] = [];
 it.each([true, false])('enforces plugin CSP subset and revokes opened Views (declared=%s)', async declared => {
   const config: AppServerConfig = { id: 'plugin_fixture', url: '', transport: 'in-process', plugin: {
     instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture',
-    title: 'Fixture', trust: 'unverified', domains: ['https://allowed.example'],
+    title: 'Fixture', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: ['https://allowed.example'],
     assertCurrent() {}, createTransport() { throw new Error('unused transport'); },
   } };
   const connection = new AppConnection(config);
@@ -81,7 +81,7 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
   let owner = {};
   const config: AppServerConfig = { id: 'cached-plugin', url: '', transport: 'in-process', plugin: {
     instance: 'cached', revision: 'one', packageSha256: 'hash-one', directory: '/fixture', title: 'Fixture',
-    trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
+    trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); },
   } };
   const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
   const record = () => ({ version: 1 as const, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } });
@@ -175,7 +175,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
   let visible = true;
   const config: AppServerConfig = { id: 'example', url: 'https://mcp.example.invalid', transport: 'http',
     ...(plugin ? { plugin: { instance: 'fixture', revision: 'one', packageSha256: 'hash', directory: '/fixture', title: 'Fixture',
-      trust: 'unverified', domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); } } } : {}),
+      trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {}, createTransport() { throw new Error('unused'); } } } : {}),
   };
   const card: McpAppRecord = {
     version: 1,
@@ -1120,7 +1120,7 @@ it('approves a plugin page call before binding its card and task in Main', async
             file: 'ui/form.html'
         }], tools: { open: { resourceUri: "ui://form" }, save: { visibility: ['app' as const] } } };
   const config: AppServerConfig = { id: 'plugin-gate', url: '', transport: 'in-process', plugin: {
-    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<html>Form</html>',
       call: async grant => { calls.push(`${grant.sessionId}/${grant.clientId}/${grant.tool}`); return { content: [{ type: 'text', text: 'saved' }] }; } }),
   } };
@@ -1161,7 +1161,7 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   const content = [{ type: 'resource_link' as const, name: 'photo.png', uri: stage === 'standard' ? 'https://example.com/photo.png' : 'library:photo.png' }];
   const handoff = { type: 'resource_link' as const, name: 'a.csv', uri: 'handoff:00000000-0000-4000-8000-000000000000' };
   const config: AppServerConfig = { id: 'plugin-files', url: '', transport: 'in-process', plugin: {
-    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
@@ -1210,7 +1210,7 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
             file: 'ui/form.html'
         }], tools: { pick: { resourceUri: "ui://form" } } };
   const config: AppServerConfig = { id: 'pick-lifetime', url: '', transport: 'in-process', plugin: {
-    instance: 'pick-lifetime', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Picker', trust: 'unverified', domains: [], assertCurrent() {},
+    instance: 'pick-lifetime', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Picker', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
     createTransport: () => createPluginAppTransport({ instance: 'pick-lifetime', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Select</p>',
       call: async (_grant, _args, signal) => {
         const dispatched = dispatcher.callGhostTool({ ghostId: 'pick-lifetime', tool: 'pick', args: {}, callId: 'page-pick', signal });
