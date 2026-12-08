@@ -22,6 +22,7 @@ export interface TeammateOrganization {
   pinOrderEdits?: Record<string, number>;
   verifiedAliases?: Record<string, string>;
   singletonCindyDeviceKey?: string;
+  aggregateCindyMemberKeys?: string[];
 }
 
 export const emptyTeammateOrganization: TeammateOrganization = {
@@ -329,7 +330,7 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
   if (raw === null) return emptyTeammateOrganization;
   try {
     const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits, pinOrderEdits, verifiedAliases,
-      singletonCindyDeviceKey }: TeammateOrganization = JSON.parse(raw);
+      singletonCindyDeviceKey, aggregateCindyMemberKeys }: TeammateOrganization = JSON.parse(raw);
     if (!validOrganizationEdits(folderEdits) || !validOrganizationEdits(pinEdits) || !validOrganizationEdits(pinOrderEdits) ||
         !Array.isArray(folders) || !Array.isArray(pins) || !Array.isArray(legacyUnpinned) ||
         !membership || typeof membership !== 'object' || Array.isArray(membership)) return null;
@@ -352,6 +353,8 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
     return { folders: normalizedFolders, membership, pins, legacyUnpinned,
       ...(savedAliases ? { verifiedAliases: savedAliases } : {}),
       ...(typeof singletonCindyDeviceKey === 'string' ? { singletonCindyDeviceKey } : {}),
+      ...(Array.isArray(aggregateCindyMemberKeys) && aggregateCindyMemberKeys.length > 1 &&
+        aggregateCindyMemberKeys.every(key => typeof key === 'string' && key) ? { aggregateCindyMemberKeys } : {}),
       ...(pinOrderEdits ? { pinOrderEdits } : {}),
       ...(folderEdits ? { folderEdits } : {}), ...(pinEdits ? { pinEdits } : {}) };
   } catch { return null; }

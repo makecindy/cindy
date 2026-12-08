@@ -77,7 +77,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { remoteBotKey, isRemoteBotUnread, type RemoteBot } from './remoteBotRoster';
 import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
-import { cindyDeviceKey, hasMultipleLegacyCindyDevices, legacyCindyDeviceOptions } from './cindyDeviceRoster';
+import { cindyDeviceKey, legacyCindyDeviceOptions, legacyCindyMemberKeys } from './cindyDeviceRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotCreateMenu } from './BotCreateMenu';
 import { BotDeleteDialog } from './BotDeleteDialog';
@@ -438,8 +438,17 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
     setHiddenRemoteState({ ownerId: dataOwnerId, keys: pruned });
     writeHiddenRemoteBotKeys(dataOwnerId, pruned);
   }, [hiddenRemoteState, remoteBots, bots, cloud, dataOwnerId]);
+  const hasAggregatePreferences = hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY);
+  const aggregateMembers = hasAggregatePreferences ? organization.aggregateCindyMemberKeys : undefined;
+  const observedLegacyCindyKeys = useMemo(() => legacyCindyMemberKeys(cloud, bots, remoteBots, isRetainedCloudBuddy),
+    [cloud, bots, remoteBots, isRetainedCloudBuddy]);
+  useEffect(() => {
+    if (hasAggregatePreferences && !aggregateMembers && !organization.singletonCindyDeviceKey && observedLegacyCindyKeys.length > 1) {
+      updateOrganization(null, undefined, observedLegacyCindyKeys);
+    }
+  }, [hasAggregatePreferences, aggregateMembers, organization.singletonCindyDeviceKey, observedLegacyCindyKeys, updateOrganization]);
   const cindyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemoteBots, isRetainedCloudBuddy,
-    devices ?? [], unreadByBotId, t('bots.devicePicker.local'));
+    devices ?? [], unreadByBotId, t('bots.devicePicker.local')).filter(option => !aggregateMembers || aggregateMembers.includes(option.key));
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
@@ -449,8 +458,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
   const currentCindy = routeCindy ?? cindyOptions[0];
   const showCindy = hasMultipleCindys && Boolean(currentCindy);
   const mergedCindyKey = mergedCindyOrganizationKey(organization, cindyOptions.map(option => buddyOrganizationKey(option.bot)));
-  const retainsAggregate = cindyOptions.length === 1 && hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY) &&
-    hasMultipleLegacyCindyDevices(cloud, bots, remoteBots, isRetainedCloudBuddy);
+  const retainsAggregate = cindyOptions.length === 1 && hasAggregatePreferences &&
+    (aggregateMembers !== undefined || observedLegacyCindyKeys.length > 1);
   const rowOrganizationKey = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
     (showCindy || retainsAggregate) && cindyOptions.some(option => option.bot === bot) ? mergedCindyKey : buddyOrganizationKey(bot);
   const visibleBots = [
@@ -955,7 +964,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
     });
   };
   const applyOrganization = (action: TeammateOrganizationAction, key?: string, folderId?: string) => {
-    if (!updateOrganization(action)) { toast.error(t('bots.folders.saveFailed')); return; }
+    if (!updateOrganization(action, undefined, observedLegacyCindyKeys)) { toast.error(t('bots.folders.saveFailed')); return; }
     if (folderId || key) restoreOrganizationMenuFocus(key, folderId);
   };
   const organizationMenuItems = (key: string, name: string) => {
@@ -1365,7 +1374,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
       {folderDialog && resolvedFolderRequest && isDataOwnerGenerationCurrent(folderDialog.owner) && (
         <TeammateFolderDialog request={resolvedFolderRequest} organization={organization}
           close={() => setFolderDialog(null)}
-          submit={action => updateOrganization(action, folderDialog.owner)}
+          submit={action => updateOrganization(action, folderDialog.owner, observedLegacyCindyKeys)}
           restoreFocus={move => {
             if (!isDataOwnerGenerationCurrent(folderDialog.owner)) return;
             if (folderDialog.origin?.isConnected && !folderDialog.origin.closest(HIDDEN_ORGANIZATION_TARGET)) {

@@ -56,6 +56,7 @@ export function updateTeammateOrganization(
   rememberAliases = false,
   singletonCindyDeviceKey?: string,
   localOnly?: LocalOnlyKeys,
+  aggregateCindyMemberKeys?: readonly string[],
 ): boolean {
   if (!owner.dataOwnerId || !isDataOwnerGenerationCurrent(owner)) return false;
   let previous;
@@ -81,6 +82,10 @@ export function updateTeammateOrganization(
     if (!hasLegacyCindyOrganization(migrated) || previousSource !== singletonCindyDeviceKey) {
       next = { ...next, singletonCindyDeviceKey: hasLegacyCindyOrganization(migrated) ? undefined : singletonCindyDeviceKey };
     }
+  }
+  if (aggregateCindyMemberKeys && aggregateCindyMemberKeys.length > 1 && !next.aggregateCindyMemberKeys &&
+      !next.singletonCindyDeviceKey && hasLegacyCindyOrganization(next)) {
+    next = { ...next, aggregateCindyMemberKeys: [...aggregateCindyMemberKeys] };
   }
   if (rememberAliases) {
     const remembered = localOnly ? retainLocalOnlyAliases(previous.verifiedAliases, aliases, localOnly) : aliases;
@@ -214,8 +219,10 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
       updateTeammateOrganization(owner, null, aliases, true, singletonCindyDeviceKey, localOnlyKeys);
     }
   }, [raw, owner, ownerId, migrated, saved, aliases, rememberedAliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
-  const update = useCallback((action: TeammateOrganizationAction, expectedOwner = owner) => {
-    return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(expectedOwner, action, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys);
+  const update = useCallback((action: TeammateOrganizationAction | null, expectedOwner = owner, aggregateCindyMemberKeys?: readonly string[]) => {
+    return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(
+      expectedOwner, action, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys, aggregateCindyMemberKeys,
+    );
   }, [owner, ownerId, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
   const resolveBuddyKey = useCallback((key: string) => {
     const resolved = displayAliases.get(key) ?? key;

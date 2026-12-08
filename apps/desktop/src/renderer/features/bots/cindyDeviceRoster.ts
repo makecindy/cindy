@@ -62,16 +62,16 @@ export function legacyCindyDeviceOptions(
     devices, unreadByBotId, localLabel);
 }
 
-export function hasMultipleLegacyCindyDevices(
+export function legacyCindyMemberKeys(
   cloud: CompanionCloudSnapshot,
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],
   isRetainedCloudBuddy: (bot: CindyDeviceBot) => boolean,
-): boolean {
+): string[] {
   const local = legacyLocalBots(cloud, bots, isRetainedCloudBuddy).filter(bot =>
     isCindyDeviceBot(bot) && bot.status !== 'archived' && bot.status !== 'deleting');
   const remote = legacyRemoteBots(cloud, remoteBots, isRetainedCloudBuddy).filter(isCindyDeviceBot);
-  return new Set([...local, ...remote].map(cindyDeviceKey)).size > 1;
+  return [...new Set([...local, ...remote].map(cindyDeviceKey))].sort();
 }
 
 export function cindyDeviceOptions(

@@ -314,6 +314,55 @@ describe('one Cindy entry across devices', () => {
     expect(pinned()).toBeNull();
   });
 
+  it.each([true, false])('keeps the original aggregate preferences when a legacy Cindy leaves the roster (pinned: %s)', async pinned => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const aggregate = '["cindy"]';
+    const originalPeer = remote('peer', 'Peer', { name: 'Peer Cindy' });
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Local Cindy', pinnedAt: 100 })];
+    mocks.remoteBots = [originalPeer];
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [aggregate]: 'work' }, pins: pinned ? [aggregate] : [], legacyUnpinned: pinned ? [] : [aggregate],
+    }));
+    let view = await renderSidebar();
+    expect(screen.getByTestId('cindy-device-row')).toBeTruthy();
+    mocks.remoteBots = [];
+    view.rerender(<TeammatesSection />);
+    const checkSurvivor = () => {
+      const row = screen.getByText('Local Cindy').closest('[data-teammate-organization-key]')!;
+      expect.soft(row.getAttribute('data-teammate-organization-key')).toBe(aggregate);
+      expect.soft(Boolean(row.closest('[aria-label="bots.folders.pinned"]'))).toBe(pinned);
+      expect.soft(Boolean(row.closest('[data-teammate-folder="work"]'))).toBe(!pinned);
+    };
+    checkSurvivor();
+    view.unmount();
+    view = await renderSidebar();
+    checkSurvivor();
+
+    const newcomer = remote('new-peer', 'New Peer', { name: 'New Cindy' });
+    const unrelatedCloud = remote('cloud-peer', 'Cloud Peer', { id: 'cloud-cindy', templateId: 'cindy', name: 'Cloud Cindy' });
+    mocks.cloud = companionSnapshot({ enabled: true, selfDeviceId: 'desk', humanActorId: 'human', actors: [
+      { id: 'cloud-actor', kind: 'bot', externalId: 'cloud-cindy', name: 'Cloud Cindy', homeDeviceId: 'cloud-peer' },
+    ] });
+    mocks.remoteBots = [newcomer, unrelatedCloud];
+    view.rerender(<TeammatesSection />);
+    checkSurvivor();
+    expect.soft(screen.queryByText('New Cindy')?.closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+      .toBe('["new-peer","cindy-default"]');
+    expect.soft(screen.queryByText('Cloud Cindy')?.closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+      .toBe('["cloud","cloud-actor",null]');
+    mocks.remoteBots = [originalPeer, newcomer, unrelatedCloud];
+    view.rerender(<TeammatesSection />);
+    const merged = screen.getByTestId('cindy-device-row');
+    expect.soft(merged.closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key')).toBe(aggregate);
+    expect.soft(Boolean(merged.closest('[aria-label="bots.folders.pinned"]'))).toBe(pinned);
+    expect.soft(screen.queryByText('New Cindy')).toBeTruthy();
+    mocks.dataOwnerId = 'other-owner';
+    act(() => setDataOwnerGeneration('other-owner'));
+    view.rerender(<TeammatesSection />);
+    expect(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')).toBeNull();
+  });
+
   it.each([false, true])('preserves individual preferences when legacy Cindys merge and separate (conflict: %s)', async conflict => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const localKey = '[null,"cindy-default"]';
@@ -349,6 +398,7 @@ describe('one Cindy entry across devices', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     const read = () => JSON.parse(localStorage.getItem(key)!);
     expect(read().pins).toEqual(multiple ? ['["cindy"]'] : ['[null,"cindy-default"]']);
+    expect(read().aggregateCindyMemberKeys).toEqual(multiple ? ['["peer","cindy-default"]', '[null,"cindy-default"]'] : undefined);
     mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
       { id: 'actor-cindy', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' },
     ] };

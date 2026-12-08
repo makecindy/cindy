@@ -61,7 +61,7 @@ const names = (query: string) =>
   renderHook(() => useTeammateSearchMatches(query, null)).result.current.map((match) => match.name);
 
 describe('teammates in the sidebar-wide search', () => {
-  it.each([false, true])('finds legacy Cindy by its collapsed folder when the peer is hidden: %s', hidePeer => {
+  it.each(['visible', 'hidden', 'removed'])('finds legacy Cindy by its collapsed folder when the peer is %s', peerState => {
     const owner = 'cindy-search-owner';
     const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
     setDataOwnerGeneration(owner);
@@ -69,17 +69,18 @@ describe('teammates in the sidebar-wide search', () => {
       folders: [{ id: 'work', name: 'Projects', parentId: null, collapsed: true },
         { id: 'docs', name: 'Documents', parentId: 'work', collapsed: true }],
       membership: { '["cindy"]': 'docs' }, pins: [], legacyUnpinned: [],
+      ...(peerState === 'removed' ? { aggregateCindyMemberKeys: ['[null,"cindy-default"]', '["peer","cindy-default"]'] } : {}),
     }));
     mocks.profiles = [bot('cindy-default', 'Cindy')];
-    mocks.remoteBots = [{ id: 'cindy-default', deviceId: 'peer', deviceName: 'Peer', name: 'Cindy' }];
-    if (hidePeer) writeHiddenRemoteBotKeys(owner, ['peer:cindy-default']);
+    mocks.remoteBots = peerState === 'removed' ? [] : [{ id: 'cindy-default', deviceId: 'peer', deviceName: 'Peer', name: 'Cindy' }];
+    if (peerState === 'hidden') writeHiddenRemoteBotKeys(owner, ['peer:cindy-default']);
     try {
       const view = renderHook(({ query }) => useTeammateSearchMatches(query, null), { initialProps: { query: 'Documents' } });
-      expect.soft(view.result.current.map(match => match.route)).toEqual(hidePeer
-        ? ['/bots/cindy-default'] : ['/bots/cindy-default', '/bots/remote/peer/cindy-default']);
+      expect.soft(view.result.current.map(match => match.route)).toEqual(peerState === 'visible'
+        ? ['/bots/cindy-default', '/bots/remote/peer/cindy-default'] : ['/bots/cindy-default']);
       view.rerender({ query: 'Cindy' });
-      expect(view.result.current.map(match => match.detail)).toEqual([
-        'bots.devicePicker.local · Projects / Documents', hidePeer ? 'Peer' : 'Peer · Projects / Documents',
+      expect(view.result.current.map(match => match.detail)).toEqual(peerState === 'removed' ? ['Projects / Documents'] : [
+        'bots.devicePicker.local · Projects / Documents', peerState === 'hidden' ? 'Peer' : 'Peer · Projects / Documents',
       ]);
     } finally {
       localStorage.removeItem(key);

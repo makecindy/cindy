@@ -96,6 +96,18 @@ afterEach(async () => {
   reads.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   window.history.replaceState({}, '', '/');
 });
+it.each(['remote control disabled', 'unlinked'])('removes a host from the source roster while %s', async change => {
+  const view = renderHook(useRoster);
+  const rosterDevices = () => view.result.current.map(bot => bot.deviceId).sort();
+  await waitFor(() => expect(rosterDevices()).toEqual(['a', 'b']));
+  h.devices = change === 'unlinked' ? [host('a')] : [host('a'), { ...host('b'), remoteControlEnabled: false }];
+  view.rerender();
+  await waitFor(() => expect(rosterDevices()).toEqual(['a']));
+  h.devices = [host('a'), host('b')];
+  view.rerender();
+  await waitFor(() => expect(rosterDevices()).toEqual(['a', 'b']));
+});
+
 it('keeps more than 200 device-qualified companions and never scans read storage per delegation', async () => {
   const get = vi.spyOn(Storage.prototype, 'getItem');
   const keys = vi.spyOn(Storage.prototype, 'key');

@@ -13,7 +13,7 @@ import { BotAvatar } from './BotAvatar';
 import { useBotGroupList } from './botGroupStore';
 import { botDeviceLabel, filterBotRoster, partitionRemoteBotRoster, sortBotRoster } from './botRosterDisplay';
 import { hasLoadedBotProfiles, useBotProfiles } from './botStore';
-import { hasMultipleLegacyCindyDevices, legacyCindyDeviceOptions } from './cindyDeviceRoster';
+import { legacyCindyDeviceOptions, legacyCindyMemberKeys } from './cindyDeviceRoster';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
@@ -54,10 +54,13 @@ export function useTeammateSearchMatches(
     const includes = (...values: Array<string | null | undefined>) =>
       values.some((value) => Boolean(value) && value!.toLocaleLowerCase().includes(query));
     const visibleRemote = partitionRemoteBotRoster(remoteBots, new Set(readHiddenRemoteBotKeys(dataOwnerId))).visible;
-    const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote, isRetainedCloudBuddy);
+    const hasAggregatePreferences = hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY);
+    const aggregateMembers = hasAggregatePreferences ? organization.aggregateCindyMemberKeys : undefined;
+    const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote, isRetainedCloudBuddy)
+      .filter(option => !aggregateMembers || aggregateMembers.includes(option.key));
     const mergedKey = mergedCindyOrganizationKey(organization, legacyOptions.map(option => buddyOrganizationKey(option.bot)));
-    const retainsAggregate = legacyOptions.length === 1 && hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY) &&
-      hasMultipleLegacyCindyDevices(cloud, bots, remoteBots, isRetainedCloudBuddy);
+    const retainsAggregate = legacyOptions.length === 1 && hasAggregatePreferences &&
+      (aggregateMembers !== undefined || legacyCindyMemberKeys(cloud, bots, remoteBots, isRetainedCloudBuddy).length > 1);
     const mergedMembers = new Set(legacyOptions.length > 1 || retainsAggregate ? legacyOptions.map(option => option.bot) : []);
     const folderPathFor = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
       teammateFolderPath(organization.folders, organization.membership[mergedMembers.has(bot) ? mergedKey : buddyOrganizationKey(bot)])
