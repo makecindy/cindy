@@ -27,12 +27,12 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}
       SETUP_TOKEN: ${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
-      UDP_PORT: ${UDP_PORT:-3479}
+      UDP_PORT: ${UDP_PORT:-13479}
     volumes:
       - cindy-relay-data:/var/lib/cindy-relay
     ports:
       - "127.0.0.1:${PORT:-18080}:8080"
-      - "${UDP_PORT:-3479}:${UDP_PORT:-3479}/udp"
+      - "${UDP_PORT:-13479}:${UDP_PORT:-13479}/udp"
 
 volumes:
   cindy-relay-data:
@@ -41,8 +41,8 @@ volumes:
 - `PUBLIC_URL`：对外访问的 HTTPS 域名（如 `https://relay.example.com`）。
 - `SETUP_TOKEN` / `SETUP_TOKEN_FILE`：首次初始化必须提供的一次性认领码（至少 16 个字符，例如用 `openssl rand -base64 24` 生成；也可以挂载密钥文件并设置 `SETUP_TOKEN_FILE`）。容器**绝不会**将认领码输出到日志；认领成功后可从环境变量中移除。
 - `TRUSTED_PROXIES`：可信反向 Proxy IP/CIDR 列表（容器内仅信任回环地址与此处配置的网段，用于在反代后准确区分客户端 IP 限流）。
-- `UDP_PORT`：**宿主机映射端口必须与环境变量 `UDP_PORT` 一致**，因为 Agent-Net 会把该端口通过 `/api/agent-net/info` 告知客户端。
-- 宿主机防火墙与云安全组需放行对应的 UDP 端口（默认 `3479/udp`）。
+- `UDP_PORT`：**宿主机映射端口必须与环境变量 `UDP_PORT` 一致**（`docker-compose.yml` 默认使用 `13479` 避开常见端口），因为 Agent-Net 会把该端口通过 `/api/agent-net/info` 告知客户端。
+- 宿主机防火墙与云安全组需放行对应的 UDP 端口（Compose 默认 `13479/udp`）。若防火墙仅允许开放 80/443，也可以去掉 UDP 端口映射，Agent-Net 会自动走 443/tcp 的 WebSocket 正常通信（仅关闭 UDP 加速与内置 STUN）。
 
 ### 2. 在 1Panel（OpenResty / Nginx）配置 HTTPS 反向 Proxy
 
@@ -131,7 +131,7 @@ docker build -f deploy/self-hosted-relay/Dockerfile -t cindy-relay:local .
 | `HTTP_HOST` | `0.0.0.0` | 容器内合流网关监听地址 |
 | `HTTP_PORT` | `8080` | 容器内合流网关监听端口（非特权端口） |
 | `UDP_HOST` | `0.0.0.0` | Agent-Net UDP 监听地址 |
-| `UDP_PORT` | `3479` | Agent-Net UDP 端口（须与宿主机映射端口一致） |
+| `UDP_PORT` | `3479`（`docker-compose.yml` 预设 `13479`） | Agent-Net UDP 端口（须与宿主机映射端口一致） |
 | `STUN_HOST` | （可选） | 当 UDP 与 HTTPS 域名分离时指定的公网主机名或 IP |
 | `TRUSTED_PROXIES` | （默认仅回环，`docker-compose.yml` 预设私网段） | 可信反向 Proxy IP/CIDR 列表（用于解析 `X-Forwarded-For`） |
 

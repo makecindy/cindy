@@ -291,12 +291,12 @@ export function buildDockerComposeSnippet(publicUrl: string, setupToken: string 
       PUBLIC_URL: ${publicUrl}
 ${tokenLine}
       TRUSTED_PROXIES: "127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
-      UDP_PORT: "3479"
+      UDP_PORT: "13479"
     volumes:
       - cindy-relay-data:/var/lib/cindy-relay
     ports:
       - "127.0.0.1:18080:8080"
-      - "3479:3479/udp"
+      - "13479:13479/udp"
 
 volumes:
   cindy-relay-data:`;

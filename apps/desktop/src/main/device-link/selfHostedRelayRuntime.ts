@@ -1786,6 +1786,7 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
   const secrets = readRelaySecrets(deployment.relayId);
   if (!secrets) return { state: getState(), deploymentStatus: { online: false } };
   let status: SelfHostedRelayDeploymentStatus = { online: false };
+  let reportedVersion: string | null = null;
   try {
     const res = await fetch(`${deployment.baseUrl}/api/device-link/relay/admin/status`, {
       headers: { authorization: `CindyRelay ${secrets.credential}` },
@@ -1793,6 +1794,10 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
     });
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && body?.relayId === deployment.relayId) {
+      if (typeof body.relayVersion === 'string') {
+        const trimmedVersion = body.relayVersion.trim();
+        if (trimmedVersion.length > 0 && trimmedVersion.length <= 64) reportedVersion = trimmedVersion;
+      }
       status = {
         online: true,
         devices: countOf(body.devices),
@@ -1811,6 +1816,18 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
     status = { online: false };
   }
   assertOwner();
+  if (deployment.kind === 'docker' && reportedVersion) {
+    const current = readRelayConfig();
+    const existing = findDeployment(current, deployment.relayId);
+    if (existing?.kind === 'docker' && existing.relayVersion !== reportedVersion) {
+      writeRelayConfig({
+        ...current,
+        deployments: current.deployments.map((item) =>
+          item.relayId === deployment.relayId ? { ...item, relayVersion: reportedVersion } : item,
+        ),
+      });
+    }
+  }
   return { state: getState(), deploymentStatus: status };
 }
 

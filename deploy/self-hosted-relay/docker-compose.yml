@@ -5,7 +5,7 @@
 #   2. Set a random one-time SETUP_TOKEN (>= 16 characters, e.g. `openssl rand -base64 24`),
 #      or mount a secret file and set SETUP_TOKEN_FILE instead. Tokens are never logged.
 #   3. Run `docker compose up -d`, configure reverse proxy to `http://127.0.0.1:${PORT:-18080}`,
-#      and allow UDP `${UDP_PORT:-3479}` in your firewall.
+#      and allow UDP `${UDP_PORT:-13479}` in your firewall (or omit UDP to use TCP WebSocket only).
 #   4. Open Cindy Desktop -> Settings -> Remote -> Self-hosted Relay -> Deploy with Docker,
 #      and enter your domain + SETUP_TOKEN to finish one-time initialization.
 
@@ -17,12 +17,12 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}
       SETUP_TOKEN: ${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
-      UDP_PORT: ${UDP_PORT:-3479}
+      UDP_PORT: ${UDP_PORT:-13479}
     volumes:
       - cindy-relay-data:/var/lib/cindy-relay
     ports:
       - "127.0.0.1:${PORT:-18080}:8080"
-      - "${UDP_PORT:-3479}:${UDP_PORT:-3479}/udp"
+      - "${UDP_PORT:-13479}:${UDP_PORT:-13479}/udp"
 
 volumes:
   cindy-relay-data:

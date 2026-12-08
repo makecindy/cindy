@@ -1165,3 +1165,40 @@ it('blocks forget-deployment and exposes dockerClaiming while a Docker claim is 
   expect(getState().dockerClaiming).toBeUndefined();
   expect(h.config.get('account-a')!.deployments.find((d) => d.relayId === claimedRelayId)).toMatchObject({ complete: true });
 });
+
+it('refreshes stored relayVersion for a Docker deployment when deployment-status reports a newer container version', async () => {
+  const relayId = '77777777-7777-4777-8777-777777777777';
+  const pubKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.set('account-a', {
+    ...emptyConfig(),
+    deployments: [{
+      sshHostId: '',
+      kind: 'docker',
+      address: 'upgraded.example.com',
+      baseUrl: 'https://upgraded.example.com',
+      relayId,
+      name: 'Upgraded Docker',
+      ownerPublicKey: pubKey,
+      relayVersion: '0.6.0',
+      deployedAt: '2026-12-07T00:00:00.000Z',
+      complete: true,
+    }],
+  });
+  h.secrets.set(relayId, { credential: 'cred-1', seed: 'A'.repeat(43) });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/device-link/relay/admin/status') {
+      return new Response(JSON.stringify({ relayId, relayVersion: '0.7.0', devices: 2, online: 1, certificateExpiresAt: null }), { status: 200 });
+    }
+    if (pathname === '/api/agent-net/info') {
+      return new Response(JSON.stringify({ protocolVersion: 2, features: ['tenants-v1'] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }));
+
+  const res = await command({ type: 'deployment-status', relayId });
+  expect(res.error).toBeUndefined();
+  expect(res.deploymentStatus).toMatchObject({ online: true, devices: 2, onlineDevices: 1, agentNet: true, tenants: true });
+  expect(res.state.deployments.find((d) => d.relayId === relayId)?.relayVersion).toBe('0.7.0');
+  expect(h.config.get('account-a')!.deployments.find((d) => d.relayId === relayId)?.relayVersion).toBe('0.7.0');
+});

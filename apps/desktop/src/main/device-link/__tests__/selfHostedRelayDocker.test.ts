@@ -194,5 +194,8 @@ describe('claim-docker command parsing', () => {
 
     const placeholderSnippet = buildDockerComposeSnippet('${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}', null);
     expect(placeholderSnippet).toContain('SETUP_TOKEN: "${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}"');
+    expect(placeholderSnippet).toContain('UDP_PORT: "13479"');
+    expect(placeholderSnippet).toContain('"13479:13479/udp"');
+    expect(placeholderSnippet).toContain('"127.0.0.1:18080:8080"');
   });
 });
