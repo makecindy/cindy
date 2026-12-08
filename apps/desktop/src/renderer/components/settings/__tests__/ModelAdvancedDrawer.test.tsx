@@ -1111,12 +1111,12 @@ it('keeps successful baseline isolated across success, failed save, and later su
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
 
     const capability = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
-    // First establish a successful pending baseline.
+    // First establish a successful pending baseline including an explicit image declaration.
     fireEvent.keyDown(capability, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.edit' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-    expect((update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.mode)
-      .toBe('image_generation');
+    expect((update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.supportsImageInput)
+      .toBe(true);
 
     // A later independent image-input save fails; it must not mutate that successful baseline.
     const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
@@ -1126,14 +1126,14 @@ it('keeps successful baseline isolated across success, failed save, and later su
     expect((update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.supportsImageInput)
       .toBe(false);
 
-    // The next successful config save must retain generate and exclude the rejected declaration.
+    // The next successful config save keeps the original true baseline; the failed false declaration did not leak.
     fireEvent.keyDown(capability, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.edit' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
     const next = update.mock.calls[2]![0] as Parameters<typeof buildUserProvider>[0];
     expect(next.runtimes.pi!.models[0]!.mode).toBe('image_generation');
-    expect(next.runtimes.pi!.models[0]!.modalities?.input).toContain('image');
-    expect(next.runtimes.pi!.models[0]!.supportsImageInput).toBeUndefined();
+    expect(next.runtimes.pi!.models[0]!.modalities?.input).toEqual(['text']);
+    expect(next.runtimes.pi!.models[0]!.supportsImageInput).toBe(true);
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
