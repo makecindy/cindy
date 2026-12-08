@@ -2982,7 +2982,8 @@
           "zoomOut": "축소",
           "exportFailed": "조정한 아바타를 내보내지 못했습니다"
         }
-      }
+      },
+      "myQrCode": "내 QR 코드"
     },
     "contactChange": {
       "phone": {
@@ -19310,6 +19311,13 @@
       "untitled": "이름 없는 작업",
       "startedOne": "시작한 작업",
       "handedToOne": "넘긴 작업",
+      "orcaHandedTo": "전달 대상:",
+      "orcaSeparator": ", ",
+      "orcaAnd": " 및 ",
+      "orcaUnnamed_one": "이름 없는 Worker {{count}}명",
+      "orcaUnnamed_other": "이름 없는 Worker {{count}}명",
+      "orcaMore": "총 {{count}}명의 Worker",
+      "orcaCollapse": "접기",
       "status": {
         "running": "실행 중",
         "needsAction": "확인 대기 중",
@@ -26795,7 +26803,32 @@
     "keepEditing": "계속 편집",
     "discard": "변경 취소",
     "colors": {
-      "default": "기본 색상 (테마에 맞춤)"
+      "default": "기본 색상 (테마에 맞춤)",
+      "soft": "부드러운 색",
+      "vivid": "선명한 색",
+      "gradient": "그라데이션",
+      "peach": "복숭아",
+      "apricot": "살구",
+      "butter": "버터",
+      "lime": "라임",
+      "mint": "민트",
+      "aqua": "아쿠아",
+      "sky": "하늘",
+      "periwinkle": "페리윙클",
+      "lilac": "라일락",
+      "orchid": "난초",
+      "sakura": "벚꽃",
+      "rosy": "장미",
+      "gradient-sunset": "일몰",
+      "gradient-glow": "노을",
+      "gradient-grape": "포도",
+      "gradient-ocean": "바다",
+      "gradient-forest": "숲",
+      "gradient-lime": "라임",
+      "gradient-rainbow": "무지개",
+      "gradient-holo": "홀로그램",
+      "gradient-polar": "극지",
+      "gradient-tropic": "열대"
     },
     "directories": "프로젝트 디렉터리",
     "directoriesHint": "다음 턴부터 이 프로젝트의 모든 작업에 적용됩니다. 기존 작업별 디렉터리는 유지됩니다.",

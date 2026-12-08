@@ -63,6 +63,7 @@ export interface HostIpcHandlerContext {
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
   readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
+  readonly onReplyFinished?: (release: () => void) => void;
 }
 
 export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';

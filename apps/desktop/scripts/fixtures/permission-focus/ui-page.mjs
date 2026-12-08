@@ -12,7 +12,8 @@ export default {
     'src/renderer/contexts/PrRefsContext':
       'const empty=[];const actions={registerPrConsumer:()=>()=>{}};export const usePrRefsForSession=()=>empty;export const usePrActions=()=>actions;export const usePrStatus=()=>undefined;export const usePrStatuses=()=>({statuses:new Map(),fetchStatusesForSession(){}});const archive={eligible:false,checkEligibility:()=>false};export const useTaskPrArchiveEligibility=()=>archive;',
     'src/renderer/features/scheduler/lib/scheduleSessionBinding': {
-      partial: 'const empty=[];export const useSessionBoundSchedules=()=>empty;export const scheduleFocusPath=()=>"/";',
+      partial:
+        'const empty=[];export const useSessionBoundSchedules=()=>empty;export const scheduleFocusPath=()=>"/";',
     },
     'src/renderer/features/scheduler/lib/scheduleSidebarIndexRuns':
       'export const loadScheduleSidebarIndexRuns=async()=>[];export const loadScheduleSidebarIndexSnapshot=async()=>({runs:[],inflightRunIds:[],inflightPolicies:[]});export const findLatestSidebarIndexRunForSession=()=>undefined;',

@@ -3068,7 +3068,8 @@
           "zoomOut": "Reduzir",
           "exportFailed": "Não foi possível exportar o avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "O meu código QR"
     },
     "contactChange": {
       "phone": {
@@ -19615,6 +19616,14 @@
       "untitled": "Tarefa sem título",
       "startedOne": "Iniciada",
       "handedToOne": "Entregue a",
+      "orcaHandedTo": "Atribuído a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " e ",
+      "orcaUnnamed_one": "{{count}} Worker sem nome",
+      "orcaUnnamed_many": "{{count}} Workers sem nome",
+      "orcaUnnamed_other": "{{count}} Workers sem nome",
+      "orcaMore": "{{count}} Workers no total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "Em execução",
         "needsAction": "A aguardar por si",
@@ -27260,7 +27269,32 @@
     "keepEditing": "Continuar a editar",
     "discard": "Descartar",
     "colors": {
-      "default": "Predefinida (seguir tema)"
+      "default": "Predefinida (seguir tema)",
+      "soft": "Suaves",
+      "vivid": "Vivas",
+      "gradient": "Gradiente",
+      "peach": "Pêssego",
+      "apricot": "Alperce",
+      "butter": "Manteiga",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Água",
+      "sky": "Céu",
+      "periwinkle": "Pervinca",
+      "lilac": "Lilás",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosado",
+      "gradient-sunset": "Pôr do sol",
+      "gradient-glow": "Crepúsculo",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Oceano",
+      "gradient-forest": "Floresta",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arco-íris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Diretórios do projeto",
     "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",

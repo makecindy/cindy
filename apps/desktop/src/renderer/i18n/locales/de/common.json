@@ -3020,7 +3020,8 @@
           "zoomOut": "Verkleinern",
           "exportFailed": "Der angepasste Avatar konnte nicht exportiert werden"
         }
-      }
+      },
+      "myQrCode": "Mein QR-Code"
     },
     "contactChange": {
       "phone": {
@@ -19413,6 +19414,13 @@
       "untitled": "Unbenannte Aufgabe",
       "startedOne": "Gestartet",
       "handedToOne": "Übergeben an",
+      "orcaHandedTo": "Übergeben an",
+      "orcaSeparator": ", ",
+      "orcaAnd": " und ",
+      "orcaUnnamed_one": "{{count}} unbenannten Worker",
+      "orcaUnnamed_other": "{{count}} unbenannte Worker",
+      "orcaMore": "insgesamt {{count}} Worker",
+      "orcaCollapse": "Weniger anzeigen",
       "status": {
         "running": "Läuft",
         "needsAction": "Wartet auf dich",
@@ -26945,7 +26953,32 @@
     "keepEditing": "Weiter bearbeiten",
     "discard": "Verwerfen",
     "colors": {
-      "default": "Standard (dem Design folgen)"
+      "default": "Standard (dem Design folgen)",
+      "soft": "Sanft",
+      "vivid": "Kräftig",
+      "gradient": "Verlauf",
+      "peach": "Pfirsich",
+      "apricot": "Aprikose",
+      "butter": "Buttergelb",
+      "lime": "Limette",
+      "mint": "Minze",
+      "aqua": "Aquamarin",
+      "sky": "Himmelblau",
+      "periwinkle": "Immergrün",
+      "lilac": "Flieder",
+      "orchid": "Orchidee",
+      "sakura": "Kirschblüte",
+      "rosy": "Rosé",
+      "gradient-sunset": "Sonnenuntergang",
+      "gradient-glow": "Abendrot",
+      "gradient-grape": "Traube",
+      "gradient-ocean": "Ozean",
+      "gradient-forest": "Wald",
+      "gradient-lime": "Limette",
+      "gradient-rainbow": "Regenbogen",
+      "gradient-holo": "Holografisch",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropisch"
     },
     "directories": "Projektverzeichnisse",
     "directoriesHint": "Gilt ab dem nächsten Durchlauf für alle Aufgaben dieses Projekts. Bestehende aufgabenspezifische Verzeichnisse bleiben erhalten.",

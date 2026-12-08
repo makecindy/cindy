@@ -2357,7 +2357,7 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
       payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
-      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped')`);
+      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped'), ('old-input')`);
     setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
   };
   t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
@@ -2382,6 +2382,11 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
   await first.queue.enqueue('user-stopped', { clientId: 's-2', text: 'queued-s' });
   await first.queue.stop('user-stopped', { keepQueue: true, pauseQueue: true });
   await first.queue.dispose();
+  const { items } = await loadAgentInputQueueSnapshotState('unpaused');
+  assert.equal(items.length, 1);
+  await saveAgentInputQueueSnapshot('old-input', items.map(item => ({
+    ...item, hostAcceptedAtMs: Date.now() - 90 * 24 * 60 * 60_000,
+  })));
   clearCurrentDbClient();
   sqlite.close();
   reopen();
@@ -2392,6 +2397,16 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
     assert.equal(restarted.queue.resumeRestoredQueueForStartup('unpaused'), true);
     await waitFor(() => restarted.maker.getSession('unpaused')?.sent.length === 1);
     assert.deepEqual(restarted.maker.getSession('unpaused').sent, ['queued-u']);
+
+    await restarted.queue.ensureQueueRestored('old-input');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('old-input'), false);
+    const old = await restarted.queue.getProjection('old-input');
+    assert.equal(old.queuePaused, true);
+    assert.deepEqual(old.pendingQueue.map(item => item.clientId), ['u-2']);
+    assert.equal(restarted.maker.getSession('old-input'), null);
+    await restarted.queue.resume('old-input');
+    await waitFor(() => restarted.maker.getSession('old-input')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('old-input').sent, ['queued-u']);
 
     await restarted.queue.ensureQueueRestored('user-stopped');
     assert.equal(restarted.queue.resumeRestoredQueueForStartup('user-stopped'), false);
