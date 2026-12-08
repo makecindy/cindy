@@ -296,6 +296,38 @@ describe('handleSchedulerEvent', () => {
     expect(listMock).toHaveBeenCalledTimes(2);
   });
 
+  it('"changed" during an in-flight fetch schedules a follow-up fetch instead of coalescing onto stale data', async () => {
+    let resolveFirst!: (v: Schedule[]) => void;
+    let resolveSecond!: (v: Schedule[]) => void;
+    listMock
+      .mockReturnValueOnce(new Promise<Schedule[]>((res) => { resolveFirst = res; }))
+      .mockReturnValueOnce(new Promise<Schedule[]>((res) => { resolveSecond = res; }));
+
+    const first = schedulesStore.ensure();
+    handleSchedulerEvent({ type: 'changed', scheduleId: 's2' });
+    const second = schedulesStore.forceRefresh();
+    expect(listMock).toHaveBeenCalledTimes(1);
+
+    resolveFirst([schedule1]);
+    await first;
+    await Promise.resolve();
+    expect(listMock).toHaveBeenCalledTimes(2);
+
+    resolveSecond([schedule1, schedule2]);
+    expect(await second).toEqual([schedule1, schedule2]);
+    expect(schedulesStore.getSnapshot()).toEqual([schedule1, schedule2]);
+  });
+
+  it('non-array list response rejects and sets lastError without corrupting cache', async () => {
+    await schedulesStore.ensure();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule1, schedule2]);
+
+    listMock.mockResolvedValueOnce(null);
+    await expect(schedulesStore.forceRefresh()).rejects.toThrow();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule1, schedule2]);
+    expect(schedulesStore.getError()).not.toBeNull();
+  });
+
   it('unrelated events ("fired"/"completed"/...) do NOT trigger refresh', async () => {
     await schedulesStore.ensure();
     const baseline = listMock.mock.calls.length;

@@ -10,6 +10,7 @@ import type { TFunction } from 'i18next';
 
 const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
+  forceRefresh: vi.fn(),
   getSnapshot: vi.fn(),
   getError: vi.fn(),
   pendingRefresh: vi.fn(),
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../schedulesStore', () => ({
   schedulesStore: {
     ensure: mocks.ensure,
+    forceRefresh: mocks.forceRefresh,
     getSnapshot: mocks.getSnapshot,
     getError: mocks.getError,
     pendingRefresh: mocks.pendingRefresh,
@@ -67,6 +69,7 @@ describe('loadActiveBoundScheduleNames', () => {
     __resetBindingMemoForTest();
     setCurrentAuthDeviceId(null);
     mocks.ensure.mockReset();
+    mocks.forceRefresh.mockReset().mockResolvedValue([]);
     mocks.getSnapshot.mockReset();
     mocks.getError.mockReset().mockReturnValue(null);
     mocks.pendingRefresh.mockReset().mockReturnValue(null);
@@ -191,26 +194,39 @@ describe('loadActiveBoundScheduleNames', () => {
     }
   });
 
-  it('严格读取:上次刷新失败后留下的旧缓存不算读到', async () => {
+  it('严格读取:即使缓存为空且无报错也必须直连本机刷新，刷新失败时不回退旧缓存', async () => {
+    mocks.getSnapshot.mockReturnValue([]);
+    mocks.forceRefresh.mockResolvedValueOnce([
+      { id: 'fresh', name: 'NewlyAdded', status: 'active', targetSessionId: 'task' },
+    ]);
+    expect((await loadConfirmedActiveBoundScheduleNames([{ id: 'task' }]))?.get('task')).toEqual(['NewlyAdded']);
+    expect(mocks.forceRefresh).toHaveBeenCalledTimes(1);
+
     mocks.getSnapshot.mockReturnValue([{ id: 'a', name: 'Cached', status: 'active', targetSessionId: 'task' }]);
     mocks.getError.mockReturnValue('list failed');
+    mocks.forceRefresh.mockRejectedValueOnce(new Error('list failed'));
     expect(await loadConfirmedActiveBoundScheduleNames([{ id: 'other' }])).toBeNull();
     expect((await loadActiveBoundScheduleNames([{ id: 'task' }])).get('task')).toEqual(['Cached']);
   });
 
-  it('严格读取:读到了才给结果,超时、失败或只有可能过期的缓存时给 null', async () => {
-    mocks.getSnapshot.mockReturnValue([{ id: 'a', name: 'Cached', status: 'active', targetSessionId: 'task' }]);
-    expect((await loadConfirmedActiveBoundScheduleNames([{ id: 'task' }]))?.get('task')).toEqual(['Cached']);
+  it('严格读取:读到了才给结果,超时、失败或畸形响应时给 null', async () => {
+    mocks.forceRefresh.mockResolvedValue([
+      { id: 'a', name: 'Fresh', status: 'active', targetSessionId: 'task' },
+    ]);
+    expect((await loadConfirmedActiveBoundScheduleNames([{ id: 'task' }]))?.get('task')).toEqual(['Fresh']);
     expect((await loadConfirmedActiveBoundScheduleNames([{ id: 'other' }]))?.size).toBe(0);
+
+    mocks.forceRefresh.mockResolvedValueOnce(null);
+    expect(await loadConfirmedActiveBoundScheduleNames([{ id: 'task' }])).toBeNull();
 
     vi.useFakeTimers();
     try {
-      mocks.pendingRefresh.mockReturnValue(new Promise(() => {}));
+      mocks.forceRefresh.mockReturnValue(new Promise(() => {}));
       const stalled = loadConfirmedActiveBoundScheduleNames([{ id: 'task' }]);
       await vi.advanceTimersByTimeAsync(COLD_SCHEDULE_LOAD_WAIT_MS);
       expect(await stalled).toBeNull();
 
-      mocks.pendingRefresh.mockReturnValue(null);
+      mocks.forceRefresh.mockResolvedValue([]);
       mocks.invoke.mockReturnValue(new Promise(() => {}));
       mocks.getSessionScheduleBindings.mockReturnValue([]);
       const remote = loadConfirmedActiveBoundScheduleNames([{ id: 'a', deviceLinkDeviceId: 'mac-2' }]);
@@ -394,6 +410,7 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
     __resetBindingMemoForTest();
     setCurrentAuthDeviceId(null);
     mocks.ensure.mockReset();
+    mocks.forceRefresh.mockReset().mockResolvedValue([]);
     mocks.getSnapshot.mockReset();
     mocks.getError.mockReset().mockReturnValue(null);
     mocks.pendingRefresh.mockReset().mockReturnValue(null);

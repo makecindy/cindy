@@ -21,6 +21,15 @@ import {
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
+import {
+  acquireLeasedWorktreeAfterRestore,
+  acquireScheduledWorktreeLease,
+  leaseCoversWorkingDir,
+  recordScheduledWorktreeChild,
+  releaseScheduledWorktreeLease,
+  scheduledManagedWorktreeRoot,
+  type WorktreeRuntimeLease,
+} from './preRunHookWorktreeLease.js';
 import { withScheduleLock } from './scheduleLock';
 import { BOT_GROUP_NO_REPLY_SENTINEL } from '../../shared/botGroupChat.js';
 import { deliverScheduleRunNotification } from './forcedFailureRun';
@@ -1080,37 +1089,49 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let boundTarget: SessionRowSnapshot | null = null;
     const hasPreRunHook = Boolean(schedule.preRunHook?.command?.trim());
     let deferredArchivedTargetRestore = false;
-    if (schedule.source !== 'bot' && schedule.targetSessionId) {
-      const target = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
-      boundTarget = target;
-      if (primaryHostTargetIsRemote(schedule, target)) return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', schedule.targetSessionId);
-      if (target && !schedule.persistentSession && (target.status === 'deleted'
-        || (target.status === 'archived' && this.runtime.isManagedScheduledTarget(target)))) {
-        return this.retireHeartbeat(schedule, ctx, target.status);
-      }
-      if (target && target.status !== 'deleted') {
-        confirmedBoundSessionId = schedule.targetSessionId;
-      }
-      const refusal = target && (isPluginEngineKind(target.agentKind) || schedule.modelAgentKind === 'acp')
-        ? boundPluginEngineRefusal(schedule, target) : null;
-      if (refusal) {
-        await this.notifyFailureSilent(schedule, ctx, refusal.message, undefined, confirmedBoundSessionId);
-        throw refusal;
-      }
-      if (target && target.status !== 'deleted') {
-        if (hasPreRunHook && target.status === 'archived' && !this.runtime.isManagedScheduledTarget(target)) {
-          await this.runtime.restoreScheduledTarget(
-            schedule.targetSessionId,
-            target,
-            ctx.signal,
-            { restoreArchivedStatus: false },
-          );
-          deferredArchivedTargetRestore = true;
-        } else {
-          await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+    let targetWorktreeLease: WorktreeRuntimeLease | null = null;
+    try {
+      if (schedule.source !== 'bot' && schedule.targetSessionId) {
+        const target = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
+        boundTarget = target;
+        if (primaryHostTargetIsRemote(schedule, target)) return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', schedule.targetSessionId);
+        if (target && !schedule.persistentSession && (target.status === 'deleted'
+          || (target.status === 'archived' && this.runtime.isManagedScheduledTarget(target)))) {
+          return this.retireHeartbeat(schedule, ctx, target.status);
+        }
+        if (target && target.status !== 'deleted') {
+          confirmedBoundSessionId = schedule.targetSessionId;
+        }
+        const refusal = target && (isPluginEngineKind(target.agentKind) || schedule.modelAgentKind === 'acp')
+          ? boundPluginEngineRefusal(schedule, target) : null;
+        if (refusal) {
+          await this.notifyFailureSilent(schedule, ctx, refusal.message, undefined, confirmedBoundSessionId);
+          throw refusal;
+        }
+        if (target && target.status !== 'deleted') {
+          if (hasPreRunHook && target.status === 'archived' && !this.runtime.isManagedScheduledTarget(target)) {
+            const restoreDeferredWorktree = () =>
+              this.runtime.restoreScheduledTarget(
+                schedule.targetSessionId!,
+                target,
+                ctx.signal,
+                { restoreArchivedStatus: false },
+              );
+            await restoreDeferredWorktree();
+            if (!target.remoteHostId) {
+              targetWorktreeLease = await acquireLeasedWorktreeAfterRestore(
+                `pre-run-hook:${schedule.targetSessionId}:${ctx.runId}`,
+                target.workingDir ?? undefined,
+                restoreDeferredWorktree,
+                this.deps.logger,
+              );
+            }
+            deferredArchivedTargetRestore = true;
+          } else {
+            await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+          }
         }
       }
-    }
 
     if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
         savedDefinition.executionMode !== 'script') {
@@ -1225,24 +1246,40 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const effectiveHookCommand = this.deps.resolvePluginSkillProjection
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
-      const hook = await withPreRunHookDiagnosis(await executePreRunHook({
-        command: effectiveHookCommand,
-        timeoutMs: schedule.preRunHook.timeoutMs,
-        cwd: effectiveHookCwd,
-        signal: ctx.signal,
-        env: this.deps.hookEnv?.(),
-        stdinPayload: {
-          event: 'schedule-pre-run',
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          runId: ctx.runId,
-          firedAt: ctx.firedAt,
-          workingDir: effectiveHookCwd,
-          lastFinishedAt: schedule.lastFinishedAt,
-          ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
-          ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
-        },
-      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
+      const hookWorktreeLease =
+        !scheduledManagedWorktreeRoot(effectiveHookCwd) ||
+        (await leaseCoversWorkingDir(targetWorktreeLease, effectiveHookCwd))
+          ? null
+          : await acquireScheduledWorktreeLease(
+              `pre-run-hook:${schedule.targetSessionId ?? schedule.id}:${ctx.runId}`,
+              effectiveHookCwd,
+            );
+      const activeHookLease = hookWorktreeLease ?? targetWorktreeLease;
+      let rawHook: Awaited<ReturnType<typeof executePreRunHook>>;
+      try {
+        rawHook = await executePreRunHook({
+          command: effectiveHookCommand,
+          timeoutMs: schedule.preRunHook.timeoutMs,
+          cwd: effectiveHookCwd,
+          signal: ctx.signal,
+          env: this.deps.hookEnv?.(),
+          onSpawn: (pid) => recordScheduledWorktreeChild(activeHookLease, pid),
+          stdinPayload: {
+            event: 'schedule-pre-run',
+            scheduleId: schedule.id,
+            scheduleName: schedule.name,
+            runId: ctx.runId,
+            firedAt: ctx.firedAt,
+            workingDir: effectiveHookCwd,
+            lastFinishedAt: schedule.lastFinishedAt,
+            ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
+            ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
+          },
+        });
+      } finally {
+        await releaseScheduledWorktreeLease(hookWorktreeLease, this.deps.logger);
+      }
+      const hook = await withPreRunHookDiagnosis(rawHook, effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
@@ -1304,6 +1341,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (latestTarget && latestTarget.status !== 'deleted') {
         await this.runtime.restoreScheduledTarget(schedule.targetSessionId, latestTarget, ctx.signal);
       }
+    }
+    } finally {
+      await releaseScheduledWorktreeLease(targetWorktreeLease, this.deps.logger);
     }
 
     if (!ctx.resumeSessionId && !schedule.model?.trim()) {

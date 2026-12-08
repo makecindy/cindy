@@ -19,6 +19,14 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import {
+  acquireLeasedWorktreeAfterRestore,
+  acquireScheduledWorktreeLease,
+  recordScheduledWorktreeChild,
+  releaseScheduledWorktreeLease,
+  scheduledManagedWorktreeRoot,
+  type WorktreeRuntimeLease,
+} from './preRunHookWorktreeLease.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
@@ -239,16 +247,38 @@ export class ScriptScheduleRunner {
     }
 
     const hasPreRunHook = Boolean(schedule.preRunHook?.command?.trim());
-    if (schedule.targetSessionId) {
-      const moved = taskMoveOutcome(schedule);
-      const retired = await this.retireUnavailableOwner(
-        schedule,
-        ctx,
-        moved ? 'none' : hasPreRunHook ? 'worktree-only' : 'full',
-      );
-      if (retired) return retired;
-      if (moved) return moved;
-    }
+    let worktreeLease: WorktreeRuntimeLease | null = null;
+    try {
+      if (schedule.targetSessionId) {
+        const moved = taskMoveOutcome(schedule);
+        const restoreMode = moved ? 'none' : hasPreRunHook ? 'worktree-only' : 'full';
+        const retired = await this.retireUnavailableOwner(schedule, ctx, restoreMode);
+        if (retired) return retired;
+        if (moved) return moved;
+        if (restoreMode === 'worktree-only' && scheduledManagedWorktreeRoot(schedule.workingDir)) {
+          let retriedOutcome: FireResult | null = null;
+          worktreeLease = await acquireLeasedWorktreeAfterRestore(
+            `script-schedule:${schedule.targetSessionId}:${ctx.runId}`,
+            schedule.workingDir,
+            async () => {
+              retriedOutcome = await this.retireUnavailableOwner(schedule, ctx, 'worktree-only');
+              return retriedOutcome === null;
+            },
+            this.deps.logger,
+          );
+          if (retriedOutcome) return retriedOutcome;
+        } else if (scheduledManagedWorktreeRoot(schedule.workingDir)) {
+          worktreeLease = await acquireScheduledWorktreeLease(
+            `script-schedule:${schedule.targetSessionId}:${ctx.runId}`,
+            schedule.workingDir,
+          );
+        }
+      } else if (scheduledManagedWorktreeRoot(schedule.workingDir)) {
+        worktreeLease = await acquireScheduledWorktreeLease(
+          `script-schedule:${schedule.id}:${ctx.runId}`,
+          schedule.workingDir,
+        );
+      }
 
     if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
       return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
@@ -265,6 +295,7 @@ export class ScriptScheduleRunner {
         cwd: schedule.workingDir,
         signal: ctx.signal,
         env: this.deps.hookEnv?.(),
+        onSpawn: (pid) => recordScheduledWorktreeChild(worktreeLease, pid),
         stdinPayload: {
           event: 'schedule-pre-run',
           scheduleId: schedule.id,
@@ -344,6 +375,7 @@ export class ScriptScheduleRunner {
     } catch (error) {
       throw new Error(`script spawn failed: ${safeError(error).message}`);
     }
+    recordScheduledWorktreeChild(worktreeLease, child.pid);
     child.stdin?.on('error', () => {});
 
     let stdoutBuffer = '';
@@ -726,6 +758,9 @@ export class ScriptScheduleRunner {
       }
     }
     return result;
+    } finally {
+      await releaseScheduledWorktreeLease(worktreeLease, this.deps.logger);
+    }
   }
 
   private async notifyFailure(

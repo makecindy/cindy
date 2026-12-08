@@ -37,15 +37,35 @@ export interface ActiveBoundSchedule {
 
 export const COLD_SCHEDULE_LOAD_WAIT_MS = 1500;
 
-async function readLocalSchedules(strict = false) {
+async function readLocalSchedules(strict = false): Promise<Schedule[] | null> {
+  if (strict) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        schedulesStore.forceRefresh().catch(() => null),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), COLD_SCHEDULE_LOAD_WAIT_MS);
+        }),
+      ]);
+      return Array.isArray(result) ? result : null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
   const cached = schedulesStore.getSnapshot();
   const pending = schedulesStore.pendingRefresh() ?? (cached ? null : schedulesStore.ensure());
-  if (!pending) return strict && schedulesStore.getError() ? null : cached;
-  const fallback = strict ? null : cached;
-  const timeout = new Promise<Schedule[] | null>((resolve) =>
-    setTimeout(() => resolve(fallback), COLD_SCHEDULE_LOAD_WAIT_MS),
-  );
-  return Promise.race([pending.catch(() => fallback), timeout]);
+  if (!pending) return cached;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending.catch(() => cached),
+      new Promise<Schedule[] | null>((resolve) => {
+        timer = setTimeout(() => resolve(cached), COLD_SCHEDULE_LOAD_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function readRemoteBindingsOnce(

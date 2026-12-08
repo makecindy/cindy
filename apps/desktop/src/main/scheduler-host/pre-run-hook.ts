@@ -38,6 +38,7 @@ export interface PreRunHookInput {
   cwd?: string;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
+  onSpawn?: (pid: number) => void;
   stdinPayload: PreRunHookStdinPayload;
 }
 
@@ -342,6 +343,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       } catch (err) {
         settle({ exitCode: null, spawnError: err instanceof Error ? err.message : String(err) });
         return;
+      }
+
+      if (child.pid && child.pid > 0) {
+        try {
+          input.onSpawn?.(child.pid);
+        } catch {
+        }
       }
 
       child.stdout?.on('data', (chunk: Buffer) => {
