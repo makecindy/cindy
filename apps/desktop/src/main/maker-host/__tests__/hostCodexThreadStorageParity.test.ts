@@ -212,7 +212,7 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
     });
   });
   it.each(['unique', 'shared', 'separate-sqlite', 'ambiguous', 'other-owner', 'wrong-meta', 'missing-history',
-    'stale-turn', 'owner-changed', 'concurrent-record', 'write-denied'] as const)(
+    'stale-turn', 'owner-changed', 'concurrent-record', 'write-denied', 'invalid-shape', 'directory-changed'] as const)(
     'recovers a zero-filled owner index only from verified native state (%s)',
     async (scenario) => {
       const ownerDb = new Database(':memory:');
@@ -238,7 +238,7 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       const dir = path.join(legacyCodexAccountHome(h.profile, h.owner, 'thread-index'), 'locations');
       fs.mkdirSync(dir, { recursive: true });
       const pointer = path.join(dir, id + '.json');
-      const corrupt = Buffer.alloc(292);
+      const corrupt = scenario === 'invalid-shape' ? Buffer.from('null') : Buffer.alloc(292);
       fs.writeFileSync(pointer, corrupt);
       const b = binding();
       await expect(b.readCodexThreadStorageReadOnly(id)).rejects.toThrow(/index is damaged/i);
@@ -257,7 +257,14 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
         vi.spyOn(fsp, 'writeFile').mockRejectedValueOnce(Object.assign(Error('denied'), { code: 'EACCES' }));
         await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
         expect(fs.readFileSync(pointer)).toEqual(corrupt);
-      } else if (['unique', 'shared', 'separate-sqlite'].includes(scenario)) {
+      } else if (scenario === 'directory-changed') {
+        const native = fs.realpathSync.native;
+        vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: string) =>
+          p === dir ? path.join(root, 'unexpected-directory') : native(p)) as typeof native);
+        const before = snapshot(root);
+        await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
+        expect(snapshot(root)).toEqual(before);
+      } else if (['unique', 'shared', 'separate-sqlite', 'invalid-shape'].includes(scenario)) {
         const before = snapshot(home);
         expect(await b.resolveCodexThreadStorage(id)).toEqual({ historyHome: home, sqliteHome, rolloutPath: file });
         expect(await b.prepareCodexResumeSession(id)).toBe(file);

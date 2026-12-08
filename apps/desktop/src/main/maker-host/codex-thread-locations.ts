@@ -23,6 +23,7 @@ export class CodexThreadLocations {
     private readonly recovery?: {
       locate(threadId: string): Promise<ThreadLocation | undefined>;
       check(): void;
+      checkDirectory(): void;
     },
   ) {}
 
@@ -53,6 +54,9 @@ export class CodexThreadLocations {
     let value;
     try { value = JSON.parse(raw.toString('utf8')); }
     catch (cause) { throw new DamagedLocation(raw, { cause }); }
+    if (value && typeof value.threadId === 'string' && value.threadId !== threadId) {
+      throw new Error('The Codex history location index is damaged. It points to a different thread.');
+    }
     if (
       !value || value.threadId !== threadId ||
       typeof value.path !== 'string' ||
@@ -60,7 +64,7 @@ export class CodexThreadLocations {
       (value.sqliteHome !== undefined &&
         (typeof value.sqliteHome !== 'string' || !path.isAbsolute(value.sqliteHome)))
     ) {
-      throw new Error('The Codex history location index is damaged. Its stored location is invalid.');
+      throw new DamagedLocation(raw);
     }
     return value;
   }
@@ -70,6 +74,7 @@ export class CodexThreadLocations {
     catch (error) {
       if (!(error instanceof DamagedLocation) || !this.recovery) throw error;
       try {
+        this.recovery.checkDirectory();
         const location = await this.recovery.locate(threadId);
         if (!location) throw error;
         this.recovery.check();
@@ -140,6 +145,7 @@ export class CodexThreadLocations {
 
   private async writeLocation(value: ThreadLocation, expected?: DamagedLocation): Promise<void> {
     const file = this.file(value.threadId);
+    if (expected) this.recovery?.checkDirectory();
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
@@ -154,6 +160,7 @@ export class CodexThreadLocations {
           }
         }
         this.recovery?.check();
+        if (expected) this.recovery?.checkDirectory();
         renameSync(temporary, file);
       });
     } finally {

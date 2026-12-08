@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import type { activeOwnerScopeKey } from '../appSessionState.js';
 import type { CodexThreadLocations } from './codex-thread-locations.js';
@@ -27,9 +28,19 @@ export function createCodexThreadStorage(ports: CodexThreadStoragePorts) {
         throw new Error('Codex history owner changed');
       }
     };
-    return new ports.CodexThreadLocations(path.join(indexHome, 'locations'), ports.prepareCodexRolloutForResume, {
+    const directory = path.join(indexHome, 'locations');
+    return new ports.CodexThreadLocations(directory, ports.prepareCodexRolloutForResume, {
       locate: async id => ownerId ? ports.locateDamagedCodexIndex(id, ownerId, path.dirname(indexHome)) : undefined,
       check,
+      checkDirectory: () => {
+        check();
+        const profile = path.dirname(ports.getCodexHome());
+        const relative = path.relative(profile, directory);
+        if (path.isAbsolute(relative) || relative.startsWith('..') ||
+            path.relative(path.join(realpathSync.native(profile), relative), realpathSync.native(directory)) !== '') {
+          throw new Error('Codex history index directory has changed');
+        }
+      },
     });
   }
 
