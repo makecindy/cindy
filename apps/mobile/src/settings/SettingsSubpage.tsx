@@ -7,10 +7,12 @@ import { Text } from '@/components/AppText';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SettingsCardFill } from '@/session/SettingsGroupRows';
+import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
+import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, navigationChrome, spacing, typeScale } from '@/theme/tokens';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { useTranslation } from 'react-i18next';
@@ -102,6 +104,8 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
   const { colors, mode } = useTheme();
   const appWallpaper = useAppWallpaper();
   const { selected: wallpaper, appearance } = appWallpaper;
+  const wallpaperVisible = isWallpaperActive(wallpaper, appearance);
+  const headerHeight = useOptionalHeaderHeight();
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID={`${testID}.screen`}>
       <WallpaperBackdrop scope="app" />
@@ -114,9 +118,10 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
         title={title}
         titleTestID={`${testID}.title`}
       />
-      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance)}>
+      <SettingsCardFill.Provider value={wallpaperVisible ? wallpaperRaisedFill(colors.surfaceElevated, mode, appearance) : undefined}>
         {children}
       </SettingsCardFill.Provider>
+      {wallpaperVisible && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
       {overlays}
     </SafeAreaView>
   );

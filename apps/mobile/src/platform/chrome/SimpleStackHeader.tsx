@@ -1,4 +1,3 @@
-import { nativeWallpaperHeader } from "./nativeWallpaperHeader";
 import { Stack } from "expo-router";
 import { useTranslation } from 'react-i18next';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
@@ -63,7 +62,7 @@ export function SimpleStackHeader({
   scrollEdge?: boolean;
   wallpaper?: WallpaperChoice;
 }) {
-  const { colors, mode } = useTheme();
+  const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeNativeTitleStyles);
 
@@ -74,13 +73,9 @@ export function SimpleStackHeader({
       headerShown: true,
       headerShadowVisible: false,
       headerBackVisible: false,
-      ...(scrollEdge
-        ? nativeWallpaperHeader(navigationSurface, mode)
-        : {
-            headerTransparent: false,
-            headerBlurEffect: undefined,
-            headerStyle: { backgroundColor: colors.surface },
-          }),
+      headerTransparent: scrollEdge,
+      headerBlurEffect: undefined,
+      headerStyle: { backgroundColor: scrollEdge ? "transparent" : colors.surface },
       scrollEdgeEffects: scrollEdge
         ? { bottom: "soft" as const, left: "hidden" as const, right: "hidden" as const, top: "soft" as const }
         : undefined,
@@ -101,8 +96,6 @@ export function SimpleStackHeader({
       action,
       colors.surface,
       colors.textPrimary,
-      mode,
-      navigationSurface,
       right,
       scrollEdge,
       styles.title,
