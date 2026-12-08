@@ -14307,6 +14307,9 @@
           "myProfile": "이 그룹의 내 프로필",
           "groupAvatar": "그룹 아바타 변경",
           "groupAvatarHint": "이 그룹에만 표시되며 계정이나 다른 그룹에는 영향을 주지 않습니다. 초기화하면 계정 아바타를 사용합니다.",
+          "groupPicture": "그룹 사진",
+          "changeGroupPicture": "그룹 사진 변경",
+          "groupPictureHint": "그룹의 모든 멤버에게 표시됩니다. 초기화하면 멤버 아바타가 표시됩니다.",
           "editProfile": "이름과 사진 수정",
           "nickname": "이 그룹에서의 이름",
           "nicknameHint": "이 그룹에만 표시됩니다. 비워 두면 프로필 이름을 사용합니다.",
@@ -19934,6 +19937,7 @@
       "taskInfo": {
         "harness": "Harness 아이콘",
         "project": "프로젝트 아이콘",
+        "projectPinnedHint": "고정 목록에 항상 표시",
         "projectName": "프로젝트 이름",
         "automation": "자동화 아이콘",
         "teammate": "동반자 아바타",
@@ -20953,6 +20957,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "미상",
     "off": "끄기",
     "minimal": "최소",
     "low": "낮음",
@@ -26298,6 +26303,7 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",

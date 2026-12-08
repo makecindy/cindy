@@ -410,6 +410,10 @@ import {
   type DeviceLinkWorktreeEnabledFrame,
   type RemoteDraftDefaults,
 } from './deviceLinkDraftDefaults';
+import {
+  controlledAgentDeviceDraftDefaults,
+  useControlledLeadAgentMirror,
+} from './controlledLeadAgentMirror';
 import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agentDeviceDraftMemory';
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
@@ -1059,7 +1063,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }),
     [dataOwnerId, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName, effectiveRemoteHostId, effectiveWorkingDir],
   );
-  const { providers: deviceLinkHostProviders } = useDeviceProviders(effectiveDeviceLinkDeviceId);
+  const { providers: deviceLinkHostProviders, loading: deviceLinkHostProvidersLoading } = useDeviceProviders(effectiveDeviceLinkDeviceId);
   const controlledModelRoute = useModelRouteDevices({
     controlledDeviceId: effectiveDeviceLinkDeviceId,
     leadAgentDeviceId: draft.agentDeviceId,
@@ -1081,6 +1085,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     pluginEngineDevices: sharedPluginEngineDevices = [],
     nameFor: providerShareDeviceName,
     isReceived: isReceivedProviderShare,
+    loaded: providerShareDevicesLoaded,
   } =
     useProviderShareAgentDevices([effectiveAgentDeviceId], effectiveDeviceLinkDeviceId);
   const remoteAgentDevices = useMemo(() => {
@@ -1128,6 +1133,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return (['cc', 'codex', 'pi'] as const).filter((vendor) => !availableVendors.has(vendor));
   }, [availableAgentsLoaded, availableVendors]);
   const isDeviceLinkDraft = effectiveDeviceLinkDeviceId != null;
+  const taskComputerCapabilities = useAgentCapabilities(
+    isDeviceLinkDraft ? capabilityAgentKind : null,
+    effectiveDeviceLinkDeviceId,
+  );
+  const taskComputerAcceptsAgentDevicePref =
+    taskComputerCapabilities.capabilities?.supportsNewMakerAgentDevicePref === true;
   const localProjectWorkingDir =
     !isDeviceLinkDraft && !effectiveRemoteHostId && effectiveWorkingDir
       ? effectiveWorkingDir
@@ -2300,12 +2311,46 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     });
   }, [effectiveDeviceLinkDeviceId, mirroredControlledModelGroup]);
 
+  const applyControlledLeadAgent = useCallback(
+    (lead: string | null, agentDeviceName: string | null) => {
+      setDlSel(null);
+      dlSeedKeyRef.current = null;
+      dlSeedCapabilitiesRef.current = null;
+      dlRuntimeTouchedRef.current = false;
+      dlExplicitChoiceRef.current = false;
+      patchDraft(lead
+        ? { agentDeviceId: lead, agentDeviceName }
+        : { agentDeviceId: null, agentDeviceName: null });
+    },
+    [],
+  );
+  const controlledLeadAgentManualTakeover =
+    (effectiveDeviceLinkDeviceId != null && (
+      (remoteDraftPluginEngine?.deviceId === effectiveDeviceLinkDeviceId && remoteDraftPluginEngine.manual === true) ||
+      (remoteDraftModelGroup?.deviceId === effectiveDeviceLinkDeviceId && remoteDraftModelGroup.manual === true)
+    )) ||
+    (dlRuntimeTouchedRef.current && catalogDeviceId != null && dlSeedKeyRef.current?.startsWith(`${catalogDeviceId}:`) === true);
+  const controlledLeadAgent = useControlledLeadAgentMirror({
+    enabled: isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId),
+    deviceId: effectiveDeviceLinkDeviceId,
+    remoteDraftStatus: remoteDraftState.status,
+    remoteDraft: remoteDraftState.value,
+    draftAgentDeviceId: draft.agentDeviceId ?? null,
+    remoteAgentDevices,
+    agentDevicesLoaded: remoteAgentDevices !== undefined
+      || (selectableDevicesLoaded && providerShareDevicesLoaded && !deviceLinkHostProvidersLoading),
+    manualTakeover: controlledLeadAgentManualTakeover,
+    onLeadChange: applyControlledLeadAgent,
+  });
+  const controlledLeadAgentPending = controlledLeadAgent.pending;
+
   const agentDeviceModelMemoryVersion = useAgentDeviceModelMemoryVersion();
   const deviceDraftDefaultsReady =
     (isAgentDeviceDraft && !isDeviceLinkDraft) || remoteDraftState.status === 'ready';
   const deviceDraftDefaults = useMemo<RemoteDraftDefaults | null>(() => {
     if (!isAgentDeviceDraft || !effectiveAgentDeviceId) return remoteDraftState.value;
-    const recalled = recallAgentDeviceSelection(effectiveAgentDeviceId, capabilityAgentKind);
+    const recalled = (isDeviceLinkDraft ? controlledAgentDeviceDraftDefaults(effectiveAgentDeviceId, remoteDraftState.value) : null)
+      ?? recallAgentDeviceSelection(effectiveAgentDeviceId, capabilityAgentKind);
     const taskComputerPermission = isDeviceLinkDraft
       ? remoteDraftState.value?.permissionMode
       : undefined;
@@ -2325,6 +2370,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDefaults, usesDeviceCatalog, catalogDeviceId, capabilityAgentKind, agentCatalogProviders,
     capabilities, capabilitiesLoading, deviceProvidersLoading, deviceProvidersUnsupported,
     deviceDraftDefaultsReady, deviceDraftDefaults, isAgentDeviceDraft, deviceProvidersError,
+    controlledLeadAgentPending,
   });
 
   useEffect(() => {
@@ -2616,6 +2662,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             providerId,
             modelId: model,
             active: false,
+            ...(effectiveAgentDeviceId && taskComputerAcceptsAgentDevicePref
+              ? { agentDeviceId: effectiveAgentDeviceId }
+              : {}),
             ...(patch.markModelChoice !== undefined
               ? { markModelChoice: patch.markModelChoice }
               : {}),
@@ -2627,7 +2676,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         .catch(() => {
         });
     });
-  }, [mirrorScopeKey, effectiveDeviceLinkDeviceId]);
+  }, [mirrorScopeKey, effectiveDeviceLinkDeviceId, effectiveAgentDeviceId, taskComputerAcceptsAgentDevicePref]);
 
   const pushActiveDraftPref = useCallback(
     (
@@ -2639,10 +2688,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         modelId: string;
         effort?: Effort;
       },
-      options?: { taskComputerSelection?: boolean },
+      options?: {
+        taskComputerSelection?: boolean;
+        agentDevice?: { deviceId: string; name: string } | null;
+      },
     ) => {
       if (!isDeviceLinkDraft || !effectiveDeviceLinkDeviceId) return;
-      if (effectiveAgentDeviceId && !options?.taskComputerSelection) return;
+      const agentDevice = options?.taskComputerSelection ? null
+        : options?.agentDevice !== undefined ? options.agentDevice
+        : effectiveAgentDeviceId ? { deviceId: effectiveAgentDeviceId, name: draft.agentDeviceName ?? '' } : null;
+      if (agentDevice && !taskComputerAcceptsAgentDevicePref) return;
       const model = target?.modelId ?? draftInitialModel ?? dlSel?.model ?? deviceLinkInitial?.model;
       if (!model) return;
       remoteDraftRevisionRef.current += 1;
@@ -2673,6 +2728,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ...(target?.explicitModelChoice
               ? { markModelChoice: true, selectDraftAgent: true, modelGroup: null }
               : { markModelChoice: false }),
+            ...(agentDevice
+              ? { agentDeviceId: agentDevice.deviceId, ...(agentDevice.name ? { agentDeviceName: agentDevice.name } : {}) }
+              : {}),
             ...(activeEffort !== undefined ? { effort: activeEffort } : {}),
             ...(patch.fast !== undefined ? { fast: patch.fast } : {}),
           },
@@ -2683,6 +2741,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       isDeviceLinkDraft,
       effectiveDeviceLinkDeviceId,
       effectiveAgentDeviceId,
+      taskComputerAcceptsAgentDevicePref,
+      draft.agentDeviceName,
       capabilityAgentKind,
       draftInitialModel,
       dlSel,
@@ -4451,6 +4511,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           agentDeviceName: targetAgentDevice.name,
         });
         switchVendor(selection.vendor, { userSelected: true });
+        pushActiveDraftPref(
+          {
+            ...(selection.effort ? { effort: selection.effort } : {}),
+            fast: selection.fast,
+          },
+          {
+            explicitModelChoice: !selection.resetToRecommended,
+            agent: dbToMakerAgentKind(normalizeDbAgentKind(selection.vendor)),
+            providerId: selection.providerId,
+            modelId: selection.modelId,
+            ...(selection.effort ? { effort: selection.effort } : {}),
+          },
+          { agentDevice: targetAgentDevice },
+        );
         return;
       }
       if (switchesAgentDevice && isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
@@ -6039,9 +6113,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           const commands = clientCommand === 'help' || opts?.selectedSlashCommand
             ? await loadAllCommands(capabilityAgentKind, effectiveWorkingDir, {
-                skipAgentSkills: !!effectiveRemoteHostId ||
-                  (!!activePluginEngine?.engine.deviceId &&
-                    activePluginEngine.engine.deviceId !== effectiveDeviceLinkDeviceId),
+                skipAgentSkills: !!effectiveRemoteHostId,
                 ...(opts?.selectedSlashCommand ? { forceReload: true } : {}),
                 ...(activePluginEngine ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
               }, effectiveDeviceLinkDeviceId ?? undefined).catch(() => [])
@@ -8747,6 +8819,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     capabilitiesLoading,
     deviceProvidersLoading,
     deviceProvidersUnsupported,
+    controlledLeadAgentPending,
     controlledPluginEnginePending,
     controlledModelGroupPending,
     localPluginEnginePending,

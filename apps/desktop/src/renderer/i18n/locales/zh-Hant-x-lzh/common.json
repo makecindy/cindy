@@ -14293,6 +14293,9 @@
           "myProfile": "我於本群之資料",
           "groupAvatar": "改本群頭像",
           "groupAvatarHint": "僅顯於本群，不涉名籍或他群。復常例則用名籍頭像。",
+          "groupPicture": "群頭像",
+          "changeGroupPicture": "更群頭像",
+          "groupPictureHint": "群眾皆可見。復常例則顯成員頭像。",
           "editProfile": "改暱稱與頭像",
           "nickname": "我於本群之暱稱",
           "nicknameHint": "僅顯於本群；留空則用個人暱稱。",
@@ -19934,6 +19937,7 @@
       "taskInfo": {
         "harness": "Harness 圖標",
         "project": "案徽",
+        "projectPinnedHint": "置頂恆顯",
         "projectName": "案名",
         "automation": "自運徽",
         "teammate": "同伴像",
@@ -20953,6 +20957,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "未知",
     "off": "闔",
     "minimal": "至微",
     "low": "淺",
@@ -26298,6 +26303,7 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "更新餘額",
     "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",
     "pluginLoginBusy": "方登入，請俟其畢。",

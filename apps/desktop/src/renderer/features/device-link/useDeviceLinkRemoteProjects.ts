@@ -84,6 +84,8 @@ import {
   subscribeOfflineInboxIntents,
 } from './offlineInboxIntentsStore';
 import { replayOfflineInboxIntentsForDevice } from './offlineInboxReplay';
+import { flushPendingRemoteReceiptsForDevice } from '@/lib/sessionAttentionStore';
+import { flushPendingRemoteScheduleRunReads } from '../scheduler/lib/scheduleRunReadSync';
 
 const log = createLogger('device-link-remote-projects');
 
@@ -564,6 +566,8 @@ export function useDeviceLinkRemoteProjects(
           await prefetchRemotePluginEngines(deviceId);
           if (!canBootstrap(deviceId, lifecycleEpoch)) return;
         }
+        flushPendingRemoteReceiptsForDevice(deviceId);
+        void flushPendingRemoteScheduleRunReads(deviceId);
         if (windowRole === 'main') {
           void makerChatStore.prefetchRemoteHistories(deviceId);
           void replayOfflineInboxIntentsForDevice(deviceId);

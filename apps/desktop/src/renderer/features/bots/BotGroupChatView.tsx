@@ -11,7 +11,7 @@ import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, latestBotGroupMainReadMessage, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -151,7 +151,7 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { applyOptimisticBotGroupMainRead, botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
 import {
   isRecoverableOnAuthStateChange,
   isSameOwnerAuthenticatedState,
@@ -318,6 +318,30 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const [reactionReads] = useState(() => new ChatReactionReads());
   const [reloadVersion, setReloadVersion] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [serverDetailFailed, setServerDetailFailed] = useState(false);
+  useEffect(() => { setServerDetailFailed(false); }, [groupId, direct]);
+  useEffect(() => subscribeOptimisticBotGroupThreadRead?.((targetGroupId, clearedRootId) => {
+    if (targetGroupId !== groupId) return;
+    setState(previous => {
+      if (previous.kind !== 'ready' || previous.group.id !== groupId) return previous;
+      const g = previous.group;
+      const hadThread = g.threads?.some(t => t.rootId === clearedRootId && (t.unread.count > 0 || t.unread.mentioned));
+      const hadMsg = g.messages.some(m => m.id === clearedRootId && m.threadUnread && (m.threadUnread.count > 0 || m.threadUnread.mentioned));
+      if (!hadThread && !hadMsg) return previous;
+      return {
+        ...previous,
+        group: {
+          ...g,
+          ...(hadThread ? {
+            threads: g.threads!.map(t => t.rootId === clearedRootId ? { ...t, unread: { count: 0, mentioned: false } } : t),
+          } : {}),
+          ...(hadMsg ? {
+            messages: g.messages.map(m => m.id === clearedRootId && m.threadUnread ? { ...m, threadUnread: { count: 0, mentioned: false } } : m),
+          } : {}),
+        },
+      };
+    });
+  }), [groupId]);
   const [continuing, setContinuing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [planPending, setPlanPending] = useState<PlanPending | null>(null);
@@ -642,6 +666,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           discardOutbox();
           setState({ kind: 'missing' });
         } else {
+          setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
             haltedAuthCode = null;
@@ -654,6 +679,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         }
       } catch (error) {
         if (isApplicable()) {
+          setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           const authCode = nonRetryableChatAuthErrorCode(error);
           if (!authCode) {
@@ -1008,8 +1034,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   if (!isDataOwnerGenerationCurrent(unreadBoundaryRef.current.owner)) {
     unreadBoundaryRef.current = { owner: currentReadOwner, finalized: false, boundary: null };
   }
-  const waitingForServerRead = !direct && state.kind === 'ready' && !!state.group.serverBacked && state.readToken === 0;
-  if (!direct && state.kind === 'ready' && !waitingForServerRead && !unreadBoundaryRef.current.finalized) {
+  const awaitingServerBoundary = !direct && state.kind === 'ready' && !!state.group.serverBacked && state.readToken === 0;
+  const waitingForServerRead = awaitingServerBoundary && !serverDetailFailed;
+  if (!direct && state.kind === 'ready' && !awaitingServerBoundary && !unreadBoundaryRef.current.finalized) {
     const throughSequence = BigInt(latestSequence);
     const candidate: BotGroupUnreadBoundary | null = state.group.readSequence !== undefined
       ? { kind: 'sequence', sequence: state.group.readSequence, throughSequence }
@@ -1020,7 +1047,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       unreadBoundaryRef.current = { owner: currentReadOwner, finalized: true, boundary: candidate };
     }
   }
-  const cachedReadSequence = waitingForServerRead ? state.group.readSequence : undefined;
+  const cachedReadSequence = awaitingServerBoundary ? state.group.readSequence : undefined;
   const unreadBoundary = unreadBoundaryRef.current.boundary;
   const firstUnreadId = useMemo(
     () => findFirstUnreadBotGroupMessageId(rows, cachedReadSequence === undefined ? unreadBoundary
@@ -1028,8 +1055,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
   );
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
-  const readRequest = useRef<string | null>(null);
+  const readRequest = useRef<{ groupId: string; messageId: string; hadError: boolean; failureAt: number } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
+  const latestFailureAt = state.kind === 'ready' ? state.group.latestFailureAt : undefined;
+  const hasGroupError = state.kind === 'ready' && state.group.teammateActivity?.phase === 'error';
+  useEffect(() => {
+    if (state.kind === 'ready' && !hasGroupError && readRequest.current?.groupId === groupId) {
+      readRequest.current.hadError = false;
+    }
+  }, [groupId, state.kind, hasGroupError]);
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1041,12 +1075,34 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!direct && current.kind === 'ready') {
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
-    const latest = readMessages.current.at(-1);
-    if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
-      readRequest.current = latest.id;
-      void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id, ...(direct ? { conversationKind: 'direct' as const } : {}) } })
-        .then(result => { if (!result.ok && readRequest.current === latest.id) readRequest.current = null; })
-        .catch(() => { if (readRequest.current === latest.id) readRequest.current = null; });
+    const latest = latestBotGroupMainReadMessage(readMessages.current);
+    const currentError = current.kind === 'ready' && current.group.teammateActivity?.phase === 'error';
+    const currentFailureAt = current.kind === 'ready' ? current.group.latestFailureAt ?? 0 : 0;
+    const previous = readRequest.current;
+    const needsRead = Boolean(latest) && (
+      !previous
+      || previous.groupId !== groupId
+      || previous.messageId !== latest!.id
+      || (currentError && (!previous.hadError || currentFailureAt > previous.failureAt))
+    );
+    if (current.kind === 'ready' && (current.group.serverUnread || (current.group.serverBacked && currentError)) && latest && needsRead) {
+      const next = { groupId, messageId: latest.id, hadError: currentError, failureAt: currentFailureAt };
+      readRequest.current = next;
+      const optimisticSeq = current.group.serverUnread
+        ? (latest.serverSequence ?? (Number.isSafeInteger(latest.sequence) && latest.sequence > 0 ? String(latest.sequence) : undefined))
+        : undefined;
+      const settleOptimistic = optimisticSeq ? applyOptimisticBotGroupMainRead?.(groupId, optimisticSeq) : undefined;
+      void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id,
+        ...(latest.serverSequence ? { readSeq: latest.serverSequence } : {}),
+        ...(direct ? { conversationKind: 'direct' as const } : { failureReadAt: currentError ? currentFailureAt : 0 }) } })
+        .then(result => {
+          settleOptimistic?.(result.ok);
+          if (!result.ok && readRequest.current === next) readRequest.current = null;
+        })
+        .catch(() => {
+          settleOptimistic?.(false);
+          if (readRequest.current === next) readRequest.current = null;
+        });
     }
   }, [groupId, direct, waitingForServerRead, separate]);
   const lastAcknowledgeRef = useRef(0);
@@ -1071,7 +1127,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge); };
-  }, [acknowledge, latestIncomingAt, latestSequence]);
+  }, [acknowledge, latestIncomingAt, latestSequence, latestFailureAt, hasGroupError]);
 
   const plans = useMemo(
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),
@@ -1403,7 +1459,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-[var(--surface-hover)]"
           style={WINDOW_NO_DRAG_STYLE}
         >
-          <BotGroupAvatarStack members={shown} className="[@container(max-width:239px)]:hidden" />
+          <BotGroupAvatarStack members={shown} group={direct ? undefined : headerGroup} className="[@container(max-width:239px)]:hidden" />
           <span className="flex min-w-0 flex-col">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{headerGroup.name}</span>
@@ -1418,7 +1474,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       </div>
     );
     return { header, contentActions: actionsInContent ? actions : null };
-  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
+  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.avatarUrl, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
   useRegisterContentHeader(header);
 
   const running = group?.round.status === 'running';

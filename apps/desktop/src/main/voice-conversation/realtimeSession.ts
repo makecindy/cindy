@@ -115,6 +115,16 @@ const MAX_SYNC_ROLLING_MESSAGES = 4;
 const MAX_BUFFER = 8 * 1024 * 1024;
 const LONG_TASK_RESULT_CHARS = 600;
 const MUTE_CLOSE_SILENCE_BYTES = 44_800;
+const PING_INTERVAL_MS = 25_000;
+const MUTE_KEEPALIVE_IDLE_MS = 20_000;
+const MUTE_KEEPALIVE_MAX_MS = 5 * 60_000;
+const MUTE_KEEPALIVE_EVENT_PREFIX = 'mute_keepalive_';
+const MUTE_KEEPALIVE_MODELS = new Set([
+  'gpt-realtime-2.1',
+  'gpt-realtime-2.1-mini',
+  'gpt-realtime-2',
+  'gpt-realtime-mini',
+]);
 const OPENING_GREETING_CHUNK_BYTES = 4_800;
 const RECENT_SERVER_EVENTS_LIMIT = 16;
 const PRE_ROLL_AUDIO_MAX_BYTES = 32_000;
@@ -618,6 +628,8 @@ export class RealtimeVoiceSession {
   private cancelHandshakeRead?: () => void;
   private startedAt = 0;
   private muted = false;
+  private mutedSince?: number;
+  private muteKeepalive?: { lastDataAt: number; rejected?: boolean };
   private inputAudioMs = 0;
   private acceptAudioAfterMs = 0;
   private question = false;
@@ -845,6 +857,15 @@ export class RealtimeVoiceSession {
       locale,
     });
     this.routeDiagnostics = binding.diagnostics;
+    if (
+      binding.diagnostics?.provider === 'xd' &&
+      binding.diagnostics.credentialSource === 'gateway' &&
+      ((this.adapter.isDashScope && this.adapter.gatewayNative) ||
+        (binding.protocol === 'openai-realtime' &&
+          MUTE_KEEPALIVE_MODELS.has(this.deps.selection.modelId)))
+    ) {
+      this.muteKeepalive = { lastDataAt: performance.now() };
+    }
     try {
       this.connectionOrigin = new URL(binding.url).origin;
     } catch {
@@ -1025,6 +1046,7 @@ export class RealtimeVoiceSession {
         if (this.stopped) return;
         try {
           this.deps.assertCurrent();
+          if (this.muteKeepalive) this.muteKeepalive.lastDataAt = performance.now();
           const { events, rawTypes } = this.adapter.decodeIncoming(raw.toString());
           for (const rawType of rawTypes) {
             this.recordRecentServerEvent(rawType);
@@ -1116,12 +1138,13 @@ export class RealtimeVoiceSession {
                 this.ping = setInterval(() => {
                   try {
                     this.deps.assertCurrent();
+                    this.keepMutedSocketAlive(socket);
                     socket.ping();
                     this.pong = setTimeout(() => this.fail('pong_timeout'), 10_000);
                   } catch (error) {
                     this.failFromError('ping_failed', error);
                   }
-                }, 25_000);
+                }, PING_INTERVAL_MS);
               } else if (
                 !this.ready &&
                 event.type === 'error' &&
@@ -1169,6 +1192,23 @@ export class RealtimeVoiceSession {
     for (const frame of frames) {
       this.socket.send(frame);
     }
+    if (this.muteKeepalive) this.muteKeepalive.lastDataAt = performance.now();
+  }
+  private keepMutedSocketAlive(socket: WebSocket): void {
+    const keepalive = this.muteKeepalive;
+    const now = performance.now();
+    if (
+      !this.ready || this.stopped ||
+      this.mutedSince === undefined || !keepalive || keepalive.rejected ||
+      now - this.mutedSince >= MUTE_KEEPALIVE_MAX_MS ||
+      now - keepalive.lastDataAt < MUTE_KEEPALIVE_IDLE_MS ||
+      socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0
+    ) return;
+    this.send({
+      type: 'session.update',
+      event_id: MUTE_KEEPALIVE_EVENT_PREFIX + crypto.randomUUID(),
+      session: this.adapter.isDashScope ? {} : { type: 'realtime' },
+    });
   }
   private startGate(): void {
     this.gate = this.deps.createAudioGate?.();
@@ -1207,6 +1247,7 @@ export class RealtimeVoiceSession {
   setMuted(muted: boolean): void {
     if (this.muted === muted) return;
     this.muted = muted;
+    this.mutedSince = muted ? performance.now() : undefined;
     this.gate?.abort();
     if (muted) {
       this.preRollAudio = createReconnectAudioBuffer();
@@ -1280,6 +1321,17 @@ export class RealtimeVoiceSession {
       const errorType = safeDiagToken(e.error?.type);
       if (this.adapter.isDashScope && errorCode === 'response_idle_timeout') {
         this.fail('native_idle_timeout', { errorCode, errorType });
+        return;
+      }
+      if (
+        !isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type) &&
+        this.muteKeepalive &&
+        errorType === 'invalid_request_error' &&
+        typeof e.error?.event_id === 'string' &&
+        e.error.event_id.startsWith(MUTE_KEEPALIVE_EVENT_PREFIX)
+      ) {
+        this.muteKeepalive.rejected = true;
+        this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
         return;
       }
       if (this.ready && this.adapter.isDashScope && errorType === 'invalid_request_error') {

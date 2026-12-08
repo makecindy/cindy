@@ -116,6 +116,176 @@ async function fixture(
   };
 }
 
+async function muteKeepaliveFixture({
+  protocol = 'openai-realtime',
+  modelId = 'gpt-realtime-2.1',
+  gateway = true,
+  gatewayNative = false,
+}: { protocol?: RealtimeProtocol; modelId?: string; gateway?: boolean; gatewayNative?: boolean } = {}) {
+  const receive = (event: object) => socket.emit('message', Buffer.from(JSON.stringify(event)));
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    terminate: vi.fn(),
+    close: vi.fn(() => { socket.emit('close', 1000, Buffer.alloc(0)); }),
+    send: vi.fn<(frame: string) => void>(),
+    ping: vi.fn(() => {
+      socket.bufferedAmount = 6;
+      void Promise.resolve().then(() => {
+        socket.bufferedAmount = 0;
+        socket.emit('pong');
+      });
+    }),
+  });
+  const emit = vi.fn();
+  const session = new RealtimeVoiceSession({
+    selection: { mode: 'realtime', protocol, providerId: gateway ? 'xd' : 'test', modelId, voice: 'voice' },
+    connection: () => ({
+      protocol,
+      ...(gatewayNative ? { gatewayNative: true as const } : {}),
+      url: gatewayNative ? 'wss://gateway.example/dashscope/api-ws/v1/realtime' : 'wss://gateway.example/v1/realtime',
+      headers: {},
+      diagnostics: {
+        provider: gateway ? 'xd' : 'openai',
+        credentialSource: gateway ? 'gateway' : 'byok',
+        requestedModel: modelId,
+      },
+    }),
+    connect: async () => socket as unknown as WebSocket,
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit,
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+  });
+  cleanups.push(async () => session.stop());
+  const starting = session.start();
+  await Promise.resolve();
+  await Promise.resolve();
+  receive(protocol === 'gemini-live' ? { setupComplete: {} } : { type: 'session.updated', session: {} });
+  await starting;
+  socket.send.mockClear();
+  return { session, socket, receive, emit };
+}
+
+describe('muted gateway realtime keepalive', () => {
+  const routes = [
+    { protocol: 'openai-realtime' as const, modelId: 'gpt-realtime-2.1', gatewayNative: false, update: { type: 'realtime' } },
+    { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-flash', gatewayNative: true, update: {} },
+    { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-plus', gatewayNative: true, update: {} },
+  ];
+  it.each(routes)('sends only the partial update for $modelId while muted and idle, and stops on unmute or end', async ({ update, ...route }) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, receive, emit } = await muteKeepaliveFixture(route);
+      session.setMuted(true);
+      session.audio(Uint8Array.of(1, 2, 3, 4).buffer);
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(socket.send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.send).toHaveBeenCalledOnce();
+      expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({
+        type: 'session.update', event_id: expect.stringMatching(/^mute_keepalive_/),
+        session: update,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      receive({ type: 'session.updated', session: update });
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(socket.send).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(24_999);
+      receive({ type: 'rate_limits.updated' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.send).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(3);
+      expect(emit).not.toHaveBeenCalled();
+      session.setMuted(false);
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(socket.send).toHaveBeenCalledTimes(3);
+      session.setMuted(true);
+      session.stop();
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(socket.send).toHaveBeenCalledTimes(3);
+      expect(socket.ping).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(routes)('caps keepalive for $modelId at five minutes and restarts the window on a new mute', async (route) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, receive } = await muteKeepaliveFixture(route);
+      session.setMuted(true);
+      for (let i = 1; i <= 11; i++) {
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(socket.send).toHaveBeenCalledTimes(i);
+        receive({ type: 'session.updated', session: route.update });
+      }
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(11);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(socket.send).toHaveBeenCalledTimes(11);
+      expect(socket.ping).toHaveBeenCalledTimes(15);
+      expect(socket.terminate).not.toHaveBeenCalled();
+
+      session.setMuted(false);
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(12);
+      await vi.advanceTimersByTimeAsync(250_000);
+      expect(socket.send).toHaveBeenCalledTimes(22);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.send).toHaveBeenCalledTimes(22);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { modelId: 'cindy/realtime' },
+    { modelId: 'qwen-audio-3.1-realtime-flash' },
+    { protocol: 'qwen-audio-realtime' as const, gateway: false },
+    { protocol: 'qwen-audio-realtime' as const, gateway: true },
+    { protocol: 'glm-realtime' as const, gateway: false },
+    { protocol: 'gemini-live' as const, gateway: false },
+    { gateway: false },
+  ])('keeps existing WebSocket ping only for excluded route %j', async (options) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket } = await muteKeepaliveFixture(options);
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(socket.ping).toHaveBeenCalledTimes(3);
+      expect(socket.send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(routes)('disables a rejected keepalive for $modelId without swallowing unrelated errors', async (route) => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, receive, emit } = await muteKeepaliveFixture(route);
+      session.setMuted(true);
+      await vi.advanceTimersByTimeAsync(25_000);
+      const { event_id } = JSON.parse(socket.send.mock.calls[0][0]);
+      receive({ type: 'error', error: { type: 'invalid_request_error', event_id } });
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(socket.send).toHaveBeenCalledOnce();
+      expect(emit).not.toHaveBeenCalled();
+      receive({ type: 'error', error: { type: 'invalid_request_error', event_id: 'other_request' } });
+      expect(emit).toHaveBeenCalledWith(route.gatewayNative
+        ? { type: 'realtime-request-rejected' } : { type: 'error', text: '' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('normal realtime hangup', () => {
   async function fakeSession(readyState: number = WebSocket.OPEN) {
     const socket = Object.assign(new EventEmitter(), {
