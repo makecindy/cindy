@@ -24,6 +24,7 @@ import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from './BotGroupList';
 import { botGroupMemberLinks } from './botGroupRemote';
 import { botGroupRoute } from './botGroupNavigation';
@@ -607,7 +608,7 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         {group
-          ? <BotGroupDuoAvatar deviceId={row.host.deviceId} variant="strip" online={online}
+          ? <BotGroupDuoAvatar deviceId={row.host.deviceId} variant="strip" online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }}
             members={botGroupMemberLinks(row.item, i18n.language).map(member =>
               identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)))} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}

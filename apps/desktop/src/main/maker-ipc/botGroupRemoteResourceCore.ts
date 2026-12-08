@@ -28,6 +28,7 @@ import {
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  botGroupPictureAvatar,
   type ChatMaskAction,
   type BotGroupDetail,
   type BotGroupFailure,
@@ -266,10 +267,12 @@ function localizedText(copy: Copy, vars: (locale: keyof Copy) => Record<string, 
 export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupId: string) => number = () => 0): RemoteCollectionItem {
   const activity = teammateGroupActivity(group);
   const preview = botGroupRemotePreview(group);
+  const avatar = botGroupPictureAvatar(group.name, group.avatarUrl);
   return {
     ref: groupRef(group.id),
     display: {
       title: group.name,
+      ...(avatar ? { avatar } : {}),
       teammateActivity: activity,
       subtitle: group.members.map((member) => member.name).join('、'),
       ...(preview ? { preview } : {}),
@@ -290,6 +293,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       activity.phase,
       group.updatedAt,
       group.name,
+      group.avatarUrl ?? null,
       group.external === true,
       group.members.map((member) => [member.botId, member.name, member.status]),
       group.organizerBotId,
@@ -656,7 +660,11 @@ export function createBotGroupRemoteResourceProvider(
           }
           if (!current.chatServer || typeof input.messageId !== 'string')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
-          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId } });
+          const { failureReadAt } = input;
+          if (failureReadAt !== undefined && (typeof failureReadAt !== 'number' || !Number.isSafeInteger(failureReadAt) || failureReadAt < 0))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId,
+            ...(failureReadAt !== undefined ? { failureReadAt } : {}) } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }

@@ -1,9 +1,11 @@
-import { useId, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -17,6 +19,7 @@ import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionPhase } from '../../../shared/agentIsland';
 import { cn } from '@/lib/utils';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
@@ -24,12 +27,20 @@ import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
+import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
+import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
+import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
+import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
 
 export interface BotStartedTask {
   sessionId: string;
   title: string | null;
   created: boolean;
+  orcaDispatch?: true;
+  orcaWorkerRef?: true;
+  orcaWorkerId?: string;
 }
 
 function isSendToSession(message: ChatMessage): boolean {
@@ -67,11 +78,24 @@ function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: s
 }
 
 export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStartedTask[] {
-  const sends = new Set(turn.filter((message) => message.role === 'tool_use' && isSendToSession(message))
-    .map((message) => message.toolUseId).filter((id): id is string => typeof id === 'string'));
-  const tasks = new Map<string, BotStartedTask>();
+  const sends = new Set<string>();
+  const orcaCalls = new Map<string, NonNullable<ReturnType<typeof orcaDispatchToolFromCall>>>();
   for (const message of turn) {
-    if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
+    if (message.role !== 'tool_use' || !message.toolUseId) continue;
+    const tool = orcaDispatchToolFromCall(message.mcpToolName ?? message.toolName ?? '', message.toolInput);
+    if (tool) orcaCalls.set(message.toolUseId, tool);
+    else if (isSendToSession(message)) sends.add(message.toolUseId);
+  }
+  const tasks = new Map<string, BotStartedTask>();
+  const workers = new Map<string, BotStartedTask>();
+  const orcaResults = new Map<string, unknown>();
+  for (const message of turn) {
+    if (message.role !== 'tool_result' || !message.toolUseId) continue;
+    if (orcaCalls.has(message.toolUseId)) {
+      orcaResults.set(message.toolUseId, message.content);
+      continue;
+    }
+    if (!sends.has(message.toolUseId)) continue;
     const receipt = receiptOf(message.content);
     if (!receipt) continue;
     const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkHref(receipt.task_link.trim())
@@ -86,7 +110,14 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
       created: previous?.created === true || receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
     });
   }
-  return [...tasks.values()];
+  const pendingBatches = new Set<string>();
+  for (const [id, call] of orcaCalls) {
+    for (const task of collectOrcaDispatchEvidence(projectOrcaDispatchReceipt(call, orcaResults.get(id)), pendingBatches)) {
+      const key = task.orcaWorkerRef ? `ref:${task.sessionId}` : task.sessionId;
+      workers.set(key, { ...task, title: task.title ?? workers.get(key)?.title ?? null });
+    }
+  }
+  return [...tasks.values(), ...workers.values()];
 }
 
 export function currentBuddyName(
@@ -258,11 +289,91 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
   );
 }
 
-export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
+function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
+  tasks: readonly BotStartedTask[]; hostSessionId?: string; messageClientId?: string;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const { workers } = useWorkerProjection(hostSessionId);
+  const deviceId = getStickySessionDeviceId(hostSessionId);
+  const clickVersion = useRef(0);
+  useEffect(() => () => { clickVersion.current += 1; }, [hostSessionId, deviceId]);
+  const id = useId();
+  const { expanded, setExpanded } = useExpandedBlockMemory(
+    `orca-dispatch:${JSON.stringify([deviceId, hostSessionId, messageClientId ?? id])}`,
+  );
+  const targets = resolveOrcaDispatchTargets(tasks, workers);
+  const named = targets.flatMap(target => target.title ? [{ ...target, title: target.title }] : []);
+  const unnamed = targets.length - named.length;
+  const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
+  const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
+  const showUnnamed = unnamed > 0 && (!canExpand || expanded);
+  const buttonLabel = expanded ? t('chat.botStartedTasks.orcaCollapse') : t('chat.botStartedTasks.orcaMore', { count: targets.length });
+  return (
+    <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-[1.54] text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
+      <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="relative top-0.5 shrink-0 self-start" />
+      <span className="min-w-0 break-words">
+        {t('chat.botStartedTasks.orcaHandedTo')}{' '}
+        <span id={id}>
+          {visible.map(({ key, title, sessionId }, index) => {
+            const worker = workers.find(item => item.sessionId === sessionId);
+            const canOpen = hostSessionId && worker && navigationMode !== 'sidebar-embedded';
+            const open = () => {
+              if (!hostSessionId || !worker) return;
+              const version = ++clickVersion.current;
+              const owner = getDataOwnerGeneration();
+              const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
+              void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
+                isDone: worker.status === 'done',
+                refresh: async () => {
+                  const result = await revalidateWorkersProjection(hostSessionId);
+                  if (result.status !== 'applied' || !result.workers.some(item => item.workerId === worker.workerId && item.focused)) {
+                    throw new Error(t('chat.markdownRenderer.openLinkFailed'));
+                  }
+                },
+              }).then(() => {
+                if (isCurrent()) {
+                  navigate(standardSessionRoute(hostSessionId, deviceId), {
+                    state: { orcaWorkersReveal: { leadSessionId: hostSessionId, focusWorkerSessionId: null } },
+                  });
+                }
+              }).catch((err: unknown) => {
+                if (isCurrent()) toast.error(err instanceof Error ? err.message : String(err));
+              });
+            };
+            return <span key={key} className="inline-block whitespace-nowrap">
+              {canOpen ? <button type="button" data-split-pane-route-action=""
+                className={cn('font-medium text-[var(--text-primary)] hover:underline', CHAT_FOCUS_CLASS)}
+                title={title} aria-label={t('chat.botStartedTasks.open', { title })}
+                onClick={open}>
+                {truncateOrcaDispatchName(title)}
+              </button> : <span title={title} className="font-medium text-[var(--text-primary)]">
+                {truncateOrcaDispatchName(title)}
+              </span>}
+              {index < visible.length - 1 && t('chat.botStartedTasks.orcaSeparator')}
+            </span>;
+          })}
+          {showUnnamed && <>{visible.length > 0 && t('chat.botStartedTasks.orcaAnd')}{t('chat.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
+        </span>
+        {canExpand && <> <button type="button" aria-expanded={expanded} aria-controls={id} aria-label={buttonLabel}
+          onClick={() => setExpanded(value => !value)}
+          className={cn('inline-flex items-center gap-0.5 hover:underline', CHAT_FOCUS_CLASS)}>
+          {buttonLabel}
+          {!expanded && <ChevronRight size={14} aria-hidden />}
+        </button></>}
+      </span>
+    </div>
+  );
+}
+
+export function BotStartedTasksFooter({ tasks, hostSessionId, messageClientId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string; messageClientId?: string }) {
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
+  const workers = tasks.filter(task => task.orcaDispatch);
   return (
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-started-tasks">
-      {tasks.map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
+      {tasks.filter(task => !task.orcaDispatch).map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
+      {workers.length > 0 && <OrcaDispatchLine tasks={workers} hostSessionId={hostSessionId} messageClientId={messageClientId} />}
     </div>
   );
 }
@@ -277,7 +388,11 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
       if (candidate.type === 'message' && candidate.message.role === 'user') break;
       if (candidate.type === 'message' && candidate.message.role === 'assistant' && candidate.message.content.trim()) { reply = index; break; }
     }
-    if (reply < 0) { result.push(item); continue; }
+    if (reply < 0) {
+      const tasks = item.tasks.filter(task => !task.orcaDispatch);
+      if (tasks.length) result.push(tasks.length === item.tasks.length ? item : { ...item, tasks });
+      continue;
+    }
     const target = result[reply] as Extract<RenderItem, { type: 'message' }>;
     result[reply] = { ...target, message: { ...target.message, botStartedTasks: item.tasks } };
   }

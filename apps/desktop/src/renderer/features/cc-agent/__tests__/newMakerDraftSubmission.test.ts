@@ -53,6 +53,7 @@ import { askPluginModelRoute, writePluginModelRouteNote } from '../pluginModelRo
 import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
+import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
@@ -1056,6 +1057,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const activeEngine = (targetDevice: string): ActivePluginEngine | null =>
       runInNewContext(executable('activePluginEngine'), {
         controlledPluginEnginesAllowed: true, resolveActivePluginEngine, pluginEngineChoices: [engine],
+        deviceLinkHostProviders: [],
         dlPluginEngine: remoteDraftPluginEngine?.selection,
         remoteDraftPermissionForDevice: permission?.deviceId === targetDevice ? permission.permissionMode : null,
       })();
@@ -2879,6 +2881,56 @@ const syntheticPluginEngine: ActivePluginEngine = {
   permissionMode: 'default',
 };
 
+describe('local draft submission with a host-routed plugin engine', () => {
+  const byokRelayEngine = {
+    ...syntheticPluginEngine.engine,
+    key: '_ns__test__droid:droid',
+    providerId: 'acp-plugin:_ns__test__droid:droid',
+    ghostId: '_ns__test__droid',
+    harnessId: 'droid',
+    name: 'Droid',
+    models: [],
+    byokModelRelay: true as const,
+    hostModelRouting: { protocols: ['anthropic-messages' as const] },
+  };
+  const ordinaryEngine = {
+    ...syntheticPluginEngine.engine,
+    key: 'grok-plugin:grok',
+    providerId: 'acp-plugin:grok-plugin:grok',
+    ghostId: 'grok-plugin',
+    harnessId: 'grok',
+    name: 'Grok',
+    models: [],
+    hostModelRouting: { protocols: ['openai-chat' as const] },
+  };
+
+  it.each([
+    { engine: byokRelayEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+    { engine: ordinaryEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
+  ])('creates the ACP task and sends the selected $hostProviderId model', async ({ engine, hostProviderId, modelId }) => {
+    const providerId = pluginEngineHostRoutedProviderId(engine.key, hostProviderId);
+    const activePluginEngine = resolveActivePluginEngine([engine], { providerId, modelId });
+    const result = await submit({ activePluginEngine, workingDir: '' });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', providerId, model: modelId,
+    }));
+    const [[created]] = result.ipcCreate.mock.calls;
+    expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      created.id, 'hello', modelId, '', 'default', '/isolated/dialogue', [], [], expect.any(Object),
+    );
+  });
+
+  it.each([
+    { engine: { ...byokRelayEngine, hostModelRouting: undefined }, hostProviderId: 'xai', modelId: 'grok-4.7' },
+    { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+  ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
+    expect(resolveActivePluginEngine([engine], {
+      providerId: pluginEngineHostRoutedProviderId(engine.key, hostProviderId),
+      modelId,
+    })).toBeNull();
+  });
+});
+
 describe('plugin engine draft collaboration', () => {
   it.each([null, '/cindy:cindy-plugin-creator hello'])('delivers remote plugin pending text without a stale built-in lookup (%s)', async rewritten => {
     const message = '/cindy-plugin-creator hello';
@@ -3825,6 +3877,7 @@ describe('controlled-computer plugin engine submission', () => {
           isDeviceLinkDraft: false,
           effectiveRemoteHostId: null,
           pluginEngineChoices: [activePluginEngine.engine],
+          localProviders: [],
           resolveActivePluginEngine,
           attachedSourceRouteForPluginEngine,
           modelGroupDevices: [],
@@ -4170,6 +4223,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
           setRouteTaskEffort: vi.fn(),
           rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
           patchDraft: draftStore.patchDraft,
+          localProviders: [],
           resolveActivePluginEngine,
           attachedSourceRouteForPluginEngine,
           buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,

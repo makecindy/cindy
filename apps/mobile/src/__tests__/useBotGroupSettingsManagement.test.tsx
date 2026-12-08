@@ -151,6 +151,33 @@ it('withdraws an owned companion as that actor without granting removal of other
   expect(writes()).toHaveLength(1);
 });
 
+it('changes the group picture as a manager only on servers with groupAvatar', async () => {
+  const picture = 'https://cdn.example.invalid/group.png';
+  let capabilities: Record<string, number> = { groupSingleSpeaker: 1 };
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (path, method, body, actor) => {
+    if (path === '/me') return { actor: { id: id(2), kind: 'human' }, capabilities };
+    const saved = await original(path, method, body, actor);
+    if (method === 'PATCH' && body.avatar !== undefined) snapshot.room.avatar = body.avatar;
+    return saved;
+  });
+  await render();
+  await act(async () => { await expect(result.act('group-avatar', { avatar: picture })).rejects.toThrow('CHAT_UNAVAILABLE'); });
+  expect(writes()).toHaveLength(0);
+  capabilities = { groupSingleSpeaker: 1, groupAvatar: 1 };
+  await act(async () => { await result.refresh(); });
+  await act(async () => { await result.act('group-avatar', { avatar: picture }); });
+  expect(writes()).toEqual([[`/conversations/${id(1)}`, 'PATCH', { operationId: 'operation-1', expectedRevision: 4, avatar: picture }, id(2)]]);
+  expect(result.group).toMatchObject({ supportsGroupAvatar: true, avatarUrl: picture, revision: 5 });
+  await act(async () => { await result.act('group-avatar', { avatar: null }); });
+  expect(writes()[1]).toEqual([`/conversations/${id(1)}`, 'PATCH', { operationId: 'operation-2', expectedRevision: 5, avatar: null }, id(2)]);
+  expect(result.group).not.toHaveProperty('avatarUrl');
+  snapshot.members[0].role = 'member';
+  await act(async () => { await result.refresh(); });
+  await act(async () => { await expect(result.act('group-avatar', { avatar: picture })).rejects.toThrow('PERMISSION_DENIED'); });
+  expect(writes()).toHaveLength(2);
+});
+
 it('switches the group Cindy as a manager only on servers with groupAssistant', async () => {
   snapshot.room.assistant = false;
   let me: Record<string, unknown> = {};

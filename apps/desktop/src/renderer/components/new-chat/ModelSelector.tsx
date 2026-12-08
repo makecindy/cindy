@@ -113,8 +113,10 @@ import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
+  isHostModelXaiSubscription,
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
+  supportsPluginEngineHostProvider,
 } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
@@ -475,10 +477,19 @@ function hostRoutedPluginEngineModelName(
   hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  const protocols = engine?.hostModelRouting?.protocols;
-  if (!protocols?.length) return undefined;
   const provider = providers.find((item) => item.id === hostProviderId);
-  if (!provider) return undefined;
+  if (!provider || !engine || !supportsPluginEngineHostProvider(
+    engine, hostProviderId, id => isHostModelXaiSubscription(id, provider),
+  )) return undefined;
+  if (hostProviderId.startsWith('byok-')) {
+    if (provider.source !== 'organization') return undefined;
+    const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });
+    return model && modelProtocolComparison(provider, { 'claude-code': model }).forAgent('claude-code')?.outbound === 'anthropic-messages'
+      ? model.name : undefined;
+  }
+
+  const protocols = engine.hostModelRouting?.protocols;
+  if (!protocols?.length) return undefined;
   const agents = ['codex', 'pi', 'claude-code'] as const;
   const models: Partial<Record<AgentKind, CatalogModel>> = {};
   for (const agent of agents) {
@@ -854,7 +865,7 @@ export interface ModelSelectorContentBaseProps {
   recordRecentUsage?: boolean;
   quickConfig?: {
     device?: { deviceId: string; name: string | null } | null;
-    onManageDeviceProviders?: (deviceId: string) => void;
+    onManageDeviceProviders?: (deviceId: string, target?: ProvidersNavigationTarget) => void;
   };
   selectedFavoriteUid?: string | null;
   onSessionFavoriteAnchorChange?: (
@@ -1119,9 +1130,14 @@ function ModelSelectorContentView({
   const navigateToProviders = () =>
     onNavigateToProviders?.(browsingShareId ? { shareId: browsingShareId } : undefined);
   const manageDeviceProviders = quickConfig?.onManageDeviceProviders;
-  const remoteProvidersManage = (targetDeviceId: string) =>
+  const remoteProvidersManage = (targetDeviceId: string, shareId: string | null) =>
     manageDeviceProviders && !isScopedPeer(targetDeviceId) && !isProviderShareAgentDeviceId(targetDeviceId)
-      ? { manage: { disabled: interactionDisabled, onClick: () => manageDeviceProviders(targetDeviceId) } }
+      ? {
+          manage: {
+            disabled: interactionDisabled,
+            onClick: () => manageDeviceProviders(targetDeviceId, shareId ? { shareId } : undefined),
+          },
+        }
       : {};
   const [paneElement, setPaneElement] = useState<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState<number | null>(null);
@@ -3718,25 +3734,31 @@ function ModelSelectorContentView({
               : {})}
             {...(quickConfig ? {
               quickConfig: {
-                leading: quickConfig.device && deviceId
+                leading: quickConfig.device
                   ? {
                       kind: 'device' as const,
                       deviceId: quickConfig.device.deviceId,
                       name: quickConfig.device.name,
-                      ...(deviceId === quickConfig.device.deviceId
-                        ? remoteProvidersManage(quickConfig.device.deviceId)
-                        : {}),
+                      ...remoteProvidersManage(
+                        quickConfig.device.deviceId,
+                        providerShareIdOfAgentDeviceId(catalogTargetDeviceId),
+                      ),
                     }
-                  : showProvidersEntry
-                    ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
-                    : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
-                      ? {
-                          kind: 'device' as const,
-                          deviceId: remoteBrowse.deviceId,
-                          name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
-                          ...remoteProvidersManage(remoteBrowse.deviceId),
-                        }
-                      : null,
+                  : onNavigateToProviders
+                    ? {
+                        kind: 'connect' as const,
+                        disabled: interactionDisabled,
+                        onClick: navigateToProviders,
+                        ...(remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+                          ? {
+                              browsing: {
+                                deviceId: remoteBrowse.deviceId,
+                                name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                              },
+                            }
+                          : {}),
+                      }
+                    : null,
               },
             } : {})}
           />
@@ -5975,6 +5997,7 @@ export function ModelSelector({
   if (morphEnabled) {
     return (
       <MorphPopover
+        motion="fade"
         open={open || keepOpenForAgentSwitch}
         onOpenChange={handleOpenChange}
         side={popoverSide}

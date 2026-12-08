@@ -259,6 +259,25 @@ function makeSession(
 
 const SCHED_ORIGIN: SendOrigin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'PR 跟进' };
 
+describe('Session route attachment during send preparation', () => {
+  it('excludes the preparing input but preserves a running provider', async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle);
+    const observed: boolean[] = [];
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {
+        observed.push(session.isTurnRunning(), session.isTurnRunning({ excludePreparingSend: true }));
+      },
+      onUndispatched() {},
+      onTerminal() {},
+    });
+    await session.send('new topic');
+    expect(observed).toEqual([true, false]);
+    expect(session.isTurnRunning({ excludePreparingSend: true })).toBe(true);
+    await session.close();
+  });
+});
+
 describe('Session interaction fallback', () => {
   it('injects a resolver at construction and denies listenerless permission requests', async () => {
     const { handle, resolveInteraction } = createControllableHandle();
