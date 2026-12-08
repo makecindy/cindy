@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit: the missing mobile move entry must dismiss its parent before choosing a host project.
-// Existing menu tests cover rename/archive, not a project transaction or account-switch fencing.
-// Minimal regression: active task on a relinked computer -> select /project -> host confirmation.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -70,7 +67,7 @@ it('opens only after dismissal, sends to the current computer, and updates the p
   h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   act(() => { h.picker!.onProject('/project'); h.picker!.onProject('/project'); });
   expect(h.patch).not.toHaveBeenCalled();
-  expect(h.invoke).toHaveBeenCalledTimes(2); // caps + one write, despite a double tap
+  expect(h.invoke).toHaveBeenCalledTimes(2);
   expect(h.invoke).toHaveBeenLastCalledWith('live-computer', 'maker:task-copy',
     [{ action: 'move-project', sessionId: 'task-a', workingDir: '/project' }], expect.any(Object));
   await act(async () => finish({ projectMove: {
@@ -158,7 +155,6 @@ it('uses the host resolved folder path and can move a task back to a dialogue', 
     [{ action: 'move-project', sessionId: 'task-a', workingDir: null }], expect.any(Object));
 });
 
-// PR #9826: a move rejection must not invalidate a folder that was already read.
 it('keeps a loaded folder selectable after running/host failures and permits an explicit retry', async () => {
   await open();
   h.invoke.mockResolvedValueOnce({ resolvedPath: '/actual', parent: '/', entries: [] });
@@ -179,7 +175,6 @@ it('keeps a loaded folder selectable after running/host failures and permits an 
   expect(h.picker?.page).toBeNull();
 });
 
-// PR #9826: delayed Windows drive enumeration must populate the same directory page.
 it('loads late Windows drives without blocking the folder and bounds pending enumeration', async () => {
   await open();
   const folder = { resolvedPath: 'C:/work', parent: 'C:/', entries: [], drivesPending: true };
@@ -195,7 +190,7 @@ it('loads late Windows drives without blocking the folder and bounds pending enu
   expect(h.picker?.drives.map(drive => drive.path)).toEqual(['C:/', 'D:/']);
   h.invoke.mockResolvedValue(folder);
   await act(async () => h.picker!.onEnter('C:/work'));
-  expect(h.invoke.mock.calls.filter(call => call[1] === 'fs:list-dir')).toHaveLength(6); // 2 + initial/3 bounded rereads
+  expect(h.invoke.mock.calls.filter(call => call[1] === 'fs:list-dir')).toHaveLength(6);
 });
 
 it.each(['back', 'account'])('ignores late drive enumeration after %s and fences queued rereads', async change => {
@@ -215,7 +210,6 @@ it.each(['back', 'account'])('ignores late drive enumeration after %s and fences
   expect(h.invoke).toHaveBeenCalledTimes(3);
 });
 
-// PR #9826: explicit membership can differ from cwd; picking it must not reset cwd.
 it.each([
   { projectDir: '/project', workingDir: '/project/subdir', same: '/project/' },
   { projectDir: null, workingDir: '/project', same: '/project/' },
@@ -225,7 +219,7 @@ it.each([
   expect(h.picker?.workingDir).toBe(membership.projectDir ?? membership.workingDir);
   if (membership.workingDir.startsWith('/')) expect(h.picker?.workspaces[0].disabled).toBe(true);
   await act(async () => { h.picker!.onProject(same); h.picker!.onChoose(same); });
-  expect(h.invoke).toHaveBeenCalledTimes(1); // caps only, never a same-project write
+  expect(h.invoke).toHaveBeenCalledTimes(1);
   expect(h.patch).not.toHaveBeenCalled();
   expect(h.picker?.page).toBe('workspace');
   h.invoke.mockResolvedValueOnce({ projectMove: { sessionId: 'task-a', workingDir: '/other', workspaceKind: 'project' } });
@@ -241,7 +235,6 @@ it('can assign a dialogue to a project even when the execution directory is alre
   expect(h.patch).toHaveBeenCalledOnce();
 });
 
-// PR #9826: host moves clear explicit membership even if the execution cwd is unchanged.
 it.each(['project', 'dialogue'] as const)('clears the previous explicit membership after moving to %s with the same cwd', async workspaceKind => {
   const original = { ...session, workspaceKind: 'project' as const, projectDir: '/project', workingDir: '/project/subdir' };
   await open(original);
@@ -258,11 +251,10 @@ it.each(['project', 'dialogue'] as const)('clears the previous explicit membersh
   h.picker = null;
   h.invoke.mockResolvedValue({ supported: true, projects: ['/project'] });
   const reopened = await open({ ...original, ...h.patch.mock.calls[0]![2] });
-  expect(reopened?.workspaces[0].disabled).toBe(false); // the old project is now available
+  expect(reopened?.workspaces[0].disabled).toBe(false);
   expect(reopened?.workingDir).toBe('/project/subdir');
 });
 
-// PR #9826: ordinary move targets follow the shared teammate-project visibility rule.
 it('filters host-managed teammate projects while preserving ordinary project paths', async () => {
   h.invoke.mockResolvedValueOnce({ supported: true, projects: [
     '/project', '/data/owners/owner/bots/teammate/workspace',
@@ -283,7 +275,6 @@ it('keeps move workspaces unavailable until host capabilities finish loading', a
   expect(h.picker?.workspaceLoading).toBe(false);
 });
 
-// New phone / old host errors must explain the required desktop update.
 it.each([
   { stage: 'caps', error: new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'maker:task-copy' not allowed remotely") },
   { stage: 'move', error: new Error('MIGRATION_INVALID_REQUEST') },
@@ -303,7 +294,6 @@ it.each([
   expect(h.picker?.page).toBe('workspace');
 });
 
-// Only the native platforms have a real project picker; Web must not close its menu into a blank view.
 it.each(['ios', 'android', 'web'])('offers project moving only when %s has a picker', async platform => {
   h.platform = platform;
   const supported = platform !== 'web';
@@ -316,7 +306,6 @@ it.each(['ios', 'android', 'web'])('offers project moving only when %s has a pic
   if (!supported) expect(h.picker).toBeNull();
 });
 
-// A renamed/deleted cwd must not strand the project picker without navigation.
 it('falls back once to home when the initial project directory is unreadable and can choose a new destination', async () => {
   await open({ ...session, workspaceKind: 'project', workingDir: '/missing' });
   h.invoke.mockRejectedValueOnce(new Error('[FS_BROWSE_FAILED] ENOENT'))

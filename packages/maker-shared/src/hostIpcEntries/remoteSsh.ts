@@ -69,8 +69,28 @@ export const REMOTE_SSH_IPC: readonly HostIpcEntry[] = [
     timeoutMs: 245_000, awaitsAcceptedWork: true },
   { channel: 'maker:remote-ssh:disconnect', contractVersion: 1, audience: ['local'], access: 'write',
     sender: 'trusted-app-renderer', params: [PARAM], result: RESULT },
-  // Connection admission, including hold, applies even to this read-only catalog.
+  { channel: 'maker:remote-ssh:install-agent', contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', params: [{ type: 'object', properties: {
+      ...PARAM.properties, agentKind: { type: 'string', enum: ['codex'] },
+    } }], result: { type: 'object', properties: {
+      ok: { type: 'boolean', literal: true },
+      result: { type: 'object', properties: {
+        agentKind: { type: 'string', enum: ['codex'] },
+        ready: { type: 'boolean', literal: true },
+        installed: { type: 'boolean', literal: true },
+        installedVersion: { type: 'string' },
+        nodeReady: { type: 'boolean', literal: false },
+        nodeVersion: { type: 'string', nullable: true },
+        installDir: { type: 'string', maxLength: 0 },
+        binaryPath: { type: 'string', nullable: true },
+        error: { type: 'string', nullable: true },
+      } },
+    } }, timeoutMs: 570_000, awaitsAcceptedWork: true },
   { channel: 'maker:remote-ssh:list-codex-models', contractVersion: 1, audience: ['local'], access: 'write',
     sender: 'trusted-app-renderer', params: [PARAM], result: { type: 'array', items: CODEX_PROVIDER },
     timeoutMs: 60_000 },
+  { channel: 'maker:remote-ssh:prepare-codex-daemon', contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', params: [PARAM],
+    result: { type: 'object', properties: { ready: { type: 'boolean', literal: true } } },
+    timeoutMs: 330_000, awaitsAcceptedWork: true },
 ];

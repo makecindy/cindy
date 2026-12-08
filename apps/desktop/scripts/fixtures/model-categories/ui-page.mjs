@@ -26,7 +26,6 @@ export default {
       }
     }
     if (ui.case === 'two-axes') {
-      // Turning a function-type model off keeps its row in the same group, switch off.
       const reranker = page.getByRole('switch', { name: 'Reranker', exact: true });
       await reranker.click();
       await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="switch"]'))

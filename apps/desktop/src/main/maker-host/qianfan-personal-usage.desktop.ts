@@ -75,7 +75,6 @@ async function fetchQuota(binding: Binding): Promise<Result> {
   }
 }
 
-/** The console session lives only in this dedicated in-memory partition. */
 export function createQianfanPersonalUsageAdapter(currentOwner: () => string, isEligible: (providerId: string) => boolean) {
   let active: Binding | undefined;
   let clearing: Promise<void> | undefined;
@@ -181,7 +180,6 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
           prewarmWork: false,
           activityChannel: null,
           openTimeoutMs: LOGIN_TIMEOUT,
-          // After the first presentation, the login attempt owns the window across redirects.
           transferWindow: (window, trigger) => {
             if (trigger === 'presentation-ready') window.show();
           },
@@ -192,7 +190,6 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
         win.once('closed', () => finish(unavailable('no-credentials')));
         const failWindow = () => {
           finish(unavailable('network'));
-          // Never recreate a failed authorization page without a fresh user action.
           controller.dispose();
         };
         contents.once('render-process-gone', failWindow);

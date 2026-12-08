@@ -7,7 +7,6 @@ import {
   type ResilientEndpointDeps,
 } from '@cindy/maker-shared/client-endpoints';
 
-/** No env import: both startup and env's cross-region loader use this adapter. */
 export async function fetchMobileEndpointManifest(
   url: string,
   timeoutMs: number,

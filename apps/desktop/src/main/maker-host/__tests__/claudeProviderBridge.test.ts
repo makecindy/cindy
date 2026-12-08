@@ -57,7 +57,6 @@ const chatStream = [
 ].map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n';
 
 describe('Claude Code custom provider translation', () => {
-  // #14156: the same Messages request must stop on local rejection but allow SDK retries on transport failure.
   it('distinguishes local image rejection from a failed gateway connection', async () => {
     let requests = 0;
     const disconnected = () => { requests++; throw new TypeError('fetch failed'); };
@@ -75,15 +74,12 @@ describe('Claude Code custom provider translation', () => {
     expect(requests).toBe(1);
   });
 
-  // #10269, unit: exercise the real Messages bridge and installed Chat adapter;
-  // protocol projection alone did not detect the rejected claude-code identity.
   it('round-trips Carbon tools through the Claude Messages bridge with Copilot IDE identity', async () => {
     const upstream = 'https://api.business.githubcopilot.com';
     const provider = buildUserProvider({ id: 'copilot-carbon', name: 'Copilot', runtimes: { 'claude-code': {
       baseUrl: 'https://api.individual.githubcopilot.com', wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot',
       models: [{ id: 'gemini-4-carbon', name: 'Carbon' }],
     } } });
-    // OAuth selects the account host after resolving the stored preset route.
     const model = invocationModelRecord(provider.models['claude-code']![0], 'https://api.individual.githubcopilot.com')!;
     const frames = [
       { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon-call',
@@ -166,8 +162,6 @@ describe('Claude Code custom provider translation', () => {
   });
 
   it('retries once with the mid-conversation system hoisted when the upstream rejects it', async () => {
-    // Claude Code 的 mid-conversation-system 把 system 投到 user 轮次之后;Google 的
-    // OpenAI 兼容层是会话级限制,不合并就整轮 400 且下一轮复现。
     const sent: unknown[][] = [];
     const googleOrderError = JSON.stringify({
       error: {
@@ -218,13 +212,11 @@ describe('Claude Code custom provider translation', () => {
       expect(await response.text()).toContain('message_stop');
     } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
     expect(sent).toHaveLength(2);
-    // 中段 system 与顶层 system 合成唯一首条 system,user 相对顺序保持。
     expect(sent[1]).toEqual([
       { role: 'system', content: 'You are an interactive agent.\n\nAvailable agent types for the Agent tool' },
       { role: 'user', content: 'system-reminder: context' },
       { role: 'user', content: '继续' },
     ]);
-    // 首包确实带着中段 system —— 复现的是真实链路,不是被提前改写过。
     expect(sent[0]).toContainEqual({ role: 'system', content: 'Available agent types for the Agent tool' });
   });
 
@@ -255,7 +247,6 @@ describe('OpenCode Go session identity through the native Claude bridge (#5325)'
     } });
     return invocationModelRecord(provider.models['claude-code']![0], upstream, 'openai-completions')!;
   }
-  /** The SDK's final HTTP request is what the upstream validates, not the handler arguments. */
   function goUpstream(seen: Headers[]) {
     return async (_url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers as HeadersInit);

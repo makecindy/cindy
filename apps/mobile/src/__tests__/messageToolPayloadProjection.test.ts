@@ -41,7 +41,6 @@ function toolPair(
 }
 
 describe('projectLargeSettledToolInputs', () => {
-  // #15870: settling a large ACP edit used to discard its only type and target.
   it.each(['path', 'absent', 'cleared'])('keeps the ACP edit descriptor after settlement (locations=%s)', state => {
     const path = '/repo/example.js';
     const content = { toolName: 'Change file', acpKind: 'edit',

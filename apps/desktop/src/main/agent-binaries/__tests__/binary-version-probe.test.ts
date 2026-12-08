@@ -50,8 +50,6 @@ describe('binary version probe', () => {
     await expect(probeBinaryVersion(process.execPath, controller.signal)).resolves.toBeNull();
   });
 
-  // Unit regression: --version itself writes Codex helper files. Previous tests only
-  // checked parsing/spawn failure, not the child environment or temporary-home lifetime.
   it.each([false, true])('isolates and cleans the Codex home even on failure=%s', async (fails) => {
     let home = '';
     h.execFile.mockImplementation((_file, args, options, callback) => {

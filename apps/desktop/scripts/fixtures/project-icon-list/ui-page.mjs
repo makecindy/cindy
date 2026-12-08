@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
-// Row identifiers are opt-in (default task info is time only); the source-label cases turn on the ones they check.
 const identifiers = {'cc-agent.sidebar.filter.taskInfo': JSON.stringify({version: 4, fields: ['time', 'harness', 'project', 'teammate']})};
 export default {
   name:'project-icon-list',entry:'./fixture.tsx',viewport:{width:360,height:420},
@@ -45,14 +44,12 @@ export default {
     await page.locator('[data-session-id="demo-0-0"]').waitFor();
     await row.locator('.lucide-folder-open').waitFor();
     const sessionTitleBox = () => row.locator('[data-session-id="demo-0-0"] .sidebar-title-marquee__ellipsis').boundingBox();
-    // Default (no project icon): grouping adds no leading inset, so titles start at the row margin with the folder icon.
     const folderIcon = await row.locator('.lucide-folder-open').boundingBox();
     const plainTitle = await sessionTitleBox();
     if (!folderIcon || !plainTitle || Math.abs(folderIcon.x - plainTitle.x) > 1
         || await row.locator('[data-session-id="demo-0-0"] [data-project-monogram]').count()) {
       throw new Error('Without the project icon, grouped session titles must start at the row margin: ' + JSON.stringify({folderIcon, plainTitle}));
     }
-    // Project icon turned on: the icon takes the left slot and the title moves into the project title column.
     await page.evaluate(() => {
       const key = 'cc-agent.sidebar.filter.taskInfo';
       const newValue = JSON.stringify({ version: 4, fields: ['time', 'project'] });
@@ -67,7 +64,6 @@ export default {
     }
     await ui.capture('project-icon-on');
     await page.locator('[data-project-working-dir="local:/Projects/工具库"] .lucide-folder').waitFor();
-    // The merged menu must retain the quick double-click rename path.
     await row.locator('[data-project-header]').click({button:'right'});
     await page.getByRole('menuitem', {name:await ui.t('projectSettings.title'),exact:true}).waitFor();
     if(await page.getByRole('menuitem', {name:await ui.t('ccAgent.sidebar.sessionMenu.rename'),exact:true}).count()) throw new Error('Project rename is part of settings');

@@ -14,7 +14,6 @@ import type { CurrentDbClientSnapshot } from "../../desktop/src/main/localDb/cli
 import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js";
 import { hostChatAttachments } from "./media-store.js";
 
-/** HTTP/event presentation around the same durable insert used by Desktop. */
 export function createHostMessageStore(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;
   publish: (event: unknown) => void;
@@ -29,8 +28,6 @@ export function createHostMessageStore(deps: {
     input: Record<string, unknown>,
     options?: MessageWriteOptions & {
       shouldBroadcast?: () => boolean;
-      /** As the desktop's createMessage: generated-image delivery commits its own media reference
-       * after its guarded content update (generatedImageDelivery.ts). */
       deferMediaRefs?: boolean;
     },
   ) => {
@@ -100,16 +97,12 @@ export function createHostMessageStore(deps: {
         message,
       });
     }
-    // The desktop createMessage hook (localDb/ipc/messages.ts): every published row records its PR
-    // references, broadcast or not, without waiting; corrections settle it first (messagePrRefs.ts).
     if (publishing) trackMessagePrRefs(owner.client, message);
     pending.delete(row.id);
     return message;
   };
 }
 
-/** Recovery uses the same row mutations as Desktop, with the initiating
- * account captured for every cleanup and publication after asynchronous IO. */
 export function createHostMessageRecovery(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;
   publish: (event: unknown) => void;
@@ -139,8 +132,6 @@ export function createHostMessageRecovery(deps: {
   });
   return {
     rewindPersistedUserMessageAfterClear,
-    /** A zero-output retry replaced its failed turn: hide the old user row and its error row, as the
-     * desktop does (localDb/retriedUserTurnSupersede.ts), and tell clients they were deleted. */
     supersedeRetriedUserTurn: (sessionId: string, args: { supersededUserClientId: string; retryUserClientId: string }) =>
       supersedeRetriedUserTurnWithPorts(sessionId, args, {
         captureOwnerBroadcastScope: capture,

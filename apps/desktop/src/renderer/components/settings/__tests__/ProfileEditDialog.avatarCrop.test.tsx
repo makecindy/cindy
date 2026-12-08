@@ -69,7 +69,6 @@ beforeEach(() => {
   Object.assign(window, { electronAPI: api });
   URL.createObjectURL = vi.fn(() => `blob:avatar-${++objectUrlCount}`);
   URL.revokeObjectURL = vi.fn();
-  // jsdom 不做布局:给编辑台一个真实尺寸,否则取景圆直径为 0,平移 / 缩放全是 no-op。
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
     x: 0,
     y: 0,
@@ -81,7 +80,6 @@ beforeEach(() => {
     height: 288,
     toJSON: () => ({}),
   } as DOMRect);
-  // Radix Slider 量尺寸用 ResizeObserver,jsdom 没有。
   globalThis.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
@@ -96,9 +94,6 @@ afterEach(() => {
 });
 
 describe('ProfileEditDialog 头像调整', () => {
-  // Regression: a group editor must never load or save the global account profile.
-  // Existing crop tests cover only account editing; this exercises the same real
-  // dialog with a group-scoped destination (unit/jsdom).
   it('saves a cropped group avatar without reading or writing the account profile', async () => {
     const avatarEditor = {
       title: 'Group avatar', hint: 'Only this group',
@@ -116,8 +111,6 @@ describe('ProfileEditDialog 头像调整', () => {
     expect(api.profileUpdate).not.toHaveBeenCalled();
   });
 
-  // Review regression (unit/jsdom): existing group tests never refreshed member
-  // metadata mid-edit. A new nickname must not discard the crop or saved draft.
   it.each(['cropping', 'preview'] as const)('preserves the group avatar during %s when member metadata refreshes', async (step) => {
     const onOpenChange = vi.fn();
     const save = vi.fn(async () => {});
@@ -146,7 +139,6 @@ describe('ProfileEditDialog 头像调整', () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ type: 'set', data: EXPORTED, mimeType: 'image/jpeg' }));
     expect(api.profileUpdate).not.toHaveBeenCalled();
 
-    // Closing still releases the draft; reopening starts with server data.
     view.rerender(<ProfileEditDialog open={false} onOpenChange={onOpenChange} avatarEditor={refreshed} />);
     expect(source.bitmap.close).toHaveBeenCalledTimes(1);
     view.rerender(<ProfileEditDialog open onOpenChange={onOpenChange} avatarEditor={refreshed} />);
@@ -182,7 +174,6 @@ describe('ProfileEditDialog 头像调整', () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect(image.exportAvatarCrop).not.toHaveBeenCalled();
     expect((screen.getByRole('img') as HTMLImageElement).src).toBe('https://cdn.example/old.png');
-    // 新选的源没有被草稿接管,取消时立即释放。
     expect(source.bitmap.close).toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.save' }));
@@ -201,7 +192,6 @@ describe('ProfileEditDialog 头像调整', () => {
   it('键盘平移 / 缩放后「完成」:导出当时的取景,预览即导出字节,保存上传同一份字节', async () => {
     const { onOpenChange } = renderDialog();
     const stage = await chooseImage();
-    // 横图铺满时可左右移动;放大后上下也能移动。
     fireEvent.keyDown(stage, { key: 'ArrowRight', shiftKey: true });
     fireEvent.keyDown(stage, { key: '+' });
 
@@ -241,7 +231,6 @@ describe('ProfileEditDialog 头像调整', () => {
     expect((screen.getByRole('img') as HTMLImageElement).src).toBe('blob:avatar-1');
     expect(source.bitmap.close).not.toHaveBeenCalled();
 
-    // 再次调整:回到上次的取景,而不是重新居中。
     fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.adjustAvatar' }));
     await screen.findByRole('group', { name: 'settings.userProfile.edit.crop.stageLabel' });
     fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
@@ -315,7 +304,6 @@ describe('ProfileEditDialog 头像调整', () => {
     expect(screen.queryByRole('group')).toBeNull();
     expect(stale.bitmap.close).toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
-    // 新一轮打开可以正常选图,不被旧请求的守卫挡住。
     await chooseImage();
   });
 

@@ -1,5 +1,3 @@
-// An isolated compositor peer validates the actual wire requests, round trips,
-// event ordering and loss of the connection. This never accesses a user's seat.
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { setTimeout: delay } = require('node:timers/promises');
 const { once } = require('node:events');

@@ -24,10 +24,8 @@ vi.mock('react-i18next', async importOriginal => {
 
 vi.mock('@/components/ui/tooltip', async (importOriginal) => {
   const { createContext, useContext } = await import('react');
-  // 受控 Root 的 open 传给 Content：open=true 渲染成 role=tooltip，false 不渲染；非受控保持直出。
   const OpenContext = createContext<boolean | undefined>(undefined);
   return {
-    // Keep Tip's real ref/event forwarding for the composed menu trigger.
     ...(await importOriginal<typeof import('@/components/ui/tooltip')>()),
     Tooltip: {
       Root: ({ children, open }: { children: ReactNode; open?: boolean }) => (
@@ -55,8 +53,6 @@ import { BotGroupTimelineItem } from '@/features/bots/BotGroupTimelineItem';
 import type { GhostMcpApps } from '@cindy/plugin-protocol';
 import { MessageReadAloudContext, type MessageReadAloud } from '../MessageReadAloudContext';
 
-// 真实菜单消费入口：只替换已装插件投影与 IPC，保留声明批准、菜单和按需订阅实现。
-// 验收：关闭菜单不订阅，打开只消费当前消息，点击沿原动作执行一次，关闭释放。tier: unit。
 describe('plugin entries in the message More menu', () => {
   let receive: ((update: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
   const invoke = vi.fn(async (_session: unknown, _input: Record<string, unknown>) => ({ updates: [] }));
@@ -105,8 +101,6 @@ describe('plugin entries in the message More menu', () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action', instanceId: 'planner', id: 'message-menu' })));
   });
 
-  // PR #15599, unit tier: the actual bare timeline row must preserve approved
-  // role-scoped menu and action entries. The existing group fixture has no self thread row.
   it('shows user-scoped plugin entries on a left-aligned self thread row', async () => {
     const value = ghost('user');
     (value.manifest.mcpApps as GhostMcpApps).host!.contributions!.push(
@@ -362,9 +356,6 @@ describe('MessageActionBar', () => {
     expect(onRewind).toHaveBeenCalledTimes(1);
   });
 
-  // 任务运行中编辑不外显(点编辑不中断任务),只能从 More 菜单进入;停下后按钮回到操作行。
-  // The latest displayed user row can belong to a queue batch without its
-  // own native boundary. The reason is visible and click cannot begin edit.
   it('disables editing with the queued-turn explanation', () => {
     const onEdit = vi.fn();
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body"
@@ -372,7 +363,6 @@ describe('MessageActionBar', () => {
     const edit = screen.getByRole('button', { name: 'chat.messageActionBar.edit' }) as HTMLButtonElement;
     expect(edit.disabled).toBe(true);
     expect(edit.getAttribute('aria-description')).toBe('Rewind the full turn first');
-    // DESIGN §14.6: the shared Tip explains it; a native title would show a second tooltip.
     expect(edit.closest('[title]')).toBeNull();
     fireEvent.click(edit);
     expect(onEdit).not.toHaveBeenCalled();
@@ -552,15 +542,12 @@ describe('MessageActionBar', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.fork' }));
-    // 确认框打开期间不强制显示提示，否则会压在确认框背后。
     expect(screen.queryByRole('tooltip')).toBeNull();
     await act(async () => {
       confirmFork();
     });
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Pending creation/recovery keeps the action reachable after hover ends,
-    // while its tooltip stays dismissed so it cannot cover the next dialog.
     vi.useFakeTimers();
     try {
       rerender(bar(false));
@@ -667,9 +654,6 @@ describe('MessageActionBar', () => {
     );
   });
 
-  // 金额缺席时的回退:那一格显示本轮 token,而不是空着(2026-07-30 起网关目录整体
-  // 不下发价格,消息底部只剩时间戳)。t 桩忽略插值,所以断言到 key 粒度;
-  // 数值形态由 maker-shared 的 formatCompactTokens 单测覆盖。
   describe('token fallback when no money is available', () => {
     const details = {
       inputTokens: 12_400,
@@ -680,9 +664,6 @@ describe('MessageActionBar', () => {
       cacheHitRate: 0.95,
     };
 
-    // Unit performance regression: hidden usage variants previously formatted full
-    // tooltip data on every render. Existing visibility checks missed that work.
-    // Switching back must still render current usage, so no cross-render cache.
     it.each([
       { simplifiedBotConversation: true },
       { companionFooter: true },
@@ -702,9 +683,6 @@ describe('MessageActionBar', () => {
       } finally { build.mockRestore(); }
     });
 
-    // 生产入口：MessageActionBar 的 token 回退入口。规则依据（PR #11543 评审，用户确认）：看本轮推理量
-    // 不能取决于价格是否可用——免费模型、价表缺失时这一格只有 token 数，点它要能打开同一张轨迹图。
-    // 现有用例只覆盖文字提示。最小输入：无金额、明细带一份可画的 trace。unit。
     it('无金额 + 有轨迹 → 点击 token 数打开同一张轨迹图与 token 明细', () => {
       const trace = { durationMs: 9_000, requests: 3, speed: [[1000, 40], [8000, 50]] as Array<[number, number]>,
         marks: [[3000, 516, 1], [6000, 0, 1], [9000, 200, 1]] as Array<[number, number, number]>,
@@ -722,7 +700,6 @@ describe('MessageActionBar', () => {
       const panel = screen.getByRole('dialog');
       expect(within(panel).getByTestId('turn-generation-trace')).toBeTruthy();
       expect(panel.textContent).toContain('usageDetails.tokenLine');
-      // 没有金额就没有费用明细：浮窗里不出现那一节，也不去读取它。
       expect(within(panel).queryByTestId('usage-cost-details')).toBeNull();
     });
 
@@ -749,7 +726,6 @@ describe('MessageActionBar', () => {
           'usageDetails.noBilledCost',
         ].join('\n'),
       );
-      // 没有钱就不出现任何费用文案。
       expect(tooltip.textContent).not.toContain('usageDetails.costLine');
     });
 

@@ -20,7 +20,6 @@ function validate(definition, file) {
       fail(`case ${name} needs a kebab name and about`);
 }
 
-/** Every `scripts/fixtures/<dir>/ui-page.mjs`; adding a page never edits a central list. */
 export async function loadPages() {
   const pages = {};
   for (const entry of await readdir(fixturesDir, { withFileTypes: true })) {
@@ -34,7 +33,6 @@ export async function loadPages() {
   return pages;
 }
 
-/** Re-imports a page definition after its file changed (preview). */
 export async function reloadPage(definition) {
   if (definition.adhoc) return definition;
   const fresh = (await import(`${pathToFileURL(definition.file).href}?v=${Date.now()}`)).default;
@@ -42,7 +40,6 @@ export async function reloadPage(definition) {
   return { ...fresh, dir: definition.dir, file: definition.file };
 }
 
-/** Throwaway entry written by an agent: generic checks only, cases come from mountPage(). */
 export function adhocPage(entry) {
   if (!existsSync(entry)) throw new Error(`--entry not found: ${entry}`);
   return {

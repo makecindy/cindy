@@ -1,22 +1,3 @@
-/**
- * botReadStateStoreCore — the owner-scoped "seen up to" ledger for companion
- * conversations, without Electron.
- *
- * One account's read positions for companions (`<botId>`), early local groups
- * (`group:<groupId>`) and private-chat topics (`thread:<sessionId>`). The file
- * layout is the one the desktop already shipped with `electron-store`:
- * `<ownerRoot>/bot-read-state.json`, a single JSON object holding `positions`
- * and the optional `acknowledgedPositions` ledger. Conf's writer indents with
- * tabs and replaces the file atomically; this core writes the same shape the
- * same way so an older desktop build and the Host can alternate on one profile.
- *
- * Reads never write (no mkdir, no repair, no delete): a damaged or unreadable
- * file falls back to empty positions for this read and is left untouched.
- * Writes are a synchronous read-merge-write with a same-directory temp file and
- * rename, so a crash leaves either the old or the new file. Cross-process
- * writers are separated by the profile hold, as for the desktop's own windows.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -25,11 +6,9 @@ export type BotReadStateMap = Record<string, number>;
 
 interface BotReadStateShape {
   positions: BotReadStateMap;
-  /** Optional for backwards-compatible reads of the original scalar ledger. */
   acknowledgedPositions?: BotReadStateMap;
 }
 
-/** Bounded: companions, local groups and topics of one account, not a history. */
 const MAX_BOT_READ_STATE_ENTRIES = 2000;
 const KEY_PATTERN = /^(?:group:|thread:)?[A-Za-z0-9_.-]{1,160}$/;
 const FILE = 'bot-read-state.json';
@@ -43,7 +22,6 @@ function validAt(at: unknown): at is number {
   return typeof at === 'number' && Number.isFinite(at) && at > 0;
 }
 
-/** Valid keys and times only; the 2,000-entry bound is applied by normalizeBotReadState. */
 function validBotReadStateEntries(value: unknown): Array<[string, number]> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   const entries: Array<[string, number]> = [];
@@ -53,7 +31,6 @@ function validBotReadStateEntries(value: unknown): Array<[string, number]> {
   return entries;
 }
 
-/** Drop malformed keys and times; keep the newest positions when over the bound. */
 export function normalizeBotReadState(value: unknown): BotReadStateMap {
   const entries = validBotReadStateEntries(value);
   if (entries.length > MAX_BOT_READ_STATE_ENTRIES) {
@@ -63,10 +40,6 @@ export function normalizeBotReadState(value: unknown): BotReadStateMap {
   return Object.fromEntries(entries);
 }
 
-/**
- * Merge reported positions without the capacity bound. A report that also prunes must not evict a
- * live companion before the prune runs: the bound is applied once, to the final maps.
- */
 function mergeBotReadPositions(
   current: BotReadStateMap,
   positions: unknown,
@@ -83,10 +56,6 @@ function mergeBotReadPositions(
   return { next: changed.length ? next : current, changed };
 }
 
-/**
- * Merge reported positions. `seed` only fills keys that have none; otherwise a position only
- * moves forward. Returns the keys that actually changed.
- */
 export function applyBotReadPositions(
   current: BotReadStateMap,
   positions: unknown,
@@ -96,10 +65,6 @@ export function applyBotReadPositions(
   return { next: merged.changed.length ? normalizeBotReadState(merged.next) : current, changed: merged.changed };
 }
 
-/**
- * Forget positions of companions or local groups that no longer exist. A list that is not
- * given leaves that kind untouched; topics are dropped with nothing here.
- */
 export function pruneBotReadPositions(
   current: BotReadStateMap,
   alive: { botIds?: readonly string[]; groupIds?: readonly string[] },
@@ -122,7 +87,6 @@ function isErrnoCode(error: unknown, code: string): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === code;
 }
 
-/** Parse one on-disk document into the two ledgers; a damaged body reads as an empty one. */
 function parseDocument(raw: unknown): BotReadStateShape {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { positions: {} };
   const record = raw as Record<string, unknown>;
@@ -134,10 +98,6 @@ function parseDocument(raw: unknown): BotReadStateShape {
   };
 }
 
-/**
- * Display read: a missing, unreadable or damaged file shows an empty ledger for this read and is
- * left untouched. Never use this result to decide a write; see readDocumentStrict.
- */
 function readDocumentForDisplay(dir: string): BotReadStateShape {
   try {
     return parseDocument(JSON.parse(fs.readFileSync(path.join(dir, FILE), 'utf8')));
@@ -146,12 +106,6 @@ function readDocumentForDisplay(dir: string): BotReadStateShape {
   }
 }
 
-/**
- * Durable read before a write. Only ENOENT means there is no ledger yet; an OS read error (EIO,
- * EACCES, EPERM...) must reach the caller so the write is refused and the original file survives.
- * A body that is not valid JSON is treated as a damaged document to repair on the next successful
- * write, matching the electron-store clearInvalidConfig behaviour this core replaced.
- */
 function readDocumentStrict(dir: string): BotReadStateShape {
   let text: string;
   try {
@@ -169,7 +123,6 @@ function readDocumentStrict(dir: string): BotReadStateShape {
   return parseDocument(raw);
 }
 
-/** Same file name, JSON shape and tab indentation as the electron-store writer. */
 function writeDocument(dir: string, document: BotReadStateShape): void {
   const file = path.join(dir, FILE);
   fs.mkdirSync(dir, { recursive: true });
@@ -178,7 +131,7 @@ function writeDocument(dir: string, document: BotReadStateShape): void {
     fs.writeFileSync(tmp, JSON.stringify(document, null, '\t'), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch (error) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+    try { fs.rmSync(tmp, { force: true }); } catch { }
     throw error;
   }
 }
@@ -201,11 +154,6 @@ function changedKeysBetween(before: BotReadStateMap, after: BotReadStateMap): st
   return [...keys].filter(key => before[key] !== after[key]);
 }
 
-/**
- * One temp + rename for the whole updated ledger, and only when the final maps differ from what
- * was read: an operation that cancels out (an older seed at the 2,000-entry bound) leaves the
- * same inode and returns no key, so nothing is written and no window is woken.
- */
 function commitIfChanged(
   dir: string,
   positionsBefore: BotReadStateMap,
@@ -224,7 +172,6 @@ function commitIfChanged(
   return changed;
 }
 
-/** Advance positions (never backwards). Returns the changed keys. */
 export function markBotReadPositionsAt(dir: string, positions: unknown): string[] {
   const before = readDocumentStrict(dir);
   const acksBefore = before.acknowledgedPositions ?? before.positions;
@@ -236,7 +183,6 @@ export function markBotReadPositionsAt(dir: string, positions: unknown): string[
   );
 }
 
-/** Give conversations without a position one; existing positions stay. */
 export function seedBotReadPositionsAt(dir: string, positions: unknown): string[] {
   const before = readDocumentStrict(dir);
   const acksBefore = before.acknowledgedPositions ?? before.positions;
@@ -263,15 +209,6 @@ function idList(value: unknown): string[] | undefined {
   return value.slice(0, MAX_PRUNE_IDS).filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 160);
 }
 
-/**
- * Apply one { mark?, seed?, prune? } report from a window or a remote controller.
- * The caller owns the account check; this only touches the ledger for dir.
- *
- * The whole report is one transaction: one strict read, the three operations merged in memory,
- * the 2,000-entry bound applied to the final maps, then a single temp + rename only when the
- * net result differs. A no-op report leaves the same inode, and a failed write leaves no partial
- * file. Returns the keys that net-changed so the caller can push and invalidate projections.
- */
 export function applyBotReadStateUpdateAt(dir: string, raw: unknown): string[] {
   const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const before = readDocumentStrict(dir);
@@ -295,7 +232,6 @@ export function applyBotReadStateUpdateAt(dir: string, raw: unknown): string[] {
       acknowledgedPositions = pruneBotReadPositions(acknowledgedPositions, alive).next;
     }
   }
-  // The bound is applied once, to both final maps, so the write and the net-change test agree.
   return commitIfChanged(
     dir,
     before.positions,
@@ -305,12 +241,11 @@ export function applyBotReadStateUpdateAt(dir: string, raw: unknown): string[] {
   );
 }
 
-/** One ledger instance bound to an owner directory; listeners fire after a successful write. */
 export function createBotReadStateLedger(getDir: () => string) {
   const listeners = new Set<(changedKeys: readonly string[]) => void>();
   const notify = (changed: string[]) => {
     for (const listener of listeners) {
-      try { listener(changed); } catch { /* observers never block the write */ }
+      try { listener(changed); } catch { }
     }
   };
   return {

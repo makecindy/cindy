@@ -26,8 +26,6 @@ const query = new URLSearchParams(location.search);
 const dark = query.get('theme') === 'dark';
 new ThemeService().applyTheme(dark ? cindyDark : cindyLight);
 document.documentElement.classList.toggle('dark', dark);
-// MarkdownRenderer imports the real i18n bootstrap before this module body runs.
-// Keep this fixture's real Chinese resources in the same common namespace.
 await i18next
   .use(initReactI18next)
   .init({ lng: 'zh-CN', defaultNS: 'common', resources: { 'zh-CN': { common: zh } } });

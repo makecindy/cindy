@@ -48,21 +48,12 @@ interface SkillhubMarketDetailViewProps {
   onUpdate?: (skill: MarketSkill) => void;
   updating?: boolean;
   onClose: () => void;
-  /** 与卡片同口径的主操作:clone / manage / none。头部据此渲染操作按钮 */
   primaryAction?: MarketCardPrimaryAction;
   onClone?: (skill: MarketSkill) => void;
   onManageAction?: (skill: MarketSkill, action: MarketCardManageAction) => void;
   learnSkillEnabled?: boolean;
 }
 
-/**
- * Market content controller for the shared Skill detail page.
- *
- * 结构:
- *   Hero 头部 — 标题行(标题+可见性 chip | 操作按钮),元信息行,描述(满宽)
- *   正文 — 左栏(FILES 树) + 右侧 Markdown
- * Local operations are bound to the copy selected by the route.
- */
 export function SkillhubMarketDetailView({
   skill,
   open = true,
@@ -88,7 +79,6 @@ export function SkillhubMarketDetailView({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [file, setFile] = useState<HubPreviewFile | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
-  // 审核状态徽标点击 → 拉取扫描结果,复用发布完成时的 ScanResultDialog
   const [scanResult, setScanResult] = useState<ScanResultPayload | null>(null);
   const [scanDialogOpen, setScanDialogOpen] = useState(false);
   const [scanResultOwner, setScanResultOwner] = useState<DataOwnerGeneration | null>(null);
@@ -100,7 +90,6 @@ export function SkillhubMarketDetailView({
     setScanDialogOpen(false);
     setScanResult(null);
     setScanResultOwner(null);
-    // A late reply must not show another Skill/version's private review feedback.
     return () => { scanRequestId.current += 1; };
   }, [panelOpen, skillName, reviewVersion, status, skill?.catalogScope, skill?.canManage, dataOwnerId, owner]);
 
@@ -148,7 +137,6 @@ export function SkillhubMarketDetailView({
       return undefined;
     }
     let cancelled = false;
-    // 不预清空 file:切换文件时保留旧内容直到新内容到达,避免空白帧
     setFileLoading(true);
     void api
       .readPublishedFile({ name: skillName, path: selectedPath, version: skillVersion, catalogScope: skill?.catalogScope })
@@ -205,7 +193,6 @@ export function SkillhubMarketDetailView({
                           .getScanStatus({
                             slug: skill.name,
                             version: reviewVersion,
-                            // Catalog reads only expose approved releases; owners read failed/rejected releases natively.
                             catalogScope: status === 'rejected' && skill.canManage ? undefined : skill.catalogScope,
                           })
                           .then((res) => {
@@ -242,18 +229,10 @@ export function SkillhubMarketDetailView({
                       disabled={!learnSkillEnabled}
                       title={learnSkillEnabled ? undefined : t('learn.hub.disabledHint')}
                       onClick={() => {
-                        // Learn = 以该 skill 为参考蒸馏本地技能(不安装原件)。
-                        // 不预创建会话:把 `/learn hub:<slug> ` 预填进系统原生的
-                        // New Maker 草稿,用户在那里用原生入口选 agent/模型/项目,
-                        // 发送时走正常建会话路径(蒸馏会话继承该会话的模型)。
                         saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
                           text: plainTextToTiptapDoc(`/learn hub:${skill.catalogScope ?? 'market'}:${skill.name} `),
                           attachments: [],
                         });
-                        // 草稿目标重置为本地对话:残留的 device-link 远程草稿
-                        // (workingDir/deviceId)会让 /learn 发进远程会话 —— 那里
-                        // 该命令被剔除,会退化成普通消息(Codex review)。
-                        // /learn 是一份新草稿,统一复位工作区、远程目标和一次性协同选择。
                         resetDraftWorkspaceTargets();
                         onClose();
                         navigate('/cc-agent/new');
@@ -303,8 +282,6 @@ export function SkillhubMarketDetailView({
         </SkillDetailSidebar>
         <SkillDetailContent>
           {skill.description && <p className="mb-6 text-sm text-[var(--text-secondary)]">{skill.description}</p>}
-                {/* 加载中不渲染任何中间态(空白底色保持不动),内容就绪后
-                    一次成型淡入 —— 避免滑入动画期间正文连换多个状态产生闪跳 */}
                 {filesLoading ? null : filesError && files.length === 0 ? (
                   <PanelState
                     icon={<FileText size={28} />}

@@ -1,6 +1,7 @@
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion } from '@cindy/device-link';
-import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
+import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import { randomUUID } from 'node:crypto';
@@ -8,13 +9,12 @@ import { statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { holdError, type ProfileHold } from './agent/profile-hold.js';
-/** Node assembly of the existing Device Link host. Identity, admission, replay,
- * visibility and revocation remain in the same dispatcher as desktop. */
 import { requestPluginOauth, invalidatePluginOauth, supportsRemotePluginOauth } from '../../desktop/src/main/plugin-oauth/runtime.js';
 import WebSocket from 'ws';
 import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../../desktop/src/shared/agentIsland.js';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
@@ -119,7 +119,7 @@ import { movedTaskRejection } from '../../desktop/src/main/task-migration/moveFe
 import { verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.js';
 import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
 import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
-import type { DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
+import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -145,17 +145,6 @@ import {
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
 
-/**
- * What each port the Host hands the shared inbound dispatch (dispatch.ts InboundDispatchPorts) can do
- * while a desktop uses this profile (coexistence plan A, reviewer 2026-11-17):
- * - `read`: reads, or changes only this process's memory (controller access generations, the broadcast
- *   tap, pending plugin authorizations); nothing in the profile is written.
- * - `service-gate`: reaches the Host service, whose gate refuses writes while held (service.mjs).
- * - `refused-at-entry`: writes without the service, so refused here (refuseWhileHeld below).
- * - `unbound`: not passed; the dispatcher answers NOT_SUPPORTED or skips it (dispatch.ts `unavailable`).
- * A port that is not listed here, or is bound against its entry, stops the Host device link from
- * starting; the list is pinned in device-link.test.mjs.
- */
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   sameAccountCapabilities: 'read',
   allowBotGroupViewTopics: 'read',
@@ -166,10 +155,8 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   isRemoteProviderInvocationAllowed: 'unbound',
   readKimiCodingAccountUsage: 'unbound',
   readOpenCodeGoAccountUsage: 'unbound',
-  // `/api/task-tags/execute`, refused by the service gate while held.
   executeTaskTags: 'service-gate',
   TASK_TAG_CHANNEL: 'read',
-  // Only the package inbox, with an authorization check on every staged write.
   requestFilePeer: 'refused-at-entry',
   stopFilePeers: 'read',
   requestTaskMigration: 'unbound',
@@ -182,16 +169,11 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   requestRemoteDesktop: 'unbound',
   remoteCredentialHost: 'unbound',
   readDeviceLinkSettings: 'read',
-  // remoteControlAccessCore.ts: generation counters and the observed-revocation set, in memory.
   noteControllerAccessAllowed: 'read',
   noteControllerAccessDenied: 'read',
   syncRemoteControlAccessGeneration: 'read',
   requestPluginOauth: 'refused-at-entry',
-  // Cancels pending authorizations in memory only (plugin-oauth/runtime.ts invalidatePluginOauth,
-  // transactions.ts cancelPeer, authentication.ts invalidate); nothing stored is deleted.
   invalidatePluginOauth: 'read',
-  // The invoke registry: contract channels call the service (gated); maker:create-session and
-  // MCP_APPS_INVOKE are refused where they are registered.
   dispatchLocalInvoke: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
@@ -199,7 +181,6 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   projectRemoteBotPush: 'read',
   hasRemoteBotSessionLookup: 'read',
   setRemoteBotSessionLookup: 'read',
-  // No shared-task host is set on the Host (setSharedTaskDispatchHost), so these answer "unavailable".
   captureSharedTaskPeer: 'read',
   captureSharedTaskPush: 'read',
   assertSharedTaskInvoke: 'read',
@@ -223,8 +204,6 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   projectInteractionDismissedForRemote: 'read',
   projectInteractionRequestForRemote: 'read',
   remoteWorkingDirRejectionToIpcError: 'read',
-  // ssh-access.ts: status reads only read; enrolment, withdrawal and every file write are refused while held
-  // (the target's canWrite port), because the desktop's own target owns the profile's record and block then.
   sshAccessTarget: 'refused-at-entry',
   remoteVoiceCall: 'unbound',
   remoteTerminal: 'unbound',
@@ -241,7 +220,6 @@ function assertDispatchPortsClassified(ports: object): void {
 import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/maker-ipc/setModelWireArgs.js';
 
 type ServiceResult = { status: number; body: any };
-/** How long a connection waits for this Host's stored Agent-Net identity (the signed transport statement) at most. */
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
   getOrca?(): HostOrca | null;
@@ -249,7 +227,6 @@ export interface HostDeviceLinkPorts {
   inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
   profileDir: string;
   piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
-  /** Assembled by Host startup; Device Link only validates and forwards requests. */
   worktree: HostWorktreeLifecycle;
   version: string;
   getWsUrl(): string;
@@ -276,35 +253,25 @@ export interface HostDeviceLinkPorts {
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
   createRuntimeSession(input: unknown): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
-  /** The desktop-compatible maker:send transaction (agent/input-queue.mjs). */
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
-  /** Captures the current clear boundary and input generation before a direct send. */
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
-  /** The desktop-compatible extra-directory grant flow, including validation and rollback. */
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
-  /** Optional host event hub used to mirror draft and worktree preference changes. */
   publish?(event: any): void;
-  /** A precreated Worktree is claimed as soon as its DB row or live runtime exists. */
   isSessionClaimed(sessionId: string): Promise<boolean>;
   autoTitle?: {
     generateTitle(rawRequest: unknown): Promise<{ title: string | null }>;
     regenerateTitle(rawRequest: unknown): Promise<{ title: string | null }>;
   };
-  /** Coexistence plan A: the refusal while a desktop uses this profile, or null. */
   profileHold?(): ProfileHold | null;
-  /** Host write admission, including owner handoff. Device controls keep their desktop hold policy. */
   businessWriteHold?(): ProfileHold | null;
   profileHoldGeneration?(): number;
-  /** The remote plugin OAuth entry; the desktop's plugin-oauth runtime unless a test passes its own. */
   requestPluginOauth?(peer: string, raw: unknown): Promise<unknown>;
-  /** Cancels a peer's (or every) pending plugin authorization in memory; the runtime's unless a test passes its own. */
   invalidatePluginOauth?(peer?: string): void;
   remotePlugins?: {
     runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
     transfer?: Pick<Parameters<typeof createHostPackageFilePeer>[0], 'executablePath' | 'iceServers'>;
   };
   subscribe(listener: (event: any) => void): () => void;
-  // Cloud revocation is required before narrowing a persisted standby grant.
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
   disableShareAvailability(shareId: string): Promise<void>;
   createWebSocket?: ConstructorParameters<typeof DeviceLinkClient>[0]['createWebSocket'];
@@ -323,33 +290,11 @@ export interface HostDeviceLinkPorts {
   modelFavorites?: HostModelFavoritesPorts;
   composerPlugins?: HostComposerPluginsPorts;
   pluginList?: HostPluginListPorts;
-  /**
-   * Agent-Net (docs/agent-net-session-plan.md 阶段 5): this Host's identity and node on the account's official network.
-   * Its 「Agent-Net (Beta)」 setting lives in the same settings file as the Desktop's and is off by default; while it is off
-   * nothing here changes the Device Link client's behaviour.
-   */
   agentNet?: Omit<AgentNetNodePorts, 'enabled' | 'current'>;
-  /**
-   * The official Device Link REST with this Host's account token, for 「重新加入」 (`POST /api/device-link/rejoin`, deviceRejoin.ts).
-   * Absent: `cindy-host remote rejoin` reports that this Host cannot rejoin.
-   */
   officialDeviceLinkFetch?(path: string, opts: { method: 'POST'; body: Record<string, never>; timeoutMs: number }): Promise<unknown>;
-  /**
-   * The account's device ids (the official Device Link device list) for the SSH access target's membership check, read on
-   * the shared membership schedule; absent or null: removed devices are only dropped once a list can be read.
-   */
   deviceDirectory?(): Promise<readonly string[] | null>;
-  /** Fresh same-account directory, used to choose an execution computer. */
   listAccountDeviceViews?(): Promise<{ devices?: DeviceView[]; partial?: boolean; encryptedOnly?: boolean; accountDirectory?: boolean } | null>;
-  /**
-   * The machine SSH access manages (ssh-access.ts `nodeSshAccessMachine`). Absent: this Host does not offer SSH access
-   * (requests answer [SSH_ACCESS_UNAVAILABLE]) and never touches ~/.ssh.
-   */
   sshAccessMachine?: HostSshAccessMachine;
-  /**
-   * Same-account remote plugin-engine hosting (`maker:remote-agent:v1` with `pluginEngines: true`):
-   * lets another computer of this account run its tasks on plugin engines this Host opened for remote use.
-   */
   remoteAgentPluginEngines?: {
     getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
     isOffered(providerId: string, model?: string): boolean;
@@ -357,17 +302,14 @@ export interface HostDeviceLinkPorts {
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
-  /** Owner-bound Chat Server identity and existing settings actions for local teammates. */
   companionEntry?: RemoteResourceProvider & {
     dispose(): void;
     invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
   };
-  /** Group data and management are assembled by the account owner, never by a controller payload. */
   groupEntry?: (
     captureAccess: (peer: string, write: boolean) => () => void,
     hasViewer: (groupId?: string) => boolean,
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
-  /** Host Pi kernel management, exposed through the existing remote-resource protocol. */
   piKernel?: RemoteResourceProvider;
   companionControl?: {
     receiveVersion(): number;
@@ -376,6 +318,12 @@ export interface HostDeviceLinkPorts {
     directory(): Promise<readonly DeviceView[]>;
   };
 }
+
+export interface RemotePushChange {
+  providerId?: 'anthropic' | 'openai';
+  change?: 'usage' | 'load';
+}
+export type RemotePushChannelListener = (deviceId: string, channel: string, change?: RemotePushChange) => void;
 
 function readGitSafetyWire() {
   const state = readGitSafetySettingsState();
@@ -422,8 +370,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const call = async (path: string, body?: any) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
-    // The dispatcher has already admitted the channel. Authentication mutations
-    // remain owner-only and use the actual controller, never a payload identity.
     const context = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
     if (context) appCallers.add(source!.controllerDeviceId);
     const result = await deps.invoke(path, body, context);
@@ -513,7 +459,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
-    // Account switch and in-Host login routes are desktop-window local only (S2: never over device-link).
     if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;
     registry.register(contract.desktopChannel, async args => {
       const invoke = async () => {
@@ -576,9 +521,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (getDeviceLinkInvokeContext()?.sharedTask) throwIpcError('PERMISSION_DENIED', 'not available to shared task guests');
     return readMachineStatus();
   });
-  // The desktop answers `maker:usage:model-pricing` (device-link v1) with the flat USD projection and
-  // `-v2` with the native quotes (usageHandlers.ts). Both contract entries share one Host path, which
-  // answers v2 for the renderer; v2 is not on the device-link allowlist, so v1 is projected here.
   const assertSameAccountHistoryAccess = () => {
     const context = getDeviceLinkInvokeContext();
     if (!context || context.sharedTask || isScopedPeer(context.controllerDeviceId)) {
@@ -607,11 +549,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       for (const id of sessionIds) {
         const tracked = flags.get(id);
         if (tracked?.phase === 'needs-interaction' || (tracked?.phase === 'error' && tracked.attention)) continue;
-        // Orca owns its permission card until it settles, even if the Agent turn has ended.
         if (deps.hasPendingInteraction(id) || deps.getOrca?.()?.pendingConfirmations(id).length) {
           flags.set(id, { phase: 'needs-interaction', attention: true });
         } else if (!tracked && deps.sessionInTurn(id, { excludeSettling: true })) {
-          // An explicit read can clear the terminal while the queue still holds the turn for history writes.
           flags.set(id, { phase: 'running', attention: false });
         }
       }
@@ -621,8 +561,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return { sessions };
   });
   registry.register('maker:usage:model-pricing', async () => toLegacyUsdModelPricing(await call('/api/usage/model-pricing', {})));
-  // Coexistence plan A: while a desktop uses this profile, a new task's runtime and a plugin page's
-  // calls (they write through the plugin) are refused, as the service refuses other writes.
   const businessWriteHold = deps.businessWriteHold ?? deps.profileHold;
   const assertWritable = (held: ProfileHold | null | undefined) => {
     if (held) throw holdError(held);
@@ -643,9 +581,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     }
   }
-  // Project-directory browsing uses the same pure helpers as the desktop. The Device Link
-  // allowlist admits these channels only for same-account controllers, and the paths always
-  // refer to this Host's filesystem, never the controller's.
   registry.register('fs:list-dir', async ([arg]) => {
     assertCurrent();
     const obj = requireObject(arg);
@@ -696,8 +631,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertDeliveryAccess?.();
     return delivery ? { ...(projection as Record<string, unknown>), ...delivery } : projection;
   });
-  // The remote project/draft flow reads the Host-owned persisted mirror. The getter
-  // hydrates the shared reader on first use after every Host restart.
   registry.register('maker:get-new-maker-defaults', async ([agentKind]) => {
     assertCurrent();
     const kind = requireString(agentKind, 'agentKind');
@@ -755,10 +688,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     const context = getDeviceLinkInvokeContext();
     const result = await worktrees.createWorktree(request, {
-      // The controller starts the task in this directory right after the reply; on the Host nothing
-      // else waits for the background checkout, so answer only once the whole tree is written.
       awaitFullCheckout: true,
-      // Experience routing only: mobile/unknown controllers keep using their local ref.
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
       assertWriteAllowed: () => { refuseWhileHeld(); assertCurrent(); },
     });
@@ -768,9 +698,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const ipcRegistry: IpcHandlerRegistry = {
     handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)),
   };
-  // Both the Subagents panel and the message-card stop target this data owner.
-  // The shared service owns run/child validation and runner ownership; the
-  // transport only admits the authenticated controller and checks profile hold.
   if (deps.piSubagent) {
     registry.register(MAKER_INVOKE.CONTROL_PI_SUBAGENT, ([input]) => {
       refuseWhileHeld();
@@ -786,8 +713,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       stopDetachedTask: deps.piSubagent.stopDetachedTask,
     });
   }
-  // Reverse receipt validation uses the same Device Link client and target as inbound
-  // admission. One open per peer, only while a handoff actually needs it.
   const receiptLinks = new Map<string, Promise<void>>();
   async function openReceiptLink(peer: string): Promise<void> {
     if (!client.needsLinkRecovery(peer)) return;
@@ -838,8 +763,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch });
-    // A poll can contain new requests for files, commands or MCP on this
-    // computer. Recheck the same authority before the poller consumes them.
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
     return result;
   }
@@ -885,7 +808,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       readOfficialTelegram: im.officialStatus,
       isOwnerCurrent: expected => expected === owner && current(),
       controllerAllowed,
-      // Host-wide IM discovery does not require a buddy and never adopts one.
       botVisible: async () => false,
       ops: {
         ...createBotImDiscoveryOps(() => im.listAdoptable()),
@@ -1004,7 +926,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   if (handoff) {
     registerSessionHandoffHandlers(ipcRegistry, {
       ...handoff,
-      // As on the desktop (register.ts): the sender learns where a moved task continues.
       movedTask: movedTaskRejection,
       captureAccess: (peer, write = true) => {
         assertPeerAccess(peer);
@@ -1022,8 +943,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       validate: (peer, input, assertAccess, explainSourceControlDisabled) => {
         const assertValidationAccess = () => {
           assertAccess?.();
-          // Releasing an existing receipt changes no task data on this computer.
-          // A held profile still refuses new handoffs and validates no delivery.
           if (!input.release) refuseWhileHeld();
         };
         assertValidationAccess();
@@ -1116,7 +1035,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     if (!Array.isArray(dirs)) throwIpcError('INVALID_PARAMS', 'dirs must be an array');
     const result = await deps.setExtraDirs(sessionId, dirs);
-    // The grant transaction exposes metadata internally; the wire contract is the applied subset.
     const applied = Array.isArray(result) ? result : result?.dirs;
     if (Array.isArray(applied)) {
       dispatch.markRemoteSettingPersistedInsideHandler(applied);
@@ -1130,7 +1048,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register(MAKER_INVOKE.SET_PLAN_MODE, ([sessionId, enabled]) => call('/api/sessions/set-plan-mode', { sessionId, enabled }));
   registry.register(MAKER_INVOKE.SET_FAST_MODE, ([sessionId, fastMode]) => call('/api/sessions/set-fast-mode', { sessionId, fastMode }));
   registry.register(MAKER_INVOKE.SET_THINKING_ENABLED, ([sessionId, enabled]) => call('/api/sessions/set-thinking-enabled', { sessionId, enabled }));
-  // Both writes reply and push only after the file is replaced (no synchronous I/O on this event loop).
   const publishDefaults = async () => {
     deps.publish?.({ type: 'new_maker_defaults_changed', defaults: await getHostNewMakerDefaultsByVendor() });
   };
@@ -1184,8 +1101,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       assertCurrent();
       return result;
     };
-    // The precreated flow supplies its id up front. Serialize the DB/runtime
-    // claim and path backfill with discard/cancel's final ownership check.
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
   });
   registry.register(MAKER_INVOKE.CLOSE_SESSION, async ([sessionId, opts]) => {
@@ -1241,8 +1156,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return runDeviceLinkInvokeContext({ ...caller, assertSessionDeleteAccess }, update);
   });
   registry.register(PROJECT_ARCHIVE_CHANNEL, ([input]) => {
-    // The preview is a read. Like project-info writes at the service boundary,
-    // apply is refused on entry and rechecked at the write boundary after waiting.
     if ((input as { operation?: unknown } | null)?.operation === 'apply') refuseWhileHeld();
     return runProjectArchive(input, true, {
       withLock: withSendToSessionLock,
@@ -1380,13 +1293,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const cancelPluginOauth = deps.invalidatePluginOauth ?? invalidatePluginOauth;
   const tags = { executeTaskTags: (request: TaskTagRequest) =>
     call('/api/task-tags/execute', { request }) };
-  /** This Host runs on Agent-Net right now (set once the node exists, below). */
   let agentNetActive = (): boolean => false;
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
-  /** 「允许我的其他设备 SSH 到这台电脑」 (ssh-access.ts), created once the connection exists below. */
   let sshAccess: SshAccessTarget | null = null;
-  /** Online peers and their self-reported platform, for SSH access announcements. */
   const onlinePeers = new Map<string, string | null>();
   const presenceDisabledPeers = new Set<string>();
   const remotePlugins = deps.remotePlugins;
@@ -1395,11 +1305,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
-    // A machine status read opens a background link even on the ordinary relay.
-    // The shared dispatcher already keeps this link out of the controlled state.
     sameAccountCapabilities: () => [
       DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
       ...(readMachineStatus || agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
+      CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
     ],
     app: { getVersion: () => deps.version },
     ...tags, TASK_TAG_CHANNEL,
@@ -1423,12 +1332,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
     dispatchLocalInvoke: invoke,
-    // Registration above is synchronous, before either link starts. A retiring owner
-    // leaves the verdict unknown, including for a late request after stop clears the registry.
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
       if (channel !== SESSION_BATCH_CHANNEL) return registry.has(channel);
-      // Older controllers fall back to single-session GETs on CHANNEL_NOT_ALLOWED for an array request.
       const request = args?.[0];
       return !!request && typeof request === 'object' && 'projection' in request && request.projection === SESSION_STATUS_PROJECTION;
     },
@@ -1448,9 +1354,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     admitSharedTaskFsWatchTopics,
     setBroadcastTapListener: broadcastTap.setBroadcastTapListener,
     broadcastTap,
-    // A remote plugin authorization writes the plugin's sign-in on this computer: refused while a
-    // desktop uses this profile, as the service refuses other writes (the dispatcher handles this
-    // channel itself, PLUGIN_OAUTH_CHANNEL, so the service gate does not see it).
     requestPluginOauth: async (peer: string, raw: unknown) => {
       refuseWhileHeld();
       return (deps.requestPluginOauth ?? requestPluginOauth)(peer, raw);
@@ -1466,7 +1369,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     stopFilePeers: peer => {
       packagePeer?.stop(peer);
-      // Check after the dispatcher finishes retiring its accepted links.
       if (pluginManagement) queueMicrotask(() => pluginManagement?.invalidate());
     },
     sanitizeBotAuthorizationMetaForRemote: interactions.sanitizeBotAuthorizationMetaForRemote,
@@ -1564,7 +1466,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deviceId: device.deviceId,
           online: device.online === true,
           platform: device.platform ?? null,
-          // A partial list keeps rows remembered from the last complete one; their version may be older.
           ...(rowAuthoritative ? { appVersion: device.appVersion ?? null } : {}),
           remoteControlEnabled: device.remoteControlEnabled === true,
           remoteControlExplicitlyDisabled: rowAuthoritative && device.online === true && device.remoteControlEnabled === false,
@@ -1650,7 +1551,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
         if (typeof tz === 'string' && tz.trim()) timeZone = tz.trim();
       } catch {
-        // Ignore unavailable Intl timezone.
       }
       return {
         version: PEER_APP_UPDATE_VERSION,
@@ -1824,7 +1724,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   botBoundary.setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
   dispatch.setRemoteWorkingDirGuard((dir, context) => {
-    // SSH needs its own endpoint authority and cannot fall through to local IO.
     if (context?.remoteHostId) return { allowed: false, reason: 'unavailable' };
     return checkRemoteWorkingDir(dir);
   });
@@ -1833,7 +1732,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let deviceInfoReady: Promise<void> | undefined;
   const prepareDeviceInfo = () => deviceInfoReady ??= readHostDeviceInfo().then(
     info => { deviceInfo = info; },
-    () => undefined, // The directory accepts hello without these optional facts.
+    () => undefined,
   );
   const readRelayToken = async (connectionIssue: string | null) => {
     if (!current() || !deps.canRegister()) return null;
@@ -1859,9 +1758,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const agentNet = deps.agentNet ? createAgentNetNode({ ...deps.agentNet, current,
     enabled: () => current() && settings.readDeviceLinkSettings().agentNetEnabled === true }) : null;
   if (agentNet) agentNetActive = () => agentNet.active();
-  /** The main connection is this Host's Agent-Net node right now (set by `agentNetClient`). */
   let primaryEncrypted = () => false;
-  /** The compatibility connection's last problem (Agent-Net on): its 401 refreshes the token as the main connection's does. */
   let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
@@ -1870,24 +1767,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     targetAllowed: deviceId => deps.canRegister() && deviceId !== client.getSelfDeviceId() &&
       !settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
   });
-  /**
-   * The same assembly as the Desktop (apps/desktop/src/main/device-link/index.ts): while Agent-Net is on, the main
-   * connection is this Host's Agent-Net node and devices that are not on Agent-Net keep reaching it over the Device Link
-   * relay (the legacy route, with the same signed statement of this Host's Agent-Net mode); devices that also run the
-   * session layer reach it on sessions. While it is off, the main connection is the relay exactly as before.
-   */
   function agentNetClient(node: NonNullable<typeof agentNet>): PeerLinks {
     let encrypted = false;
     primaryEncrypted = () => encrypted;
     const routed = new RoutedDeviceLinkClient({ ...relayOptions,
       reliablePeerTransport: () => encrypted,
-      // Off, the main connection is the relay: once this Host has joined Agent-Net its peers know it and accept a relay
-      // link only with its signed statement that it is off (the Desktop signs on or off alike), so it signs here too.
       transportAttestation: node.transportAttestation,
       verifyTransportAttestation: (peer, requestId, proof) => encrypted || node.verifyTransportAttestation(peer, requestId, proof),
       getToken: async () => {
-        // Bounded: a credential store that hangs (a keyring prompting nobody) must not hold the relay connection; the
-        // statement it reads is for peers that know this Host from Agent-Net, a later connection still signs it.
         await Promise.race([node.prepareTransportStatement(), new Promise<void>((resolve) => {
           setTimeout(resolve, TRANSPORT_STATEMENT_WAIT_MS).unref?.();
         })]);
@@ -1910,7 +1797,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> => sessionLinks.openAttested(peer, payload, timeoutMs, primary),
       options: { ...relayOptions, transportCapabilities: () => (node.active() ? ['agent-net-node-v2'] : []),
         transportAttestation: node.transportAttestation, verifyTransportAttestation: node.verifyTransportAttestation,
-        // Its own rejection decides its refresh (`issue` is the main connection's, which runs on the node with no token).
         getToken: () => readRelayToken(compatibilityIssue) },
     });
     compatibility.watch = (cb) => routed.onLegacyConnectionIssue(cb);
@@ -1926,7 +1812,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       connectedAt: node.connectedAt,
       connect: node.connect,
       agentNetPeer: node.agentNetPeer,
-      // 链路回复带上这台的请求去重记忆是哪一份，控制端断线后据此判断能不能用原请求号再发（packages/agent-net/src/session/sessionLinks.ts）。
       invokeEpoch: (deviceId) => dispatch.remoteInvokeEpoch(deviceId),
       log,
     });
@@ -1934,7 +1819,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     facade = routeSessionPeers(routed, sessionLinks, log);
     return facade;
   }
-  // Turning Agent-Net on or off reconnects the main connection: it is opened on the node or on the relay accordingly.
   let agentNetWasActive = agentNet?.active() ?? false;
   let remoteAgentHost: RemoteAgentHost | null = null;
   let offRemoteAgentAccess: (() => void) | null = null;
@@ -1945,7 +1829,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(controller);
     };
     remoteAgentHost = createRemoteAgentHost({
-      // Node Host hosts same-account plugin engines; built-in remote agent hosting stays off until M3.
       isAgentAvailable: () => false,
       startHosted: async () => {
         throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
@@ -1980,7 +1863,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       handle: async (controller, raw) => {
         assertCurrent();
         const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
-        // Let read-only probes, polls, closes and replies for an already running turn drain while held.
         if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
         return host.handle(controller, raw);
       },
@@ -2002,8 +1884,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const connectionEpoch = connection.getConnectionEpoch();
     const linkGeneration = connection.getPeerLinkGeneration(deviceId);
     if (change && (change.connectionEpoch !== connectionEpoch || change.linkGeneration !== linkGeneration)) return;
-    // An owner boundary forbids recording an outbox gate for the next owner,
-    // but does not defer cleanup of the controller that just went offline.
     if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
     onlinePeers.delete(deviceId);
     presenceDisabledPeers.delete(deviceId);
@@ -2011,9 +1891,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     releaseAppsInBackground([deviceId]);
     dispatch.handleControllerOffline(deviceId, change);
   }
-  // Presence is incremental. An offline observation only applies to the
-  // connection and peer link that supplied it. The shared dispatcher keeps
-  // the peer's outbox and uses a directed flush when it opens a new link.
   dispatch.setDispatchPresenceOfflineCheck(deviceId => {
     const offline = offlineControllers.get(deviceId);
     if (!offline || !current()) return false;
@@ -2028,13 +1905,38 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offPeerRoute = client.onPeerRouteStateChanged(change => {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
+  const remoteLinkCloseEpochs = new Map<string, number>();
+  const remoteLinkCloseListeners = new Set<(deviceId: string) => void>();
+  const remotePushListeners = new Set<RemotePushChannelListener>();
+  const notifyRemotePush = (deviceId: string, channel: string, payload?: unknown) => {
+    const raw = channel === 'subscription-accounts:changed' && payload && typeof payload === 'object'
+      ? payload as Record<string, unknown> : null;
+    const change: RemotePushChange | undefined = raw ? {
+      ...(raw.providerId === 'anthropic' || raw.providerId === 'openai' ? { providerId: raw.providerId } : {}),
+      ...(raw.change === 'usage' || raw.change === 'load' ? { change: raw.change } : {}),
+    } : undefined;
+    for (const listener of remotePushListeners) {
+      try { listener(deviceId, channel, change); } catch { }
+    }
+  };
+  const offControllerFrames = client.onFrame(env => {
+    if (!env.src || isScopedPeer(env.src) || !current()) return;
+    if (env.kind === 'link-close') {
+      const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
+      if (reason === 'transport-timeout') return;
+      remoteLinkCloseEpochs.set(env.src, (remoteLinkCloseEpochs.get(env.src) ?? 0) + 1);
+      for (const listener of remoteLinkCloseListeners) {
+        try { listener(env.src); } catch { }
+      }
+      if (reason === 'revoked') notifyRemotePush(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+    } else if (env.kind === 'push') {
+      const push = env.payload as { channel?: unknown; payload?: unknown } | undefined;
+      if (typeof push?.channel === 'string') notifyRemotePush(env.src, push.channel, push.payload);
+    }
+  });
   const offStatus = client.onStatusChange(status => {
     if (status !== 'online') {
-      // Like the Desktop: while Agent-Net is on, controllers carried by another connection (phones and older Desktops on the
-      // Device Link relay, cross-account peers on their own) are outside the main connection's fault; 2026-11-17 review: an
-      // Agent-Net drop logged every phone out of this Host. Off, every controller as before.
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
-      // SSH announcements still target desktop peers carried by another live connection.
       for (const id of onlinePeers.keys()) {
         if (!keepController?.(id)) {
           onlinePeers.delete(id);
@@ -2056,8 +1958,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let authRecovery: Promise<void> | null = null;
   const offIssue = client.onConnectionIssue(value => {
     issue = value?.kind ?? null;
-    // "Removed" from the Agent-Net node is Agent-Net refusing this Host's identity (revoked there), not Device Link's answer: run on
-    // the Device Link relay, which decides by itself (as the Desktop, index.ts).
     if (value?.kind === 'device-removed' && agentNet && primaryEncrypted()) {
       agentNet.noteIdentityRefused('relay closed 4410');
       setTimeout(() => { client.stop(); client.start(); }, 0);
@@ -2066,8 +1966,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       authRecovery = deps.refreshToken().catch(() => { issue = 'auth-failed'; }).finally(() => { authRecovery = null; });
     }
   });
-  // Agent-Net on: the compatibility connection (phones and older Desktops) reports its own problems; a 401 there refreshes the
-  // token too, and `cindy-host remote status` shows it (2026-11-17: neither happened, phones stayed away without a reason).
   const offCompatibilityIssue = compatibility.watch?.((value) => {
     compatibilityIssue = value?.kind ?? null;
     if (value) log.warn(`compatibility connection issue: ${value.kind}`);
@@ -2128,7 +2026,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         break;
       case 'interaction_request':
         emit(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: id, request: event.request });
-        // The file confirmation bridge supplies the pending flag directly.
         if (event.request?.kind === 'ghost_grant_confirm') return;
         if (event.request?.kind === 'plugin_setup' && event.request.terminal === true) {
           activityTracker.handleEvent({ type: 'interaction_dismissed', sessionId: id, requestId: event.request.requestId });
@@ -2140,7 +2037,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'input_projection': emit(MAKER_PUSH.INPUT_PROJECTION, event.projection); break;
       case 'schedule_event': emit(MAKER_PUSH.SCHEDULE_EVENT, event.event); break;
       case 'message_created':
-        // Existing user rows can consume a pending reply's position on older controllers.
         if (event[MESSAGE_METADATA_REFRESH] !== true) {
           emit('local-db:messages:created', { sessionId: id, message: event.message });
         }
@@ -2197,7 +2093,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     readDeviceDirectory: async () => (current() && deps.deviceDirectory ? deps.deviceDirectory() : null),
     canWrite: () => current() && !deps.profileHold?.(),
   }) : null;
-  /** The per-device revoke shared by `cindy-host remote revoke` and the SSH access device rows. */
   async function revoke(deviceId: string) {
     assertCurrent();
     if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
@@ -2238,8 +2133,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       revokedControllers: [...value.revokedControllers],
     });
     if (delegatedToDaemon) {
-      // Single-owner invariant: while the independent Remote Daemon owns this
-      // device's external Device Link connection, keep Host's embedded client stopped.
       if (!daemonInboundBridgeAttached) {
         dispatch.dropAllControllers(client, 'shutdown');
       } else if (!value.remoteControlEnabled || !deps.canRegister()) {
@@ -2262,11 +2155,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  // External local edits share the same settings file, just as desktop does.
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
-  // Rewrites this profile's SSH keys for the signed-in owner and clears the cloud boot gate (a cloud guest's sshd reads
-  // only that file); runs whether or not remote control is on, since off means the file must be empty.
   void sshAccess?.activate();
   return {
     async listCompanionDevices() {
@@ -2289,6 +2179,40 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       check();
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
+    companionHomeLink: {
+      async handOver(peer: string, botId: string, target: string, options: CompanionSwitchOptions | undefined,
+        assertWritable: () => void, trackReply: (check: () => void) => void) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        trackReply(check);
+        const beforeSend = () => { check(); assertWritable(); };
+        const args = options?.whenBusy ? [botId, target, { whenBusy: options.whenBusy }] : [botId, target];
+        let reply;
+        try {
+          reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_HAND_OVER_CHANNEL, args, false, beforeSend);
+        } catch (error) {
+          check();
+          if (isInFlightDeviceLinkError(error)) return { ok: false as const, code: 'REMOTE_RESULT_UNKNOWN' as const };
+          throw error;
+        }
+        check();
+        if (!reply.ok) return { ok: false as const, code: 'FAILED' as const };
+        const result = parseCompanionCloudRemoteActionResult(reply.result);
+        return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
+      },
+      async version(peer: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_CAPS_CHANNEL, [], false, check);
+        check();
+        return reply.ok ? companionCloudCapsVersion(reply.result) : 0;
+      },
+      async targets(peer: string, botId?: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_TARGETS_CHANNEL, botId === undefined ? [] : [botId], false, check);
+        check();
+        if (!reply.ok) throwIpcError('PRECONDITION_FAILED', 'Companion home targets are unavailable');
+        return parseCompanionCloudRemoteTargets(reply.result);
+      },
+    },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
@@ -2306,8 +2230,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         isSelf: device.deviceId === client.getSelfDeviceId(),
       })) };
     },
-    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
-      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
+      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
+    },
+    getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
+    onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
+      remoteLinkCloseListeners.add(listener);
+      return () => { remoteLinkCloseListeners.delete(listener); };
+    },
+    onRemotePushChannel(listener: RemotePushChannelListener): () => void {
+      remotePushListeners.add(listener);
+      return () => { remotePushListeners.delete(listener); };
     },
     invokePluginManagement(peer: string, args: unknown[], guards: { preSend(): void; beforeDispatch?(): void }) {
       return invokeSameAccountDevice(peer, REMOTE_RESOURCE_INVOKE_CHANNEL, args, true, guards.preSend,
@@ -2439,9 +2372,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async setEnabled(enabled: boolean) {
       assertCurrent();
-      // Turning remote control on writes the profile's device-link settings outside the service gate, so it
-      // refuses a held profile as setAgentNetEnabled does: at entry and again inside the settings lock.
-      // Turning it off keeps its current path (disable and revoke under a hold are decided separately).
       if (enabled) refuseControlWhileHeld();
       if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
       if (enabled) {
@@ -2453,12 +2383,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       } else await settings.writeDeviceLinkSetting('remoteControlEnabled', false);
       sync(); return this.state();
     },
-    /**
-     * This Host's 「Agent-Net (Beta)」 setting (off by default); the main connection follows it right away. Turning it on when the
-     * official service says this Host was removed from the account first runs `rejoin` below (2026-11-26: a removed device must be
-     * able to come back; signing in again restores only Device Link), then turns it on whatever that answered — a Host refused
-     * by Agent-Net runs on the Device Link relay. The rejoin outcome and its hint come back as `rejoin`.
-     */
     async setAgentNetEnabled(enabled: boolean) {
       assertCurrent();
       refuseControlWhileHeld();
@@ -2474,12 +2398,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
       sync(); return { ...this.state(), ...(rejoin ? { rejoin } : {}) };
     },
-    /**
-     * 「重新加入」 (`cindy-host remote rejoin`): this Host was removed from the account in Cindy and comes back without signing in
-     * again (the user's decision, 2026-11-23), in the Desktop's order (deviceRejoin.ts): the Device Link registration, then
-     * Agent-Net, then only this Host's own connection. Every outcome comes back as `rejoin` with a hint for the command line,
-     * which does not receive thrown messages from the control channel.
-     */
     async rejoin(options?: { agentNet?: boolean }) {
       try {
         assertCurrent();
@@ -2488,25 +2406,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         const officialFetch = deps.officialDeviceLinkFetch;
         if (!officialFetch) throw new Error('This Host has no official Device Link service to rejoin.');
         const { agentNet: agentNetOutcome } = await rejoinRemovedDevice({
-          // This launcher stays on the account's official service (agentNetNode.ts scope).
           selfHostedRelaySelected: () => false,
           officialFetch: (path, opts) => officialFetch(path, opts),
           rejoinAgentNet: async () => (agentNet ? agentNet.rejoin({ force: options?.agentNet === true }) : 'skipped'),
-          // A refused Agent-Net identity always falls back to the Device Link relay on this launcher (agentNetNode.ts `refusedFor`).
           agentNetRequired: () => false,
-          // Only the main connection stopped itself on 4410; sync starts it again while remote control is on, and leaves
-          // the connections of tasks shared from other accounts running (start is a no-op for those).
           restartConnection: () => sync(),
-          // The Host's account may change while the requests are in flight: stop before touching the next one.
           assertCurrent,
           warn: (message, error) => log.warn(`${message}: ${error instanceof Error ? error.message : String(error)}`),
         });
-        return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome,
-          ...(agentNetOutcome === 'failed'
-            ? { hint: 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.' } : {}) } };
+        const hint = agentNetOutcome === 'requires-approval'
+          ? 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.'
+          : agentNetOutcome === 'failed'
+            ? 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.'
+            : undefined;
+        return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome, ...(hint ? { hint } : {}) } };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // An older Cindy service has no rejoin endpoint: signing in again is the way back there, as before.
         if (message === 'DEVICE_REJOIN_UNSUPPORTED') {
           return { ...this.state(), rejoin: { result: 'unsupported' as const,
             hint: 'The Cindy service does not support rejoining yet. Sign in again with cindy-host login.' } };
@@ -2519,13 +2434,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       await revoke(deviceId);
       return this.state();
     },
-    /** `cindy-host remote ssh-access …` / `ssh-key …` (ssh-access.ts runSshAccessCommand). */
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();
       if (!sshAccess) throw new Error('SSH access is not available on this Host');
       return runSshAccessCommand(sshAccess, action, body);
     },
-    /** Sign-out: this profile's SSH keys leave the authorized keys file before the owner runtime goes away. */
     async sshAccessSignedOut() {
       await sshAccess?.signedOut();
     },
@@ -2538,8 +2451,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offPluginAccess();
       pluginManagement?.invalidate();
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
-      // Snapshot active remote-agent controllers before closing inbound admission so
-      // `dropAllControllers('shutdown')` still prioritizes live task peers over idle links.
       const activeRemoteControllers = (() => {
         try {
           return remoteAgentHost?.activeControllers?.() ?? [];
@@ -2554,13 +2465,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
       await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
       remoteAgentHost = null;
-      // Admission is closed before waiting; no handler may write after storage closes.
       await Promise.allSettled([
         ...pending, dispatch.drainInboundExecutions(), packagePeer?.drain(), pluginManagement?.drain(),
       ]);

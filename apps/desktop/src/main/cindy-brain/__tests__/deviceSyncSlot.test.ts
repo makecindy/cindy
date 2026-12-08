@@ -9,8 +9,6 @@ import {
 } from '../../../shared/ghost.js';
 import { validateGhostManifest as validateProtocolManifest } from '../../../../../../packages/plugin-protocol/src/manifest.js';
 
-// Generic plugin boundary: real handler/encryption, in-memory wire. Unit tier.
-// Covers plugin namespace, owner/revision and permission isolation.
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
@@ -261,8 +259,6 @@ it('expires in-flight work on stop even when the same install immediately restar
   expect(await a.svc.handle('example-sync', { op: 'status' })).toMatchObject({ online: true });
 });
 
-// PR #6569: the wire callback does not await receive. Sequential flush alone missed
-// same-peer overlap and revocation while the runtime was starting (unit tier).
 it('queues concurrent same-peer frames across plugins while key preparation is pending', async () => {
   const { a, b, frames, ready, flush } = pair();
   await ready();
@@ -335,8 +331,6 @@ it('reactivates under the new owner when account commit follows teardown', async
   expect(await b.svc.handle('example-sync', { op: 'status' })).toMatchObject({ online: true });
 });
 
-// The data concurrency budget counts incoming and outgoing requests together (4 per plugin, 32 global),
-// and replies fast with SYNC_BUSY when a valid plugin is at capacity instead of forcing a 30s timeout.
 it.each([4, 32])('counts incoming requests toward the combined %i request budget', async count => {
   const { a, b, ready, flush, addPeer } = pair(); await ready();
   const c = addPeer('c'); c.addPlugin('budget-0');
@@ -352,7 +346,6 @@ it.each([4, 32])('counts incoming requests toward the combined %i request budget
   const extra = c.svc.handle('budget-0', { op: 'request', peer: 'b', data: {} });
   await Promise.resolve(); await Promise.resolve(); await flush();
   expect(b.delivered).toHaveLength(count);
-  // Per-plugin limit with spare global slots, or global limit for a different plugin.
   const outbound = b.svc.handle(count === 4 ? 'budget-0' : 'example-sync', { op: 'request', peer: 'a', data: {} });
   expect(await extra).toEqual({ ok: false, errorCode: 'SYNC_BUSY' });
   await vi.advanceTimersByTimeAsync(30001);
@@ -387,7 +380,6 @@ it('reports incoming sync failures by stage without logging exception text', asy
   await expect(req).resolves.toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
 });
 
-// Async boundary regressions (unit): real encrypted traffic and fake time.
 it('releases a timed-out startup so a later healthy plugin frame can proceed', async () => {
   const { a, b, frames, ready, flush } = pair(); await ready();
   let release!: () => void, entered!: () => void;
@@ -467,8 +459,6 @@ it('does not revive old inbound or outbound requests when peer access is restore
   a.svc.invalidatePeer('b'); expect(await fresh).toMatchObject({ errorCode: 'SYNC_RESULT_UNKNOWN' });
 });
 
-// Review #6569: earlier epoch tests missed admission during the mutation itself.
-// Real handler + wire (unit); the approved catalog remains visible while work is pending.
 it('denies new and queued frames for the entire plugin mutation, including rollback', async () => {
   const { a, b, frames, ready, flush } = pair(); await ready();
   let releaseKeys!: () => void, entered!: () => void;
@@ -486,7 +476,6 @@ it('denies new and queued frames for the entire plugin mutation, including rollb
   const queued = b.svc.receive(next.from, next.data);
   expect(await b.svc.handle('example-sync', { op: 'request', peer: 'a', data: {} }))
     .toMatchObject({ errorCode: 'SYNC_NOT_ALLOWED' });
-  // Rollback can leave the same approval; neither old nor during-mutation frames can run.
   nested(); releaseKeys(); await receiving; await queued;
   expect(b.delivered).toHaveLength(0);
   a.svc.reset(); a.svc.setActive(true); await Promise.all([stale, during]);
@@ -496,13 +485,11 @@ it('denies new and queued frames for the entire plugin mutation, including rollb
   a.svc.reset(); await fresh;
 });
 
-// Unit: actual admission controller + encrypted RPC; restore must work without control open.
-// Existing tests used a mutable boolean and missed both handshake and persistence windows.
 it('restores sync through a fresh authenticated challenge without restoring control access', async () => {
   const { a, b, ready, flush, frames } = pair(); await ready();
   b.blocked.add('a'); a.remoteBlocked.add('b'); a.access.invalidate('b');
   expect(await a.svc.handle('example-sync', { op: 'status' })).toMatchObject({ peers: [] });
-  await flush(); // B still denies access and must not acknowledge.
+  await flush();
   expect(a.access.allowed('b')).toBe(false);
   b.blocked.delete('a');
   await vi.advanceTimersByTimeAsync(30001);
@@ -510,7 +497,6 @@ it('restores sync through a fresh authenticated challenge without restoring cont
   const probe = frames.shift()!;
   b.access.receive(probe.from, probe.data);
   const ack = frames.shift()!;
-  // An old acknowledgement cannot cross another revoke/restore or come from another peer.
   a.access.invalidate('b'); a.access.receive('b', ack.data);
   expect(a.access.allowed('b')).toBe(false);
   await a.svc.handle('example-sync', { op: 'status' });
@@ -534,7 +520,7 @@ it('restores sync through a fresh authenticated challenge without restoring cont
 
 it('denies sync during revoke persistence and releases the temporary deny on failure', async () => {
   const { a, b, ready, flush, frames } = pair(); await ready();
-  const release = b.access.beginRevocation('a'); // Disk still reports allowed.
+  const release = b.access.beginRevocation('a');
   const secondRelease = b.access.beginRevocation('a'); release();
   expect(b.access.allowed('a')).toBe(false);
   const request = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'during-write' });
@@ -543,7 +529,7 @@ it('denies sync during revoke persistence and releases the temporary deny on fai
   a.remoteBlocked.add('b'); a.access.invalidate('b');
   await a.svc.handle('example-sync', { op: 'status' }); await flush();
   expect(a.access.allowed('b')).toBe(false); expect(frames).toHaveLength(0);
-  secondRelease(); // Failed write: only fresh frames can proceed.
+  secondRelease();
   expect(b.access.allowed('a')).toBe(true);
   a.svc.reset(); a.svc.setActive(true); await request;
   await vi.advanceTimersByTimeAsync(30001);
@@ -596,7 +582,6 @@ it('surfaces SYNC_KEY_MISMATCH fast when a peer presents a different public key 
   await a.svc.receive('b', { version: 1, kind: 'key', publicKey: rotated.publicKey });
   expect(await a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'hello' }))
     .toMatchObject({ ok: false, errorCode: 'SYNC_KEY_MISMATCH' });
-  // Invalidation clears the cached mismatch so a restored/re-pinned peer can recover.
   a.svc.invalidatePeer('b');
   const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'after-reset' });
   await Promise.resolve(); await Promise.resolve(); await flush();

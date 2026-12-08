@@ -56,7 +56,6 @@ describe('local worktree recycle controls', () => {
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'conflict' }]);
     state.record!.reason = 'submodule-unsupported';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'submodule' }]);
-    // A lost .git used to show the generic "retry" text although retrying cannot help.
     state.record!.reason = 'git-metadata-missing';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'missing' }]);
   });

@@ -55,7 +55,6 @@ function numeric(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** Public JSON output of `bl usage coding-plan`; never interpret missing data as quota. */
 export function parseBailianCodingUsage(value: unknown, now: number): BailianCodingUsageSnapshot | undefined {
   const data = asRecord(value);
   if (!data) return undefined;

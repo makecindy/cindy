@@ -2,10 +2,6 @@ import { useSyncExternalStore } from 'react';
 
 type Listener = () => void;
 
-/**
- * Tracks Working membership for tasks actually classified by TaskInbox.
- * Missing row keys fall back to live signals, even when the sidebar is mounted.
- */
 let ownerToken: object | null = null;
 let workingByRow: ReadonlyMap<string, boolean> | null = null;
 const listeners = new Set<Listener>();

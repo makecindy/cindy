@@ -87,12 +87,10 @@ describe('recent message reading positions', () => {
     await flushMessageReadingPositions();
     expect(store.size).toBe(1);
 
-    // Simulate cold restart for the same account, including a pre-hydration handle lookup.
     setMobileAuthOwner(null);
     setMobileAuthOwner('account-a');
     const preHydratedHandle = messageReadingPosition('dev-1', 'task-1');
     expect(preHydratedHandle.read()).toBeUndefined();
-    // Simulate a live write to a different task before hydration settles.
     const live = { anchor: { key: 'live-1', viewportOffset: 0 }, atEnd: false };
     messageReadingPosition('dev-1', 'task-live').write(live);
     await hydrateMessageReadingPositions();
@@ -100,17 +98,14 @@ describe('recent message reading positions', () => {
     expect(messageReadingPosition('dev-1', 'task-1').read()).toEqual(saved);
     expect(messageReadingPosition('dev-1', 'task-live').read()).toEqual(live);
 
-    // Same account ID in another realm cannot read global's persisted bookmarks.
     setMobileAuthOwner('account-a', 'cn');
     await hydrateMessageReadingPositions();
     expect(messageReadingPosition('dev-1', 'task-1').read()).toBeUndefined();
 
-    // Account B cannot read account A's persisted bookmarks.
     setMobileAuthOwner('account-b');
     await hydrateMessageReadingPositions();
     expect(messageReadingPosition('dev-1', 'task-1').read()).toBeUndefined();
 
-    // Logout purges all persisted reading bookmark keys.
     await clearPersistedMessageReadingPositions();
     expect(store.size).toBe(0);
   });

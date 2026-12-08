@@ -31,9 +31,6 @@ function bitmap(width: number, height: number) {
   };
 }
 const helper = { capture: mocks.capture } as unknown as SnapshotHelper;
-// Unit: exercise the real capture entry after a dead optional helper. The window
-// suite mocks this module itself, so it cannot cover backend fallback or cancellation.
-// Minimum failure: helper returns null, but Electron still offers the selected screen.
 describe('live region capture recovery', () => {
   const events: PerformanceTraceEvent[] = [];
   beforeEach(() => {
@@ -52,11 +49,6 @@ describe('live region capture recovery', () => {
     vi.unstubAllGlobals();
   });
 
-  // Screenshot performance reports lacked the fallback decision. Exercise real capture and report
-  // projection together: fixed reasons survive, display metadata/pixels do not.
-  // Existing backend tests could not distinguish color rejection from failure;
-  // minimum inputs are one unsupported display or one null frame; tier: unit.
-  // Standalone Vitest duration: 0.39s on Windows.
   function expectFallbackDiagnostic(reason: string) {
     const event = projectTraceEvent(events.at(-1), 0, Date.now());
     expect(event).toEqual({
@@ -64,9 +56,6 @@ describe('live region capture recovery', () => {
     });
   }
 
-  // Unit: the first-frame path now prefers native capture. Existing live tests
-  // do not cover display selection, HDR fallback, or physical-pixel dimensions.
-  // Minimal inputs: two offset/DPI displays and one missing/wrong-size native frame.
   const sdr = { ...display, depthPerComponent: 8, colorSpace: '{primaries:BT709, transfer:SRGB, matrix:RGB, range:FULL}' };
   it('captures SDR displays at physical resolution without enumerating Electron sources', async () => {
     const second = { ...sdr, id: 2, bounds: { x: -100, y: 0, width: 100, height: 200 }, scaleFactor: 1 };
@@ -98,9 +87,6 @@ describe('live region capture recovery', () => {
     expectFallbackDiagnostic(reason);
     expect(result.captures.map(c => c.image)).toEqual([mocks.createBitmap.mock.results[0].value, electronSecond]);
   });
-  // Unit: a custom-calibrated SDR display beside an HDR screen previously lost
-  // its ICC. A single-monitor P3 case cannot expose that routing error.
-  // Windows can expose HDR10 as P3/sRGB to Chromium. Trust the frame's DXGI result.
   it.each([['BT2020', 'PQ'], ['P3', 'SRGB']])('keeps the SDR ICC and the HDR desktop rendition (%s/%s)', async (primaries, transfer) => {
     const custom = { ...sdr, colorSpace: '{primaries:CUSTOM, transfer:custom curve, matrix:RGB, range:FULL}' };
     const hdr = { ...sdr, id: 2, depthPerComponent: 10, colorSpace: `{primaries:${primaries}, transfer:${transfer}, matrix:RGB, range:FULL}` };
@@ -111,8 +97,6 @@ describe('live region capture recovery', () => {
     expect(result).toMatchObject({ backend: 'native', captures: [{ display: hdr, previewProfile: undefined }, { display: custom, previewProfile: icc }] });
     expect(mocks.capture.mock.calls).toEqual([[hdr.bounds, 32768, 'verify-sdr'], [custom.bounds, 32768, 'verify-sdr']]);
   });
-  // Unit: a Dell P3 desktop faded on opening the overlay. The previous
-  // fallback-only coverage never checked whether device RGB kept its profile.
   it.each([8, 10])('pairs SDR P3 device pixels with their monitor profile at %i bpc', async depthPerComponent => {
     const monitor = { ...sdr, depthPerComponent, colorSpace: '{primaries:P3, transfer:SRGB, matrix:RGB, range:FULL}' };
     const frame = { width: 100, height: 200, data: new Uint8Array(80000) };
@@ -170,8 +154,6 @@ describe('live region capture recovery', () => {
     await expect(frame).rejects.toThrow('Region capture unavailable');
   });
 
-  // Unit: avoiding a copy must not expose a larger backing buffer through IPC.
-  // Electron's real native bitmap path is additionally covered by the benchmark.
   it('copies a sliced native buffer so only selection bytes can cross IPC', async () => {
     const bytes = 60 * 80 * 4;
     const backing = Buffer.alloc(bytes + 8, 99);
@@ -182,8 +164,6 @@ describe('live region capture recovery', () => {
     expect(frame.data.every(value => value === 17)).toBe(true);
   });
 
-  // Unit: only local Mac recording opts in, with the same crop and late-frame
-  // rejection. The remote adapter tests cannot establish this caller boundary.
   it('uses on-request Mac frames and still discards a frame after stopping', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     mocks.frame.mockResolvedValue({ jpeg: 'anBlZw==', cursor: null });

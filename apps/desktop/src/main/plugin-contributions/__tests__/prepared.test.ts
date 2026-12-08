@@ -172,8 +172,6 @@ it('gives concurrent preview callers independent ownership', async () => {
   expect(prepared.getPreparedContribution(second.preparedId).summary).toEqual(second);
 });
 
-// unit，PR #6669：原有顺序上限用例漏掉最后一个名额被两个 prepare 同时读取的时序。
-// 真实入口准备七份再并发两份，只能保留八份；失败目录须清理，释放后仍能正常准备。
 it('keeps the preview limit when concurrent callers compete for the last slot', async () => {
   const ids: string[] = [];
   try {
@@ -199,8 +197,6 @@ it('keeps the preview limit when concurrent callers compete for the last slot', 
   }
 });
 
-// unit：真实 prepare 生成文件后执行宿主退出回调；原 TTL 用例漏掉正常退出前不触发定时器的场景。
-// 最小输入：一个预览和一个已接管快照；退出后两份包与内存条目均应释放。
 it('releases both preview and operation-owned package bytes on normal quit', async () => {
   const first = await prepared.prepareInstalledContribution('hello');
   const second = await prepared.prepareInstalledContribution('hello');
@@ -229,8 +225,6 @@ it('keeps operation-owned packages without consuming the eight preview slots', a
   }
 });
 
-// Unit: a newly submitted package must still be rejected, with its actionable
-// UI resource reason. Previously prepare hid all validation errors behind a generic message.
 it('reports invalid UI resources before preparing a new contribution', async () => {
   harness.inspect.mockResolvedValueOnce({ rejection: { code: 'file-invalid', reason: 'mcpApps.ui.resources 文件 ui/page.html 必须是包内普通文件且不超过 4194304 字节' } });
   await expect(prepared.prepareInstalledContribution('hello')).rejects.toThrow('mcpApps.ui.resources 文件 ui/page.html');

@@ -1,7 +1,3 @@
-/**
- * 私聊话题与群聊复用 ThreadPanel 和根消息行；原文放在话题 Session 的消息滚动区内
- * （回复、工具进度、确认、停止都在里面），所以这里不另做一套消息列表。
- */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -50,25 +46,18 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-/**
- * The topic beside the private chat: its root message on top, then the topic's own task view.
- * Read while open — the newest companion reply in it counts as seen.
- */
 export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
-  /** The topic's latest companion reply, from the timeline's topic list. */
   lastAssistantAt: number | null;
   replyCount?: number;
   onRetry: () => void;
   onClose: () => void;
-  /** Drag and arrow-key sizing supplied by the host, shared with group topics. */
   resize?: ThreadPanelResize;
   embedded?: boolean;
-  /** False when hosted in a background or collapsed RightSidebar tab so unread dots are not silently cleared. */
   visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -77,7 +66,6 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
-  // Seen only while the window AND tab actually show it: a reply that arrived while hidden is read on return.
   useEffect(() => {
     if (!threadSessionId || !visible) return;
     const markRead = () => {
@@ -97,7 +85,6 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (!panelRef.current?.contains(document.activeElement)) return;
-      // The task view's own overlays (menus, approvals) close first.
       if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
       onClose();
     };

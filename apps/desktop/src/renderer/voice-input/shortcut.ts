@@ -235,7 +235,6 @@ export function isSystemReservedVoiceInputShortcut(shortcut: VoiceInputShortcut)
 
 const VOICE_SYMBOL_KEY_LABELS = new Set(['⌃', '⌥', '⇧', '⌘', '↑', '↓', '←', '→']);
 
-/** 按平台拆分为结构化键帽单元，避免把 `/`、`+` 等标点主键误拆为分隔符。 */
 export function tokenizeVoiceInputShortcut(
   shortcut: VoiceInputShortcut | null,
 ): Array<{ label: string; isSymbol: boolean }> {
@@ -291,8 +290,6 @@ function getAllowedBareModifierCode(event: KeyboardEvent): string | null {
   return code;
 }
 
-// 保留键表已抽到 shared/keyboardReserved.ts (与应用级快捷键共用), 这里只做
-// VoiceInputShortcut → ReservedShortcutInput 的形状适配。
 function isMacReservedShortcut(shortcut: VoiceInputShortcut): boolean {
   return isSharedMacReservedShortcut({
     code: shortcut.code,

@@ -1,20 +1,3 @@
-/**
- * MakerScheduleRunner 模型选择回归测试。
- *
- * 背景（2026-06 实际线上踩坑）：
- *   1. 任务编辑器空 model 时 UI 显示 availableModels[0]（Opus 4.8），但 runner 的
- *      defaultModelFor 兜底硬编码成了上一代（Opus 4.7）—— 用户"看着选了 4.8 实际跑 4.7"。
- *   2. heartbeat（持续会话）模式 runner 只读绑定 session 的 meta.model，schedule.model
- *      被静默忽略 —— 用户在任务里改模型永远不生效。
- *
- * 防回归点：
- *   - 非 heartbeat：schedule.model 透传；空时兜底 claude-sonnet-4-6 / gpt-5.5
- *     （成本保守,故意不跟对话的 Opus 默认;必须与 renderer useScheduleForm.ts
- *     schedulerFallbackModel 同步）。
- *   - heartbeat：schedule.model 显式设置时优先于 meta.model，并通过 session.setModel
- *     同步给运行时（覆盖 maker.createSession 复用 active session 忽略 opts.model 的路径）
- *     + backfillSessionMeta 落库；schedule.model 留空才沿用 meta.model，且不触发 setModel。
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 
@@ -131,8 +114,6 @@ function createSessionHarness(): FakeSessionHarness {
     opts?.onDispatching?.();
     return { accepted: true };
   });
-  // setModel 声明 string 入参(签名与真实 Session.setModel 一致),下面 mockImplementation 才能
-  // 按 (m) 更新 session.model;测试可再用 mockRejectedValue / mockImplementation 覆盖。
   const setModel = vi.fn(
     async (_m: string, _opts?: { providerId?: string | null }): Promise<void> => {},
   );
@@ -160,10 +141,6 @@ function createSessionHarness(): FakeSessionHarness {
     close: vi.fn(async () => undefined),
   } as unknown as Session;
 
-  // 忠实镜像真实 Session:`get model()` 随 setModel 成功更新 handle.model。runner 现按 live
-  // session.model(而非 getSessionMeta 快照)确定复用会话实际在跑的模型,harness 必须同样更新。
-  // 需要模拟"setModel 抛错"的用例用 mockRejectedValue 覆盖本实现(reject → 不更新 = Claude 语义);
-  // 模拟 Codex"await 前先改 model 再抛"的用例用 mockImplementation 显式先改 model 再 throw。
   setModel.mockImplementation(async (m: string, _opts?: { providerId?: string | null }) => {
     (session as { model: string }).model = m;
   });
@@ -309,10 +286,7 @@ function createRunnerHarness(
     closeSessionIfCurrent: opts.closeSessionIfCurrent,
     listActiveSessions: vi.fn(() => opts.activeSessions ?? [h.session]),
     closeSession,
-    // issue #456:runner fire 时按所选模型 efforts reconcile effort;测试经 availableModels 注入能力。
     getCapabilities: vi.fn((_agent: string) => ({ availableModels: opts.availableModels ?? [] })),
-    // 默认 false = fresh spawn（opts.model/effort 已生效）；true 模拟进程内
-    // 复用 active session 的路径（createSession 忽略 opts, setModel/setEffort 是唯一通道）。
     isSessionAlive: vi.fn(() => opts.sessionAlive ?? false),
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
@@ -347,7 +321,6 @@ function createRunnerHarness(
   return { runner, createSession, closeSession };
 }
 
-/** 跑完整个 fire：等 send 被调用后 emit done，返回 createSession 收到的 opts。 */
 async function fireToCompletion(
   harness: RunnerHarness,
   h: FakeSessionHarness,
@@ -375,18 +348,6 @@ describe('MakerScheduleRunner model selection', () => {
     mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: false });
   });
 
-  // #11134 / unit: project update + persisted row -> actual runner.fire. Existing
-  // fresh/heartbeat tests start with correct bindings and miss a retained Codex
-  // target after switching a persistent project automation to fresh Claude runs.
-  // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19), unit through runner.fire. A fresh
-  // run on a plugin engine must start that engine with its own model and level, never be checked
-  // against or rerouted through the built-in catalog, and fail plainly when the plugin is turned off.
-  // model-groups.md §6.3 (2026-11-22: a mode belongs to the task), unit through runner.fire: a run that creates a
-  // new task picks its source from the mode and hands the token to the ordinary task startup, which settles the
-  // pick on the first dispatched turn; a run sent to an existing task does not pick (that task follows its own
-  // mode). Gap: scheduled runs only knew the saved model. Minimal input: a fresh Codex schedule saved on one model
-  // whose mode picks another, and the same schedule bound to a live task. Failure: the new task starts on the saved
-  // model or without the token, or a bound run re-picks.
   describe('model group schedules', () => {
     const picked = (token = 'tok-1') => ({
       prepare: vi.fn(async () => ({
@@ -424,10 +385,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(opts.modelGroupStart).toBe('tok-kept');
     });
 
-    // PR #11881 review r4661455493: a run sent to a task that still exists re-applied the saved fallback model
-    // as an explicit choice, switching the task off the source its mode picked (and failing if the fallback is
-    // gone). Minimal input: a mode schedule bound to a live task whose saved model differs from the task's.
-    // Failure: the run resolves or switches to the saved model; with the mode deleted it must still use it.
     async function fireBound(exists: boolean) {
       const h = createSessionHarness();
       const modelGroupStart = { ...picked(), exists: vi.fn(async () => exists) };
@@ -454,8 +411,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(selections).not.toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
     });
 
-    // #12353 / unit: an existing mode task uses its persisted Pi connection. Its next
-    // fire must apply the configured replacement under the task lock before its single send.
     it('dispatches a bound schedule once on the configured replacement for its held Pi connection', async () => {
       const hold = vi.spyOn(billingHolds, 'scheduledBillingHold').mockImplementation(id =>
         id === 'xai' ? { version: 'held', notified: false } : null);
@@ -494,8 +449,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
     });
 
-    // 回归依据：合并供应商路由带 effort/fastMode 上下文新建任务时，runner 须把上下文交给 prepare 并保留返回 fastMode；
-    // validateModelSelection 在 modelGroup 兜底恰好为 ACP 时须先看 canRoute，且仅改 modelGroup 也须重校验。tier: unit。
     it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {
       const h = createSessionHarness();
       const modelGroupStart = {
@@ -555,7 +508,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(canRoute).toHaveBeenCalledWith('src:auto:antigravity:demo-model', { localOnly: false });
       expect(admitPluginEngine).not.toHaveBeenCalled();
 
-      // When only modelGroup changes on update, validation must re-run and reject if both canRoute and fallback fail.
       canRoute.mockResolvedValueOnce(false);
       await expect(
         harness.runner.validateModelSelection(
@@ -588,12 +540,9 @@ describe('MakerScheduleRunner model selection', () => {
       expect(checkModelRoute).not.toHaveBeenCalled();
       expect(resolveModelSelection).not.toHaveBeenCalled();
       expect(resolveDefaultModelRoute).not.toHaveBeenCalled();
-      // Admitted at fire entry and again right before the prompt is dispatched.
       expect(admitPluginEngine).toHaveBeenCalledTimes(2);
     });
 
-    // 2026-11-25 用户要求插件引擎与内置引擎一样能用 worktree：本次运行先检出，再在检出目录里启动插件引擎。
-    // 最小失败输入：useWorktree=true 的插件引擎自动任务被准入拒绝，或在基础仓库 /repo 里启动。
     it('runs a worktree plugin engine schedule inside the checked-out worktree', async () => {
       const h = createSessionHarness();
       mocks.resolveWorkingDir.mockResolvedValue({ ok: true, path: '/repo/.cindy-worktrees/daily' });
@@ -626,10 +575,6 @@ describe('MakerScheduleRunner model selection', () => {
         .rejects.toThrow('当前不可用');
     });
 
-    // 2026-11-26 (方案 B): bound ordinary desktop tasks can temporarily switch between plugin
-    // engines and built-in harnesses via scheduledModelScope + applyScheduledModelSelection and
-    // restore the original engine before the next user message. Minimal failing inputs: an ACP
-    // task rejecting a built-in PR follow-up model, or a restore failing to switch back to ACP.
     it('temporarily switches a bound plugin-engine task to a built-in model and restores ACP afterwards', async () => {
       const h = createSessionHarness();
       type RouteState = Parameters<typeof applyScheduledModelSelection>[0] & { agentDeviceId: string | null };
@@ -744,7 +689,6 @@ describe('MakerScheduleRunner model selection', () => {
         effort: 'high',
         fastMode: false,
       });
-      // Next ordinary user send restores the task back to its ACP plugin engine without calling built-in applyModel.
       await scope.restore(h.session.id);
       expect(baseline).toBeNull();
       expect(current).toMatchObject({ agentKind: 'acp', providerId: ENGINE, model: 'deepseek-v4', effort: 'high', fastMode: false });
@@ -752,8 +696,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(applyModel).toHaveBeenCalledTimes(1);
     });
 
-    // 2026-11-26: fresh schedules on a remote plugin engine admit against that computer's catalog
-    // and forward agentDeviceId to createSession (both entry and pre-dispatch re-admission).
     it('starts a fresh remote plugin-engine schedule and passes agentDeviceId to admission and createSession', async () => {
       const h = createSessionHarness();
       const admitPluginEngine = vi.fn(async (route: { model: string; effort?: string | null; agentDeviceId?: string | null }) => ({
@@ -807,7 +749,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(switchHarness).not.toHaveBeenCalled();
       expect(applyModel).toHaveBeenCalledOnce();
 
-      // Same-account remote plugin engines are allowed for bound switches (both from and to remote).
       expect(() => assertScheduledHarnessSupported(
         { agentKind: 'acp', status: 'active', source: 'desktop', agentDeviceId: 'other-mac' }, 'codex', null,
       )).not.toThrow();
@@ -836,14 +777,6 @@ describe('MakerScheduleRunner model selection', () => {
       }
     });
 
-    // 测试价值
-    // - 生产入口与可观察结果：MakerScheduleRunner.fire（绑定离线 ACP 会话 + 配有 modelGroup）；
-    //   admitBoundPluginEngine 报 target device offline 后调用 recoverBoundModelGroup 切至内置引擎并顺利派发；
-    //   若恢复失败（返回 false），继续 fail-closed 抛出原错误且不发消息。
-    // - Bug／规则依据：2026-12-06 绑定离线 Cindy's Mac mini（ACP）的 4h 督导自动化虽配了专家 modelGroup 却直接失败。
-    // - 现有覆盖缺口：此前单测仅覆盖新建 ACP 或已有在线 ACP 的绑定调度，未覆盖离线 ACP 经 schedule.modelGroup 切源恢复与失败兜底。
-    // - 最小失败输入：targetSessionId 指向 offline-mini 的 acp 会话 + schedule.modelGroup='route-expert' + admitPluginEngine 抛 target device offline。
-    // - tier：unit。
     it('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines', async () => {
       const h = createSessionHarness();
       const meta: { agentKind: 'acp' | 'claude-code'; model: string; effort?: string; workDir: string } = {
@@ -886,7 +819,6 @@ describe('MakerScheduleRunner model selection', () => {
         isPromptTracked: () => true,
       };
 
-      // Case 1: recovery fails (e.g. detached or no online candidate) → fail-closed with original offline error.
       const failHarness = createRunnerHarness(h, meta, {
         admitPluginEngine,
         schedulerQueue: schedulerQueue as never,
@@ -904,7 +836,6 @@ describe('MakerScheduleRunner model selection', () => {
       await expect(failHarness.runner.fire(boundSchedule, createFireContext())).rejects.toThrow('schedule route unavailable: target device offline');
       expect(schedulerQueue.enqueuePrompt).not.toHaveBeenCalled();
 
-      // Case 2: recovery switches the bound session off offline ACP onto local Claude Code → dispatches cleanly.
       const recoverBoundModelGroup = vi.fn(async () => {
         meta.agentKind = 'claude-code';
         meta.model = 'claude-opus-5-5';
@@ -939,14 +870,6 @@ describe('MakerScheduleRunner model selection', () => {
       }));
     });
 
-    // 测试价值
-    // - 生产入口与可观察结果：MakerScheduleRunner.fire 经排队派发（applyQueuedHeartbeatRouting）；
-    //   跟随会话的绑定 ACP 任务入队后在派发前被模型组切至内置引擎时，不再误抛 PluginEngineUnsupportedError，
-    //   并按 live 的内置模型（而非陈旧 ACP baseline.model）通过 checkModelRoute 校验后派发。
-    // - Bug／规则依据：runner.ts:4504 对 baseline.agentKind==='acp' 且 live.agentKind!=='acp' 的跟随任务无条件拒发。
-    // - 现有覆盖缺口：此前仅测试排队前后均为 ACP 的场景，未覆盖跟随绑定任务在排队期间由 ACP 切到内置引擎。
-    // - 最小失败输入：targetSessionId 入队时为 acp/gemini-4-neon，onAccepted 时 live 已切换为 claude-code/claude-opus-5-5。
-    // - tier：unit。
     it('dispatches a queued follow-session bound task that switched from ACP to a built-in engine before acceptance', async () => {
       const h = createSessionHarness();
       const meta = { agentKind: 'acp' as const, model: 'gemini-4-neon', effort: 'xhigh', workDir: '/work' };
@@ -982,7 +905,6 @@ describe('MakerScheduleRunner model selection', () => {
       const schedule = baseSchedule({ targetSessionId: h.session.id, model: undefined });
       const firePromise = harness.runner.fire(schedule, createFireContext());
 
-      // Wait until enqueuePrompt is invoked, then simulate model-group switching live session to Claude Code.
       await vi.waitFor(() => expect(schedulerQueue.enqueuePrompt).toHaveBeenCalledOnce());
       Object.assign(h.session, {
         agentKind: 'claude-code',
@@ -1003,14 +925,11 @@ describe('MakerScheduleRunner model selection', () => {
       const fired = await firePromise;
       expect(fired).toMatchObject({ sessionId: h.session.id });
       expect(fired.skipped).toBeFalsy();
-      // Built-in route guard must validate the live built-in model, not the stale ACP model or provider.
       expect(checkModelRoute).toHaveBeenCalledWith('claude-code', 'claude-opus-5-5', null);
     });
   });
 
 
-  // #12397, unit through runner.fire. A previous run's manual ACP route must
-  // never become the route or session id of a new per-round automation task.
   it('starts the next independent run on the rule model after a previous task switched to ACP', async () => {
     const h = createSessionHarness();
     const previous = createSessionHarness().session;
@@ -1055,9 +974,6 @@ describe('MakerScheduleRunner model selection', () => {
     expect(harness.closeSession).toHaveBeenCalled();
   });
 
-  // #11134 review / unit: the first persistent fire holds an old snapshot while
-  // createSession yields to an edit. Existing tests edit before fire and cannot
-  // catch the late binding overwriting fresh mode or a newer explicit target.
   it.each([
     { persistentSession: false, targetSessionId: undefined, expectedTarget: undefined },
     { persistentSession: true, targetSessionId: 'newer-task', expectedTarget: 'newer-task' },
@@ -1095,9 +1011,6 @@ describe('MakerScheduleRunner model selection', () => {
     }
   });
 
-  // Unit regression: a bound task runs on another computer, but an explicit
-  // automation model belongs to the host. Saving must use the inherited catalog
-  // and reject before starting/switching the task; explicit local must succeed.
   it('validates the bound execution location before saving an explicit model', async () => {
     const h = createSessionHarness();
     mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentDeviceId: 'other-computer' });
@@ -1119,9 +1032,6 @@ describe('MakerScheduleRunner model selection', () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
-  // PR #11881 review r4653462645: saving (create, promote to project, import) required the saved fallback model
-  // even when the mode itself picks a usable source. Minimal input: a mode schedule whose saved model no longer
-  // resolves. Failure: save rejected although runs would use the mode; or a mode with nothing usable admitted.
   it('admits a mode that picks a usable source even when the saved fallback model is gone', async () => {
     const resolveModelSelection = vi.fn(async () => { throw new Error('[MODEL_SELECTION_UNAVAILABLE] removed'); });
     const modelGroupStart = { prepare: vi.fn(), canRoute: vi.fn(async () => true), exists: vi.fn(async () => true) };
@@ -1174,7 +1084,6 @@ describe('MakerScheduleRunner model selection', () => {
     const bootstrapSession = vi.fn(async (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal) => {
       expect(signal?.aborted).toBe(false);
       expect(options).toMatchObject({ agentDeviceId: 'group-owner', providerId: 'group-source', workingDir: '/work' });
-      // The owner selects a different provider/computer while tools stay here.
       options.agentDeviceId = 'selected-member';
       options.providerId = 'member-source';
       Object.assign(h.session, { agentDeviceId: 'selected-member' });
@@ -1208,8 +1117,6 @@ describe('MakerScheduleRunner model selection', () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
-  // Integration: a new automation must pass the remote route to createSession,
-  // retain its workspace and avoid consulting a conflicting local provider copy.
   it.each(['claude-code', 'codex', 'pi'] as const)('creates a remote %s automation on the chosen source', async (agentKind) => {
     const h = createSessionHarness();
     Object.assign(h.session, { agentKind, model: 'remote-model', setFastMode: vi.fn() });
@@ -1228,11 +1135,6 @@ describe('MakerScheduleRunner model selection', () => {
     expect(schedule).toEqual(saved);
   });
 
-  // Integration: follow the production runner from model override through completion/failure.
-  // The previous route tests asserted the automation model only, never the next user's choice.
-  // 2026-10-23 regression: completion restored the runtime and rebuilt a finished
-  // task's context. Unit tier: real runner success/failure must leave the native
-  // model untouched; the persisted owner preference is applied by the next send.
   it.each([
     ['legacy', 'success'], ['explicit', 'success'],
     ['legacy', 'failure'], ['explicit', 'failure'],
@@ -1266,7 +1168,6 @@ describe('MakerScheduleRunner model selection', () => {
       onModelDispatched,
       acquirePendingAgentSwitch: async (_id, _signal, selection, scheduledModelOverride) => {
         if (!selection) {
-          // Legacy model overrides must bypass owner restoration too.
           expect(scheduledModelOverride).toBe(true);
           return release;
         }
@@ -1291,18 +1192,12 @@ describe('MakerScheduleRunner model selection', () => {
     expect(h.session.model).toBe('claude-opus-4-8');
     expect(preserve).toHaveBeenCalledTimes(route === 'legacy' ? 1 : 0);
     expect(JSON.parse(baseline!).model).toBe(original);
-    // Only the next ordinary send restores the user's route, including after
-    // an automation failed before dispatch. Completion itself cannot do it.
     await scope.restore(h.session.id);
     expect(h.session.model).toBe(original);
     expect(baseline).toBeNull();
   });
 
   describe('resolved automation selection survives the full fire', () => {
-    // PR #6830 / unit: existing remote cases only checked the initial catalog.
-    // Suspend the selected source during accepted-turn preparation; fire must
-    // fail before vendor dispatch, including for a reused remote task. A rejected
-    // accepted prompt must be rewound by its exact ID, while fire still fails.
     it.each(['accepted', 'intent'])('rejects a remote source suspended during direct dispatch preparation (%s)', async (stage) => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentDeviceId: 'studio' });
@@ -1343,8 +1238,6 @@ describe('MakerScheduleRunner model selection', () => {
         .toHaveBeenCalledExactlyOnceWith(h.session.id, acceptedClientId, { discard: true });
     });
 
-    // Merge regression, unit: a legacy remote default must not mask an explicit
-    // local override. Cover fresh creation and persistent replacement via fire.
     it.each([false, true])('honors local selection over a saved remote default (replacement=%s)', async (replacement) => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.5' });
@@ -1364,12 +1257,6 @@ describe('MakerScheduleRunner model selection', () => {
       }));
     });
 
-    // PR #6832: fire must resolve a replacement at the saved location from the saved
-    // preferences, not the relocated target's clamped copy. Existing replacement cases
-    // used identical catalogs. Minimal input: deleted persistent target on another
-    // device, with different effort/Fast support. Tier: unit (in-memory host).
-    // Windows standalone: 14.30s (collection 10.08s, 72 tests 3.85s). Reuses the
-    // existing file-level imports/fixture; no module resets or new real I/O.
     it.each([
       { agentDeviceId: undefined, target: { status: 'deleted' } },
       { agentDeviceId: 'studio', target: { status: 'deleted' } },
@@ -1402,9 +1289,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(harness.createSession.mock.calls[0][0].agentDeviceId).toBe(agentDeviceId);
     });
 
-    // PR #6832: the old rebinding fixture returned a successful catalog snapshot.
-    // Exercise the real selection entry with an unavailable old catalog; fire must
-    // still create at the saved location with its route (unit, in-memory host).
     it.each([undefined, 'studio'])('rebinds at %s when the deleted target catalog is unavailable', async (agentDeviceId) => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.5' });
@@ -1438,9 +1322,6 @@ describe('MakerScheduleRunner model selection', () => {
       ]);
     });
 
-    // PR #6832: existing remote coverage only created new tasks. Cold resume and
-    // model-triggered rebuild must dispatch at the bound row's current location,
-    // even when the automation still saves its original location. Tier: unit.
     it.each(['cold', 'rebuild'] as const)('keeps the bound task location during %s resume', async (mode) => {
       const h = createSessionHarness();
       if (mode === 'rebuild') Object.assign(h.session, { requiresModelSwitchRebuild: async () => true });
@@ -1469,7 +1350,6 @@ describe('MakerScheduleRunner model selection', () => {
       const harness = createRunnerHarness(h, { agentKind: 'pi', model: 'shared-model', effort: 'high', fastMode: false, workDir: '/work' }, {
         sessionAlive: status === 'active',
         resolveModelSelection: async (choice) => resolveScheduledModelSelection(choice, providers),
-        // The merged copy deliberately conflicts with the selected provider copy.
         availableModels: [{ id: 'shared-model', efforts: ['low'], defaultEffort: 'low' }],
         acquirePendingAgentSwitch: async (_id, _signal, selection) => ({
           release,
@@ -1569,8 +1449,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(mocks.backfillSessionMeta.mock.calls.at(-1)?.[2].effort).toBeUndefined();
     });
 
-    // 自动化选了另一台电脑上的供应商:新建任务必须带上运行位置,并按那台的目录解析;本机停用轴
-    // 与默认路由不参与(修复前本机裁决把那台的来源判成不可用,且任务建在本机)。
     it.each(['resolved', 'unavailable'] as const)('creates a fresh remote-agent task on its computer (%s)', async (outcome) => {
       const h = createSessionHarness();
       const remoteProviders = [{
@@ -1585,7 +1463,6 @@ describe('MakerScheduleRunner model selection', () => {
       });
       const checkModelRoute = vi.fn(async () => ({ kind: 'reject' as const, reason: 'explicit-source-unavailable' as const }));
       const resolveDefaultModelRoute = vi.fn(async () => null);
-      // 建好的任务行带运行位置,派发前复核按那台电脑处理(生产 isAgentOnOtherDevice 读 sessions 行)。
       const harness = createRunnerHarness(h, null, { resolveModelSelection, checkModelRoute, resolveDefaultModelRoute,
         isAgentOnOtherDevice: async () => true });
       const schedule = baseSchedule({ modelAgentKind: 'claude-code', model: 'claude-opus-5-5',
@@ -1619,10 +1496,6 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('R27:隐式改道后按落地拷贝 reconcile —— effort clamp 到拷贝档、Fast 不支持即清', async () => {
-      // merged capability 支持 max,但改道后的 anthropic 拷贝只到 high 且不支持 Fast:
-      // createSession 必须收到 (effort=high, fastMode=false, providerId=anthropic)。
-      // provider store mock 做成有状态:fire 入口改道后 4.4.2 会 setSessionProvider,
-      // 派发前重裁决读到它 ⇒ pass,不再二次改道。
       let storedProvider: string | null = null;
       mocks.setSessionProvider.mockImplementation((_id: string, pid: string | null) => {
         storedProvider = pid;
@@ -1714,7 +1587,6 @@ describe('MakerScheduleRunner model selection', () => {
       checkModelRoute, isAgentOnOtherDevice, applyPiModelSelectionUnderLock: transaction,
     });
     await fireToCompletion(harness, h, baseSchedule({ agentKind: 'pi', model: h.session.model }));
-    // 新建任务时的那一次照常裁决(定时任务新建的任务在本机运行)；绑定到这个任务之后不再用本机目录裁决。
     expect(checkModelRoute).toHaveBeenCalledTimes(1);
     expect(isAgentOnOtherDevice).toHaveBeenCalledWith('scheduler-session');
     expect(transaction).not.toHaveBeenCalled();
@@ -1916,8 +1788,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.send).toHaveBeenCalledTimes(calls);
     });
 
-    // Unit, #15631: a normal bound fire owns the remote model call through its single send.
-    // A local-only scheduler fixture could not detect a dropped ownership guard.
     it('passes the current fire guard to the remote model switch before sending once', async () => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentDeviceId: 'executor' });
@@ -1948,9 +1818,7 @@ describe('MakerScheduleRunner model selection', () => {
       );
 
       expect(opts.model).toBe('claude-opus-4-8');
-      // createSession 可能复用进程内 active session（忽略 opts.model），必须显式 setModel
       expect(h.setModel).toHaveBeenCalledWith('claude-opus-4-8');
-      // sessions.model 落库，让 chat UI picker 与下次 fire 的 meta.model 一致
       expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
         expect.anything(),
         'scheduler-session',
@@ -1993,11 +1861,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setModel).not.toHaveBeenCalled();
     });
 
-    // 2026-11-16 regression, unit: a bound drift check saved as Claude Code + a Claude
-    // subscription model without modelAgentKind fired after its task had moved to Codex.
-    // The model-only override kept Codex and was refused with 403. Minimal input: legacy
-    // schedule (agentKind=claude-code, model set) and a task whose current Harness is
-    // Codex. Same-Harness tasks keep the follow-task override path.
     it.each([
       { current: 'codex' as const, switches: true },
       { current: 'claude-code' as const, switches: false },
@@ -2075,7 +1938,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setModel).not.toHaveBeenCalled();
     });
 
-    // #12714, unit: only a verified cold resume may receive the one-shot prompt.
     it.each(['resume', 'cancel', 'cancel during resume', 'owner changed during resume', 'missing checkpoint', 'replacement', 'wrong model', 'source mismatch', 'busy once', 'busy recurring'] as const)(
       'late Codex rebuild before dispatch: %s',
       async (scenario) => {
@@ -2239,8 +2101,6 @@ describe('MakerScheduleRunner model selection', () => {
 
       expect(opts.model).toBe('claude-opus-4-8');
       expect(h.send).toHaveBeenCalled();
-      // fresh spawn 路径 opts.model 已在 createSession 生效, setModel 只是幂等兜底,
-      // 失败也照常落库 —— meta 与实际运行一致。
       expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
         expect.anything(),
         'scheduler-session',
@@ -2250,9 +2110,6 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('复用 active session 时 setModel 失败 → 跳过 model 落库, 下次 fire 可重试', async () => {
-      // 反例锁定: 复用路径 createSession 忽略 opts.model, setModel 是唯一生效通道。
-      // 失败仍落库的话 meta.model 变成新值 → 下次 fire 判定"无变化"不再 setModel,
-      // 运行时永远停在旧 model 且 UI 显示新值（review thread: only persist after success）。
       const h = createSessionHarness();
       h.setModel.mockRejectedValue(new Error('transient RPC failure'));
       const harness = createRunnerHarness(h, HEARTBEAT_META, { sessionAlive: true });
@@ -2280,7 +2137,7 @@ describe('MakerScheduleRunner model selection', () => {
         harness,
         h,
         baseSchedule({
-          model: 'claude-opus-4-7', // 与 meta 相同, 不触发 model 同步
+          model: 'claude-opus-4-7',
           effort: 'xhigh',
           targetSessionId: 'scheduler-session',
         }),
@@ -2318,46 +2175,7 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('复用会话 + 超额 effort → setEffort / 落库用 clamp 后的档,不把超额档透给运行时(issue #456)', async () => {
-      // heartbeat 直发路径的 reconcile 覆盖:meta.effort=high、schedule.effort=max,而
-      // 绑定模型仅到 xhigh → setEffort 必须收 clamp 后的 xhigh(不是裸 max),落库同理。
       const h = createSessionHarness();
-      // 复用会话实际在跑的模型 = live session.model(此用例无 setModel 切换,= meta.model)。
-      (h.session as { model: string }).model = 'claude-opus-4-7';
-      const harness = createRunnerHarness(h, HEARTBEAT_META, {
-        sessionAlive: true,
-        availableModels: [
-          {
-            id: 'claude-opus-4-7',
-            efforts: ['low', 'medium', 'high', 'xhigh'],
-            defaultEffort: 'high',
-          },
-        ],
-      });
-
-      await fireToCompletion(
-        harness,
-        h,
-        baseSchedule({
-          model: 'claude-opus-4-7', // 与 meta.model 相同,不触发 setModel,隔离 effort 断言
-          effort: 'max',
-          targetSessionId: 'scheduler-session',
-        }),
-      );
-
-      expect(h.setEffort).toHaveBeenCalledWith('xhigh');
-      expect(h.setEffort).not.toHaveBeenCalledWith('max');
-      // 复用路径 setEffort 成功 → 落 clamp 后的实际运行值(session 行反映真跑的档)。
-      expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
-        expect.anything(),
-        'scheduler-session',
-        expect.objectContaining({ effort: 'xhigh' }),
-        expect.anything(),
-      );
-    });
-
-    it('复用会话 + 模型支持的 effort → 原样下发,不降级(保 #352,heartbeat 路径)', async () => {
-      const h = createSessionHarness();
-      // 复用会话实际在跑的模型 = live session.model(此用例无 setModel 切换,= meta.model)。
       (h.session as { model: string }).model = 'claude-opus-4-7';
       const harness = createRunnerHarness(h, HEARTBEAT_META, {
         sessionAlive: true,
@@ -2375,7 +2193,41 @@ describe('MakerScheduleRunner model selection', () => {
         h,
         baseSchedule({
           model: 'claude-opus-4-7',
-          effort: 'xhigh', // 模型支持 → 不动
+          effort: 'max',
+          targetSessionId: 'scheduler-session',
+        }),
+      );
+
+      expect(h.setEffort).toHaveBeenCalledWith('xhigh');
+      expect(h.setEffort).not.toHaveBeenCalledWith('max');
+      expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
+        expect.anything(),
+        'scheduler-session',
+        expect.objectContaining({ effort: 'xhigh' }),
+        expect.anything(),
+      );
+    });
+
+    it('复用会话 + 模型支持的 effort → 原样下发,不降级(保 #352,heartbeat 路径)', async () => {
+      const h = createSessionHarness();
+      (h.session as { model: string }).model = 'claude-opus-4-7';
+      const harness = createRunnerHarness(h, HEARTBEAT_META, {
+        sessionAlive: true,
+        availableModels: [
+          {
+            id: 'claude-opus-4-7',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'high',
+          },
+        ],
+      });
+
+      await fireToCompletion(
+        harness,
+        h,
+        baseSchedule({
+          model: 'claude-opus-4-7',
+          effort: 'xhigh',
           targetSessionId: 'scheduler-session',
         }),
       );
@@ -2384,12 +2236,8 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('复用会话 + setModel 失败 → effort 按仍在运行的旧模型 clamp,不套新模型的档(PR #479 review)', async () => {
-      // 旧模型(meta.model)支持 max、新模型(schedule.model)仅到 xhigh;复用会话且 setModel 被拒
-      // → 运行时仍停在旧模型 → setEffort 必须用「为旧模型 clamp 的 max」,而非「为新模型 clamp 的 xhigh」。
-      // (efforts 由 availableModels 桩注入,与真实模型能力无关,只驱动本用例的 clamp 场景。)
       const h = createSessionHarness();
       h.setModel.mockRejectedValue(new Error('switchModel rejected'));
-      // Claude setModel 抛错 → handle.model 不变,运行时仍停在旧模型 claude-opus-4-7。
       (h.session as { model: string }).model = 'claude-opus-4-7';
       const harness = createRunnerHarness(
         h,
@@ -2421,11 +2269,9 @@ describe('MakerScheduleRunner model selection', () => {
         }),
       );
 
-      expect(h.setModel).toHaveBeenCalledWith('claude-opus-4-8'); // 尝试切换(被拒)
-      // 运行时仍是旧模型 claude-opus-4-7(支持 max)→ effort 按它 clamp = max,不误降为新模型的 xhigh。
+      expect(h.setModel).toHaveBeenCalledWith('claude-opus-4-8');
       expect(h.setEffort).toHaveBeenCalledWith('max');
       expect(h.setEffort).not.toHaveBeenCalledWith('xhigh');
-      // model 落库跳过(setModel 失败,留待下次重试);effort 落按实际运行模型 clamp 后的 max。
       expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
         expect.anything(),
         'scheduler-session',
@@ -2435,9 +2281,6 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('换 model 但 effort 留空(follow)→ 沿用的会话 effort 也按新模型 clamp(PR #479 review)', async () => {
-      // 会话当前在 max(旧模型支持),schedule 只换到 capped 新模型、不显式配 effort(follow)。
-      // 若不把「沿用的 max」按新模型 clamp,会话会带 max 跑到只到 xhigh 的新模型上被上游拒 ——
-      // 正是 #456 要消除的回归。这里 setModel 成功 → 运行时是新模型 → setEffort 必须收 clamp 后的 xhigh。
       const h = createSessionHarness();
       const harness = createRunnerHarness(
         h,
@@ -2462,7 +2305,6 @@ describe('MakerScheduleRunner model selection', () => {
       await fireToCompletion(
         harness,
         h,
-        // effort 显式留空 = follow;model 换到只到 xhigh 的新模型。
         baseSchedule({
           model: 'claude-opus-4-8',
           effort: undefined,
@@ -2470,8 +2312,7 @@ describe('MakerScheduleRunner model selection', () => {
         }),
       );
 
-      expect(h.setModel).toHaveBeenCalledWith('claude-opus-4-8'); // 切换成功
-      // 沿用的会话档 max 被新模型 clamp 到 xhigh(而非放任 max 跑到 capped 模型)。
+      expect(h.setModel).toHaveBeenCalledWith('claude-opus-4-8');
       expect(h.setEffort).toHaveBeenCalledWith('xhigh');
       expect(h.setEffort).not.toHaveBeenCalledWith('max');
       expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
@@ -2483,15 +2324,11 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('复用会话 + follow-model + 会话已被切到 capped 模型 → effort 按 live session.model clamp,不按旧 meta 快照(PR #479 review)', async () => {
-      // schedule 不显式配 model(沿用会话模型)。meta 快照还是支持 max 的旧模型,但会话此前已被
-      // 用户切到只到 xhigh 的 live 模型(session.model)。沿用的 effort=max 必须按 live 会话模型 clamp
-      // 到 xhigh,不能按旧 meta 快照放任 max 跑到已 capped 的实际运行模型上。
       const h = createSessionHarness();
-      // 会话 live 模型 = 已切到的 capped 模型(harness 默认即 claude-sonnet-4-6,这里显式点明用途)。
       (h.session as unknown as { model: string }).model = 'claude-sonnet-4-6';
       const harness = createRunnerHarness(
         h,
-        { model: 'claude-opus-4-7', effort: 'max', workDir: '/work', sdkSessionId: 'sdk-1' }, // meta 旧快照(支持 max)
+        { model: 'claude-opus-4-7', effort: 'max', workDir: '/work', sdkSessionId: 'sdk-1' },
         {
           sessionAlive: true,
           availableModels: [
@@ -2512,23 +2349,17 @@ describe('MakerScheduleRunner model selection', () => {
       await fireToCompletion(
         harness,
         h,
-        // model + effort 都 follow(留空)。
         baseSchedule({ model: undefined, effort: undefined, targetSessionId: 'scheduler-session' }),
       );
 
-      expect(h.setModel).not.toHaveBeenCalled(); // follow-model → 不切
-      // 按 live session.model(claude-sonnet-4-6,仅到 xhigh)clamp 沿用的 max → xhigh。
+      expect(h.setModel).not.toHaveBeenCalled();
       expect(h.setEffort).toHaveBeenCalledWith('xhigh');
       expect(h.setEffort).not.toHaveBeenCalledWith('max');
     });
 
     it('复用会话 + setModel 抛错但 handle 已改 model(模拟 Codex partial-apply)→ effort 按 live session.model clamp(PR #479 review)', async () => {
-      // Codex 的 setModel 在 await push 前就先改了 handle.model,"失败"时会话其实已在新模型上。runner
-      // 现按 live session.model(而非 modelSwitchApplied 启发式)定实际运行模型 —— 故 effort 按新 capped
-      // 模型 clamp,不因 setModel"失败"就误按旧模型放行 max。
       const h = createSessionHarness();
-      (h.session as { model: string }).model = 'claude-opus-4-7'; // 初始旧模型(支持 max)
-      // setModel 先改 handle.model 再抛(partial-apply)。
+      (h.session as { model: string }).model = 'claude-opus-4-7';
       h.setModel.mockImplementation(async (m: string) => {
         (h.session as { model: string }).model = m;
         throw new Error('switch push rejected after model already applied');
@@ -2564,22 +2395,18 @@ describe('MakerScheduleRunner model selection', () => {
       );
 
       expect(h.setModel).toHaveBeenCalledWith('claude-opus-4-8');
-      // handle 已切到 claude-opus-4-8(仅到 xhigh)→ effort 按它 clamp = xhigh,不按旧模型放行 max。
       expect(h.setEffort).toHaveBeenCalledWith('xhigh');
       expect(h.setEffort).not.toHaveBeenCalledWith('max');
     });
 
     it('冷 resume 已应用 follow-effort 时，幂等 setEffort 失败仍保留实际档位', async () => {
-      // #7256 实跑修复：冷恢复现在把跟随档位直接传入 createSession，避免默认为高档。
-      // unit：max 在目标模型下 clamp 为 xhigh，初始化已应用；后续幂等 setEffort 失败不能丢掉这个事实。
-      // 原用例只覆盖“createSession effort=undefined”的旧路径；复用会话真正切档失败仍由相邻用例保护。
       const h = createSessionHarness();
       h.setEffort.mockRejectedValue(new Error('setEffort rejected'));
       const harness = createRunnerHarness(
         h,
-        { model: 'claude-opus-4-7', effort: 'max', workDir: '/work', sdkSessionId: 'sdk-1' }, // 会话当前档 max
+        { model: 'claude-opus-4-7', effort: 'max', workDir: '/work', sdkSessionId: 'sdk-1' },
         {
-          sessionAlive: false, // 冷 resume(非复用)
+          sessionAlive: false,
           availableModels: [
             {
               id: 'claude-opus-4-7',
@@ -2598,7 +2425,6 @@ describe('MakerScheduleRunner model selection', () => {
       await fireToCompletion(
         harness,
         h,
-        // follow-effort(留空)+ 换到只到 xhigh 的模型。
         baseSchedule({
           model: 'claude-opus-4-8',
           effort: undefined,
@@ -2609,7 +2435,6 @@ describe('MakerScheduleRunner model selection', () => {
       expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
         model: 'claude-opus-4-8', effort: 'xhigh',
       }));
-      // 初始化已经应用 xhigh；后续幂等同步失败不把持久化档位变回未知。
       expect(h.setEffort).toHaveBeenCalledWith('xhigh');
       expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
         expect.anything(),
@@ -2620,8 +2445,6 @@ describe('MakerScheduleRunner model selection', () => {
     });
 
     it('legacy session meta 无 model 时按新建任务默认解析并 setModel + 落库', async () => {
-      // 历史持续会话可能从未存过 model（meta.model undefined）。此时 rawModel=undefined →
-      // 按新建任务口径实时解析默认模型,heartbeatModelChanged=true → setModel + backfill 落库。
       const h = createSessionHarness();
       const resolveDefaultModelRoute = vi.fn(async () => ({
         model: 'claude-opus-5-5',
@@ -2641,7 +2464,6 @@ describe('MakerScheduleRunner model selection', () => {
 
       expect(opts.model).toBe('claude-opus-5-5');
       expect(h.setModel).toHaveBeenCalledWith('claude-opus-5-5');
-      // 解析出的来源与模型成对写入会话,重启后的下一次运行不会退回隐式来源。
       expect(mocks.setSessionProvider).toHaveBeenCalledWith('scheduler-session', 'anthropic');
       expect(mocks.backfillSessionMeta).toHaveBeenCalledWith(
         expect.anything(),
@@ -2686,7 +2508,7 @@ describe('MakerScheduleRunner model selection', () => {
         h2,
         baseSchedule({
           model: 'claude-opus-4-7',
-          effort: 'high', // 与 meta.effort 相同
+          effort: 'high',
           targetSessionId: 'scheduler-session',
         }),
       );
@@ -2694,11 +2516,6 @@ describe('MakerScheduleRunner model selection', () => {
     });
   });
 
-  // ── per-session 来源(供应商)注入 ──────────────────────────────────────────
-  // 不变量(镜像 model,但更简单——provider 走独立内存 store,与 session 是否复用无关):
-  //   - 留空 + 非 heartbeat Claude → 按当前连接来源物化真实路由，避免凭证 fallback。
-  //   - 留空 + heartbeat → hydrate 绑定会话的 provider_id(只在内存无条目时写,不覆盖)。
-  //   - 显式设置 → setSessionProvider 覆盖 + backfill 落 sessions.provider_id。
   describe('provider (来源) 注入', () => {
     it('cold Pi heartbeat verifies the target window before resuming native history', async () => {
       mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'byom-a' });
@@ -3393,8 +3210,6 @@ describe('MakerScheduleRunner model selection', () => {
     });
   });
 
-// User decision 2026-11-16 / unit: previous model tests only covered saved snapshots.
-// Minimum failure: opt-in review with an old persistent task after the buddy changes model.
 describe('Bot project schedule model inheritance', () => {
   const review = (overrides: Partial<Schedule> = {}) => baseSchedule({ source: 'project',
     projectConfigId: 'teammate-memory-review', model: undefined, ...overrides });
@@ -3436,7 +3251,6 @@ describe('Bot project schedule model inheritance', () => {
     }), undefined, expect.any(Function));
   });
 
-  // An ordinary project may use the same ID. Missing project files must keep its old defaults.
   it('does not read buddy model metadata for an ordinary project with the same config ID', async () => {
     const follows = vi.fn(async () => { throw new Error('project config was removed'); });
     const primaryModel = vi.fn(async () => { throw new Error('not a buddy'); });

@@ -3,14 +3,12 @@ import type { PluginEnabledDayMarks } from './operations.js';
 
 const MAX_KEYS = 4096;
 
-/** Store only ACK fingerprints for the newest observed day, never pending reports. */
 export function createPluginEnabledDayMarks(filePath: string): PluginEnabledDayMarks {
   const defaults = { day: '', keys: [] as string[] };
   const store = createOverrideSettingsFile({
     filePath: () => filePath,
     defaults,
     label: 'plugin usage daily acknowledgements',
-    // Neither fingerprints nor owner paths belong in diagnostic output.
     log: { info() {}, warn() {} },
     preserveUnreadableFile: true,
     normalize(raw) {

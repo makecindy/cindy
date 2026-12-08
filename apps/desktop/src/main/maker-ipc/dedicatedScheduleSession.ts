@@ -25,11 +25,8 @@ import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-g
 export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
 export interface DedicatedScheduleSessionPorts {
-  /** Capture current owner/profile-hold fence; returned guard throws when stale. */
   captureOwner(): () => void;
-  /** Optional host-level check (e.g. TaskAction / plugin invocation still current). */
   assertActionCurrent?: () => Promise<void> | void;
-  /** Optional host-specific admissibility check on the source task. */
   assertSourceAllowed?: (
     row: DedicatedScheduleSessionSourceRow,
     botRole: string | null,
@@ -42,7 +39,6 @@ export interface DedicatedScheduleSessionPorts {
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
-  /** Optional Smart Routing starter: resolves `request.modelGroup` and binds it when committed. */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
@@ -58,17 +54,6 @@ function isSamePathOrUnder(a: string, b: string): boolean {
   return na === nb || na.startsWith(nb + path.sep);
 }
 
-/**
- * Shared Electron-free provisioner for `schedule_create({ dedicatedSession })`.
- *
- * Opens a durable Cindy session row inheriting project placement, working directory,
- * default execution route, and `permissionMode` (clamped via `permissionModeOrAsk`,
- * never escalating) from `sourceSessionId`, plus an isolated managed worktree when
- * requested — with zero LLM turns and zero agent process startup.
- *
- * Desktop (`mcp-providers.ts`) and Node Host (`apps/host/src/main.ts`) both wire
- * this single implementation.
- */
 export function createDedicatedScheduleSessionProvisioner(
   ports: DedicatedScheduleSessionPorts,
 ): (request: DedicatedScheduleSessionRequest) => Promise<ProvisionedDedicatedScheduleSession> {
@@ -159,8 +144,6 @@ export function createDedicatedScheduleSessionProvisioner(
     const effectiveDispatcherId =
       explicitWorkingDir !== undefined ? undefined : sourceRow.id;
 
-    // Without a dedicated worktree, never pin the new session inside the source
-    // task's managed worktree (it would disappear when the source task archives).
     if (useWorktreeMode === false && !explicitWorkingDir && resolvedWorkingDir) {
       const own = ports.worktree.getForSession(sourceRow.id);
       if (own && isSamePathOrUnder(resolvedWorkingDir, own.path)) {

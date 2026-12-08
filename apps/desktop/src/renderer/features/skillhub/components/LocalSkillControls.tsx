@@ -11,7 +11,6 @@ import { refresh } from '../hooks/useSkillhub';
 import { showUninstallCleanup } from '../lib/uninstallCleanupNotifications';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
-/** Local management for Skill details, independent of cloud ownership. */
 export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
   skill: SkillhubSkill;
   disabled?: boolean;
@@ -85,7 +84,6 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
   return (
     <div className="flex shrink-0 items-center gap-2" onClick={(event) => event.stopPropagation()}>
       <Tip text={`${target?.displayPath(skill.absolutePath) ?? skill.absolutePath}\n${t(skill.managedByPlugin ? 'skillhub.management.managedByPlugin' : 'skillhub.management.activationHint')}`}>
-        {/* Keep Tooltip's open/closed data-state off the Switch's checked/unchecked root. */}
         <span className="inline-flex">
           <Switch checked={enabled} disabled={busy || disabled || skill.managedByPlugin}
             aria-label={t('skillhub.management.enabledLabel', { name: skill.name })}

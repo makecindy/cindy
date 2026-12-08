@@ -20,10 +20,6 @@ export interface SessionActivityReaderDeps {
   isTurnRunning?(sessionId: string): Promise<boolean> | boolean;
 }
 
-/**
- * Build a canonical reader from the existing live and durable authorities.
- * This is a projection only: it never persists or owns another status copy.
- */
 export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
   return async (sessionId: string): Promise<SessionActivitySnapshot> => {
     const live = deps.getLiveSnapshot(sessionId);
