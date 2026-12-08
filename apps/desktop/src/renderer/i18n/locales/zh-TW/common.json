@@ -26297,6 +26297,7 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "重新整理餘額",
     "managementUnavailable": "此視窗暫不支援管理訂閱帳號。",
     "pluginLoginTimeout": "登入逾時，請重新登入。",
     "pluginLoginBusy": "正在登入，請等候本次登入結束。",

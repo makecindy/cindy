@@ -26297,6 +26297,7 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "刷新余量",
     "managementUnavailable": "此窗口暂不支持管理订阅账号。",
     "pluginLoginTimeout": "登录超时，请重新登录。",
     "pluginLoginBusy": "正在登录，请等待本次登录结束。",
