@@ -412,4 +412,60 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       'must stay in worktree',
     );
   });
+
+  it('persists and forwards resource mentions for recoverable remote first messages', async () => {
+    const mentions = [
+      { type: 'file' as const, name: 'README.md', path: '/repo/README.md' },
+      { type: 'dir' as const, name: 'src', path: '/repo/src' },
+    ];
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-mentions-1',
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+      permissionMode: 'default',
+    };
+
+    previewRemoteCreation(
+      {
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        remoteSessionId: 'sess-mentions-1',
+        workDir: '/repo',
+        createArgs,
+        nowIso: '2026-12-09T00:00:00.000Z',
+        logTag: 'test',
+        mentions,
+      },
+      'Mention task',
+      {
+        clientId: 'm-mentions-1',
+        role: 'user',
+        content: 'check these files',
+        isStreaming: false,
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    );
+
+    const saved = getPendingRemoteCreation('sess-mentions-1');
+    expect(saved?.firstMessage.mentions).toEqual(mentions);
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:create-session') {
+        return { sessionId: 'sess-mentions-1', workDir: '/repo' };
+      }
+      return undefined;
+    });
+    (window.electronAPI as unknown as Record<string, unknown>).deviceLink = { invoke };
+
+    const dispatchedMentions: unknown[] = [];
+    await resumePersistedRemoteCreation(saved!, async ({ firstMessage }) => {
+      dispatchedMentions.push(firstMessage.mentions);
+      return true;
+    });
+    expect(dispatchedMentions).toEqual([mentions]);
+  });
 });

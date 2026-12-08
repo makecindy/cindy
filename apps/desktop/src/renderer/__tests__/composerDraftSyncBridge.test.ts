@@ -870,4 +870,85 @@ describe('composerDraftSyncBridge', () => {
     });
     expect(activeText.get(key)).toBeNull();
   });
+
+  it('migrates legacy remote-session drafts to their owning device and keeps local/remote revisions independent', async () => {
+    writePersistedComposerDraft(
+      `${currentOwnerPrefix()}remote-sess-legacy`,
+      plainTextToComposerDocument('legacy remote draft'),
+    );
+    writePersistedComposerDraft(
+      `${currentOwnerPrefix()}local-sess-legacy`,
+      plainTextToComposerDocument('legacy local draft'),
+    );
+    localList.mockResolvedValue({
+      drafts: [
+        {
+          sessionKey: 'remote-sess-legacy',
+          text: 'stale local copy',
+          attachments: [],
+          revision: 100,
+          updatedAt: 5000,
+        },
+      ],
+    });
+
+    const syncedToRemote: Array<{ sessionKey: string; text?: string }> = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; sessionKey: string; text?: string };
+        if (mut.op === 'setText') {
+          syncedToRemote.push({ sessionKey: mut.sessionKey, text: mut.text });
+          return {
+            applied: true,
+            revision: 1,
+            draft: {
+              sessionKey: mut.sessionKey,
+              text: mut.text ?? '',
+              attachments: [],
+              revision: 1,
+              updatedAt: 6000,
+            },
+          };
+        }
+      }
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey: 'remote-sess-legacy',
+          revision: 2,
+          draft: {
+            sessionKey: 'remote-sess-legacy',
+            text: 'updated on remote',
+            attachments: [],
+            revision: 2,
+            updatedAt: 7000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    const importCalls = localMutate.mock.calls.filter(
+      ([mut]) => (mut as { op: string }).op === 'importLegacy',
+    );
+    expect(importCalls).toHaveLength(1);
+    const importedKeys = (
+      (importCalls[0]?.[0] as { entries: Array<{ sessionKey: string }> }).entries
+    ).map((entry) => entry.sessionKey);
+    expect(importedKeys).toEqual(['local-sess-legacy']);
+    expect(readPersistedComposerDrafts(currentOwnerPrefix())).toEqual([]);
+    expect(composerDocumentToPlainText(activeText.get('remote-sess-legacy') ?? null)).toBe(
+      'legacy remote draft',
+    );
+
+    await bridge.syncRemoteDraft('mac-mini', 'remote-sess-legacy');
+    expect(syncedToRemote).toEqual([
+      { sessionKey: 'remote-sess-legacy', text: 'legacy remote draft' },
+    ]);
+    expect(composerDocumentToPlainText(activeText.get('remote-sess-legacy') ?? null)).toBe(
+      'updated on remote',
+    );
+  });
 });

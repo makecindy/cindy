@@ -9,7 +9,7 @@ import {
   precreateRemoteDraftWorktree,
 } from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import type { AttachedFile } from '@/lib/fileTypes';
+import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -60,6 +60,7 @@ export interface RemoteSessionHandoffParams {
   logTag: string;
   markFirstSend?: boolean;
   worktree?: DesktopRemoteOutboxWorktreeIntent;
+  mentions?: MentionedResource[];
 }
 
 export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void {
@@ -106,6 +107,7 @@ export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: stri
       effort: p.createArgs.effort ?? undefined,
       workingDir: p.workDir ?? p.createArgs.workingDir,
       attachments: toOutboxAttachments(files),
+      ...(p.mentions?.length ? { mentions: p.mentions } : {}),
       ...(message.quotesEncoded ? { quotesEncoded: true } : {}),
       ...(message.agentReferences?.length ? { agentReferences: message.agentReferences } : {}),
       ...(message.pastedTextRanges?.length ? { pastedTextRanges: message.pastedTextRanges } : {}),
@@ -289,6 +291,9 @@ export async function resumePersistedRemoteCreation(
       nowIso,
       logTag: 'resumed remote outbox creation',
       ...(record.worktree ? { worktree: record.worktree } : {}),
+      ...(record.firstMessage.mentions?.length
+        ? { mentions: record.firstMessage.mentions as MentionedResource[] }
+        : {}),
     },
     record.title || null,
     message,
