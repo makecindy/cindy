@@ -148,23 +148,23 @@ function useCredentialConsent(shareId: string) {
   const command: Window['electronAPI']['providerShare']['command'] = (value) =>
     (source.current?.command ?? window.electronAPI.providerShare.command)(value);
   useEffect(() => {
-    const currentRevision = ++revision.current;
     savingRef.current = false;
     setSkip(null);
     setSaving(false);
-    const refresh = (fallbackOnError: boolean) => {
+    const refresh = () => {
+      const currentRevision = ++revision.current;
       void command({ action: 'get-credential-consent', shareId })
         .then((view) => {
-          if (revision.current === currentRevision && !savingRef.current) setSkip(view.skip === true);
+          if (revision.current === currentRevision) setSkip(view.skip === true);
         })
         .catch(() => {
-          if (fallbackOnError && revision.current === currentRevision && !savingRef.current) setSkip(false);
+          if (revision.current === currentRevision) setSkip((previous) => previous ?? false);
         });
     };
-    refresh(true);
+    refresh();
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'hidden' || savingRef.current) return;
-      refresh(false);
+      refresh();
     };
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
@@ -175,7 +175,7 @@ function useCredentialConsent(shareId: string) {
     };
   }, [shareId]);
   const update = (next: boolean) => {
-    const currentRevision = revision.current;
+    const currentRevision = ++revision.current;
     savingRef.current = true;
     setSaving(true);
     void command({ action: 'set-credential-consent', shareId, skip: next })
