@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, symlink, rm, realpath, truncate, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, rm, truncate, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPluginAssets } from '../pluginAssets.js';
@@ -94,7 +94,7 @@ describe('MCP App local protocol isolation', () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
   it('serves only bounded files from a declared directory to its current resource frame', async () => {
-    const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'view-assets-'));
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-assets-'));
     try {
       await mkdir(path.join(dir, 'web'));
       await writeFile(path.join(dir, 'web', 'data.json'), '[1]');
@@ -158,8 +158,31 @@ describe('MCP App local protocol isolation', () => {
       expect((await read('data.json')).status).toBe(404);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
+  it('serves assets through a linked installation prefix and rejects linked package and asset roots', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-asset-roots-'));
+    try {
+      const installed = path.join(dir, 'installed');
+      const prefix = path.join(dir, 'alias');
+      const plugin = path.join(installed, 'plugin');
+      const web = path.join(plugin, 'web');
+      await mkdir(web, { recursive: true });
+      await writeFile(path.join(web, 'data.json'), '[42]');
+      await symlink(installed, prefix, 'junction');
+      await symlink(plugin, path.join(installed, 'linked-plugin'), 'junction');
+      await symlink(web, path.join(plugin, 'linked-web'), 'junction');
+      const read = (packageName: string, root: string) => {
+        const assets = createPluginAssets(path.join(prefix, packageName), root, root + '/page.html', 0, async () => {});
+        return assets.read('data.json', new Request('cindy-mcp-app://test-view/__cindy/assets/data.json'));
+      };
+      const response = await read('plugin', 'web');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([42]);
+      expect((await read('linked-plugin', 'web')).status).toBe(404);
+      expect((await read('plugin', 'linked-web')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
   it('reads the exact asset name after decoding each URL segment once', async () => {
-    const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'view-asset-names-'));
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-asset-names-'));
     try {
       const folder = '目录 一';
       const nested = path.join(dir, 'web', folder);

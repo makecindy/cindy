@@ -28,7 +28,9 @@ function decodeAssetPath(pathname: string): string | undefined {
 }
 
 export function createPluginAssets(directory: string, root: string, entry: string, htmlBytes: number, assertCurrent: () => Promise<void>) {
-  const absoluteRoot = path.join(directory, root);
+  const installParent = path.dirname(directory);
+  const packageRoot = path.basename(directory) + '/' + root;
+  const expectedRoot = realpath(installParent).then(parent => path.join(parent, packageRoot), () => undefined);
   let used = htmlBytes;
   let generation = 0;
   return {
@@ -44,13 +46,16 @@ export function createPluginAssets(directory: string, root: string, entry: strin
         const type = mime.get(path.extname(relative).toLowerCase());
         if (!type) return new Response(null, { status: 404 });
         await assertCurrent();
-        const file = await resolveGhostContentPath(directory, root + '/' + relative, { expect: 'file', label: 'plugin asset' });
-        if (path.relative(absoluteRoot, await realpath(absoluteRoot)) !== '') return new Response(null, { status: 404 });
+        const anchor = await expectedRoot;
+        if (!anchor) return new Response(null, { status: 404 });
+        const file = await resolveGhostContentPath(installParent, packageRoot + '/' + relative, { expect: 'file', label: 'plugin asset' });
+        const realRoot = await realpath(path.join(directory, root));
+        if (path.relative(anchor, realRoot) !== '') return new Response(null, { status: 404 });
         const size = (await lstat(file)).size;
         if (size > MAX_FILE_BYTES || size > MAX_PAGE_BYTES - used) return new Response('MCP_APP_ASSET_TOO_LARGE', { status: 413 });
         used += size;
         reserved = size;
-        const bytes = await readBoundedFileNoFollow(file, size, { containWithin: absoluteRoot, rejectHardLinks: true, nonBlocking: true });
+        const bytes = await readBoundedFileNoFollow(file, size, { containWithin: realRoot, rejectHardLinks: true, nonBlocking: true });
         await assertCurrent();
         if (!bytes || bytes.length !== size || generation !== started || request.signal.aborted) return new Response(null, { status: 404 });
         const response = new Response(new Uint8Array(bytes), {
