@@ -79,6 +79,24 @@ export function isBotGroupMessageEditable(
     && !message.maskAttribution;
 }
 
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => deepEqualJson(item, b[index]));
+  }
+  if (typeof a === 'object') {
+    const aObj = a as Record<string, unknown>;
+    const bObj = b as Record<string, unknown>;
+    const aKeys = Object.keys(aObj).filter(key => aObj[key] !== undefined);
+    const bKeys = Object.keys(bObj).filter(key => bObj[key] !== undefined);
+    if (aKeys.length !== bKeys.length) return false;
+    return aKeys.every(key => Object.prototype.hasOwnProperty.call(bObj, key) && deepEqualJson(aObj[key], bObj[key]));
+  }
+  return false;
+}
+
 export function buildEditedBotGroupContent(
   originalBlocks: readonly BotGroupRawContentBlock[],
   nextText: string,
@@ -115,7 +133,7 @@ export function buildEditedBotGroupContent(
     .trim();
   const unchanged = originalText === trimmed
     && originalBlocks.length === nextBlocks.length
-    && JSON.stringify(originalBlocks) === JSON.stringify(nextBlocks);
+    && deepEqualJson(originalBlocks, nextBlocks);
   return { ok: true, content: nextBlocks, unchanged };
 }
 

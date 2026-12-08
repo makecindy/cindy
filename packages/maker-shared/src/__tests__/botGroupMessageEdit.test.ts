@@ -69,6 +69,14 @@ describe('botGroupMessageEdit', () => {
       unchanged: true,
       content: original,
     });
+
+    const reorderedKeys = [quoteCard, { text: 'old text', type: 'text' }, media];
+    const unchangedReordered = buildEditedBotGroupContent(reorderedKeys, 'old text');
+    expect(unchangedReordered).toEqual({
+      ok: true,
+      unchanged: true,
+      content: [quoteCard, { type: 'text', text: 'old text' }, media],
+    });
   });
 
   it('rejects empty text-only edits, oversized text, and non-editable structured blocks', () => {
