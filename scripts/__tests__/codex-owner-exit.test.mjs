@@ -24,7 +24,7 @@ const fakeCodex = `
   console.log(JSON.stringify({ codex: process.pid, tool: tool.pid }));
 `;
 
-function startOwner(cwd, stdin) {
+function startOwner(cwd, stdin, keepAlive = false) {
   const owner = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import { getCodexOwnerGuard, spawnOwnedCodex } from ${JSON.stringify(runner.href)};
     const child = spawnOwnedCodex(process.execPath, [
@@ -40,9 +40,11 @@ function startOwner(cwd, stdin) {
     child.stdio[3].on('data', onGuardReady);
     child.stderr.pipe(process.stderr, { end: false });
     if (child.stdin) process.stdin.pipe(child.stdin);
+    if (${keepAlive}) process.stdin.resume();
     child.on('exit', (code, signal) => {
       process.exitCode = code ?? (signal ? 1 : 0);
-      process.stdin.destroy();
+      if (${keepAlive}) console.log('codex exited');
+      else process.stdin.destroy();
     });
   `], {
     cwd,
@@ -55,23 +57,32 @@ function startOwner(cwd, stdin) {
 
 const readProcess = promisify(execFile);
 
-async function running(pid) {
+async function processState(pid) {
   try {
     const { stdout } = await readProcess('/bin/ps', ['-p', String(pid), '-o', 'stat=']);
-    return Boolean(stdout.trim()) && !stdout.trim().startsWith('Z');
+    return stdout.trim();
   } catch (error) {
-    if (error.code === 1 && !error.stdout.trim()) return false;
+    if (error.code === 1 && !error.stdout.trim()) return '';
     throw error;
   }
 }
 
-async function waitForExit(pid) {
+async function running(pid) {
+  const state = await processState(pid);
+  return Boolean(state) && !state.startsWith('Z');
+}
+
+async function waitForProcess(condition, description) {
   for (let attempt = 0; attempt < 100; attempt++) {
-    if (!await running(pid)) return;
-    // real-wait: The OS reaps a reparented process asynchronously, outside the test runner.
+    if (await condition()) return;
+    // real-wait: The OS changes process state asynchronously, outside the test runner.
     await delay(20);
   }
-  assert.fail(`Owned process ${pid} remained running after its owner died`);
+  assert.fail(description);
+}
+
+function waitForExit(pid) {
+  return waitForProcess(async () => !await running(pid), `Owned process ${pid} remained running`);
 }
 
 test('owner death reaps only its Codex group, while a live owner still supports stdio and graceful exit', {
@@ -113,6 +124,58 @@ test('owner death reaps only its Codex group, while a live owner still supports 
       if (group && await running(group.codex)) {
         try { process.kill(-group.codex, 'SIGKILL'); } catch {}
       }
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Codex root exit reaps remaining tools while the host is still alive', {
+  skip: !posixGuard, timeout: 10_000,
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cindy-codex-root-exit-'));
+  const host = startOwner(root, 'ignore', true);
+  let group;
+  try {
+    const guard = Number((await host.lines.next()).value);
+    group = JSON.parse((await host.lines.next()).value);
+    assert.ok(await running(group.tool));
+    process.kill(group.codex, 'SIGKILL');
+    assert.equal((await host.lines.next()).value, 'codex exited');
+    await Promise.all([waitForExit(group.tool), waitForExit(guard)]);
+    assert.ok(await running(host.owner.pid));
+  } finally {
+    host.owner.kill('SIGKILL');
+    await host.closed;
+    if (group && await running(group.tool)) {
+      try { process.kill(-group.codex, 'SIGKILL'); } catch {}
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('host death reaps the group if Codex exits before the host can observe it', {
+  skip: !posixGuard, timeout: 10_000,
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cindy-codex-unobserved-exit-'));
+  const host = startOwner(root, 'ignore', true);
+  let group;
+  try {
+    const guard = Number((await host.lines.next()).value);
+    group = JSON.parse((await host.lines.next()).value);
+    assert.equal(host.owner.kill('SIGSTOP'), true);
+    await waitForProcess(async () => (await processState(host.owner.pid)).startsWith('T'), 'Fixture host did not stop');
+    process.kill(group.codex, 'SIGKILL');
+    await waitForExit(group.codex);
+    assert.ok(await running(group.tool));
+    assert.ok(await running(guard));
+    host.owner.kill('SIGKILL');
+    assert.deepEqual(await host.closed, [null, 'SIGKILL']);
+    await Promise.all([waitForExit(group.tool), waitForExit(guard)]);
+  } finally {
+    if (host.owner.exitCode === null && host.owner.signalCode === null) host.owner.kill('SIGKILL');
+    await host.closed;
+    if (group && await running(group.tool)) {
+      try { process.kill(-group.codex, 'SIGKILL'); } catch {}
     }
     await rm(root, { recursive: true, force: true });
   }

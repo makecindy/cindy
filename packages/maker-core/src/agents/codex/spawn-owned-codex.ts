@@ -14,9 +14,8 @@ import type { Duplex, Readable, Writable } from 'node:stream';
 const WATCH_OWNER_AND_EXEC = `
 set +m
 (
-  if ! IFS= read -r owner_finished <&3; then
-    command kill -KILL 0
-  fi
+  IFS= read -r owner_finished <&3
+  command kill -KILL 0
 ) </dev/null >/dev/null 2>&1 &
 printf '%s\\n' "$!" >&3
 exec "$@" 3<&-
@@ -60,6 +59,6 @@ export function spawnOwnedCodex(binary: string, args: string[], options: SpawnOp
     if (Number.isSafeInteger(pid) && pid > 1 && pid !== child.pid) guard.pid = pid;
     handshake.close();
   });
-  child.once('exit', () => ownerChannel.end('done\n'));
+  child.once('exit', () => ownerChannel.end());
   return child;
 }
