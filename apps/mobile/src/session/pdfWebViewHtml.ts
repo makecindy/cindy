@@ -1,22 +1,32 @@
 import {
-  MOBILE_PDF_JS,
-  MOBILE_PDF_CSS,
-  MOBILE_PDF_BINARY_ASSETS,
-} from "./documentPreviewAssets.generated";
+  getCachedPdfRuntime,
+  type MobilePdfRuntime,
+} from "./webviewRuntimeAssets";
+
+const EMPTY_PDF_RUNTIME: MobilePdfRuntime = {
+  js: "",
+  css: "",
+  binaryAssets: {},
+};
 
 const scriptValue = (value: unknown) =>
   JSON.stringify(value).replace(/</g, "\\u003c");
 
+const READABLE_STREAM_ASYNC_ITERATOR_POLYFILL =
+  "if(typeof ReadableStream!=='undefined'&&typeof Symbol!=='undefined'&&Symbol.asyncIterator&&!ReadableStream.prototype[Symbol.asyncIterator]){const __cindyReadableStreamValues=function(options){const reader=this.getReader();return(async function*(){let finished=false;try{while(true){const{done,value}=await reader.read();if(done){finished=true;return;}yield value;}}finally{if(!finished&&!(options&&options.preventCancel)){try{await reader.cancel();}catch{}}reader.releaseLock();}})();};if(!ReadableStream.prototype.values){Object.defineProperty(ReadableStream.prototype,'values',{configurable:true,writable:true,value:__cindyReadableStreamValues});}Object.defineProperty(ReadableStream.prototype,Symbol.asyncIterator,{configurable:true,writable:true,value:ReadableStream.prototype.values});}";
+
 export function buildPdfWebViewHtml(
   base64: string,
   colors: { surface: string; textPrimary: string },
+  runtime: MobilePdfRuntime = getCachedPdfRuntime() ?? EMPTY_PDF_RUNTIME,
 ): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; worker-src blob:"><style>${MOBILE_PDF_CSS}
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; worker-src blob:"><style>${runtime.css}
 html,body{margin:0;background:${colors.surface};color:${colors.textPrimary}}#pages{padding:12px;box-sizing:border-box;touch-action:pan-x pan-y}.page{position:relative;margin:0 auto 12px;background:white;box-shadow:0 1px 3px #0002}.page canvas{display:block;width:100%;height:100%}.textLayer{position:absolute;inset:0;overflow:clip;line-height:1;opacity:1}.textLayer :is(span,br){color:transparent;position:absolute;white-space:pre;transform-origin:0 0;cursor:text}.textLayer ::selection{background:Highlight;color:transparent}.hit{background:Highlight!important}
-</style></head><body><main id="pages"></main><script>${MOBILE_PDF_JS.replace(/<\/script/gi, "<\\/script")}
+</style></head><body><main id="pages"></main><script>${READABLE_STREAM_ASYNC_ITERATOR_POLYFILL}
+${runtime.js.replace(/<\/script/gi, "<\\/script")}
 const send=(value)=>window.ReactNativeWebView?.postMessage(JSON.stringify(value));
 const decode=(value)=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
-const assets=${scriptValue(MOBILE_PDF_BINARY_ASSETS)};
+const assets=${scriptValue(runtime.binaryAssets)};
 class LocalBinaryDataFactory{async fetch({kind,filename}){const value=assets[kind]?.[filename];if(!value)throw new Error('Missing bundled PDF resource');return decode(value);}}
 let pdf,task,passwordReply,zoom=1,current=1,generation=0,searchGeneration=0;
 const MIN_ZOOM=1,MAX_ZOOM=5,DOUBLE_TAP_ZOOM=2.5;

@@ -2,16 +2,27 @@ import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 
 import { lightColors } from '@/theme/tokens';
 import { i18n } from '@/i18n';
-import { MOBILE_MERMAID_JS } from '@/session/richContentAssets.generated';
+import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 export { MOBILE_MERMAID_VERSION } from '@/session/richContentAssets.generated';
 
 const MERMAID_LOCAL_TIMEOUT_MS = 1000;
 
+let cachedMermaidSource: string | undefined;
 let serializedMermaidRuntime: string | undefined;
+
+function serializeMermaidRuntime(runtimeJs: string): string {
+  if (cachedMermaidSource === runtimeJs && serializedMermaidRuntime !== undefined) {
+    return serializedMermaidRuntime;
+  }
+  cachedMermaidSource = runtimeJs;
+  serializedMermaidRuntime = serializeForScript(runtimeJs);
+  return serializedMermaidRuntime;
+}
 
 export function buildMermaidLoaderJs(
   onReadyJs: string,
   onErrorJs = '',
+  mermaidJs: string | null = getCachedMermaidRuntime(),
 ): string {
   return `
     (function () {
@@ -25,7 +36,7 @@ export function buildMermaidLoaderJs(
       }
       try {
         var script = document.createElement('script');
-        script.textContent = ${serializedMermaidRuntime ??= serializeForScript(MOBILE_MERMAID_JS)};
+        script.textContent = ${serializeMermaidRuntime(mermaidJs ?? '')};
         document.head.appendChild(script);
         if (!window.mermaid) { fail(); return; }
         try { ${onReadyJs} } catch (error) { fail(); return; }
@@ -47,6 +58,7 @@ export interface MermaidWebViewColors {
   deferSource?: boolean;
   zoomable?: boolean;
   preview?: boolean;
+  mermaidJs?: string;
 }
 
 export function buildMermaidWebViewHtml(
@@ -245,7 +257,7 @@ export function buildMermaidWebViewHtml(
     // 执行失败停留在首屏源码,不产生空白页。
     (function () {
       if (!source.trim()) { ${exhaustFallback} return; }
-      ${buildMermaidLoaderJs('renderMermaid();', exhaustFallback)}
+      ${buildMermaidLoaderJs('renderMermaid();', exhaustFallback, theme.mermaidJs)}
     })();
   </script>
 </body>

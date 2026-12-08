@@ -124,12 +124,13 @@ let ConversationShareSvg: typeof import("@/session/ConversationShareSvg").Conver
 const require = createRequire(import.meta.url);
 const oldJpg = require.extensions[".jpg"];
 const oldPng = require.extensions[".png"];
+const oldWebp = require.extensions[".webp"];
 const nodeModule = Module as unknown as {
   _resolveFilename(request: string, ...args: unknown[]): string;
 };
 const resolveFilename = nodeModule._resolveFilename;
 beforeAll(async () => {
-  require.extensions[".jpg"] = require.extensions[".png"] = (module, file) => {
+  require.extensions[".jpg"] = require.extensions[".png"] = require.extensions[".webp"] = (module, file) => {
     module.exports = file;
   };
   nodeModule._resolveFilename = function (request, ...args) {
@@ -150,6 +151,8 @@ afterAll(() => {
   else delete require.extensions[".jpg"];
   if (oldPng) require.extensions[".png"] = oldPng;
   else delete require.extensions[".png"];
+  if (oldWebp) require.extensions[".webp"] = oldWebp;
+  else delete require.extensions[".webp"];
 });
 
 const good = "data:image/png;base64,Z29vZA==";

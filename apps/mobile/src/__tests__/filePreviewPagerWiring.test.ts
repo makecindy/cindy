@@ -65,7 +65,7 @@ describe('remote file preview pager wiring', () => {
     expect(reader).toContain('key={`${uri}:${retry}`}');
     expect(reader).toContain('source={{ html }}');
     const document = reader.slice(reader.indexOf('const html = useMemo('), reader.indexOf('const command ='));
-    expect(document).toContain('[base64, colors.surface, colors.textPrimary]');
+    expect(document).toContain('[base64, pdfRuntime, colors.surface, colors.textPrimary]');
     expect(document).not.toMatch(/\b(?:status|zoom|page)\b/);
   });
 

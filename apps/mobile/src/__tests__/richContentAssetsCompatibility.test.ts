@@ -3,7 +3,9 @@ import { createRequire } from 'node:module';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
-import { MOBILE_MERMAID_JS } from '@/session/richContentAssets.generated';
+import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
+
+const MOBILE_MERMAID_JS = getCachedMermaidRuntime() ?? '';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 

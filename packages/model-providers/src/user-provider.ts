@@ -1,6 +1,7 @@
 import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
-import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerWireProtocolForApi, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
+import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import { nativeModelAgents } from './modelProtocol.js';
 import { isMimoTokenPlanProvider } from './mimoPresentation.js';
 import { resolveCatalogModelNativeApi, resolveModelNativeApi } from './modelRegistry.js';
@@ -313,11 +314,7 @@ function toCatalogModel(
   return effortsDeclared ? projected : { ...projected, effortsUnknown: true };
 }
 
-export function defaultWireProtocol(agent: AgentKind): ProviderWireProtocol {
-  if (agent === "claude-code") return "anthropic-messages";
-  if (agent === "pi") return "openai-chat";
-  return "openai-responses";
-}
+export { defaultWireProtocol };
 
 function toRouting(
   agent: AgentKind,

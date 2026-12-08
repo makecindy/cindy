@@ -8,7 +8,7 @@ import {
   providerShareFavoriteWireKey,
   type ProviderShareFavoriteSource,
 } from '@cindy/device-link';
-import { resolveStoredModelEntry } from '@cindy/model-providers';
+import { resolveStoredModelEntry } from '@cindy/model-providers/unified-selection';
 import {
   __flushForTest as flushRemoteAgentModelMemory,
   __resetForTest as resetRemoteAgentModelMemory,

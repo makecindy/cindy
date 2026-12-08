@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
+const avatarData = 'data:image/png;base64,' + readFileSync(new URL('../../../src/renderer/assets/bot-presets/cindy.png', import.meta.url)).toString('base64');
 const identifiers = {'cc-agent.sidebar.filter.taskInfo': JSON.stringify({version: 4, fields: ['time', 'harness', 'project', 'teammate']})};
 export default {
   name:'project-icon-list',entry:'./fixture.tsx',viewport:{width:360,height:420},

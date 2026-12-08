@@ -1,10 +1,14 @@
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Image, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, View } from 'react-native';
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { Directory, File, Paths } from 'expo-file-system';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { buildMermaidWebViewHtml } from '@/session/mermaidWebViewHtml';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
+import {
+  getCachedMermaidRuntime,
+  loadMermaidRuntime,
+} from '@/session/webviewRuntimeAssets';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 
@@ -61,6 +65,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     ? snapshot?.runtime === runtime && snapshot?.key === cacheKey ? snapshot.uri : cachedPreview
       : undefined;
   const mountWebView = useDeferredRichContent(active && !preview && (!previewEnabled || width > 0), cacheKey, previewEnabled);
+  const cachedMermaid = getCachedMermaidRuntime();
+  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(null);
+  const [runtimeFailed, setRuntimeFailed] = useState(false);
+  const mermaidJs = cachedMermaid ?? loadedMermaid;
   const currentKeyRef = useRef(cacheKey);
   currentKeyRef.current = active ? cacheKey : '';
   const webViewRef = useRef<WebView | null>(null);
@@ -68,9 +76,37 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const exportSeqRef = useRef(0);
 
   useEffect(() => {
-    if (!mountWebView) return undefined;
+    if (!mountWebView) return;
+    const cached = getCachedMermaidRuntime();
+    if (cached !== null) {
+      setRuntimeFailed(false);
+      setLoadedMermaid(cached);
+      return;
+    }
+    let cancelled = false;
+    setRuntimeFailed(false);
+    void loadMermaidRuntime()
+      .then((runtimeJs) => {
+        if (!cancelled) {
+          setRuntimeFailed(false);
+          setLoadedMermaid(runtimeJs);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRuntimeFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mountWebView, active, source]);
+
+  const effectiveMermaidJs = mermaidJs ?? (runtimeFailed ? '' : null);
+  const webViewReady = mountWebView && effectiveMermaidJs !== null;
+
+  useEffect(() => {
+    if (!webViewReady) return undefined;
     return registerMobileMessageWebView('mermaid');
-  }, [mountWebView]);
+  }, [webViewReady]);
 
   useImperativeHandle(ref, () => ({
       zoom(factor) {
@@ -148,7 +184,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
 
   const html = useMemo(
     () => {
-      if (!mountWebView) return '';
+      if (!webViewReady) return '';
       return buildMermaidWebViewHtml(source, {
         surfaceChip: canvas,
         textPrimary: colors.textPrimary,
@@ -158,9 +194,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         deferSource,
         zoomable,
         preview: previewEnabled && failedKey !== cacheKey,
+        mermaidJs: effectiveMermaidJs,
       });
     },
-    [mountWebView, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey],
+    [webViewReady, effectiveMermaidJs, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey],
   );
   return (
     <View
@@ -178,7 +215,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         style={styles.preview}
         onError={() => { runtime?.delete(cacheKey); setFailedKey(cacheKey); }}
       />
-      ) : mountWebView ? (
+      ) : webViewReady ? (
         <WebView
         key={cacheKey}
         automaticallyAdjustContentInsets={false}
@@ -195,6 +232,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         }}
         style={styles.webView}
       />
+      ) : mountWebView ? (
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.textSecondary} />
+        </View>
       ) : null}
     </View>
   );
@@ -235,5 +276,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surfaceChip,
     flex: 1,
     width: '100%',
+  },
+  loading: {
+    alignItems: 'center',
+    flex: 1,
+    justifyContent: 'center',
   },
 });

@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef } from 'react';
 import type { AgentKind } from '@cindy/model-providers/types';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import { normalizeCompanionModelRoute, type CompanionModelRoute } from '@cindy/maker-shared/model-route';
-import { findCatalogModel } from '@cindy/model-providers';
+import { findCatalogModel } from '@cindy/model-providers/unified-selection';
 import { buildMobileModelSections } from './providerModelSections';
 import { mobileProviderAccountTitle } from './mobileModelRowPresentation';
 import { useHostModelGroupsState } from './hostModelGroups';

@@ -2,7 +2,7 @@ import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
-import { stripCodexGatewayWirePrefix } from '@cindy/model-providers';
+import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
 import { i18n } from '@/i18n';
 import {
   remoteMoneySymbol,

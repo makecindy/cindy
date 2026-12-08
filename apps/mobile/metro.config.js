@@ -2,6 +2,9 @@ const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
+if (!config.resolver.assetExts.includes('cgz')) {
+  config.resolver.assetExts.push('cgz');
+}
 config.transformer.babelTransformerPath = require.resolve('./babel-transformer');
 const defaultGetTransformOptions = config.transformer.getTransformOptions;
 config.transformer.getTransformOptions = async (...args) => {
