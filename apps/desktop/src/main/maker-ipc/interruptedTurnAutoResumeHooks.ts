@@ -10,6 +10,8 @@ import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResu
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   autoResumeReasonForSignals,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
@@ -25,6 +27,7 @@ import {
 import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
+import type { ObserveSleepDecision } from '../sleepAware.js';
 
 type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
 
@@ -54,6 +57,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   };
   workerInputs?: { has(createOpts: object): boolean };
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
+  observeSleepDecision?: ObserveSleepDecision;
   canSwitchAccountNow?(sessionId: string): Promise<boolean>;
   saveTurnStartedAtForDeferred(sessionId: string): void;
   beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
@@ -96,7 +100,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
-  canSwitchAccountNow,
+  canSwitchAccountNow, observeSleepDecision,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
@@ -184,7 +188,15 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
       const resumeReason = autoResumeReasonForSignals(signals);
-      const acpTransientEntityNotFound = resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+      const acpTransientRebuild =
+        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON ||
+        resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
+      const acpTransientMaxAttempts =
+        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
+          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
+          : resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
+            ? ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS
+            : undefined;
       const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
         || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
@@ -193,8 +205,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         item.autoResumeInfo?.reason === signals.reason;
       const maxConsecutiveAttempts = repeatReconnect
         ? 1
-        : groupScope === null && acpTransientEntityNotFound
-          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
+        : groupScope === null && acpTransientMaxAttempts !== undefined
+          ? acpTransientMaxAttempts
           : undefined;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
         ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
@@ -212,12 +224,14 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         }
         return null;
       }
+      observeSleepDecision?.('would-not-count', { sessionId, attempt: decision.attempt });
       saveTurnStartedAtForDeferred(sessionId);
       const groupSwitch = groupSwitchesNow
         || ((groupScope === 'transient' || groupScope === 'overload') && decision.attempt > MODEL_GROUP_SAME_SOURCE_RETRIES);
       const requireRouteChange = modelGroupPolicy !== undefined
         ? groupSwitch
         : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
+      if (groupSwitch) observeSleepDecision?.('would-not-switch', { sessionId, attempt: decision.attempt });
       const scheduledDelayMs = groupSwitch ? 0 : decision.delayMs;
       log.info('interrupted-turn auto-resume scheduled', {
         sessionId,
@@ -312,7 +326,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               const sourceSwitch = fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
               if (
-                acpTransientEntityNotFound &&
+                acpTransientRebuild &&
                 !fallbackSwitched &&
                 runtimeSession &&
                 closeSessionForRebuild &&

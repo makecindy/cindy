@@ -389,7 +389,7 @@ function movedDelivery(remoteResults: Record<string, RemoteSessionHandoffResult>
   const deliveries: string[] = [];
   const invokeRemote = vi.fn(async (deviceId: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
     const { action, sessionId } = args[0] as { action?: string; sessionId: string };
-    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1 } };
+    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
     const address = `${deviceId}::${sessionId}`;
     deliveries.push(address);
     return { ok: true, result: remoteResults[address] };
@@ -450,6 +450,16 @@ describe('collab send outcome semantics', () => {
     await expect(helper.sendToSession!(request)).resolves.toEqual({
       ok: false, errorCode: 'INTERNAL', message: lookalike.message,
     });
+  });
+
+  it('rejects attachments to a moved local alias before forwarding any text', async () => {
+    const { helper, deliveries, send } = movedDelivery({});
+    mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
+    await expect(helper.sendToSession!({ targetSessionId: 'old-local', message: 'report',
+      dispatcherSessionId: 'caller', filePaths: ['report.txt'] }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deliveries).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('follows a moved local copy instead of delivering there', async () => {
@@ -577,6 +587,7 @@ describe('collab send outcome semantics', () => {
   it('maps send_to_worker images to the host imagePaths field at the collab boundary', async () => {
     const sendToWorker = vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       wakeKind: 'already-active' as const,
       targetTitle: null,

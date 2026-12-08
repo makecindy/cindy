@@ -1,3 +1,4 @@
+import { chooseAvatarFile } from '../profileEdit';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,6 +65,7 @@ const names = new Set([
   'commitDesktopRefreshCredentials',
   'initialize',
   'receiveHostAuthState',
+  'getCurrentUserId',
   'invalidateSession',
   'refresh',
   'scheduleRefresh',
@@ -152,7 +154,7 @@ return {
   clearRuntimeAuth: () => clearAuth({ preservePersistedRefreshToken: true }),
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
-  receiveHostAuthState,
+  getCurrentUserId, receiveHostAuthState,
   seedStalePerAccountState: () => {
     currentUser = { id: 'stale-a' };
     accessToken = 'stale-token-a';
@@ -2053,5 +2055,57 @@ describe('startup refresh callers sharing one saved session', () => {
     await expect(startup).resolves.toMatchObject({ isAuthenticated: true });
     expect(h.clear).not.toHaveBeenCalled();
     expect(h.saved.session.refreshToken).toBe('test-refresh');
+  });
+});
+
+describe('delegated profile avatar picker', () => {
+  async function signedInPicker() {
+    const h = setup();
+    const state = {
+      isAuthenticated: true, canEnterApp: true, dataOwnerId: 'avatar-owner', ownerGeneration: 1,
+      user: { id: 'avatar-owner' },
+    };
+    h.hostAuth(async () => state);
+    expect(await h.start()).toEqual(state);
+    expect(h.getCurrentUserId()).toBeNull();
+    const readFile = vi.fn(async () => Buffer.from([1, 2, 3]));
+    const toSdrAvatar = vi.fn(async (image: { buffer: Buffer; mimeType: string }) => image);
+    const owner = { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration };
+    const choose = (showAvatarOpenDialog: () => Promise<string | null>, requestedOwner = owner) =>
+      chooseAvatarFile({ getCurrentUserId: h.getCurrentUserId, showAvatarOpenDialog, readFile, toSdrAvatar }, {
+        requestedOwner,
+        readAuth: () => h.inspectPerAccountState().delegatedAuthState,
+        isBoundaryPending: () => false,
+        assertTrustedSender() {},
+      });
+    return { h, state, choose, readFile };
+  }
+
+  it('opens the native picker after a delegated cold start', async () => {
+    const f = await signedInPicker();
+    const dialog = vi.fn(async () => 'fixture.png');
+    await expect(f.choose(dialog)).resolves.toEqual({ canceled: false, previewDataUrl: 'data:image/png;base64,AQID' });
+    expect(dialog).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a delayed request from the previous generation before opening the dialog', async () => {
+    const f = await signedInPicker();
+    const dialog = vi.fn(async () => 'fixture.png');
+    f.h.receiveHostAuthState({ ...f.state, ownerGeneration: 2 });
+    await expect(f.choose(dialog)).rejects.toThrow('[OWNER_CHANGED]');
+    expect(dialog).not.toHaveBeenCalled();
+    expect(f.readFile).not.toHaveBeenCalled();
+  });
+
+  it('does not read the selected image after the window owner changes', async () => {
+    const f = await signedInPicker();
+    const selection = Promise.withResolvers<string>();
+    const dialog = vi.fn(() => selection.promise);
+    const pending = expect(f.choose(dialog)).rejects.toThrow('[OWNER_CHANGED]');
+    expect(dialog).toHaveBeenCalledOnce();
+    f.h.receiveHostAuthState({ ...f.state, dataOwnerId: 'other', ownerGeneration: 2, user: { id: 'other' } });
+    selection.resolve('fixture.png');
+    await pending;
+    expect(f.readFile).not.toHaveBeenCalled();
   });
 });

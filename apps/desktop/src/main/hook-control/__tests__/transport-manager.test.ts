@@ -4343,6 +4343,47 @@ describe('refreshHello(工作目录变更在线重报, 不重建连接)', () => 
 });
 
 describe('内置 chat 伪目录的清单注入', () => {
+  it('workspaces 只在 Slack 当前交给伙伴时携带 replyTarget，不改变目录清单', async () => {
+    const store = memoryStore({ url: 'wss://slack.test', telegramEnabled: true, workspaces: WORKSPACES });
+    const transports: HookTransportOpts[] = [];
+    const manager = makeManager(store, {
+      getTelegramUrl: () => 'wss://telegram.test',
+      createTransport: (opts) => {
+        transports.push(opts);
+        return { send: () => true, dispose: () => {} };
+      },
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const slack = transports.find((opts) => opts.url === 'wss://slack.test')!;
+    const telegram = transports.find((opts) => opts.url === 'wss://telegram.test')!;
+    slack.onWelcome?.({ serverName: 'mock', features: [] });
+    slack.onStatus('connected', null);
+    telegram.onWelcome?.({ serverName: 'mock', features: TELEGRAM_FEATURES });
+    telegram.onStatus('connected', null);
+
+    const query = (transport: HookTransportOpts, queryId: string) => new Promise<HookMessage>((resolve) => {
+      transport.onMessage(makeQueryRequest({ queryId, kind: 'workspaces' }), (frame) => {
+        resolve(frame);
+        return true;
+      });
+    });
+    const expected = { kind: 'workspaces', ok: true, error: null, workspaces: ['chat', ...Object.keys(WORKSPACES)] };
+
+    store.setCompanionBotId('telegram', 'bot-other');
+    const ordinary = await query(slack, 'ordinary');
+    expect(ordinary.type).toBe('query.response');
+    expect(ordinary.payload).toEqual({ ...expected, queryId: 'ordinary' });
+
+    store.setCompanionBotId('slack', 'bot-slack');
+    const assigned = await query(slack, 'assigned');
+    expect(assigned.payload).toEqual({ ...expected, queryId: 'assigned', replyTarget: 'companion' });
+    expect((await query(telegram, 'other-channel')).payload).toEqual({ ...expected, queryId: 'other-channel' });
+
+    store.setCompanionBotId('slack', null);
+    expect((await query(slack, 'unassigned')).payload).toEqual({ ...expected, queryId: 'unassigned' });
+  });
+
   it("query 'workspaces' 应答含 chat 且排第一; 与真实别名去重", async () => {
     const { wss, url } = await startServer();
     const store = memoryStore({ url, workspaces: WORKSPACES });

@@ -267,7 +267,7 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   captureFireContext?: () => () => void;
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
-  canTick?: () => boolean;
+  canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
@@ -358,6 +358,8 @@ export const RUN_STALL_ABORT_GRACE_MS = 60_000;
 export const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 
 export const RUN_HEARTBEAT_STALE_MS = 60_000;
+
+export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
 
 const SUSPEND_GAP_MS = 30_000;
 
@@ -615,7 +617,7 @@ export class Scheduler extends EventEmitter {
         continue;
       }
       try {
-        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
+        next = unfinishedOnce ? undefined : computeNextFireAt(current, now, { preserveRecentMisfire: true });
         this.invalidScheduleIds.delete(current.id);
       } catch (err) {
         this.logger?.warn?.('scheduler: skipped invalid active schedule during startup', {
@@ -1273,7 +1275,15 @@ export class Scheduler extends EventEmitter {
   }
 
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
-    if (this.tickHandle !== tickHandle || this.canTick?.() === false) return;
+    if (this.tickHandle !== tickHandle) return;
+    if (this.canTick) {
+      const plannedFireAt = schedule.nextFireAt;
+      if (this.canTick(plannedFireAt === undefined ? undefined : {
+        scheduleId: schedule.id,
+        plannedFireAt,
+        lateMs: Math.max(0, this.clock.now() - plannedFireAt),
+      }) === false) return;
+    }
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
@@ -3780,7 +3790,7 @@ function replanWriteIdentity(row: Schedule): string {
 function computeNextFireAt(
   schedule: Schedule,
   fromMs: number,
-  options?: { ignorePersistedNextFireAt?: boolean },
+  options?: { ignorePersistedNextFireAt?: boolean; preserveRecentMisfire?: boolean },
 ): number | undefined {
   if (hasExpired(schedule, fromMs)) return undefined;
   if (schedule.manual) return undefined;
@@ -3812,6 +3822,19 @@ function computeNextFireAt(
         ? schedule.createdAt
         : (schedule.lastFinishedAt ?? schedule.createdAt);
     return beforeDeadline(schedule, nextIntervalFire(phaseAnchor, intervalMs, fromMs));
+  }
+  if (
+    options?.preserveRecentMisfire &&
+    !options?.ignorePersistedNextFireAt &&
+    schedule.nextFireAt !== undefined &&
+    Number.isFinite(schedule.nextFireAt) &&
+    schedule.nextFireAt > 0 &&
+    schedule.nextFireAt <= fromMs &&
+    fromMs - schedule.nextFireAt <= STARTUP_MISFIRE_GRACE_MS &&
+    (schedule.lastFiredAt === undefined || schedule.lastFiredAt < schedule.nextFireAt) &&
+    nextCronOrMonthlyFire(schedule.cronExpr, schedule.nextFireAt - 1, schedule.timezone) === schedule.nextFireAt
+  ) {
+    return beforeDeadline(schedule, schedule.nextFireAt);
   }
   return beforeDeadline(schedule, nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone));
 }

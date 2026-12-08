@@ -988,16 +988,19 @@ export class DeviceLinkClient {
     if (!options?.keepPrimary) this.restartConnection(reason);
   }
 
-  suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
+  suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
   }
 
-  suspendForSystemSleep(reason = 'system-suspend'): void {
+  suspendForSystemSleep(reason = 'system-suspend', onHoldExpired?: () => void): void {
     if (this.stopped) return;
     this.clearSystemSuspendHold();
     this.systemSuspendHoldTimer = setTimeout(() => {
       this.systemSuspendHoldTimer = null;
       if (this.stopped) return;
+      try {
+        onHoldExpired?.();
+      } catch {}
       this.log.info('system suspend hold expired without resume; reconnecting');
       this.connectNow('system-suspend-expired');
     }, SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
@@ -1209,6 +1212,7 @@ export class DeviceLinkClient {
   canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return false;
     const peer = this.peerTransport.get(dst);
+    if (peer?.explicitlyClosed && !this.isPeerSendReady(peer)) return false;
     if (hasStagedPush && peer?.reliable && peer.linkAcceptedInbound && !this.isPeerSendReady(peer)
       && (peer.stalledRecovery?.resets ?? 0) < STALLED_PEER_RESET_LIMIT && hasStagedPush()) {
       const recovery = peer.stalledRecovery ??= { resets: 0 };
@@ -2081,6 +2085,7 @@ export class DeviceLinkClient {
       );
       if (peerSupportsReliable) this.issueProviderShareDirectLease(dst);
     } else {
+      peer.explicitlyClosed = false;
       this.setPeerPushDeflate(dst, peer, []);
     }
     peer.linkAcceptedInbound = true;
@@ -2141,8 +2146,10 @@ export class DeviceLinkClient {
     return this.peerTransport.get(dst)?.pending.size ?? 0;
   }
 
-  hasReliableSendProgress(_dst: string): boolean {
-    return true;
+  hasReliableSendProgress(dst: string): boolean {
+    if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return true;
+    const peer = this.peerTransport.get(dst);
+    return !!peer && (peer.reliable || peer.explicitlyClosed);
   }
 
   onPeerSendProgress(cb: (peer: string) => void): () => void {

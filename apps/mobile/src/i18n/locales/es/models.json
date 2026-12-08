@@ -1,5 +1,7 @@
 {
   "picker": {
+    "nativePermissions": "Aplicación local · Acceso completo",
+    "clientPermissions": "Aplicación local · Solo herramientas de la aplicación",
     "adjust": "Ajustar",
     "chooseToAdjust": "Elige el modelo que quieres ajustar",
     "useModel": "Usar modelo",

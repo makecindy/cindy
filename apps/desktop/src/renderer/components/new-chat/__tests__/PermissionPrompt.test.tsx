@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PendingPermission } from '@/lib/makerChatStore';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../../shared/providerShareCredentialConsent';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -45,12 +48,58 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
   it('供应商分享的凭证确认提供本任务允许，并回传本机提供的授权标记', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL])} onRespond={onRespond} />);
+    expect(screen.getByTestId('tip-text').textContent).toBe('newChat.sharedProviderCredential.sessionApprovalHint');
     fireEvent.click(screen.getByRole('button', { name: /alwaysAllowForSession/ }));
     expect(onRespond).toHaveBeenCalledWith({
       behavior: 'allow',
       updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
       decisionClassification: 'user_permanent',
     });
+  });
+
+  it('供应商分享凭证确认展示信任提示栏，点信任并允许提交专用标记且不绑快捷键', () => {
+    const onRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        permission={{
+          ...permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]),
+          sharedProviderTrust: { ownerName: '李毅', providerLabel: 'Antigravity' },
+        }}
+        onRespond={onRespond}
+      />,
+    );
+    expect(screen.getByTestId('shared-provider-trust-strip')).toBeTruthy();
+    expect(
+      screen.getByText('newChat.sharedProviderCredential.trustHintWithProvider:{"name":"李毅","provider":"Antigravity"}'),
+    ).toBeTruthy();
+    expect(screen.getByText('newChat.sharedProviderCredential.trustScope')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    expect(onRespond).toHaveBeenLastCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+      decisionClassification: 'user_permanent',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.sharedProviderCredential.trustAction' }));
+    expect(onRespond).toHaveBeenLastCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      decisionClassification: 'user_permanent',
+    });
+  });
+
+  it('缺少信任建议标记时不展示信任提示栏', () => {
+    render(
+      <PermissionPrompt
+        permission={{
+          ...permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL]),
+          sharedProviderTrust: { ownerName: '李毅', providerLabel: 'Antigravity' },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('shared-provider-trust-strip')).toBeNull();
   });
   it('提交中禁用按钮和快捷键，失败后允许重试', () => {
     const onRespond = vi.fn();

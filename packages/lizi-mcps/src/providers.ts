@@ -179,6 +179,7 @@ export function createLiziMcpProviders(
               chatId, text, readFeishuChatId(current) ? undefined : current.sessionId, current,
             );
           },
+          getReplyFileScope: () => opts.feishuBot!.readReplyFileScope?.(resolveLiziMcpSessionContext(ctx)) ?? null,
           getLaneScope: () => {
             const current = resolveLiziMcpSessionContext(ctx);
             const scope = opts.feishuBot!.readLaneScope?.(current);
