@@ -35,7 +35,6 @@ function frame(body: unknown): Buffer {
 }
 
 describe('Pi subscription WebSocket routing', () => {
-  // Standard: the random runtime token selects a host capability, never a client-supplied directory.
   it('passes the authenticated profile through auth and invalidation and rejects a forged token', async () => {
     const account: NativeSubscriptionAccount = { id: 'fixture-profile-b', configDir: '/fixture/.codex-b',
       assertCurrent: () => {}, readState: async () => ({ authenticated: true }) };
@@ -58,8 +57,6 @@ describe('Pi subscription WebSocket routing', () => {
     state.owner = 'owner-a'; state.pending = false; state.guest = false; state.fastAllowed = true;
   });
 
-  // Regression #7427: the native Fast intent can remain true before the policy poll.
-  // A reused socket must enforce the live account/task restriction on the actual request.
   it('downgrades stale Fast intent on reused sockets and preserves unrelated messages', async () => {
     registerPiProxySession('fixture-session', 'fixture-token', () => 'openai');
     const { outbound, inbound } = piWebSocketTransforms(context());
@@ -74,7 +71,7 @@ describe('Pi subscription WebSocket routing', () => {
       const request = { type: 'response.create', model: 'gpt-6-astra', service_tier: 'priority', previous_response_id: 'resp_fixture', input: [{ type: 'function_call_output', call_id: 'call_fixture', output: 'next' }] };
       await send(request);
       expect(messages.at(-1)).toEqual(request);
-      state.fastAllowed = false; // No timer, setFastMode, or notification has run.
+      state.fastAllowed = false;
       await send(request);
       expect(messages.at(-1)).toEqual({ ...request, service_tier: 'default' });
       expect(subscriptionRequestAllowsFast).toHaveBeenLastCalledWith('fixture-session', 'openai');
@@ -86,8 +83,6 @@ describe('Pi subscription WebSocket routing', () => {
     } finally { outbound.destroy(); inbound.destroy(); decode.destroy(); }
   });
 
-  // Regression #7427: a WS refusal must use the token proof captured for that
-  // connection, while late failures from replaced credentials are ignored.
   it('invalidates explicit handshake authentication errors only for the current account proof', async () => {
     setSessionProvider('fixture-session', 'account-b');
     registerPiProxySession('fixture-session', 'fixture-token', () => 'account-b');
@@ -150,9 +145,6 @@ describe('Pi subscription WebSocket routing', () => {
     expect(resolvePiWebSocketUpstream(context())).toBeNull();
   });
 
-  // Unit, PR #12818: HTTP binds hosted tokens to their original grant. WS
-  // must not treat an old hosted token as local once that grant disappears.
-  // Earlier WS tests only created a grant after a local token was minted.
   it.each(['session', 'subagent-route'] as const)('never opens WS for a %s token minted under a hosted grant', async scope => {
     const grant = bindHostedSessionProvider('fixture-session', 'openai', (provider, model) =>
       provider === 'openai' && model === 'gpt-6-astra');
@@ -166,13 +158,12 @@ describe('Pi subscription WebSocket routing', () => {
     };
     await expectHttpOnly();
     const replacement = bindHostedSessionProvider('fixture-session', 'openai', () => true);
-    grant.release(); // cannot erase the replacement
+    grant.release();
     await expectHttpOnly();
-    replacement.release(); // no live binding, but the old token is still hosted
+    replacement.release();
     await expectHttpOnly();
     close();
     await expectHttpOnly();
-    // A newly registered local token for the same task still works normally.
     registerPiProxySession('fixture-session', 'fixture-token', () => 'openai', { scope });
     expect(resolvePiWebSocketUpstream(context())).toBe('https://chatgpt.com/backend-api');
   });

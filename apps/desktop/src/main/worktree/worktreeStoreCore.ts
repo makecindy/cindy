@@ -1,8 +1,3 @@
-/**
- * Shared Worktree registry and DB synchronization. The JSON backends are bound by
- * each launcher; the registry shape, locks and mutation semantics stay identical.
- */
-
 import os from 'node:os';
 import path from 'node:path';
 
@@ -18,7 +13,6 @@ interface WorktreesStoreShape {
 }
 
 interface SafeDirectoryCleanupStoreShape {
-  /** Paths whose safe.directory cleanup was deferred until the next startup. */
   pending: string[];
 }
 
@@ -54,13 +48,10 @@ function stampOwner(owner: DataOwnerPushStamp, meta: WorktreeMeta, previous?: Wo
 }
 
 export interface WorktreeStoreSetOptions {
-  /** Skip the denormalized session row update until the owning transaction commits. */
   syncDb?: boolean;
-  /** Owner captured when the write was admitted; the write is refused if it changed since. */
   owner?: DataOwnerPushStamp;
 }
 
-/** Capture the owner before asynchronous work whose result `set` will publish. */
 export function captureOwnerStamp(): DataOwnerPushStamp {
   return storePorts().getOwnerStamp();
 }
@@ -70,14 +61,12 @@ let setWorktreePathInDb: (sessionId: string, worktreePath: string | null) => Pro
   throw new Error('Worktree DB synchronization is not configured');
 };
 
-/** Bound by each launcher; the DB field is only a denormalized sidebar snapshot. */
 export function configureWorktreeStoreDbSync(
   next: (sessionId: string, worktreePath: string | null) => Promise<void>,
 ): void {
   setWorktreePathInDb = next;
 }
 
-/** Bind the launcher's profile-root JSON backends. */
 export function configureWorktreeStorePorts(next: WorktreeStorePorts): void {
   ports = next;
 }
@@ -87,7 +76,6 @@ function storePorts(): WorktreeStorePorts {
   return ports;
 }
 
-/** Historical or damaged data must fail closed rather than making a resource look unreferenced. */
 export function normalizeWorktreeRegistry(raw: unknown): Record<string, WorktreeMeta> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid worktree registry');
   return raw as Record<string, WorktreeMeta>;
@@ -110,7 +98,6 @@ export function get(sessionId: string): WorktreeMeta | null {
   return readMap()[sessionId] ?? null;
 }
 
-/** All recorded paths, including a quarantined location. */
 export function getAllPaths(): string[] {
   return getAll().flatMap((m) => (
     m.quarantinePath ? [m.path, m.quarantinePath] : [m.path]
@@ -132,7 +119,6 @@ export function getPendingSafeDirectoryCleanups(): string[] {
   return readPendingSafeDirectoryCleanups();
 }
 
-/** Append deferred cleanup paths without losing another process's update. */
 export async function addPendingSafeDirectoryCleanups(paths: readonly string[]): Promise<void> {
   const unique = [...new Set(paths)].filter((p) => p && p.length > 0);
   if (unique.length === 0) return;
@@ -156,7 +142,6 @@ export async function addPendingSafeDirectoryCleanups(paths: readonly string[]):
   );
 }
 
-/** Remove successfully cleaned paths under the same queue lock. */
 export async function removePendingSafeDirectoryCleanups(paths: readonly string[]): Promise<void> {
   const toRemove = new Set(paths);
   if (toRemove.size === 0) return;
@@ -174,7 +159,6 @@ export async function removePendingSafeDirectoryCleanups(paths: readonly string[
   );
 }
 
-/** Write metadata, then best-effort synchronize sessions.worktree_path. */
 export async function set(
   sessionId: string,
   meta: WorktreeMeta,
@@ -195,7 +179,6 @@ export async function set(
   }
 }
 
-/** Delete metadata while preserving the historical DB path and any newer binding. */
 export async function del(sessionId: string, expected?: Pick<WorktreeMeta, 'path' | 'generation'>): Promise<void> {
   if (!sessionId) return;
   await mutateRegistry((map) => {
@@ -205,7 +188,6 @@ export async function del(sessionId: string, expected?: Pick<WorktreeMeta, 'path
   });
 }
 
-/** Atomically replace a pooled registration under the registry lock. */
 export async function replace(
   previousSessionId: string,
   sessionId: string,

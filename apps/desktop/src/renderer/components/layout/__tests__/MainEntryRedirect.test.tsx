@@ -33,7 +33,6 @@ function Layout() {
 function launch(path = '/') {
   const router = createMemoryRouter([{ element: <Layout />, children: [
     { path: '/', element: <MainEntryRedirect /> },
-    // Stand-in for BotsHomeView: /bots resolves the last-viewed teammate (else Cindy).
     { path: '/bots', children: [{ index: true, element: <div data-testid="teammate-entry" /> }] },
     { path: '*', element: <div /> },
   ] }], { initialEntries: [path] });
@@ -43,7 +42,6 @@ function launch(path = '/') {
   const view = render(tree());
   return { router, rerender: () => view.rerender(tree()) };
 }
-// React Router's Node-native Request requires a matching native AbortSignal.
 const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => {
   vi.stubGlobal('AbortController', NativeAbortController);
@@ -54,8 +52,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); resetPendingCreatedTaskWorkspacesForTests(); vi.unstubAllGlobals(); });
 
 describe('main entry startup', () => {
-  // Unit regression: Settings exits via `/`. Existing area-switch tests bypass
-  // that redirect, losing the remote partner when there are no local profiles.
   it.each([
     '/bots/remote/other-computer/partner',
     '/cc-agent/task-a?message=one',
@@ -145,8 +141,6 @@ describe('main entry startup', () => {
     get.mockRestore();
   });
 
-  // 依据：冷启动 / 重定向到 /cc-agent/new 时必须携带 makeGenericNewMakerRouteState，
-  // 存在已创建或在途创建工作区时设置 restoreLastCreatedWorkspace: true，避免落到陈旧草稿的旧设备/项目。
   it('passes restoreLastCreatedWorkspace on cold start when a persisted or pending created workspace exists', () => {
     launch();
     expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({

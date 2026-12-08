@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Prepares the input for the daily docs sync (.github/workflows/docs-sync.yml):
-// which commits landed on main since the last sync, which pages their files
-// affect, and which user-facing changes no page covers yet.
-//
-//   node apps/docs/scripts/sync-context.mjs [--since <commit>] [--analyzed-through <commit>] --out <dir>
-//
-// Writes <dir>/context.md and prints `key=value` lines for $GITHUB_OUTPUT:
-// since, head, has_changes.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -81,8 +73,6 @@ function main() {
   }
   const head = git('rev-parse', 'HEAD');
   const resolvedSince = git('rev-parse', since);
-  // A previous run may already have reviewed part of the range and found
-  // nothing to change; only the newer part needs another look.
   const base = options.analyzedThrough && options.analyzedThrough !== since && isAncestorOfHead(options.analyzedThrough)
     && isAncestorOfHead(since) && git('merge-base', since, options.analyzedThrough) === resolvedSince
     ? git('rev-parse', options.analyzedThrough)

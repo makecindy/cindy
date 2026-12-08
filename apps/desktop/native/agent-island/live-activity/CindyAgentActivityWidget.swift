@@ -3,12 +3,6 @@ import AppKit
 import SwiftUI
 import WidgetKit
 
-// Widget extension that renders Cindy's task activity in the macOS Dynamic Island
-// (or the menu bar Live Activity area on Macs without one). All text is localized
-// by the main process; this target only lays it out. Colors and the count format
-// follow Agent Island (`PillBadge` in macos-agent-island-helper.swift): running is
-// orange, waiting on the user teal, unread results green, `attention · running`.
-
 @main
 struct CindyAgentActivityBundle: WidgetBundle {
   var body: some Widget {
@@ -20,7 +14,6 @@ private enum Palette {
   static let running = Color(red: 1.0, green: 0.4, blue: 0.0)
   static let attention = Color(red: 0.0, green: 0.851, blue: 0.773)
   static let completed = Color(red: 0.133, green: 0.773, blue: 0.369)
-  /// The Dynamic Island and the menu bar pill are dark in both appearances.
   static let islandText = Color.white
   static let islandSecondary = Color.white.opacity(0.62)
   static let separator = Color.white.opacity(0.42)
@@ -37,9 +30,6 @@ private extension CindyAgentActivityAttributes.ContentState {
   }
 }
 
-/// Asset-catalog still of the island mascot in the pose for `status` (`<skin>-<status>`,
-/// exported by the island helper in build.mjs; WidgetKit does not archive file-loaded images).
-/// A skin newer than this build falls back to Cindy.
 private struct MascotView: View {
   let skin: String
   let status: String
@@ -64,8 +54,6 @@ private struct MascotView: View {
   }
 }
 
-/// Dark tints of the companion hue families; mirrors `agentIslandCompanionHueColor`
-/// in macos-agent-island-helper.swift.
 private func companionHueColor(_ hue: String) -> Color {
   let rgb: (Double, Double, Double)
   switch hue {
@@ -82,7 +70,6 @@ private func companionHueColor(_ hue: String) -> Color {
   return Color(red: rgb.0 / 255, green: rgb.1 / 255, blue: rgb.2 / 255)
 }
 
-/// Companion avatar as the island draws it: artwork, or its emoji / initial on the hue.
 private struct CompanionAvatarView: View {
   let companion: CindyAgentActivityAttributes.Companion
   let size: CGFloat
@@ -112,8 +99,6 @@ private struct CompanionAvatarView: View {
   }
 }
 
-/// Who the activity is about: the companion once it needs the user or has replied,
-/// otherwise the mascot in the pose for the status.
 private struct Identity: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
@@ -137,7 +122,6 @@ private struct Identity: View {
   }
 }
 
-/// Agent Notch's `attention · running` counts, including unread finished work.
 private struct CountRuns: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
@@ -164,7 +148,6 @@ private struct CountRuns: View {
   }
 }
 
-/// Keep the two original numbers and colors, explain them only after expansion.
 private struct ExpandedCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
@@ -220,8 +203,6 @@ private struct AttentionBreakdown: View {
   }
 }
 
-/// Compact trailing region. It leads with a status dot: the menu bar omits a
-/// trailing region that holds only text.
 private struct CompactStatus: View {
   let state: CindyAgentActivityAttributes.ContentState
 
@@ -233,8 +214,6 @@ private struct CompactStatus: View {
   }
 }
 
-/// `Needs input · 2 more tasks running`, in the status color. No leading dot: it sits next
-/// to the avatar, whose corner dot already carries the status.
 private struct StatusLine: View {
   let state: CindyAgentActivityAttributes.ContentState
   let secondary: Color
@@ -252,8 +231,6 @@ private struct StatusLine: View {
   }
 }
 
-/// One subtitle line: explain the pending count without adding a third row.
-/// Preserve completion/error or running detail when it is the surfaced task's status.
 private struct ExpandedStatusLine: View {
   let state: CindyAgentActivityAttributes.ContentState
   let secondary: Color
@@ -275,8 +252,6 @@ private struct ExpandedStatusLine: View {
   }
 }
 
-/// Lock screen / notification-style presentation; sits on system material, so text
-/// follows the appearance while status colors stay Agent Island's.
 private struct ActivityBanner: View {
   let state: CindyAgentActivityAttributes.ContentState
   let appName: String
@@ -327,7 +302,6 @@ struct CindyAgentActivityWidget: Widget {
           .dynamicIsland(verticalPlacement: .belowIfTooWide)
         }
         DynamicIslandExpandedRegion(.trailing, priority: 1) {
-          // Keep both count labels readable beside the camera.
           ExpandedCounts(state: context.state, size: 20)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)

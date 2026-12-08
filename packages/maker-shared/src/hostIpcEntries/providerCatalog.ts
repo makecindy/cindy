@@ -1,10 +1,3 @@
-/**
- * Registry entries for the provider catalogue the Host already holds:
- * - `maker:provider:local-cli-scan`
- * - `maker:provider:presets`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const flag = { type: 'boolean' } as const;

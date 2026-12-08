@@ -3,7 +3,6 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 export const VOICE_DRAFT_TAP_MAX_DRIFT_PT = 10;
 
 type TouchPoint = {
-  // Fabric sends a numeric ID even though the legacy RN types declare a string.
   identifier?: number | string;
   pageX?: number;
   pageY?: number;
@@ -64,12 +63,9 @@ export function createVoiceDraftTapTracker(onTap: () => void) {
     reset,
     onTouchStart(event: TouchEvent) {
       const changed = changedPoints(event);
-      // Fabric batches changed touches for the whole root, even when targets differ.
       const targets = event.nativeEvent.targetTouches;
       const started = targets ? changed.filter((point) =>
         targets.some(({ identifier }) => identifier === point.identifier)) : changed;
-      // touches is root-wide. Only an earlier touch that we actually tracked can
-      // extend this gesture. Exclude new IDs, which Fabric may have recycled.
       const continuing = event.nativeEvent.touches?.some(({ identifier }) =>
         identifier != null && origins.has(identifier) && !started.some((point) => point.identifier === identifier));
       if (!continuing) reset();
@@ -86,11 +82,9 @@ export function createVoiceDraftTapTracker(onTap: () => void) {
     onPress(event: TouchEvent) {
       const points = changedPoints(event);
       if (points.length === 0) {
-        // Non-touch Pressable activation must not inherit a previous drag.
         activate();
         return;
       }
-      // A release can arrive before onTouchEnd, or without the last move.
       const isTap = inspect(points) && !suppressTap;
       reset();
       if (isTap) onTap();

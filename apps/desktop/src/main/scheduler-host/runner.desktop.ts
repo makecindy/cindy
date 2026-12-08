@@ -2,6 +2,7 @@ import { beginScheduledFeishuDelivery, scheduledFeishuTarget } from './feishuDel
 import { beginScheduledCindyGroupDelivery, scheduledCindyGroupTarget } from './cindyGroupDelivery.js';
 import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { t } from '../i18n.desktop.js';
+import { withChannelTurnSource } from '../maker-ipc/channelTurnSignal';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
 import { createMessage, rewindPersistedUserMessageAfterClear } from '../localDb/ipc/messages.js';
 import { getSessionRowSnapshot, getSessionFsSnapshot, touchUserSendInDb } from '../localDb/ipc/sessions.js';
@@ -39,6 +40,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),
+      withReplySource: (sessionId, request, send) => withChannelTurnSource(sessionId, 'scheduled-followup', send, request),
       shouldApplyExclusiveProviderRerouteLive: (...args) => shouldApplyExclusiveProviderRerouteLive(...args),
       createMessage: (...args) => createMessage(...args),
       rewindPersistedUserMessageAfterClear: (...args) => rewindPersistedUserMessageAfterClear(...args),

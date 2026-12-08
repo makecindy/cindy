@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
   DeviceLinkError,
@@ -30,7 +31,6 @@ import { createPluginManagementController } from '../plugins/pluginManagementCon
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import * as relayRouting from '../device-link/selfHostedRelayRouting';
-// Platform process lifecycle is covered in fileWebViewTermination.test.tsx.
 const directTransport = vi.hoisted(() => ({ enabled: false, owner: '' }));
 vi.mock('../device-link/DirectLinkTransport', () => ({ DirectLinkTransport: (props: typeof directTransport) => {
   Object.assign(directTransport, props); return null;
@@ -38,10 +38,8 @@ vi.mock('../device-link/DirectLinkTransport', () => ({ DirectLinkTransport: (pro
 const peerSession = vi.hoisted(() => ({ current: null as null | {
   closedReason: null; open: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>;
 } }));
-// A native Agent-Net socket for the Provider's main connection (the network-change case below); null keeps the real runtime.
 const agentNetPrimary = vi.hoisted(() => ({ socket: null as null | object }));
 const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
-// What this phone's Agent-Net directory says about a computer (mobileAgentNetPeerState); unset keeps the real runtime.
 const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
 const agentNetDirectoryListeners = vi.hoisted(() => new Set<() => void>());
 const agentNetDirectory = vi.hoisted(() => ({ pending: false }));
@@ -62,7 +60,6 @@ vi.mock('../device-link/agentNetRuntime', async original => {
       agentNetPrimary.socket ? Promise.resolve(agentNetPrimary.socket) : actual.openMobileAgentNetSocket(...args),
   };
 });
-// The existing V1 provider path has no Agent-Net binary or OS notification bridge.
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
@@ -131,8 +128,6 @@ vi.mock('@cindy/maker-shared/device-responsiveness', async (importOriginal) => {
     actual.createDeviceResponsivenessBreaker({ ...options, now: () => Date.now() }) };
 });
 
-// Only the transport boundary is fake. Mount the real Provider, including its
-// handshake single-flight cache, invalidation callbacks and invoke send path.
 const transport = vi.hoisted(() => {
   class Client {
     status: DeviceLinkStatus = 'online';
@@ -173,7 +168,6 @@ const transport = vi.hoisted(() => {
     hasServerCapability = (capability: string) => this.serverCapabilities.includes(capability);
     isOutboundExplicitlyClosed = vi.fn((_deviceId: string) => false);
     closeLink = vi.fn();
-    // No background recovery owner; each test explicitly starts the fresh read.
     hasPendingRequestsTo = vi.fn((_deviceId: string) => false);
     onStatusChange(listener: Client['statusChanged']) { this.statusChanged = listener; return () => {}; }
     onPresenceChanged(listener: Client['presenceChanged']) { this.presenceChanged = listener; return () => {}; }
@@ -192,9 +186,7 @@ const transport = vi.hoisted(() => {
     peekOfflineDirectPath = (deviceId: string) => this.retainedPeers.has(deviceId);
     crossAccountConnection() { return this.separate ?? this; }
     connectAllNow(...args: unknown[]) { (this.connectNow as (...input: unknown[]) => void)(...args); }
-    // Records what the Provider asked for; what `keepPrimary` keeps is RoutedDeviceLinkClient's (routedClient.test.ts).
     restartConnections = vi.fn((reason?: string, _options?: { keepPrimary?: boolean }) => { this.restartConnection(reason); });
-    /** The Provider's main-connection options (its socket factory opens the Agent-Net socket). */
     options: unknown;
     crossAccountOptions: unknown;
     legacyOptions: unknown;
@@ -249,14 +241,12 @@ function deferredRoster() {
   return { promise, resolve };
 }
 async function readHistory() {
-  // Attach rejection handling immediately: lifecycle tests intentionally reject.
   let result!: Promise<unknown>;
   await act(async () => { result = context.invoke('host', historyChannel).catch(error => error); });
   return { result };
 }
 
 beforeEach(async () => {
-  // The fake client bypasses the real socket factory that initializes preferences.
   await waitForMobileAgentNetPreferences();
   networkEvents.read.mockReset().mockRejectedValue(new Error('native lookup unavailable'));
   networkEvents.state = 'active';
@@ -270,10 +260,6 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); });
 
-// Contract for the transport stand-ins in pluginsScreenHarness.tsx (transportSend) and pluginManagement.test.ts
-// (maintainer review 08:48 of #12684): through the real Provider, a caller's preSend runs first at entry, before the
-// device-link client is asked to send, and last inside the client right before the first socket write; a failure
-// after that write keeps its in-flight mark, and a refusal at the last check is the caller's own error.
 it('runs a caller preSend at entry and right before the first socket write, and keeps the in-flight mark', async () => {
   const client = transport.clients[0];
   const calls: string[] = [];
@@ -295,7 +281,6 @@ it('runs a caller preSend at entry and right before the first socket write, and 
   expect(calls.slice(send)).toEqual(['client.invoke', 'preSend', 'write']);
   expect(error).toBeInstanceOf(DeviceLinkError);
   expect((error as DeviceLinkError).inFlight).toBe(true);
-  // Refused at the last check before the write: the caller's own error comes back, without an in-flight mark.
   let allow = true;
   client.invoke.mockImplementationOnce(async (_deviceId, _payload, _timeout, options) => { allow = false; options?.preSend?.(); return { ok: true, result: null }; });
   const refusal = new Error('refused by the caller');
@@ -305,12 +290,6 @@ it('runs a caller preSend at entry and right before the first socket write, and 
   expect(error).toBe(refusal);
 });
 
-// Maintainer review 09:30 of #12684 (#1, #3). Through the real Provider and its link recovery (the handshake runs before
-// the business request), the caller's write receipt (`onRequestWritten`) is this request's own first write: a handshake
-// that was written and then timed out is in flight but never this request; a request stopped by the last check in the
-// queue was never written; a request written and then timed out was. The plugin client classifies its answer from it:
-// only a written Allow is an unknown outcome.
-// Gap: the stand-in client models where Device Link calls the receipt; client.test.ts drives the real client. Tier: unit/jsdom.
 describe('the write receipt of one request through link recovery', () => {
   const lost = (message: string) => { const error = new DeviceLinkError('INVOKE_TIMEOUT', message); error.inFlight = true; return error; };
   it.each([
@@ -340,14 +319,6 @@ describe('the write receipt of one request through link recovery', () => {
   });
 });
 
-// Dispatcher O-3 (maintainer review 23:03 of #12684, item 3). Every exit between the plugin client and the transport that
-// returns or throws without the transport writing the request reports `onNotSent`, once; a write reports
-// `onRequestWritten`, once; never both. Through the real Provider invoke and the real management controller: a disable
-// whose begin ends at each exit fails plainly (not an unknown result), keeps no pending record and works when tried again.
-// Exits inside Device Link and Agent-Net are their refusals as this Provider receives them: rejected with no receipt (the
-// receipt contract itself is client.test.ts / sessionLinks tests). Minimal failing input on 015469869c: an unresponsive
-// computer (send slot refused) or a relay-side "not connected" ended as an unknown result and kept the management slot.
-// Tier: unit/jsdom.
 describe('every exit before the transport writes the request (dispatcher O-3)', () => {
   const managed = { schemaVersion: 3 as const, id: 'demo', name: 'Demo', version: '1', kind: 'chip' };
   const installed = { instanceKey: '_root_demo', namespace: null, manifest: managed, enabled: true,
@@ -357,7 +328,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
   const manifest = { protocolVersion: 1, collections: [{ id: 'plugins', actions: [{ id: 'management:snapshot', label: 'Manage' }] }] };
   type Client = InstanceType<typeof transport.Client>;
   type Exit = { setup: (client: Client) => void | (() => void); code: string };
-  // [exit, how it is reached, the code the controller ends with]
   const exits: Array<[string, Exit]> = [
     ['the computer is shown unavailable (entry check)', { code: 'REMOTE_DISABLED', setup: (client) => {
       client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
@@ -381,7 +351,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
       return () => { client.needsLinkRecovery = () => false; client.openLink.mockReset(); };
     } }],
     ...([
-      // [exit, code, message] as each transport throws it (Agent-Net maps a session's NOT_SENT to LINK_NOT_OPEN).
       ['Device Link: not connected to relay (before its queue)', 'NOT_CONNECTED', 'not connected to relay'],
       ['Device Link: the computer is offline (before its queue)', 'DEVICE_OFFLINE', 'target device offline'],
       ['Device Link: expired before its first write', 'BACKPRESSURE', 'request expired before socket write'],
@@ -393,7 +362,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
       client.invoke.mockImplementation(async (_d, payload, _t, options) => {
         if ((payload.args?.[0] as { actionId?: string } | undefined)?.actionId === 'management:begin') {
           options?.preSend?.();
-          // As each transport ends it: the Device Link expiry carries its own "never written" mark, the others none.
           const error = new DeviceLinkError(code, message);
           if (code === 'BACKPRESSURE') error.inFlight = false;
           throw error;
@@ -421,7 +389,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
     const client = transport.clients[0];
     const begins = hostOn(client);
     const reports: string[] = [];
-    // The exit is in place for the begin only: the controller's own reads before it go through as usual.
     let exitArmed = false, restore: void | (() => void);
     const invoke: PluginManagementInvoke = (deviceId, channel, args, options) => {
       if ((args?.[0] as { actionId?: string } | undefined)?.actionId !== 'management:begin') return context.invoke(deviceId, channel, args, options);
@@ -442,7 +409,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
       expect(begins).toEqual([]);
       expect(c.getState()).toMatchObject({ busy: false, outcome: 'failed', errorCode: exit.code });
       expect(c.pendingCheck()).toBeNull();
-      // Tried again once the exit is gone: written once, answered.
       await act(async () => { restore?.(); });
       reports.length = 0;
       await act(async () => { await c.setEnabled(installed, false); });
@@ -455,7 +421,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
     }
   });
 
-  // Exits only reached by other channels than the plugin's own, and the Provider gone: the same one report.
   it.each([
     ['the history view capability is missing (negotiated before the request)', 'CHANNEL_NOT_ALLOWED'],
     ['the low-priority read queue is full', 'BACKPRESSURE'],
@@ -489,8 +454,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
     expect(reports).toEqual(['not sent']);
   });
 
-  // The other direction: once a transport says it wrote the request, a failure is never "not sent", and the receipt
-  // comes once even when the request is written twice (the history delta resend) or tried on the direct path first.
   it.each([
     ['written, then the reply was lost', 'lost'],
     ['written twice (a resend), then the reply was lost', 'twice'],
@@ -518,7 +481,6 @@ describe('every exit before the transport writes the request (dispatcher O-3)', 
   });
 });
 
-// Unit/jsdom. The real Provider delivers Device Link pushes to the route's scoped alert subscription.
 it('keeps the legacy mobile credential alert unless the host confirms the previous settings', async () => {
   let focused = true;
   const show = vi.fn();
@@ -551,11 +513,6 @@ it('keeps the legacy mobile credential alert unless the host confirms the previo
   }
 });
 
-// Unit/jsdom, #12020: the task page may call the current canonical ID while the
-// Provider delivers a frame under that device's Link ID. Exercise the page's
-// real route and effect to catch a zero-notice loss and preserve the explicit peer boundary.
-// Page initialization needs native navigation. Execute its route expressions and effect with
-// the real Provider and transport below, with only the native and client boundaries stubbed.
 function sourceFunction(path: string, name: string) {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
@@ -683,8 +640,6 @@ it.each(scenarios)('$name', async info => {
   }
 });
 
-// L342, unit/jsdom. The real push receiver must reconcile all optimistic route
-// fields after the first SET_MODEL finishes, and preserve a later in-flight pick.
 it.each(['after the first selection', 'during a newer selection'])(
   'routes an authoritative credential-failure patch %s',
   async (when) => {
@@ -703,7 +658,7 @@ it.each(['after the first selection', 'during a newer selection'])(
     const firstWrite = sessionPendingWrites.track(id, Object.keys(picked));
     remoteSessionStore.applySessionPatch(deviceId, id, picked);
     expect(read()).toMatchObject(picked);
-    firstWrite(); // The initial SET_MODEL already acknowledged the pending selection.
+    firstWrite();
     const inFlight = when === 'during a newer selection';
     const finishNewer = inFlight ? sessionPendingWrites.track(id, Object.keys(newer)) : undefined;
     if (inFlight) remoteSessionStore.applySessionPatch(deviceId, id, newer);
@@ -731,10 +686,6 @@ function noticeSession(id: string, createdAt: string, userSendAt: string): Remot
 }
 
 describe('Provider device roster reads', () => {
-  // L343 / unit: with a ready history page and a newer reply already visible,
-  // the mounted routing callback tolerates repeat delivery of one older user row.
-  // The reconnect reply-anchoring defect is outside this fixture. See
-  // docs/host/personal-migration-release-table.md, “第 7 条的队列放行和历史提示”.
   it('tolerates repeat delivery of one older Host row after the newer reply is visible', async () => {
     const sessionId = 'l343-notice-row';
     const device = 'l343-host';
@@ -779,7 +730,6 @@ describe('Provider device roster reads', () => {
       expect(attention).toMatchObject({ phase: 'running', attention: false });
       const visible = (rows: readonly RemoteMessage[]) => normalizeRemoteMessages(rows).map(({ source, ...message }) => message);
       const before = visible(remoteSessionStore.getMessages(sessionId));
-      // A list echo from a different device cannot update the selected task.
       push('local-db:messages:created', { sessionId, message: refreshed, listMessage: true }, 'unrelated-host');
       expect(remoteSessionStore.getMessages(sessionId).find(row => row.id === original.id)?.agentMeta).toBeNull();
 
@@ -789,7 +739,6 @@ describe('Provider device roster reads', () => {
       expect(raw.filter(row => row.role === 'user')).toEqual([refreshed, next]);
       expect(raw.find(row => row.clientId === 'live-next')).toEqual(reply);
       expect(remoteSessionStore.getSessionLiveActivity(sessionId, device)).toEqual(attention);
-      // The existing Mobile projection ignores this optional history metadata.
       expect(visible(raw)).toEqual(before);
       await vi.advanceTimersByTimeAsync(500);
       expect(reader.readHistoryView).toHaveBeenCalledTimes(2);
@@ -800,8 +749,6 @@ describe('Provider device roster reads', () => {
     }
   });
 
-  /** 测试价值：render/read getter 用 peek 证明 direct path，不调用可能 detach/emit 的
-   * hasOfflineDirectPath；I/O 门禁仍由 canUsePeerData/ensureOnlineForRequest 保留。 */
   it('uses the pure direct-path query for render/read readiness', async () => {
     const client = transport.clients[0];
     client.retainedPeers.add('M');
@@ -811,8 +758,40 @@ describe('Provider device roster reads', () => {
     mutating.mockRestore();
   });
 
-  // P0-3 / unit-jsdom: the old share-version check could pass even if the phone never
-  // negotiated group pushes, missed a mounted picker, or fetched every mirror after the batch timer.
+  it('trusts Worker run state only while the computer link advertises Worker activity', async () => {
+    const client = transport.clients.at(-1)!;
+    const presence = (online: boolean): PresenceSnapshot => ({ deviceId: 'host', deviceName: 'Host', platform: 'darwin',
+      appVersion: 'test', online, remoteControlEnabled: online, busy: false, lastSeenAt: 1 });
+    remoteSessionStore.setOrcaWorkerActivityHost('host', false);
+
+    client.openLink.mockResolvedValue(accepted([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]));
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledWith('host', expect.objectContaining({
+      capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+    }));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
+
+    const scoped = sharedTaskHostPeer('worker-activity', 'host');
+    await act(async () => { await context.openLink(scoped); });
+    expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
+      capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+    }));
+
+    await act(async () => client.frame({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile',
+      payload: { reason: 'shutdown' } } as Parameters<typeof client.frame>[0]));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+
+    await act(async () => { await context.openLink('host'); });
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
+    await act(async () => client.presenceChanged(presence(false)));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+
+    client.openLink.mockResolvedValue(accepted([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1]));
+    await act(async () => client.presenceChanged(presence(true)));
+    await act(async () => { await context.openLink('host'); });
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+  });
+
   it('negotiates group changes and refreshes only the observed catalogs on the sending computer', async () => {
     vi.useFakeTimers();
     catalogEnabled = true;
@@ -907,7 +886,6 @@ describe('Provider device roster reads', () => {
     }
   });
 
-  // PR #15182, unit: Home can filter groups only after a complete account roster read.
   it.each([
     [{ partial: true }, undefined],
     [{ encryptedOnly: true }, undefined],
@@ -958,7 +936,7 @@ describe('Provider device roster reads', () => {
       await act(async () => { snapshot = await context.readDeviceList({ fresh: true }); });
       expect(snapshot.devices.map(row => [row.deviceId, row.online])).toEqual([['M', true], ['other', false]]);
       expect((snapshot as { stale?: boolean }).stale).toBe(true);
-      expect(context.getPresenceAvailability('other')).toBe(true); // stale roster did not install a false verdict.
+      expect(context.getPresenceAvailability('other')).toBe(true);
       expect(context.rosterVersion).toBe(rosterVersionBefore);
       client.readyPeers.clear(); client.retainedPeers.add('M'); client.status = 'connecting';
       await act(async () => { snapshot = await context.readDeviceList({ fresh: true }); });
@@ -967,8 +945,6 @@ describe('Provider device roster reads', () => {
       await expect(context.readDeviceList({ fresh: true })).rejects.toThrow('service unavailable');
     } finally { vi.useRealTimers(); }
   });
-  /** 测试价值：真实 readDeviceList 在请求期间用尽 30min（机器唤醒/单钟越界）
-   * 时返回 remainingMs 0；零预算是已过期，不是旧端无字段，不能被省略。 */
   it('forwards a zero roster display budget instead of dropping it as a legacy stamp', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     try {
@@ -1046,7 +1022,7 @@ describe('Provider device roster reads', () => {
     expect(catalogRows.map(row => row.deviceId)).not.toContain('old');
     const versionAfter = catalogRosterVersion;
     for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); });
-    expect(reads).toHaveLength(2); // the denial itself never starts another read.
+    expect(reads).toHaveLength(2);
     expect(catalogRosterVersion).toBe(versionAfter);
     await denial;
 
@@ -1062,7 +1038,7 @@ describe('Provider device roster reads', () => {
     await act(async () => { reads[3].reject(Object.assign(new Error('denied'), { status: 403 })); await Promise.resolve(); await Promise.resolve(); });
     expect(catalogRosterVersion).toBe(reArmVersion + 1);
     for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); });
-    expect(reads).toHaveLength(4); // still no read triggered by the second denial.
+    expect(reads).toHaveLength(4);
     await denialAgain;
     catalogEnabled = false;
     await act(async () => { render(); await Promise.resolve(); });
@@ -1124,9 +1100,6 @@ describe('Provider device roster reads', () => {
         deviceId, deviceName: deviceId, platform: 'darwin', appVersion: 'test',
         online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
       });
-      // Seed authoritative presence before opening links: a real presence event
-      // intentionally invalidates that device's cached handshake. Roster fencing
-      // itself must leave these accepted links and outstanding calls untouched.
       await act(async () => {
         client.presenceChanged(presence('other-host'));
         secondClient.presenceChanged(presence('desktop'));
@@ -1163,7 +1136,6 @@ describe('Provider device roster reads', () => {
       });
       expect(await otherDeviceRead).toBe('other device result');
       expect(await otherControllerRead).toBe('other controller result');
-      // Reading again reuses each accepted handshake rather than reopening links.
       await act(async () => {
         await context.invoke('other-host', historyChannel);
         await secondContext.invoke('desktop', historyChannel);
@@ -1211,8 +1183,6 @@ describe('Provider device roster reads', () => {
   });
 });
 
-// Unit: a relay outage must not invalidate the phone's accepted foreground data path.
-// Minimal failure: accepted history link, relay disconnect + offline presence, then a second read.
 describe('Provider retained foreground direct paths', () => {
   it('keeps accepted history and per-device readiness through relay loss, then ends readiness with the path', async () => {
     const client = transport.clients[0];
@@ -1223,8 +1193,6 @@ describe('Provider retained foreground direct paths', () => {
     await act(async () => {
       client.retainedPeers.add('host');
       client.status = 'connecting'; client.statusChanged('connecting');
-      // Production relay presence masks the control bit to false when the peer
-      // goes offline; that must remain a retained path, not an explicit refusal.
       client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
         online: false, remoteControlEnabled: false, busy: false, lastSeenAt: 1 });
     });
@@ -1242,11 +1210,6 @@ describe('Provider retained foreground direct paths', () => {
     expect(client.restartConnection).not.toHaveBeenCalled();
   });
 
-  /** 测试价值：手机自己的中继断线后直连也断开，不是电脑离线的证据。
-   * 生产入口：Provider 的 onPeerPathChanged → getPresenceAvailability / invoke。
-   * Bug 依据：2026-11-16 回到 App 或网络抖动时电脑被标成离线、请求按 DEVICE_OFFLINE 失败，
-   * 稍后才恢复。覆盖缺口：上一条只覆盖中继已明确通知离线的情况。
-   * 最小失败输入：中继 connecting、未收到离线 presence、直连回落 relay。tier：unit。 */
   it('does not declare the computer offline when the phone loses its relay and then the direct path', async () => {
     const client = transport.clients[0];
     client.openLink.mockResolvedValue(accepted(supported));
@@ -1261,7 +1224,6 @@ describe('Provider retained foreground direct paths', () => {
     expect(scopedContext.status).toBe('connecting');
     expect(context.getPresenceAvailability('host')).not.toBe(false);
     expect(directTransport.enabled).toBe(false);
-    // The request waits for the phone's own reconnect instead of blaming the computer.
     const { result } = await readHistory();
     expect(await result).toMatchObject({ code: 'NOT_CONNECTED' });
   });
@@ -1281,7 +1243,6 @@ describe('Provider retained foreground direct paths', () => {
       client.status = 'connecting'; client.statusChanged('connecting');
       client.status = 'online'; client.statusChanged('online');
     });
-    // A new relay generation is not new permission evidence for an explicit refusal.
     expect(context.getPresenceAvailability('host')).toBe(false);
     await act(async () => {
       client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
@@ -1299,8 +1260,6 @@ describe('Provider retained foreground direct paths', () => {
     await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('history page'); });
   });
 
-  // Offline rows are masked by the relay (covered above); only an online false
-  // bit is an explicit control-off.
   it('still obeys an explicit remote-control prohibition while a path was retained', async () => {
     const client = transport.clients[0];
     client.openLink.mockResolvedValue(accepted(supported));
@@ -1323,8 +1282,6 @@ describe('Provider retained foreground direct paths', () => {
     } finally { offEvictions(); }
   });
 
-  // Regression: REST masks remoteControlEnabled to false when the route is offline;
-  // that directory projection is not an explicit control-off presence delta.
   it('keeps retained foreground control through a fresh offline REST projection', async () => {
     const client = transport.clients[0];
     client.openLink.mockResolvedValue(accepted(supported));
@@ -1355,9 +1312,6 @@ describe('Provider retained foreground direct paths', () => {
     } finally { offEvictions(); }
   });
 
-  // Regression: an online REST row with remoteControlEnabled=false is fresh
-  // explicit denial, not the offline mask; it must win over retained display and
-  // latch until a new online enabled authority arrives.
   it('fresh online REST control-off overrides a retained path and does not resurrect from later masks', async () => {
     const client = transport.clients[0];
     client.openLink.mockResolvedValue(accepted(supported));
@@ -1382,7 +1336,6 @@ describe('Provider retained foreground direct paths', () => {
     const sent = client.invoke.mock.calls.length;
     await expect(context.invoke('host', historyChannel)).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
     expect(client.invoke).toHaveBeenCalledTimes(sent);
-    // A later masked offline row is not new permission evidence.
     await act(async () => {
       client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
         online: false, remoteControlEnabled: false, busy: false, lastSeenAt: 1 });
@@ -1392,12 +1345,10 @@ describe('Provider retained foreground direct paths', () => {
     expect(snapshot.devices[0]).toMatchObject({ online: true, remoteControlEnabled: false });
     expect(context.getPresenceAvailability('host')).toBe(false);
     await expect(context.invoke('host', historyChannel)).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
-    // The bounded stale snapshot can be shown, but cannot revive control.
     auth.apiFetch.mockRejectedValue(Object.assign(new Error('service unavailable'), { status: 503 }));
     await act(async () => { snapshot = await context.readDeviceList({ fresh: true }); });
     expect(snapshot.devices[0]).toMatchObject({ online: true, remoteControlEnabled: false });
     expect(context.getPresenceAvailability('host')).toBe(false);
-    // Only a new authoritative online+enabled presence clears the verdict.
     await act(async () => {
       client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
         online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1 });
@@ -1406,8 +1357,6 @@ describe('Provider retained foreground direct paths', () => {
     await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('history page'); });
   });
 
-  // Regression: a REST response that started before a newer WS enabled presence
-  // must not overwrite that newer positive authority.
   it('older REST control-off cannot override a newer WS enabled presence', async () => {
     const client = transport.clients[0];
     client.openLink.mockResolvedValue(accepted(supported));
@@ -1531,8 +1480,6 @@ describe('Provider queued send guards', () => {
     await expect(maker.fs.readTextFilePreview('/text.txt', { signal: abort.signal })).rejects.toThrow('PREVIEW_CANCELLED');
     expect(client.invoke).not.toHaveBeenCalled();
   });
-  // Unit: resource auto-refresh must reach the shared scheduler as background;
-  // the previous adapter dropped that local hint and consumed foreground slots.
   it('preserves background intent without changing ordinary resource reads', async () => {
     const client = transport.clients[0];
     await act(async () => {
@@ -1551,8 +1498,6 @@ describe('Provider queued send guards', () => {
     const client = transport.clients[0];
     const send = vi.fn();
     const cancelled = new DeviceLinkError('INVOKE_TIMEOUT', 'local operation expired');
-    // Two actual remote timeouts: a third would open the breaker if the local
-    // guard rejection were incorrectly classified as a failed remote request.
     for (let i = 0; i < 2; i++) settleDeviceSend('host', acquireDeviceSendSlot('host'), 'timeout');
     let current = true;
     let dispatch!: () => void;
@@ -1578,11 +1523,6 @@ describe('Provider queued send guards', () => {
   });
 });
 
-// Unit/jsdom through the real Provider invoke and subscribe send paths (remote-and-mobile-adaptation.md
-// 「共享恢复与请求策略」). A host whose reliable link lost its send path after a relay close must be
-// reopened through the peer's handshake single flight before new work is written; another host and the
-// shared relay connection stay untouched. Minimal failure: needsLinkRecovery('host') is true and the
-// request reaches client.invoke without a link-open, or is still written after the user closed the link.
 describe('Provider pre-send link recovery', () => {
   it.each(['invoke', 'subscribe'] as const)('reopens a previously reliable link before a new %s without touching another host', async kind => {
     const client = transport.clients[0];
@@ -1638,7 +1578,6 @@ describe('Provider pre-send link recovery', () => {
       online();
     });
     expect(await result).toMatchObject({ code: 'LINK_NOT_OPEN' });
-    // openLink would clear the user's close and send a fresh link-open.
     expect(client.openLink).not.toHaveBeenCalled();
     expect(client.invoke).not.toHaveBeenCalled();
   });
@@ -1660,7 +1599,6 @@ describe('Provider pre-send link recovery', () => {
     await act(async () => { result = context.invoke('host', 'maker:send', []).catch(error => error); });
     expect(client.openLink).toHaveBeenCalledTimes(1);
     await act(async () => {
-      // A self-hosted relay replays presence right after hello-ack, ahead of link-accept.
       client.presenceChanged(hostOnline);
       recovering = false;
       open.resolve(accepted(supported));
@@ -1706,7 +1644,6 @@ describe('Provider pre-send link recovery', () => {
     });
     expect(client.openLink).toHaveBeenCalledTimes(1);
     await act(async () => {
-      // The task page goes away mid-handshake; Home still holds `sessions`.
       await context.unsubscribe('session:abc', 'host', ['sessions', 'session:abc']);
       recovering = false;
       open.resolve(accepted(supported));
@@ -1735,7 +1672,6 @@ describe('Provider pre-send link recovery', () => {
     expect(client.openLink).not.toHaveBeenCalled();
     let left!: Promise<unknown>;
     await act(async () => {
-      // The last owner leaves while recovery is still waiting for the relay.
       left = context.unsubscribe('session:abc', 'host', ['session:abc']).catch(error => error);
       client.status = 'online';
       online();
@@ -1762,7 +1698,6 @@ describe('Provider pre-send link recovery', () => {
       page = context.subscribe('session:abc', 'host', ['session:abc']).catch(error => error);
     });
     await act(async () => {
-      // Joins the pending recovery handshake instead of starting another one.
       opened = context.openLink('host').catch(error => error);
     });
     let left!: Promise<unknown>;
@@ -1816,7 +1751,6 @@ describe('Provider pre-send link recovery', () => {
     expect(result).toMatchObject({ code: 'LINK_NOT_OPEN' });
     expect(client.openLink).not.toHaveBeenCalled();
     expect(sentOn(client, 'device-link:file-peer')).toHaveLength(0);
-    // A ready link still carries the cleanup as before.
     client.needsLinkRecovery = () => false;
     await act(async () => { await context.invoke('host', 'device-link:file-peer', cleanup); });
     expect(client.openLink).not.toHaveBeenCalled();
@@ -1832,7 +1766,6 @@ describe('Provider pre-send link recovery', () => {
     let history!: Promise<unknown>;
     await act(async () => {
       history = context.invoke('host', historyChannel).catch(error => error);
-      // Replaces the settled entry the history read is still awaiting.
       void context.reopenLink('host').catch(() => undefined);
     });
     expect(await history).toBe('history page');
@@ -1841,8 +1774,6 @@ describe('Provider pre-send link recovery', () => {
 });
 
 describe('pending catalog recovery', () => {
-  // P0-3 / unit-jsdom: a stable, mounted picker must recover from a lost route or a
-  // peer timeout without dropping its snapshot or accepting a pre-disconnect result.
   it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
     vi.useFakeTimers();
     const deviceId = 'model-groups-' + recovery.replace(' ', '-');
@@ -1932,7 +1863,6 @@ describe('pending catalog recovery', () => {
         } else unresponsiveDevicesStore.clearUnresponsive(deviceId);
         await vi.advanceTimersByTimeAsync(50);
       });
-      // A refresh must request the same filtered catalog and full provider logos as the picker.
       expect(client.invoke).toHaveBeenCalledWith(deviceId, expect.objectContaining({
         channel: 'maker:provider:list',
         args: [{ capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1]) }],
@@ -1970,17 +1900,14 @@ describe('pending probe reply recovery', () => {
         await act(async () => { client.status = 'connecting'; client.statusChanged('connecting'); });
         await act(async () => { client.status = 'online'; client.statusChanged('online'); });
       } else {
-        // The relay stays online, so the successful pre-background handshake is still cached.
         await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
         await act(async () => { networkEvents.state = 'active'; networkEvents.app('active'); });
         expect(client.stop).not.toHaveBeenCalled();
         expect(client.restartConnection).not.toHaveBeenCalled();
       }
-      // The serial recovery scheduler is still awaiting probe; only its reply link may reopen.
       expect(client.openLink).toHaveBeenCalledTimes(2);
       expect(client.invoke).toHaveBeenCalledTimes(1);
       expect(unresponsiveDevicesStore.has('host')).toBe(true);
-      // Repeated foreground hints share both pending and accepted handshakes.
       await act(async () => networkEvents.app('active'));
       expect(client.openLink).toHaveBeenCalledTimes(2);
       await act(async () => freshAccept.resolve(accepted(supported)));
@@ -2019,7 +1946,6 @@ describe('pending probe reply recovery', () => {
           if (reason === 'explicitly closed') client.isOutboundExplicitlyClosed.mockReturnValue(true);
           if (reason === 'background') { networkEvents.state = 'background'; networkEvents.app('background'); }
           client.status = 'online'; client.statusChanged('online');
-          // Mutate after the initial guard but before the async send continuation.
           if (reason === 'settled before send') client.hasPendingRequestsTo.mockReturnValue(false);
           if (reason === 'offline before send') { client.status = 'connecting'; client.statusChanged('connecting'); }
         });
@@ -2041,8 +1967,6 @@ describe('pending probe reply recovery', () => {
 });
 
 describe('Provider shared-task relay compatibility', () => {
-  // PR #8182: a healthy official connection must keep serving a shared task
-  // when the selected same-account relay disconnects or removes this phone.
   it('keeps shared requests, subscriptions and scoped UI online while the primary relay is stopped', async () => {
     const client = transport.clients[0];
     const shared = sharedTaskHostPeer('independent-task', 'host');
@@ -2082,8 +2006,6 @@ describe('Provider shared-task relay compatibility', () => {
     await act(async () => expect(await context.invoke(shared, historyChannel)).toBe('history page'));
   });
 
-  // A queued catalog push used to be cancelled globally on a primary outage;
-  // successful shared reads must retain their own reconnect epoch in the cache.
   it('retains a shared catalog refresh across primary disconnection and records its own epoch', async () => {
     vi.useFakeTimers();
     try {
@@ -2120,10 +2042,6 @@ describe('Provider shared-task relay compatibility', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // PR #8182: only the primary reconnect cleared stale REMOTE_DISABLED and
-  // permanent-close suppression. A real Provider must recover a shared peer
-  // after its official connection reconnects while same-account peers stay put.
-  // Unit: transport events and rejection are injected; no real network/timers.
   it('recovers shared peers after an official reconnect without clearing same-account verdicts or links', async () => {
     const client = transport.clients[0];
     const shared = sharedTaskHostPeer('shared-task', 'host');
@@ -2153,8 +2071,6 @@ describe('Provider shared-task relay compatibility', () => {
       client.crossAccountStatusChanged('connecting');
       client.crossAccountStatusChanged('online');
     });
-    // Consumers must learn that the old false verdict was cleared before any
-    // successful host response can publish its own reachability notification.
     expect(context.presenceVersion).toBeGreaterThan(beforeReconnect);
     expect(client.openLink).toHaveBeenCalledExactlyOnceWith(shared, expect.any(Object));
     expect(context.getPresenceAvailability('disabled-host')).toBe(false);
@@ -2183,14 +2099,6 @@ describe('Provider shared-task relay compatibility', () => {
     expect(context.sharedTaskAvailable).toBeUndefined();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：通过真实 DeviceLinkProvider 驱动 onPresenceChanged / onPeerPathChanged，
-  //   断言 getDevicePresenceEpoch(deviceId) 仅随目标设备自己的 WS 快照或可用性切换推进。
-  // - Bug／规则依据：2026-11-29 手机新建页订阅全局 presenceVersion 导致他机 presence 或
-  //   5G 直连/中继切换反复触发 worktree 重探；快速换连只改变 busy 时仍须重探。
-  // - 现有覆盖缺口：既有 Provider 测试只断言全局 presenceVersion 递增，未验证按目标设备隔离的代次稳定性。
-  // - 最小失败输入：目标机在线后，另一台设备发 presence、目标机快速换连只改变 busy、或触发 direct/relay 切路径。
-  // - tier：unit（jsdom + 假传输层，真实 DeviceLinkProvider）。
   it('advances getDevicePresenceEpoch for target WS snapshots without following other devices or path switches', async () => {
     const client = transport.clients[0];
     const snap = (
@@ -2214,8 +2122,6 @@ describe('Provider shared-task relay compatibility', () => {
     const baseline = context.getDevicePresenceEpoch!('mbp-16');
     expect(baseline).toBeGreaterThan(0);
 
-    // Other devices and path changes do not invalidate the target. Its own WS snapshots must,
-    // because a busy or name change can arrive in a replacement connection's hello.
     const globalBefore = context.presenceVersion;
     const availBeforePath = context.availabilityVersion;
     await act(async () => {
@@ -2243,7 +2149,6 @@ describe('Provider shared-task relay compatibility', () => {
     });
     expect(context.getDevicePresenceEpoch!('mbp-16')).toBeGreaterThan(afterBusyOnlyReconnect);
 
-    // Target device offline -> online recovery must advance target epoch.
     await act(async () => {
       client.presenceChanged(snap('mbp-16', { online: false, remoteControlEnabled: false }));
     });
@@ -2256,7 +2161,6 @@ describe('Provider shared-task relay compatibility', () => {
     const afterRecovery = context.getDevicePresenceEpoch!('mbp-16');
     expect(afterRecovery).toBeGreaterThan(afterOffline);
 
-    // Target fast-restart hello (same busy/name/version) and version upgrade also advance target epoch.
     await act(async () => {
       client.presenceChanged(snap('mbp-16', { online: true, remoteControlEnabled: true }));
     });
@@ -2294,9 +2198,6 @@ describe('Provider network recovery priority', () => {
     expect(localNetworkStore.getSnapshot().status).toBe(expected);
   });
 
-  // Regression: phone route loss used to count as three host failures. Existing
-  // recovery tests only checked reconnect calls, not the visible host verdict.
-  // Unit tier: real provider/native event boundary, no network or real timers.
   it.each(['outage', 'route switch'] as const)('does not blame either computer for timeouts spanning a phone %s', async (change) => {
     resetDeviceResponsivenessTracking();
     await act(async () => networkEvents.network(wifi));
@@ -2342,10 +2243,8 @@ describe('Provider network recovery priority', () => {
     try {
       await act(async () => {
         networkEvents.network(wifi);
-        // Immediate identical passive burst (e.g. iOS NWPathMonitor jitter) is suppressed.
         networkEvents.network(wifi);
         now += 61_000;
-        // Identical passive hint after the cooldown still probes without restarting.
         networkEvents.network(wifi);
         networkEvents.network({ ...wifi, type: 'CELLULAR' });
         networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
@@ -2362,8 +2261,6 @@ describe('Provider network recovery priority', () => {
     }
   });
 
-  // 2026-11-20 on a phone: the Agent-Net main connection was rebuilt on Wi-Fi/5G switches too, closing every session; they
-  // came back after about 12 s (Device Link 1.8 s). Failure: the route change asks to rebuild the main connection as well.
   it.each([true, false])('keeps an Agent-Net main connection on a physical route change (Agent-Net=%s)', async (agentNet) => {
     auth.deviceId = 'phone';
     agentNetPrimary.socket = agentNet ? {} : null;
@@ -2379,7 +2276,6 @@ describe('Provider network recovery priority', () => {
         networkEvents.network(wifi);
       });
       expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: agentNet });
-      // Its relay connection, which may sit half-open on the old route, is replaced instead (portableSocket.test.ts).
       if (agentNet) expect(agentNetNetworkChanged).toHaveBeenLastCalledWith({ routeChanged: true });
       else expect(agentNetNetworkChanged).not.toHaveBeenCalled();
     } finally {
@@ -2399,7 +2295,6 @@ describe('Provider network recovery priority', () => {
         networkEvents.network(wifi);
         networkEvents.network({ ...wifi, isInternetReachable: false });
         networkEvents.network(wifi);
-        // Immediate burst repeat is dropped; a post-cooldown capability hint still probes non-urgently.
         networkEvents.network(wifi);
         now += 61_000;
         networkEvents.network(wifi);
@@ -2413,8 +2308,6 @@ describe('Provider network recovery priority', () => {
     }
   });
 
-  // Regression (P0-1): steady-state online heartbeats (lastSeenAt ticks or busy flips) must not
-  // bump presenceVersion or clear cached accepted openLink entries.
   it('keeps presenceVersion and accepted openLink stable across steady-state online presence heartbeats', async () => {
     const client = transport.clients[0];
     client.openLink.mockResolvedValue(accepted(supported));
@@ -2428,19 +2321,16 @@ describe('Provider network recovery priority', () => {
     const stableVersion = context.presenceVersion;
     const firstSnapshot = context.lastPresenceSnapshot;
 
-    // Online heartbeat with only lastSeenAt changed: neither presenceVersion, openLink, nor lastPresenceSnapshot churns.
     await act(async () => { client.presenceChanged({ ...base, lastSeenAt: 2000 }); });
     expect(context.presenceVersion).toBe(stableVersion);
     expect(context.lastPresenceSnapshot).toBe(firstSnapshot);
 
-    // Online busy toggle: updates lastPresenceSnapshot for UI display, but keeps presenceVersion and accepted link intact.
     await act(async () => { client.presenceChanged({ ...base, busy: true, lastSeenAt: 3000 }); });
     expect(context.presenceVersion).toBe(stableVersion);
     expect(context.lastPresenceSnapshot?.busy).toBe(true);
     await act(async () => { await context.openLink('host'); });
     expect(client.openLink).toHaveBeenCalledTimes(1);
 
-    // Real offline transition DOES bump presenceVersion and invalidate cached openLink.
     await act(async () => { client.presenceChanged({ ...base, online: false, remoteControlEnabled: false, lastSeenAt: 4000 }); });
     expect(context.presenceVersion).toBeGreaterThan(stableVersion);
     expect(context.getPresenceAvailability('host')).toBe(false);
@@ -2545,17 +2435,6 @@ describe('Provider network recovery priority', () => {
     expect(client.stop).not.toHaveBeenCalled();
   });
 
-  /** 测试价值
-   * - 生产入口与可观察结果：真实 `DeviceLinkProvider` 在 iOS 开启 VPN/TUN 导致 `expo-network` 持续报 `type: 'UNKNOWN'`
-   *   且 `isConnected: true` 时，通过本地网卡 IP 指纹区分“同网抖动”与“真实 Wi-Fi ↔ 5G 切网”：
-   *   IP 未变时不误重启；IP 变化时（即便落在 60s 相同通知冷却窗内）立刻触发 `restartConnections('network-path-changed')`
-   *   与 `notifyMobileAgentNetNetworkChanged({ routeChanged: true })`，后台切网则延迟到回前台执行。
-   * - Bug／规则依据：2026-12-06 iOS Wi-Fi 切 5G 真机日志，179/184 次路径通知均为 `UNKNOWN`，原逻辑直接 return
-   *   导致 WebRTC 拖满 11s `ping-timeout`、旧直连缓存未清、Agent-Net relay 未换链。
-   * - 现有覆盖缺口：上方 `UNKNOWN` 用例仅测 `isConnected: false` 或 `isInternetReachable: false`；未覆盖已连通 `UNKNOWN` 下网卡 IP 变化。
-   * - 最小失败输入：连续 `UNKNOWN (connected=true, reachable=true)` 通知，`localIpAddresses()` 由 Wi-Fi IP 变为 5G IP。
-   * - tier：unit（真实 Provider + 假定时器/内存桩）。
-   */
   it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {
     vi.useFakeTimers();
     const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
@@ -2568,21 +2447,18 @@ describe('Provider network recovery priority', () => {
       client.restartConnection.mockClear();
       const unknownConnected: NetworkState = { type: 'UNKNOWN', isConnected: true, isInternetReachable: true };
 
-      // 1) Baseline established on first connected UNKNOWN; identical passive jitter does not restart.
       await act(async () => { networkEvents.network(unknownConnected); });
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
       await act(async () => { networkEvents.network(unknownConnected); });
       expect(client.restartConnection).not.toHaveBeenCalled();
       expect(agentNetNetworkChanged).not.toHaveBeenCalled();
 
-      // 2) Within the 60s identical-passive cooldown, switching Wi-Fi -> 5G changes local IPs and triggers full route recovery.
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
       currentIps = ['10.22.33.44', '198.18.0.1'];
       await act(async () => { networkEvents.network(unknownConnected); });
       expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
       expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
 
-      // 3) Background route change under UNKNOWN is deferred until foreground return.
       client.restartConnection.mockClear();
       agentNetNetworkChanged.mockClear();
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
@@ -2598,7 +2474,6 @@ describe('Provider network recovery priority', () => {
       expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
       expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
 
-      // 4) A switch arriving within the 1s throttle window is coalesced into a trailing check instead of dropped.
       client.restartConnection.mockClear();
       agentNetNetworkChanged.mockClear();
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
@@ -2619,9 +2494,6 @@ describe('Provider network recovery priority', () => {
   });
 });
 
-// Production Provider, real session router and a fake peer. A background stay
-// longer than the grace period used to disable session routing until remount.
-// Unit tier. Existing Provider lifecycle cases exercise the legacy route only.
 it('uses the new session after a background suspension with Agent-Net enabled', async () => {
   vi.useFakeTimers();
   try {
@@ -2677,7 +2549,6 @@ describe('Provider history handshake lifetime', () => {
       if (currentClient !== client) currentClient.openLink.mockReturnValueOnce(current.promise);
       const fresh = await readHistory();
 
-      // An obsolete legacy accept must not permanently downgrade the controller.
       await act(async () => old.resolve(accepted()));
       const error = await pending.result;
       expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
@@ -2689,7 +2560,6 @@ describe('Provider history handshake lifetime', () => {
       expect(await fresh.result).toBe('history page');
       expect(currentClient.invoke).toHaveBeenCalledTimes(1);
       expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, 30_000, expect.objectContaining({ preSend: expect.any(Function) }));
-      // A late old completion must not evict the new successful single-flight.
       await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('history page'); });
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);
     },
@@ -2726,21 +2596,11 @@ describe('Provider history handshake lifetime', () => {
   });
 });
 
-// Basis: Nara #100 / #88 (2026-12-02 iOS resume logs): an Agent-Net connection to a computer drops while the computer stays
-// online in the directory; the socket reports it offline (`presence(false)` before its path ends) and dials it again. The
-// phone failed every request in that second at once with DEVICE_OFFLINE (SYNC_DEVICE_OFFLINE / the retry loop), although the
-// computer was back right after.
-// Coverage gap: existing Provider tests only use relay presence (no Agent-Net directory), where offline fails fast.
-// Minimal failing input: host online, then offline presence while Agent-Net still has it online, then invoke; presence
-// online 300 ms later. Before the fix the invoke rejects DEVICE_OFFLINE at once and is never sent.
-// Contrast rows keep fast failure: directory offline, control turned off, wait bound, account switch and revocation.
-// Tier: unit/jsdom, real Provider and invoke path, fake transport boundary.
 describe('Provider Agent-Net peer redial window', () => {
   const hostOnline = {
     deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
     online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
   } as const;
-  // Production order of a dropped connection: the socket reports offline (remote control masked), then dials again.
   const dropped = { ...hostOnline, online: false, remoteControlEnabled: false } as const;
   async function startDropped(request: () => Promise<unknown> = () => context.invoke('host', 'maker:send', [])) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
@@ -2767,7 +2627,6 @@ describe('Provider Agent-Net peer redial window', () => {
 
   it('waits for the redial and sends the request once the computer is back', async () => {
     const { client, result } = await startDropped();
-    // During redial while Agent-Net directory still reports online, availability stays null (optimistic).
     expect(context.getPresenceAvailability('host')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(result().done).toBe(false);
@@ -2858,6 +2717,7 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
     expect(client.openLink).not.toHaveBeenCalled();
 
+    client.openLink.mockResolvedValue(accepted());
     await act(async () => { await context.openLink('host'); });
     expect(client.openLink).toHaveBeenCalledTimes(1);
   });
@@ -2871,7 +2731,6 @@ describe('Provider Agent-Net peer redial window', () => {
       client.presenceChanged({ ...hostOnline, remoteControlEnabled: false });
     }],
     ['its access is revoked', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
-      // The production revocation notice reaches the Provider as an ACCESS_REVOKED link-close frame.
       client.frame({ v: 1, kind: 'link-close', src: 'host', payload: { reason: 'revoked' } } as never);
     }],
   ] as const)('stops waiting at once when %s', async (_name, code, change) => {
@@ -2906,14 +2765,12 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(context.getPresenceAvailability(sharedPeer)).toBe(true);
     expect(context.availabilityVersion ?? 0).toBeGreaterThan(beforeRecovered);
 
-    // Transient transport-timeout closes the link without confirming the host offline (returns null, not false).
     client.readyPeers.delete(sharedPeer);
     await act(async () => {
       client.frame({ v: 1, kind: 'link-close', src: sharedPeer, dst: 'mobile', payload: { reason: 'transport-timeout' } } as never);
     });
     expect(context.getPresenceAvailability(sharedPeer)).toBeNull();
 
-    // Confirmed host shutdown marks the shared task peer offline.
     await act(async () => {
       client.frame({ v: 1, kind: 'link-close', src: sharedPeer, dst: 'mobile', payload: { reason: 'shutdown' } } as never);
     });
@@ -2947,8 +2804,6 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(error).toMatchObject({ code: 'DEVICE_OFFLINE' });
   });
 
-  // Regression: a synchronous burst of multi-device presence updates must coalesce into one
-  // presenceVersion bump and deliver every distinct device's latest snapshot via lastPresenceBatch.
   it('coalesces burst presence updates without dropping intermediate devices', async () => {
     const client = transport.clients[0];
     const beforePresence = context.presenceVersion;
@@ -2979,8 +2834,6 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(context.lastPresenceSnapshot).toMatchObject({ deviceId: 'host-a', busy: true });
   });
 
-  // Regression: clearing an authenticated owner (logout/switch) must stop the active client
-  // immediately before React unmount so late createWebSocket errors see stopped=true.
   it('stops the active client immediately when an authenticated auth owner is cleared', async () => {
     setMobileAuthOwner('signed-in-owner', 'global');
     auth.accountGeneration += 1;
@@ -2991,14 +2844,6 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(activeClient.stop).toHaveBeenCalledTimes(1);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实挂载 DeviceLinkProvider，检查注入给主连接、跨账号连接与兼容
-  //   legacy 连接的 timing 配置（快速网络保留 10s/1-miss/15s 秒级断联感知，高 RTT 弱网启用
-  //   weakNetPongMissLimit=4 与 weakNetRequestTimeoutMs=30_000 自适应放宽）。
-  // - Bug／规则依据：航班弱网（RTT 929–1174ms）下移动端固定 10s/1-miss/15s 触发 91 次误断连。
-  // - 现有覆盖缺口：此前无用例锁定 Mobile DeviceLinkProvider 的弱网自适应心跳与超时接线。
-  // - 最小失败输入：挂载真实 DeviceLinkProvider 核对 RoutedDeviceLinkClient 三路构造参数。
-  // - tier：unit（jsdom + 假传输层，<50ms）。
   it('configures adaptive weak-network heartbeat and timeout ceilings across primary, cross-account, and legacy connections', () => {
     const client = transport.clients[0]!;
     const expectedTiming = {

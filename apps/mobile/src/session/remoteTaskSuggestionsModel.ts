@@ -17,7 +17,6 @@ export function isRemoteTaskSuggestionId(
   );
 }
 
-/** Count sessions before project, pinned and automation rows are collapsed. */
 export function countHomeSuggestionSessions(
   home: Pick<MobileHomePresentation, "pinned" | "chats" | "projects">,
   searchResults?: readonly RemoteSessionListItem[],

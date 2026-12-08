@@ -1,13 +1,3 @@
-/**
- * One Cindy task running on one ACP agent endpoint.
- *
- * `openAcpSession` performs the v1 handshake (initialize → session/new, or
- * session/resume / session/load for an existing task) over a host-provided
- * transport and returns an `AcpSession` whose methods match the
- * `AgentSessionHandle` contract used by Cindy's built-in engines. Wiring it into
- * Maker / Desktop is a separate step; this module has no host dependencies.
- */
-
 import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
@@ -30,6 +20,8 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE,
+  ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
@@ -150,42 +142,13 @@ function oversizedImagePrompt(): TurnDispatchRejectedError {
   });
 }
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
-/** Matched by the host's no-active-turn handling, which then delivers the message as the next turn. */
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
-/**
- * Work an agent does after answering a prompt (between turns) counts as live for
- * this long after its last update, so the runtime is not reclaimed mid-task.
- */
 export const ACP_BACKGROUND_QUIET_MS = 30_000;
-/**
- * Tool calls still open between turns are settled after the agent has sent
- * nothing for this long. Agents that wait on purpose (for example a scheduled
- * check minutes later) keep a call open meanwhile; this bound only stops a lost
- * final status from leaving a call running forever.
- */
 export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
-/**
- * A reply the agent writes between turns has no end-of-turn to close it. It is
- * closed once the agent pauses this long, so it is saved and shown like any reply
- * instead of streaming forever and being lost on reload.
- */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
-/**
- * A reply segment emitted inside a long-running turn (for example before the agent
- * waits on an internal timer or background subagent) has no `done` yet. Closing the
- * open text segment after this much silence persists it without ending the turn or
- * splitting ordinary streaming pauses.
- */
 export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
-/** A native `/compact` still running after this long is cancelled and reported as failed. */
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
-/**
- * Agents send `available_commands_update` right after a session opens (agy 1.5.20: within 10 ms
- * of the session/new or session/resume reply). A compaction asked for this soon after opening
- * waits for that list rather than deciding the agent has no `/compact`.
- */
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
-/** Status label of manual compaction, as for Codex and Pi. */
 const COMPACTING_STATUS = 'Compacting context…';
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
@@ -196,7 +159,6 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.webp': 'image/webp',
 };
 
-/** `session/update` kinds that describe session state rather than conversation content. */
 const STATE_UPDATES: ReadonlySet<unknown> = new Set([
   'config_option_update',
   'usage_update',
@@ -206,23 +168,17 @@ const STATE_UPDATES: ReadonlySet<unknown> = new Set([
   'context_compacted',
 ]);
 
-/** Heuristic thresholds for detecting context compaction from `usage_update` token drops. */
 const ACP_COMPACT_MIN_PEAK_TOKENS = 40_000;
 const ACP_COMPACT_PEAK_WINDOW_RATIO = 0.25;
 const ACP_COMPACT_DROP_RATIO = 0.55;
 const ACP_COMPACT_MIN_DROP_TOKENS = 25_000;
 
-/** Persisted per-native-session usage watermark so cold resume preserves compaction awareness. */
 export interface AcpContextWatermarkState {
-  /** Highest context token usage seen since the last durable briefing delivery. */
   peakContextTokens: number;
-  /** Context window size associated with `peakContextTokens` (0 if unknown). */
   contextWindow: number;
-  /** True when compaction was observed and durable briefing has not yet been re-sent. */
   briefingRefreshPending: boolean;
 }
 
-/** Optional host persistence port for ACP compaction watermarks across idle release / restarts. */
 export interface AcpContextWatermarkStore {
   read(nativeSessionId: string): AcpContextWatermarkState | undefined;
   write(nativeSessionId: string, state: AcpContextWatermarkState): void;
@@ -240,7 +196,6 @@ export interface AcpClientInfo {
   version: string;
 }
 
-/** Display-only facts from the local ACP connection, never a model catalogue or budget. */
 export interface AcpReportedModelDetails {
   modelId: string;
   imageInput?: boolean;
@@ -253,114 +208,61 @@ export type AcpVerificationRecovery = (
 
 export interface OpenAcpSessionOptions {
   recoverVerification?: AcpVerificationRecovery;
-  /** Connected to a freshly started endpoint; the session owns and closes it. */
   transport: AcpLineTransport;
-  /** Absolute task working directory. */
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
-  /** A remote application's sole MCP server and its host-assigned history directory. */
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
-  /**
-   * Names in `mcpServers` the task cannot run without (for a task whose files are on another
-   * computer, the server that replaces the agent's own file and command tools). An agent that
-   * cannot connect to one of them is refused before any session is created.
-   */
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
-  /** ACP session id persisted for this task; resumes instead of creating a session. */
   resumeSessionId?: string;
-  /** Personal instructions to append to a supporting agent’s system prompt. */
   personalSystemPrompt?: string;
   model?: string;
-  /** An explicit companion model must be accepted by this engine before it can receive a message. */
   requireSelectedModel?: boolean;
   effort?: Effort;
   permissionMode?: PermissionMode;
   planMode?: boolean;
-  /** Initial read-only extra reference directories granted to the task (also sent as `additionalDirectories` when supported). */
   extraDirs?: readonly string[];
-  /** Initial extra writable directories granted to the task. */
   writableDirs?: readonly string[];
-  /** Host-owned read-only plugin library root (`null` signals revoked). */
   libraryRoot?: string | null;
-  /** Read-only `/review` sandbox; requires `init.permissionGate` and cannot be bypassed. */
   reviewMode?: boolean;
-  /** Validated read-only review grants (`cwd` + `reviewReadPaths`). */
   reviewReadGrants?: readonly ReviewReadGrant[];
   logger?: Logger;
   requestTimeoutMs?: number;
-  /** How long a cancelled prompt may take to settle before Cindy ends the turn itself. */
   cancelGraceMs?: number;
   readFile?: (path: string) => Promise<Uint8Array>;
   imagePromptByteLimit?: number;
-  /**
-   * Host text sent ahead of the first message of a newly created agent session (for example
-   * collaboration role instructions). A resumed or
-   * loaded session already has it in its own history, so it is not repeated. A function receives
-   * the names of the MCP servers the agent accepted, so the text only names tools it really has.
-   */
   briefing?: string | ((acceptedMcpServers: readonly string[]) => string);
-  /**
-   * Lazy builder invoked only after context compaction (or when a resumed session restores a
-   * pending compaction refresh) to re-inject durable Cindy memory, plugin roster, and Skills.
-   */
   refreshDurableBriefing?: (
     acceptedMcpServers: readonly string[],
   ) => Promise<AcpDurableBriefingRefreshResult | string>;
-  /** Restored compaction watermark for a resumed/loaded native session (host-persisted). */
   initialContextWatermark?: AcpContextWatermarkState;
-  /** Called when the session's compaction watermark or pending-refresh state changes. */
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
-  /** Current companion settings for the first prompt after restoring the native conversation. */
   resumedCompanionBriefing?: string;
-  /** Host-owned one-shot role briefing, including when resuming after promotion. */
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
-  /** Initial Orca role contract, read at send time so a revoked role cannot survive a queued refresh. */
   getPersistentRoleBriefing?: () => string | undefined;
-  /** Lowercase Skill names discovered for this session, so host briefings defuse `/skill` mentions. */
   skillCommandNames?: readonly string[];
-  /**
-   * Rewrites a message whose text starts with `/<name>` (see skill-invocation.ts); null keeps the
-   * text. Called only for such messages, so ordinary messages are sent without waiting on it.
-   */
   expandSlashInvocation?: (text: string) => Promise<string | null>;
-  /** Host-local observation of usage for the confirmed model, separate from display notifications. */
   observeContextWindow?: (modelId: string, size: number) => void;
-  /** First successful transport write of a queued turn; carries only Host source kinds. */
   onPromptSent?: (
     origin?: NonNullable<SendOptions['origin']>['kind'],
     channel?: TurnPermissionPolicy['origin']['kind'],
     delegated?: true,
   ) => void;
-  /** Optional callback to update the host MCP bridge's mutable vendorOptions in-place. */
   onVendorOptionsChange?: (patch: Record<string, unknown>) => void;
-  /** Called once when the session's event stream ends (closed, or the endpoint exited). */
   onEnded?: () => void;
-  /** Cindy session id used for host-side turn change capture (defaults to the ACP session id). */
   captureSessionId?: string;
-  /** Cindy task session id used for host auto-review context resolution (distinct from ACP native sessionId). */
   cindySessionId?: string;
-  /** Task provider id (`acp-plugin:<ghostId>:<harnessId>`) reported to auto-review requests. */
   providerId?: string | null;
-  /** Working directory on the task's own computer when running as a device-hosted runtime. */
   deviceHostedWorkingDir?: string;
-  /** Host-provided AI Auto-Review delegate for `auto` mode and Host-side permission checks. */
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
-  /** Host-provided MCP tool approval policy classifier. */
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
-  /** Host-provided MCP tool approval evidence extractor (for example, startup plugin tool unwrapping). */
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
-  /** Host-side file change capture callbacks for local ACP turns. */
   turnChangeCapture?: TurnChangeCaptureHooks;
-  /** Backfills empty MCP tool results from the host HTTP MCP bridge when the engine omits them. */
   takeMcpToolResult?: TakeMcpToolResult;
-  /** Overrides ACP_OPEN_TOOL_QUIET_CAP_MS (tests). */
   openToolQuietCapMs?: number;
-  /** Overrides ACP_COMPACT_TIMEOUT_MS (tests). */
   compactTimeoutMs?: number;
-  /** Overrides ACP_COMMAND_LIST_GRACE_MS (tests). */
   commandListGraceMs?: number;
   now?: () => number;
 }
@@ -381,11 +283,6 @@ export class AcpAuthRequiredError extends Error {
   }
 }
 
-/**
- * The agent refused to open a session because of its account (`error.data._meta.cindy`): used up,
- * signed out or overloaded. The message carries the stable account codes Cindy's failure policy
- * and the chat's error copy already know, never the agent's own text.
- */
 export class AcpAccountError extends Error {
   readonly signals: Record<string, unknown>;
   constructor(readonly classified: AcpCindyError, readonly cause?: unknown) {
@@ -413,11 +310,6 @@ function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string
   return errno ? `${message} (${errno})` : message;
 }
 
-/**
- * The agent could not reach its upstream or outbound proxy (`error.data._meta.cindy.kind === 'network-error'`).
- * Kept separate from `AcpAccountError` so connectivity failures never cool an account or mark a
- * resumed conversation as unresumable.
- */
 export class AcpNetworkError extends Error {
   readonly proxy?: string;
   constructor(classified: AcpCindyError, cause?: unknown) {
@@ -428,11 +320,6 @@ export class AcpNetworkError extends Error {
   }
 }
 
-/**
- * The task requested an explicit model when opening a fresh ACP session, but the agent exposed no
- * usable model options and no active default model. Failing fast preserves the task's stored model
- * instead of dispatching a prompt into a model-less session.
- */
 export class AcpModelCatalogUnavailableError extends Error {
   constructor(readonly requestedModel: string, readonly cause?: unknown) {
     super(
@@ -442,7 +329,6 @@ export class AcpModelCatalogUnavailableError extends Error {
   }
 }
 
-/** The agent cannot connect to an MCP server this task depends on. */
 export class AcpRequiredMcpUnavailableError extends Error {
   constructor(readonly servers: readonly string[]) {
     super(servers.includes('cindy_exec')
@@ -452,12 +338,10 @@ export class AcpRequiredMcpUnavailableError extends Error {
   }
 }
 
-/** Worker must be able to report to the Lead and use Orca queue tools. */
 export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
-/** Retains the task's native identity when its conversation cannot be restored. */
 export class AcpResumeUnavailableError extends Error {
   constructor(readonly sessionId: string, readonly why: 'unsupported' | 'failed', readonly cause?: unknown) {
     super('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new task.');
@@ -488,7 +372,6 @@ function authAware(error: unknown, init: AcpInitializeResult): unknown {
     : error;
 }
 
-/** Routes connection traffic to the session once it exists; earlier content updates are replay and dropped. */
 class AcpRouter {
   private target: AcpSession | null = null;
   private buffered: AcpRecord[] = [];
@@ -521,7 +404,6 @@ class AcpRouter {
     throw methodNotFound(method);
   }
 
-  /** Marks where the session-open response arrived on the wire; later buffered updates are newer than it. */
   markSessionOpened(): void {
     this.replayCutoff = this.buffered.length;
   }
@@ -535,7 +417,6 @@ class AcpRouter {
     this.replayCutoff = 0;
     for (let i = 0; i < buffered.length; i += 1) {
       const params = buffered[i]!;
-      // The handshake response carries the newest configuration up to cutoff; only earlier updates are stale replay.
       const kind = asRecord(params.update).sessionUpdate;
       if (dropConfigUpdates && i < cutoff && (kind === 'config_option_update' || kind === 'current_mode_update')) continue;
       const history = session.resumeOutcome === 'loaded' && i < cutoff;
@@ -545,14 +426,6 @@ class AcpRouter {
   }
 }
 
-/**
- * Strips the single host-owned plugin library slot occurrence from `extraDirs`
- * before binding ACP handshake `additionalDirectories`. Plugin library roots
- * follow window focus and are delivered per turn via `<cindy-library-native-read>`;
- * binding them into handshake `additionalDirectories` mutates the engine's system
- * prompt workspace list on every focus flip and wipes prompt caches. An explicit
- * user grant for the same directory keeps its second occurrence and stays bound.
- */
 function userExtraDirsForHandshake(
   extraDirs: readonly string[] | undefined,
   libraryRoot: string | null | undefined,
@@ -566,23 +439,6 @@ function userExtraDirsForHandshake(
   return [...new Set(trimmed)];
 }
 
-/**
- * One canonical spelling for the `cwd` every ACP handshake carries.
- *
- * Agents are free to compare `cwd` as an opaque string (Doubao CLI answers
- * `session/load` with "The session belongs to a different working directory" when the
- * spelling differs), while Cindy hands the same task in as `D:\…` on the first start and
- * as the stored `D:/…` on every later resume. Sending one form makes the two match.
- *
- * The rules mirror the storage normalization of the task's own workingDir
- * (apps/desktop/src/shared/workingDir.ts `normalizeWorkingDirForStorage`, duplicated here
- * because maker-core does not depend on the desktop app): drop the Windows long-path
- * prefix, use `/` for Windows-shaped paths, and trim trailing slashes except a drive root.
- * Pure string work, so the same input normalizes the same way on every platform.
- *
- * Whitespace is part of the name: only a blank value short-circuits, and the rest of the
- * conversion keeps the original string (`/repo ` stays `/repo `).
- */
 export function canonicalAcpCwd(cwd: string): string {
   if (!cwd.trim()) return cwd;
   const withoutLongPathPrefix = cwd.startsWith('\\\\?\\UNC\\')
@@ -607,8 +463,6 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
   try {
     const init = normalizeInitializeResult(await connection.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
-      // Phase 1 lets the agent read/write files and run commands itself;
-      // advertise form elicitation so agents can present native Cindy question cards.
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
@@ -718,8 +572,6 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
     );
-    // Optional selections may tolerate an unsupported option, but never publish a
-    // session whose endpoint exited during startup (including an attributed update).
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     return session;
   } catch (error) {
@@ -728,13 +580,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
   }
 }
 
-/**
- * Host restrictions on one prompt, enforced through the agent's permission gate
- * (protocol.ts ACP_PERMISSION_GATE_SCOPE): the agent asks before every tool call.
- */
 interface TurnGate {
   policy: TurnPermissionPolicy | null;
-  /** Host text-only turn: every tool call is refused, Full access included. */
   toolsDisabled: boolean;
 }
 
@@ -747,7 +594,6 @@ interface QueuedPrompt {
 }
 
 interface ActiveTurn {
-  /** Safe host summary until the root agent supplies its own reply after a denial. */
   pendingAutoDenial?: string;
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
@@ -760,14 +606,11 @@ interface ActiveTurn {
   settled: boolean;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   gate: TurnGate | null;
-  /** Set on the host turn that runs the agent's own `/compact` (AcpSession.compactSession). */
   compaction?: AcpCompaction;
 }
 
 interface AcpCompaction {
-  /** Context the agent last reported before compacting; unknown after a resume with no report yet. */
   tokensBefore: number | undefined;
-  /** `used` of the agent's last `usage_update` during the compaction. */
   reportedUsed?: number;
   timedOut: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -775,7 +618,6 @@ interface AcpCompaction {
   reject: (error: Error) => void;
 }
 
-/** Tool names Cindy's channel rules know, for the ACP v1 tool kinds that have one. */
 const ACP_KIND_POLICY_NAMES: Readonly<Record<string, string>> = {
   read: 'Read',
   edit: 'Edit',
@@ -863,7 +705,6 @@ function stricterAutoReviewContext(
 function mergeGates(running: TurnGate, incoming: TurnGate): TurnGate {
   const prior = running.policy;
   const next = incoming.policy;
-  // A steered message can add restrictions to the running turn, never remove the current ones.
   const policy = prior && next && prior !== next
     ? {
         ...next,
@@ -883,7 +724,6 @@ interface AcpSessionInit {
   resumeOutcome: AcpResumeOutcome;
   acceptedMcpServers: string[];
   droppedMcpServers: string[];
-  /** Briefing for a new session, resolved against the accepted MCP servers. */
   briefing: string;
   options: OpenAcpSessionOptions;
 }
@@ -894,7 +734,6 @@ function selected(option: AcpPermissionOption | undefined): AcpPermissionOutcome
 
 const ABORTED = Symbol('aborted');
 
-/** Resolves with ABORTED as soon as the signal fires, even if `promise` never settles. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | typeof ABORTED> {
   if (signal.aborted) return Promise.resolve(ABORTED);
   return new Promise((resolve, reject) => {
@@ -919,7 +758,6 @@ export class AcpSession {
   readonly agentKind = 'acp' as const;
   readonly id: string;
   readonly resumeOutcome: AcpResumeOutcome;
-  /** MCP servers the agent could not accept (transport not advertised). */
   readonly droppedMcpServers: readonly string[];
   readonly initializeResult: AcpInitializeResult;
 
@@ -960,31 +798,18 @@ export class AcpSession {
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
-  // ACP updates replace content and locations, but a tool can report files in separate batches.
   private readonly targetsByTool = new Map<string, Map<string, AcpCaptureTarget>>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
   private readonly capturedOpaqueTools = new Set<string>();
   private readonly pendingOpaqueTools = new Set<string>();
   private readonly rejectedTools = new Set<string>();
-  /** Sent once, ahead of the first prompt of a new session. */
   private pendingBriefing: string | null;
   private initialBriefingDelivered: boolean;
   private readonly refreshDurableBriefing?: OpenAcpSessionOptions['refreshDurableBriefing'];
   private readonly onContextWatermarkChange?: OpenAcpSessionOptions['onContextWatermarkChange'];
   private peakContextTokens = 0;
   private watermarkWindow = 0;
-  /**
-   * The agent's last context reading watched live in this session under the current model and
-   * thinking selection, which an automatic compaction divider counts from (0: none). Readings
-   * replayed while loading, and the first one after a resume, a selection change or the agent's
-   * own manual `/compact`, find it unset, so they never produce a divider.
-   */
   private autoCompactBaseline = 0;
-  /**
-   * Context size after the latest compaction (automatic or the agent's own manual `/compact`) while
-   * it is still the current one (0: size not reported yet); null once a reading shows the context
-   * grew past it. Compaction signals arriving before then report that same compaction.
-   */
   private latestCompactedContext: number | null = null;
   private durableBriefingRefreshPending = false;
   private durableBriefingRefreshResolvedEmpty = false;
@@ -995,9 +820,7 @@ export class AcpSession {
   private pendingLegacyRoleBriefing: string | undefined;
   private lastDeliveredRoleBriefing: string | undefined;
   private readRoleBriefing: OpenAcpSessionOptions['readRoleBriefing'];
-  /** Slash-command names advertised by Skills or `available_commands_update`. */
   private readonly commandNames = new Set<string>();
-  /** The agent's own commands from its latest `available_commands_update`, without host Skills. */
   private agentCommands: ReadonlySet<string> = new Set();
   private agentCommandsReported = false;
   private readonly agentCommandWaiters = new Set<() => void>();
@@ -1018,13 +841,10 @@ export class AcpSession {
   private readonly requireSelectedModel: boolean;
   private readonly initialModel: string;
   private capabilitiesSnapshot: Capabilities;
-  /** Advertised `_session/steering`, and has not answered it with method-not-found. */
   private steeringOffered: boolean;
   private permissionMode: 'ask' | 'bypassPermissions' = 'ask';
   private lastNonPlanModeValue: string | null = null;
-  /** The Cindy mode the task asked for, reported when a turn policy is refused. */
   private selectedPermissionMode: PermissionMode = 'ask';
-  /** The most recent finished turn can still own permission requests while the session is idle. */
   private backgroundPermission: Pick<ActiveTurn, 'permissionTurnId' | 'gate'> | null = null;
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
@@ -1038,7 +858,6 @@ export class AcpSession {
   private detachTransportClose?: () => void;
   private readonly now: () => number;
   private readonly openToolQuietCapMs: number;
-  /** Last time the agent produced conversation output while no turn was running. */
   private lastBackgroundAt = 0;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1153,20 +972,16 @@ export class AcpSession {
     if (this.reviewMode) this.applyPermissionMode('ask');
     else if (init.options.permissionMode) this.applyPermissionMode(init.options.permissionMode);
     this.connection.onClose((info) => this.handleConnectionClosed(info));
-    // Logical RPC closure cancels requests. Only an endpoint exit can end
-    // the product event stream and release the task for a replacement.
     this.detachTransportClose = init.options.transport.onClose((info) => {
       if (info.reason !== 'protocol-error') this.endEvents();
     });
   }
 
-  /** Current model value as the agent reports it; empty when the agent exposes no model option. */
   get model(): string {
     const option = findModelOption(this.configOptions);
     return typeof option?.currentValue === 'string' ? option.currentValue : '';
   }
 
-  /** Names the ACP endpoint advertised after session creation. */
   getPluginEngineCommandNames(): readonly string[] {
     return [...this.commandNames];
   }
@@ -1179,12 +994,10 @@ export class AcpSession {
     return this.capabilitiesSnapshot;
   }
 
-  /** AgentSessionHandle: Maker prefers these over the agent-level capabilities. */
   get negotiatedCapabilities(): Capabilities {
     return this.capabilitiesSnapshot;
   }
 
-  /** Title the agent published through `session_info_update`, if any. */
   get sessionTitle(): string | undefined {
     return this.title;
   }
@@ -1241,21 +1054,14 @@ export class AcpSession {
     return this.turn !== null;
   }
 
-  /**
-   * AgentSessionHandle: the agent is still working after answering its last
-   * prompt — a tool call it has not finished, or output within the last
-   * ACP_BACKGROUND_QUIET_MS. Runtime reclamation keeps the process meanwhile.
-   */
   async hasLiveBackgroundWork(): Promise<boolean> {
     return this.hasBackgroundWork();
   }
 
-  /** Synchronous mirror of `hasLiveBackgroundWork` for lock-held update guards. */
   hasActiveBackgroundWork(): boolean {
     return this.hasBackgroundWork();
   }
 
-  /** The next send reopens this session with `session/resume` or `session/load`; without either a resume fails. */
   canResumeAfterClose(): boolean {
     const { loadSession, sessionCapabilities } = this.initializeResult.agentCapabilities;
     return sessionCapabilities.resume || loadSession;
@@ -1271,18 +1077,12 @@ export class AcpSession {
     this.resolver = resolver;
   }
 
-  /** AgentSessionHandle: reviews a Host-side permission action against the session's live authorization. */
   async reviewAutoPermissionAction(action: ReviewableAction): Promise<AutoReviewDecision> {
     const decision = await this.reviewAutoAction(action);
     if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);
     return decision;
   }
 
-  /**
-   * AgentSessionHandle: refuses a host turn policy this agent cannot enforce before the turn is
-   * accepted, like the built-in engines. Text-only turns on an agent without the permission gate
-   * run as before.
-   */
   validateSendOptions(opts: SendOptions): void {
     this.assertOrcaTools();
     this.turnGate(opts);
@@ -1301,19 +1101,16 @@ export class AcpSession {
       if (policy) throw new TurnPermissionPolicyUnsupportedError('acp', this.selectedPermissionMode);
       return null;
     }
-    // Full access approves every request, so it cannot carry a policy's confirmations.
     if (policy && this.permissionMode === 'bypassPermissions') {
       throw new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions');
     }
     return { policy, toolsDisabled };
   }
 
-  /** Starts a turn, or queues it behind the running one (ACP allows one prompt per session). */
   async send(message: UserMessage, opts?: SendOptions): Promise<void> {
     if (this.ended || this.closing) throw new Error('ACP session is closed');
     this.assertOrcaTools();
     const gate = this.turnGate(opts);
-    // Attachments are read asynchronously; chain conversions so turns keep the order they were sent in.
     const generation = this.stopGeneration;
     const accepted = this.sendChain.then(async () => {
       if (this.reviewMode) {
@@ -1322,7 +1119,6 @@ export class AcpSession {
       const prompt = await this.toPrompt(message);
       if (prompt.length === 0) throw new Error('Cannot send an empty message');
       if (this.ended || this.closing) throw new Error('ACP session is closed');
-      // Stop also discards messages that were still being prepared, like queued ones.
       if (generation !== this.stopGeneration) return;
       if (this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh && this.refreshDurableBriefing) {
         await this.prefetchDurableBriefingRefresh();
@@ -1348,14 +1144,6 @@ export class AcpSession {
     return accepted;
   }
 
-  /**
-   * Adds the message to the running turn through ACP_STEERING_METHOD. Agents that do
-   * not offer it get the message as the next turn, as ACP v1 allows one prompt at a time.
-   *
-   * Rejections tell the host what happened: no active turn (the agent's turn already
-   * ended, so the host sends it as the next turn), "delivery uncertain" (sent, no
-   * answer; the agent may have it, so it must not be sent again), or the agent's error.
-   */
   async steer(message: UserMessage, opts?: SendOptions): Promise<void> {
     if (!this.steeringOffered) {
       await this.send(message, opts);
@@ -1364,9 +1152,7 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    // A compaction is not the user's turn: the message waits for its own turn after it.
     if (!turn || turn.cancelTimer || turn.verification || turn.compaction) throw new Error(NO_ACTIVE_TURN_TO_STEER);
-    // The agent was not told to ask before each call of an ungated turn: the message waits for its own turn.
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
       await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
@@ -1374,21 +1160,16 @@ export class AcpSession {
     const prompt = await this.toPrompt(message);
     if (prompt.length === 0) throw new Error('Cannot send an empty message');
     if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
-    // Attachments are read asynchronously: the turn may have ended or been stopped meanwhile.
     if (this.turn !== turn || turn.cancelTimer || turn.verification) throw new Error(NO_ACTIVE_TURN_TO_STEER);
-    // A host role change can also race attachment conversion or input screening.
-    // Nothing crossed the transport, so the host can still send this in the next turn.
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
     const params = {
       sessionId: this.id,
       prompt,
-      // Without this an agent whose turn just ended starts a turn of its own, which Cindy does not track.
       _meta: { steering: { idleBehavior: 'promptRequired' } },
     };
     if (prompt.some(block => block.type === 'image')) this.checkImagePromptSize(ACP_STEERING_METHOD, params);
-    // Before the agent can act on the message; a steer that is not taken leaves the turn stricter, never looser.
     if (gate && turn.gate) turn.gate = mergeGates(turn.gate, gate);
     const prevIntent = this.currentAutoReviewIntent;
     const prevInitialized = this.autoReviewIntentInitialized;
@@ -1411,7 +1192,6 @@ export class AcpSession {
     try {
       result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
-          // Finish the old segment before the decoder handles any following update.
           if (reply.outcome === 'injected' && this.turn === turn) {
             this.clearInTurnTextIdleClose();
             this.generationTiming.noteSteerInjected(this.now());
@@ -1435,17 +1215,12 @@ export class AcpSession {
       case 'injected':
         return;
       case 'queued':
-        // Some ACP adapters (for example zcode-acp) accept steering by queueing it
-        // internally when the active turn cannot inject mid-flight. Treat it as
-        // accepted without flushing the current assistant segment so the host neither
-        // reports a failure nor sends the message twice.
         this.logger?.info('acp: agent queued the steered message for delivery');
         return;
       case 'promptRequired':
         rollbackSteerIntent();
         throw new Error(NO_ACTIVE_TURN_TO_STEER);
       case 'startedNewTurn':
-        // Agents older than the idle opt-in run it themselves; its output arrives as background work.
         this.logger?.info('acp: agent started the steered message as its own turn');
         return;
       default:
@@ -1461,8 +1236,6 @@ export class AcpSession {
     if (!turn) {
       this.backgroundPermission = null;
       this.cancelPermissions();
-      // Agents that keep working after a prompt (DSH documents it) stop that work on cancel;
-      // others ignore a cancel with no prompt in flight.
       if (this.hasBackgroundWork() && !this.connection.closed) this.connection.notify('session/cancel', { sessionId: this.id });
       return;
     }
@@ -1474,17 +1247,13 @@ export class AcpSession {
     this.cancelActiveTurn(turn);
   }
 
-  /** Cancels the running prompt; queued messages stay queued. */
   private cancelActiveTurn(turn: ActiveTurn): void {
     if (turn.settled || turn.cancelTimer) return;
     turn.cancelTimer = setTimeout(() => {
       this.logger?.warn('acp: agent did not settle a cancelled prompt in time', { graceMs: this.cancelGraceMs });
-      // Mark the handle as closing before emitting done so no queued or later prompt
-      // can share the endpoint with the prompt that ignored cancellation.
       this.retireEndpoint();
       this.finishTurn(turn.token, { stopReason: 'cancelled' });
     }, this.cancelGraceMs);
-    // ACP also expects cancelled responses to permission requests that arrive during the grace period.
     this.cancelPermissions();
     this.connection.notify('session/cancel', { sessionId: this.id });
   }
@@ -1499,7 +1268,6 @@ export class AcpSession {
       try {
         await this.setEffort(opts.effort);
       } catch (error) {
-        // The new model may not offer that level; keep the agent's own default.
         this.logger?.debug('acp: effort not applied after model switch', { error: String(error) });
       }
     }
@@ -1508,7 +1276,6 @@ export class AcpSession {
   private async selectModel(model: string): Promise<void> {
     const option = findModelOption(this.configOptions);
     if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
-      // This host choice delegates back to the model the endpoint selected when the session opened.
       if (!option || !this.initialModel) return;
       model = this.initialModel;
     }
@@ -1589,9 +1356,6 @@ export class AcpSession {
     const nextAdditionalDirs = userExtraDirsForHandshake(dirs, nextLibraryRoot);
     const additionalDirsUnchanged = nextAdditionalDirs.length === this.boundAdditionalDirs.length
       && nextAdditionalDirs.every((dir, index) => dir === this.boundAdditionalDirs[index]);
-    // ACP carries user `additionalDirectories` only on session/new, session/resume, and session/load.
-    // Refuse live user directory changes when an engine relies on native `additionalDirectories`
-    // but cannot resume its session on reload; library-slot-only updates stay in-process.
     if (this.initializeResult.agentCapabilities.sessionCapabilities.additionalDirectories
       && !additionalDirsUnchanged
       && !this.canResumeAfterClose()) {
@@ -1644,8 +1408,6 @@ export class AcpSession {
     if (typeof roleBriefing === 'function') {
       this.readRoleBriefing = roleBriefing as OpenAcpSessionOptions['readRoleBriefing'];
     } else if (typeof roleBriefing === 'string' && roleBriefing.trim()) {
-      // A serializable RPC applies only to this handle, never the local handoff.
-      // A replay carrying a revoked role takes the branch above.
       this.pendingLegacyRoleBriefing = [this.pendingLegacyRoleBriefing, roleBriefing.trim()].filter(Boolean).join('\n\n');
     }
   }
@@ -1683,17 +1445,6 @@ export class AcpSession {
     };
   }
 
-  /**
-   * AgentSessionHandle: compacts with the agent's own `/compact`, sent as a host turn in this
-   * same session, so the agent keeps its conversation and prompt cache. The turn is not shown
-   * as a message: the host sees a compacting status, a manual `compact_boundary` and the closing
-   * status, all background-scoped like Pi's idle manual compaction.
-   *
-   * Throws NotSupportedError before doing anything when the agent has not advertised `compact`;
-   * the Desktop host then rebuilds the task from its handoff instead. Focus instructions are
-   * refused: what an ACP command does with text after it is up to the agent (`agy acp` answers
-   * `/compact <message>` as a new request once compacted), so they are never appended.
-   */
   async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
     await this.awaitAgentCommands();
@@ -1712,8 +1463,6 @@ export class AcpSession {
       );
     }
     this.assertIdleForCompaction();
-    // Nothing to compact before the first turn of a new session; an agent may answer a bare
-    // `/compact` there as an ordinary message (agy 1.5.20 does).
     if (this.resumeOutcome === 'new' && this.turnSeq === 0) return { noop: true };
     await beforeDispatch?.();
     this.assertOpenForCompaction();
@@ -1731,7 +1480,6 @@ export class AcpSession {
     }
   }
 
-  /** Waits, only shortly after the session opened, for the agent's first command list. */
   private async awaitAgentCommands(): Promise<void> {
     const remaining = this.openedAt + this.commandListGraceMs - this.now();
     if (this.agentCommandsReported || remaining <= 0) return;
@@ -1747,13 +1495,10 @@ export class AcpSession {
   }
 
   private runCompaction(): Promise<ManualCompactResult> {
-    // Output the agent wrote between turns is closed off first, as before an ordinary turn.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
-    // The context after it is the manual compaction's to report; a later drop or a late signal of
-    // it is not another one.
     this.autoCompactBaseline = 0;
     this.latestCompactedContext = 0;
     return new Promise<ManualCompactResult>((resolve, reject) => {
@@ -1833,9 +1578,6 @@ export class AcpSession {
       return;
     }
     const { tokensBefore, reportedUsed } = compaction;
-    // ACP defines `used` as the tokens now in context. A reading that did not go down is the
-    // summarizing request itself (agy 1.5.20 reports that request's size here), not the result,
-    // so the size after stays unknown until the agent reports its next turn.
     const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
       ? reportedUsed
       : undefined;
@@ -1860,7 +1602,6 @@ export class AcpSession {
     });
   }
 
-  /** Background-scoped, so the host neither opens nor closes a product turn for it. */
   private compactionStatus(running: boolean): AgentEvent {
     const { contextTokens, contextWindow } = this.usage;
     return {
@@ -1870,9 +1611,6 @@ export class AcpSession {
         status: running ? COMPACTING_STATUS : 'Done',
         isRunning: running,
         ...(running ? { manualCompact: true } : {}),
-        // Only a usage the session knows: after a resume nothing is known until a turn reports it,
-        // and a window from the compaction itself comes without one (settleCompaction). The task
-        // keeps its saved usage instead of being set to zero.
         ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
       },
     };
@@ -1890,11 +1628,6 @@ export class AcpSession {
     this.lastNonPlanModeValue = option.currentValue;
   }
 
-  /**
-   * Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`).
-   * For Cindy's `auto` mode, an agent that does not declare its own `auto` mode falls back to its
-   * `default`/`ask` mode so it leaves `plan`/`acceptEdits` and delegates permission checks to Cindy Auto-Review.
-   */
   private async applyAgentMode(mode: PermissionMode): Promise<void> {
     const option = findModeOption(this.configOptions);
     const mappedModes = mapModeValues(option);
@@ -1910,7 +1643,6 @@ export class AcpSession {
     if (mode !== 'plan') this.rememberNonPlanMode();
   }
 
-  /** @internal Apply the host selections after the engine handshake and before the first prompt. */
   async applyInitialSelection(
     model: string | undefined,
     effort: Effort | undefined,
@@ -1965,7 +1697,6 @@ export class AcpSession {
     }
   }
 
-  /** @internal Called by the connection router. */
   handleNotification(method: string, params: AcpRecord, replay = false): void {
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
@@ -2020,7 +1751,6 @@ export class AcpSession {
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
         if (this.translator.isRejectedToolUpdate(update)) return;
         if (this.turn?.compaction) {
-          // The agent's own compaction turn is not a reply: none of it is shown or saved.
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
@@ -2048,15 +1778,12 @@ export class AcpSession {
           }
           return;
         }
-        // Progress on a running call may change nothing on screen, yet it proves the agent
-        // is still working: it keeps the runtime busy and restarts the open-call quiet bound.
         this.lastBackgroundAt = this.now();
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
     }
   }
 
-  /** Closes the agent's text / thinking between turns once it pauses (see ACP_BACKGROUND_SEGMENT_IDLE_MS). */
   private armBackgroundSegmentClose(): void {
     this.clearBackgroundSegmentClose();
     this.backgroundSegmentTimer = setTimeout(() => {
@@ -2072,7 +1799,6 @@ export class AcpSession {
     this.backgroundSegmentTimer = null;
   }
 
-  /** Closes an open in-turn text segment after prolonged silence so it persists without ending the turn. */
   private armInTurnTextIdleClose(turn: ActiveTurn): void {
     this.clearInTurnTextIdleClose();
     this.inTurnTextIdleTimer = setTimeout(() => {
@@ -2090,7 +1816,6 @@ export class AcpSession {
     this.inTurnTextIdleTimer = null;
   }
 
-  /** @internal Called by the connection router. */
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
@@ -2102,7 +1827,6 @@ export class AcpSession {
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return this.handleElicitation(params, signal);
     }
-    // fs/* and terminal/* are not advertised in phase 1.
     throw methodNotFound(method);
   }
 
@@ -2266,7 +1990,6 @@ export class AcpSession {
       }
       next.admission.resolve();
     }
-    // Only an admitted turn supersedes ongoing background work.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
@@ -2293,7 +2016,7 @@ export class AcpSession {
       try {
         this.onPromptSent?.(options?.origin?.kind, options?.[MAIN_OWNED_SEND_CONTEXT]?.origin.kind,
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
-      } catch { /* The turn was already written, regardless of telemetry. */ }
+      } catch { }
       if (!ordinary) return;
       this.pendingBriefing = null;
       if (consumedInitialBriefing) this.initialBriefingDelivered = true;
@@ -2323,7 +2046,6 @@ export class AcpSession {
     this.connection.request('session/prompt', params, { timeoutMs: null, onSent }).then(
       (result) => {
         if (this.turn !== turn) return;
-        // Each native prompt reports its own tokens, including one interrupted by verification.
         const usage = normalizeTurnUsage(result);
         const thoughtTokens = normalizeTurnThoughtTokens(result);
         if (usage) {
@@ -2363,7 +2085,6 @@ export class AcpSession {
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
-          // An account failure, not an answer: the pool cools the account and clients explain the license.
           this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
@@ -2392,22 +2113,17 @@ export class AcpSession {
     if (this.turn !== turn || this.closing || controller.signal.aborted) return;
     delete turn.verification;
     if (outcome === 'ready') {
-      // The role may have changed while verification was pending. Do not
-      // continue in a runtime that was started without the newly required tools.
       try {
         this.assertOrcaTools();
       } catch (error) {
         this.finishTurn(turn.token, this.errorOutcome(error));
         return;
       }
-      // Preserve the native conversation, tool results and the original permission gate.
       this.emit(this.translator.finishVerificationWarning());
       this.runPrompt(turn, { ...params, prompt: [{ type: 'text', text:
         'Account verification succeeded. Continue the interrupted task from the existing conversation. Inspect prior tool results before acting. Never repeat completed actions.' }] }, false);
     } else {
       this.finishTurn(turn.token, outcome === 'cancelled' ? { stopReason: 'cancelled' }
-        // Unavailable or unconfirmed (no card for this account): still an account failure, so the
-        // pool can move the task and the user sees verification guidance rather than the warning.
         : { error: ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
     }
   }
@@ -2453,7 +2169,6 @@ export class AcpSession {
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
-    // Turn-closing events belong to the turn that just ended, so they are not tagged background.
     if (publishFinalStatus) {
       const finalStatus: AgentEvent = {
         type: 'status',
@@ -2467,11 +2182,9 @@ export class AcpSession {
       this.queue.push(event);
     }
     this.pump();
-    // Calls the agent left running continue as background work.
     if (!this.turn) this.armOpenToolCap();
   }
 
-  /** (Re)starts the quiet bound for tool calls left open between turns. */
   private armOpenToolCap(): void {
     this.clearOpenToolCap();
     if (this.ended || this.turn || this.translator.openToolCount() === 0) return;
@@ -2593,14 +2306,6 @@ export class AcpSession {
     this.publishContextWatermark();
   }
 
-  /**
-   * Shows a compaction the agent did on its own (`compacted`) as an automatic compaction divider,
-   * the same `compact_boundary` the built-in engines report, and keeps the reading the next one
-   * counts from. Only a compaction watched live in this session gets a divider (autoCompactBaseline):
-   * none for replayed history, the first reading after a resume or a model or thinking switch,
-   * the agent's own manual `/compact` (the caller skips that turn), review mode or a closing session.
-   * One compaction gets one divider, whatever signals report it (latestCompactedContext).
-   */
   private trackAgentContext(used: number, compacted: boolean, replay: boolean): void {
     const reading = Math.floor(used);
     if (replay) {
@@ -2610,26 +2315,18 @@ export class AcpSession {
     }
     const latest = this.latestCompactedContext;
     if (!compacted) {
-      // A momentary zero is not a reading (the drop heuristic ignores it too).
       if (reading <= 0) return;
       this.autoCompactBaseline = reading;
-      // Only a context that grew past the compacted size can be compacted again; a lower reading is
-      // its real size (the one reported with the compaction may be the summarizing request).
       if (latest !== null) this.latestCompactedContext = latest > 0 && reading > latest ? null : reading;
       return;
     }
     const before = this.autoCompactBaseline;
-    // Only a reading below the one before is the size after: like agy's manual `/compact`, a
-    // reading that did not go down may be the summarizing request itself.
     const dropped = reading > 0 && reading < before;
     if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
       this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
     }
-    // A later signal before the context grows again reports this same compaction (for example a
-    // drop followed by `context_compacted`, or the flagged reading sent twice).
     this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
       : reading > 0 ? Math.min(latest, reading) : latest;
-    // Unknown after a compaction with no usable reading, so a later drop is not counted twice.
     this.autoCompactBaseline = dropped ? reading : 0;
   }
 
@@ -2640,12 +2337,9 @@ export class AcpSession {
       postTokens: postTokens ?? null,
       inTurn: this.turn !== null,
     });
-    // The open reply and thinking end here, so the divider sits between what came before and after.
     this.emit(this.translator.flushPending());
     this.queue.push({
       type: 'compact_boundary',
-      // Mid-turn it stays where it happened in the running turn, as Claude Code's does; between
-      // turns it is background work, so the host neither opens nor ends a turn for it. No `done`.
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
         trigger: 'auto',
@@ -2760,7 +2454,6 @@ export class AcpSession {
     if (compaction) compaction.reportedUsed = used;
     this.usage = {
       ...this.usage,
-      // A reading taken while compacting is judged when the compaction ends (settleCompaction).
       contextTokens: compaction ? this.usage.contextTokens : used,
       contextWindow: size,
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
@@ -2771,8 +2464,6 @@ export class AcpSession {
   private applyPermissionMode(mode: PermissionMode): void {
     const changed = mode !== this.selectedPermissionMode;
     this.selectedPermissionMode = mode;
-    // Modes Cindy cannot enforce for ACP fall back to asking, never to auto-approval.
-    // `auto` stays `'ask'` on this fast path and is evaluated via Cindy Auto-Review in decidePermission.
     this.permissionMode = mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
     if (changed) {
       this.autoReviewDecisionCache.clear();
@@ -2953,12 +2644,6 @@ export class AcpSession {
     this.queue.push({ type: 'error', data: { message, isTerminal: false } });
   }
 
-  /**
-   * Preserves the real cause of an ACP permission rejection in logs and Cindy's UI notice channel.
-   * ACP `session/request_permission` responses only carry an optionId (`reject_once`), so external
-   * engines flatten every rejection into "user denied permission". Diagnostics carry
-   * host-authored causes and scope flags.
-   */
   private reportPermissionDenial(opts: {
     source: 'auto-review' | 'system' | 'user';
     cause: string;
@@ -2996,7 +2681,6 @@ export class AcpSession {
   }
 
   private async decidePermission(params: AcpRecord, signal: AbortSignal): Promise<AcpPermissionOutcome> {
-    // Compacting runs no tools on the user's behalf, so nothing is put to the user meanwhile.
     if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { outcome: 'cancelled' };
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
@@ -3074,7 +2758,6 @@ export class AcpSession {
       });
       return selected(reject);
     }
-    // A relative path in a different child cwd cannot be authorized as a path in the root.
     if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
       || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) {
       this.reportPermissionDenial({
@@ -3112,7 +2795,6 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
-        // A turn summary can be forwarded outside the tool transcript. Only promote host-authored causes.
         this.turn.pendingAutoDenial = policyCause ? formatPermissionDenial('auto', policyCause)
           : 'Cindy Auto-review blocked a tool call. The failed tool result contains the reason.';
       }
@@ -3156,8 +2838,6 @@ export class AcpSession {
       ? ACP_KIND_POLICY_NAMES[toolCall.kind]
       : undefined;
     const toolName = (gate?.policy ? policyToolName : undefined) ?? acpToolDisplayName(toolCall);
-    // The channel must be able to classify the operation and its input before a routine call can run unasked.
-    // A shell approval without a command would also leave the channel's destructive-command check blind.
     if (gate?.policy && toolCall.kind === 'execute'
       && (typeof requestInput.command !== 'string' || requestInput.command.trim() === '')) {
       this.reportPermissionDenial({
@@ -3168,8 +2848,6 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Command review needs concrete command text.'));
     }
-    // An IM policy can defer authorization to the normal approval chain, including the
-    // owner's review of guest writes. Only explicitly read-only kinds can skip that chain.
     const canRunRoutine = gate?.policy?.origin.kind !== 'im'
       || toolCall.kind === 'read' || toolCall.kind === 'search';
     const turnPolicyForcePrompt = Boolean(
@@ -3187,9 +2865,6 @@ export class AcpSession {
       let verifiedGeneration: number | undefined;
       if (isAcpWriteToolKind(toolCall.kind)) {
         let verifiedWithin = false;
-        // Bind every async realpath check to the directoryGeneration snapshot it verified.
-        // If writableDirs changes while an async check is in flight, re-verify against the
-        // new snapshot; fail closed (never auto-approve) if generations keep changing.
         for (let attempt = 0; attempt < 3; attempt += 1) {
           const checkedGeneration = this.directoryGeneration;
           const writableSnapshot = [...this.writableDirs];
@@ -3232,8 +2907,6 @@ export class AcpSession {
 
     let autoReviewDecision: AutoReviewDecision | undefined;
     if (inAutoReview || hostAutoApprove) {
-      // Path normalization awaits realpath. A directory grant revoked during that
-      // await must not be paired with the old writable roots and a new generation.
       const normalizationGeneration = this.directoryGeneration;
       const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
       const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
@@ -3267,7 +2940,6 @@ export class AcpSession {
       });
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
 
-      // Re-check live permission and plan mode after async review (hot-switch invariant).
       const livePermissionMode = this.selectedPermissionMode;
       if (livePermissionMode === 'bypassPermissions') {
         return allowDecision();
@@ -3305,12 +2977,10 @@ export class AcpSession {
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
-    // Desktop indexes pending interactions globally by requestId across sessions.
     const baseRequest: InteractionRequest = {
       kind: 'permission',
       requestId: `acp-permission-${randomUUID()}`,
       toolUseId: toolCall.toolCallId,
-      // A gated turn's confirmation goes through the channel's checks, which know tools by these names.
       toolName,
       input: requestInput,
       ...(toolCall.title ? { title: toolCall.title } : {}),
@@ -3329,7 +2999,6 @@ export class AcpSession {
       this.emitRunningStatus();
     }
     try {
-      // Stop must answer the agent at once, even while a confirmation card is still open.
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
       if (decision === ABORTED || controller.signal.aborted) return { outcome: 'cancelled' };
       if (decision.kind !== 'permission' || decision.behavior !== 'allow') {
@@ -3378,7 +3047,6 @@ export class AcpSession {
     if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { action: 'cancel' };
     const form = parseAcpElicitationForm(params);
     if (!form) {
-      // Reject unsupported modes (e.g. `url`) or schemas with INVALID_PARAMS so the agent can fall back.
       throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'Unsupported ACP elicitation form');
     }
     const resolver = this.resolver;
@@ -3389,7 +3057,6 @@ export class AcpSession {
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
     const toolCallId = asNonEmptyString(params.toolCallId);
-    // Desktop indexes pending interactions globally by requestId across sessions.
     const request: InteractionRequest = {
       kind: 'ask_user_question',
       requestId: `acp-elicitation-${randomUUID()}`,
@@ -3580,8 +3247,6 @@ export class AcpSession {
     const current = this.captureTargetsInMessage(toolCall);
     const targets = this.rememberCaptureTargets(toolCall.toolCallId, current);
     if (!isMutation && !targets.size) return;
-    // Only snapshot paths in the tool call being authorized. A path seen solely
-    // in an earlier update may already have been edited before this pause.
     for (const target of current) {
       await this.startPermissionPathCapture(toolCall.toolCallId, target.path);
     }
@@ -3611,8 +3276,6 @@ export class AcpSession {
     for (const target of current) {
       const key = this.normalizeCapturePath(target.path);
       const previous = targets.get(key);
-      // A path alone adds no evidence about prior existence. Conflicting diffs
-      // cannot prove absence, so only consistently declared creations qualify.
       if (!previous || (target.created !== undefined && previous.created !== false)) {
         targets.set(key, target);
       }
@@ -3640,7 +3303,6 @@ export class AcpSession {
       return;
     }
     if ((!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) && !targets.size) return;
-    // A path alone cannot establish a baseline once execution has started.
     if (this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     } else if (toolCall.status === 'completed' || toolCall.status === 'failed') {
@@ -3654,7 +3316,6 @@ export class AcpSession {
     try {
       return policy.forceConfirmToolCall(toolName, input) === true;
     } catch (error) {
-      // A failing safety rule cannot become an approval.
       this.logger?.error('acp: turn permission policy failed; asking for confirmation', {
         toolName,
         error: error instanceof Error ? error.message : String(error),
@@ -3669,7 +3330,6 @@ export class AcpSession {
   }
 
   private async setConfigValue(configId: string, value: string): Promise<void> {
-    // A usage update carries no model id. Don't attribute it while a selection RPC is in flight.
     let pending = configId === findModelOption(this.configOptions)?.id
       || configId === findEffortOption(this.configOptions)?.id;
     if (pending) this.contextSelectionPending++;
@@ -3689,7 +3349,6 @@ export class AcpSession {
               this.replaceConfigOptions(result.configOptions);
               return;
             }
-            // Agents that omit the response state still applied the change.
             this.configOptions = this.configOptions.map((option) => option.id === configId ? { ...option, currentValue: value } : option);
             this.generationTiming.setModel(this.model);
             this.refreshCapabilities();
@@ -3728,7 +3387,6 @@ export class AcpSession {
     return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands);
   }
 
-  /** `available_commands_update` replaces the agent's command list; `/compact` decides manual compaction. */
   private applyAgentCommands(names: readonly string[]): void {
     const hadCompact = this.agentCommands.has(ACP_COMPACT_COMMAND);
     this.agentCommands = new Set(names);
@@ -3742,7 +3400,6 @@ export class AcpSession {
     if (selection !== this.reportedSelection) {
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
-      // Another model or thinking level may count the same context differently: not a compaction.
       this.autoCompactBaseline = 0;
       this.publishReportedModelDetails();
     }
@@ -3761,8 +3418,6 @@ export class AcpSession {
       return message.content.length > 0 ? [{ type: 'text', text: await this.expandText(message.content) }] : [];
     }
     const blocks: AcpContentBlock[] = [];
-    // Only the message's opening text can be a slash invocation: its first text block, the same text
-    // the host keeps its notes off (desktop `shouldPrependMobileClientPromptNote`).
     const opening = message.content.findIndex((block) => block.type === 'text');
     let remainingImageBytes = this.imagePromptByteLimit;
     for (const [index, block] of message.content.entries()) {
@@ -3805,11 +3460,13 @@ export class AcpSession {
   }
 
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    if (info.hostStopReason === 'byok-model-relay-revoked') {
+      return { error: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON };
+    }
     return {
       error: info.hostStopReason === 'plugin-update'
         ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
         : 'The agent process ended unexpectedly.',
-      // Preserve accepted-turn continuation and source recovery classification.
       reason: 'acp-agent-exited',
     };
   }
@@ -3820,15 +3477,19 @@ export class AcpSession {
     }
     this.discardPendingPrompts();
     const turn = this.turn;
+    const relayRevoked = info.hostStopReason === 'byok-model-relay-revoked';
     if (turn) {
-      this.finishTurn(turn.token, info.reason === 'closed-by-client'
+      this.finishTurn(turn.token, info.reason === 'closed-by-client' && !relayRevoked
         ? { stopReason: 'cancelled' }
         : this.connectionClosedOutcome(info));
     } else {
-      // Work between turns ends with the connection: keep what the agent already wrote,
-      // and mark calls it left running as interrupted.
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+    }
+    if (relayRevoked && (!turn || turn.compaction)) {
+      this.queue.push({ type: 'error', turnScope: 'background', data: {
+        message: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON, isTerminal: true,
+      } });
     }
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
@@ -3890,7 +3551,4 @@ export class AcpSession {
   }
 }
 
-/**
- * Compile-time contract: an AcpSession is an AgentSessionHandle for the 'acp' engine kind.
- */
 export const asAcpSessionHandle = (session: AcpSession): AgentSessionHandle => session;

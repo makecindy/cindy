@@ -14,45 +14,24 @@ import {
 export type DesktopDevMode = 'remote' | 'local' | 'unknown';
 export type DesktopDevInstanceState = 'starting' | 'ready' | 'failed';
 
-/**
- * Runtime provenance persisted under the effective userData directory.
- * Written by dev AND packaged instances: dev/release share a userData with
- * per-flavor single-instance lock scopes, and the owner-namespace migration's
- * exclusivity guard discovers concurrent instances through this registry, so
- * packaged instances must register too. Dev tooling (desktop:whoami, startup
- * status) still only drives the dev-specific fields; a packaged record keeps
- * state 'starting' because the dev ready/failed reporting hooks are dev-only,
- * and no consumer depends on a packaged record reaching 'ready'.
- */
 export interface DesktopDevInstanceRecord {
   schemaVersion: 1;
   worktreeLeaseProtocol?: 1;
-  /** Local developer restart handshake; absent on packaged and older instances. */
   quitRequestProtocol?: 1;
   instanceId: string;
   pid: number;
-  /** Main reports the actual window renderer; Linux zygote children may retain argv. */
   rendererPid?: number;
   startedAtMs: number;
-  /** Optional for legacy readers/writers; absence never claims that a PID is stale. */
   processIdentity?: DesktopProcessIdentity;
   updatedAtMs: number;
   rootDir: string;
   commit: string | null;
   mode: DesktopDevMode;
-  /** 构建区域；共享 userData 启动器据此拒绝跨区域 passive 预览。 */
   region: CindyRegion;
   passive: boolean;
-  /** 解析后是否真的落在独立纪元沙箱。不是「有 userData 覆写」。 */
   isolated: boolean;
-  /** 启动旗标是否声明了 --isolated / XDT_ISOLATED。 */
   isolationIntent?: boolean;
-  /** 解析后的实际 profile 归属。 */
   profileKind?: DevProfileKind;
-  /**
-   * `client`: a client of the Node Host (CINDY_HOST_API), which never opens this profile's database;
-   * `embedded`: runs its own runtime. Absent on older instances, which readers treat as `embedded`.
-   */
   runtime?: DesktopRuntimeKind;
   userDataDir: string;
   state: DesktopDevInstanceState;
@@ -90,7 +69,6 @@ let applicationReady = false;
 let startupSettled = false;
 let startupResult: boolean | undefined;
 const startupResultListeners = new Set<(ready: boolean) => void>();
-/** Local version handoff consumes the existing auth + database + window readiness contract. */
 export function observeDesktopStartupResult(listener: (ready: boolean) => void): () => void {
   if (startupResult !== undefined) listener(startupResult);
   else startupResultListeners.add(listener);
@@ -102,7 +80,6 @@ function publishDesktopStartupResult(ready: boolean): void {
     try {
       listener(ready);
     } catch {
-      // A diagnostic observer must never affect startup.
     }
   }
   startupResultListeners.clear();
@@ -137,7 +114,6 @@ function updateExternalStartupStatus(
     if (!canTransition) return;
     atomicWriteJson(statusPath, { state, pid: process.pid, at: Date.now(), ...detail });
   } catch {
-    // Startup reporting is diagnostic-only; never turn a report failure into the app failure.
   }
 }
 
@@ -156,14 +132,9 @@ function updateTrackedInstance(
     atomicWriteJson(trackedInstance.filePath, record);
     trackedInstance.record = record;
   } catch {
-    // Runtime provenance is best-effort and must never stop the product from opening.
   }
 }
 
-/**
- * Register this Electron main process before single-instance arbitration.
- * The returned cleanup only removes the record when its random instanceId still owns it.
- */
 export async function beginDesktopDevInstance(
   options: BeginDesktopDevInstanceOptions,
 ): Promise<() => void> {
@@ -196,9 +167,6 @@ export async function beginDesktopDevInstance(
 
   try {
     await withLocalProfileMigrationStartupBarrier(record.userDataDir, options.dbFilePrefix, () => {
-      // Initial registration is part of the adoption safety protocol. If it
-      // cannot be published, fail startup rather than continuing invisibly and
-      // writing local-v1 while another process snapshots it.
       atomicWriteJson(filePath, record);
       trackedInstance = { filePath, record };
     });
@@ -210,10 +178,6 @@ export async function beginDesktopDevInstance(
     throw error;
   }
 
-  // bootstrap-electron is loaded after registration and must install privileged
-  // schemes before Electron's ready event. Never await an OS subprocess here.
-  // Identity is optional evidence: enrich only the instance we still own, using
-  // its latest readiness state, and never resurrect a record removed on exit.
   void readDesktopProcessIdentity(pid)
     .then((identity) => {
       const current = trackedInstance;
@@ -224,7 +188,6 @@ export async function beginDesktopDevInstance(
       trackedInstance = { filePath, record: updated };
     })
     .catch(() => {
-      // Failure to enrich must not affect startup or weaken legacy PID checks.
     });
 
   return () => {
@@ -234,7 +197,6 @@ export async function beginDesktopDevInstance(
         fs.rmSync(filePath, { force: true });
       }
     } catch {
-      // A stale record is harmless: desktop:whoami verifies that the PID is alive.
     }
   };
 }
@@ -249,8 +211,6 @@ function settleDesktopDevReadyIfPossible(): void {
   publishDesktopStartupResult(true);
 }
 
-/** Installed only by Windows dev after lifecycle handlers exist. Requests live beside
- * provenance, never in the checkout, and are bound to this random instance generation. */
 export function enableDesktopDevQuitRequests(quit: () => void): () => void {
   const instance = trackedInstance;
   if (!instance) return () => {};
@@ -272,11 +232,10 @@ export function enableDesktopDevQuitRequests(quit: () => void): () => void {
   return () => {
     consumed = true;
     fs.unwatchFile(requestPath, check);
-    try { fs.rmSync(requestPath, { force: true }); } catch { /* Best-effort dev cleanup. */ }
+    try { fs.rmSync(requestPath, { force: true }); } catch { }
   };
 }
 
-/** Record that the main BrowserWindow can render, without claiming the database is ready. */
 export function markDesktopDevWindowReady(rendererPid?: number): void {
   if (startupSettled) return;
   if (trackedInstance && Number.isSafeInteger(rendererPid) && rendererPid! > 0) {
@@ -289,7 +248,6 @@ export function markDesktopDevWindowReady(rendererPid?: number): void {
   settleDesktopDevReadyIfPossible();
 }
 
-/** Record that auth/database initialization no longer blocks use of the rendered app. */
 export function markDesktopDevReady(): void {
   if (startupSettled) return;
   applicationReady = true;
@@ -301,11 +259,6 @@ type DesktopDevAuthState = {
   user: unknown | null;
 };
 
-/**
- * Complete logged-out startup immediately only when auth is definitive. A cold-start
- * timeout is a temporary renderer fallback: keep restart pending until background auth
- * settles, so a late login still has time to report its localDb migration result.
- */
 export function recordDesktopDevAuthStartupResult(
   initialState: DesktopDevAuthState,
   pendingCompletion: Promise<DesktopDevAuthState> | null,
@@ -319,9 +272,6 @@ export function recordDesktopDevAuthStartupResult(
 
   void pendingCompletion.then(
     () => {
-      // The background refresh result may be stale: a manual login increments
-      // authStateEpoch and makes that old flow resolve as logged out. Consult the
-      // live auth state so the new user's localDb result still owns the startup latch.
       const currentState = readCurrentState();
       if (!currentState.isAuthenticated || currentState.user === null) markDesktopDevReady();
     },
@@ -335,7 +285,6 @@ export function recordDesktopDevAuthStartupResult(
   );
 }
 
-/** Bridge localDb.ensureReady's stable result shape into the dev startup contract. */
 export function recordDesktopDevLocalDbStartupResult(result: {
   ready: boolean;
   error?: { code: string; message: string };
@@ -349,7 +298,6 @@ export function recordDesktopDevLocalDbStartupResult(result: {
   }
 }
 
-/** Preserve the first concrete main-process startup failure for the waiting restart command. */
 export function markDesktopDevStartupFailed(
   code: string,
   message: string,

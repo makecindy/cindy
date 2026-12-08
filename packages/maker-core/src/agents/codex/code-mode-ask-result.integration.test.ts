@@ -93,9 +93,6 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${address.port}`;
 }
 
-// This is a real app-server/functions.exec boundary test. Keep it out of unit lanes
-// that cannot provide a reliable bundled Codex binary (notably Windows); local runs
-// with the binary present still exercise the complete boundary.
 describe.skipIf(!codexBoundaryAvailable)('Codex Ask code-mode return contract', () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 

@@ -48,7 +48,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-// #14110: the composer tests mock Markdown. Exercise the final DOM, including inline formatting.
 it('retains line breaks and different paragraph gaps in human group prose', () => {
   const { container } = render(<MarkdownRenderer workingDir="" allowPrivilegedLinks={false}
     preserveGroupMessageLines content={'一、甲\n二、乙 docs/report.md\n见附件\n\n三、丙\n\n\n**四、丁**\n\n- docs/a.md\n  docs/b.md\n  - nested'} />);
@@ -80,8 +79,6 @@ describe('message link entry points', () => {
     expect(mocks.sidebar).toHaveBeenCalledOnce();
   });
 
-  // 回归：带首个 Worker 身份的合批必须显示数量并保留全部正文（unit）。宿主盖章的 Orca 行画成
-  // 发送方一行 + 正文（message-source.md「协同任务里 Agent 发来的消息」），合批不归属首个 Worker、没有打开入口。
   it.each([undefined, 2])('renders Orca history for %s workers without a misleading source link', async count => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const automationOrigin = toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'A', senderSessionId: 'worker-1',
@@ -90,7 +87,6 @@ describe('message link entry points', () => {
       workingDir="/workspace" automationOrigin={automationOrigin} /></MemoryRouter>, { wrapper: Tooltip.Provider });
     const message = document.querySelector('[data-agent-message]') as HTMLElement;
     expect(message.textContent).toContain(count ? `chat.userMessage.agentSender.workers:${count}` : 'A');
-    // 正文走聊天 Markdown 渲染：仍要保住合并后的完整正文，而不是只剩首条摘要。
     const bodyElement = await waitFor(() => {
       const element = document.querySelector('[data-selection-quote-body]');
       expect(element).toBeTruthy();
@@ -103,12 +99,7 @@ describe('message link entry points', () => {
     else expect(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' })).toBeTruthy();
   });
 
-  // Unit, docs/plans/acp-plugin-bridge.md「分叉、侧聊与起名」: plugin engine tasks fork from Cindy's
-  // record, so the message keeps its Fork action; rewind still needs the agent's own history and stays
-  // hidden. Before, both actions were hidden for every plugin engine task (agentKind 'acp').
   it('offers Fork but not Rewind on a plugin engine task message', () => {
-    // Renderer Session types list the built-in kinds only; a plugin engine task's 'acp' arrives as a
-    // runtime value through session.agentKind (docs/plans/acp-plugin-bridge.md「硬约束」).
     const pluginEngineKind = 'acp' as unknown as 'cc';
     render(<MemoryRouter><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content="continue"
       workingDir="/workspace" sessionId="task" messageClientId="user-2" agentKind={pluginEngineKind} /></MemoryRouter>,

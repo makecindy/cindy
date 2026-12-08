@@ -1,19 +1,3 @@
-/**
- * 测试价值（放行表第 2b 行，3c 第一段）
- * - 可观察结果：同一 owner 目录里装好的四类插件（第三方、市场公开的 cindy- 插件、需要账号的
- *   市场公开 cindy- 插件、组织命名空间里的组织市场安装），桌面 cindy-brain/index.ts 的生产函数
- *   （loadGhostFirstPartyFactsForGhost、isGhostTokenBrokerAuthorized、resolveConnectionAudienceForGhost、
- *   listAvailableGhostsAsync，从源码原样取出执行）与 Node Host 插件运行时读出的首方事实、市场
- *   公开校验、令牌代理授权、连接受众和托管 Skill 清单逐项相同。账号服务可用（云端登录、组织成员）
- *   与不可用（本机模式、未登录）两种情况都比；首方事实没就绪时 Skill 不标官方，两边一样。
- * - 规则依据：Host 的插件身份读取与托管 Skill 清单要与桌面同源（3c 审核：查找对齐桌面，
- *   包括账号可用性收紧）。
- * - 最小失败输入：Host 绕开账号可用性查找；成员身份取法与桌面不同；台账目标取法不同。
- * - tier：integration（真实安装、快照子进程、真实台账文件与临时 profile，不调模型）。两边共用
- *   同一个 GhostManager 实例（选项同 Host 的 createHostGhostManager，快照像其它桌面 GhostManager 测试一样
- *   在进程内执行）：类相同，桌面只是把它做成单例。桌面判定“已验证官方”的表达式在
- *   浏览器扩展槽的回调里（index.ts isVerifiedOfficial，打包版分支），这里照抄那一行。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,8 +30,6 @@ import { GhostManager } from '../../cindy-brain/GhostManager.js';
 import { runGhostSnapshotWorkerRequest } from '../../cindy-brain/ghostSnapshotWorkerProcess.js';
 import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 
-// The cases carry PARITY_TIMEOUT_MS below; the cleanup hook removes real temporary
-// directories and gets an explicit bound too.
 vi.setConfig({ hookTimeout: 60_000 });
 
 type Desktop = {
@@ -83,12 +65,9 @@ const PLUGINS = {
   thirdParty: { id: 'skill-fixture', namespace: null },
   marketOfficial: { id: 'cindy-market-fixture', namespace: null, market: 'public' },
   accountOfficial: { id: 'cindy-account-fixture', namespace: null, market: 'public', account: true },
-  // Declares an organization identity token, so it also needs an account.
   organization: { id: 'skill-fixture', namespace: 'acme', market: 'organization', oidc: true },
 } as const;
 
-// Each case installs four plugins and loads both plugin graphs; the parallel
-// desktop pool can make the cold transform alone take tens of seconds.
 const PARITY_TIMEOUT_MS = 120_000;
 
 const ORG_USER = { id: 'user_1', email: 'member@example.com', membershipKind: 'org', orgId: 'org_1', orgSlug: 'acme' } as User;
@@ -100,7 +79,6 @@ describe('plugin identity and managed Skills: desktop production functions and t
   async function setup(mode: 'cloud' | 'local', user: User | null) {
     const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-plugin-identity-')));
     roots.push(profile);
-    // Non-literal specifiers keep the Host sources out of the desktop typecheck.
     const hostModule = (name: string) => import(/* @vite-ignore */ `../../../../../host/src/${name}`);
     const { configureHostOwner } = await hostModule('agent/claude-auth.mjs');
     const { createHostPluginRuntime } = await hostModule('plugins/runtime.ts');
@@ -139,7 +117,6 @@ describe('plugin identity and managed Skills: desktop production functions and t
       if (!('market' in plugin)) continue;
       const sha256 = manager.approvedInstallEvidence(part)?.packageSha256 ?? '';
       expect(sha256).toMatch(/^[0-9a-f]{64}$/);
-      // A market install also records the exact ghost.json bytes it placed.
       const snapshot = readInstalledGhostManifestSnapshot(result.ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
       expect(snapshot.ok).toBe(true);
       const rawManifestSha256 = snapshot.ok ? snapshot.snapshot.rawManifestSha256 : '';
@@ -183,7 +160,6 @@ describe('plugin identity and managed Skills: desktop production functions and t
       for (const [name, part] of Object.entries(parts)) {
         const facts = desktop.loadGhostFirstPartyFactsForGhost(part, 'runtime');
         expect(host.identity.loadFirstPartyFacts(part, 'runtime'), name).toEqual(facts);
-        // index.ts isVerifiedOfficial (packaged branch).
         const verified = facts.kind === 'ready' && isTrustedPublicMarketPackage(facts.facts);
         expect(host.identity.isVerifiedPublicMarket(part), name).toBe(verified);
         const broker = desktop.isGhostTokenBrokerAuthorized(part, 'runtime');
@@ -204,9 +180,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
   it('with account services available (an organization member signed in)', async () => {
     const { summary, skills, parts } = await compare('cloud', ORG_USER);
     expect(getAppCapabilities().canUseCindyAccountServices).toBe(true);
-    // Not vacuous: each class lands on a different answer.
     expect(summary).toEqual({
-      // An organization member without a known plugin prefix: facts are not ready.
       thirdParty: { facts: 'unavailable', verified: false, broker: false, audience: false },
       marketOfficial: { facts: 'ready', verified: true, broker: false, audience: false },
       accountOfficial: { facts: 'ready', verified: true, broker: false, audience: false },
@@ -223,13 +197,10 @@ describe('plugin identity and managed Skills: desktop production functions and t
   it('with account services unavailable (local mode, nobody signed in)', async () => {
     const { summary, skills, parts } = await compare('local', null);
     expect(getAppCapabilities().canUseCindyAccountServices).toBe(false);
-    // Both account-requiring plugins drop out of the Skill list.
     expect(skills).toEqual({
       [`cindy-plugin-${parts.thirdParty}:demo`]: false,
       [`cindy-plugin-${parts.marketOfficial}:demo`]: true,
     });
-    // The lookup drops them too, yet a market install is still found in the ledger
-    // through its instance id (pluginMarketAuthorizationTargetFor), on both sides.
     expect(summary).toEqual({
       thirdParty: { facts: 'ready', verified: false, broker: false, audience: false },
       marketOfficial: { facts: 'ready', verified: true, broker: false, audience: false },

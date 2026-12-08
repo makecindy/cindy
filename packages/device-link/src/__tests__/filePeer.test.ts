@@ -35,7 +35,6 @@ describe("file transfer signaling", () => {
     { action: "offer", sdp: "a".repeat(131073) },
     { action: "close", connection: "../other" },
     { action: "open", connection, url: 1 },
-    // 2026-11-17 session transport: the bounds an Agent-Net peer may ask for are the data channel's.
     { action: "stream-read", connection, ticket: "t", offset: 0, maxBytes: 1 },
     { action: "stream-read", connection, ticket: connection, offset: -1, maxBytes: 1 },
     { action: "stream-read", connection, ticket: connection, offset: 0, maxBytes: 0 },
@@ -90,7 +89,6 @@ describe("file transfer signaling", () => {
       ...base,
       preview: { maxWidth: 513, format: 'webp' },
     });
-    // Unknown/invalid preview shapes must never reject the open request; degrade cleanly to original file.
     for (const bad of [
       undefined,
       null,
@@ -111,7 +109,6 @@ describe("file transfer signaling", () => {
       expect(parseFilePeerPreview(bad)).toBeUndefined();
       expect(parseFilePeerRequest({ ...base, preview: bad })).toEqual(base);
     }
-    // Range reads target original file offsets and ignore any preview hint.
     const range = { start: 0, end: 1023, version: 'a'.repeat(64) };
     expect(parseFilePeerRequest({ ...base, range, preview: { maxWidth: 1024, format: 'webp' } })).toEqual({
       ...base,

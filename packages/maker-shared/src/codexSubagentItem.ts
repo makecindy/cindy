@@ -1,5 +1,3 @@
-// Public items published by both app-server (camelCase) and native rollouts (PascalCase).
-// Reasoning, session metadata and inherited response items are outside the child conversation.
 import type { SubagentTranscriptEntry } from './subagentWorkspace.js';
 import { formatWaitDuration } from './toolUseDescriptor.js';
 
@@ -97,7 +95,6 @@ export function codexSubagentItem(
     default:
       return;
   }
-  // Older servers can report a lifecycle marker with just type and id.
   if (input === undefined && (output === undefined || output === '')) return;
   const exitCode = item.exitCode ?? item.exit_code;
   return {

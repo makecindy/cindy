@@ -30,9 +30,6 @@ import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWrite
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 
-// User regression: tasks must consume the exact source returned by pickModel. Existing
-// local admission tests could accidentally validate a remote namesake against this host.
-// Production remote parser + route resolver, no network/real account; tier: unit.
 it.each(['other-computer', 'share:provider'])('admits %s only against its authorized live catalog and axes', async agentDeviceId => {
   const route: PluginTaskRoute = { agentKind: 'codex', providerId: 'same', model: 'model', effort: 'high', fastMode: false, agentDeviceId };
   const provider = { id: 'same', name: 'Provider', source: 'user', connected: true,
@@ -46,7 +43,6 @@ it.each(['other-computer', 'share:provider'])('admits %s only against its author
   for (const changed of [{ providerId: 'other' }, { model: 'other' }, { effort: 'low' }, { fastMode: true }]) {
     await expect(resolveRemotePluginTaskRoute({ ...route, ...changed }, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
   }
-  // The provider still exists, with the very same ID, after its remote grant is withdrawn.
   provider.remoteInvocationEnabled = false;
   await expect(resolveRemotePluginTaskRoute(route, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
   authorized = false;
@@ -110,7 +106,6 @@ it.each(['other-computer', 'share:provider'])('forwards %s from the production t
   }));
 });
 function compile(text: string, deps: Record<string, unknown>) {
-  // The production route resolver and runtime readers share these pure helpers.
   const defaultQuery = {
     from: () => defaultQuery,
     where: () => defaultQuery,
@@ -138,8 +133,6 @@ function handler(kind: string, next: string, deps: Record<string, unknown>) {
   return compile(`return async function(pluginId,request){switch(request.kind){${branch}}}`, deps);
 }
 
-// Unlike the existing helper fixture, this runs the production runtime writer.
-// A remote-only model and an unavailable local catalog must still stage the exact source.
 it.each(['other-computer', 'share:provider'])('uses the %s catalog in the production runtime controller', async agentDeviceId => {
   const remote = vi.fn(async () => [{ id: 'remote-only', name: 'Remote', source: 'user', connected: true,
     agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'model', efforts: ['high'] }] } }]);
@@ -175,8 +168,6 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
   }
 });
 
-// Remote output is persisted on the task computer. Read the production history
-// branch and recheck ownership after the async read, as with local tasks. Tier: unit.
 it('reads remote output from its own task history and withholds it after plugin revocation', async () => {
   const epoch = {};
   let authorized = true;
@@ -199,8 +190,6 @@ it('reads remote output from its own task history and withholds it after plugin 
   await expect(run('p', { kind: 'readMessages', taskId: 'own-remote-task' })).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
 });
 
-// Unit: a plugin may own two chats. A run from one cannot select or label the
-// other's history, and an ordinary read must never look like a scoped progress page.
 it('ties the progress page to the authorized run and its own task', async () => {
   const epoch = {};
   const read = vi.fn(async () => ({ items: [], nextCursor: null }));
@@ -219,8 +208,6 @@ it('ties the progress page to the authorized run and its own task', async () => 
     pluginProgressInputId: 'plugin-task:r', fromMs: 123 }));
 });
 
-// #13866: exercise the production resolver and writer together. Existing remote
-// admission tests pass a concrete route, so they miss inherited effort and lost binding.
 it('binds a deferred plugin task switch to the remote ACP route using its default effort', async () => {
   const resolveStart = source.indexOf('    const resolveRoute = async');
   const resolveSource = source.slice(resolveStart, source.indexOf('    const readExecution', resolveStart));
@@ -273,15 +260,11 @@ it('binds a deferred plugin task switch to the remote ACP route using its defaul
   expect(pending.get('task')).toMatchObject({ model: picked.model, modelGroupPickedKey: pickedKey });
   expect(pending.get('task')?.effort).toBeUndefined();
   expect(await api.resolveRoute('plugin')).toEqual({ ...picked, effort: '', fastMode: false });
-  // A deleted route still admits the explicit remote fallback, without binding it.
   prepare.mockRejectedValueOnce(new Error('route unavailable'));
   const { modelGroup: _group, ...concreteFallback } = fallback;
   expect(await api.resolveRoute('plugin', fallback, undefined, 'switch')).toEqual(concreteFallback);
 });
 
-// PR #10988: the old live Agent must not veto a permission supported by the
-// selected Agent. Existing adapters mocked SessionControlService's mixed validation.
-// One Codex -> Claude acceptEdits continuation; real control service, unit tier.
 it('applies project permission only after the selected idle Agent has replaced the old one', async () => {
   const start = source.indexOf('      setModel: async (');
   const property = source.slice(start, source.indexOf('      assertTeamPlanUnstarted:', start)).trim().replace(/,$/, '');
@@ -363,9 +346,6 @@ it.each([
     patch: { harness: 'codex', providerId: 'same', model: 'model', effort: null, fastMode: false, agentDeviceId: target ?? null } }));
 });
 
-// Plugin task routes must distinguish local and remote namesakes on both deferred and
-// effective snapshots. Existing snapshot tests changed the model but never its location.
-// Production entry: readSession callback; minimum input: one plugin row and a staged move. Tier: unit.
 it.each(['other-computer', 'share:provider'])('keeps source %s in task configuration and revision across deferred relocation', async agentDeviceId => {
   const start = source.indexOf('      readSession: async taskId =>');
   const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
@@ -389,8 +369,6 @@ it.each(['other-computer', 'share:provider'])('keeps source %s in task configura
   expect(applied.revision).toBe(pending.revision);
 });
 
-// Ordinary provider-group assignment can choose a member before vendor acceptance.
-// The selected group remains the logical source only with Host-verified membership.
 it('keeps a verified remote provider group as the source while rejecting an unrelated executor', async () => {
   const start = source.indexOf('      readSession: async taskId =>');
   const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
@@ -410,8 +388,6 @@ it('keeps a verified remote provider group as the source while rejecting an unre
       return group;
     } },
   });
-  // PR #9155 P2: the same logical route was hashed in a different property order
-  // after group assignment. The existing test only read an already bound task.
   const staged = await read('task');
   pending = false;
   const bound = await read('task');
@@ -608,7 +584,6 @@ it.each(['provider', 'receipt', 'directory', 'creator'])('keeps default-route co
         },
       }),
       routeUnavailable: () => { throw Error('unavailable'); },
-      // These configurations name a complete route, so the auxiliary-chain default never applies.
       pluginTaskSelectionIsOpen, pluginTaskRouteAttempts, savedPluginTaskRemoteRoute,
       readRemotePluginEngines: async () => [],
       admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
@@ -634,8 +609,6 @@ it.each(['provider', 'receipt', 'directory', 'creator'])('keeps default-route co
   }
 });
 
-// unit: exercise the production defaults reader and creator together. Hidden
-// legacy values must neither supply creation fields nor invalidate an await.
 const loadTaskDefaults = createGhostProductionCallbacks<{
   getPluginTaskDefaults(id: string): Record<string, unknown>;
 }>({ functions: ['getPluginTaskDefaults'] });

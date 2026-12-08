@@ -85,7 +85,6 @@ export default {
       assert.ok(await card.getByText('团队 Cindy', { exact: true }).isVisible());
       assert.ok(await card.getByText('Alice', { exact: true }).isVisible());
       assert.ok(await card.getByText(await ui.t('settings.remoteControl.hook.feishu.bridgeDescription'), { exact: true }).isVisible());
-      // 项目与模型不在渠道卡里(整页只有一处, 所有官方机器人共用)。
       assert.equal(await card.getByRole('radio').count(), 0);
       assert.equal(await card.getByRole('button', { name: await ui.t('settings.remoteControl.hook.feishu.unlink'), exact: true }).count(), 3);
     }

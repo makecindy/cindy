@@ -189,7 +189,6 @@ describe('handoff paste', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  // The Agent resumes after the handoff and can read this computer's clipboard.
   it('takes the pasted secret off this computer once the window has read it', async () => {
     await paste(false);
     expect(held).toBe('secret');
@@ -201,7 +200,6 @@ describe('handoff paste', () => {
     expect(held).toBe('');
   });
 
-  // The handoff can end, and the Agent resume, before the window has had its 600 ms.
   it('clears at once when the handoff ends during the wait', async () => {
     const done = paste(true);
     await vi.advanceTimersByTimeAsync(100);

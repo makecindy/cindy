@@ -89,8 +89,6 @@ import type { VoiceInputConnectionTestFailureReason } from '../../../shared/voic
 import appI18n from 'i18next';
 
 const log = createLogger('VoiceInputSection');
-// Recognition-language availability is independent of UI localization.
-// Keep the established languages plus the dictation languages added upstream.
 const AUTO_MICROPHONE_VALUE = '__auto__';
 const DICTIONARY_FILTERS = ['all', 'automatic', 'manual', 'candidates'] as const;
 const HISTORY_PAGE_SIZE = 10;
@@ -212,11 +210,6 @@ function formatHistoryTime(createdAt: number, locale: string): string {
   }
 }
 
-/**
- * Voice-input single-value picker on the shared Select (DESIGN.md §4). Option
- * descriptions move to the option tooltip; the selected one stays visible as a
- * hint under the trigger. width: 'md' = 320px row control, 'full' = form column.
- */
 function VoiceInputSelect<T extends string>({
   'data-setting-id': settingId,
   value,
@@ -258,7 +251,6 @@ function VoiceInputSelect<T extends string>({
   );
 }
 
-/** 语音输入页的一个分组：组名（h3）在卡片外，卡片里的行由 SettingsRow / SettingsBlock 画分割线。 */
 function VoiceInputCard({ id, title, action, children }: VoiceInputCardProps) {
   return (
     <SettingsSection id={id} headingLevel={3} title={title} action={action}>
@@ -267,10 +259,6 @@ function VoiceInputCard({ id, title, action, children }: VoiceInputCardProps) {
   );
 }
 
-/**
- * Label + field pair inside the custom-ASR form panel (fields only, no row divider).
- * Card-level settings use SettingsRow.
- */
 function VoiceInputInlineSettingRow({
   id,
   label,
@@ -302,12 +290,6 @@ function VoiceInputInlineSettingRow({
   );
 }
 
-/**
- * "服务来源" card: managed Cindy voice service (default) vs the user's own
- * credentials (BYOK). BYOK reveals ASR / refiner provider pickers and a
- * credential-readiness notice; the reset action clears the user override so
- * the selection re-follows the product default (never a snapshot).
- */
 interface VoiceInputSectionProps {
   modelSelection: ReturnType<typeof useVoiceInputModelSelection>;
 }
@@ -408,8 +390,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
       const matched = asrProfiles.find((profile) => profile.id === defaultAsrProvider);
       if (matched) return matched;
     }
-    // Fall back to the product chain head rather than registry order: the
-    // registry lists GPT Realtime Whisper first, which is not our default.
     for (const provider of DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN) {
       const candidate = asrProfiles.find((profile) => profile.id === provider);
       if (candidate && candidate.mode !== 'batch-http' && isCindyAsrProfile(candidate)) return candidate;
@@ -454,8 +434,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     const cindyOptions: VoiceInputSelectOption<string>[] = [];
     const byokOptions: VoiceInputSelectOption<string>[] = [];
     const selectedProvider = selection?.asrProvider;
-    // Cindy AI options follow the product fallback priority, so the model we
-    // try first also appears first instead of registry insertion order.
     const chainPriority = new Map<string, number>(
       DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN.map((provider, index) => [provider, index]),
     );
@@ -464,10 +442,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
       - (chainPriority.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 
     for (const profile of orderedProfiles) {
-      // The batch profile only serves the mobile/remote file-relay path; it is
-      // not a valid inline dictation choice.
       if (profile.mode === 'batch-http') continue;
-      // Hide permanently-disabled Codex OAuth realtime unless already saved on disk.
       if (profile.id === 'openai-realtime-whisper' && selectedProvider !== profile.id) continue;
 
       if (isCindyAsrProfile(profile)) {
@@ -530,8 +505,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     && selection.refinerProviderChain.length === 0,
   );
 
-  // BYOK credential problems map to i18n by credential source instead of the
-  // raw main-process message (which is an untranslated profile constant).
   const byokCredentialErrorText = useMemo(() => {
     if (!byok || !readiness || readiness.ok) return null;
     if (readiness.failureReason === 'custom-asr-config-missing') {
@@ -1097,8 +1070,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [recordingShortcutPreview, setRecordingShortcutPreview] = useState<VoiceInputShortcut | null>(null);
-  // 录制期缺监听权限：Fn 类快捷键录不了（Fn 不走 DOM keydown，只能靠原生 listener 上报），
-  // 但裸修饰键和普通组合键仍然正常。所以这不是错误，只在提示区说明，不弹 toast。
   const [fnRecordingBlocked, setFnRecordingBlocked] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
@@ -1132,11 +1103,8 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const pendingModifierShortcutCodeRef = useRef<string | null>(null);
   const pendingKeyboardShortcutRef = useRef<VoiceInputShortcut | null>(null);
   const shortcutSuspendPromiseRef = useRef<Promise<void> | null>(null);
-  // 快捷键提交的代次，见 commitRecordedShortcut。
   const shortcutSubmissionRef = useRef(0);
-  // 正在飞的那次提交，见 commitRecordedShortcut 与录制 effect 的 cleanup。
   const shortcutCommitPromiseRef = useRef<Promise<void> | null>(null);
-  // 录制轮次，见录制 effect 的 cleanup：迟到的恢复不能踩到新一轮的挂起。
   const recordingSessionRef = useRef(0);
   const nativeFnShortcutActiveRef = useRef(false);
   const nativeFnComboSeenRef = useRef(false);
@@ -1254,59 +1222,25 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     () => voiceInputShortcutNeedsMacNativeListener(settings.shortcut, window.electronAPI.platform),
     [settings.shortcut],
   );
-  /**
-   * 待授权 = 当前快捷键需要监听权限，且权限**明确**被拒。
-   *
-   * 只认 denied、不用 !ok：status 为 unknown 时（helper 跑不起来、权限状态压根问不出来）
-   * ok 同样是 false，但那是故障而非等授权，挂「授权后生效」会把用户引向错误的下一步。
-   * 与 main 侧 classifyMacNativeListenerFailure 的 denied/unknown 分界保持一致。
-   */
   const shortcutAwaitingInputMonitoring =
     shortcutNeedsKeyboardListenerPermission && permissions.inputMonitoring.status === 'denied';
 
-  // 只给 startFnKeyCapture 用：它的依赖数组必须为空（见下方说明），但仍要拿到当前语言的
-  // 文案。渲染期同步赋值，取到的就是本次渲染的 t，不会滞后一帧。
   const translateRef = useRef(t);
   translateRef.current = t;
 
-  /**
-   * 启动录制期的 Fn key capture，并把结果反映到提示区。
-   *
-   * 单独抽出来，是为了让「权限刚授予」这条路**只重启 capture**、不去重跑整个录制
-   * effect：重跑会先跑 cleanup 里的 syncVoiceInputGlobalShortcut(已保存快捷键)，再由
-   * setup 重新挂起，两步都是异步的，中间那个窗口里用户按下旧快捷键就会真的触发一次
-   * 语音输入——而他本意只是在录新键。
-   *
-   * 同理，这个 callback 的依赖必须**为空**：录制 effect 依赖它，任何依赖项变化都会
-   * 经由它的身份变化把整个录制 effect 重跑一遍，打开上面那段窗口。文案函数 `t` 的
-   * 身份随界面语言变化，所以走 ref 取最新值，不进依赖数组。
-   */
   const startFnKeyCapture = useCallback(async (isCancelled: () => boolean): Promise<void> => {
     if (window.electronAPI.platform !== 'darwin') return;
-    // main 侧那条 IPC 现在会对非应用外壳窗口的 sender 抛（授权闸）。合法路径不会走到，但不接住
-    // 就会变成 effect 里的 unhandled rejection —— 收成一次普通失败，走下面既有的分类。
     const result = await window.electronAPI.voiceInput
       .startModifierShortcutRecording()
       .catch((error: unknown) => ({
         ok: false as const,
         error: error instanceof Error ? error.message : String(error),
-        // 归到 'failed'（helper 起不来那档）:被闸拒不是缺权限,不该显示「Fn 需要监听权限」。
         errorCode: 'failed' as const,
       }));
-    // 只丢弃迟到的结果，不在这里补发 stop：那条 IPC 按 sender id 记账，而同一个设置页
-    // 连续两轮录制用的是同一个 id，第一轮迟到的 stop 会把用户刚开始的第二轮 capture
-    // 一起停掉。启动期间的取消由 main 侧 startChildProcess 的代次校验负责——那里才
-    // 拿得到 child 与启动状态，renderer 猜不了这个时序。
     if (isCancelled()) return;
-    // 被更晚的一轮顶掉：这次调用已经过时，真正的结果由那一轮给出。不能在这里改提示或
-    // 弹错误，否则用户刚开始的第二轮录制会莫名收到一条上一轮的报错。
     if (!result.ok && result.errorCode === 'superseded') return;
-    // blocked 只表示「确实缺权限」。以前只在成功时清掉，于是缺权限之后再来一次非权限
-    // 失败（listener 坏了）会继续挂着「Fn 需要监听权限」，把用户指向错误的原因。
     const permissionBlocked = !result.ok && result.errorCode === 'permission';
     setFnRecordingBlocked(permissionBlocked);
-    // 缺权限只挡住 Fn 检测，其它快捷键照录，所以在提示区说明而不是弹错误——
-    // 弹错误会让用户以为整个录制坏了，然后放弃。
     if (result.ok || permissionBlocked) return;
     const translate = translateRef.current;
     toast.error(result.errorCode === 'failed'
@@ -1314,9 +1248,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       : translate('settings.voiceInput.shortcut.toast.recordingFailed', { error: result.error }));
   }, []);
 
-  // 用户去系统设置里打开开关后切回来（window focus 会触发 refreshPermissions），在这里
-  // 补一次注册：event tap 跑在独立 helper 子进程里，重新 spawn 就能拿到新授权，不需要
-  // 重启 App。少了这步，用户授权完会发现快捷键依然没反应，那个「去授权」入口就等于白点。
   const inputMonitoringGrantedRef = useRef(permissions.inputMonitoring.ok);
   useEffect(() => {
     const granted = permissions.inputMonitoring.ok;
@@ -1324,12 +1255,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     inputMonitoringGrantedRef.current = granted;
     if (!justGranted) return;
     if (recordingShortcut) {
-      // 录制中：全局快捷键必须一直保持挂起，所以这里只补上之前失败的 Fn capture，
-      // 绝不碰挂起状态，也不让录制 effect 重跑（那会产生一段旧快捷键被短暂恢复的
-      // 窗口，用户此刻正在按键试录，会真的触发一次语音输入）。
-      //
-      // 必须带取消守卫：录制随时可能在这次 IPC 返回前结束（或组件卸载）。少了它，
-      // 迟到的结果会把只在录制期有意义的提示重新点亮，还会漏掉那个 helper。
       let cancelled = false;
       void startFnKeyCapture(() => cancelled);
       return () => {
@@ -1337,16 +1262,10 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       };
     }
     if (!shortcutNeedsKeyboardListenerPermission) return;
-    // 授权拿到了 ≠ 快捷键一定起得来：helper 仍可能 spawn 失败、启动超时、起来就退。
-    // 那时「待授权」说明会随权限转为已授权而消失，用户看到的是一切正常、按键却没反应。
-    // 所以这条路和直接提交那条路一样要把失败说出来（DESIGN.md §11：错误要有下一步）。
     let cancelled = false;
     void (async () => {
       const result = await syncVoiceInputGlobalShortcut(settings.shortcut);
-      // 组件卸载 / 权限又变了：迟到的结果不再弹提示。
       if (cancelled || result.ok) return;
-      // 'permission' = 权限其实还没到位（比如刚才那次读到的是过期快照）：待授权说明和
-      // 徽章都还在，不用再弹一条错误盖在上面。'superseded' 由顶掉它的那一轮负责报。
       if (result.errorCode === 'permission' || result.errorCode === 'superseded') return;
       toast.error(translateRef.current('settings.voiceInput.shortcut.toast.listenerUnavailable'));
     })();
@@ -1387,18 +1306,12 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
 
   const commitRecordedShortcut = useCallback(
     (shortcut: VoiceInputShortcut | null) => {
-      // 提交代次。录制框在这次提交 await 期间仍然开着，用户可以再录一个键提交第二次；
-      // main 侧的串行队列只保证最终存盘是最后那次，两次的**结果**照旧都会回到这里。
-      //
-      // 少了这道闸，过时那次的副作用会照常执行：收口录制框、弹它自己的提示，甚至在用户
-      // 最新选的快捷键根本不需要监听权限时（比如改成了 F16）弹出 macOS 授权窗。
       const submission = (shortcutSubmissionRef.current += 1);
       const isStaleSubmission = (): boolean => shortcutSubmissionRef.current !== submission;
       const commit = (async () => {
         await shortcutSuspendPromiseRef.current;
         const result = await setShortcut(shortcut);
         if (isStaleSubmission()) return;
-        // 被更晚的一轮顶掉：那一轮才决定最终结果，这里静默丢弃，不报错也不收口录制态。
         if (!result.ok && result.errorCode === 'superseded') return;
         if (!result.ok && result.conflict === 'composer-voice-input') {
           showComposerVoiceConflict();
@@ -1406,8 +1319,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
           return;
         }
         if (!result.ok) {
-          // 'failed' = 原生 listener 起不来。main 已把细节消毒成固定英文（原文含内部
-          // 路径），所以这里改用自带下一步的中文文案，不再把那句英文插进模板。
           toast.error(result.errorCode === 'failed'
             ? t('settings.voiceInput.shortcut.toast.listenerUnavailable')
             : t('settings.voiceInput.shortcut.toast.registrationFailed', { error: result.error }));
@@ -1416,22 +1327,16 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
         }
         setRecordingShortcutPreview(null);
         setRecordingShortcut(false);
-        // 快捷键已存下来但还缺监听权限：这是用户刚做完的动作，正是请求授权最自然的时机。
-        // 只弹系统授权请求，不额外打开「系统设置」面板（那个窗自带跳转按钮）。
         if (result.pendingInputMonitoring) {
           toast.info(t('settings.voiceInput.shortcut.toast.pendingInputMonitoring'));
           try {
             await window.electronAPI.voiceInput.requestInputMonitoringPermission();
           } catch (error) {
-            // 请求本身失败不额外打扰用户：权限徽章与行内说明已经把状态和入口摆在那了。
-            // 但要留下可诊断的痕迹；main 侧已按 IPC 错误协议消毒过 message。
             log.warn('input monitoring permission request failed:', extractIpcError(error)?.code ?? error);
           }
           schedulePermissionRefresh({ immediate: true });
         }
       })();
-      // 录制 effect 的 cleanup 要靠它决定「现在能不能读存盘去恢复注册」：提交还在飞时
-      // 存盘里还是旧快捷键，此刻恢复等于在这次提交之后又把旧的注册回去。
       shortcutCommitPromiseRef.current = commit;
       void commit.finally(() => {
         if (shortcutCommitPromiseRef.current === commit) shortcutCommitPromiseRef.current = null;
@@ -1441,10 +1346,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   );
 
   const getAppShortcutEntries = useCallback((): AppShortcutComboEntry[] => {
-    // 未被 override 的让位槽位(switch-session-*,yieldsToUserBindings)不算
-    // 占用:语音录制提交后 appShortcutStore 会经 yieldToCombos 压掉该槽位
-    // 默认,用户显式录制获胜 —— 与 findAppShortcutConflict 对 app 快捷键
-    // 改绑的放行同一规则,否则存量语音绑定能赢、新录制却被卡死。
     const overrides = getAppShortcutOverrides();
     return shortcutDefinitionsWithOverrides(overrides).filter(
       (def) => !(def.yieldsToUserBindings && overrides[def.id] === undefined),
@@ -1486,9 +1387,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
 
       const bareModifierCode = getVoiceInputBareModifierCodeFromEvent(event.nativeEvent);
       if (bareModifierCode) {
-        // Bare modifier shortcuts are confirmed on keyup so users can keep
-        // holding Command/Option/Control and press a normal key to record a
-        // regular combination such as Command+1 or Shift+1.
         pendingModifierShortcutCodeRef.current = bareModifierCode;
         pendingKeyboardShortcutRef.current = null;
         setRecordingShortcutPreview(createVoiceInputModifierShortcut(bareModifierCode));
@@ -1665,25 +1563,10 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
 
   useEffect(() => {
     if (!recordingShortcut) return;
-    // Suspend the bound global shortcut and app shortcuts while recording.
-    // Otherwise pressing an already-owned combo can be intercepted by the
-    // OS-level handler, menu accelerator, or renderer capture listener before
-    // this settings page receives keydown and can show the conflict message.
-    // The cleanup re-syncs the current shortcut value (whatever it is after
-    // recording: the new key, unchanged old key on Escape, or null after
-    // Backspace clear).
-    //
-    // 这个 effect **不**依赖监听权限：录制中途授权后只需补一次 Fn capture，那由权限
-    // effect 直接调 startFnKeyCapture 完成。若改成让本 effect 重跑，cleanup 会先异步
-    // 恢复已保存的全局快捷键、setup 再把它挂起，中间那段窗口里用户按下旧快捷键会真的
-    // 触发一次语音输入。
     document.body.dataset.appShortcutRecording = '1';
     window.electronAPI.appShortcuts.setRecording(true);
-    // 录制轮次。cleanup 里的恢复是异步的（要等在飞的提交），这期间用户可能已经开始下一轮
-    // 录制 —— 那一轮才拥有「挂起」这个状态，上一轮的恢复必须让位，见下。
     const recordingSession = (recordingSessionRef.current += 1);
     let cancelled = false;
-    // 显式的「挂起」而不是 sync(null)：main 侧按存盘校验同步请求，而挂起故意与存盘不同。
     const suspendPromise = suspendVoiceInputGlobalShortcut().then(() => {
       if (cancelled) return;
       return startFnKeyCapture(() => cancelled);
@@ -1694,24 +1577,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       shortcutSuspendPromiseRef.current = null;
       delete document.body.dataset.appShortcutRecording;
       window.electronAPI.appShortcuts.setRecording(false);
-      // 不分平台都要发：挂起那条 IPC 在 main 侧登记了录制会话（它也不分平台），而这条 stop
-      // 是唯一会把它摘掉的。只在 darwin 发的话，Windows 用户按 Esc 取消录制后会话一直挂着，
-      // 随后的恢复同步被 main 的「录制中」守卫拒掉 —— 原来的全局快捷键就一直是停用的，直到
-      // 这个 renderer 被销毁。stop handler 本身与平台无关（非 darwin 上 key capture 压根没起，
-      // stopKeyCapture 是空操作）。
       void window.electronAPI.voiceInput.stopModifierShortcutRecording();
-      // 恢复注册必须等在飞的那次提交落地再读存盘。
-      //
-      // 切走设置 tab 会卸载本组件，cleanup 立刻跑；此刻提交还没存盘，getVoiceInputSettings()
-      // 读到的是**旧**快捷键，而它排到 main 队列里又在那次提交之后 —— 结果是存盘和界面都
-      // 指向新快捷键，实际生效的却是旧那个，直到下次进这个 tab 才被纠正。
-      //
-      // 等它落地就能对上：提交成功时读到的是新快捷键（重复注册同一个是幂等的），提交失败时
-      // 读到的仍是旧那个，而那正是此时该生效的。所以两条路都不需要额外判断。
-      //
-      // 而且必须让位给新一轮录制：第一轮提交没落地就结束录制、紧接着开始第二轮时，这条恢复
-      // 会经同一条 main 队列排在第二轮的「挂起」之后 —— 把旧快捷键又启用回来，用户在第二轮
-      // 按键试录就会真的触发一次语音输入。轮次对不上就直接放弃：那一轮自己会在结束时恢复。
       const restoreRegistration = (): void => {
         if (recordingSessionRef.current !== recordingSession) return;
         void syncVoiceInputGlobalShortcut(getVoiceInputSettings().shortcut);
@@ -1725,9 +1591,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     };
   }, [recordingShortcut, startFnKeyCapture]);
 
-  // 组件卸载（切走设置 tab、关掉设置页）时作废在飞的提交：代次原先只在下一次提交时才推进，
-  // 于是切走之后迟到的结果照样会执行副作用 —— 弹一条已经无处安放的提示，甚至凭一个用户
-  // 早已离开的界面上的选择弹出 macOS 授权窗。注册本身由 main 侧负责，不受此影响。
   useEffect(() => () => {
     shortcutSubmissionRef.current += 1;
   }, []);
@@ -1860,7 +1723,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const addDictionaryEntry = useCallback(() => {
     const text = normalizeVoiceInputDictionaryEntryText(newDictionaryEntryText);
     if (!text) return;
-    // 等主进程确认写入成功再清草稿关面板:失败时保留用户输入,别让他重打一遍。
     void addDictionarySettingEntry(text).then((ok) => {
       if (!ok) return;
       setNewDictionaryEntryText('');
@@ -1917,10 +1779,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       return;
     }
 
-    // 容量与去重裁决仍由 mergeVoiceInputDictionaryCsvTerms 负责(下面的统计文案依赖
-    // 它的计数),但写入只提交「本次真正新增的词条文本」,由主进程按手动词条认领。
-    // 去重键必须与同步主键同一套折叠(locale 无关),否则土耳其语这类 locale 下
-    // 会出现「明明已存在却被当成新增」或反之,导入结果与实际合并结果对不上。
     const existingKeys = new Set(
       settings.dictionaryEntries.map((entry) => dictionaryTermKey(entry.text)),
     );
@@ -1929,7 +1787,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
         .filter((entry) => !existingKeys.has(dictionaryTermKey(entry.text)))
         .map((entry) => entry.text),
     );
-    // 写入失败时错误提示已经弹过了,不能再报一次"导入成功"。
     if (!imported) return;
     closeDictionaryEntryDialog();
     const skippedCount =
@@ -1980,7 +1837,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const saveEditingDictionaryEntry = useCallback(() => {
     if (!editingDictionaryEntryId) return;
     const text = normalizeVoiceInputDictionaryEntryText(editingDictionaryEntryText);
-    // 清空文本仍然等于删除该词条(与改动前的交互一致)。
     if (!text) {
       void deleteDictionarySettingEntry(editingDictionaryEntryId).then((ok) => {
         if (ok) cancelEditingDictionaryEntry();

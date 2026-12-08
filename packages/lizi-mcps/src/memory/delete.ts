@@ -1,10 +1,3 @@
-/**
- * memory/delete.ts — memory_delete tool
- *
- * 删除单条 memory 分片. 不存在抛 NOT_FOUND. 删完 MEMORY.md 自动重建。
- * 用户主动让 LLM 清理 / review 后清理过期条目时调。
- */
-
 import { z } from 'zod';
 
 import { withStore } from './_shared.js';

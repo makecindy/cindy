@@ -1,8 +1,6 @@
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
-/** Keep the originating editor mounted until the send owns its local snapshot.
- * Only the first departure is replayed, even when Back and a drawer tap race. */
 export function useSessionSendNavigation(scope: string) {
   const pending = useRef<{ leave?: () => void } | null>(null);
   const [activeScope, setActiveScope] = useState<string | null>(null);
@@ -30,7 +28,6 @@ export function useSessionSendNavigation(scope: string) {
     return true;
   }, []);
   usePreventRemove(activeScope === scope, ({ data, repeat }) => {
-    // Account resets must still invalidate the original send.
     if (data.action.type === 'RESET') {
       pending.current = null;
       setActiveScope(null);

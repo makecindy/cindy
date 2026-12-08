@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 `ModelGroupsSection` 详情页（含 `SourceRouteDetail` 与 `RouteTypeSection`），验证顶部单选卡片顺序、
- *   精简文案、模型路由 ↔ 供应商路由切换（空直接切／已有来源弹窗确认／保留名字选法例外／去掉隐藏推理强度／上限保护）、键盘方向键切换，
- *   以及自动合成供应商路由保持只读与原说明。
- * - Bug／规则依据：docs/product-rules/model-groups.md 与路由类型二选一改版（F 方案置顶版）；原界面空来源时同时露出「添加整个供应商」
- *   与「添加来源」导致误点且顺序反置，切换后若残留 effort 会覆盖 resolver.ts 的模型选择器推理强度。
- * - 现有覆盖缺口：ModelGroupsOverview.test.tsx 与 ModelGroupsAutoRoutes.test.tsx 均未覆盖路由类型单选卡片与双向类型转换。
- * - 最小失败输入：1 条空模型路由、1 条带候选与 effort 的模型路由、1 条带成员的用户供应商路由、1 条自动供应商路由，以及已满 32 条模型路由的边界配置。
- * - 回归：首个来源保存未返回时切换不得静默删除来源，其他路由的时段例外删除前必须提示。
- * - 闪屏回归：一条空路由的新配置先发布、保存调用稍后才返回时，双向切换均不得露出总览。
- * - tier：unit（jsdom，内存模拟 modelGroupsClient 持久化与 useProviders 目录）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -89,7 +76,7 @@ vi.mock('@/hooks/useProviders', () => ({
     ],
   }),
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}) }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}), useLocalProviderGroupsState: () => ({}) }));
 vi.mock('@/features/provider-group/useProviderGroup', () => ({ useProviderGroup: () => ({ view: null, save: vi.fn() }) }));
 
 const namesOf = (candidate: { model: string; providerId: string }) => ({
@@ -217,7 +204,6 @@ describe('ModelGroupsSection route type selector', () => {
     const detail = await screen.findByTestId('model-group-route-detail');
     const radioGroup = within(detail).getByRole('radiogroup', { name: 'modelGroups.settings.routeType' });
     const noteInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.note' });
-    // 空路由的路由类型单选卡必须位于基本设置（用途说明）之前，且顶栏支持内联改名、不再重复放名字行。
     expect(Boolean(radioGroup.compareDocumentPosition(noteInput) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(within(detail).getByRole('button', { name: 'modelGroups.settings.name' })).toBeTruthy();
     expect(within(detail).queryByRole('combobox', { name: 'modelGroups.settings.routeType' })).toBeNull();
@@ -227,13 +213,11 @@ describe('ModelGroupsSection route type selector', () => {
     expect(modelRadio.getAttribute('aria-checked')).toBe('true');
     expect(providerRadio.getAttribute('aria-checked')).toBe('false');
 
-    // 精简后的文案：无页头副文案、无来源副文案、无内嵌添加整个供应商行、空状态显示合并说明。
     expect(within(detail).queryByText('modelGroups.settings.routeShownAs')).toBeNull();
     expect(within(detail).queryByText('modelGroups.settings.sourcesHint')).toBeNull();
     expect(within(detail).queryByText('modelGroups.sources.addWhole')).toBeNull();
     expect(within(detail).getByText('modelGroups.settings.sourcesEmpty')).toBeTruthy();
     expect(within(detail).getByText('modelGroups.settings.addSource')).toBeTruthy();
-    // addModelHint 只出现在「模型路由」单选卡片内，不再在添加行重复。
     expect(within(detail).getAllByText('modelGroups.sources.addModelHint')).toHaveLength(1);
   });
 
@@ -267,7 +251,6 @@ describe('ModelGroupsSection route type selector', () => {
       exceptions: [{ when: { type: 'image' }, use: 'vision' }],
       sources: [],
     }]);
-    // 供应商路由页：无页头 detailHint，无推理强度行，添加供应商行不重复 addWholeHint。
     expect(within(sourceDetail).queryByText('modelGroups.sources.detailHint')).toBeNull();
     expect(within(sourceDetail).queryByText('modelGroups.settings.effort')).toBeNull();
     expect(within(sourceDetail).getByText('modelGroups.sources.addWhole')).toBeTruthy();
@@ -291,9 +274,7 @@ describe('ModelGroupsSection route type selector', () => {
     openUserRoute('r-filled');
 
     const detail = await screen.findByTestId('model-group-route-detail');
-    // 已有来源的编辑态收起顶部双选大卡片，改在页头右侧展示紧凑类型下拉。
     expect(within(detail).queryByRole('radiogroup', { name: 'modelGroups.settings.routeType' })).toBeNull();
-    // 按权重时仍保留权重说明。
     expect(within(detail).getByText('modelGroups.settings.weightHint')).toBeTruthy();
 
     const pickProviderType = async () => {
@@ -301,14 +282,12 @@ describe('ModelGroupsSection route type selector', () => {
       fireEvent.click((await screen.findAllByRole('option')).find((option) => option.textContent?.includes('modelGroups.settings.routeTypeProvider'))!);
     };
 
-    // 取消切换：不保存，候选保留。
     h.confirm.mockResolvedValueOnce(false);
     await pickProviderType();
     await waitFor(() => expect(h.confirm).toHaveBeenCalledTimes(1));
     expect(h.saveCalls).toBe(0);
     expect(h.config.routes[0]!.candidates).toHaveLength(1);
 
-    // 确认切换：清空候选、保留名字与选法、不带 effort，并切换到供应商路由详情页（空态重新展开双选卡）。
     h.confirm.mockResolvedValueOnce(true);
     await pickProviderType();
     const sourceDetail = await screen.findByTestId('model-groups-source-route');
@@ -323,8 +302,6 @@ describe('ModelGroupsSection route type selector', () => {
     }]);
   });
 
-  // 2026-12-04 用户裁决：路由默认保持合法 5 档（无「不指定」），同时恢复每个来源行的独立推理强度下拉（「跟随路由」+ 5 档）；
-  // 所有来源行（内置模型、插件引擎、已选合并供应商行）统一支持原地选择与切换合并供应商，并保留行级 effort / off / weight。
   it('supports concrete route default, per-source effort overrides, and in-place merged provider switching on every source row', async () => {
     Element.prototype.scrollIntoView ??= () => undefined;
     h.config = {
@@ -362,7 +339,6 @@ describe('ModelGroupsSection route type selector', () => {
     render(<ModelGroupsSection focusRoute={{ routeId: 'r-src', at: 1 }} />);
     const detail = await screen.findByTestId('model-group-route-detail');
 
-    // 1) 路由级只提供 5 个具体档位，切换写回 route.effort。
     const effortSelect = within(detail).getByRole('combobox', { name: 'modelGroups.settings.effort' });
     fireEvent.click(effortSelect);
     const routeOptions = await screen.findAllByRole('option');
@@ -376,7 +352,6 @@ describe('ModelGroupsSection route type selector', () => {
     fireEvent.click(routeOptions.find((option) => option.textContent === 'effortLevels.medium')!);
     await waitFor(() => expect(h.config.routes[0]!.effort).toBe('medium'));
 
-    // 2) 每个来源行都有独立推理强度下拉（含「跟随路由」+ 5 档），设置后写回 candidate.effort，选回「跟随路由」清除。
     const sourceEffortSelects = within(detail).getAllByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort/ });
     expect(sourceEffortSelects).toHaveLength(2);
     expect(sourceEffortSelects[0]!.textContent).toContain('modelGroups.settings.sourceEffortFollow');
@@ -395,7 +370,6 @@ describe('ModelGroupsSection route type selector', () => {
     fireEvent.click(sourceOptions.find((option) => option.textContent === 'effortLevels.xhigh')!);
     await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.effort).toBe('xhigh'));
 
-    // 3) 内置行、插件引擎行都能原地切换为合并供应商，并保留原行 effort 与 weight。
     const builtInRow = detail.querySelector('[data-model-group-candidate="0"]') as HTMLElement;
     const acpRow = detail.querySelector('[data-model-group-candidate="1"]') as HTMLElement;
     const builtInEditor = builtInRow.querySelector('[data-source-editor="gpt-5"]') as HTMLElement;
@@ -414,7 +388,6 @@ describe('ModelGroupsSection route type selector', () => {
       weight: 3,
     }));
 
-    // 插件引擎行也原地切换为合并插件供应商，并保留 effort:'low'。
     h.nextMergedPick = 'src:auto:antigravity|gemini-4-neon';
     fireEvent.click(acpEditor);
     await waitFor(() => expect(h.config.routes[0]!.candidates[1]).toMatchObject({
@@ -425,7 +398,6 @@ describe('ModelGroupsSection route type selector', () => {
       effort: 'low',
     }));
 
-    // 已切换为合并供应商的行仍然保持可编辑，可直接改回具体内置模型，并可清除来源强度恢复跟随路由。
     h.nextMergedPick = null;
     h.nextUnifiedPick = { engine: 'codex', providerId: 'openai', modelId: 'gpt-5' };
     const mergedEditor = detail.querySelector('[data-source-editor="src:auto:anthropic|opus"]') as HTMLElement;
@@ -467,7 +439,6 @@ describe('ModelGroupsSection route type selector', () => {
     expect(document.activeElement).toBe(modelRadio);
     expect(h.confirm).not.toHaveBeenCalled();
 
-    // 返回列表再打开已有来源的供应商路由：通过页头下拉切换并弹确认。
     fireEvent.click(within(modelDetail).getByRole('button', { name: 'modelGroups.settings.back' }));
     openSourceRoute('sr-1');
     const filledDetail = await screen.findByTestId('model-groups-source-route');
@@ -611,8 +582,6 @@ describe('ModelGroupsSection route type selector', () => {
   });
 
   it('keeps the converted route when automatic routes fill the visible provider list', async () => {
-    // The IPC normalizer truncates before persistence strips generated routes.
-    // 63 custom rows plus one automatic row must still leave a custom slot.
     h.useRealSaveQueue = true;
     h.config = {
       routes: [{ id: 'convert-me', name: 'Keep me', strategy: 'expiring', candidates: [] }],
@@ -673,7 +642,6 @@ describe('ModelGroupsSection route type selector', () => {
 
     const detail = await screen.findByTestId('model-group-route-detail');
     const titleButton = within(detail).getByRole('button', { name: 'modelGroups.settings.name' });
-    // SettingsPageHeader 的标题区为 shrink-to-fit；负横向 margin 叠加 max-w-full 会把按钮裁短 16px，导致「专家」被截成「专…」。
     expect(titleButton.className).not.toMatch(/(^|\s)-mx-/);
     expect(titleButton.textContent).toBe('专家');
 

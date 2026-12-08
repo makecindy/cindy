@@ -181,13 +181,6 @@ function hasAllRequiredCapabilities(
   return required.every((cap) => checks.some((c) => c.capability === cap && c.supported));
 }
 
-/**
- * S0 pre-flight protocol capability probe.
- * Explicitly verifies whether an upstream Realtime route supports Cindy's
- * default handshake (`noise_reduction`, `speed`), `role: "system"` passive
- * items, `conversation.item.delete`, and `opening_greeting` — capturing exact
- * wire errors rather than collapsing failures into generic disconnect codes.
- */
 export async function probeRealtimeProtocolCapabilities(
   target: VoiceConductorModelTarget,
   options?: {
@@ -287,14 +280,8 @@ export async function probeRealtimeProtocolCapabilities(
     });
 
     let sessionReady = defaultRes.ok;
-    // The raw handshake is reported separately from speed support: production retries
-    // the same session.update without speed when the upstream rejects it, so a proxy
-    // that only rejects speed stays usable for the default client.
     let clientHandshakeSupported = defaultRes.ok;
     if (!sessionReady && socket.readyState === WebSocket.OPEN && protocol === 'openai-realtime') {
-      // Mirror the production retry first so the compatibility verdict reflects what
-      // the default client can actually do. Stripping noise_reduction is diagnostics
-      // only; production never does it.
       const noSpeedRes = await sendAndWaitWire(
         socket,
         adapter,
@@ -399,7 +386,6 @@ export async function probeRealtimeProtocolCapabilities(
       }
 
       if (socket.readyState === WebSocket.OPEN) {
-        // Send an actual openingGreeting item before response.create so the probe mirrors production.
         const greetingRole = sysRes.ok ? 'system' : 'user';
         const greetItemEncoded = adapter.encode({
           type: 'conversation.item.create',
@@ -438,8 +424,6 @@ export async function probeRealtimeProtocolCapabilities(
       }
     }
 
-    // The handshake counts as usable when the default session.update succeeded or when
-    // the production retry without speed succeeded. Every other capability stays strict.
     const requiredCaps: VoiceConductorProtocolCapability[] = adapter.supportsItemDeletion
       ? ['system_message_item', 'item_delete', 'opening_greeting']
       : ['system_message_item', 'opening_greeting'];
@@ -462,10 +446,6 @@ export async function probeRealtimeProtocolCapabilities(
   }
 }
 
-/**
- * Generate a 16 kHz mono PCM16 speech-like harmonic burst (fundamental + formants)
- * suitable for driving energy-based or neural VAD deterministically.
- */
 export function synthesizeSpeechBurstPcm16(durationMs: number, sampleRate = 16_000): Buffer {
   const sampleCount = Math.max(0, Math.round((durationMs / 1000) * sampleRate));
   const buf = Buffer.alloc(sampleCount * 2);
@@ -483,9 +463,6 @@ export function synthesizeSpeechBurstPcm16(durationMs: number, sampleRate = 16_0
   return buf;
 }
 
-/**
- * Decode a local 16 kHz mono PCM16 WAV (or raw PCM16) buffer into raw PCM16 samples.
- */
 export function extractPcm16FromWavOrRaw(bytes: Buffer): Buffer {
   if (
     bytes.byteLength >= 44 &&
@@ -508,16 +485,6 @@ export function extractPcm16FromWavOrRaw(bytes: Buffer): Buffer {
   return bytes.byteLength % 2 === 0 ? bytes : bytes.subarray(0, bytes.byteLength - 1);
 }
 
-/**
- * Run audio-input server VAD pause-resilience checks through production
- * `RealtimeVoiceSession.audio(...)`. Measures whether mid-sentence thinking
- * pauses shorter than `DEFAULT_REALTIME_VAD_SILENCE_MS` (1200ms) avoid false
- * commits while pauses longer than 1200ms commit cleanly.
- *
- * Waits for a quiet window after the last observed speech_stopped so a late
- * mid-pause split cannot masquerade as the end-of-turn stop, leak into the next
- * pause case, or turn a real false split into a pass.
- */
 export async function runAudioVadProbe(
   target: VoiceConductorModelTarget,
   options?: VoiceConductorAudioVadOptions & { useCdpSocket?: boolean },
@@ -561,7 +528,6 @@ export async function runAudioVadProbe(
               if (done) break;
             }
           } catch {
-            // Session stopped or interrupted
           }
         })();
       }
@@ -594,7 +560,7 @@ export async function runAudioVadProbe(
   });
 
 
-  const frameBytes = 640; // 20ms @ 16 kHz mono PCM16
+  const frameBytes = 640;
   const streamBuffer = async (buf: Buffer) => {
     for (let offset = 0; offset < buf.byteLength; offset += frameBytes) {
       if (disconnectedReason) break;
@@ -610,9 +576,6 @@ export async function runAudioVadProbe(
 
   const cases: VoiceConductorAudioVadCaseResult[] = [];
   const waitTimeoutMs = fastForward ? 2_000 : 5_000;
-  // Sending the final PCM frame does not prove the upstream finished processing it.
-  // Count stops only after the stop count has been quiet for this window, so the
-  // end-of-turn stop is always the last one attributed to this case.
   const settleQuietMs = fastForward ? 80 : 700;
   const pollMs = fastForward ? 10 : 50;
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -641,10 +604,6 @@ export async function runAudioVadProbe(
       const silenceBytes = Math.round((pauseMs / 1000) * 16_000) * 2;
       const endSilenceBytes = Math.round(((configuredSilenceMs + 350) / 1000) * 16_000) * 2;
 
-      // Utterance: [speech burst 1] -> [thinking pause] -> [speech burst 2] -> [end-of-turn silence]
-      // After the quiet window the full case is observable:
-      // - No mid-pause split => exactly 1 speech_stopped total (0 mid-pause splits).
-      // - Mid-pause split    => 2 speech_stopped total (1 mid-pause split + 1 end-of-turn stop).
       await streamBuffer(burst);
       await streamBuffer(Buffer.alloc(silenceBytes));
       await streamBuffer(burst);
@@ -652,7 +611,6 @@ export async function runAudioVadProbe(
 
       await waitForSettledStops(stoppedBefore);
 
-      // Interrupt any auto-generated spoken reply from the end-of-turn commit.
       session.interrupt();
 
       const totalStops = speechStoppedCount - stoppedBefore;
