@@ -68,19 +68,16 @@ export interface MenubarRouteCatalog {
 }
 
 function sourceCustomProviderName(source: MenubarSourceInput): string | null {
-  if (source.kind === 'subscription') {
-    if (source.shared) return source.shared.label.trim() || null;
-    if (source.providerName?.trim()) return source.providerName.trim();
-    if (source.family === 'plugin') return source.brand.trim() || null;
-    return null;
+  if (source.kind === 'subscription' && !source.shared && source.family !== 'plugin') {
+    return source.providerName?.trim() || null;
   }
-  if (source.kind === 'payg') return source.name.trim() || null;
-  return null;
+  return sourceFallbackProviderName(source);
 }
 
 function sourceFallbackProviderName(source: MenubarSourceInput): string | null {
   if (source.kind === 'subscription') {
-    return source.shared?.label.trim() || source.providerName?.trim() || source.brand.trim() || null;
+    if (source.shared) return source.brand.trim() || null;
+    return source.providerName?.trim() || source.brand.trim() || null;
   }
   if (source.kind === 'payg') return source.name.trim() || null;
   return null;

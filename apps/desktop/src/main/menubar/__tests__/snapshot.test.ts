@@ -1919,6 +1919,40 @@ describe('buildMenubarView routing tree', () => {
     });
   });
 
+  it.each(['catalog', 'snapshot fallback'])('keeps shared plugin route headings separate from sharer identity (%s)', (path) => {
+    const providerId = 'acp-plugin:orbit:orbit';
+    const shared = codex('share:orbit', 20, {
+      providerId,
+      family: 'shared',
+      brand: 'Orbit',
+      account: null,
+      plan: null,
+      shared: { label: 'Private sharer', ownerName: 'Private sharer', note: '' },
+    });
+    const routes = menubarRouteInputs({
+      routes: [{
+        id: 'expert',
+        name: 'Expert',
+        strategy: 'expiring',
+        candidates: [{ agentKind: 'acp', providerId, agentDeviceId: shared.id, model: 'orbit-pro' }],
+      }],
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: path === 'catalog' ? [shared] : [],
+      modelName: () => 'Orbit Pro',
+    });
+
+    const visible = routed([shared], routes, { privacy: false });
+    expect(visible.routing!.nodes['r:expert/c:0'].title).toBe('Orbit Pro · Orbit');
+    expect(visible.sources[0].name).toBe('Private sharer');
+
+    const hidden = routed([shared], routes, { privacy: true });
+    expect(hidden.routing!.nodes['r:expert/c:0'].title).toBe('Orbit Pro · Orbit');
+    expect(hidden.sources[0].name).toBe('Orbit');
+    expect(JSON.stringify(hidden)).not.toContain('Private sharer');
+  });
+
   it('populates unified compact flat header fields and expiring pill metadata without routes', () => {
     const own = codex('own', 20, { windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 18 * HOUR, windowMinutes: 10_080 }] });
     const shared = codex('shared', 10, {
