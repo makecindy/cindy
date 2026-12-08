@@ -766,6 +766,11 @@ describe('AcpSession turns', () => {
         { usageModel: 'quoted', usagePrice: nextQuote, usage: { inputTokens: 50 } },
       ] } : { usagePrice: quote }),
     });
+    if (!changedQuote) {
+      const parts = (events.at(-1)?.data as { usageParts?: Array<{ usageModel: string }> }).usageParts;
+      expect(parts).toHaveLength(changedQuote || resumedUsage ? 2 : 1);
+      expect(parts?.every(part => part.usageModel === 'quoted')).toBe(true);
+    }
     if (changedQuote) expect(events.at(-1)?.data).not.toHaveProperty('usagePrice');
     await session.close();
   });
@@ -1325,6 +1330,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         type: 'acp/compact_usage',
         usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
         usageModel: '',
+        usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
       { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },

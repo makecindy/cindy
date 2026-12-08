@@ -2155,7 +2155,8 @@ export class AcpSession {
       usageModel: first.usageModel,
       ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
         ? first.usagePrice && { usagePrice: first.usagePrice }
-        : { usageParts: turn.usageReceipts }),
+        : {}),
+      usageParts: turn.usageReceipts,
     } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
