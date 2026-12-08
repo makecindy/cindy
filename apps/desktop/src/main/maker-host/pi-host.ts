@@ -35,7 +35,7 @@ import path from 'node:path';
 import { app } from 'electron';
 
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
-import { clampManagedOllamaModelContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
+import { clampManagedOllamaModelContextWindow, resolvePiNativeModelContextCapacity } from '../../shared/sessionContextWindow';
 import { toolchainThreadCapEnv } from './toolchain-thread-cap.js';
 import { inputHandoffTaskShellEnv } from '../input-handoff/askpass/index.js';
 
