@@ -19329,6 +19329,7 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
+      "mailSending": "Wird gesendet…",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -20039,6 +20040,7 @@
       "taskInfo": {
         "harness": "Harness-Symbol",
         "project": "Projektsymbol",
+        "projectPinnedHint": "In Angeheftet immer sichtbar",
         "projectName": "Projektname",
         "automation": "Automatisierungssymbol",
         "teammate": "Avatar des Freundes",
@@ -26448,6 +26450,7 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Verbleibendes Kontingent aktualisieren",
     "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",
     "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",

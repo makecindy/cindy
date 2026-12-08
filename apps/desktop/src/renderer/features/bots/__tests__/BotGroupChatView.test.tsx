@@ -4747,6 +4747,35 @@ it('does not mark messages already read on another device as NEW when reopening 
   } finally { focus.mockRestore(); }
 });
 
+it('replaces the cached unread divider when a detail request recovers', async () => {
+  const cached = detail({ serverBacked: true, readSequence: '1', serverUnread: { count: 2, mentioned: false }, messages: [
+    msg({ id: 'm1', sequence: 1, serverSequence: '1', authorKind: 'bot', content: 'Earlier' }),
+    msg({ id: 'm2', sequence: 2, serverSequence: '2', authorKind: 'bot', content: 'Read on another device' }),
+    msg({ id: 'm3', sequence: 3, serverSequence: '3', authorKind: 'bot', content: 'Still unread on entry' }),
+  ] });
+  mocks.cachedGroup = cached;
+  let fail!: () => void;
+  mocks.getBotGroup.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+    fail = () => reject(new Error('offline'));
+  }));
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  try {
+    renderView();
+    await screen.findByText('Read on another device');
+    await act(async () => fail());
+    const second = document.querySelector('[data-bot-group-message-id="m2"]')!;
+    expect(second.compareDocumentPosition(screen.getByTestId('bot-group-new-messages')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+
+    const fresh = { ...cached, readSequence: '2', serverUnread: { count: 1, mentioned: false } };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: fresh });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    const divider = screen.getByTestId('bot-group-new-messages');
+    const third = document.querySelector('[data-bot-group-message-id="m3"]')!;
+    expect(second.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(third.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  } finally { mocks.cachedGroup = null; focus.mockRestore(); }
+});
+
 it('reveals an older unread reply when the entry page only contains my messages', async () => {
   const latest = detail({ serverBacked: true, readSequence: '1', hasMoreBefore: true, messages: [
     msg({ id: 'mine', sequence: 3, authorKind: 'user', isSelf: true, content: 'My latest message' }),

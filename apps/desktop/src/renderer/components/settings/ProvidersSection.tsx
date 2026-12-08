@@ -440,7 +440,8 @@ async function disconnectProvider(
   } else if (provider.auth.method === 'oauth') {
     return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
   } else {
-    return pageApi.maker.disconnectCustomProvider(provider.id, scope, options);
+    const { dataOwnerId, ownerGeneration } = scope;
+    return pageApi.maker.disconnectCustomProvider(provider.id, { dataOwnerId, ownerGeneration }, options);
   }
 }
 
