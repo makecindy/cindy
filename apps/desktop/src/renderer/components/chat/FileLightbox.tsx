@@ -19,12 +19,9 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
-<<<<<<< HEAD
 import { isDocxPreviewSupported } from '@/lib/docxPreview';
-=======
 import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
->>>>>>> upstream/main
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';

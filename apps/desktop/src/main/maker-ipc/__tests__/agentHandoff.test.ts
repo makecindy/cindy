@@ -12,6 +12,7 @@ import {
   estimateHandoffTokens,
   extractAgentIslandPromptText,
   extractPlainText,
+  handoffPreviewText,
   prependHandoffToUserMessage,
   type HandoffSourceMessage,
   formatIdleGapForHandoff,
@@ -377,6 +378,37 @@ describe('buildHandoffText', () => {
     expect(replay).toContain('image prior image.png · cindy-media://blobs/history');
     expect(prependHandoffToUserMessage('Reopen @"prior image.png"', replay))
       .toMatch(/Reopen @"prior image.png"$/);
+  });
+
+  it('keeps historical Bash image references inert throughout a Claude Code shrink handoff', () => {
+    const command = 'ls -l @fixture.png';
+    const plainCommand = 'ls -l fixture.png';
+    const shrink = { ...opts, reason: 'model-window-switch' as const, toLabel: 'Claude Code' };
+    const history = (command: string) => [
+      msg('user', {
+        text: 'Inspect the image',
+        images: [{ originalName: 'prior.png', url: 'cindy-media://blobs/prior' }],
+        files: [],
+      }),
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, 1), toolUseId: 'bash-1' },
+      { ...msg('tool_result', { fullText: 'No such file', exitCode: 2 }, 2), toolUseId: 'bash-1' },
+    ];
+
+    const handoff = buildHandoffText(history(command), shrink);
+    expect(handoff).toContain('== Work ledger (auto-extracted) ==');
+    expect(handoff).toContain('== Conversation replay ==');
+    expect(handoff).not.toMatch(/(^|\s)@fixture\.png(?=\s|$)/m);
+    const ledger = handoff.split('== Conversation replay ==')[0];
+    const escapedCommand = String.raw`"ls -l \u0040fixture.png"`;
+    expect(ledger).toContain(escapedCommand + ' → exit 2');
+    expect(ledger).toContain('Failed attempts:');
+    expect(handoffPreviewText(handoff)).toContain(escapedCommand + ' → exit 2');
+    expect(handoff).toContain('image prior.png · cindy-media://blobs/prior');
+    expect(prependHandoffToUserMessage('Open @new.png', handoff)).toMatch(/Open @new\.png$/);
+
+    expect(buildHandoffText(history(plainCommand), shrink)).toContain('- ls -l fixture.png → exit 2');
+    expect(buildHandoffText(history(command), { ...shrink, toLabel: 'Codex' }))
+      .toContain('- ls -l @fixture.png → exit 2');
   });
 
   it('caps attachment references and keeps the original text with a tight budget', () => {
