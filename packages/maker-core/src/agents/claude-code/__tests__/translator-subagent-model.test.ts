@@ -104,11 +104,14 @@ describe('Claude Code request context at settlement', () => {
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ usage, requestUsage: metering });
   });
 
-  it('uses the single request result cache after an earlier result without changing settlement usage', async () => {
+  it.each([
+    { finalInput: 277, finalCacheRead: 497792, expected: 498069 },
+    { finalInput: 0, finalCacheRead: 500, expected: 500 },
+  ])('uses the single request result cache after an earlier result without mixing input ($finalInput)', async ({ finalInput, finalCacheRead, expected }) => {
     const ctx = createCtx();
     const queue = createAsyncQueue<AgentEvent>();
     const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
-    for (const [input, cacheRead] of [[100, 1], [277, 497792]]) {
+    for (const [input, cacheRead] of [[100, 1], [finalInput, finalCacheRead]]) {
       send({ type: 'assistant', parent_tool_use_id: null, message: {
         id: 'main', model: 'claude-opus-4-6',
         usage: { input_tokens: input, output_tokens: 1,
@@ -120,9 +123,9 @@ describe('Claude Code request context at settlement', () => {
       } });
     }
     const events = await collect(queue);
-    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: 498069 });
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: expected });
     expect(events.findLast(event => event.type === 'done')?.data).toMatchObject({
-      usage: { input_tokens: 277, output_tokens: 1, cache_read_input_tokens: 497792, cache_creation_input_tokens: 0 },
+      usage: { input_tokens: finalInput, output_tokens: 1, cache_read_input_tokens: finalCacheRead, cache_creation_input_tokens: 0 },
     });
   });
 

@@ -2169,19 +2169,25 @@ function handleResult(
   const mainSegment = sdkSegments.length === 1 && isMainUsageSegmentId(sdkSegments[0]?.id)
     ? sdkSegments[0] : undefined;
   const cachePresence = ctx.turn.mainAssistantCachePresence;
-  const lastApiCacheCompletion = resultCanDescribeParentPrompt && ctx.turn.apiCalls === 0
+  let lastApiCacheCompletion: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number } | undefined;
+  if (resultCanDescribeParentPrompt && ctx.turn.apiCalls === 0
     && msg.num_turns === 1 && mainSegment && cachePresence && cachePresence.segmentId === mainSegment.id
     && msg.usage?.input_tokens === mainSegment.inputTokens
-    && msg.usage?.output_tokens === mainSegment.outputTokens
-    ? {
-        ...(!cachePresence.read && Number.isFinite(msg.usage.cache_read_input_tokens)
-          && msg.usage.cache_read_input_tokens! >= 0
-          ? { cacheReadTokens: msg.usage.cache_read_input_tokens } : {}),
-        ...(!cachePresence.create && Number.isFinite(msg.usage.cache_creation_input_tokens)
-          && msg.usage.cache_creation_input_tokens! >= 0
-          ? { cacheCreateTokens: msg.usage.cache_creation_input_tokens } : {}),
-      }
-    : undefined;
+    && msg.usage?.output_tokens === mainSegment.outputTokens) {
+    const read = msg.usage.cache_read_input_tokens;
+    const create = msg.usage.cache_creation_input_tokens;
+    const lateRead = !cachePresence.read && typeof read === 'number' && Number.isFinite(read) && read >= 0
+      ? read : undefined;
+    const lateCreate = !cachePresence.create && typeof create === 'number' && Number.isFinite(create) && create >= 0
+      ? create : undefined;
+    if (lateRead !== undefined || lateCreate !== undefined) {
+      lastApiCacheCompletion = {
+        inputTokens: mainSegment.inputTokens,
+        cacheReadTokens: lateRead ?? mainSegment.cacheReadTokens ?? 0,
+        cacheCreateTokens: lateCreate ?? mainSegment.cacheCreateTokens ?? 0,
+      };
+    }
+  }
   const endSnapshot = ctx.tracker.endTurn(
     resultUsage
       ? {

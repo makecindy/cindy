@@ -266,7 +266,7 @@ export class UsageTracker {
     cacheCreateTokens?: number;
     costUsd?: number;
     replaceLastApi?: boolean;
-    lastApiCacheCompletion?: { cacheReadTokens?: number; cacheCreateTokens?: number };
+    lastApiCacheCompletion?: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number };
   }): UsageSnapshot {
     if (turnUsage) {
       this.currentTurn.input = turnUsage.inputTokens;
@@ -287,8 +287,11 @@ export class UsageTracker {
         this.lastApi.cacheCreate = cacheCreate;
       }
       if (turnUsage.lastApiCacheCompletion) {
-        this.lastApi.cacheRead = turnUsage.lastApiCacheCompletion.cacheReadTokens ?? this.lastApi.cacheRead;
-        this.lastApi.cacheCreate = turnUsage.lastApiCacheCompletion.cacheCreateTokens ?? this.lastApi.cacheCreate;
+        this.lastApi = {
+          input: turnUsage.lastApiCacheCompletion.inputTokens,
+          cacheRead: turnUsage.lastApiCacheCompletion.cacheReadTokens,
+          cacheCreate: turnUsage.lastApiCacheCompletion.cacheCreateTokens,
+        };
       }
     }
     const snap = this.snapshot();

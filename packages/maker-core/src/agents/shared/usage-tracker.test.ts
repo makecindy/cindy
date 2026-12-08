@@ -9,7 +9,8 @@ describe('UsageTracker.getTurnUsage', () => {
     const metering = tracker.getRequestMetering();
     const snapshot = tracker.endTurn({
       inputTokens: 999999, outputTokens: 10, cacheReadTokens: 800000, cacheCreateTokens: 200,
-      replaceLastApi: false, lastApiCacheCompletion: { cacheReadTokens: 497792 },
+      replaceLastApi: false,
+      lastApiCacheCompletion: { inputTokens: 277, cacheReadTokens: 497792, cacheCreateTokens: 100 },
     });
     expect(snapshot.contextTokens).toBe(498169);
     expect(snapshot.tokenUsage).toBe(1000009);
