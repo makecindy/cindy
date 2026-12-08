@@ -8121,7 +8121,26 @@
         "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
         "refusedRejoin": "Rejoindre Agent-Net",
         "refusedRejoining": "Reconnexion en cours…",
-        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici."
+        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici.",
+        "unreadableCredentials": {
+          "bannerMessage": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les fournisseurs partagés classiques continuent via Device Link tandis que les fonctions chiffrées Agent-Net sont en pause.",
+          "bannerMessageOnlyEncrypted": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les connexions et partages uniquement chiffrés restent en pause jusqu’à la réinitialisation des identifiants locaux.",
+          "bannerAction": "Sauvegarder et réinitialiser",
+          "bannerDismiss": "Fermer l’avis",
+          "cardHint": "Le stockage sécurisé du système ne parvient pas à déchiffrer les fichiers locaux d’identifiants Agent-Net (par exemple après un changement d’identifiants Windows). Les connexions Device Link et les fournisseurs partagés classiques restent disponibles ; sauvegardez et réinitialisez les identifiants locaux pour restaurer Agent-Net.",
+          "cardHintOnlyEncrypted": "Le stockage sécurisé du système ne parvient pas à déchiffrer les fichiers locaux d’identifiants Agent-Net. Le mode chiffré uniquement étant activé, les connexions et le partage restent en pause jusqu’à la sauvegarde et la réinitialisation des identifiants locaux.",
+          "cardAction": "Sauvegarder et réinitialiser les identifiants locaux",
+          "dialogTitle": "Sauvegarder et réinitialiser les identifiants Agent-Net locaux",
+          "dialogIntro": "Le stockage sécurisé du système ne peut pas déchiffrer les fichiers Agent-Net chiffrés locaux sur cet ordinateur.",
+          "dialogStepBackup": "Les fichiers chiffrés illisibles sont renommés en sauvegardes .bak sur cet ordinateur et ne sont pas supprimés.",
+          "dialogStepRegenerate": "Cindy crée de nouveaux identifiants Agent-Net locaux et reconnecte automatiquement cet appareil.",
+          "dialogStepReshare": "Les partages privés chiffrés rejoints précédemment devront peut-être être rejoints à nouveau ; les fournisseurs partagés classiques continuent de fonctionner.",
+          "dialogOnlyEncryptedNote": "Le mode chiffré uniquement reste actif jusqu’à la réinitialisation des identifiants locaux.",
+          "confirmAction": "Sauvegarder et réinitialiser les identifiants",
+          "resetting": "Réinitialisation…",
+          "resetDone": "Identifiants illisibles sauvegardés et reconnexion lancée",
+          "resetFailed": "Impossible de réinitialiser les identifiants Agent-Net locaux"
+        }
       },
       "sshAccess": {
         "title": "Autoriser mes autres appareils à se connecter à cet ordinateur en SSH",

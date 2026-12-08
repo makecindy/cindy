@@ -8033,7 +8033,26 @@
         "refusedNeedsApproval": "Die Agent-Net-Identität dieses Geräts stimmt nicht mit dem Cloud-Eintrag überein; es wurde auf Device Link zurückgesetzt. Versuchen Sie unten erneut beizutreten oder entfernen Sie dieses Gerät zuerst unter Meine Geräte auf einem anderen Gerät.",
         "refusedRejoin": "Agent-Net erneut beitreten",
         "refusedRejoining": "Trete erneut bei…",
-        "refusedRejoinRequiresRemoval": "Eine ältere Agent-Net-Identität dieses Geräts ist noch aktiv. Entfernen Sie dieses Gerät zuerst auf einem anderen Gerät unter Meine Geräte und klicken Sie dann hier auf Agent-Net erneut beitreten."
+        "refusedRejoinRequiresRemoval": "Eine ältere Agent-Net-Identität dieses Geräts ist noch aktiv. Entfernen Sie dieses Gerät zuerst auf einem anderen Gerät unter Meine Geräte und klicken Sie dann hier auf Agent-Net erneut beitreten.",
+        "unreadableCredentials": {
+          "bannerMessage": "Die lokal verschlüsselten Agent-Net-Anmeldedaten dieses Computers können nicht entschlüsselt werden. Reguläre geteilte Anbieter laufen über Device Link weiter; verschlüsselte Agent-Net-Funktionen sind pausiert.",
+          "bannerMessageOnlyEncrypted": "Die lokal verschlüsselten Agent-Net-Anmeldedaten dieses Computers können nicht entschlüsselt werden. Reine verschlüsselte Verbindungen und Freigaben bleiben pausiert, bis die lokalen Daten zurückgesetzt werden.",
+          "bannerAction": "Sichern & zurücksetzen",
+          "bannerDismiss": "Hinweis schließen",
+          "cardHint": "Der sichere Systemspeicher kann die lokalen verschlüsselten Agent-Net-Dateien auf diesem Computer nicht entschlüsseln (z. B. nach einer Änderung der Windows-Anmeldedaten). Reguläre Device-Link-Verbindungen und geteilte Anbieter funktionieren weiter; sichere und setze die lokalen Daten zurück, um Agent-Net wiederherzustellen.",
+          "cardHintOnlyEncrypted": "Der sichere Systemspeicher kann die lokalen verschlüsselten Agent-Net-Dateien nicht entschlüsseln. Da der Modus für rein verschlüsselte Verbindungen aktiv ist, bleiben Verbindungen und Freigaben pausiert, bis du die lokalen Daten sicherst und zurücksetzt.",
+          "cardAction": "Lokale Anmeldedaten sichern & zurücksetzen",
+          "dialogTitle": "Lokale Agent-Net-Anmeldedaten sichern & zurücksetzen",
+          "dialogIntro": "Der sichere Systemspeicher kann die lokal verschlüsselten Agent-Net-Dateien auf diesem Computer nicht entschlüsseln.",
+          "dialogStepBackup": "Unlesbare verschlüsselte Dateien werden auf diesem Computer als .bak-Sicherungen umbenannt und nicht gelöscht.",
+          "dialogStepRegenerate": "Cindy erstellt neue lokale Agent-Net-Anmeldedaten und verbindet dieses Gerät automatisch neu.",
+          "dialogStepReshare": "Zuvor beigetretene private verschlüsselte Freigaben müssen eventuell erneut hinzugefügt werden; reguläre geteilte Anbieter funktionieren weiter.",
+          "dialogOnlyEncryptedNote": "Der Modus für rein verschlüsselte Verbindungen bleibt aktiv, bis die lokalen Anmeldedaten zurückgesetzt wurden.",
+          "confirmAction": "Anmeldedaten sichern & zurücksetzen",
+          "resetting": "Wird zurückgesetzt…",
+          "resetDone": "Unlesbare Anmeldedaten gesichert; Neuverbindung gestartet",
+          "resetFailed": "Lokale Agent-Net-Anmeldedaten konnten nicht zurückgesetzt werden"
+        }
       },
       "sshAccess": {
         "title": "Meinen anderen Geräten erlauben, sich per SSH mit diesem Computer zu verbinden",
