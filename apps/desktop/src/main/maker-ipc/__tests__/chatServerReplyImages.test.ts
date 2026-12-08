@@ -42,24 +42,42 @@ describe('generated reply image attachments', () => {
     expect(await prepareChatReplyImages(text, 'lane', vi.fn())).toEqual({ text, attachments: [] });
     expect(f.stat).not.toHaveBeenCalled(); expect(f.canRead).not.toHaveBeenCalled();
   });
-  it.each(['foreign', 'invalid', 'video', 'legacy', 'unimported'])('refuses an unavailable image: %s', async kind => {
+  it.each(['foreign', 'invalid', 'video', 'legacy', 'unimported'])('skips an unavailable image and preserves alt text: %s', async kind => {
     if (kind === 'foreign') f.canRead.mockResolvedValue(false);
     if (kind === 'video') f.resolve.mockReturnValue({ absPath: path.resolve('fixture', 'video.mp4'), mimeType: 'video/mp4' });
     const ref = kind === 'invalid' ? url + '?other=1' : kind === 'legacy' ? 'xdt-image://lane/image.png'
       : kind === 'unimported' ? 'xdt-image:///outside/image.png' : url;
-    await expect(prepareChatReplyImages(`![image](${ref})`, 'lane', vi.fn())).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    if (kind === 'unimported') f.materialize.mockResolvedValue({ text: `![image](${ref})`, replacements: new Map(), failures: [ref] });
+    const result = await prepareChatReplyImages(`![image](${ref})`, 'lane', vi.fn());
+    expect(result).toEqual({ attachments: [], text: 'image', unavailableImages: 1 });
     expect(f.stat).not.toHaveBeenCalled();
   });
-  it('rejects over 20 unique attachments without silently truncating', async () => {
+  it('caps unique attachments at 20 and preserves body text for the rest', async () => {
     const images = Array.from({ length: 21 }, (_, i) => `![image](cindy-media://blobs/${i.toString(16).padStart(64, '0')}.png)`);
     expect((await prepareChatReplyImages(images.slice(0, 20).join(' '), 'lane', vi.fn())).attachments).toHaveLength(20);
-    await expect(prepareChatReplyImages(images.join(' '), 'lane', vi.fn())).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    const over = await prepareChatReplyImages(images.join(' '), 'lane', vi.fn());
+    expect(over.attachments).toHaveLength(20);
+    expect(over.unavailableImages).toBe(1);
+    expect(over.text).not.toContain('cindy-media://');
   });
-  it.each(['//attacker/share/image.png', 'xdt-file:///%2Fattacker/share/image.png'])('rejects network image sources before metadata lookup: %s', async source => {
+  it.each(['//attacker/share/image.png', 'xdt-file:///%2Fattacker/share/image.png'])('skips network image sources before metadata lookup: %s', async source => {
     const text = `![image](<${source}>)`;
     f.materialize.mockResolvedValue({ text, replacements: new Map(), failures: [source] });
-    await expect(prepareChatReplyImages(text, 'lane', vi.fn())).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    const result = await prepareChatReplyImages(text, 'lane', vi.fn());
+    expect(result).toEqual({ attachments: [], text: 'image', unavailableImages: 1 });
     expect(f.realpath).not.toHaveBeenCalled();
+  });
+  it('strips local and managed images without reading disk when local images are disabled', async () => {
+    const source = `Before ![local](/tmp/secret.png) ![managed](${url}) ![web](https://example.test/ok.png) after`;
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, ['secret.jpg'], false);
+    expect(result).toEqual({
+      attachments: [],
+      text: 'Before local managed ![web](https://example.test/ok.png) after',
+    });
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.materialize).not.toHaveBeenCalled();
+    expect(f.canRead).not.toHaveBeenCalled();
+    expect(f.stat).not.toHaveBeenCalled();
   });
 
   it('delivers the same managed image from Markdown, components, or both without duplication', async () => {
@@ -84,14 +102,18 @@ describe('generated reply image attachments', () => {
     expect(result.text).toBe(source);
     expect(f.canRead.mock.calls.map(call => call[0])).toEqual(['a'.repeat(64), 'b'.repeat(64)]);
   });
-  it('delivers a task-owned video once and refuses it when the task loses ownership', async () => {
+  it('delivers a task-owned video once and omits it when the task loses ownership', async () => {
     const video = url.replace('.png', '.mp4');
     const source = rich({ kind: 'video', props: { src: video } }, { kind: 'video', props: { src: video } });
     f.resolve.mockReturnValue({ absPath: path.resolve('fixture', 'video.mp4'), mimeType: 'video/mp4' });
     const result = await prepareChatReplyImages(source, 'lane', vi.fn());
     expect(result.attachments).toEqual([expect.objectContaining({ url: video, mimeType: 'video/mp4', path: null })]);
     f.canRead.mockResolvedValue(false);
-    await expect(prepareChatReplyImages(source, 'lane', vi.fn())).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    expect(await prepareChatReplyImages(source, 'lane', vi.fn())).toEqual({
+      attachments: [],
+      text: source,
+      unavailableImages: 1,
+    });
   });
   it('ignores code/text/src examples while collecting real image nodes', async () => {
     const source = rich(
@@ -129,19 +151,21 @@ describe('generated reply image attachments', () => {
     'file:///image%2Fescape.png', 'file:///image%ZZ.png', 'file:///image%00.png',
     'file://user:pass@localhost/image.png', 'file:relative.png',
     'file:///image.png?remoteHostId=other', 'file:///image.png#fragment',
-  ])('refuses an unsafe or malformed component file URL before any file access: %s', async src => {
-    await expect(prepareChatReplyImages(rich({ kind: 'image', props: { src } }), 'lane', vi.fn()))
-      .rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  ])('skips an unsafe or malformed component file URL before any file access: %s', async src => {
+    const result = await prepareChatReplyImages(rich({ kind: 'image', props: { src } }), 'lane', vi.fn());
+    expect(result.attachments).toEqual([]);
+    expect(result.unavailableImages).toBe(1);
     expect(f.realpath).not.toHaveBeenCalled();
     expect(f.materialize).not.toHaveBeenCalled();
     expect(f.stat).not.toHaveBeenCalled();
   });
-  it('rejects an imported component file URL when the existing task ledger denies the blob', async () => {
+  it('omits an imported component file URL when the existing task ledger denies the blob', async () => {
     const sourcePath = path.resolve('fixture', 'private image.png');
     f.materialize.mockImplementation(async (_session, text) => materializeTaskImageMarkdown(text, { importImage: async () => url }));
     f.canRead.mockResolvedValue(false);
-    await expect(prepareChatReplyImages(rich({ kind: 'image', props: { src: pathToFileURL(sourcePath).href } }), 'lane', vi.fn()))
-      .rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    const result = await prepareChatReplyImages(rich({ kind: 'image', props: { src: pathToFileURL(sourcePath).href } }), 'lane', vi.fn());
+    expect(result.attachments).toEqual([]);
+    expect(result.unavailableImages).toBe(1);
     expect(f.stat).not.toHaveBeenCalled();
   });
   it('keeps literal path characters from injecting extra image references during import', async () => {
@@ -160,19 +184,23 @@ describe('generated reply image attachments', () => {
     expect(f.stat).not.toHaveBeenCalled();
   });
   it.each(['foreign', 'missing', 'directory', 'empty', 'large', 'mime', 'invalid'])(
-    'keeps component images behind existing validation: %s', async kind => {
+    'omits invalid component images behind existing validation: %s', async kind => {
       if (kind === 'foreign') f.canRead.mockResolvedValue(false);
       if (kind === 'missing') f.stat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
       if (['directory', 'empty', 'large'].includes(kind)) f.stat.mockResolvedValue({
         isFile: () => kind !== 'directory', size: kind === 'empty' ? 0 : kind === 'large' ? 100 * 1024 * 1024 + 1 : 3,
       });
       if (kind === 'mime') f.resolve.mockReturnValue({ absPath: path.resolve('fixture', 'video.mp4'), mimeType: 'video/mp4' });
-      await expect(prepareChatReplyImages(rich({ kind: 'image', props: { src: kind === 'invalid' ? url + '?invalid' : url } }), 'lane', vi.fn())).rejects.toThrow();
+      const result = await prepareChatReplyImages(rich({ kind: 'image', props: { src: kind === 'invalid' ? url + '?invalid' : url } }), 'lane', vi.fn());
+      expect(result.attachments).toEqual([]);
+      expect(result.unavailableImages).toBe(1);
     },
   );
-  it('shares the attachment limit across Markdown and component images', async () => {
+  it('caps the shared attachment limit across Markdown and component images', async () => {
     const markdown = Array.from({ length: 20 }, (_, i) => `![](cindy-media://blobs/${i.toString(16).padStart(64, '0')}.png)`).join('\n');
-    await expect(prepareChatReplyImages(markdown + '\n' + rich({ kind: 'image', props: { src: url } }), 'lane', vi.fn())).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    const result = await prepareChatReplyImages(markdown + '\n' + rich({ kind: 'image', props: { src: url } }), 'lane', vi.fn());
+    expect(result.attachments).toHaveLength(20);
+    expect(result.unavailableImages).toBe(1);
   });
   it('stops after an execution changes during authorization', async () => {
     let current = true; f.canRead.mockImplementation(async () => { current = false; return true; });

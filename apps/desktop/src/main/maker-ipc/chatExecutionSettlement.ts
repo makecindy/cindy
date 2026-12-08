@@ -9,12 +9,28 @@ import { GroupToolDenial } from './botGroupToolAuthorizationCore.js';
 import { botGroupRuntimeFailureDetail, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import type { ChatExecutionCorePorts, ChatExecutionRun as Running, ChatExecutionTextProgress, ServerPlan } from './chatExecutionCore.js';
 import {
-  CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, contentShapes, detailsDiagnostic,
-  fileRefusedHere, recoverableAuth, retryableResponse,
+  CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, contentShapes, detailsDiagnostic,
+  isPermanentAttachmentUploadError, recoverableAuth, retryableResponse,
 } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
 import { mergeChatReplyAttachments } from './chatServerReplyAttachments.js';
+import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
+import { localTaskImagePath, rewriteTaskImageReferences, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
+
+const fallbackImageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
+
+function stripFallbackLocalMedia(text: string): string {
+  const unlinked = unlinkLocalFileLinks(text);
+  const refs = new Map<string, string>();
+  for (const ref of taskImageReferences(unlinked)) {
+    if (localTaskImagePath(ref.url) || /^(cindy-media|xdt-image):\/\//.test(ref.url)
+      || (!/^[a-z][a-z0-9+.-]*:/i.test(ref.url) && !/^(\/\/|[#?])/.test(ref.url))) {
+      refs.set(ref.url, ref.url);
+    }
+  }
+  return rewriteTaskImageReferences(unlinked, refs, fallbackImageLabel);
+}
 
 type SettlementPorts = Pick<ChatExecutionCorePorts, 'abortClaimedInput' | 'changed' | 'companion' | 'current' | 'disableTeammateMentions'
   | 'localBot' | 'media' | 'onStepSettled' | 'prepareReplyFiles' | 'prepareReplyImages' | 'quoteSnapshot' | 'request'
@@ -163,10 +179,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           let contentText = text;
           let files: ChatContentBlock[] = [];
           const ordinaryReply = !run.plan || run.plan.kind === 'talk';
+          const allowFileUploads = run.execution.access_mode !== 'chat';
           const validateUpload = async () => {
             assertCurrent();
-            if (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles || pending.fileReply?.unavailableFiles
-              || pending.reply?.attachments.some(attachment => attachment.mimeType === 'video/mp4')) {
+            if (allowFileUploads && (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles || pending.fileReply?.unavailableFiles
+              || pending.reply?.attachments.some(attachment => attachment.mimeType === 'video/mp4'))) {
               try { await validateExecutionAuthority(run); }
               catch (error) {
                 if (error instanceof GroupToolDenial) throw new ChatResponseError('PERMISSION_DENIED', 403);
@@ -177,21 +194,23 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           };
           try {
             if (terminal.outcome !== 'error') {
+              let unavailableMedia = false;
               if (ordinaryReply) {
-                pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, () => {
-                  assertCurrent();
-                  if (run.execution.access_mode === 'chat') throw new Error('ATTACHMENT_UNAVAILABLE');
-                }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, !run.execution.mask_owner_id,
-                run.execution.access_mode === 'chat' ? null : run.workingDir);
+                pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, assertCurrent,
+                  !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined,
+                  allowFileUploads, allowFileUploads ? run.workingDir : null);
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
-                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls) };
+                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls, allowFileUploads) };
                 contentText = pending.reply.text;
+                const mergedReply = mergeChatReplyAttachments(pending.reply.attachments, pending.fileReply.attachments);
+                const remainingSlots = Math.max(0, BOT_GROUP_ATTACHMENTS_MAX - produced.length);
+                if (mergedReply.length > remainingSlots) unavailableMedia = true;
+                produced.push(...mergedReply.slice(0, remainingSlots));
+                if (pending.reply.unavailableImages) unavailableMedia = true;
                 if (pending.fileReply.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
                 if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
-                produced.push(...mergeChatReplyAttachments(pending.reply.attachments, pending.fileReply.attachments));
-                if (produced.length > BOT_GROUP_ATTACHMENTS_MAX) throw new Error('ATTACHMENT_UNAVAILABLE');
               }
               if (ordinaryReply) await validateUpload();
               let omittedDuringUpload = false;
@@ -199,26 +218,25 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined,
                 ordinaryReply ? () => { omittedDuringUpload = true; } : undefined);
               if (omittedDuringUpload) await validateUpload();
-              if (omittedDuringUpload || pending.fileReply?.unavailableFiles) {
+              if (allowFileUploads && (omittedDuringUpload || pending.fileReply?.unavailableFiles || unavailableMedia)) {
                 contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
               }
               assertCurrent();
             }
           } catch (error) {
-            const { code, status } = chatErrorDiagnostic(error);
-            const permanentMediaResponse = error instanceof ChatResponseError && !retryableResponse(error)
-              && !['AUTH_REQUIRED', 'PERMISSION_DENIED', 'NOT_FOUND', 'GROUP_DISSOLVED', 'GROUP_ARCHIVED'].includes(chatGroupFailure(error).errorCode)
-              && !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED'].includes(code);
-            const permanentUpload = code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
-              && status >= 400 && status < 500 && ![408, 429].includes(status);
-            if (!ordinaryReply || !(fileRefusedHere(error) || permanentMediaResponse || permanentUpload
-              || ['INVALID_MEDIA_URL', 'ERR_INVALID_URL'].includes(code))) throw error;
-            terminal = pending.terminal = {
-              ...terminal,
-              outcome: 'error',
-              failureCode: 'RUNTIME_ERROR',
-              failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'delivery', run.sessionId),
-            };
+            if (!ordinaryReply || !isPermanentAttachmentUploadError(error)) throw error;
+            assertCurrent();
+            if (allowFileUploads) await validateUpload();
+            deps.log?.warn('Group reply attachments omitted after permanent error', {
+              groupId: run.execution.conversation_id,
+              executionId: run.execution.id,
+              ...chatErrorDiagnostic(error),
+            });
+            contentText = pending.reply?.text ?? stripFallbackLocalMedia(pending.fileReply?.text ?? text);
+            if (pending.fileReply?.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
+            if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
+            if (allowFileUploads) contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
+            files = [];
           }
           if (terminal.outcome === 'error') {
             const failureKey = `${run.execution.id}:${run.execution.epoch}`;
