@@ -1010,4 +1010,133 @@ describe('composerDraftsCore', () => {
     expect(clearAfterAtt.applied).toBe(true);
     expect(clearAfterAtt.draft).toBeNull();
   });
+
+  it('keeps attachment timestamps separate from text conflict ordering while still protecting attachments from older clears', async () => {
+    const store = makeStore({
+      materializeAttachment: async ({ attachment }) => ({
+        stagedPath: `/tmp/drafts/${attachment.id}.pdf`,
+        mimeType: 'application/pdf',
+      }),
+    });
+    const makeRef = (name: string) =>
+      buildAttachmentOssRef({
+        ossKey: `cindy/device-link/att/${name}`,
+        mimeType: 'application/pdf',
+        originalName: name,
+        size: 128,
+        sha256: '1'.repeat(64),
+      });
+
+    clock = 1000;
+    const rev1 = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-att-text-sep', text: 'old', updatedAt: 1000 },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(rev1.revision).toBe(1);
+
+    clock = 2000;
+    const attAdd = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-att-text-sep',
+        baseRevision: 1,
+        updatedAt: 2000,
+        attachment: {
+          id: 'att-overtake',
+          name: 'a.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makeRef('a.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(attAdd.applied).toBe(true);
+    expect(attAdd.revision).toBe(2);
+
+    const lateText = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-att-text-sep',
+        text: 'new typing',
+        baseRevision: 1,
+        updatedAt: 1800,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(lateText.applied).toBe(true);
+    expect(lateText.draft?.text).toBe('new typing');
+    expect(lateText.draft?.attachments.map((item) => item.id)).toEqual(['att-overtake']);
+
+    const staleClearBeforeAtt = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-att-text-sep',
+        reason: 'manual',
+        baseRevision: 1,
+        updatedAt: 1900,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(staleClearBeforeAtt.applied).toBe(false);
+    expect(staleClearBeforeAtt.draft?.text).toBe('new typing');
+
+    const newerClearAfterAtt = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-att-text-sep',
+        reason: 'sent',
+        baseRevision: 1,
+        updatedAt: 2100,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(newerClearAfterAtt.applied).toBe(true);
+    expect(newerClearAfterAtt.draft).toBeNull();
+
+    clock = 3000;
+    const beforeRestart = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-att-restart', text: 'persisted', updatedAt: 3000 },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    store.resetCache();
+
+    clock = 4000;
+    await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-att-restart',
+        baseRevision: beforeRestart.revision,
+        updatedAt: 4000,
+        attachment: {
+          id: 'att-after-restart',
+          name: 'b.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makeRef('b.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-2' },
+    );
+
+    const textAfterForeignAtt = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-att-restart',
+        text: 'typed concurrently',
+        baseRevision: beforeRestart.revision,
+        updatedAt: 3800,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(textAfterForeignAtt.applied).toBe(true);
+    expect(textAfterForeignAtt.draft?.text).toBe('typed concurrently');
+    expect(textAfterForeignAtt.draft?.attachments.map((item) => item.id)).toEqual([
+      'att-after-restart',
+    ]);
+  });
 });
