@@ -12520,6 +12520,7 @@
       "processExited": "프로세스가 종료되었습니다 (코드 {{code}})",
       "processKilled": "프로세스가 강제 종료되었습니다 (신호 {{signal}})",
       "restart": "다시 시작",
+      "capacityReached": "실행 중인 터미널 수가 한도에 도달했습니다. 실행 중인 터미널을 하나 닫고 다시 시도하세요.",
       "shellNotFound": "셸을 찾을 수 없습니다: {{detail}}",
       "spawnFailed": "터미널을 시작할 수 없습니다: {{detail}}",
       "restoreFailed": "터미널 출력을 복원하지 못했습니다.",

@@ -12520,6 +12520,7 @@
       "processExited": "處理程序已退（退出碼 {{code}}）",
       "processKilled": "處理程序已止（訊號 {{signal}}）",
       "restart": "復啟",
+      "capacityReached": "運行之終端已達其限。關閉一運行之終端，而後再試。",
       "shellNotFound": "未得可用之 shell：{{detail}}",
       "spawnFailed": "終端不能啟：{{detail}}",
       "restoreFailed": "終端所出未能復。",

@@ -12520,6 +12520,7 @@
       "processExited": "處理程序已退出（退出碼 {{code}}）",
       "processKilled": "處理程序已終止（訊號 {{signal}}）",
       "restart": "重啟",
+      "capacityReached": "執行中的終端機已達上限。關閉一個執行中的終端機後再試。",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "無法啟動終端：{{detail}}",
       "restoreFailed": "無法恢復終端輸出。",
