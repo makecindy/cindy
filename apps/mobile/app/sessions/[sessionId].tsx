@@ -12560,6 +12560,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     continuationInFlightProjectionCapability={
                       inputProjection.continuationInFlightProjectionCapability
                     }
+                    hasPendingInteraction={Boolean(companionInlineInteraction && !shareSelectionActive)}
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
