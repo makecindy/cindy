@@ -11665,8 +11665,8 @@
       "tooltipManage": "Cliquez pour gérer les appareils liés",
       "tooltipViewingOne": "{{name}} consulte des tâches sur cet ordinateur",
       "tooltipViewingMany": "{{count}} appareils (dont {{name}}) consultent des tâches sur cet ordinateur",
-      "tooltipExecutingOne": "{{name}} exécute une tâche sur cet ordinateur",
-      "tooltipExecutingMany": "{{count}} appareils (dont {{name}}) exécutent des tâches sur cet ordinateur"
+      "tooltipExecutingOne": "{{name}} a une tâche en cours d'exécution sur cet ordinateur",
+      "tooltipExecutingMany": "{{count}} appareils (dont {{name}}) ont des tâches en cours d'exécution sur cet ordinateur"
     },
     "newDeviceNotice": {
       "title": "Nouvel appareil connecté",
@@ -11713,7 +11713,7 @@
         "status": "Statut",
         "permissions": "Autorisations",
         "viewingThisMac": "Consulte des tâches sur cet ordinateur",
-        "executingThisMac": "Exécute une tâche sur cet ordinateur"
+        "executingThisMac": "A une tâche en cours d'exécution sur cet ordinateur"
       },
       "thisDeviceTitle": "Cet appareil",
       "thisDeviceDisabledHint": "Activez le contrôle à distance ci-dessus pour configurer le Bureau à distance et l’accès SSH.",
