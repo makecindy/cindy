@@ -617,17 +617,30 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             };
           }
         }
-        if (!existing && existingClearedAt !== undefined) {
+        if (!existing && existingClearedRevision !== undefined) {
           const supersededByClear =
-            parsed.baseRevision !== undefined && existingClearedRevision !== undefined
+            parsed.baseRevision !== undefined
               ? parsed.baseRevision < existingClearedRevision
-              : parsed.updatedAt !== undefined && parsed.updatedAt <= existingClearedAt;
+              : existingClearedAt !== undefined &&
+                parsed.updatedAt !== undefined &&
+                parsed.updatedAt <= existingClearedAt;
           if (supersededByClear) {
             return {
               applied: false,
               draft: null,
-              revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
-              clearedAt: existingClearedAt,
+              revision: existingClearedRevision,
+              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+            };
+          }
+        }
+        if (!existing && parsed.updatedAt !== undefined) {
+          const lastSourceTs = lastSourceUpdatedAtByScopeSession.get(scopeSessionKey);
+          if (lastSourceTs?.sourceKey === sourceKey && parsed.updatedAt < lastSourceTs.updatedAt) {
+            return {
+              applied: false,
+              draft: null,
+              revision: Math.max(0, state.nextRevision - 1),
+              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
             };
           }
         }
@@ -645,8 +658,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           const revision = state.nextRevision++;
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
-          state.clearedRevision[sessionKey] = revision;
-          bumpClearEpoch(target.scope, sessionKey);
+          delete state.clearedRevision[sessionKey];
+          if (parsed.updatedAt !== undefined) {
+            lastSourceUpdatedAtByScopeSession.set(scopeSessionKey, {
+              sourceKey,
+              updatedAt: parsed.updatedAt,
+            });
+          } else {
+            lastSourceUpdatedAtByScopeSession.delete(scopeSessionKey);
+          }
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
           await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
@@ -735,11 +755,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           clearEpochByScopeSession.get(clearEpochKey(target.scope, sessionKey)) ?? 0;
         const clearedWhileMaterializing = currentClearEpoch !== startClearEpoch;
         const supersededByTombstone =
-          existingClearedAt !== undefined &&
+          existingClearedRevision !== undefined &&
           (clearedWhileMaterializing ||
-            (parsed.baseRevision !== undefined && existingClearedRevision !== undefined
+            (parsed.baseRevision !== undefined
               ? parsed.baseRevision < existingClearedRevision
-              : parsed.updatedAt !== undefined && parsed.updatedAt <= existingClearedAt));
+              : existingClearedAt !== undefined &&
+                parsed.updatedAt !== undefined &&
+                parsed.updatedAt <= existingClearedAt));
         if (clearedWhileMaterializing || supersededByTombstone) {
           await cleanupSupersededMaterialized(attachment);
           return {
@@ -827,8 +849,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         if (existing.text.trim().length === 0 && nextAttachments.length === 0) {
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
-          state.clearedRevision[sessionKey] = revision;
-          bumpClearEpoch(target.scope, sessionKey);
+          delete state.clearedRevision[sessionKey];
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
           await reclaimUnreferencedAttachments(state, [

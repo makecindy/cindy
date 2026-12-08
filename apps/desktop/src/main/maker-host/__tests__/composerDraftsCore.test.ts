@@ -592,4 +592,149 @@ describe('composerDraftsCore', () => {
     await store.list();
     expect(cleanedPaths).toContain('/tmp/drafts/file-5.pdf');
   });
+
+  it('preserves unrelated pending addAttachment when removeAttachment or empty setText empties the draft', async () => {
+    let releaseB!: () => void;
+    const bStarted = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    let finishB!: () => void;
+    const bGate = new Promise<void>((resolve) => {
+      finishB = resolve;
+    });
+    const cleanup = vi.fn();
+    let seq = 0;
+    const store = makeStore({
+      materializeAttachment: async ({ attachment }) => {
+        seq += 1;
+        if (attachment.id === 'att-b') {
+          releaseB();
+          await bGate;
+        }
+        return {
+          stagedPath: `/tmp/drafts/concurrent-${seq}-${attachment.id}.pdf`,
+          mimeType: 'application/pdf',
+        };
+      },
+      cleanupMaterializedAttachment: cleanup,
+    });
+
+    const makePdfRef = (name: string) =>
+      buildAttachmentOssRef({
+        ossKey: `cindy/device-link/att/${name}`,
+        mimeType: 'application/pdf',
+        originalName: name,
+        size: 128,
+        sha256: 'd'.repeat(64),
+      });
+
+    const addA = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-concurrent-att',
+        attachment: {
+          id: 'att-a',
+          name: 'a.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('a.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(addA.applied).toBe(true);
+
+    const addBPromise = store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-concurrent-att',
+        baseRevision: addA.revision,
+        updatedAt: clock + 10,
+        attachment: {
+          id: 'att-b',
+          name: 'b.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('b.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+
+    await bStarted;
+    clock += 50;
+    const removeA = await store.mutate(
+      {
+        op: 'removeAttachment',
+        sessionKey: 'sess-concurrent-att',
+        attachmentId: 'att-a',
+        baseRevision: addA.revision,
+        updatedAt: clock,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(removeA.applied).toBe(true);
+    expect(removeA.draft).toBeNull();
+
+    finishB();
+    const addB = await addBPromise;
+    expect(addB.applied).toBe(true);
+    expect(addB.draft?.attachments.map((att) => att.id)).toEqual(['att-b']);
+    expect(cleanup).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'att-b' }));
+    const fetched = await store.get('sess-concurrent-att');
+    expect(fetched.draft?.attachments.map((att) => att.id)).toEqual(['att-b']);
+
+    let releaseC!: () => void;
+    const cStarted = new Promise<void>((resolve) => {
+      releaseC = resolve;
+    });
+    let finishC!: () => void;
+    const cGate = new Promise<void>((resolve) => {
+      finishC = resolve;
+    });
+    const textStore = makeStore({
+      materializeAttachment: async () => {
+        releaseC();
+        await cGate;
+        return { stagedPath: '/tmp/drafts/att-c.pdf', mimeType: 'application/pdf' };
+      },
+    });
+    const setHello = await textStore.mutate(
+      { op: 'setText', sessionKey: 'sess-concurrent-text', text: 'hello', updatedAt: clock },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    const addCPromise = textStore.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-concurrent-text',
+        baseRevision: setHello.revision,
+        updatedAt: clock + 5,
+        attachment: {
+          id: 'att-c',
+          name: 'c.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('c.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    await cStarted;
+    clock += 20;
+    const eraseText = await textStore.mutate(
+      { op: 'setText', sessionKey: 'sess-concurrent-text', text: '', baseRevision: setHello.revision, updatedAt: clock },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(eraseText.applied).toBe(true);
+    finishC();
+    const addC = await addCPromise;
+    expect(addC.applied).toBe(true);
+    expect(addC.draft?.attachments.map((att) => att.id)).toEqual(['att-c']);
+  });
 });

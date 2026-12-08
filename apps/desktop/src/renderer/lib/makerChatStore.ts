@@ -440,11 +440,7 @@ import {
   parseUserContent,
   stringifyUserContent,
 } from '@/lib/imageRef';
-import {
-  saveDraft as saveComposerDraft,
-  plainTextToTiptapDoc,
-  setRemoteOptimisticAttachmentUrls,
-} from '@/lib/composerDraftStore';
+import * as composerDraftStore from '@/lib/composerDraftStore';
 import {
   clearIssueConfirmDraft,
   clearIssueConfirmDraftsForSession,
@@ -1311,7 +1307,7 @@ function syncRemoteOptimisticAttachmentUrls(): void {
     }
   }
   for (const url of collectAskUserDraftAttachmentUrls()) urls.add(url);
-  setRemoteOptimisticAttachmentUrls([...urls]);
+  composerDraftStore.setRemoteOptimisticAttachmentUrls([...urls]);
 }
 
 function findRemoteOptimisticComposerTransition(
@@ -11095,6 +11091,37 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
   );
   const needsMaterialize = needsAnnotationMaterialize(files);
+  const onRecoveredFailure = (clientId: string, error?: unknown) => {
+    if (
+      isRemoteOptimisticSessionPurgedError(error) ||
+      isRemoteOptimisticDataOwnerBoundaryError(error)
+    ) {
+      return;
+    }
+    const text =
+      record.queued.content.trim().length > 0
+        ? composerDraftStore.plainTextToTiptapDoc(record.queued.content)
+        : null;
+    const attachments = files ? [...files] : [];
+    if (!text && attachments.length === 0) return;
+    if (typeof composerDraftStore.flushDraft === 'function') {
+      composerDraftStore.flushDraft(sessionId);
+    }
+    if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
+      composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
+        clientId,
+        text,
+        attachments,
+        browserComments: [],
+      });
+      return;
+    }
+    composerDraftStore.saveDraft(sessionId, {
+      text,
+      attachments,
+      browserComments: [],
+    });
+  };
   markLocalSentUserMessage(sessionId, queued.clientId);
   const remoteRecord = registerRemoteOptimisticSend(
     sessionId,
@@ -11104,11 +11131,12 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     dataOwner,
     nextRemoteOptimisticRecoverySequence++,
     record.expectedClearBoundaryMs,
-    undefined,
+    { onRemoteOptimisticFailure: onRecoveredFailure },
     files,
     needsMaterialize,
     true,
   );
+  remoteRecord.composerResolvedOptimistically = true;
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
@@ -14905,8 +14933,8 @@ function popQueueTail(sessionId: string): boolean {
 
   setState(sessionId, () => result.state);
 
-  saveComposerDraft(sessionId, {
-    text: plainTextToTiptapDoc(result.tail.text),
+  composerDraftStore.saveDraft(sessionId, {
+    text: composerDraftStore.plainTextToTiptapDoc(result.tail.text),
     attachments: [],
   });
 

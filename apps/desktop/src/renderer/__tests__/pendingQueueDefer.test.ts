@@ -61,9 +61,18 @@ vi.mock('@/lib/imageRef', () => ({
   ),
 }));
 
-vi.mock('@/lib/composerDraftStore', () => ({
+const composerDraftMocks = vi.hoisted(() => ({
   saveDraft: vi.fn(),
+  flushDraft: vi.fn(),
+  restoreRemoteOptimisticDraft: vi.fn(),
   setRemoteOptimisticAttachmentUrls: vi.fn(),
+}));
+
+vi.mock('@/lib/composerDraftStore', () => ({
+  saveDraft: composerDraftMocks.saveDraft,
+  flushDraft: composerDraftMocks.flushDraft,
+  restoreRemoteOptimisticDraft: composerDraftMocks.restoreRemoteOptimisticDraft,
+  setRemoteOptimisticAttachmentUrls: composerDraftMocks.setRemoteOptimisticAttachmentUrls,
   plainTextToTiptapDoc: (s: string) => ({
     type: 'doc',
     content: [{ type: 'paragraph', content: [{ type: 'text', text: s }] }],
@@ -1673,6 +1682,120 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       expect(dispatchedUrls).toEqual([burnedUrl]);
     });
     expect(annotationBurnInMocks.materialize).toHaveBeenCalledTimes(1);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('restores recovered outbox text and attachments to composer draft when replay fails', async () => {
+    resetDesktopRemoteOutboxForTest();
+    composerDraftMocks.flushDraft.mockClear();
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const owner = 'owner-replay-fail';
+    setDataOwnerGeneration(owner);
+
+    const burnFailSid = 'remote-replay-burn-fail';
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('disk full'),
+    );
+    const strokes = [
+      { id: 's-fail', tool: 'pen' as const, color: '#ff0000', width: 2, points: [{ x: 0.1, y: 0.1 }] },
+    ];
+    const burnFailRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:burn-fail-1',
+      deviceId: 'mac-mini',
+      sessionId: burnFailSid,
+      clientId: 'burn-fail-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'burn-fail-1',
+        content: 'recover me after burn failure',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+        attachments: [
+          {
+            id: 'att-fail-1',
+            name: 'shot.png',
+            path: '/tmp/shot.png',
+            ext: '.png',
+            size: 100,
+            category: 'image',
+            mimeType: 'image/png',
+            url: `cindy-media://blobs/${'3'.repeat(64)}.png`,
+            annotationStrokes: strokes,
+          },
+        ],
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(burnFailRecord);
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        burnFailSid,
+        expect.objectContaining({
+          clientId: 'burn-fail-1',
+          text: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after burn failure' }] }],
+          },
+          attachments: [expect.objectContaining({ id: 'att-fail-1', annotationStrokes: strokes })],
+          browserComments: [],
+        }),
+      );
+    });
+    expect(composerDraftMocks.flushDraft).toHaveBeenCalledWith(burnFailSid);
+
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const dispatchFailSid = 'remote-replay-dispatch-fail';
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('[DEVICE_LINK_MEDIA_ACCESS_DENIED] denied');
+      }
+      return undefined;
+    });
+    const dispatchFailRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:dispatch-fail-1',
+      deviceId: 'mac-mini',
+      sessionId: dispatchFailSid,
+      clientId: 'dispatch-fail-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 2,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'dispatch-fail-1',
+        content: 'recover me after dispatch failure',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(dispatchFailRecord);
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        dispatchFailSid,
+        expect.objectContaining({
+          clientId: 'dispatch-fail-1',
+          text: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover me after dispatch failure' }] }],
+          },
+          attachments: [],
+          browserComments: [],
+        }),
+      );
+    });
     resetDesktopRemoteOutboxForTest();
   });
 });
