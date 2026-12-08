@@ -677,6 +677,49 @@ describe('system route apply failure', () => {
   });
 });
 
+describe('recovered baseline route idle boundary', () => {
+  it('keeps a recovered baseline route staged during native background work on a direct-send retry', async () => {
+    const sessionId = 'baseline-recovery-background-work';
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      configStaged: true, preserveScheduledBaseline: true,
+      targetAgentKind: 'pi', model: 'owner-model', providerId: 'owner-provider',
+    };
+    pending.set(sessionId, intent);
+    let backgroundTasks = 1;
+    const live = {
+      isTurnRunning: () => false,
+      listBackgroundTasks: () => Array.from({ length: backgroundTasks }, () => ({})),
+    };
+    const release = vi.fn();
+    const apply = vi.fn(async (_deps: unknown, id: string) => { pending.clear(id); });
+    const adapter = compile(directSendAdapter, {
+      takeOverLocalAgentVisibleSession, acquireSendToSessionLock: vi.fn(async () => release),
+      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
+      restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
+      applyPendingAgentSwitchIfIdle: apply,
+      isSessionIdleForRouteApply: () => !live.isTurnRunning() && live.listBackgroundTasks().length === 0,
+      agentSwitchDeps: {}, replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      contextOverflowRolloverHolder: null,
+    });
+    const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
+
+    const deferredLease = await directSend(sessionId, undefined, undefined, async () => false);
+    expect(apply).not.toHaveBeenCalled();
+    expect(pending.get(sessionId)).toBe(intent);
+    expect(live.listBackgroundTasks()).toHaveLength(1);
+    deferredLease.release();
+
+    backgroundTasks = 0;
+    const idleLease = await directSend(sessionId, undefined, undefined, async () => false);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(pending.get(sessionId)).toBeUndefined();
+    expect(live).toBeDefined();
+    idleLease.release();
+  });
+});
+
 describe('Orca model-only picker intent admission', () => {
   // PR #6403 P1: the composer already restores archived tasks, but Goal's
   // direct-send lease did not. Execute the real lease, send boundary and model
