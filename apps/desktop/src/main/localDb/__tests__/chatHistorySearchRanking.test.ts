@@ -19,6 +19,7 @@ const defaults: SearchArgs = {
 describe('history FTS ranking through production search', () => {
   let db: Database.Database;
   let plans: string[];
+  let comparisons: Array<{ actual: unknown[]; legacy: unknown[] }>;
 
   function add(id: string, sessionId: string, role = 'user', at = 2000, content = 'alpha login 登录', rewind: number | null = null, rowid?: number) {
     db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
@@ -30,6 +31,7 @@ describe('history FTS ranking through production search', () => {
   beforeEach(() => {
     db = new Database(':memory:');
     plans = [];
+    comparisons = [];
     db.exec(`
       CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT DEFAULT '', working_dir TEXT, project_dir TEXT,
         workspace_kind TEXT DEFAULT 'project', agent_kind TEXT DEFAULT 'cc', source TEXT DEFAULT 'desktop',
@@ -64,18 +66,23 @@ describe('history FTS ranking through production search', () => {
     state.client = {
       drizzle: drizzle(db), vecAvailable: false,
       query: async (sql: string, params: unknown[] = []) => {
+        const actual = db.prepare(sql).all(...params);
         if (sql.includes('ORDER BY') && sql.includes('messages_fts MATCH')) {
           const legacy = sql.replace("AND messages_fts.rank MATCH 'bm25()'", '')
             .replace('ORDER BY messages_fts.rank', 'ORDER BY bm25(messages_fts)');
-          expect(db.prepare(sql).all(...params)).toEqual(db.prepare(legacy).all(...params));
+          comparisons.push({ actual, legacy: db.prepare(legacy).all(...params) });
           plans.push(...db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...params).map(row => (row as { detail: string }).detail));
         }
-        return db.prepare(sql).all(...params);
+        return actual;
       },
     };
   });
 
-  afterEach(() => { state.client = null; db.close(); });
+  afterEach(() => {
+    state.client = null;
+    db.close();
+    for (const comparison of comparisons) expect(comparison.actual).toEqual(comparison.legacy);
+  });
 
   const visible = ['a','b','c','v','z','before-clear','after-clear','deleted'];
   const cases: Array<[string, Partial<SearchArgs>, string[]]> = [
