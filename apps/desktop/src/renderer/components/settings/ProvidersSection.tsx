@@ -3729,6 +3729,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         >
           <button
             type="button"
+            data-settings-search-action="Expand or collapse the provider list in narrow settings panels"
             aria-controls={railId}
             aria-expanded={railOpen}
             onClick={() => setRailOpen(open => !open)}
