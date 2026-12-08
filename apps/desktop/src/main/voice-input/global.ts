@@ -1,3 +1,4 @@
+import { notifyVoiceShortcutRegistrationChanged, withPendingVoiceShortcutCandidate } from './shortcutRegistrationEvents';
 import {
   app,
   BrowserWindow,
@@ -856,20 +857,30 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   ipcMain.handle(
     'voice-input:settings:update-shortcut',
     async (_event, shortcut: VoiceInputShortcut | null | undefined): Promise<VoiceInputSettingsUpdateResult> => {
-      return queueShortcutMutation(async () => {
+      return queueShortcutMutation(() => withPendingVoiceShortcutCandidate(shortcut ?? null, async (replaceCandidate) => {
         const nextShortcut = shortcut ?? null;
+        const previousShortcut = registeredShortcut;
         const registration = await setVoiceInputGlobalShortcut(nextShortcut);
         if (!registration.ok && registration.errorCode !== 'permission') return registration;
         if (!registration.ok) {
           await setVoiceInputGlobalShortcut(null);
         }
         clearPendingShortcutRecoveryFailure();
+        let settings: VoiceInputSettings;
+        try {
+          settings = voiceInputDataStore.updateSettings({ shortcut: nextShortcut });
+        } catch (error) {
+          replaceCandidate(previousShortcut);
+          const restored = await setVoiceInputGlobalShortcut(previousShortcut);
+          if (!restored.ok) log.warn('voice shortcut rollback failed', { error: restored.error });
+          throw error;
+        }
         return {
           ok: true,
-          settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }),
+          settings,
           ...(registration.ok ? {} : { pendingInputMonitoring: true }),
         };
-      });
+      }));
     },
   );
 
@@ -1262,6 +1273,15 @@ async function startWindowsNativeListener(
 }
 
 async function setVoiceInputGlobalShortcut(
+  shortcut: VoiceInputShortcut | null,
+): Promise<VoiceInputGlobalResult> {
+  const previousAccelerator = registeredAccelerator;
+  const result = await applyVoiceInputGlobalShortcut(shortcut);
+  if (result.ok && previousAccelerator !== registeredAccelerator) notifyVoiceShortcutRegistrationChanged();
+  return result;
+}
+
+async function applyVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
 ): Promise<VoiceInputGlobalResult> {
   if (DISABLE_GLOBAL_SHORTCUTS) return { ok: true };
