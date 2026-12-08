@@ -25688,6 +25688,7 @@
     "pluginRevoked": "插件已停用或發生變更，此頁面已失效",
     "invalidCspDomain": "應用程式的內容安全政策中包含無效網域，預覽已遭封鎖。",
     "pluginCspRejected": "頁面要求未宣告的網域，已拒絕載入",
+    "openOnPluginComputer": "請在執行這個插件的電腦上開啟此頁面。",
     "filesOnExecutionComputer": "檔案內容請在執行電腦查看",
     "awaitingApproval": "等待你確認",
     "pendingApprovals": "{{count}} 個待確認",
