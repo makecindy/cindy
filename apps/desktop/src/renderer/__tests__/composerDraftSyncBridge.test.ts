@@ -27,6 +27,7 @@ import {
   isRemoteMaterializationValid,
   serializeAttachedFiles,
 } from '@/lib/messageAttachmentPayload';
+import { mergeIncomingAttachments } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
 describe('composerDraftSyncBridge', () => {
@@ -566,5 +567,148 @@ describe('composerDraftSyncBridge', () => {
       op: 'setText',
       text: 'still synced',
     });
+  });
+
+  it('preserves local annotation strokes and locally burned images when merging synchronized attachments', () => {
+    const rawBlob = `cindy-media://blobs/${'7'.repeat(64)}.png`;
+    const remotePreview = `cindy-remote-media://m/bWFjLW1pbmk/Y2luZHktbWVkaWE`;
+    const incoming: AttachedFile[] = [
+      {
+        id: 'img-annot',
+        name: 'shot.png',
+        path: rawBlob,
+        ext: '.png',
+        size: 1024,
+        category: 'image',
+        mimeType: 'image/png',
+        url: remotePreview,
+        remoteTargetDeviceId: 'mac-mini',
+        remoteMediaUrl: rawBlob,
+        remoteMaterializedSourceUrl: remotePreview,
+      },
+    ];
+    const strokes = [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] }];
+    const existingWithStrokes: AttachedFile[] = [
+      {
+        ...incoming[0]!,
+        annotationStrokes: strokes,
+        annotationSourceUrl: remotePreview,
+      },
+    ];
+
+    const merged = mergeIncomingAttachments(existingWithStrokes, incoming, 'mac-mini');
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.annotationStrokes).toEqual(strokes);
+    expect(merged[0]?.annotationSourceUrl).toBe(remotePreview);
+
+    const burnedLocal: AttachedFile[] = [
+      {
+        ...incoming[0]!,
+        url: `cindy-media://blobs/${'6'.repeat(64)}.png`,
+        annotated: true,
+        annotationSourceUrl: remotePreview,
+        remoteTargetDeviceId: undefined,
+        remoteMediaUrl: undefined,
+        remoteMaterializedSourceUrl: undefined,
+      },
+    ];
+    const mergedBurned = mergeIncomingAttachments(burnedLocal, incoming, 'mac-mini');
+    expect(mergedBurned[0]?.annotated).toBe(true);
+    expect(mergedBurned[0]?.url).toBe(burnedLocal[0]!.url);
+  });
+
+  it('compensates with removeAttachment and suppresses resurrection when an attachment is removed while its addAttachment is in flight', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    let resolveAdd!: (value: unknown) => void;
+    remoteInvoke.mockImplementation((_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string };
+        if (mut.op === 'addAttachment') {
+          return new Promise((resolve) => {
+            resolveAdd = resolve;
+          });
+        }
+        if (mut.op === 'removeAttachment') {
+          return Promise.resolve({ applied: true, draft: null, revision: 5 });
+        }
+      }
+      return Promise.resolve({ applied: true, draft: null, revision: 5 });
+    });
+
+    const blobUrl = `cindy-media://blobs/${'5'.repeat(64)}.png`;
+    await bridge.syncAttachmentDiff(key, [
+      {
+        id: 'att-inflight',
+        name: 'fast.png',
+        path: blobUrl,
+        ext: '.png',
+        size: 512,
+        category: 'image',
+        mimeType: 'image/png',
+        url: blobUrl,
+      },
+    ]);
+
+    await bridge.syncAttachmentDiff(key, []);
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: 4,
+        updatedAt: 7000,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'att-inflight',
+              name: 'fast.png',
+              mimeType: 'image/png',
+              size: 512,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 7000,
+            },
+          ],
+          revision: 4,
+          updatedAt: 7000,
+        },
+      },
+    });
+    expect(activeAttachments.get(key) ?? []).toEqual([]);
+
+    resolveAdd({
+      applied: true,
+      revision: 4,
+      attachment: {
+        id: 'att-inflight',
+        name: 'fast.png',
+        mimeType: 'image/png',
+        size: 512,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: blobUrl,
+        addedAt: 7000,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        remoteInvoke.mock.calls.some(
+          ([, ch, args]) =>
+            ch === COMPOSER_DRAFT_MUTATE_CHANNEL &&
+            (args[0] as { op: string; attachmentId?: string }).op === 'removeAttachment' &&
+            (args[0] as { attachmentId?: string }).attachmentId === 'att-inflight',
+        ),
+      ).toBe(true);
+    });
+    expect(taggedCalls).toHaveLength(0);
   });
 });

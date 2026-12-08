@@ -57,7 +57,12 @@ import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngin
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { buildTaskCreationPreview, createRemoteSessionForPreview, previewRemoteCreation } from '../remoteSessionHandoff';
+import {
+  buildTaskCreationPreview,
+  createRemoteSessionForPreview,
+  previewRemoteCreation,
+  updateRemoteCreationPrecreatedWorktree,
+} from '../remoteSessionHandoff';
 import {
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
@@ -656,7 +661,7 @@ async function submit(options: {
     createRemoteSessionWithPrecreatedWorktree: async ({ invoke, createArgs }: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
-    getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, createRemoteSessionForPreview,
+    getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
     previewRemoteCreation: (...args: Parameters<typeof previewRemoteCreation>) => {
       previewRemoteCreation(...args);
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });

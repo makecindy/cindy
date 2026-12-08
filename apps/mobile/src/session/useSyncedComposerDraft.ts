@@ -136,6 +136,7 @@ export function useSyncedComposerDraft(
   const syncedAttachmentIdsRef = useRef<Set<string>>(new Set());
   const cachedHostAttachmentsRef = useRef<ComposerDraftAttachment[]>([]);
   const pendingRemovedIdsRef = useRef<Set<string>>(new Set());
+  const inFlightAddIdsRef = useRef<Set<string>>(new Set());
   const textTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTextRef = useRef<{ text: string; updatedAt: number } | null>(null);
   const applyingRemoteRef = useRef(false);
@@ -314,6 +315,7 @@ export function useSyncedComposerDraft(
       syncedAttachmentIdsRef.current = new Set();
       cachedHostAttachmentsRef.current = [];
       pendingRemovedIdsRef.current = new Set();
+      inFlightAddIdsRef.current = new Set();
       writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
       applyingRemoteRef.current = true;
       try {
@@ -445,6 +447,7 @@ export function useSyncedComposerDraft(
     syncedAttachmentIdsRef.current = new Set();
     cachedHostAttachmentsRef.current = [];
     pendingRemovedIdsRef.current = new Set();
+    inFlightAddIdsRef.current = new Set();
     pendingTextRef.current = null;
     if (textTimerRef.current) {
       clearTimeout(textTimerRef.current);
@@ -734,67 +737,119 @@ export function useSyncedComposerDraft(
       const clearEpoch = clearEpochRef.current;
       const owner = authOwnerGeneration.getMobileAuthOwner();
       const updatedAt = Date.now();
+      pendingRemovedIdsRef.current.delete(attachment.id);
+      inFlightAddIdsRef.current.add(attachment.id);
       void (async () => {
-        const clearOutcome = await flushPendingClearOnHost(
-          targetDeviceId,
-          targetSessionKey,
-          owner,
-          epoch,
-        );
-        if (
-          !clearOutcome.ok ||
-          !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch ||
-          clearEpochRef.current !== clearEpoch
-        ) {
-          return;
-        }
-        const res = await invokeMutate(targetDeviceId, {
-          op: 'addAttachment',
-          sessionKey: targetSessionKey,
-          attachment: {
-            id: attachment.id,
-            name: attachment.name,
-            mimeType: attachment.mimeType,
-            size: attachment.size,
-            ext: attachment.ext,
-            category,
-            remoteRef,
-            ...(attachment.originalName ? { originalName: attachment.originalName } : {}),
-          },
-          ...(revisionRef.current ? { baseRevision: revisionRef.current } : {}),
-          updatedAt,
-        });
-        if (
-          !res ||
-          !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch ||
-          clearEpochRef.current !== clearEpoch
-        ) {
-          return;
-        }
-        revisionRef.current = Math.max(revisionRef.current, res.revision);
-        if (!res.applied) return;
-        if (res.draft) {
-          const filtered = pendingRemovedIdsRef.current.size
-            ? res.draft.attachments.filter((item) => !pendingRemovedIdsRef.current.has(item.id))
-            : res.draft.attachments;
-          cachedHostAttachmentsRef.current = filtered.map((item) => ({ ...item }));
-          syncedAttachmentIdsRef.current = new Set(filtered.map((item) => item.id));
-          persistLocalSnapshot(
+        try {
+          const clearOutcome = await flushPendingClearOnHost(
             targetDeviceId,
             targetSessionKey,
-            optionsRef.current.getCurrentText(),
-            cachedHostAttachmentsRef.current,
-            revisionRef.current,
-            res.draft.updatedAt,
+            owner,
+            epoch,
           );
-        }
-        if (res.attachment) {
-          optionsRef.current.onAttachmentMaterialized?.(
-            attachment.id,
-            composerDraftAttachmentToMobile(res.attachment),
-          );
+          if (
+            !clearOutcome.ok ||
+            !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
+            scopeEpochRef.current !== epoch ||
+            clearEpochRef.current !== clearEpoch
+          ) {
+            return;
+          }
+          if (pendingRemovedIdsRef.current.has(attachment.id)) {
+            pendingRemovedIdsRef.current.delete(attachment.id);
+            clearPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachment.id);
+            return;
+          }
+          const res = await invokeMutate(targetDeviceId, {
+            op: 'addAttachment',
+            sessionKey: targetSessionKey,
+            attachment: {
+              id: attachment.id,
+              name: attachment.name,
+              mimeType: attachment.mimeType,
+              size: attachment.size,
+              ext: attachment.ext,
+              category,
+              remoteRef,
+              ...(attachment.originalName ? { originalName: attachment.originalName } : {}),
+            },
+            ...(revisionRef.current ? { baseRevision: revisionRef.current } : {}),
+            updatedAt,
+          });
+          if (
+            !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
+            scopeEpochRef.current !== epoch ||
+            clearEpochRef.current !== clearEpoch
+          ) {
+            return;
+          }
+          if (pendingRemovedIdsRef.current.has(attachment.id)) {
+            if (res) {
+              revisionRef.current = Math.max(revisionRef.current, res.revision);
+            }
+            if (res?.applied) {
+              void invokeMutate(targetDeviceId, {
+                op: 'removeAttachment',
+                sessionKey: targetSessionKey,
+                attachmentId: attachment.id,
+                baseRevision: res.revision,
+                updatedAt: Date.now(),
+              })
+                .then((remRes) => {
+                  if (
+                    !remRes ||
+                    !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
+                    scopeEpochRef.current !== epoch
+                  ) {
+                    return;
+                  }
+                  revisionRef.current = Math.max(revisionRef.current, remRes.revision);
+                  pendingRemovedIdsRef.current.delete(attachment.id);
+                  clearPendingRemoteDraftAttachmentRemoval(
+                    targetDeviceId,
+                    targetSessionKey,
+                    attachment.id,
+                  );
+                })
+                .catch(() => undefined);
+            } else {
+              pendingRemovedIdsRef.current.delete(attachment.id);
+              clearPendingRemoteDraftAttachmentRemoval(
+                targetDeviceId,
+                targetSessionKey,
+                attachment.id,
+              );
+            }
+            return;
+          }
+          if (!res) return;
+          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          if (!res.applied) return;
+          if (res.draft) {
+            const filtered = pendingRemovedIdsRef.current.size
+              ? res.draft.attachments.filter((item) => !pendingRemovedIdsRef.current.has(item.id))
+              : res.draft.attachments;
+            cachedHostAttachmentsRef.current = filtered.map((item) => ({ ...item }));
+            syncedAttachmentIdsRef.current = new Set(filtered.map((item) => item.id));
+            persistLocalSnapshot(
+              targetDeviceId,
+              targetSessionKey,
+              optionsRef.current.getCurrentText(),
+              cachedHostAttachmentsRef.current,
+              revisionRef.current,
+              res.draft.updatedAt,
+            );
+          }
+          if (res.attachment) {
+            optionsRef.current.onAttachmentMaterialized?.(
+              attachment.id,
+              composerDraftAttachmentToMobile(res.attachment),
+            );
+          }
+        } finally {
+          if (scopeEpochRef.current === epoch) {
+            inFlightAddIdsRef.current.delete(attachment.id);
+          }
         }
       })().catch(() => undefined);
     },
@@ -807,10 +862,11 @@ export function useSyncedComposerDraft(
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       const wasSynced = syncedAttachmentIdsRef.current.delete(attachmentId);
+      const wasInFlight = inFlightAddIdsRef.current.has(attachmentId);
       cachedHostAttachmentsRef.current = cachedHostAttachmentsRef.current.filter(
         (item) => item.id !== attachmentId,
       );
-      if (wasSynced) {
+      if (wasSynced || wasInFlight) {
         pendingRemovedIdsRef.current.add(attachmentId);
         recordPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachmentId);
       }
@@ -822,7 +878,7 @@ export function useSyncedComposerDraft(
         revisionRef.current,
         Date.now(),
         undefined,
-        wasSynced,
+        wasSynced || wasInFlight,
       );
       if (!wasSynced || !optionsRef.current.connected) return;
       const epoch = scopeEpochRef.current;
@@ -868,6 +924,7 @@ export function useSyncedComposerDraft(
       syncedAttachmentIdsRef.current = new Set();
       cachedHostAttachmentsRef.current = [];
       pendingRemovedIdsRef.current = new Set();
+      inFlightAddIdsRef.current = new Set();
 
       if (!optionsRef.current.connected || unsupportedDraftSyncDevices.has(targetDeviceId)) {
         if (!unsupportedDraftSyncDevices.has(targetDeviceId)) {

@@ -72,8 +72,11 @@ export interface DesktopRemoteOutboxWorktreeIntent {
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;
+  name?: string;
   recoveryKey: string;
   createdPath?: string;
+  createdAt?: number;
+  supportsRecoveryKeyDiscard?: boolean;
 }
 
 export interface DesktopRemoteOutboxCreationRecord {
@@ -284,8 +287,17 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
           ...(typeof raw.worktree.sourceBranch === 'string'
             ? { sourceBranch: raw.worktree.sourceBranch }
             : {}),
+          ...(typeof raw.worktree.name === 'string' && raw.worktree.name.length <= 256
+            ? { name: raw.worktree.name }
+            : {}),
           ...(typeof raw.worktree.createdPath === 'string'
             ? { createdPath: raw.worktree.createdPath }
+            : {}),
+          ...(typeof raw.worktree.createdAt === 'number' && Number.isFinite(raw.worktree.createdAt)
+            ? { createdAt: raw.worktree.createdAt }
+            : {}),
+          ...(raw.worktree.supportsRecoveryKeyDiscard === true
+            ? { supportsRecoveryKeyDiscard: true }
             : {}),
         };
       }

@@ -4798,8 +4798,8 @@ function startDeviceLink(): void {
   ): Promise<T> =>
     serverApi<T>(apiPath, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true });
   const hostMediaTransfer = createMediaTransfer({
-    fetch: (url, init) => globalThis.fetch(url, init),
-    uploadFetch: (url, init) => globalThis.fetch(url, init),
+    fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+    uploadFetch: (url, init) => hostOutbound.outboundFetch(url, init),
     deviceLinkApiFetch: hostMediaFetch,
     officialDeviceLinkApiFetch: hostMediaFetch,
     requireAppCapability: () => undefined,

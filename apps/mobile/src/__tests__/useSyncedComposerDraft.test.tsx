@@ -699,4 +699,108 @@ describe('useSyncedComposerDraft', () => {
     expect(ops).toContain('addAttachment');
     expect(ops).toContain('setText');
   });
+
+  it('compensates with removeAttachment when an attachment is removed while its addAttachment is in flight', async () => {
+    let attachments: RemoteSerializedAttachment[] = [];
+    let resolveAdd!: (value: unknown) => void;
+    const ops: Array<{ op: string; id?: string }> = [];
+    const blobUrl = `cindy-media://blobs/${'4'.repeat(64)}.png`;
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: 'sess-inflight', draft: null, revision: 0 };
+      }
+      const mut = args[0] as { op: string; attachmentId?: string; attachment?: { id: string } };
+      ops.push({ op: mut.op, id: mut.attachmentId ?? mut.attachment?.id });
+      if (mut.op === 'addAttachment') {
+        return new Promise((resolve) => {
+          resolveAdd = resolve;
+        });
+      }
+      return { applied: true, draft: null, revision: 3 };
+    });
+
+    const hook = mountHook({
+      deviceId: 'mac-mini',
+      sessionKey: 'sess-inflight',
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => '',
+      getCurrentAttachments: () => attachments,
+      onApplyRemoteText: () => undefined,
+      onApplyRemoteAttachments: (next) => {
+        attachments = next;
+      },
+      onRemoteCleared: () => {
+        attachments = [];
+      },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ossRef = buildAttachmentOssRef({
+      ossKey: 'uploads/inflight.png',
+      mimeType: 'image/png',
+      originalName: 'inflight.png',
+      size: 256,
+      sha256: '4'.repeat(64),
+    });
+    hook.current.syncUploadedAttachment({
+      id: 'att-m-inflight',
+      name: 'inflight.png',
+      path: ossRef,
+      url: ossRef,
+      ext: '.png',
+      size: 256,
+      category: 'image',
+      mimeType: 'image/png',
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    hook.current.syncRemovedAttachment('att-m-inflight');
+
+    await act(async () => {
+      resolveAdd({
+        applied: true,
+        revision: 2,
+        attachment: {
+          id: 'att-m-inflight',
+          name: 'inflight.png',
+          mimeType: 'image/png',
+          size: 256,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: blobUrl,
+          addedAt: 2000,
+        },
+        draft: {
+          sessionKey: 'sess-inflight',
+          text: '',
+          attachments: [
+            {
+              id: 'att-m-inflight',
+              name: 'inflight.png',
+              mimeType: 'image/png',
+              size: 256,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 2000,
+            },
+          ],
+          revision: 2,
+          updatedAt: 2000,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ops).toContainEqual({ op: 'removeAttachment', id: 'att-m-inflight' });
+    expect(attachments).toEqual([]);
+  });
 });

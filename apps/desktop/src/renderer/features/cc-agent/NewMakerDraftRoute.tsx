@@ -119,6 +119,7 @@ import { ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscr
 import {
   buildTaskCreationPreview, commitRemoteSessionHandoff, createRemoteSessionForPreview, previewRemoteCreation,
   rememberRemoteCreationRetry, remoteCreationRetryId, updateRemoteCreationAttachments,
+  updateRemoteCreationPrecreatedWorktree,
 } from './remoteSessionHandoff';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
@@ -5420,6 +5421,21 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               previewRemoteCreation({
                 deviceId: remoteDeviceId, deviceName: remoteDeviceName, remoteSessionId: presetSessionId,
                 createArgs, workDir: selectedWorkingDir, nowIso, logTag: 'draft send plugin engine',
+                ...(wantsWorktree
+                  ? {
+                      worktree: {
+                        enabled: true,
+                        workingDir: selectedWorkingDir,
+                        ...(baseRepo ? { baseRepo } : {}),
+                        ...(sourceBranch ? { sourceBranch } : {}),
+                        ...(selectedWorktree.name ? { name: selectedWorktree.name } : {}),
+                        recoveryKey: presetSessionId,
+                        ...(selectedWorktree.supportsRecoveryKeyDiscard === true
+                          ? { supportsRecoveryKeyDiscard: true }
+                          : {}),
+                      },
+                    }
+                  : {}),
               }, title, previewMessage, files);
               remoteOptimisticTitleSessionId = presetSessionId;
             } else {
@@ -5606,6 +5622,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               }
               precreatedWorktree = precreated;
               createArgs.workingDir = precreated.path;
+              updateRemoteCreationPrecreatedWorktree(presetSessionId, {
+                createdPath: precreated.path,
+                recoveryKey: precreated.recoveryKey,
+                createdAt: precreated.createdAt,
+                createArgs,
+              });
             }
             if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
             const created = precreatedWorktree
@@ -6573,6 +6595,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
+              ...(usesWorktree
+                ? {
+                    worktree: {
+                      enabled: true,
+                      workingDir:
+                        selectedWorkingDir ??
+                        wt.baseRepo ??
+                        (typeof createArgs.workingDir === 'string' ? createArgs.workingDir : ''),
+                      ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
+                      ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
+                      ...(wt.name ? { name: wt.name } : {}),
+                      recoveryKey: presetSessionId,
+                      ...(wt.supportsRecoveryKeyDiscard === true
+                        ? { supportsRecoveryKeyDiscard: true }
+                        : {}),
+                    },
+                  }
+                : {}),
             }, title, { ...firstMessageIdentity, role: 'user', content: message,
               quotesEncoded: opts?.quotesEncoded, agentReferences: opts?.agentReferences,
               pastedTextRanges: opts?.pastedTextRanges, slashCommandRanges: opts?.slashCommandRanges }, files);
@@ -6680,7 +6720,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               failedPreview();
               return;
             }
-            if (precreatedWorktree) createArgs.workingDir = precreatedWorktree.path;
+            if (precreatedWorktree) {
+              createArgs.workingDir = precreatedWorktree.path;
+              updateRemoteCreationPrecreatedWorktree(presetSessionId, {
+                createdPath: precreatedWorktree.path,
+                recoveryKey: precreatedWorktree.recoveryKey,
+                createdAt: precreatedWorktree.createdAt,
+                createArgs,
+              });
+            }
             if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
             const created = precreatedWorktree
               ? {

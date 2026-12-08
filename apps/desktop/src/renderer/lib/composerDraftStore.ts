@@ -215,11 +215,42 @@ let flushOnPageHideRegistered = false;
 let crossWindowSyncRegistered = false;
 let remoteSessionDeviceResolver: ((sessionId: string) => string | null) | undefined;
 
-function mergeIncomingAttachments(
+export function mergeIncomingAttachments(
   existing: readonly AttachedFile[],
   incoming: readonly AttachedFile[],
   targetDeviceId?: string,
 ): AttachedFile[] {
+  const existingById = new Map(existing.map((item) => [item.id, item]));
+  const mergedIncoming = incoming.map((item) => {
+    const prev = existingById.get(item.id);
+    if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
+    const sameUnderlying =
+      (Boolean(prev.remoteMediaUrl) && prev.remoteMediaUrl === item.remoteMediaUrl) ||
+      (Boolean(prev.url) && prev.url === item.url) ||
+      (Boolean(prev.annotationSourceUrl) && prev.annotationSourceUrl === item.url);
+    if (
+      prev.annotated &&
+      prev.url &&
+      prev.url !== item.url &&
+      (sameUnderlying || !prev.remoteMediaUrl)
+    ) {
+      return prev;
+    }
+    if (
+      !prev.annotated &&
+      (prev.annotationStrokes?.length ?? 0) > 0 &&
+      (sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size))
+    ) {
+      return {
+        ...item,
+        annotationStrokes: prev.annotationStrokes,
+        ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
+        ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+        ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
+      };
+    }
+    return item;
+  });
   const incomingIds = new Set(incoming.map((item) => item.id));
   const localOnly = existing.filter((item) => {
     if (incomingIds.has(item.id)) return false;
@@ -228,7 +259,7 @@ function mergeIncomingAttachments(
     if (!targetDeviceId && item.path && !item.path.startsWith('clipboard://')) return false;
     return true;
   });
-  return [...incoming, ...localOnly];
+  return [...mergedIncoming, ...localOnly];
 }
 
 const syncBridge = createComposerDraftSyncBridge({

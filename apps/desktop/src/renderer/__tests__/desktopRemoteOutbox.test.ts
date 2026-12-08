@@ -16,12 +16,17 @@ import {
   createRemoteSessionForPreview,
   previewRemoteCreation,
   resumePersistedRemoteCreation,
+  updateRemoteCreationPrecreatedWorktree,
 } from '@/features/cc-agent/remoteSessionHandoff';
 import {
   getDraft as getComposerDraft,
   setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
 import { composerDocumentToPlainText } from '@/lib/composerListDocument';
+import {
+  getDraft as getNewMakerDraft,
+  resolveProjectWorktreeEnabled,
+} from '@/state/newMakerDraft';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { DeviceLinkCreateArgs } from '@/features/cc-agent/deviceLinkCreateArgs';
@@ -311,5 +316,100 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(remoteProjectsStore.getCreationPreview('sess-recover-1')).toBeUndefined();
     expect(hasPendingRemoteCreation('sess-recover-1')).toBe(false);
     expect(onNavigate).toHaveBeenCalledWith('sess-recover-1');
+  });
+
+  it('persists worktree intent and precreated path and never silently creates a worktree task in the base repo on resume', async () => {
+    setComposerDraftOwner('owner-1');
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-wt-1',
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      workingDir: '/repo/base',
+      model: 'claude-sonnet-4-5',
+      effort: 'high',
+      permissionMode: 'default',
+      fastMode: false,
+    };
+    previewRemoteCreation(
+      {
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        remoteSessionId: 'sess-wt-1',
+        workDir: '/repo/base',
+        createArgs,
+        nowIso: '2026-12-09T00:00:00.000Z',
+        logTag: 'test-worktree',
+        worktree: {
+          enabled: true,
+          workingDir: '/repo/base',
+          baseRepo: '/repo/base',
+          sourceBranch: 'main',
+          recoveryKey: 'sess-wt-1',
+          supportsRecoveryKeyDiscard: true,
+        },
+      },
+      'Worktree task',
+      {
+        clientId: 'client-wt-1',
+        role: 'user',
+        content: 'work in isolated worktree',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    );
+    expect(getPendingRemoteCreation('sess-wt-1')?.worktree?.enabled).toBe(true);
+
+    updateRemoteCreationPrecreatedWorktree('sess-wt-1', {
+      createdPath: '/repo/worktrees/feat-1',
+      recoveryKey: 'rk-wt-1',
+      createdAt: 12345,
+      createArgs,
+    });
+    const updated = getPendingRemoteCreation('sess-wt-1');
+    expect(updated?.worktree?.createdPath).toBe('/repo/worktrees/feat-1');
+    expect(updated?.createArgs.workingDir).toBe('/repo/worktrees/feat-1');
+
+    const invoke = vi.fn(async () => ({ sessionId: 'sess-wt-no-precreate' }));
+    Object.assign(window.electronAPI as unknown as Record<string, unknown>, {
+      deviceLink: { invoke },
+    });
+
+    await resumePersistedRemoteCreation(
+      {
+        kind: 'creation',
+        id: 'creation:sess-wt-no-precreate:c1',
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        sessionId: 'sess-wt-no-precreate',
+        clientId: 'c1',
+        createdAt: 1000,
+        updatedAt: 1000,
+        localSeq: 1,
+        state: 'queued',
+        title: 'Unprecreated worktree task',
+        createArgs: { ...createArgs, id: 'sess-wt-no-precreate', workingDir: '/repo/base' },
+        firstMessage: {
+          clientId: 'c1',
+          content: 'must stay in worktree',
+          createdAt: '2026-12-09T00:00:00.000Z',
+          workingDir: '/repo/base',
+        },
+        worktree: {
+          enabled: true,
+          workingDir: '/repo/base',
+          recoveryKey: 'rk-legacy',
+        },
+      },
+      async () => true,
+    );
+
+    expect(invoke).not.toHaveBeenCalled();
+    const preview = remoteProjectsStore.getCreationPreview('sess-wt-no-precreate');
+    expect(typeof preview?.editAfterFailure).toBe('function');
+    preview!.editAfterFailure!();
+    expect(resolveProjectWorktreeEnabled(getNewMakerDraft(), '/repo/base')).toBe(true);
+    const recovered = getComposerDraft('remote-create-draft-sess-wt-no-precreate');
+    expect(composerDocumentToPlainText(recovered?.text ?? null).trim()).toBe(
+      'must stay in worktree',
+    );
   });
 });

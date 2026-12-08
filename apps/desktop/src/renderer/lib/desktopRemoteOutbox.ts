@@ -197,6 +197,50 @@ export function updatePendingRemoteCreationAttachments(
   }
 }
 
+export function updatePendingRemoteCreationWorktree(
+  sessionId: string,
+  update: {
+    createdPath: string;
+    recoveryKey: string;
+    createdAt?: number;
+    createArgs?: Record<string, unknown>;
+  },
+): void {
+  const existing = pendingCreations.get(sessionId);
+  if (!existing) return;
+  const nextCreateArgs = update.createArgs
+    ? { ...update.createArgs, workingDir: update.createdPath }
+    : { ...existing.createArgs, workingDir: update.createdPath };
+  const updated: DesktopRemoteOutboxCreationRecord = {
+    ...existing,
+    updatedAt: Date.now(),
+    createArgs: nextCreateArgs,
+    firstMessage: {
+      ...existing.firstMessage,
+      workingDir: update.createdPath,
+    },
+    worktree: {
+      enabled: true,
+      workingDir: existing.worktree?.workingDir ?? update.createdPath,
+      ...(existing.worktree?.baseRepo ? { baseRepo: existing.worktree.baseRepo } : {}),
+      ...(existing.worktree?.sourceBranch ? { sourceBranch: existing.worktree.sourceBranch } : {}),
+      ...(existing.worktree?.name ? { name: existing.worktree.name } : {}),
+      ...(existing.worktree?.supportsRecoveryKeyDiscard
+        ? { supportsRecoveryKeyDiscard: true }
+        : {}),
+      recoveryKey: update.recoveryKey,
+      createdPath: update.createdPath,
+      ...(update.createdAt !== undefined ? { createdAt: update.createdAt } : {}),
+    },
+  };
+  pendingCreations.set(sessionId, updated);
+  if (isRemoteOutboxPersistenceAvailable()) {
+    void window.electronAPI!.remoteOutbox!.upsert(updated).catch((err) => {
+      log.warn('remote outbox update creation worktree failed', err);
+    });
+  }
+}
+
 export function markPendingRemoteCreationHostStarted(sessionId: string): void {
   const existing = pendingCreations.get(sessionId);
   if (!existing) return;
