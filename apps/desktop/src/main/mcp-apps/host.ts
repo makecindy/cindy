@@ -337,7 +337,6 @@ interface View extends McpAppViewSession {
   bridge: AppBridge;
   transport: ViewTransport;
   initialized: boolean;
-  /** 打开这个 View 时的注册代次；删除后同名重建要吊销它（不进持久化 revision）。 */
   serverGeneration: number;
   documentTransport: Transport;
   documentReady: Promise<void>;
@@ -366,11 +365,6 @@ const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
     .update('cindy:mcp-app-server-revision:v1\0')
-    // 非插件卡片只认配置本身（id/地址/传输/请求头）：这个值会写进持久化的
-    // McpAppRecord.serverRevision，而「注册代次」只活在进程内，放进来会让升级前保存的卡片、
-    // 以及 generation>1 的记录在重启后永远对不上。删除后同名重建的吊销由活跃连接
-    // （serverProxy 的 canKeepCapturedConfig）和已打开的 View（View.serverGeneration）
-    // 另行核对，见 #15725 的讨论。
     .update(JSON.stringify(config.plugin ? [config.id, config.transport, config.plugin.instance, config.plugin.revision, config.plugin.packageSha256, config.plugin.directory, config.url] : [config.id, config.url, config.transport, config.headers]))
     .digest('hex');
 }
@@ -398,7 +392,6 @@ export class McpAppsHost {
       clientId: string;
       serverId: string;
       revision: string;
-      /** 注册代次（仅自定义 MCP）；删除后同名重建要一并吊销这份上下文。 */
       generation: number;
       value: unknown;
       assertSource?: () => Promise<void>;
@@ -614,16 +607,10 @@ export class McpAppsHost {
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
-    // 卡片可能是「删除前的注册」留下的：同名重建后代次变了，那条连接属于已删除的
-    // 服务（端点/凭证是旧的）。方案 A 允许卡片重开，但必须换成当前注册的新连接，
-    // 否则旧上游会话会借着新卡片复活，而 View 又被打上新代次的标签。
     const staleRegistrationConnection = !!registered
       && (registered.connection.config?.generation ?? 0) !== (config.generation ?? 0);
     const detached = !registered || registered.owner !== owner || registered.connection.isClosed
       || staleRegistrationConnection;
-    // An unknown connection belongs to a previous Host lifetime. Its original
-    // call cannot finish here, and replaying it could repeat a side effect.
-    // Persist the terminal state before reconnecting, even if loading later fails.
     if (record && !registered && !record.result && !record.cancelled) {
       record = { ...record, cancelled: 'Tool execution interrupted before completion' };
       await this.updateResult(sessionId!, clientId, record, owner);
@@ -636,8 +623,6 @@ export class McpAppsHost {
         : (this.deps.connection?.(config) ?? (config.plugin ? sharedPluginConnection(config, owner) : new AppConnection(config)));
     const registeredId = this.registerConnection(connection, owner);
     if (detached) this.connections.get(registeredId)!.retired = true;
-    // 旧代次的连接不再属于任何注册：还有别的 View 在用时由 releaseConnection 保留，
-    // 否则连同上游会话一起关掉。
     if (staleRegistrationConnection && registered)
       void this.releaseConnection(registered.connection).catch(() => undefined);
     let stopContext: (() => void) | undefined;

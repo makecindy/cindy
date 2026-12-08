@@ -111,9 +111,6 @@ describe('refreshCustomMcpProviders', () => {
     }
   });
 
-  // #15638 (unit): 设置页删除后会按名字复用同一个 id。删除时该 id 的注册代次 +1，
-  // 同名重建拿到新代次，旧会话的 facade 才能区分「改端点（保留快照）」和「删掉重建（吊销）」。
-  // 最小失败输入：refresh([id]) → refresh([]) → refresh([id])，修前第二次出现仍是 1。
   it('bumps the registration generation when a deleted custom MCP is recreated under the same id', async () => {
     const registered: Array<() => { generation?: number }> = [];
     const registry = createCustomMcpRegistry({
@@ -136,8 +133,6 @@ describe('refreshCustomMcpProviders', () => {
     expect(registered.at(-1)!().generation).toBe(2);
   });
 
-  // 删除与同名重建各自触发一次刷新时，前一次可能被顶掉而看不到「消失」；CRUD 入口在删库后
-  // 直接落墓碑，重建的配置才会拿到新代次（幂等：同一次删除只 +1）。
   it('bumps the generation from the delete boundary even when the recreate refresh wins', async () => {
     const registered: Array<() => { generation?: number }> = [];
     const registry = createCustomMcpRegistry({
@@ -159,8 +154,6 @@ describe('refreshCustomMcpProviders', () => {
     expect(registered.at(-1)!().generation).toBe(2);
   });
 
-  // 账号切换：registry 的代次与墓碑是「同一个 owner 内」的状态，重置时必须清掉；
-  // 切走之后才落地的删除回调也不能把墓碑留给新 owner 的同名 id。
   it('drops generation state on reset and ignores removals from the previous account', async () => {
     const registered: Array<() => { generation?: number }> = [];
     const registry = createCustomMcpRegistry({
@@ -178,10 +171,8 @@ describe('refreshCustomMcpProviders', () => {
 
     const staleEpoch = registry.customMcpRegistryEpoch();
     registry.noteCustomMcpRemoval('reuse_id');
-    // Account switch: resetMaker() -> resetCustomMcpRegistry().
     registry.resetCustomMcpRegistry();
     registered.length = 0;
-    // The delete callback of the previous owner lands late.
     registry.noteCustomMcpRemoval('reuse_id', staleEpoch);
 
     registry.registerCustomMcpArrays([]);

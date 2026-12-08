@@ -28,15 +28,8 @@ export interface McpHandlerDeps {
     agentKind: CustomMcpListContext['agentKind']; agentDeviceId?: string | null; remoteHostId?: string;
   } | null>;
   refreshProviders(): Promise<void>;
-  /**
-   * 删除提交后立刻登记墓碑（生产 = noteCustomMcpRemoval）。
-   * 删除与同名重建各自触发刷新时，前一次刷新可能被顶掉而看不到「消失」，代次就不会 +1，
-   * 旧会话会把重建当成端点编辑继续调用已删除的地址。
-   */
   noteRemovedCustomMcp?(id: string, registryEpoch?: number): void;
-  /** 删除开始时记下的注册表代次；回调落地时用它挡掉切账号之后的墓碑。 */
   customMcpRegistryEpoch?(): number;
-  /** CRUD 成功后广播变更（生产 = 向所有窗口 send MCP_CHANGED）。 */
   broadcastChanged(): void;
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
@@ -179,7 +172,6 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (typeof mcpId !== 'string' || mcpId.length === 0) {
       throwIpcError('INVALID_PARAMS', 'mcpId required');
     }
-    // 代次要在这里取：切账号会在 await 期间发生，事后再读就是新 owner 的了。
     const registryEpoch = deps.customMcpRegistryEpoch?.();
     await deleteCustomMcpServer(mcpId);
     deps.noteRemovedCustomMcp?.(mcpId, registryEpoch);
