@@ -63,6 +63,7 @@ export interface GitRunOptions {
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
   killProcessGroup?: boolean;
+  readOnly?: boolean;
 }
 
 export interface GitRunBufferOptions extends GitRunOptions {
@@ -373,7 +374,9 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
 }
 
 async function localReviewArgs(args: readonly string[], opts: GitRunOptions): Promise<readonly string[]> {
-  if (!getDeviceLinkInvokeContext()?.sharedTask) return args;
+  if (!getDeviceLinkInvokeContext()?.sharedTask) {
+    return opts.readOnly ? ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args] : args;
+  }
   const { gitDriverIsolationArgs, snapshotGitIsolationArgs } = await import('../git-snapshot/isolatedGitExec.js');
   const base = snapshotGitIsolationArgs(process.platform === 'win32' ? 'NUL' : '/dev/null');
   const keys = await runGitOnce([...base, 'config', '--null', '--name-only', '--list'], { cwd: opts.cwd });
