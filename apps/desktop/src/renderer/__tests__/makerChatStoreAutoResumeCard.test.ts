@@ -174,6 +174,21 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     vi.clearAllMocks();
   });
 
+  it('projects undispatched recovery for automatic input without enabling manual replacement', () => {
+    const item = { clientId: 'original-client', text: 'queued', origin: { kind: 'session', senderSessionId: 'sender' } };
+    inputProjectionCb!(projection({
+      error: '[REHYDRATE_FAILED] Could not complete the project operation.',
+      pendingQueue: [item], recovery: { kind: 'queue-head', clientId: item.clientId },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID)).toMatchObject({ inputNotDispatched: true, queueHeadRetry: false });
+    inputProjectionCb!(projection({
+      pendingQueue: [item], recovery: { kind: 'queue-head', clientId: 'stale-client' },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID).inputNotDispatched).toBe(false);
+    inputProjectionCb!(projection({ pendingQueue: [item] }));
+    expect(makerChatStore.getLightSnapshot(SID).inputNotDispatched).toBe(false);
+  });
+
   it('带 [UI_ACTION_TRIGGER] 前缀的自动续跑指令仍投影出「已自动继续」卡', async () => {
     vi.mocked(messageService.list).mockResolvedValueOnce([
       serverMessage({

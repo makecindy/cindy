@@ -23,6 +23,8 @@ import {
 } from '../../shared/worktreeWorkspaceClutter';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
+import { registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry';
+import { isHostClientMode } from '../host-client-mode';
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 
@@ -319,12 +321,18 @@ export function registerWorktreeIpc(
     return getWorktreeRestoreStatus(sessionId);
   });
 
-  ipcMain.handle('worktree:restore-for-session', (_e, sessionId: unknown) => {
+  const restoreChannel = 'worktree:restore-for-session';
+  const restore = (sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) {
       return { ok: false, message: 'invalid sessionId' };
     }
     return restoreWorktreeForSession(sessionId);
-  });
+  };
+  if (isHostClientMode()) {
+    registerDeviceLinkInvokeHandler(restoreChannel, restore);
+  } else {
+    ipcMain.handle(restoreChannel, (_e, sessionId) => restore(sessionId));
+  }
 
   ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.LIST, async (event) => {
     if (isDeviceLinkInvoke()) {

@@ -14,10 +14,31 @@
 - 以 `agentKind: 'acp'` 打开，传入精确的 `options.providerId`、`virtualWorkspace: true`、`options.localApplication: { mcpName, hostToolsOnly: true, storageKey }`，以及 `mcpServers: [mcpName]`。控制端在反向 `/mcp/<mcpName>` 提供工具。按原协议生成 `storageKey`（64 位小写十六进制字符串）。宿主按控制端、应用及引擎派生历史目录。跨账号分享、组分配与中转不支持此模式。
 - 宿主对不支持的运行方式返回 `REMOTE_AGENT_UNSUPPORTED`，对额外或不匹配的 MCP 名称返回 `REMOTE_AGENT_INVALID`，对未开放的来源或模型返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`。启动确认与运行中工具越界的错误分别为 `ACP_HOST_TOOLS_ONLY_UNCONFIRMED` 和 `ACP_HOST_TOOLS_ONLY_VIOLATION`。
 
+## 同账号电脑组分配的 ACP 插件引擎任务
+
+- `maker:remote-agent:v1` 的 `caps` 追加可选能力位 `pluginEngineGroupAssigned: true`，只在同账号控制端且执行端已接入插件引擎时声明。它表示执行端接受既有 `open` 载荷中 `agentKind: 'acp'` 与 `groupAssigned: true` 的组合，并不表示任何特定引擎或模型已开放。
+- 执行端仅允许同账号直连、无 `relay`、无 `options.localApplication` 的这类任务；原有 `virtualWorkspace: true`、精确 `options.providerId`、引擎与模型远程调用授权仍需通过。跨账号分享、组中转和本机应用使用远程插件引擎仍不接受组分配。
+- 旧执行端不声明该能力且拒绝上述组合，后续支持插件引擎组分配的新发起端只能在收到真值时将这类任务分给该执行端；旧发起端不发送该组合，连接新执行端行为不变。本次只实现执行端及能力声明，不改发起端分配。Desktop 与 Node Host 复用同一 `createRemoteAgentHost`，后者接入 `pluginEngines` 时也声明此能力。本节不新增通道或跨端往返。
+
+## Orca Worker 归档原因
+
+- `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
+- `maker:orca:remote-worker:caps` 追加 `archiveReasons: true`。执行设备归档失败且缺少该位时，Lead 在原提示后补充更新 Worker 所在电脑的建议；探测失败时不补充，不改变保留结论。
+
 ## 消息来源定位
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。
 - Orca 远端 Worker 的主动回报可在既有 `…:bridge` 请求携带 `senderMessageClientId`。自动回报只从已有历史读取中取匹配的可见输入；`reportedInputClientIds` 只用于结算，不作定位兜底。旧客户端忽略新字段，不新增通道、网络往返、relay 帧或数据库迁移。
+
+## 本机企业 BYOK 模型转发
+
+`byokModelRelay` 允许插件引擎经 Cindy 转发调用 BYOK 模型，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
+
+在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].byokModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedByokModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。发布该能力前的宿主保留未知的引擎扩展，但不会启用企业转发。理解本期协议的宿主安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
+
+Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执已批准、`PUT /harnesses` 上报 `available: true`，且生效的路由包含 `anthropic-messages` 时才配对。与普通路由相同，运行时提供路由则整份覆盖 `ghost.json` 静态声明；省略路由时回退到静态声明。生效的路由须省略 `providers` 或在名单中包含 `byok`；名单条目按并集匹配。上报 `available: false`，或运行时路由不再支持 Messages 或匹配企业 BYOK 时，已运行的引擎立即撤权；仅省略路由且静态声明仍匹配时不撤权。`byok` 已符合原 slug 校验，wire 格式、拒绝空数组及拒绝 `byok-<UUID>` 的规则不变。从支持本类别的版本起，`byok` 是保留类别，不再按精确 ID 匹配同名个人供应商。旧版 Cindy 接受上报，但只按精确 ID 匹配，不会匹配企业 BYOK；若个人供应商的 ID 恰好是 `byok`，则可能匹配该行。只允许配对企业 BYOK 的插件必须把 `minCindyVersion` 设为首次支持该类别的 Cindy 版本或更高版本。新版 Node Host 的普通代理不匹配此类别。入口使用 `CINDY_HOST_MODEL_PROXY_URL`（带 `/v1`）、`CINDY_HOST_MODEL_PROXY_TOKEN`、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`；口令可复用，可放在 `Authorization: Bearer` 或 `x-api-key`。所有宿主模型路由可追加 `CINDY_HOST_MODEL_CONTEXT_WINDOW` 和 `CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`，为已确认的十进制 token 数，未知时省略，旧插件可忽略。安装授权项、确认指纹和回执字段不变。
+
+BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
 
 ## 任务重试进度
 
@@ -32,6 +53,15 @@
 
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
 - 控制端先探测能力位：旧端缺位时返回 `REMOTE_UNSUPPORTED`，不发送写入、不降级成别的操作。写入在途失败返回 `REMOTE_RESULT_UNKNOWN`，不自动重发。Desktop 与 Node Host 都接入两项能力。
+
+## 跨电脑任务动作租约（单方面发送）
+
+- 接收端在 `task-action-capability` 申报 `taskActionLease: 1`。发起端看到该位时，在 `send`、`create`、`steer`、`queue-update` 请求上带 `taskActionLease: 1`；接收端按「发起设备 + `taskActionReceipt`」在本机开租约，投递和延迟派发前只查本机租约，不再回调发起端 `validate-task-action`。缺位的旧接收端照旧反向验票，旧发起端发来的请求照旧走 `validate`。
+- 续约只走发起端到接收端方向：同一通道追加 `{ action: 'task-action-lease', renew: string[], revoke: string[] }`，每批最多 256 个、每个 1–128 字符，返回 `{ settled, unknown }`。发起端每 3 秒在本机复核授权，失效立即撤销，其余每 10 秒续约一次。接收端租约 25 秒未续约时最多再等 20 秒，仍无续约即拒绝投递；租约最长 1 小时。`settled` 表示已派发或已结束，发起端据此释放票据；只有发起端在本次续约发出前已收到原请求的成功回执，且票据未进入撤销流程时，才可根据 `unknown` 释放票据。超时等结果不明时继续保留票据并复核授权，直至终态或到期。不新增通道、relay 帧或服务端改动，接收端仍须允许同账号设备控制。
+- 发起电脑没有允许同账号设备控制，或撤销过目标电脑的控制权限时，会话发送方追加 `sender.replyUnavailable: true`，接收端写入 `origin.replyUnavailable`，提示目标任务把结果留在任务里而不是回发。旧接收端忽略该字段。目标为旧版本且本机不接受控制时，发起端在发送前返回 `UNSUPPORTED_CAPABILITY`，不发出消息。
+- `send_to_session` 结果追加可选 `reply_access`（`remote_control_off`、`controller_revoked`）、`reply_access_prompt` 和 `reply_access_note`，失败结果在 `data` 里附 `target_device_id`。桌面端据此在这条回复下提示允许；同一任务对同一目标电脑的成功发送只提示一次，未发出时每次提示。手机端忽略这些字段。
+
+- 发起端按目标电脑隔离续约请求；单台电脑迟迟不回包不影响本机复核或给其他电脑续约。已送出的续约还在等待时，可以单独发撤销。接收端也会记录先于原请求到达的撤销，避免延迟请求重新获得租约；租约簿满时暂停新租约接纳，既有租约仍可续约和撤销。租约模式下修改排队消息时，发起端显式传 `sender.replyUnavailable` 的当前布尔值；接收端据此更新消息来源。旧发起端省略该字段时保留原来源。
 
 ## 跨电脑 Agent 插件卸载
 
@@ -50,6 +80,15 @@
 - `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedModelGroup?: { type: 'route'; id: string } | null`（仅本机自定义路由，排除 `src:` / `auto:` 与跨机路由；缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）与 `selectedPluginEngine?: { providerId: string; modelId: string; effort?: string; deviceId?: string } | null`（缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）。
 - `maker:apply-new-maker-draft-pref` 追加可选 `modelGroup?: { type: 'route'; id: string } | null`（仅 `active: true` 且无 `taskProviderId` 时有效，支持独立写入 `{ active: true, modelGroup }` 或随内置选模一并清除 `modelGroup: null`），并支持 `agent: 'acp'` 写穿插件引擎默认（需 `active: true`、无 `taskProviderId` 且合法 `acp-plugin:` `providerId` + `modelId`，可选 `effort` / `deviceId`）。旧主机忽略未知字段或以 `INVALID_PARAMS` 拒绝新载荷；桌面控制端保留当前草稿选择，手机端保留原有按设备持久化的模型组兜底。Desktop 与 Node Host 均已接入，自建中转经原通道透传。
 
+## 跨电脑新建任务以任务所在电脑的默认模型为准（含其他设备上的模型）
+
+- `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedAgentDevice?: { deviceId: string; providerId: string | null; model: string; effort: string; fastMode: boolean | 'ultrafast' }`：被控端新建任务的默认模型运行在另一台 Agent 设备（供应商分享或其他电脑）上时，只随该模型所属引擎的 vendor 槽返回；默认模型在被控端本机、属于插件引擎或设备 ID 不合法时缺省。推理强度与快速模式优先取被控端对该设备、该模型记住的调节值，否则沿用默认路由自带的值。
+- 默认模型运行在另一台 Agent 设备上时，`selectedAgentKind` 回报该模型所属引擎（此前此情形下缺省，控制端不会跟随引擎）。
+- 新桌面控制端收到该字段后，只在跨电脑草稿尚未指定 Agent 设备、且自己能读到这台设备时，让草稿跟随到同一台 Agent 设备，并把被控端的这个模型作为草稿默认；被控端默认改回本机时撤掉自己跟随上去的设备，用户另行选择模型或 Agent 设备后不再跟随。
+- Desktop 在 `maker:get-capabilities` 追加申报可选布尔位 `supportsNewMakerAgentDevicePref: true`。新桌面控制端只有收到真值，才在 `maker:apply-new-maker-draft-pref` 上追加可选的 `agentDeviceId?: string`（合法的 Agent 设备 ID）与 `agentDeviceName?: string`（不超过 256 字符），要求 `agent` 为内置引擎且没有 `taskProviderId`：`active: true` 且 `markModelChoice` 不为 `false` 时，被控端把这个模型记成自己的新建任务默认，效果与在本机手动选择它一致，因此本机之后新建任务也用它；只调档的写回只更新被控端对这台设备、这个模型的推理强度与快速模式记忆。被控端不接受时以 `INVALID_PARAMS` 拒绝，控制端忽略该失败。
+- 跨电脑草稿里选了其他 Agent 设备上的模型、已有任务里切换到其他 Agent 设备上的模型或在同一台 Agent 设备上换模型，都按上一条写回任务所在电脑；在已有任务里改回任务所在电脑自己的模型时沿用内置选模写回并带 `selectDraftAgent`，被控端据此清掉其他设备上的默认。本机任务里做同样的切换时直接记进本机新建草稿。
+- 旧控制端不发送 `agentDeviceId`；旧被控端缺省 `selectedAgentDevice`，也不申报 `supportsNewMakerAgentDevicePref`，新控制端对它的行为不变，并保持不写回其他 Agent 设备上的模型。Node Host 没有草稿，不返回 `selectedAgentDevice`、不申报该能力位，并以 `INVALID_PARAMS` 拒绝带 `agentDeviceId` 的写入。手机端忽略这些字段。不新增通道或往返。
+
 ## 远控 Lead 的 Worker 项目选择
 
 - Desktop 在 `maker:get-capabilities` 申报可选布尔位 `supportsOrcaWorkerProject: true`。新桌面控制端只有收到真值才提供现有 Lead 的 Worker 项目选择；SSH、共享任务访客、未解析归属、分离侧栏与草稿不提供。Node Host 不申报；旧桌面和手机忽略该字段，原有运行设备及目录设置照旧。
@@ -60,3 +99,13 @@
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+
+## Lead 所在电脑的独立 Worker 对话目录
+
+- Desktop 在 `maker:get-capabilities` 新增可选布尔位 `supportsOrcaWorkerDialogue: true`；只有同时明确支持 Worker 项目设置与此能力的被控端才展示「对话」选项。Node Host 不声明。现有入口范围（已有 Lead、非 SSH、非共享任务访客、非分离侧栏）不扩大。
+- `maker:worker:create` 与 `maker:session:enable-orca` 增加可选 `workerDialogue?: true`。仅真值表示要求在 Lead 所在电脑生成独立的受管对话目录（复用按会话 ID 分配目录的逻辑），拒绝与 `workingDir`、`projectPath`、`worktree` 或 `executionDeviceId` 同时出现。省略字段仍继承 Lead 实际目录及原有 workspaceKind；远程运行设备的对话逻辑不变。
+- 老被控端会静默丢弃未知字段，可能误在 Lead 的项目中创建，因此新版控制端在显式选择对话时须在提交前通过既有能力读取重新确认 `supportsOrcaWorkerDialogue === true`；读失败、缺失、为 false 或异型均拒绝本次操作，不剥字段重试、不回退。此读取与已有项目、模型组能力检查合并；默认继承不额外读取。旧桌面与手机不发送该字段，行为不变；自建中转原样透传，无新 channel 或 frame。
+
+## 卡片点击的处理中状态
+
+- 插件按钮的处理中文字、`card-action` 的 `clickId`、插件回执 `card-action-ack` 与远端 `plugin-card-pending` 读取均为可选追加，旧端按原规则短暂锁定。约定见[卡片点击的处理中状态](protocol-compatibility/plugin-card-pending.md)。

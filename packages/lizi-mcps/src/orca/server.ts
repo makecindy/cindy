@@ -30,17 +30,15 @@ import {
   registerListAvailableModelsTool,
   type ListAvailableModelsDeps,
   type SetWorkerRuntimeDeps,
-  type OrcaMessageDelivery,
   type QueuedMessageControlErrorCode,
   type QueuedMessageSteerReason,
-  type SteerFallbackReason,
-  type SupersededFailureNotice,
   type WorkerQueuedMessageEntry,
   type WorkerSummary,
 } from '../xdt-helper/index.js';
 import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../types.js';
 import { resolveLiziMcpSessionContext } from '../session-context.js';
 import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
+import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 export interface OrcaMcpDeps extends WorkerBatchContext {
@@ -84,44 +82,8 @@ export interface OrcaMcpDeps extends WorkerBatchContext {
   }) => Promise<
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND'>
   >;
-  sendToWorker: (params: {
-    callerLeadSessionId: string;
-    targetSessionId: string;
-    message: string;
-    delivery?: OrcaMessageDelivery;
-    images?: string[];
-  }) => Promise<
-    ControlResult<
-      {
-        agentKind: ControlWorkerEngine;
-        wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
-        targetTitle: string | null;
-        targetLastUserSendAt: string | null;
-        queuedMessageId?: string;
-        steerFallbackReason?: SteerFallbackReason;
-        supersededFailureNotices?: SupersededFailureNotice[];
-      },
-      'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'
-    >
-  >;
-  interruptWorker: (params: {
-    callerLeadSessionId: string;
-    targetSessionId: string;
-    message: string;
-  }) => Promise<
-    ControlResult<{
-      agentKind: ControlWorkerEngine;
-      queuedMessageId: string;
-      stopOutcome:
-        | 'requested'
-        | 'waiting-for-safe-point'
-        | 'no-active-turn'
-        | 'unconfirmed'
-        | 'unsupported';
-      queuePaused: boolean;
-      supersededFailureNotices?: SupersededFailureNotice[];
-    }, 'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'>
-  >;
+  sendToWorker: SendToWorkerDeps['sendToWorker'];
+  interruptWorker: SendToWorkerDeps['interruptWorker'];
   listWorkerQueuedMessages: (params: {
     callerLeadSessionId: string;
     workerRef?: string;

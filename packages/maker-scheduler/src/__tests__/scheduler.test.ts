@@ -5,6 +5,7 @@ import {
   RUN_HEARTBEAT_INTERVAL_MS,
   RUN_HEARTBEAT_STALE_MS,
   RUN_LEGACY_STALE_MS,
+  STARTUP_MISFIRE_GRACE_MS,
 } from '../engine/scheduler.js';
 import type {
   Schedule,
@@ -696,7 +697,7 @@ function makeHarness(opts?: {
   suspendGapMs?: number;
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
-  canTick?: () => boolean;
+  canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
@@ -4914,6 +4915,22 @@ describe('Scheduler', () => {
     expect(second.fireCalls).toHaveLength(0);
     await second.scheduler.stop();
     await first.scheduler.stop();
+  });
+
+  it('supplies due schedule timing to a shadow tick observer without blocking the run', async () => {
+    const canTick = vi.fn(() => true);
+    const local = makeHarness({ canTick });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      local.clock.setTo(schedule.nextFireAt! + 2_000);
+      await local.scheduler.tick();
+      expect(canTick).toHaveBeenCalledWith({ scheduleId: schedule.id,
+        plannedFireAt: schedule.nextFireAt, lateMs: 2_000 });
+      expect(local.fireCalls).toHaveLength(1);
+    } finally {
+      await local.scheduler.stop();
+    }
   });
 
   it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
@@ -9143,6 +9160,144 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
     const retryResult = await retry;
     expect(retryResult.deferred).toBeUndefined();
     expect(retryResult.runId).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: 'daily cron within grace window catches up once and advances to next day',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: 10_000,
+      expectFires: 1,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'one-shot within grace window catches up once and finishes instead of slipping a year',
+      cronExpr: '0 9 2 12 *',
+      recurring: false,
+      elapsedAfterFireMs: 10_000,
+      expectFires: 1,
+      expectStatus: 'expired' as const,
+      expectNextFireAt: undefined,
+    },
+    {
+      name: 'daily cron past grace window does not catch up and advances to next day',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: STARTUP_MISFIRE_GRACE_MS + 1_000,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'already-fired slot within grace window does not double fire',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: 10_000,
+      lastFiredOffsetMs: 0,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'mismatched persisted nextFireAt inside grace window is recomputed instead of preserved',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: 10_000,
+      nextFireOffsetMs: -60_000,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'intervalMs schedule keeps existing phase-alignment semantics without catch-up',
+      cronExpr: '*/10 * * * *',
+      recurring: true,
+      intervalMs: 10 * 60_000,
+      elapsedAfterFireMs: 10_000,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 2, 9, 10, 0),
+    },
+    {
+      name: 'expired one-shot within grace window still expires without firing',
+      cronExpr: '0 9 * * *',
+      recurring: false,
+      elapsedAfterFireMs: 10_000,
+      expireOffsetMs: 5_000,
+      expectFires: 0,
+      expectStatus: 'expired' as const,
+      expectNextFireAt: undefined,
+    },
+  ])('startup misfire grace: $name', async (tc) => {
+    const fireAt = Date.UTC(2026, 11, 2, 9, 0, 0);
+    const restartAt = fireAt + tc.elapsedAfterFireMs;
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(restartAt);
+    const local = makeHarness({ storage, clock });
+    storage.schedules.set('misfire-case', {
+      id: 'misfire-case',
+      name: tc.name,
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: tc.cronExpr,
+      timezone: 'UTC',
+      recurring: tc.recurring,
+      manual: false,
+      intervalMs: tc.intervalMs,
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      useWorktree: false,
+      notify: { desktop: false, feishu: false },
+      status: 'active',
+      createdAt: fireAt - 60 * 60_000,
+      updatedAt: fireAt - 60 * 60_000,
+      nextFireAt: fireAt + (tc.nextFireOffsetMs ?? 0),
+      ...(tc.lastFiredOffsetMs !== undefined ? { lastFiredAt: fireAt + tc.lastFiredOffsetMs } : {}),
+      ...(tc.expireOffsetMs !== undefined ? { expireAt: fireAt + tc.expireOffsetMs } : {}),
+    });
+
+    await local.scheduler.start();
+    await local.scheduler.tick();
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(tc.expectFires));
+    const after = await storage.get('misfire-case');
+    expect(after?.status).toBe(tc.expectStatus);
+    expect(after?.nextFireAt).toBe(tc.expectNextFireAt);
+    await local.scheduler.stop();
+  });
+
+  it('startup misfire grace deduplicates catch-up across two instances sharing storage', async () => {
+    const fireAt = Date.UTC(2026, 11, 2, 9, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(fireAt + 10_000);
+    storage.schedules.set('shared-misfire', {
+      id: 'shared-misfire',
+      name: 'shared daily',
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      useWorktree: false,
+      notify: { desktop: false, feishu: false },
+      status: 'active',
+      createdAt: fireAt - 60 * 60_000,
+      updatedAt: fireAt - 60 * 60_000,
+      nextFireAt: fireAt,
+    });
+    const a = makeHarness({ storage, clock });
+    const b = makeHarness({ storage, clock });
+    await Promise.all([a.scheduler.start(), b.scheduler.start()]);
+    await Promise.all([a.scheduler.tick(), b.scheduler.tick()]);
+    expect(a.fireCalls.length + b.fireCalls.length).toBe(1);
+    expect((await storage.get('shared-misfire'))?.nextFireAt).toBe(Date.UTC(2026, 11, 3, 9, 0, 0));
+    await Promise.all([a.scheduler.stop(), b.scheduler.stop()]);
   });
 });
 

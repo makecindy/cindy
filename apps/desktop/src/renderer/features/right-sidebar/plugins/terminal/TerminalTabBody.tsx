@@ -373,7 +373,13 @@ function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): vo
 }
 
 function parseError(err: unknown): RuntimeError {
+  if (extractIpcError(err)?.code === 'TERMINAL_JOB_LIMIT') {
+    return { i18nKey: 'ipcError.TERMINAL_JOB_LIMIT', detail: '' };
+  }
   const message = err instanceof Error ? err.message : String(err);
+  if (/(?:^|: Error: )TERMINAL_JOB_LIMIT$/.test(message) || /"message"\s*:\s*"TERMINAL_JOB_LIMIT"/.test(message)) {
+    return { i18nKey: 'rightSidebar.terminal.capacityReached', detail: '' };
+  }
   if (/TERMINAL_SHELL_NOT_FOUND/.test(message)) {
     return { i18nKey: 'rightSidebar.terminal.shellNotFound', detail: message };
   }

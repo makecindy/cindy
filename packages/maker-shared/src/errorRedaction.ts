@@ -1,5 +1,6 @@
 export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
+export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
 
@@ -285,6 +286,10 @@ export const ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE = 'The Google account has no v
 export function isAcpAccountLicenseRequiredError(message: string, reason?: unknown): boolean {
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
+
+export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
+export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
+  'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
 
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';

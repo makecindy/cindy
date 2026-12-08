@@ -54,7 +54,7 @@ import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
-import { isRemoteResourceUnread, clearRemoteResourceCache, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { isRemoteResourceUnread, clearRemoteResourceCache, failureReadScope, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
@@ -176,6 +176,209 @@ describe('opening a group the account already knows', () => {
     });
     return { opened, frame: async (value: unknown) => { await act(async () => { opened.at(-1)!.onmessage!({ data: JSON.stringify(value) }); }); } };
   }
+  it('keeps a failure unread when notification preferences change at the same main read position', async () => {
+    const socket = sockets();
+    const updatedAt = '2026-10-10T00:00:00Z';
+    let readSequence = '1';
+    let muted = false;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self,
+        status: 'failed', updated_at: updatedAt }];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, reads: [{ thread_key: 'main', read_seq: readSequence, muted }] } : result;
+    });
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('error');
+    const event = (cursor: string, data: unknown) => socket.frame({ type: 'changes', scope: `actor:${self}`, cursor,
+      changes: [{ type: 'read.changed', entityId: id, data }] });
+    muted = true;
+    await event('2', { readSeq: '1', threadRootId: null, following: false, muted });
+    expect(activity()).toBe('error');
+    await event('3', { readSeq: '2', threadRootId: self, following: true, muted: false });
+    expect(activity()).toBe('error');
+    readSequence = '2';
+    await event('4', { readSeq: '2', threadRootId: null, following: false, muted });
+    expect(activity()).toBe('error');
+  });
+  it('updates the mounted group roster from local reads even when its refresh fails', async () => {
+    const failureAt = '2026-10-10T00:00:00Z';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => path.endsWith('/executions')
+      ? [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self, status: 'failed', updated_at: failureAt }]
+      : original(path, options));
+    await render();
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('error');
+    h.auth.apiFetch.mockRejectedValue(new Error('offline'));
+    await act(async () => { await markRemoteResourceRead('owner', failureReadScope('global'), `thread:failure.${id}.${id}.1`, Date.parse(failureAt)); });
+    expect(activity()).toBe('idle');
+    await act(async () => { await roster.refresh(); });
+    expect(roster.error).toBe('CHAT_LIST_FAILED');
+    expect(activity()).toBe('idle');
+  });
+  it('keeps the roster failure until its notice is seen while an optimistic message read is in flight', async () => {
+    const failureAt = '2026-10-10T00:00:00Z';
+    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
+      content: [{ type: 'text', text: 'hello' }], createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: message.id, bot_id: id, requester_id: self,
+        status: 'failed', updated_at: failureAt }];
+      if (path.endsWith('/read')) {
+        started.resolve();
+        await released.promise;
+        return { readSeq: '2' };
+      }
+      if (path.includes('/messages?')) return [message];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: '1' }] } : result;
+    });
+    function GroupWithRoster() {
+      roster = useBotGroupRoster(h.targets, true);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    await render(GroupWithRoster);
+    const row = () => roster.items.find(item => item.item.ref.id === id);
+    expect(row()).toMatchObject({ chatUnread: { count: 1 }, item: { display: { teammateActivity: { phase: 'error' } } } });
+    let pending: Promise<void> | undefined;
+    try {
+      await act(async () => { pending = chat.markRead!([message.id]); await started.promise; });
+      expect(row()).toMatchObject({ chatUnread: { count: 0 }, item: { display: { teammateActivity: { phase: 'error' } } } });
+      await act(async () => { chat.markFailureRead?.(`execution-failure:${id}:1`, Date.parse(failureAt)); });
+      expect(row()).toMatchObject({ chatUnread: { count: 0 }, item: { display: { teammateActivity: { phase: 'idle' } } } });
+    } finally {
+      released.resolve();
+      await act(async () => { await pending; });
+    }
+  });
+  it.each([
+    { creatorId: self, status: 'running', ownFailure: true },
+    { creatorId: id, status: 'running', ownFailure: false },
+    { creatorId: self, status: 'dismissed', ownFailure: false },
+  ])('uses off-page plan provenance for both the roster and the group read ($status, own failure: $ownFailure)', async ({ creatorId, status, ownFailure }) => {
+    const visiblePlanId = '00000000-0000-4000-8000-000000000030';
+    const failedPlanId = '00000000-0000-4000-8000-000000000031';
+    const failureAt = '2026-10-10T00:00:00Z';
+    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
+      content: [{ type: 'card', namespace: 'cindy.plan', schemaRevision: 1, data: { planId: visiblePlanId }, fallback: 'Visible plan' }],
+      createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
+    const visiblePlan = { id: visiblePlanId, revision: 1, organizer_id: id, creator_id: id, status: 'running', steps: [],
+      current_step: null, created_at: message.createdAt, updated_at: message.createdAt };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: id, bot_id: id, plan_id: failedPlanId, status: 'failed', updated_at: failureAt }];
+      if (path.endsWith(`/plans?ids=${failedPlanId}`)) return [{ ...visiblePlan, id: failedPlanId, creator_id: creatorId, status }];
+      if (path.endsWith('/plans') || path.endsWith(`/plans?ids=${visiblePlanId}`)) return [visiblePlan];
+      if (path.endsWith('/read')) return { readSeq: '2' };
+      if (path.includes('/messages?')) return [message];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: '1' }] } : result;
+    });
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    await render();
+    expect(activity()).toBe(ownFailure ? 'error' : 'idle');
+    showChat = true;
+    await render();
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { plans: [{ id: visiblePlanId }] } });
+    await act(async () => { await chat.markRead!([message.id]); });
+    showChat = false;
+    await render();
+    expect(activity()).toBe(ownFailure ? 'error' : 'idle');
+  });
+  it.each([
+    { local: 'pending', receipt: '2', confirmed: '1' },
+    { local: 'pending', receipt: '3', confirmed: '1' },
+    { local: 'failed', receipt: '2', confirmed: '1' },
+    { local: 'succeeded', receipt: '2', confirmed: '3' },
+    { local: 'succeeded', receipt: '3', confirmed: '3' },
+  ])('reconciles a group failure after a $local local read and receipt $receipt', async ({ local, receipt, confirmed }) => {
+    const socket = sockets();
+    const firstFailureAt = '2026-10-10T00:00:00Z';
+    const secondFailureAt = '2026-10-10T00:00:10Z';
+    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
+      content: [{ type: 'text', text: 'hello' }], createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
+    let failureAt = firstFailureAt;
+    let readSequence = '1';
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self,
+        status: 'failed', updated_at: failureAt }];
+      if (path.endsWith('/read')) {
+        started.resolve();
+        await released.promise;
+        if (local === 'failed') throw new Error('Connection lost before sending the read');
+        return { readSeq: local === 'succeeded' ? confirmed : options.body.readSeq, following: false, muted: false };
+      }
+      if (path.includes('/messages?')) return [message];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: readSequence }] } : result;
+    });
+    showChat = true;
+    await render();
+    let pending: Promise<void> | undefined;
+    try {
+      await act(async () => { pending = chat.markRead!([message.id]); await started.promise; });
+      if (local !== 'pending') {
+        released.resolve();
+        await act(async () => { await pending; });
+      }
+      failureAt = secondFailureAt;
+      showChat = false;
+      await render();
+      await socket.frame({ type: 'ready', actorId: self });
+      const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+      expect(activity()).toBe('error');
+      readSequence = receipt;
+      await socket.frame({ type: 'changes', scope: `actor:${self}`, cursor: '2',
+        changes: [{ type: 'read.changed', entityId: id, data: { readSeq: receipt, threadRootId: null, following: false, muted: false } }] });
+      expect(activity()).toBe('error');
+    } finally {
+      released.resolve();
+      await act(async () => { await pending; });
+    }
+  });
+  it.each(['actor', 'conversation'])('syncs the remote main read through the %s subscription without acknowledging failure notices', async scope => {
+    const socket = sockets();
+    const failureAt = '2026-10-10T00:00:00Z';
+    let readSeq = '1';
+    let actorHead = '1';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) return [];
+      if (path.startsWith('/v1/changes?')) return { head: actorHead, cursor: actorHead, changes: [], hasMore: false };
+      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self, status: 'failed', updated_at: failureAt }];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, reads: [{ thread_key: 'main', read_seq: readSeq }] } : result;
+    });
+    await render();
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('error');
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(peekChatMessages(id)?.page.snapshot.reads?.find(read => read.thread_key === 'main')?.read_seq).toBe('1');
+    const receive = (cursor: string, data: unknown) => socket.frame({ type: 'changes',
+      scope: scope === 'actor' ? `actor:${self}` : `conversation:${id}`, cursor,
+      changes: [{ type: 'read.changed', entityId: id, data }] });
+    await receive('2', { readSeq: '1', threadRootId: null, muted: true, following: false });
+    await receive('3', { readSeq: '2', threadRootId: self, muted: false, following: true });
+    readSeq = '2'; actorHead = '4';
+    await receive('4', { readSeq, threadRootId: null, muted: true, following: false });
+    expect(peekChatMessages(id)?.page.snapshot.reads?.find(read => read.thread_key === 'main')?.read_seq).toBe('2');
+    showChat = false;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(activity()).toBe('error');
+  });
   it('keeps participation and refreshes links after editing a reply found only by backfill', async () => {
     const socket = sockets();
     const rootId = '00000000-0000-4000-8000-000000000017';
@@ -949,7 +1152,7 @@ it.each(['group', 'direct'])('preserves explicit self only in groups and exclude
   await act(async () => { await send({ text: 'hello', clientId: 'broadcast-only', mentions: { all: true, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'broadcast-only', content: [{ type: 'text', text: 'hello' }], mentions: [other] } }));
 });
-it('imports read_seq and acknowledges only displayed incoming messages with their exact sequences', async () => {
+it.each([false, true])('acknowledges only displayed incoming messages with exact sequences (offline: %s)', async offline => {
   await clearRemoteResourceCache();
   const first = '9007199254740992', second = '9007199254740993';
   const messages = [first, second].map((seq, index) => ({ id: `00000000-0000-4000-8000-${String(index + 20).padStart(12, '0')}`, seq, authorId: id,
@@ -957,7 +1160,10 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
     createdAt: '2026-10-09T10:00:00.123Z', deleted: false, threadRootId: null }));
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
-    if (path.endsWith('/read')) return { readSeq: options.body.readSeq };
+    if (path.endsWith('/read')) {
+      if (offline) throw Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
+      return { readSeq: options.body.readSeq };
+    }
     if (path.includes('/messages?')) return messages;
     const value = await original(path, options);
     return path.endsWith('/snapshot') ? { ...value, messages, cursor: second, reads: [{ thread_key: 'main', read_seq: first }] } : value;
@@ -972,11 +1178,61 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(unread()).toBe(false);
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/read`, expect.objectContaining({
-    method: 'POST', body: { operationId: `read-main:${second}`, readSeq: second },
+    method: 'POST', body: { operationId: `read-main:${id}:${second}`, readSeq: second },
   }));
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'))).toHaveLength(1);
 });
+it.each(['periodic', 'reset', 'reconnect'] as const)('honors a rate-limited group read receipt during %s recovery', async trigger => {
+  vi.useFakeTimers();
+  const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; close(): void; send: ReturnType<typeof vi.fn> }> = [];
+  vi.stubGlobal('WebSocket', class {
+    readyState = 1; onmessage = null; onopen = null; onclose: (() => void) | null = null; onerror = null;
+    send = vi.fn();
+    constructor() { sockets.push(this); }
+    close() { this.onclose?.(); }
+  });
+  const frame = async (value: unknown) => {
+    await act(async () => sockets.at(-1)!.onmessage!({ data: JSON.stringify(value) }));
+  };
+  const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
+  const readRequests = () => h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'));
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const retryAt = Date.now() + 65_000;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/read')) {
+      if (Date.now() < retryAt) throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt });
+      return { readSeq: options.body.readSeq };
+    }
+    const value = await original(path, options);
+    if (path.endsWith('/snapshot')) return { ...value, reads: [{ thread_key: 'main', read_seq: '0' }] };
+    return value;
+  });
+
+  showChat = true;
+  await render();
+  await frame({ type: 'ready', actorId: self });
+  expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
+  await act(async () => { await chat.markRead!([self]); });
+  expect(readRequests()).toHaveLength(1);
+
+  if (trigger === 'reset') {
+    await frame({ type: 'scope_error', scope: `conversation:${id}`, error: { code: 'RESET_REQUIRED', details: { head: '2' } } });
+    expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '2' }));
+  } else if (trigger === 'reconnect') {
+    await act(async () => sockets[0].close());
+    await tick(1_000);
+    expect(sockets).toHaveLength(2);
+    await frame({ type: 'ready', actorId: self });
+  }
+  expect(readRequests()).toHaveLength(1);
+  await tick(trigger === 'reconnect' ? 59_000 : 60_000);
+  expect(readRequests()).toHaveLength(1);
+  await tick(30_000);
+  expect(readRequests()).toHaveLength(2);
+  expect(readRequests()[1][1].body).toEqual(readRequests()[0][1].body);
+});
+
 it.each(['refresh', 'read-event', 'reconnect'] as const)('refreshes personal read metadata with an unchanged room head on %s', async trigger => {
   const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
   vi.stubGlobal('WebSocket', class {
@@ -1168,12 +1424,16 @@ it('deduplicates computer copies before the server roster discovers a new group'
 });
 
 it('deduplicates server copies from multiple computers while retaining a local legacy group', async () => {
-  h.legacy.items = ['mac', 'pc'].map(deviceId => ({ key: deviceId, host: { deviceId, deviceName: deviceId }, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id }, revision: '1', display: { title: 'Discussion' }, links: [] } }));
+  h.legacy.items = ['mac', 'pc'].map(deviceId => ({ key: deviceId, host: { deviceId, deviceName: deviceId }, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id }, revision: '1', display: { title: 'Discussion' }, links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'assistant' } }] } }));
   h.legacy.isOnline.mockReturnValue(true);
   h.targets = ['mac', 'pc'].map(deviceId => ({ deviceId, deviceName: deviceId }));
   h.legacy.items.push({ ...h.legacy.items[0], key: 'local', item: { ...h.legacy.items[0].item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'old-local-group' } } });
   await render(); expect(roster.items.map(row => row.item.ref.id)).toEqual([id, 'old-local-group']);
   expect(roster.items[0].host.deviceId).toBe('');
+  expect(roster.items[0].item.links.filter(link => link.rel === 'assistant-session').map(link => link.target)).toEqual([
+    { kind: 'session', sessionId: 'mac::assistant' },
+    { kind: 'session', sessionId: 'pc::assistant' },
+  ]);
   h.auth.apiFetch.mockImplementation(async path => path === '/v1/me' ? { actor: { id: self, kind: 'human' } } : []);
   await act(async () => { await roster.refresh(); });
   expect(roster.items.map(row => row.item.ref.id)).toEqual(['old-local-group']);

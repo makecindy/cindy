@@ -162,6 +162,12 @@ describe('trusted shell updates', () => {
     expect(paragraph.querySelector('strong')?.textContent).toBe('粗体');
     expect(getComputedStyle(body).whiteSpace).toBe('pre-wrap');
     expect(getComputedStyle(body.querySelector('pre')!).whiteSpace).toBe('pre-wrap');
+    const plainCss = tableMessageCss(lightColors, 1, layout, 1);
+    expect(plainCss).toContain(`.doc-table th{background:${lightColors.surfaceElevated}`);
+    expect(plainCss).not.toContain('.doc-table td{background:');
+    const wallCss = tableMessageCss(lightColors, 1, layout, 1, { bodyFill: '#F9F9F6F4', headerFill: '#FFFFFCF4' });
+    expect(wallCss).toContain('.doc-table th{background:#FFFFFCF4');
+    expect(wallCss).toContain('.doc-table td{background:#F9F9F6F4}');
   });
   it('keeps a table range when a link outside it receives a new title', () => {
     const result = build('[旧任务标题](https://example.test)\n\n' + markdown);
