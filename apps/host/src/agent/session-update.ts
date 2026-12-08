@@ -199,7 +199,9 @@ export function createHostSessionUpdate(deps: {
       broadcastRecentWorkdirsChanged: path => deps.move.broadcastRecentWorkdirsChanged(path),
     });
     const { inboxHandled, ...fieldPatch } = patch;
-    const published = setObj.projectDir !== undefined ? { ...fieldPatch, projectDir: row.projectDir } : fieldPatch;
+    const published = preserveSshProjectDir || setObj.projectDir !== undefined
+      ? { ...fieldPatch, projectDir: row.projectDir }
+      : fieldPatch;
     const result = sessionToCamel({ ...row, messageCount: 0 });
     const handled = inboxHandled !== undefined ? { inboxHandledAt: result.inboxHandledAt } : {};
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'

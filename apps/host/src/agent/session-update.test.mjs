@@ -673,6 +673,7 @@ test('move: a legacy SSH project cannot mint a saved directory through the gener
   assert.equal((await f.row(id)).title, 'Still editable');
   await f.update(id, { workingDir: '/project', workspaceKind: 'project' });
   assert.equal((await f.row(id)).projectDir, null);
+  assert.deepEqual(movedEvents(f, id).at(-1).patch, { workingDir: '/project', workspaceKind: 'project', projectDir: null });
 });
 
 test('move: saving the same SSH project preserves its confirmed directory', async t => {
@@ -686,6 +687,7 @@ test('move: saving the same SSH project preserves its confirmed directory', asyn
   assert.equal(updated.projectDir, '/project');
   const row = await project.row(id);
   assert.deepEqual([row.remoteHostId, row.workingDir, row.projectDir], ['fixture', '/project', '/project']);
+  assert.deepEqual(movedEvents(project, id).at(-1).patch, { workingDir: '/project', workspaceKind: 'project', projectDir: '/project' });
 });
 
 test('move: cold Pi and Codex tasks still release their executor state', async t => {
