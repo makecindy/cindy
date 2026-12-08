@@ -762,6 +762,8 @@ describe('server group feature parity', () => {
     let executionStatus: 'running' | 'stopping' | 'succeeded' | 'cancelled' = 'running';
     let failExecutionsLookup = false;
     let failNextPatchBeforeCommit = false;
+    let failNextPatchAfterCommit = false;
+    let patchCount = 0;
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
     let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | null = null;
@@ -803,15 +805,23 @@ describe('server group feature parity', () => {
         executionStatus = 'stopping';
         return { body: { ok: true } };
       }
+      if (route.includes('/messages?') && method === 'GET') {
+        return { body: [storedMessage] };
+      }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
         return { body: storedMessage };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        patchCount += 1;
         if (failNextPatchBeforeCommit) {
           failNextPatchBeforeCommit = false;
           throw new Error('REQUEST_TIMEOUT');
         }
         storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        if (failNextPatchAfterCommit) {
+          failNextPatchAfterCommit = false;
+          throw new Error('REQUEST_TIMEOUT');
+        }
         if (moveExecutionToStoppingOnPatch) {
           moveExecutionToStoppingOnPatch = false;
           executionStatus = 'stopping';
@@ -1076,6 +1086,47 @@ describe('server group feature parity', () => {
     const authRetryEdit = await authRetryEditPromise;
     expect(authRetryEdit).toEqual({ ok: true, revision: 23, rerun: 'skipped' });
     expect(continueOps).toHaveLength(12);
+
+    releaseHeldContinue = null;
+    executionStatus = 'running';
+    holdNextContinue = 'ok_running';
+    const firstBeforeStopOnlyPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v24 continue before stop-only', expectedRevision: 23, clientId: 'edit-stop-only-wait-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    const patchesBeforeStopOnly = patchCount;
+    const stopOnlyAfterInFlightPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v25 stop-only waits for continue', expectedRevision: 24, clientId: 'edit-stop-only-wait-2', rerunIfActive: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(patchCount).toBe(patchesBeforeStopOnly);
+    releaseHeldContinue!();
+    const [firstBeforeStopOnly, stopOnlyAfterInFlight] = await Promise.all([
+      firstBeforeStopOnlyPromise,
+      stopOnlyAfterInFlightPromise,
+    ]);
+    expect(firstBeforeStopOnly).toEqual({ ok: true, revision: 24, rerun: 'restarted' });
+    expect(stopOnlyAfterInFlight).toEqual({ ok: true, revision: 25 });
+    expect(patchCount).toBe(patchesBeforeStopOnly + 1);
+    expect(continueOps).toHaveLength(13);
+
+    executionStatus = 'running';
+    failNextPatchAfterCommit = true;
+    const committedTimedOutPatch = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v26 committed timeout before manual continue', expectedRevision: 25, clientId: 'edit-manual-continue-1',
+    });
+    expect(committedTimedOutPatch.ok).toBe(false);
+    expect(storedMessage.revision).toBe(26);
+    const manualContinueResult = await service.continueRound(roomId);
+    expect(manualContinueResult).toEqual({ ok: true });
+    expect(continueOps).toHaveLength(14);
+    executionStatus = 'succeeded';
+    const editAfterManualContinue = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v27 edit after manual continue finished', expectedRevision: 26, clientId: 'edit-manual-continue-2',
+    });
+    expect(editAfterManualContinue).toEqual({ ok: true, revision: 27 });
+    expect(continueOps).toHaveLength(14);
   });
 
   it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {

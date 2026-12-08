@@ -831,6 +831,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     targetRevision: number;
     continueOpId: string;
     phase: 'patching' | 'waiting_stop' | 'continuing';
+    patchInFlight?: boolean;
+    knownExecutionIds?: Set<string>;
     inFlightContinue?: Promise<void>;
     createdAt: number;
   }>();
@@ -3302,36 +3304,61 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         };
         const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) !== stopGenAtCheck.room
           || (messageEditStopGenerations.get(msgKey) ?? 0) !== stopGenAtCheck.message;
-        if (i.rerunIfActive !== false) {
-          while (current() && !stoppedSinceCheck()) {
-            const inFlight = Array.from(pendingEditReruns.values())
-              .filter(entry =>
-                entry.room === room
-                && entry.messageId === i.messageId
-                && entry.targetRevision === currentRevision
-                && entry.inFlightContinue
-              )
-              .map(entry => entry.inFlightContinue!);
-            if (inFlight.length === 0) break;
-            await Promise.all(inFlight);
-          }
+        while (current()) {
+          const inFlight = Array.from(pendingEditReruns.values())
+            .filter(entry =>
+              entry.room === room
+              && entry.messageId === i.messageId
+              && entry.targetRevision === currentRevision
+              && entry.inFlightContinue
+            )
+            .map(entry => entry.inFlightContinue!);
+          if (inFlight.length === 0) break;
+          await Promise.all(inFlight);
         }
         const hasLocalPlanning = planning.get(room)?.sourceMessageId === i.messageId;
-        const hasUnfulfilledPendingRerun = Array.from(pendingEditReruns.values()).some(
-          entry => entry.room === room
+        const matchingUnfulfilled = Array.from(pendingEditReruns.entries()).filter(
+          ([, entry]) => entry.room === room
             && entry.messageId === i.messageId
             && entry.targetRevision === currentRevision
             && (entry.phase === 'patching' || entry.phase === 'waiting_stop'),
         );
+        const hasLiveUnfulfilledPendingRerun = matchingUnfulfilled.some(
+          ([, entry]) => entry.phase === 'waiting_stop' || entry.patchInFlight === true,
+        );
+        let serverExecutions: Execution[] | undefined;
+        const readServerExecutions = async () => {
+          serverExecutions ??= await api<Execution[]>(`/conversations/${room}/executions`);
+          return serverExecutions;
+        };
+        let hasTimedOutUnfulfilledPendingRerun = false;
+        if (i.rerunIfActive !== false && !stoppedSinceCheck() && !hasLocalPlanning && !hasLiveUnfulfilledPendingRerun && matchingUnfulfilled.length > 0) {
+          const executions = await readServerExecutions();
+          const messageExecutions = executions.filter(e => e.source_message_id === i.messageId && !e.plan_id);
+          for (const [key, entry] of matchingUnfulfilled) {
+            const fulfilledRemotely = entry.knownExecutionIds
+              ? messageExecutions.some(e => !entry.knownExecutionIds!.has(e.id))
+              : false;
+            if (fulfilledRemotely) {
+              pendingEditReruns.delete(key);
+            } else {
+              hasTimedOutUnfulfilledPendingRerun = true;
+            }
+          }
+        }
         const shouldRerun = i.rerunIfActive !== false && !stoppedSinceCheck() && (
           hasLocalPlanning
-          || hasUnfulfilledPendingRerun
-          || (await api<Execution[]>(`/conversations/${room}/executions`)).some(e =>
+          || hasLiveUnfulfilledPendingRerun
+          || hasTimedOutUnfulfilledPendingRerun
+          || (await readServerExecutions()).some(e =>
             e.source_message_id === i.messageId
             && !e.plan_id
             && ['queued', 'running'].includes(e.status)
           )
         ) && !stoppedSinceCheck();
+        const knownExecutionIds = serverExecutions
+          ? new Set(serverExecutions.filter(e => e.source_message_id === i.messageId && !e.plan_id).map(e => e.id))
+          : matchingUnfulfilled.find(([, entry]) => entry.knownExecutionIds)?.[1].knownExecutionIds;
         const targetRevision = currentRevision + 1;
         const existingPending = pendingEditReruns.get(rerunKey);
         const continueOpId = shouldRerun
@@ -3347,6 +3374,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             targetRevision,
             continueOpId,
             phase: 'patching',
+            patchInFlight: true,
+            knownExecutionIds,
             createdAt: Date.now(),
           });
         } else {
@@ -3360,6 +3389,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               content: built.content,
             }),
           );
+          const patchedEntry = pendingEditReruns.get(rerunKey);
+          if (patchedEntry && patchedEntry.continueOpId === continueOpId) patchedEntry.patchInFlight = false;
           const alreadySuperseded = (latestObservedEditRevisions.get(msgKey) ?? 0) > patched.revision;
           observeEditRevision(room, i.messageId, patched.revision, continueOpId ? rerunKey : '');
           if (!alreadySuperseded) {
@@ -3415,6 +3446,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           }
           if (error instanceof ChatResponseError && !retryableResponse(error)) {
             pendingEditReruns.delete(rerunKey);
+          } else {
+            const failedEntry = pendingEditReruns.get(rerunKey);
+            if (failedEntry && failedEntry.continueOpId === continueOpId) failedEntry.patchInFlight = false;
           }
           throw error;
         }
@@ -3940,7 +3974,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       displayHistory.forget(room); displayHistory.forget(id.parse(groupId)); forgetRoomThreadIndex(room); forgetRoomThreadIndex(id.parse(groupId)); groupSend.forgetRoom(room);
       changed(room); return { ok: true as const };
     }),
-    continueRound: groupId => safe(() => executionCore.continueRound(groupId)),
+    continueRound: groupId => safe(async () => {
+      const res = await executionCore.continueRound(groupId);
+      const parsed = id.safeParse(groupId);
+      if (parsed.success) {
+        const resolvedRoom = await groupRoom(parsed.data).catch(() => undefined);
+        if (resolvedRoom) cancelRoomPendingEditReruns(resolvedRoom);
+      }
+      return res;
+    }),
     startPlan: input => safe(() => actPlan(input, 'start')), dismissPlan: input => safe(() => actPlan(input, 'dismiss')),
     continuePlan: input => safe(() => actPlan(input, 'continue')), retryPlan: input => safe(() => actPlan(input, 'retry')),
     editPlanStep: input => safe(() => actPlan(input, 'reassign')),
