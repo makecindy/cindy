@@ -1,13 +1,17 @@
 import { MountedMenuContent } from './MountedMenuContent';
-import type { KeyboardEvent, ReactNode } from 'react';
+import { SectionCollapse } from './SectionCollapse';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   AlignJustify,
+  Archive,
   ArrowDownWideNarrow,
   CalendarPlus,
   createLucideIcon,
   EyeOff,
   GripVertical,
   Layers,
+  LayoutList,
+  List,
   ListChecks,
   ListOrdered,
   MessageCircle,
@@ -30,8 +34,8 @@ import {
   GitPullRequest,
   Globe,
   Info,
-  LayoutList,
   Lightbulb,
+  PanelTop,
   SlidersHorizontal,
   Timer,
   Wallet,
@@ -96,6 +100,9 @@ import {
   sidebarContentFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
+import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
+import { DeviceViewChoice } from './DeviceViewChoice';
+import type { SidebarDeviceView } from './deviceViewPrefs';
 import { HideProjectMenuItem } from './HideProjectMenuItem';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { useTaskListModeSwitch } from './TaskInboxIntro';
@@ -186,7 +193,15 @@ const MAIN_VIEW_OPTIONS: ReadonlyArray<Option<SidebarMainViewMode>> = [
   { value: 'list', labelKey: 'ccAgent.sidebar.viewStyleListWide', Icon: LayoutList },
 ];
 
-const TASK_LIST_MODES: readonly TaskListMode[] = ['tasks', 'inbox'];
+const DEVICE_VIEW_OPTIONS: ReadonlyArray<Option<SidebarDeviceView>> = [
+  { value: 'list', labelKey: 'ccAgent.sidebar.deviceView.barHidden', Icon: List },
+  { value: 'devices', labelKey: 'ccAgent.sidebar.deviceView.barShown', Icon: PanelTop },
+];
+
+const TASK_LIST_MODE_OPTIONS: ReadonlyArray<{ value: TaskListMode; Icon: LucideIcon }> = [
+  { value: 'tasks', Icon: ModeFolderListIcon },
+  { value: 'inbox', Icon: ListChecks },
+];
 
 const SidebarGroupsIcon = createLucideIcon('SidebarGroups', [
   ['path', { d: 'm3 4 2 2 2-2M11 5h10M10 10h8m-15 5 2 2 2-2M11 16h10M10 21h8', key: 'groups' }],
@@ -366,23 +381,21 @@ type SegmentChoice<T extends string> = { value: T; label: string; Icon?: LucideI
 
 function SegmentedMenuRow<T extends string>({
   label,
-  Icon,
   value,
   options,
   onChange,
-  layout = 'bar',
   heading = false,
   density = 'xs',
 }: {
   label: string;
-  Icon?: LucideIcon;
   value: T;
   options: ReadonlyArray<SegmentChoice<T>>;
   onChange: (value: T) => void;
-  layout?: 'bar' | 'block';
   heading?: boolean;
   density?: 'xs' | 'sm';
 }) {
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const pointerFocus = useRef(false);
   const index = Math.max(0, options.findIndex((option) => option.value === value));
   const step = (delta: number) => {
     const next = options[(index + delta + options.length) % options.length];
@@ -390,13 +403,14 @@ function SegmentedMenuRow<T extends string>({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
+    setKeyboardFocus(true);
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     step(event.key === 'ArrowRight' ? 1 : -1);
   };
   return (
     <>
-      {layout === 'block' && heading && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
+      {heading && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
       <DropdownMenuItem
         aria-label={`${label} ${options[index]?.label ?? ''}`.trim()}
         onSelect={(event) => {
@@ -404,17 +418,25 @@ function SegmentedMenuRow<T extends string>({
           step(1);
         }}
         onKeyDown={onKeyDown}
+        onFocus={(event) => {
+          if (event.target !== event.currentTarget) return;
+          setKeyboardFocus(!pointerFocus.current);
+          pointerFocus.current = false;
+        }}
+        onBlur={() => {
+          pointerFocus.current = false;
+          setKeyboardFocus(false);
+        }}
+        onPointerMove={() => {
+          pointerFocus.current = true;
+          setKeyboardFocus(false);
+        }}
+        data-keyboard-focus={keyboardFocus ? '' : undefined}
         className={cn(
-          'h-auto cursor-default gap-2 data-[highlighted]:bg-transparent',
-          '[&:focus-visible_.cindy-segmented]:outline [&:focus-visible_.cindy-segmented]:outline-2 [&:focus-visible_.cindy-segmented]:outline-[var(--focus-ring)]',
-          layout === 'block' ? 'px-1 py-1' : 'min-h-8 py-1',
+          'h-auto cursor-default gap-2 px-1 py-1 data-[highlighted]:bg-transparent',
+          '[&[data-keyboard-focus]_.cindy-segmented]:outline [&[data-keyboard-focus]_.cindy-segmented]:outline-2 [&[data-keyboard-focus]_.cindy-segmented]:outline-[var(--focus-ring)]',
         )}
       >
-        {layout === 'bar' && (
-          <span className="inline-flex shrink-0" title={label}>
-            <MenuItemIcon Icon={Icon} />
-          </span>
-        )}
         <span className="min-w-0 flex-1" onClick={(event) => event.stopPropagation()}>
           <SegmentedControl
             aria-label={label}
@@ -423,12 +445,12 @@ function SegmentedMenuRow<T extends string>({
             density={density}
             fullWidth
             preserveMouseFocus
-            optionClassName={layout === 'bar' ? 'px-1.5' : 'px-2'}
+            optionClassName="px-2"
             options={options.map((option) => ({
               value: option.value,
               label: option.Icon ? (
                 <>
-                  <option.Icon size={12} strokeWidth={1.8} aria-hidden />
+                  <option.Icon size={density === 'sm' ? 14 : 12} strokeWidth={1.8} aria-hidden />
                   {option.label}
                 </>
               ) : (
@@ -594,7 +616,6 @@ export function SidebarFilterPopover({
     activeGroups
       .map((choice) => t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.groupSummary.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
-  const MainViewIcon = MAIN_VIEW_OPTIONS.find((option) => option.value === mainViewMode)?.Icon;
   const sortByValue = optionLabel(SORT_BY_OPTIONS, sortBy, t);
   const hostSnapshotForWrite =
     projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
@@ -821,11 +842,11 @@ export function SidebarFilterPopover({
             <div className="max-h-[calc(var(--radix-dropdown-menu-content-available-height)-0.75rem)] overflow-x-hidden overflow-y-auto">
               <SegmentedMenuRow
                 label={t('ccAgent.sidebar.taskListMode.heading')}
-                layout="block"
                 density="sm"
                 value={taskListMode}
-                options={TASK_LIST_MODES.map((value) => ({
+                options={TASK_LIST_MODE_OPTIONS.map(({ value, Icon }) => ({
                   value,
+                  Icon,
                   label: t(`ccAgent.sidebar.taskListMode.${value}`),
                 }))}
                 onChange={(next) => {
@@ -833,76 +854,82 @@ export function SidebarFilterPopover({
                 }}
               />
               <DropdownMenuSeparator />
-              {!inboxMode && (
-                <>
-                  <MenuSubRow
-                    label={t('ccAgent.sidebar.filterGroupByHeading')}
-                    value={groupByValue}
-                    valueNode={
-                      activeGroups.length > 0 ? (
-                        <IconSummary icons={activeGroups.map((choice) => choice.Icon)} />
-                      ) : undefined
-                    }
-                    Icon={SidebarGroupsIcon}
-                    contentClassName="w-max min-w-[220px] max-w-[340px]"
-                  >
-                    {groupChoices.map((choice) => (
-                      <CheckMenuItem
-                        key={choice.key}
-                        label={t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.filterGroupBy.${choice.key}`)}
-                        checked={choice.checked}
-                        onToggle={choice.onToggle}
-                        Icon={choice.Icon}
-                        hint={choice.hintKey ? t(choice.hintKey) : undefined}
-                      />
-                    ))}
-                  </MenuSubRow>
-                  <MenuSubRow
-                    label={t('ccAgent.sidebar.filterSortByHeading')}
-                    value={sortByValue}
-                    Icon={ArrowDownWideNarrow}
-                    contentClassName="w-max min-w-[220px] max-w-[340px]"
-                  >
-                    <DropdownMenuLabel>{t('ccAgent.sidebar.filterTaskSortHeading')}</DropdownMenuLabel>
-                    {SORT_BY_OPTIONS.map((option) => (
-                      <SelectMenuItem
-                        key={option.value}
-                        label={t(option.menuLabelKey ?? option.labelKey)}
-                        selected={sortBy === option.value}
-                        Icon={option.Icon}
-                        onSelect={() => setSortBy(option.value)}
-                        hint={option.hintKey ? t(option.hintKey) : undefined}
-                        tip={option.tipKey ? t(option.tipKey) : undefined}
-                      />
-                    ))}
-                    {groupBy === 'project' && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
-                        {PROJECT_ORDER_OPTIONS.map((option) => (
-                          <SelectMenuItem
-                            key={option.value}
-                            label={t(option.labelKey)}
-                            selected={scopedProjectOrder === option.value}
-                            Icon={option.Icon}
-                            onSelect={() => setProjectOrder(option.value)}
-                            hint={option.hintKey ? t(option.hintKey) : undefined}
-                            tip={option.tipKey ? t(option.tipKey) : undefined}
-                          />
-                        ))}
-                      </>
-                    )}
-                  </MenuSubRow>
-                  <DropdownMenuSeparator />
-                  <SegmentedMenuRow
-                    label={t('ccAgent.sidebar.taskStatusHeading')}
-                    Icon={ListChecks}
-                    value={status}
-                    options={STATUS_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-                    onChange={setStatus}
-                  />
-                </>
-              )}
+              <SectionCollapse collapsed={inboxMode}>
+                <MenuSubRow
+                  label={t('ccAgent.sidebar.filterGroupByHeading')}
+                  value={groupByValue}
+                  valueNode={
+                    activeGroups.length > 0 ? (
+                      <IconSummary icons={activeGroups.map((choice) => choice.Icon)} />
+                    ) : undefined
+                  }
+                  Icon={SidebarGroupsIcon}
+                  contentClassName="w-max min-w-[220px] max-w-[340px]"
+                >
+                  {groupChoices.map((choice) => (
+                    <CheckMenuItem
+                      key={choice.key}
+                      label={t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.filterGroupBy.${choice.key}`)}
+                      checked={choice.checked}
+                      onToggle={choice.onToggle}
+                      Icon={choice.Icon}
+                      hint={choice.hintKey ? t(choice.hintKey) : undefined}
+                    />
+                  ))}
+                </MenuSubRow>
+                <MenuSubRow
+                  label={t('ccAgent.sidebar.filterSortByHeading')}
+                  value={sortByValue}
+                  Icon={ArrowDownWideNarrow}
+                  contentClassName="w-max min-w-[220px] max-w-[340px]"
+                >
+                  <DropdownMenuLabel>{t('ccAgent.sidebar.filterTaskSortHeading')}</DropdownMenuLabel>
+                  {SORT_BY_OPTIONS.map((option) => (
+                    <SelectMenuItem
+                      key={option.value}
+                      label={t(option.menuLabelKey ?? option.labelKey)}
+                      selected={sortBy === option.value}
+                      Icon={option.Icon}
+                      onSelect={() => setSortBy(option.value)}
+                      hint={option.hintKey ? t(option.hintKey) : undefined}
+                      tip={option.tipKey ? t(option.tipKey) : undefined}
+                    />
+                  ))}
+                  {groupBy === 'project' && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
+                      {PROJECT_ORDER_OPTIONS.map((option) => (
+                        <SelectMenuItem
+                          key={option.value}
+                          label={t(option.labelKey)}
+                          selected={scopedProjectOrder === option.value}
+                          Icon={option.Icon}
+                          onSelect={() => setProjectOrder(option.value)}
+                          hint={option.hintKey ? t(option.hintKey) : undefined}
+                          tip={option.tipKey ? t(option.tipKey) : undefined}
+                        />
+                      ))}
+                    </>
+                  )}
+                </MenuSubRow>
+                <DropdownMenuSeparator />
+                <MenuSubRow
+                  label={t('ccAgent.sidebar.taskStatusHeading')}
+                  value={statusValue}
+                  valueEmphasized={status !== 'active'}
+                  Icon={Archive}
+                >
+                  {STATUS_OPTIONS.map((option) => (
+                    <SelectMenuItem
+                      key={option.value}
+                      label={t(option.labelKey)}
+                      selected={status === option.value}
+                      onSelect={() => setStatus(option.value)}
+                    />
+                  ))}
+                </MenuSubRow>
+              </SectionCollapse>
               <MenuSubRow
                 label={t('ccAgent.sidebar.filterHeading')}
                 value={filterSummary}
@@ -1087,7 +1114,6 @@ export function SidebarFilterPopover({
                 <DropdownMenuSeparator />
                 <SegmentedMenuRow
                   label={t('ccAgent.sidebar.filterLastActivityHeading')}
-                  layout="block"
                   heading
                   value={lastActivity}
                   options={LAST_ACTIVITY_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
@@ -1133,13 +1159,21 @@ export function SidebarFilterPopover({
 
               <DropdownMenuSeparator />
 
-              <SegmentedMenuRow
+              <MenuSubRow
                 label={t('ccAgent.sidebar.displayHeading')}
-                Icon={MainViewIcon}
-                value={mainViewMode}
-                options={MAIN_VIEW_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-                onChange={setMainViewMode}
-              />
+                value={optionLabel(MAIN_VIEW_OPTIONS, mainViewMode, t)}
+                Icon={MAIN_VIEW_OPTIONS.find((option) => option.value === mainViewMode)?.Icon}
+              >
+                {MAIN_VIEW_OPTIONS.map((option) => (
+                  <SelectMenuItem
+                    key={option.value}
+                    label={t(option.labelKey)}
+                    selected={mainViewMode === option.value}
+                    Icon={option.Icon}
+                    onSelect={() => setMainViewMode(option.value)}
+                  />
+                ))}
+              </MenuSubRow>
               <MenuSubRow
                 label={t('ccAgent.sidebar.taskInfoHeading')}
                 contentClassName="w-max min-w-[220px] max-w-[340px]"
@@ -1178,6 +1212,7 @@ export function SidebarFilterPopover({
                     checked={taskInfoFields.includes(option.value)}
                     onToggle={() => toggleTaskInfoField(option.value)}
                     Icon={option.Icon}
+                    tip={option.value === 'project' ? t('ccAgent.sidebar.taskInfo.projectPinnedHint') : undefined}
                   />
                 ))}
                 <DropdownMenuSeparator />
@@ -1193,15 +1228,33 @@ export function SidebarFilterPopover({
                   />
                 ))}
               </MenuSubRow>
-              {inboxMode && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={showInboxIntro} className={MENU_ITEM_CLASS}>
-                    <MenuItemIcon Icon={Lightbulb} />
-                    <span className="truncate">{t('ccAgent.sidebar.taskListMode.inboxTips')}</span>
-                  </DropdownMenuItem>
-                </>
-              )}
+              <DeviceViewChoice>
+                {({ view, change }) => (
+                  <MenuSubRow
+                    label={t('ccAgent.sidebar.deviceView.deviceBar')}
+                    value={optionLabel(DEVICE_VIEW_OPTIONS, view, t)}
+                    valueEmphasized={view === 'devices'}
+                    Icon={Monitor}
+                  >
+                    {DEVICE_VIEW_OPTIONS.map((option) => (
+                      <SelectMenuItem
+                        key={option.value}
+                        label={t(option.labelKey)}
+                        selected={view === option.value}
+                        Icon={option.Icon}
+                        onSelect={() => change(option.value)}
+                      />
+                    ))}
+                  </MenuSubRow>
+                )}
+              </DeviceViewChoice>
+              <SectionCollapse collapsed={!inboxMode}>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={showInboxIntro} className={MENU_ITEM_CLASS}>
+                  <MenuItemIcon Icon={Lightbulb} />
+                  <span className="truncate">{t('ccAgent.sidebar.taskListMode.inboxTips')}</span>
+                </DropdownMenuItem>
+              </SectionCollapse>
             </div>
           )}
         </MountedMenuContent>

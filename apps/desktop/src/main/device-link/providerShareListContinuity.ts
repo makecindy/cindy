@@ -44,11 +44,12 @@ export class ProviderShareListContinuity {
   constructor(private readonly expired: () => void) {}
 
   update(list: ProviderShareListing<unknown>, wall: number, mono: number): void {
-    const previousElapsed = this.latchExpired();
+    const previousElapsed = this.latchExpired(), nowWall = Date.now(), nowMono = performance.now();
+    const requestElapsed = Math.max(0, nowWall - wall, nowMono - mono);
     const retained = new Set(list.retainedShareIds);
     const next = new Map<string, number>();
     for (const item of list.shareBudgets ?? []) {
-      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs));
+      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs) - requestElapsed);
       const previous = this.budgets.get(item.shareId);
       const bounded = retained.has(item.shareId) && previous !== undefined
         ? Math.min(Math.max(0, previous - previousElapsed), incoming)
@@ -59,8 +60,8 @@ export class ProviderShareListContinuity {
       if (this.budgets.get(id) === 0 && !next.has(id)) next.set(id, 0);
     }
     this.budgets = next;
-    this.wall = wall;
-    this.mono = mono;
+    this.wall = nowWall;
+    this.mono = nowMono;
     this.latchExpired();
     this.schedule();
   }

@@ -303,6 +303,19 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.activeTimers()).toHaveLength(0);
   });
 
+  it('observes resume and online attempts without deferring network recovery in shadow', async () => {
+    const observeSleepDecision = vi.fn();
+    const h = createHarness({ observeSleepDecision, probeConnectivity: vi.fn(async () => true) });
+    const token = h.nextToken();
+    expect(await h.service.onRecoverableError('session', { message: 'ECONNREFUSED' }, token)).toBe(true);
+    h.service.notifyNetworkChanged('system-resume');
+    expect(observeSleepDecision).toHaveBeenCalledWith('would-defer', { source: 'system-resume', waitingCount: 1 });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(observeSleepDecision).toHaveBeenCalledWith('would-defer', { sessionId: 'session', source: 'online-attempt', attempt: 1 });
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.service.getRecoveryBudget('session')?.onlineAttempts).toBe(1);
+  });
+
   it('wakes immediately on network change or remote device online signal', async () => {
     let remoteOnline = false;
     const h = createHarness({
@@ -676,7 +689,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     ['online', 'execution-pause'], ['offline', 'execution-pause'],
   ] as const)('keeps startup and queued turns ordered with a %s startup and %s queue', async (connectivity, pause) => {
     const sessionId = 'interrupted-with-tail';
-    const tail = makeQueuedItem('tail', 'follow-up input');
+    const tail = { ...makeQueuedItem('tail', 'follow-up input'), hostAcceptedAtMs: Date.now() };
     const dispatched = vi.fn();
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
       loadQueueSnapshot: async () => [tail],

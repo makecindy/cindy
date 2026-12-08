@@ -25,4 +25,13 @@ export const IM_BINDINGS_IPC: readonly HostIpcEntry[] = [
       displayName: { type: 'string', nullable: true },
     } },
   },
+  {
+    ...NATIVE,
+    channel: 'binding:revoke',
+    access: 'write',
+    params: [SESSION_ID],
+    result: { type: 'object', properties: {
+      ok: { type: 'boolean', literal: true }, alreadyDetached: { type: 'boolean' },
+    } },
+  },
 ];

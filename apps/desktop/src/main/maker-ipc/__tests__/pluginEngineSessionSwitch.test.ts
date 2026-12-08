@@ -130,16 +130,19 @@ describe('handoff budget when switching engines', () => {
   }
 
   it.each([
-    { name: 'reported million-token window', target: 'acp', windows: [1_000_000], min: 90_000, cap: 100_000 },
+    { name: 'reported million-token window', target: 'acp', windows: [1_000_000], min: 20_000, cap: 32_000 },
     { name: 'latest valid report and next input reserve', target: 'acp',
       windows: [1_000_000, 100_000, 4_000_001], nextInputChars: 40_000, min: 20_000, cap: 25_000 },
-    { name: 'unchanged built-in path', target: 'codex',
-      windows: [1_000_000], nextInputChars: 40_000, min: 26_000, cap: 30_000 },
+    { name: 'built-in path also reserves next input budget', target: 'codex',
+      windows: [1_000_000], nextInputChars: 40_000, min: 20_000, cap: 25_000 },
   ] satisfies Array<{ name: string; target: 'acp' | 'codex'; windows: number[];
     nextInputChars?: number; min: number; cap: number }>)('uses the expected budget: $name', async (example) => {
     const text = await switchWithHistory(example.target, example);
     expect(estimateHandoffTokens(text)).toBeGreaterThan(example.min);
     expect(estimateHandoffTokens(text)).toBeLessThanOrEqual(example.cap);
+    if (example.target === 'acp') {
+      expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
+    }
   });
 
   it.each([
@@ -152,10 +155,11 @@ describe('handoff budget when switching engines', () => {
     { name: 'another provider', windows: [1_000_000], observedProvider: 'acp-plugin:fixture:other' },
     { name: 'remote target', windows: [1_000_000], agentDeviceId: 'fixture-remote' },
     { name: 'shared target', windows: [1_000_000], agentDeviceId: 'share:fixture' },
-  ])('keeps the 16,000-character fallback: $name', async (example) => {
+  ])('keeps the 16,000-token unknown-window fallback: $name', async (example) => {
     const text = await switchWithHistory('acp', example);
-    expect(text.length).toBeGreaterThan(12_000);
-    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(estimateHandoffTokens(text)).toBeGreaterThan(12_000);
+    expect(estimateHandoffTokens(text)).toBeLessThanOrEqual(16_000);
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
   });
 
   it('caps Antigravity agy handoffs to ACP_HANDOFF_MAX_UTF8_BYTES even with a 1M token window', async () => {

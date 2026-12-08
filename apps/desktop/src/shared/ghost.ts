@@ -1080,6 +1080,7 @@ export interface InstalledGhost {
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
+  approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1522,6 +1523,19 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
         ids: harnesses.map((harness) => harness.id).join(','),
       },
       detailKey: 'harnessesDetail',
+    });
+  }
+  const byokRelayHarnesses = harnesses.filter(harness => harness.byokModelRelay);
+  if (byokRelayHarnesses.length) {
+    items.unshift({
+      key: 'harnesses:byok-model-relay',
+      kind: 'agent',
+      labelKey: 'byokModelRelay',
+      labelArgs: {
+        names: byokRelayHarnesses.map(harness => harness.name).join(', '),
+        ids: byokRelayHarnesses.map(harness => harness.id).join(','),
+      },
+      detailKey: 'byokModelRelayDetail',
     });
   }
   for (const skillItem of [...(manifest.skill?.items ?? [])].reverse()) {
@@ -1995,7 +2009,13 @@ function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], insta
 
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
   const harnesses = installed.manifest.harnesses?.filter((harness) =>
-    installed.approvedHarnesses?.includes(harness.id) === true);
+    installed.approvedHarnesses?.includes(harness.id) === true).map(harness => {
+      if (!harness.byokModelRelay || installed.approvedByokModelRelay?.includes(harness.id)) {
+        return harness;
+      }
+      const { byokModelRelay: _unapproved, ...ordinary } = harness;
+      return ordinary;
+    });
   return harnesses?.length ? harnesses : undefined;
 }
 
@@ -2716,6 +2736,30 @@ export function ghostAppContextLocale(locale: string | undefined | null): (typeo
 
 export function ghostAppContextLanguages(locale: SupportedLocale) {
   return { locale: ghostAppContextLocale(locale), uiLocale: modernLocaleOf(locale) };
+}
+
+export interface GhostAppContextOrganization {
+  id: string;
+}
+
+const GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH = 128;
+
+export function ghostAppContextOrganization(
+  user: { membershipKind?: string | null; orgId?: string | null } | null | undefined,
+): { organization?: GhostAppContextOrganization } {
+  if (!user || user.membershipKind !== 'org' || typeof user.orgId !== 'string') return {};
+  const id = user.orgId.trim();
+  if (id.length === 0 || id.length > GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH) return {};
+  return { organization: { id } };
+}
+
+export function ghostAppContextSessionUser<T extends { id: string }>(input: {
+  user: T | null | undefined;
+  boundaryPending: boolean;
+  session: { mode: string; dataOwnerId: string | null };
+}): T | null {
+  if (input.boundaryPending || !input.user) return null;
+  return input.session.mode === 'cloud' && input.session.dataOwnerId === input.user.id ? input.user : null;
 }
 
 export function withGhostResolvedLocale(
@@ -4349,7 +4393,7 @@ function validateGhostManifestInput(
   }
   let harnesses: GhostHarnessDecl[] | undefined;
   if (prepared.schemaVersion === 3 && raw.harnesses !== undefined) {
-    const parsed = parseGhostHarnesses(raw.harnesses, node);
+    const parsed = parseGhostHarnesses(raw.harnesses, node, preserveHistoricalParameterSize);
     if (parsed.ok) harnesses = parsed.harnesses;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
@@ -6458,6 +6502,7 @@ export interface GhostAppContextResult {
     region: GhostAppRegion;
     locale: ReturnType<typeof ghostAppContextLocale>;
     uiLocale?: SupportedLocale;
+    organization?: GhostAppContextOrganization;
   };
 }
 
@@ -7244,6 +7289,7 @@ export type GhostPipeEventPush =
       formChange?: boolean;
       modelSelection?: GhostCardModelSelection;
       spawnCallId: string;
+      clickId?: string;
       ts: number;
     };
 

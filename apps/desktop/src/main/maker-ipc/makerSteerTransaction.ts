@@ -14,6 +14,7 @@ import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
 import { buildClientEnvironmentNote, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
+import { buildVoiceDictationInputNote } from '@cindy/maker-shared/message-source';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
 
 import type { Session } from '@cindy/maker-core';
@@ -73,6 +74,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       fromMobileClient?: boolean;
       uiLanguage?: string;
       classicalStyle?: string;
+      voiceDictation?: unknown;
+      onVoiceDictationNoteApplied?: unknown;
       sourceDevice?: unknown;
       sourceOrigin?: unknown;
       [FORWARDED_REQUEST_RECEIPT]?: AgentRequestReceipt;
@@ -200,9 +203,16 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         }, { force: false })
       : null;
     const steerPlannedNotes = steerNotePlan?.notes ?? {};
-    const withSteerNote = steerPlannedNotes['client-environment']
-      ? prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerPlannedNotes['client-environment'])
+    const steerVoiceDictationNote = steerAllowsEnvironmentNotes
+      ? buildVoiceDictationInputNote(so.voiceDictation)
+      : null;
+    const withSteerVoiceDictationNote = steerVoiceDictationNote
+      ? prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerVoiceDictationNote)
       : withSteerSourceNote;
+    if (steerVoiceDictationNote && typeof so.onVoiceDictationNoteApplied === 'function') so.onVoiceDictationNoteApplied();
+    const withSteerNote = steerPlannedNotes['client-environment']
+      ? prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])
+      : withSteerVoiceDictationNote;
     let steerPayload = steerLanguageNote
       ? prependNoteToWireUserMessage(withSteerNote as HandoffWireMessage, steerLanguageNote)
       : withSteerNote;

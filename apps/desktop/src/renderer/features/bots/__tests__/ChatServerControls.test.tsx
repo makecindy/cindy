@@ -10,7 +10,7 @@ import { GroupReactionFixture } from './GroupReactionFixture';
 import { ChatInviteDialog } from '../ChatInviteDialog';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { BotGroupThreadHint } from '../BotGroupThreadHint';
-import { GroupMaskProvider } from '../GroupMaskProvider';
+import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../GroupMaskProvider';
 import { GroupMaskIndicator } from '../GroupMaskControls';
 import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -48,7 +48,7 @@ vi.mock('react-i18next', async (original) => ({
 }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div> }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: ({ bot }: { bot: { avatar?: string } }) => <span>{bot.avatar}</span> }));
-vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
+vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh, applyOptimisticBotGroupThreadRead: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>(),
@@ -63,6 +63,7 @@ beforeEach(() => {
   mocks.owner = { dataOwnerId: 'account-a', generation: 1 };
   mocks.reply.mockReset();
   window.localStorage.clear();
+  resetDesktopMentionReadStoreForTests();
   shareSelectionStore.reset();
   discardDraft(botGroupThreadDraftKey(group.id, 'root'));
   mocks.materialize.mockReset().mockImplementation(async files => [...files]);
@@ -81,7 +82,7 @@ beforeEach(() => {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
-afterEach(() => { cleanup(); discardDraft(botGroupThreadDraftKey(group.id, 'root')); shareSelectionStore.reset(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetDesktopMentionReadStoreForTests(); discardDraft(botGroupThreadDraftKey(group.id, 'root')); shareSelectionStore.reset(); vi.unstubAllGlobals(); });
 
 describe('chat interaction controls', () => {
   const maskState = (): ChatMaskState => ({ revision: 1, status: 'enabled', manualRunning: false,
@@ -176,7 +177,7 @@ describe('chat interaction controls', () => {
     let state = maskState(), failRead = true;
     state.settings.trigger = 'scheduled';
     mocks.mentions.mockImplementation(async ({ readIds }) => readIds && failRead
-      ? { ok: false, errorCode: 'NETWORK_ERROR' }
+      ? { ok: false, errorCode: 'SERVER_ERROR' }
       : { ok: true, mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false });
     mocks.mask.mockImplementation(async ({ action }) => {
       if (action?.type === 'participate') return { ok: false, errorCode: 'NETWORK_ERROR' };
@@ -402,7 +403,7 @@ describe('chat interaction controls', () => {
     let unread = true, rejected = false;
     mocks.mentions.mockImplementation(async ({ readIds }) => {
       if (readIds) {
-        if (!rejected) { rejected = true; return { ok: false, errorCode: 'NETWORK_ERROR' }; }
+        if (!rejected) { rejected = true; return { ok: false, errorCode: 'SERVER_ERROR' }; }
         unread = false;
       }
       return { ok: true, mentions: unread ? [mention] : [], hasMore: false };
@@ -428,6 +429,39 @@ describe('chat interaction controls', () => {
     expect(writes).toHaveLength(2);
     expect(writes[1]![0]).toMatchObject({ readIds: ['question'], operationId: writes[0]![0].operationId });
     expect(mocks.mask).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('replays the same mention receipt on recovery (left room: %s)', async leftRoom => {
+    const mention = { messageId: 'offline-mention', sequence: '1', authorName: 'Peer', text: 'Check offline' };
+    let unread = true;
+    let offline = true;
+    mocks.mentions.mockImplementation(async ({ readIds }) => {
+      if (readIds) {
+        if (offline) return { ok: false, errorCode: 'NETWORK_ERROR' };
+        unread = false;
+      }
+      return { ok: true, mentions: unread ? [mention] : [], hasMore: false };
+    });
+    function Inbox() {
+      const history = useGroupMentionHistory('room');
+      return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
+        mentions={history?.unreadMentions} saving={history?.saving}
+        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
+    }
+    const view = render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
+    fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
+    await waitFor(() => expect(screen.queryByText('Check offline')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
+
+    if (leftRoom) view.unmount();
+    offline = false;
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(mocks.mentions.mock.calls.filter(([input]) => input.readIds)).toHaveLength(2));
+    const writes = mocks.mentions.mock.calls.filter(([input]) => input.readIds);
+    expect(writes[1]![0]).toMatchObject({ readIds: ['offline-mention'], operationId: writes[0]![0].operationId });
+    expect(screen.queryByText('Check offline')).toBeNull();
   });
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
@@ -792,12 +826,21 @@ describe('chat interaction controls', () => {
   });
 
   it('renders the current root failure beside the root and removes it when a refreshed page clears the failure', async () => {
+    const ownedGroup = {
+      ...group,
+      members: [
+        { botId: 'bot', actorId: 'bot', actorKind: 'bot', name: 'Bot', isOwned: true, assistant: false, avatar: '', avatarColor: 'gray', status: 'active' },
+        { botId: 'peer-bot', actorId: 'peer-bot', actorKind: 'bot', name: 'PeerBot', isOwned: false, assistant: false, avatar: '', avatarColor: 'gray', status: 'active' },
+      ],
+    } as unknown as BotGroupDetail;
     const failure = { executionId: 'root-run', epoch: 1, sourceMessageId: message.id, botId: 'bot', botName: 'Bot', code: 'QUOTA_EXCEEDED', planId: null };
-    mocks.thread.mockResolvedValueOnce({ ok: true, root: message, executionFailures: [failure], replies: [], hasMore: true })
+    const peerFailure = { executionId: 'peer-run', epoch: 1, sourceMessageId: message.id, botId: 'peer-bot', botName: 'PeerBot', code: 'RATE_LIMITED', planId: null };
+    mocks.thread.mockResolvedValueOnce({ ok: true, root: message, executionFailures: [failure, peerFailure], replies: [], hasMore: true })
       .mockResolvedValue({ ok: true, root: message, executionFailures: [], replies: [], hasMore: false });
-    render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
+    render(<ChatThreadPanel group={ownedGroup} rootId="root" onClose={vi.fn()} />);
     const text = 'bots.groupChat.notice.runtimeFailure.QUOTA_EXCEEDED';
     expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByText('bots.groupChat.notice.runtimeFailure.RATE_LIMITED')).toBeNull();
     expect(screen.getByText('Root message')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
     await waitFor(() => expect(screen.queryByText(text)).toBeNull());
@@ -867,13 +910,17 @@ describe('chat interaction controls', () => {
   });
 
   it('clears a retried failure on an older loaded Thread page without dropping its reply', async () => {
+    const ownedGroup = {
+      ...group,
+      members: [{ botId: 'bot', actorId: 'bot', actorKind: 'bot', name: 'Bot', isOwned: true, assistant: false, avatar: '', avatarColor: 'gray', status: 'active' }],
+    } as unknown as BotGroupDetail;
     const latest = { ...message, id: 'latest', sequence: 100, content: 'Latest reply' };
     const older = { ...message, id: 'older', sequence: 4, content: 'Earlier reply' };
     const failure = { executionId: 'older-run', epoch: 1, sourceMessageId: older.id, botId: 'bot', botName: 'Bot', code: 'AUTH_REQUIRED', planId: null };
     mocks.thread.mockResolvedValueOnce({ ok: true, root: message, replies: [latest], hasMore: true, executionFailures: [failure] })
       .mockResolvedValueOnce({ ok: true, root: message, replies: [older], hasMore: false, executionFailures: [failure] })
       .mockResolvedValue({ ok: true, root: message, replies: [latest], hasMore: true, executionFailures: [] });
-    render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
+    render(<ChatThreadPanel group={ownedGroup} rootId="root" onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
     await screen.findByText('bots.groupChat.notice.runtimeFailure.AUTH_REQUIRED');
     const root = screen.getByText('Root message').closest('article')!;

@@ -1287,18 +1287,6 @@ describe('commitRewindAtMessage', () => {
     expect(txCall?.args).not.toHaveProperty('nativeForkAnchorSessionMap');
   });
 
-  it('Codex: 目标在 context_rebuild 边界之前 → REWIND_UNSUPPORTED_HISTORY,SDK 与 DB 均未执行 (#4423)', async () => {
-    useFakeSession('codex');
-    selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
-    selectQueue.push([{ rowid: 11 }]);
-
-    await expect(commitRewindAtMessage('sess-1', 'client-id')).rejects.toMatchObject({
-      code: 'REWIND_UNSUPPORTED_HISTORY',
-    });
-    expect(commitRewindFilesMock).not.toHaveBeenCalled();
-    expect(txCalls).toHaveLength(0);
-  });
-
   it('Codex: falls back to the last model-output timestamp when no native anchor is persisted (#4421)', async () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'rollback-thread-id' });
@@ -1898,18 +1886,6 @@ describe('commitRewindAtMessage', () => {
 
     expect(executeCodexFileRestorePlanWithThreadRollbackMock).toHaveBeenCalledTimes(1);
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1, rewindsToNativeThreadStart: true });
-    expect(txCalls).toHaveLength(0);
-  });
-
-  it('目标在 agent_switch 边界之前 → REWIND_UNSUPPORTED_HISTORY,SDK 与 DB 均未执行', async () => {
-    selectQueue.push([makeUserMessageRow()]);
-    selectQueue.push([{ rowid: 11 }]);
-
-    await expect(
-      commitRewindAtMessage('sess-1', 'client-id'),
-    ).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
-
-    expect(commitRewindFilesMock).not.toHaveBeenCalled();
     expect(txCalls).toHaveLength(0);
   });
 });

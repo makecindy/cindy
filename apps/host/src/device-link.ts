@@ -1,6 +1,8 @@
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion } from '@cindy/device-link';
-import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
+import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import { randomUUID } from 'node:crypto';
@@ -118,7 +120,7 @@ import { movedTaskRejection } from '../../desktop/src/main/task-migration/moveFe
 import { verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.js';
 import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
 import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
-import type { DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
+import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -239,6 +241,7 @@ export interface HostDeviceLinkPorts {
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
@@ -317,6 +320,12 @@ export interface HostDeviceLinkPorts {
     directory(): Promise<readonly DeviceView[]>;
   };
 }
+
+export interface RemotePushChange {
+  providerId?: 'anthropic' | 'openai';
+  change?: 'usage' | 'load';
+}
+export type RemotePushChannelListener = (deviceId: string, channel: string, change?: RemotePushChange) => void;
 
 function readGitSafetyWire() {
   const state = readGitSafetySettingsState();
@@ -450,6 +459,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource action request');
     return resourceResult(() => resources.invoke(context, request));
   });
+  const invokeLearn = deps.invokeLearn;
+  if (invokeLearn) {
+    for (const entry of HOST_IPC_FAMILIES.learn) {
+      registry.register(entry.channel, async args => {
+        const { controllerDeviceId } = remoteResourceContext(entry.channel);
+        const assertAuthorized = captureResourceAccess(controllerDeviceId, false);
+        assertAuthorized();
+        const result = await invokeLearn(entry.channel, args, assertAuthorized);
+        assertAuthorized();
+        return result;
+      });
+    }
+  }
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
     if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;
@@ -1898,6 +1920,35 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offPeerRoute = client.onPeerRouteStateChanged(change => {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
+  const remoteLinkCloseEpochs = new Map<string, number>();
+  const remoteLinkCloseListeners = new Set<(deviceId: string) => void>();
+  const remotePushListeners = new Set<RemotePushChannelListener>();
+  const notifyRemotePush = (deviceId: string, channel: string, payload?: unknown) => {
+    const raw = channel === 'subscription-accounts:changed' && payload && typeof payload === 'object'
+      ? payload as Record<string, unknown> : null;
+    const change: RemotePushChange | undefined = raw ? {
+      ...(raw.providerId === 'anthropic' || raw.providerId === 'openai' ? { providerId: raw.providerId } : {}),
+      ...(raw.change === 'usage' || raw.change === 'load' ? { change: raw.change } : {}),
+    } : undefined;
+    for (const listener of remotePushListeners) {
+      try { listener(deviceId, channel, change); } catch { }
+    }
+  };
+  const offControllerFrames = client.onFrame(env => {
+    if (!env.src || isScopedPeer(env.src) || !current()) return;
+    if (env.kind === 'link-close') {
+      const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
+      if (reason === 'transport-timeout') return;
+      remoteLinkCloseEpochs.set(env.src, (remoteLinkCloseEpochs.get(env.src) ?? 0) + 1);
+      for (const listener of remoteLinkCloseListeners) {
+        try { listener(env.src); } catch { }
+      }
+      if (reason === 'revoked') notifyRemotePush(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+    } else if (env.kind === 'push') {
+      const push = env.payload as { channel?: unknown; payload?: unknown } | undefined;
+      if (typeof push?.channel === 'string') notifyRemotePush(env.src, push.channel, push.payload);
+    }
+  });
   const offStatus = client.onStatusChange(status => {
     if (status !== 'online') {
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
@@ -2143,6 +2194,40 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       check();
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
+    companionHomeLink: {
+      async handOver(peer: string, botId: string, target: string, options: CompanionSwitchOptions | undefined,
+        assertWritable: () => void, trackReply: (check: () => void) => void) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        trackReply(check);
+        const beforeSend = () => { check(); assertWritable(); };
+        const args = options?.whenBusy ? [botId, target, { whenBusy: options.whenBusy }] : [botId, target];
+        let reply;
+        try {
+          reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_HAND_OVER_CHANNEL, args, false, beforeSend);
+        } catch (error) {
+          check();
+          if (isInFlightDeviceLinkError(error)) return { ok: false as const, code: 'REMOTE_RESULT_UNKNOWN' as const };
+          throw error;
+        }
+        check();
+        if (!reply.ok) return { ok: false as const, code: 'FAILED' as const };
+        const result = parseCompanionCloudRemoteActionResult(reply.result);
+        return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
+      },
+      async version(peer: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_CAPS_CHANNEL, [], false, check);
+        check();
+        return reply.ok ? companionCloudCapsVersion(reply.result) : 0;
+      },
+      async targets(peer: string, botId?: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_TARGETS_CHANNEL, botId === undefined ? [] : [botId], false, check);
+        check();
+        if (!reply.ok) throwIpcError('PRECONDITION_FAILED', 'Companion home targets are unavailable');
+        return parseCompanionCloudRemoteTargets(reply.result);
+      },
+    },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
@@ -2160,8 +2245,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         isSelf: device.deviceId === client.getSelfDeviceId(),
       })) };
     },
-    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
-      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
+      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
+    },
+    getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
+    onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
+      remoteLinkCloseListeners.add(listener);
+      return () => { remoteLinkCloseListeners.delete(listener); };
+    },
+    onRemotePushChannel(listener: RemotePushChannelListener): () => void {
+      remotePushListeners.add(listener);
+      return () => { remotePushListeners.delete(listener); };
     },
     invokePluginManagement(peer: string, args: unknown[], guards: { preSend(): void; beforeDispatch?(): void }) {
       return invokeSameAccountDevice(peer, REMOTE_RESOURCE_INVOKE_CHANNEL, args, true, guards.preSend,
@@ -2386,7 +2480,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();

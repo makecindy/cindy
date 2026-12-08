@@ -1008,6 +1008,15 @@ describe('controlled routed catalog continuity', () => {
     }
   });
 
+  it('does not return a cached owner catalog for an explicit routed live share read', async () => {
+    const args = routedRead('share:a', 'maker:provider:list', [{ liveShareCatalog: true }]);
+    const request = vi.fn(catalog);
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, args, request);
+    request.mockRejectedValueOnce(failure());
+    await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, args, request)).rejects.toThrow('NOT_CONNECTED');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('retries a routed read once when controlled catalog changes arrive mid-flight', async () => {
     let finish!: (value: InvokeResultPayload) => void;
     const request = vi.fn()

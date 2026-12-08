@@ -33,6 +33,14 @@ interface ReleaseFile {
   sessions: Record<string, ProviderGroupRelease>;
 }
 
+export class ProviderGroupCleanupIncompleteError extends Error {
+  readonly code = 'CLEANUP_INCOMPLETE';
+  constructor(readonly sessionId: string, cause: unknown) {
+    super('The local binding update completed, but remote binding cleanup failed', { cause });
+    this.name = 'ProviderGroupCleanupIncompleteError';
+  }
+}
+
 export function createProviderGroupBindings(ports: {
   completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void>;
   listProviderGroupBindingCleanups: typeof import('./store.js').listProviderGroupBindingCleanups;
@@ -251,7 +259,7 @@ async function writeIn(
         }, { assertCurrent, compactIfOversized: true });
       } catch (error) {
         assertCurrent();
-        throw new Error('The local binding update completed, but remote binding cleanup failed', { cause: error });
+        throw new ProviderGroupCleanupIncompleteError(sessionId, error);
       }
     }
     assertCurrent();

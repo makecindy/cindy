@@ -118,6 +118,18 @@ it('writes one atomic rename for a mark+seed+prune report', () => {
   }
 });
 
+it('retains an older viewed failure across ordinary position eviction and reload', () => {
+  const newer = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => ['bot-' + i, 1000 + i]));
+  const key = 'thread:failure.group.run.1';
+  const otherFailures = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => ['thread:failure.another.run' + i + '.1', 5000 + i]));
+  markBotReadPositions({ ...newer, ...otherFailures });
+  expect(markBotReadPositions({ [key]: 10 })).toContain(key);
+  markBotReadPositions({ 'bot-last': 9999 });
+  expect(loadBotReadState()['bot-1']).toBeUndefined();
+  expect(loadAcknowledgedBotReadState()[key]).toBe(10);
+  expect(loadAcknowledgedBotReadState()['thread:failure.group.run.2']).toBeUndefined();
+});
+
 it('leaves the same inode and no broadcast when an older seed is trimmed by the 2,000-entry bound', () => {
   const positions: Record<string, number> = {};
   for (let i = 0; i < 2000; i += 1) positions['bot-' + i] = 10_000 - i;

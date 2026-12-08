@@ -169,6 +169,7 @@ export interface RoutableMaker {
   rewindCommit: FullMaker['rewindCommit'];
   applyTurnChangeSet: FullMaker['applyTurnChangeSet'];
   getContextUsage: FullMaker['getContextUsage'];
+  getContextBreakdown: FullMaker['getContextBreakdown'];
   setExtraDirs: FullMaker['setExtraDirs'];
   setWritableDirs: FullMaker['setWritableDirs'];
   closeSession: FullMaker['closeSession'];
@@ -272,6 +273,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
     rewindPreview: t('maker:rewind:preview') as FullMaker['rewindPreview'],
     rewindCommit: t('maker:rewind:commit') as FullMaker['rewindCommit'],
     getContextUsage: t('maker:get-context-usage') as FullMaker['getContextUsage'],
+    getContextBreakdown: (async () => null) as unknown as FullMaker['getContextBreakdown'],
     setExtraDirs: t('maker:set-extra-dirs') as FullMaker['setExtraDirs'],
     setWritableDirs: t('maker:set-writable-dirs') as FullMaker['setWritableDirs'],
     closeSession: t('maker:close-session') as FullMaker['closeSession'],

@@ -1,70 +1,72 @@
-import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { createHostProfile } from '../ipc-bindings/profile.js';
+import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
-import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
-import type { HostImBindingAssemblyPorts } from './im-bindings.js';
-import type { MakerGoalDeps } from '../ipc-bindings/maker-goal.js';
-import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
-import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
-import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
+import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
+import { assembleFamilyPorts, type FamilyPortRegistration, type HostFamilyPorts, type HostFamilySources } from './family-ports.js';
+import { HOST_FAMILY_ASSEMBLY, type ManifestFamily } from './manifest.js';
+import { providerGroupPorts } from './provider-group-ports.js';
+import { canPublishSkillhubPorts } from './skillhub-ports.js';
+
+export type { HostOwnerIngressPorts } from './maker-agent-resource-settings.js';
+export type { HostProviderGroupReplyPorts } from './provider-group-ports.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
 }
 
-export interface HostAssemblyContext {
+export interface HostAssemblyCore {
   readonly profileDir: string;
-  readonly github: HostGithubAssemblyPorts;
-  readonly goal: MakerGoalDeps['goal'];
-  readonly imBindings: HostImBindingAssemblyPorts | undefined;
-  readonly remoteSsh: RemoteSshDeps;
-  readonly canPublishSkillhub: () => boolean;
+  readonly profile: ReturnType<typeof createHostProfile>;
   readonly ownerId: () => string | null;
   readonly assertWritable: () => void;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
+  readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   readonly publish: (event: HostAssemblyEvent) => void;
-  readonly providerCustom: HostProviderCustomAssemblyPorts;
-  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
-  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly profileHoldGeneration: () => number;
 }
 
-export interface HostAssemblySources {
+export interface HostAssemblySources extends HostFamilySources {
   readonly profileDir: string;
-  readonly github: HostGithubAssemblyPorts;
-  readonly goal: MakerGoalDeps['goal'];
-  readonly imBindings?: HostImBindingAssemblyPorts;
-  readonly remoteSsh?: RemoteSshDeps;
-  readonly canPublishSkillhub?: () => boolean;
+  readonly profile: ReturnType<typeof createHostProfile>;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
-  readonly providerCustom: HostProviderCustomAssemblyPorts;
-  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
-  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly localDbAdmission: HostTaskWriteAdmissionDeps;
+  readonly profileHoldGeneration: () => number;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
-export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
-  return {
+const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts] as const;
+type PortKeys<F> = F extends { ports: infer P } ? keyof P : never;
+type RegisteredPort = PortKeys<ManifestFamily | (typeof inlinePortFamilies)[number]>;
+type RegisteredPorts<K extends RegisteredPort> = Pick<HostFamilyPorts, K>;
+export type HostAssemblyContext = HostAssemblyCore & RegisteredPorts<keyof HostFamilyPorts>;
+
+export function createHostAssemblyContext(
+  sources: HostAssemblySources,
+  families: readonly FamilyPortRegistration[] = HOST_FAMILY_ASSEMBLY,
+): HostAssemblyContext {
+  const core: HostAssemblyCore = {
     profileDir: sources.profileDir,
-    github: sources.github,
-    goal: sources.goal,
-    imBindings: sources.imBindings,
-    remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
-    canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    get profile() {
+      return sources.profile;
+    },
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
+    profileHoldGeneration: () => sources.profileHoldGeneration(),
+    getGhostsIpcService: () => sources.getGhostsIpcService(),
+    localDbAdmission: {
+      readOwnerStamp: () => sources.localDbAdmission.readOwnerStamp(),
+      isOwnerBoundaryPending: () => sources.localDbAdmission.isOwnerBoundaryPending(),
+      profileHoldGeneration: () => sources.localDbAdmission.profileHoldGeneration(),
+      assertWritable: () => sources.localDbAdmission.assertWritable(),
+    },
     publish: (event) => {
       sources.eventHub.publish(event);
     },
-    get providerCustom() {
-      return sources.providerCustom;
-    },
-    get auxiliaryModels() {
-      return sources.auxiliaryModels;
-    },
-    get claudeOAuth() {
-      return sources.claudeOAuth;
-    },
   };
+  return assembleFamilyPorts(core, sources, [...families, ...inlinePortFamilies]);
 }
 
 export interface HostReplyScopeClaim {
@@ -77,9 +79,10 @@ type HostFamilyReplyScope =
   | Omit<HostReplyScopeClaim, 'family'>
   | { readonly replyChannels?: undefined; readonly replyScope?: undefined };
 
-export type HostFamilyAssembly = HostFamilyReplyScope & {
-  readonly family: string;
-  readonly nativeOwnerPushChannels?: readonly [string, ...string[]];
+type NativeOwnerPushChannel = string | { readonly channel: string; readonly stampedOnly: true };
+
+export type HostFamilyAssembly = HostFamilyReplyScope & FamilyPortRegistration & {
+  readonly nativeOwnerPushChannels?: readonly [NativeOwnerPushChannel, ...NativeOwnerPushChannel[]];
   readonly resultFields: HostIpcResultFields;
   readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
 };
