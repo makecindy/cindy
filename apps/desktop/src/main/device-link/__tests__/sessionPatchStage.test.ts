@@ -123,4 +123,60 @@ describe('session patch backpressure', () => {
       { seed: Number(process.env.INVARIANT_SEED ?? 0x4c50), numRuns: Number(process.env.INVARIANT_RUNS ?? 100) },
     );
   });
+
+  it('parks stalled patches when progress notifications exist, wakes on nudge, and keeps bounded polling otherwise', async () => {
+    let parkedWritable = false;
+    const parkedSend = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    const parked = new SessionPatchStage(undefined, () => parkedWritable, parkedSend, vi.fn(), () => true);
+    stages.push(parked);
+
+    let polledWritable = false;
+    const polledSend = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    const polled = new SessionPatchStage(undefined, () => polledWritable, polledSend, vi.fn(), () => false);
+    stages.push(polled);
+
+    parked.enqueue({ sessionId: 'a', patch: { title: 'wait' } });
+    polled.enqueue({ sessionId: 'b', patch: { title: 'poll' } });
+    expect(parked.hasActiveTimer).toBe(true);
+    expect(polled.hasActiveTimer).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(parkedSend).not.toHaveBeenCalled();
+    expect(polledSend).not.toHaveBeenCalled();
+    expect(parked.hasActiveTimer).toBe(false);
+    expect(polled.hasActiveTimer).toBe(true);
+
+    parkedWritable = true;
+    parked.nudge();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(parkedSend).toHaveBeenCalledExactlyOnceWith({ sessionId: 'a', patch: { title: 'wait' } }, expect.any(Function));
+    expect(parked.hasActiveTimer).toBe(false);
+
+    polledWritable = true;
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(polledSend).toHaveBeenCalledExactlyOnceWith({ sessionId: 'b', patch: { title: 'poll' } }, expect.any(Function));
+    expect(polled.hasActiveTimer).toBe(false);
+  });
+
+  it('retains patches on LINK_NOT_OPEN and NOT_CONNECTED and clears timers when take empties the queue', async () => {
+    const { stage, send } = make();
+    send
+      .mockRejectedValueOnce(new DeviceLinkError('LINK_NOT_OPEN', 'control link is closed'))
+      .mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'relay offline'));
+    stage.enqueue({ sessionId: 'a', patch: { title: 'keep' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stage.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stage.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(stage.size).toBe(0);
+    expect(stage.hasActiveTimer).toBe(false);
+
+    const stalled = make(() => false);
+    stalled.stage.enqueue({ sessionId: 'only', patch: { title: 'taken' } });
+    expect(stalled.stage.hasActiveTimer).toBe(true);
+    expect(stalled.stage.take('only')).toEqual({ sessionId: 'only', patch: { title: 'taken' } });
+    expect(stalled.stage.hasActiveTimer).toBe(false);
+  });
 });
