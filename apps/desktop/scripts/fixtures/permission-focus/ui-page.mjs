@@ -6,8 +6,6 @@ export default {
   viewport: { width: 1280, height: 760 },
   real: 'SessionItem, SessionCard, CardMasonry, SessionEntryList plain-session branch, pointer focus handoff, PermissionPrompt and keyboard ownership guard; official mountPage themes and MemoryRouter',
   notCovered: 'Synthetic navigation shell, already-open rail panel and synthetic permission responses; not full App, CCAgentSessionView, SplitGroup ownership predicate, RailPanels lifecycle/portal, ProjectsSection, automation-group branch, group-chat shortcuts, Windows or independent sidebar window. Import graph reachability is not rendered coverage. WorktreeBadge and host data modules listed in stubs are replaced.',
-  // build.mjs records actual matched replacements in manifest.replaced. Keep this
-  // explicit: loaded dependencies and declared-but-unused stubs are not UI coverage.
   stubs: {
     'src/renderer/contexts/AuthContext':
       'export const useAuth=()=>({dataOwnerId:"synthetic",isAuthenticated:true});export const useOptionalAuthDeviceId=()=>null;export const useOptionalAuthUser=()=>null;export const useOptionalDataOwnerGeneration=()=>0;',
@@ -16,7 +14,7 @@ export default {
     'src/renderer/features/scheduler/lib/scheduleSessionBinding':
       'const empty=[];export const useSessionBoundSchedules=()=>empty;export const scheduleFocusPath=()=>"/";',
     'src/renderer/features/scheduler/lib/scheduleSidebarIndexRuns':
-      'export const loadScheduleSidebarIndexRuns=async()=>[];export const findLatestSidebarIndexRunForSession=()=>undefined;',
+      'export const loadScheduleSidebarIndexRuns=async()=>[];export const loadScheduleSidebarIndexSnapshot=async()=>({runs:[],inflightRunIds:[],inflightPolicies:[]});export const findLatestSidebarIndexRunForSession=()=>undefined;',
     'src/renderer/components/sidebar/WorktreeBadge': 'export const WorktreeBadge=()=>null;',
     'src/renderer/contexts/WorktreeContext':
       'const noop=()=>{};export const useWorktreeForSession=()=>null;export const useReportWorktreeLiveness=()=>noop;export const useObservedWorktreeForSession=()=>null;export const useRefreshObservedWorktree=()=>noop;',
@@ -43,7 +41,6 @@ export default {
     const entries = page.locator('[data-fixture-entries]');
     const rows = entries.locator('[data-sidebar-session-row][data-session-id]');
     assert.equal(await rows.count(), 6);
-    // Measure rendered card positions, not configured widths or a copied column algorithm.
     const measure = () => entries.evaluate((node) => {
       const items = [...node.querySelectorAll('[data-sidebar-session-row][data-session-id]')];
       const rects = items.map((item) => item.getBoundingClientRect());
@@ -82,7 +79,6 @@ export default {
       assert.notEqual(beforeHighlight, otherHighlight, 'Files A keeps its visible selection highlight');
     }
     await ui.capture(`initial-w${dimensions.contentWidth}-cols${dimensions.columns}`);
-    // Click the real row/card; never blur/focus programmatically or click chat afterwards.
     await row.click({ position: { x: 16, y: 12 } });
     await page.waitForFunction((id) =>
       document.querySelector('[data-fixture-route]')?.textContent === `/cc-agent/${id}`

@@ -13,13 +13,19 @@ import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/
 
 const log = createLogger('workerProjectionStore');
 
+export interface WorkerBotIdentity {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+}
+
 export interface WorkerInfo {
   workerId: string;
   sessionId: string;
   role: string;
-  /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)；providerId 指出是哪一个引擎。 */
+  bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
-  /** Current provider identity; absent when the task host cannot supply it. */
   providerId?: string;
   modelGroupRouteName?: string;
   model: string;
@@ -28,18 +34,14 @@ export interface WorkerInfo {
   status: OrcaWorkerStatus;
   focused: boolean;
   idleSince: string | null;
-  /** Worker 的 Agent 在另一台电脑或分享上运行(远程供应商)；Agent 在任务所在电脑时无此字段。 */
   agentDeviceId?: string;
-  /** 在同账号另一台电脑运行的 Worker；本机 Worker 无此字段。 */
   executionDevice?: WorkerExecutionDevice;
 }
 
 export interface WorkerExecutionDevice {
   deviceId: string;
-  /** 运行设备上的真实任务 id；sessionId 是本机不跑 Agent 的代理任务。 */
   remoteSessionId: string;
   deviceName: string | null;
-  /** false = 暂时无法获取状态；null = 尚未探测。 */
   reachable: boolean | null;
   workingDir: string | null;
 }
@@ -61,7 +63,6 @@ function mapExecutionDevice(raw: unknown): WorkerExecutionDevice | undefined {
 
 export interface WorkersSnapshot {
   workers: WorkerInfo[];
-  /** Device that supplied these workers, even if a Worker runs elsewhere. */
   leadDeviceId?: string;
   softLimit: number;
   hardLimit: number;
@@ -188,14 +189,30 @@ function getEntry(leadSessionId: string): LeadEntry {
   return entry;
 }
 
+function mapWorkerBot(raw: unknown): WorkerBotIdentity | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || !value.name) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    avatar: typeof value.avatar === 'string' ? value.avatar : '🤖',
+    avatarColor: typeof value.avatarColor === 'string' ? value.avatarColor : 'violet',
+  };
+}
+
 function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
+  const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
+    ...(bot ? { bot } : {}),
     agent:
       model?.agentKind === 'codex' ? 'codex'
         : model?.agentKind === 'pi' ? 'pi'
@@ -566,7 +583,6 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
       entry.queuedRefresh.resolve(failedWorkersResult(leadSessionId, entry));
       entry.queuedRefresh = null;
     }
-    // 无人持有后快照不再刷新;按持有范围派生的整表视图(listRetainedWorkerProjections)要随之收敛。
     emitGlobal();
   };
 }
@@ -643,11 +659,6 @@ export function getAllWorkerProjectionVersion(): number {
   return globalVersion;
 }
 
-/**
- * 当前有人持有的 Lead 投影。无人持有的条目不再订阅 Worker 变化(如协同已结束、Lead 已
- * 不在任何列表里),快照可能过期,不能作为跨 Lead 派生的依据。变化随
- * subscribeAllWorkerProjections / getAllWorkerProjectionVersion 广播。
- */
 export function listRetainedWorkerProjections(): Array<readonly [string, WorkersSnapshot]> {
   const result: Array<readonly [string, WorkersSnapshot]> = [];
   for (const [leadSessionId, entry] of entries) {

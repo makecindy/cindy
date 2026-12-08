@@ -18,15 +18,12 @@ import { standbyGuestFenceState } from './providerShareAvailabilityGuests.js';
 const log = createLogger('provider-share:delegated-access');
 const LEASE_MS = 30 * 60_000;
 const MAX_LEASES = 512;
-/** Keep at least 75% of executor lease capacity available for primary tasks across owner restarts and multiple issuers. */
 const MAX_STANDBY_ONLY_LEASES = 128;
-/** A completed turn can report its counters just after its execution lease expires. */
 const RECEIPT_GRACE_MS = 5 * 60_000;
 const MAX_RECEIPT_AUTHORITIES = 20_000;
 const MAX_BLOCKED_PEERS = 20_000;
 const MAX_DENIAL_HISTORY = 2_048;
 
-/** Diagnostic reason a delegated guest peer was refused on this executor (logs only, never sent over the wire). */
 export type DelegatedProviderShareGuestDenial =
   | 'delegation-blocked'
   | 'delegation-expired'
@@ -45,9 +42,7 @@ type Lease = { ownerScope: string; ownerDeviceId: string; access: Access; model:
   standby?: NonNullable<Delegate['standby']> & { providerEpoch: string; controlEpoch: number; token: string; proofId: string };
   standbySource?: { sessionId: string; token: string; agentKind: StandbyAdmit['agentKind']; receiptGeneration: string } };
 type ReceiptAuthority = Pick<Lease, 'ownerScope' | 'ownerDeviceId' | 'generation' | 'availability' | 'wallUntil' | 'monoUntil' | 'standbySource'>;
-/** One guest peer may have concurrent tasks with different approved models. */
 const leases = new Map<string, Map<string, Lease>>();
-/** Accounting only: never consulted by guest admission, model access, or run lifetime. */
 const receiptOnlyAuthorities = new Map<string, ReceiptAuthority>();
 const pending = new Map<string, { mark: symbol; generation: string; ownerDeviceId: string;
   cleanupEpoch: number; standbyOnly?: true }>();
@@ -69,8 +64,6 @@ function notePeerDenial(peer: string, ownerScope: string, reason: 'expired' | 'r
 function retainReceiptAuthority(peer: string, sessionId: string, lease: Lease,
   wall = Date.now(), mono = performance.now()): void {
   if (lease.ownerScope !== providerShareOwnerKey()) return;
-  // A stopped run may still deliver the done event for a turn it already used.
-  // Its accounting window starts when execution stops, never after the lease deadline.
   const wallUntil = Math.min(lease.wallUntil, wall) + RECEIPT_GRACE_MS;
   const monoUntil = Math.min(lease.monoUntil, mono) + RECEIPT_GRACE_MS;
   if (wallUntil <= wall || monoUntil <= mono) return;
@@ -142,7 +135,6 @@ function executorProof(peer: string, linkedShareAgentNet?: boolean) {
   return linkedShareAgentNet ? linkedProviderShareExecutorProof(input) : agentNetProviderExecutorProof(input);
 }
 
-/** A standby task is authorized by a previously confirmed scoped grant on this executor. */
 function standbyAnchor(peer: string, sessionId: string): Lease | null {
   const lease = leases.get(peer)?.get(sessionId);
   if (!lease?.standby || lease.standbySource || guestBlocked(peer) || standbyFenceBlocked(peer)
@@ -157,8 +149,6 @@ function standbyAnchor(peer: string, sessionId: string): Lease | null {
 
 async function withStandbyLoad<T>(readRunning: () => Promise<ReadonlyMap<string, number> | null>,
   use: (running: ReadonlyMap<string, number> | null) => T): Promise<T> {
-  // The host includes turns that have claimed capacity, even if native send
-  // has not started yet. Re-read when such a claim raced the load snapshot.
   for (let attempt = 0; attempt < 3; attempt++) {
     const generation = standbyRunningGeneration;
     const running = await readRunning();
@@ -270,7 +260,6 @@ function standbyOnlyLeaseCount(excludeKey?: string): number {
   return keys.size;
 }
 
-/** A grant only comes from a same-account, authenticated device-link peer; runHost checks that before calling. */
 export async function applyProviderShareDelegation(ownerDeviceId: string, request: Delegate,
   check: typeof checkProviderShareDelegation = checkProviderShareDelegation, availability = false): Promise<boolean> {
   const grantRejection = (
@@ -384,8 +373,6 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     if (providerShareOwnerKey() !== scope) {
       throw grantRejection('REMOTE_AGENT_INVALID', 'owner_scope_changed', 'delegation owner account changed');
     }
-    // Revalidate after the network round trip; a settings/account change cannot
-    // turn an old response into a fresh local guest permission.
     const currentSettings = readDeviceLinkSettings();
     if (!currentSettings.remoteControlEnabled || currentSettings.revokedControllers?.includes(ownerDeviceId)
       || !isRemoteProviderInvocationAllowed(request.providerId)) {
@@ -408,9 +395,6 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
       }
     };
     if (request.fastPolicy) {
-      // The existing delegation check authenticates O once. Do not issue another
-      // cloud check just to synchronize a speed preference during grant/renewal.
-      // Bind the verified task, never any task name supplied by G.
       try {
         await groupFastPolicyStore.receive(ownerDeviceId, { ...request.fastPolicy,
           binding: { sessionId: request.sessionId } }, getDeviceId(), assertCurrent,
@@ -446,10 +430,7 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     const sameStandby = standby && original && previous.model === request.model && previous.access.providerId === request.providerId
       && original.agentKind === standby.agentKind && original.limit === standby.limit && original.providerEpoch === standby.providerEpoch
       && original.controlEpoch === standby.controlEpoch && original.proofId === standby.proofId && original.only === standby.only;
-    // Only the server-confirmed issuer may supply this delegated task's group
-    // policy. Neither M's local default nor G's self-binding can replace O.
     groupFastPolicyStore.requireOrigin(hostSessionIdFor(peer, request.sessionId), ownerDeviceId);
-    // A fresh task lease supersedes any accounting-only authority for this task.
     receiptOnlyAuthorities.delete(key);
     next.set(request.sessionId, {
       ownerScope: scope, ownerDeviceId,
@@ -478,7 +459,6 @@ function guestBlocked(peer: string): boolean {
   return false;
 }
 
-/** Periodic server recheck catches share revocation even if O restarted and lost its in-memory routing state. */
 export function delegatedProviderShareLeases(): Array<{ peer: string; sessionId: string; lease: Lease }> {
   prune();
   return [...leases].flatMap(([peer, tasks]) => [...tasks].map(([sessionId, lease]) => ({ peer, sessionId, lease })));
@@ -506,7 +486,6 @@ export function delegatedProviderShareGuestAccess(controller: string): Access | 
   return null;
 }
 
-/** Diagnostic reason a delegated guest peer was refused on this executor, or null when admitted or unknown. */
 export function delegatedProviderShareGuestDenial(controller: string): DelegatedProviderShareGuestDenial | null {
   const peer = parseProviderSharePeer(controller);
   if (!peer || peer.role !== 'guest') return null;
@@ -535,7 +514,6 @@ export function delegatedProviderShareGuestDenial(controller: string): Delegated
   return null;
 }
 
-/** A live signed Agent Net route makes a legacy standby lookup unnecessary, unless this executor holds a persisted legacy standby fence for the guest. */
 export function locallyProvenProviderShareDelegation(controller: string): boolean {
   if (guestBlocked(controller)) return false;
   if (standbyGuestFenceState(controller) !== 'none') return false;
@@ -554,7 +532,6 @@ export function locallyProvenProviderShareDelegation(controller: string): boolea
   });
 }
 
-/** A delegated provider belongs to one task, even when the same guest uses another local provider concurrently. */
 export function delegatedProviderShareTaskAccess(controller: string, sessionId: string): Access | null {
   return validTask(controller, sessionId)?.access ?? null;
 }
@@ -576,8 +553,6 @@ export function delegatedProviderShareOwnerDevice(controller: string, sessionId:
 
 export function delegatedProviderShareReceiptAuthority(controller: string, sessionId: string):
   { ownerDeviceId: string; generation: string; availability?: true; receiptSessionId?: string } | null {
-  // Accounting a finished turn is independent of whether another turn could
-  // start now; prune still enforces expiry and the current account scope.
   prune();
   const lease = leases.get(controller)?.get(sessionId);
   if (lease) return { ownerDeviceId: lease.ownerDeviceId, generation: lease.standbySource?.receiptGeneration ?? lease.generation,
@@ -589,7 +564,6 @@ export function delegatedProviderShareReceiptAuthority(controller: string, sessi
     ...(expired.standbySource ? { receiptSessionId: expired.standbySource.sessionId } : {}) } : null;
 }
 
-/** An authenticated O's deletion invalidates every old task for exactly this direct guest. */
 export function revokeDelegatedProviderShareGuest(ownerDeviceId: string, peer: string,
   forgetEpoch: number, confirmedOwnership = false): boolean {
   if (!isProviderSharePeer(peer)) throw new Error('REMOTE_AGENT_INVALID');
@@ -597,8 +571,6 @@ export function revokeDelegatedProviderShareGuest(ownerDeviceId: string, peer: s
   let matched = false;
   const tasks = leases.get(peer);
   const prefix = `[${JSON.stringify(peer)},`;
-  // A new server-checked grant can be installed before runHost has persisted
-  // its higher epoch in the guest index. Never erase that newer task.
   if ([...(tasks?.values() ?? [])].some((lease) => lease.ownerDeviceId === ownerDeviceId
     && lease.ownerScope === scope && lease.cleanupEpoch > forgetEpoch)
     || [...pending].some(([key, grant]) => key.startsWith(prefix)

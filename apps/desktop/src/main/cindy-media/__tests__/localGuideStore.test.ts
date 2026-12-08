@@ -10,8 +10,6 @@ const guide: MediaInvocationGuide = { schemaVersion: 1, guideId: 'private', revi
   response: { mode: 'sync', media: [{ path: ['image'], encoding: 'base64', kind: 'image' }] },
   instructions: 'Send prompt.', exampleBody: { prompt: 'cat' }, inputSchema: { type: 'object', required: ['prompt'], properties: { prompt: { type: 'string' } } },
 }] };
-// Unit with isolated disk: reads never create defaults; failed/stale writes retain
-// the prior Guide and identities cannot cross owner, runtime or endpoint scopes.
 describe('local media Guides', () => {
   let folder: string;
   beforeEach(() => { folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-guides-')); });
@@ -25,8 +23,6 @@ describe('local media Guides', () => {
     expect(store.read(target, 'endpoint-1')).toEqual(saved);
     expect(saved.guide.revision).not.toBe('draft');
   });
-  // Real disk boundary: source examples may contain credentials. Neither first
-  // saves nor replacements may persist anything beyond the declared source kind.
   it.each(['documentation', 'curl', 'prompt'] as const)('persists only the %s evidence kind on create and update', kind => {
     const file = path.join(folder, 'guides.json');
     const store = createLocalGuideStore(() => file);

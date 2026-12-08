@@ -61,7 +61,9 @@
     "all": "全員",
     "allHint": "人のみ",
     "label": "仲間をメンション",
-    "avatarHint": "この仲間を下書きの末尾にメンションします。",
+    "memberAction": "@ {{name}}",
+    "copyName": "名前をコピー",
+    "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
     "allBotsHint": "仲間のみ"
@@ -489,6 +491,9 @@
     "hintMany_one": "{{count}} 件のスレッドに新しい返信",
     "hintMany_other": "{{count}} 件のスレッドに新しい返信",
     "syncingHistory": "以前のスレッドを読み込み中…",
+    "loadMore": "さらにスレッドを読み込む",
+    "loadingMore": "スレッドを読み込み中…",
+    "loadFailed": "読み込みに失敗しました。再試行",
     "rootKind": {
       "task": "タスク",
       "image": "画像",

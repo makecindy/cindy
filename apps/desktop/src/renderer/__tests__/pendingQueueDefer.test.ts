@@ -1,16 +1,3 @@
-/**
- * pendingQueueDefer.test.ts
- * ---------------------------------------------------------------------------
- * Renderer-side contract for queued input after queue/steer moved to main.
- *
- * The old tests asserted reducer-owned drain behavior in the renderer. That was
- * the architectural bug: renderer only sees a local UI slice, while one user
- * input crosses queue projection, visible bubble, SQLite persistence and the
- * maker-core accepted boundary. These tests now pin the renderer as a thin
- * intent/projection facade. Transaction behavior lives in
- * `agent-input-coordinator.test.ts`.
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -86,6 +73,9 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
+import { buildRenderItems } from '../components/chat/MessageStream';
+import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
 
 const MODEL = 'claude-opus-4-7';
 const EFFORT = 'medium';
@@ -94,6 +84,7 @@ const WD = 'C:\\workspace';
 
 let projectionHandler: ((projection: AgentInputProjection) => void) | null = null;
 let messageCreatedHandler: ((payload: unknown) => void) | null = null;
+let messageDeletedHandler: ((payload: unknown) => void) | null = null;
 let remoteInvoke = vi.fn();
 
 const legacySend = vi.fn(async () => {});
@@ -197,6 +188,7 @@ function queued(clientId: string, text: string): QueuedMessage {
 function installElectronBridge(): void {
   projectionHandler = null;
   messageCreatedHandler = null;
+  messageDeletedHandler = null;
   remoteInvoke = vi.fn().mockResolvedValue(undefined);
   const w = (globalThis as unknown as { window?: Record<string, unknown> });
   if (!w.window) w.window = {};
@@ -220,6 +212,10 @@ function installElectronBridge(): void {
     },
     localDb: {
       messages: {
+        onDeleted: vi.fn((cb: (payload: unknown) => void) => {
+          messageDeletedHandler = cb;
+          return vi.fn();
+        }),
         onCreated: vi.fn((cb: (payload: unknown) => void) => {
           messageCreatedHandler = cb;
           return vi.fn();
@@ -257,6 +253,62 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
+  it('shows the reclaimed image row after deletion and resumes it only once', async () => {
+    const sid = 'reclaimed-steer-render-projection';
+    makerChatStore.initGlobalListeners();
+    const item = queued('image-steer', 'retain the picture');
+    item.files = [{ id: 'image-file', name: 'fixture.png', path: `${WD}\\fixture.png`, ext: '.png', size: 1, category: 'image', mimeType: 'image/png' }];
+    item.chatMessage.images = [{ url: 'cindy-media://fixture-image', mimeType: 'image/png', originalName: 'fixture.png' }];
+    let running = true;
+    let uuid = '';
+    let releaseDeletion!: () => void;
+    const deletion = new Promise<void>(resolve => { releaseDeletion = resolve; });
+    const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'fixture', dispatched: true }));
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: send,
+      steerToAgent: async (_id, _message, opts) => { uuid = opts.messageUuid!; },
+      abortSession: async () => {},
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'fixture-session',
+      touchUserSend: vi.fn(async () => {}) as never,
+      createUserMessage: vi.fn(async (_id, row) => {
+        messageCreatedHandler?.({ sessionId: sid, message: { ...row, id: 'row-image', sessionId: sid, createdAt: item.chatMessage.createdAt } });
+        return {} as never;
+      }),
+      emitProjection: p => projectionHandler?.(p),
+      rewindPersistedUserMessageAfterClear: async (_id, clientId) => {
+        await deletion;
+        messageDeletedHandler?.({ sessionId: sid, clientId, clientIds: [clientId] });
+      },
+    });
+    const rendered = () => {
+      const s = makerChatStore.getSnapshot(sid);
+      return appendPendingQueueItems(buildRenderItems(s.messages).items, s.pendingQueue.map(q => q.chatMessage), s.messages);
+    };
+    await coordinator.steer(sid, item);
+    expect(makerChatStore.getSnapshot(sid).messages.map(m => m.clientId)).toContain(item.clientId);
+    coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    coordinator.reclaimDiscardedSteers(sid, [uuid]);
+    await expect.poll(() => coordinator.getProjection(sid).queueAbortPending).toBe(false);
+    expect(coordinator.getProjection(sid).pendingQueue).toHaveLength(1);
+    releaseDeletion();
+    await expect.poll(() => rendered().filter(row => row.type === 'message' && row.pending).length).toBe(1);
+    const row = rendered().find(row => row.type === 'message' && row.pending);
+    expect(row?.type === 'message' && row.message.images).toEqual(item.chatMessage.images);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    coordinator.reclaimDiscardedSteers(sid, [uuid]);
+    running = false;
+    coordinator.resume(sid);
+    coordinator.resume(sid);
+    await expect.poll(() => send.mock.calls.length).toBe(1);
+    await expect.poll(() => coordinator.getProjection(sid).pendingQueue.length).toBe(0);
+    expect(send.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+      content: expect.arrayContaining([expect.objectContaining({ type: 'image', path: item.files[0]!.path })]),
+    }));
+  });
+
   it('sends a prepared enqueue intent and mirrors the returned projection', async () => {
     const sid = `enqueue-${Math.random().toString(36).slice(2, 8)}`;
     const file = {
@@ -377,16 +429,12 @@ describe('renderer input queue facade', () => {
     expect(snap.queueInteractionLocks).toEqual(['drag']);
     expect(snap.queueEditLocks).toEqual(['q-1']);
     expect(snap.queueAbortPending).toBe(true);
-    // Queue menus subscribe to the lightweight view, not the full message store.
-    // The full-state assertions alone cannot catch missing lock/stop projection.
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
       queueEditLocks: ['q-1'], queueInteractionLocks: ['drag'], queueAbortPending: true,
     });
     expect(snap.error).toBe('paused');
     expect(snap.errorRetryText).toBe('from main');
 
-    // 旧被控端 projection 缺省新字段时回落 null，不能把前一轮 in-flight
-    // Continue 标记永久留在 renderer。
     projectionHandler?.(projection(sid));
     expect(makerChatStore.getSnapshot(sid).continuationInFlightClientId).toBeNull();
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
@@ -1180,7 +1228,7 @@ describe('renderer input queue facade', () => {
       { touchUserSend: true },
     );
     expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
-    expect(input.resume).toHaveBeenCalledWith(sid);
+    expect(input.resume).toHaveBeenCalledWith(sid, { resumeExecution: true });
     expect(input.retryLastError).toHaveBeenCalledWith(sid);
     expect(input.clearError).toHaveBeenCalledWith(sid);
     expect(legacySend).not.toHaveBeenCalled();
@@ -1188,9 +1236,6 @@ describe('renderer input queue facade', () => {
   });
 
   it('settles a materialized composer steer as handled so the composer draft clears', async () => {
-    // review #939 第五轮:投递结果不确定时 coordinator 把 composer 插话物化进
-    // 暂停队列;steer IPC 返回 false 但文本已由队列行接管,steerMessage 必须
-    // 按"已处置"返回 true,否则草稿保留 + 暂停行并存,再发送会双份消费。
     const sid = `steer-materialized-${Math.random().toString(36).slice(2, 8)}`;
     input.steer.mockResolvedValueOnce(false);
     input.getProjection.mockImplementationOnce(async (sessionId: string) => {
@@ -1220,7 +1265,6 @@ describe('renderer input queue facade', () => {
 });
 
 describe('annotation burn-in in the renderer send / queue-edit paths', () => {
-  /** 最近一次物化调用的选项(mock 签名只声明了 files,这里按真实签名取第三参)。 */
   function materializeOptions(): Record<string, unknown> | undefined {
     const call = annotationBurnInMocks.materialize.mock.calls.at(-1) as unknown as
       | [unknown, unknown, Record<string, unknown> | undefined]
@@ -1260,7 +1304,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       cacheUrlShared: true,
     };
     item.chatMessage.retryFiles = [retryFile];
-    // 队列编辑草稿里的可编辑态(queueMessageToComposerEditDraft 的产物形态)。
     const editableFile: AttachedFile = {
       ...item.files[0],
       path: sourceUrl,
@@ -1292,7 +1335,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
 
     expect(saved).toBe(true);
     const [materializeInput] = annotationBurnInMocks.materialize.mock.calls.at(-1) ?? [];
-    // 交给物化的是队列里的烧录附件本身(retryFile,含所有权标记与元数据),不再重烧。
     expect(materializeInput?.[0]).toBe(retryFile);
     const replacement = input.updateContent.mock.calls.at(-1)?.[2] as unknown as QueuedMessage;
     expect(replacement.files?.[0]).toMatchObject({

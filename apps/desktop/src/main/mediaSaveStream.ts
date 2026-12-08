@@ -4,16 +4,11 @@ import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-/** Platform fetch ports retain Chromium proxy handling and remote source authorization. */
 export interface MediaSaveStreamPorts {
   fetchHttp(url: string, signal: AbortSignal): Promise<Response>;
   fetchRemote(url: string, signal: AbortSignal): Promise<Response>;
 }
 
-/** Export only to a native-dialog-selected destination, publishing after complete transfer.
- * Staging beside the destination keeps rename on one filesystem. A failed transfer never
- * truncates or deletes the user's old target, and rename replaces a target link, not its referent.
- */
 export async function saveMediaStream(
   source: { kind: 'http' | 'remote-media'; url: string },
   destination: string,
@@ -23,22 +18,15 @@ export async function saveMediaStream(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const progress = () => {
     clearTimeout(timer);
-    // Bound inactivity, not total duration: large, progressing downloads may take minutes.
     timer = setTimeout(() => controller.abort(), 30_000);
     timer.unref?.();
   };
   let staging: string | undefined;
   let response: Response | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  // Cancel the Web reader too: a pending read in an async iterator must settle
-  // before Node's pipeline can finish tearing down its source.
   const cancelBody = () => { void reader?.cancel(controller.signal.reason).catch(() => undefined); };
   try {
-    // Fail an unwritable/missing destination directory before starting the download.
     staging = await fs.mkdtemp(path.join(path.dirname(destination), '.cindy-save-'));
-    // HTTP may stall awaiting headers. Remote sources can first materialize a
-    // large SSH/cache file under their existing per-chunk/RPC timeouts; do not
-    // turn that healthy preparation into a total 30-second download deadline.
     if (source.kind === 'http') progress();
     response = await (source.kind === 'http' ? ports.fetchHttp : ports.fetchRemote)(
       source.url, controller.signal,

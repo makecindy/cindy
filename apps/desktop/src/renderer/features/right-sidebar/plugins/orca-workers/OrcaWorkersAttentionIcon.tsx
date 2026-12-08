@@ -2,7 +2,10 @@ import { UsersRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
+import {
+  useWorkerProjection,
+  type WorkerInfo,
+} from '@/features/cc-agent/hooks/workerProjectionStore';
 import { useWorkerAttentionSnapshot } from '@/features/cc-agent/lib/workerAttentionStore';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
@@ -11,11 +14,6 @@ import {
   useOrcaWorkerTaskAttentionKinds,
 } from '@/features/cc-agent/lib/orcaWorkerTaskAttention';
 
-/**
- * 多个 Worker 时取最高一档:出错(红)> 等待确认(蓝)> 完成未读(绿)。
- * 出错跟随任务 attention，等待确认同时读取 Worker 未处理交互,tab 激活时同样显示(与侧栏 Lead 行同口径);
- * 完成未读沿用原语义,tab 激活即视为看到。
- */
 export function resolveOrcaWorkersTabTone({
   urgentKind,
   hasDoneAttention,
@@ -35,34 +33,39 @@ export function getOrcaWorkersAttentionLabelKey(tone: AttentionKind): string {
   return 'orca.rolePill.unread';
 }
 
-export function useOrcaWorkersAttentionTone(
+function useOrcaWorkersUrgentKind(
   sessionId: string | null,
-  active: boolean,
-  { includeUnacknowledgedDone = false }: { includeUnacknowledgedDone?: boolean } = {},
-): AttentionKind | null {
-  const attention = useWorkerAttentionSnapshot();
-  const projection = useWorkerProjection(sessionId ?? '');
+  workers: readonly WorkerInfo[],
+): 'error' | 'awaiting' | undefined {
   const taskAttention = useOrcaWorkerTaskAttentionKinds(
-    sessionId ? localOrcaWorkerSessionIds(projection.workers, sessionId) : [],
+    sessionId ? localOrcaWorkerSessionIds(workers, sessionId) : [],
   );
   const hasRemoteError = Boolean(
     sessionId &&
-      projection.workers.some(
+      workers.some(
         (worker) => !isLocalOrcaWorkerTask(worker, sessionId) && worker.status === 'error',
       ),
   );
-  const urgentKind =
-    hasRemoteError || [...taskAttention.values()].includes('error')
-      ? 'error'
-      : taskAttention.size > 0
-        ? 'awaiting'
-        : undefined;
+  if (hasRemoteError || [...taskAttention.values()].includes('error')) return 'error';
+  return taskAttention.size > 0 ? 'awaiting' : undefined;
+}
+
+export function useOrcaWorkersUrgentAttentionTone(
+  sessionId: string | null,
+): 'error' | 'awaiting' | null {
+  const projection = useWorkerProjection(sessionId ?? '');
+  return useOrcaWorkersUrgentKind(sessionId, projection.workers) ?? null;
+}
+
+export function useOrcaWorkersAttentionTone(
+  sessionId: string | null,
+  active: boolean,
+): AttentionKind | null {
+  const attention = useWorkerAttentionSnapshot();
+  const projection = useWorkerProjection(sessionId ?? '');
+  const urgentKind = useOrcaWorkersUrgentKind(sessionId, projection.workers);
   const hasDoneAttention = Boolean(
-    sessionId &&
-      projection.workers.some(
-        (worker) =>
-          attention.has(worker.workerId) || (includeUnacknowledgedDone && worker.status === 'done'),
-      ),
+    sessionId && projection.workers.some((worker) => attention.has(worker.workerId)),
   );
   return resolveOrcaWorkersTabTone({ urgentKind, hasDoneAttention, active });
 }

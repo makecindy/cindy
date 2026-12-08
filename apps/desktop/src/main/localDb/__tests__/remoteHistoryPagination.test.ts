@@ -33,7 +33,6 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 
-// Linux has no bundled sqlite-vec; keep the SQL fixture on every platform.
 const modes = [
   'sql-fixture',
   ...(['darwin', 'win32'].includes(process.platform) ? ['native-vec'] : []),
@@ -57,7 +56,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     INSERT INTO bot_profiles(id, hidden_at, status) VALUES ('visible', NULL, 'active'), ('zero', 0, 'active'),
       ('hidden', 1, 'active'), ('archived', NULL, 'archived');
   `);
-    // Hidden matches exceed both the FTS limit (50) and KNN over-fetch limit (250).
     const ids = [
       ...Array.from({ length: 300 }, (_, i) => `hidden-${i}`),
       'archived',
@@ -102,7 +100,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     state.client = {
       drizzle: drizzle(db),
       vecAvailable: true,
-      // Deterministic KNN fixture; all production joins, visibility filters and limits execute in SQLite.
       query: async (sql: string, params: unknown[] = []) =>
         db
           .prepare(mode === 'native-vec' ? sql : sql.replace('embedding MATCH ?', '? IS NOT NULL'))
@@ -123,8 +120,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     state.client = null;
   });
 
-  // Unit SQL fixture, #9801: remote directory visibility must precede LIMIT;
-  // the old source registry had no paginated teammate/relationship delivery.
   it('paginates source-owned teammate metadata before the final visibility projection', async () => {
     const execute = (args: Record<string, unknown>) => runDeviceLinkInvokeContext(
       { controllerDeviceId: 'owner', channel: 'local-db:history:query' },
@@ -174,8 +169,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     return projectRemoteSessionResult(channel, result);
   };
 
-  // Real SQLite + public tool cursor: byte budgeting must not skip same-ms
-  // records or truncate a large individual message. Unit, no artificial waits.
   it.each(['asc', 'desc'] as const)('pages complete UTF-8 messages without losing rowid ties (%s)', async (order) => {
     const ids = ['budget-z', 'budget-a', 'budget-m', 'budget-b'];
     const texts = ['中'.repeat(18000), '文'.repeat(18000), '大'.repeat(30000), 'last'];
@@ -225,8 +218,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect(ids).toEqual(['ordinary', 'visible', 'zero']);
   });
 
-  // r4411387401/r4411387386: real MCP entry must budget while reading, whereas
-  // fixed-page internal consumers keep their original complete hit count (unit/SQLite).
   it.each([0, 2])('continues tool search at the consumed candidate without hydrating the remaining page (radius=%s)', async (radius) => {
     setChatEmbeddingEnabled(false);
     const text = 'budgetneedle ' + '文'.repeat(18000);
@@ -269,9 +260,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect(internal.hasMore).toBe(false);
   });
 
-  // Regression: old-created, recently active chats were lost by workdir/creation
-  // filters; known ownership must include archived channels/topics without claiming
-  // unrelated legacy Telegram records. Unit: real readers + MCP/remote handler + SQLite.
   it('finds old active teammate conversations and keeps legacy source separate', async () => {
     db.exec(`
       UPDATE sessions SET created_at=1, updated_at=1000, status='archived' WHERE id='visible';
@@ -293,9 +281,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     expect((legacy as any).hits.map((hit: any) => hit.sessionId)).toEqual(['ordinary']);
   });
 
-  // #6779: local semantic-only hits were starved by 300 closer vectors from other
-  // teammates before the 250-candidate KNN limit. Exercise the production engine
-  // with both real SQLite joins and native vec0; no FTS hit can mask the failure.
   it.each([{ teammateId: 'visible' }, { source: 'telegram' }])(
     'filters local vector candidates before limiting: %j', async (filter) => {
       db.prepare("UPDATE sessions SET source='telegram' WHERE id='visible'").run();
@@ -309,7 +294,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     },
   );
 
-  // Activity cursor must use the same clock as ordering, including userSendAt and ties.
   it('paginates activity ties and preserves the existing scope intersection', async () => {
     db.exec(`
       UPDATE sessions SET created_at=1, updated_at=2, user_send_at=1000 WHERE id IN ('visible', 'zero');
@@ -356,7 +340,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       ordinary: 'ordinary',
       visible: 'visible',
       zero: 'visible',
-      // Listing preferences do not revoke the owner's exact-ID access.
       'hidden-0': 'background',
       archived: 'background',
       orphan: 'background',
@@ -379,7 +362,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       expect(pages.every((page) => page.poolSize === 3 && !page.poolCapped)).toBe(true);
       expect(pages[0].hits[0]).toMatchObject({ ftsRank: 1, vectorRank: skipVector ? null : 1 });
       expect(pages[0].vectorUsed).toBe(!skipVector);
-      // Removing inaccessible data leaves visible ranking and pagination unchanged.
       db.exec("DELETE FROM messages_fts WHERE message_id NOT IN ('ordinary', 'visible', 'zero')");
       const withoutHidden = await searchChatHistoryHybrid({ ...searchArgs, skipVector });
       expect(withoutHidden).toEqual(pages[0]);
@@ -438,8 +420,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       const mixedIds = ['ordinary', 'visible', ...ids];
       const visible = await invoke(mixedIds);
       expect(visible).toMatchObject({ ok: true, hits: [{ sessionId: 'ordinary' }], hasMore: true });
-      // Use identical requests before/after deletion, including the echoed scope.
-      // No response field may reveal whether inaccessible targets still exist.
       db.exec('SAVEPOINT inaccessible');
       try {
         for (const id of ids) db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
@@ -480,7 +460,6 @@ describe.each(modes)('%s remote history visibility', (mode) => {
   });
 
   it('does not expose an invisible-only workdir through empty-scope diagnostics', async () => {
-    // Host filesystem paths use the platform path implementation.
     const workdir = path.resolve('hidden-workdir');
     db.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'hidden-0'").run(workdir);
     const before = await invokeHistory('search_chat_history', { query: 'needle', workdir });

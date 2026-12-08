@@ -1,7 +1,5 @@
 import UIKit
 
-/// One Expo window/root, even when UIKit connects only the CarPlay scene at launch.
-/// Retaining the window (rather than its initial view) also retains OTA root replacements.
 @MainActor
 public enum CindyCarPlayBootstrap {
   public static var start: ((UIWindow) -> Void)?
@@ -27,7 +25,6 @@ public enum CindyCarPlayBootstrap {
     let holder = UIWindow(frame: .zero)
     window = holder
     start(holder)
-    // The detached window exists for Expo's update/root ownership only.
     holder.isHidden = true
   }
 

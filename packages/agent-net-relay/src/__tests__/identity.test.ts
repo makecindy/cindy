@@ -1,10 +1,3 @@
-/**
- * 生产入口：验签、配对与媒体加解密；结果是篡改/错钥拒绝，合法随机邀请码不被误拒。
- * 依据：V2 独立身份及端到端加密要求。旧 V1 / Rust 测试不覆盖控制面。
- * 最小输入：以 -/_ 开头的 32 字符邀请码（首次集成测试暴露）；被改动的一字节媒体。
- * tier：unit，无 socket、磁盘或计时等待。
- * 实测耗时：2026-11-07 unit workspace 约 0.9 秒。
- */
 import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { createHash, generateKeyPairSync } from 'node:crypto';
@@ -16,8 +9,6 @@ import { createAgentNetSharingAuth } from '../sharingAuth.js';
 import { generateIdentity, createRequestProof, createJoinRequest, verifyJoinRequest, approveJoin, issueCertificate, publicBytes, verifyCertificate, createDelegation, verifyDelegation } from '../identity.js';
 import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createTransportModeProof, verifyTransportModeProof } from '../client.js';
 
-// Unit: unlike an account access token, a private-relay identity card can be
-// used only with the named network/device signing key and a fresh request proof.
 it('verifies scoped sharing identities without accepting access tokens, another root or changed request bytes', async () => {
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const keys = createLocalJWKSet({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'unit-auth', alg: 'RS256' }] });
@@ -47,8 +38,6 @@ it('verifies scoped sharing identities without accepting access tokens, another 
     .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
 });
 
-// Unit: explicit card-only peer trust must preserve V1's realm-qualified guest
-// IDs. Same raw membership IDs from two issuers must not become one member.
 it('qualifies an allowed peer identity and display card while rejecting unknown issuers and a false region', async () => {
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 }), jwks = { keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'peer-unit', alg: 'RS256' }] };
   const issuer = 'https://global.example.test', peer = 'https://cn.example.test';
@@ -126,9 +115,6 @@ it('encrypts media for the recipient only and detects tampering', () => {
   expect(() => decryptMedia(recipient.transportPrivateKey, encrypted)).toThrow();
 });
 
-// Unit: sh-prod 15h logs showed ~10k closeCode=1006 from client-initiated closes (74% at 29m00s guest renewals)
-// because AgentNetUplink.close() called ws.terminate() directly instead of sending an RFC 6455 1000 Close frame.
-// Entry: AgentNetUplink.open() + uplink.close(); fake WebSocket + fake timers, no network I/O.
 it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on timeout, and terminates non-OPEN sockets directly', async () => {
   vi.useFakeTimers();
   try {
@@ -153,7 +139,6 @@ it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on ti
       return { uplink, ws };
     };
 
-    // Case 1: OPEN -> sends close(1000, 'client_close'); repeated close() stays idempotent; normal close clears fallback.
     const clean = await openUplink(WebSocket.OPEN);
     clean.uplink.close();
     clean.uplink.close();
@@ -165,7 +150,6 @@ it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on ti
     await vi.advanceTimersByTimeAsync(5_000);
     expect(clean.ws.terminate).not.toHaveBeenCalled();
 
-    // Case 2: OPEN peer hangs without replying to Close frame -> fallback terminate() fires after timeout.
     const hung = await openUplink(WebSocket.OPEN);
     hung.uplink.close();
     expect(hung.ws.close).toHaveBeenCalledWith(1000, 'client_close');
@@ -175,7 +159,6 @@ it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on ti
     await vi.advanceTimersByTimeAsync(1);
     expect(hung.ws.terminate).toHaveBeenCalledTimes(1);
 
-    // Case 3: non-OPEN -> terminates immediately without calling close().
     const connecting = await openUplink(WebSocket.CONNECTING);
     connecting.uplink.close();
     expect(connecting.ws.close).not.toHaveBeenCalled();
@@ -185,9 +168,6 @@ it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on ti
   }
 });
 
-// Unit: AgentNetClient.request() must preserve server-issued Retry-After deadlines on 429/503
-// (for both JSON and plain-text responses) so callers such as /sharing-origins sync do not retry early.
-// Entry: AgentNetClient.request(); minimal failing input: 429 response with Retry-After header; tier: unit.
 it('preserves Retry-After deadlines on AgentNetClientError for JSON and plain-text 429 responses', async () => {
   vi.useFakeTimers();
   try {
@@ -223,4 +203,70 @@ it('preserves Retry-After deadlines on AgentNetClientError for JSON and plain-te
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('immediately rejects expired, clock-rolled-back, wrong-root, or tampered delegations even after warm verification cache hits', async () => {
+  const { delegationPayload } = await import('@cindy/agent-net-protocol');
+  const { randomBytes } = await import('node:crypto');
+  const { signature, verifySignature } = await import('../identity.js');
+  const now = 1_770_000_000_000;
+  const root = generateIdentity('root-cache');
+  const otherRoot = generateIdentity('root-other');
+  const host = generateIdentity('host-cache');
+  const exec = generateIdentity('exec-cache');
+  const guest = generateIdentity('guest-cache');
+  const hostCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:u1', subject: 'u1', identity: host, role: 'owner', now: now + 5_000, lifetimeMs: 200_000,
+  });
+  const execCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:u1', subject: 'u1', identity: exec, role: 'member', now, lifetimeMs: 600_000,
+  });
+  const base = createDelegation(host, hostCert, {
+    kind: 'provider-share', resourceId: 'share-1', guest,
+    scope: { memberId: 'member-1', guestSubject: 'guest-sub', memberVersion: 1 }, now, lifetimeMs: 300_000,
+  });
+  const unsignedWithExec = { ...base, executors: [{ generation: 'gen-1', certificate: execCert, expiresAt: now + 180_000 }] };
+  const delegation = { ...unsignedWithExec, signature: signature(host.signingPrivateKey, delegationPayload(unsignedWithExec)) };
+
+  expect(verifyCertificate(root.signingKey, hostCert, now + 5_000)).toBe(true);
+  expect(verifyCertificate(root.signingKey, hostCert, now + 6_000)).toBe(true);
+  expect(verifyDelegation(root.signingKey, delegation, now + 5_000)).toBe(true);
+  expect(verifyDelegation(root.signingKey, delegation, now + 6_000)).toBe(true);
+
+  expect(verifyCertificate(root.signingKey, hostCert, hostCert.expiresAt)).toBe(false);
+  expect(verifyCertificate(root.signingKey, hostCert, hostCert.issuedAt - 30_001)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, hostCert.expiresAt)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, hostCert.issuedAt - 30_001)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, delegation.expiresAt)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, delegation.issuedAt - 30_001)).toBe(false);
+
+  expect(verifyDelegation(otherRoot.signingKey, delegation, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, { ...delegation, resourceId: 'share-2' }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    scope: { ...delegation.scope!, memberId: 'member-evil' },
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    executors: [{ ...delegation.executors[0], generation: 'gen-2' }],
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    executors: [{ ...delegation.executors[0], expiresAt: now + 180_001 }],
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    executors: [{ ...delegation.executors[0], certificate: { ...execCert, signingKey: otherRoot.signingKey } }],
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    issuerCertificate: { ...hostCert, deviceId: 'host-other' },
+  }, now + 5_000)).toBe(false);
+
+  const bogusSig = randomBytes(64).toString('base64url');
+  for (let i = 0; i < 300; i++) {
+    expect(verifySignature(randomBytes(32).toString('base64url'), 'forged-payload', bogusSig)).toBe(false);
+  }
+
+  expect(verifyDelegation(root.signingKey, delegation, now + 7_000)).toBe(true);
 });

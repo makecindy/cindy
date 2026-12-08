@@ -13,6 +13,7 @@ import {
   GROUP_DIALOGUE_KEY,
   persistDeviceGroupCollapsedKeys,
   persistDialogueGroupCollapsedKeys,
+  persistTaskInfoFields,
 } from '../../../src/renderer/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import {
   AUTOMATIONS_GROUP_KEY,
@@ -35,6 +36,7 @@ const sidebarSettingsSnapshot = {
 };
 const isList = ctx.case === 'list' || ctx.case === 'devices-list';
 const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list';
+const isRemoteRows = ctx.case === 'remote-rows';
 
 function seedSidebarStorage() {
   localStorage.setItem('sidebar.mainListMode', isList ? 'list' : 'text');
@@ -42,7 +44,6 @@ function seedSidebarStorage() {
   localStorage.setItem(GROUP_AUTOMATION_KEY, String(!isDevices));
   localStorage.setItem(GROUP_DEVICE_KEY, String(isDevices));
 
-  // Seed collapsed state for automations, dialogue, and Cindy Make groups before render.
   const scopeKey = isDevices ? 'local' : DIALOGUE_GROUP_ALL_KEY;
   persistDialogueGroupCollapsedKeys(
     new Set([
@@ -54,6 +55,7 @@ function seedSidebarStorage() {
     ]),
   );
   persistDeviceGroupCollapsedKeys(new Set(isDevices ? ['local', 'remote-collapsed'] : []));
+  if (isRemoteRows) persistTaskInfoFields(['time', 'project', 'remote']);
 }
 
 const now = Date.now();
@@ -134,7 +136,7 @@ const dialogueSessions = [
   }),
 ];
 
-const remoteSessions = isDevices
+const remoteSessions = isDevices || isRemoteRows
   ? [
       makeSession('remote-collapsed-done', '远端折叠设备任务', {
         deviceLinkDeviceId: 'remote-collapsed',
@@ -185,7 +187,7 @@ const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
   ],
 ]);
 
-const remoteDeviceIndex = isDevices
+const remoteDeviceIndex = isDevices || isRemoteRows
   ? new Map([
       ['remote-collapsed', { name: 'Studio', online: true }],
       ['remote-open', { name: 'Workstation', online: true }],

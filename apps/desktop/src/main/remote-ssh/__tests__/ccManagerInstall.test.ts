@@ -87,7 +87,6 @@ describe('Claude Code SSH startup probes', () => {
       const joined = second ?? ensureCcManagerInstalledOrInstall({ host });
       const results = Promise.allSettled([first, joined]);
       if (second) blockedProbe.reject(channelRefused());
-      // Leave the install pending while the rejected probe resumes.
       await Promise.resolve();
       installProbe.reject(installError);
 
@@ -118,7 +117,6 @@ describe('Claude Code SSH startup probes', () => {
     }
     expect(exec).toHaveBeenCalledTimes(4);
 
-    // A refused probe must not mark the manager as installed.
     if (refused) exec.mockResolvedValueOnce(readyAgent).mockResolvedValueOnce(readyManager);
     exec.mockResolvedValueOnce(result('OK\n')).mockResolvedValueOnce(result('ALIVE\n'));
     await expect(ensureCcManagerInstalledOrInstall({ host })).resolves.toBeUndefined();

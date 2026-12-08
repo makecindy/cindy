@@ -14,19 +14,16 @@ const CAPTURE_URL = 'cindy-desktop-capture://capture/index.html';
 const recordingSessions = new WeakSet<Session>();
 const windowLog = createLogger('desktop-capture:window');
 
-/** These data hosts must stay hidden. Keep native events separate from JS calls:
- * an Electron event callback's stack cannot identify the original native caller. */
 function traceCaptureWindow(win: BrowserWindow, mode: string): void {
+  const id = win.id;
   let remaining = 32;
   const record = (action: string, origin: 'lifecycle' | 'js-call' | 'native-event') => {
     if (remaining < 0) return;
     try {
       if (remaining-- === 0) {
-        windowLog.info('capture window diagnostic limit reached', { id: win.id, mode });
+        windowLog.info('capture window diagnostic limit reached', { id, mode });
         return;
       }
-      // Keep only function names and source basenames/positions, never raw paths,
-      // URL queries, error messages or method arguments. Bound both work and output.
       const stack = origin === 'js-call' ? (new Error().stack ?? '').split('\n').slice(1, 13).flatMap((line) => {
         const source = /(?:[/\\]|\()([\w.-]+\.(?:[cm]?js|tsx?)):(\d+):(\d+)\)?$/.exec(line);
         if (!source) return [];
@@ -38,11 +35,10 @@ function traceCaptureWindow(win: BrowserWindow, mode: string): void {
         visible: win.isVisible(), focused: win.isFocused(), minimized: win.isMinimized(),
         bounds: win.getBounds(), contentBounds: win.getContentBounds(),
       };
-      const details = { id: win.id, mode, action, origin, ...state, ...(stack ? { stack } : {}) };
+      const details = { id, mode, action, origin, ...state, ...(stack ? { stack } : {}) };
       if (origin === 'lifecycle') windowLog.info('capture window created', details);
       else windowLog.warn('capture window visibility activity', details);
     } catch {
-      // Diagnostics must never interfere with transport or window teardown.
     }
   };
   for (const method of ['show', 'showInactive', 'restore', 'focus'] as const) {
@@ -61,9 +57,6 @@ function traceCaptureWindow(win: BrowserWindow, mode: string): void {
   record('created', 'lifecycle');
 }
 
-/** Main owns one ephemeral capture process. Unlike a reusable UI tool window,
- * hiding is NOT a stop boundary: disposal must kill every media stream, including
- * ones that never registered a cooperative JS cleanup. No automatic restart. */
 export class DesktopCaptureWindow {
   private window: BrowserWindow | null = null;
   private ready: {
@@ -86,7 +79,14 @@ export class DesktopCaptureWindow {
   ) {}
 
   get contents() {
-    return this.window?.webContents ?? null;
+    const win = this.window;
+    if (!win || win.isDestroyed()) return null;
+    try {
+      const contents = win.webContents;
+      return contents && !contents.isDestroyed() ? contents : null;
+    } catch {
+      return null;
+    }
   }
 
   assertSender(event: IpcMainInvokeEvent): void {
@@ -153,14 +153,9 @@ export class DesktopCaptureWindow {
             : details.mediaTypes?.length === 0),
       );
     });
-    // The recording partition survives individual capture windows. Its immutable
-    // assets/download policy install once; media permission callbacks above bind
-    // to each new owner, so a previous process cannot retain its grant.
     const existingRecordingSession = this.mode === 'recording' && recordingSessions.has(ses);
     if (!existingRecordingSession) ses.on('will-download', (event) => event.preventDefault());
     if (!DESKTOP_CAPTURE_VITE_DEV_SERVER_URL && !existingRecordingSession) {
-      // Only packaged HTML/JS assets in this build's separate output directory.
-      // No main app pages, user files, remote URL proxy or percent-decoded paths.
       ses.protocol.handle('cindy-desktop-capture', async (request) => {
         const url = new URL(request.url);
         if (
@@ -231,23 +226,10 @@ export class DesktopCaptureWindow {
     traceCaptureWindow(win, this.mode);
     markCaptureWindowWebContents(win.webContents);
     if (this.mode === 'direct' || this.mode === 'files') {
-      // These data-only windows signal exclusively to already authorized peers.
-      // Without a capture permission Chromium publishes host candidates only as
-      // mDNS names. Those cannot resolve across routed LANs, and not at all when
-      // either OS withholds multicast (macOS Local Network privacy): the peer
-      // then never learns this address and the transfer leaves the LAN for TURN.
-      // A real address also lets a peer that may reach the LAN open the path
-      // when this app may only answer. Expose the default route's address
-      // without enumerating other interfaces, granting media permissions, or
-      // changing the SDP's ICE/DTLS credentials. The desktop window keeps
-      // Chromium's default: its capture permission already yields real addresses
-      // on every interface, which this policy would narrow to one.
       win.webContents.setWebRTCIPHandlingPolicy('default_public_and_private_interfaces');
     }
     const id = win.id;
     let stage: 'load-page' | 'register-renderer' = 'load-page';
-    // Use only local window IDs, fixed labels and monotonic timings. Electron's
-    // raw load and preload failures can contain URLs or local filenames.
     const progress = () => ({ id, stage, elapsedMs: Math.round(performance.now() - startedAt) });
     const failed = (reason: 'timeout' | 'load-error' | 'navigation' | 'redirect' | 'renderer-gone' | 'destroyed') => {
       if (this.window !== win) return;
@@ -272,6 +254,7 @@ export class DesktopCaptureWindow {
     });
     win.webContents.on('render-process-gone', () => failed('renderer-gone'));
     win.webContents.on('destroyed', () => failed('destroyed'));
+    win.once('closed', () => failed('destroyed'));
     if (fileTransfer) {
       win.webContents.once('did-finish-load', () => {
         if (this.window !== win) return;
@@ -297,15 +280,30 @@ export class DesktopCaptureWindow {
     });
   }
 
-  dispose(finishDataTraffic?: (contents: Electron.WebContents, destroy: () => void) => void): void {
+  dispose(beforeDestroy?: (contents: Electron.WebContents, destroy: () => void) => void): void {
     const win = this.window;
-    this.window = null; // Detach before destruction callbacks; never stop a replacement owner.
+    this.window = null;
     const pending = this.takePendingReady();
     pending?.reject(new Error('DESKTOP_VIDEO_STOPPED'));
     if (!win || win.isDestroyed()) return;
-    const destroy = () => { if (!win.isDestroyed()) win.destroy(); };
-    if (finishDataTraffic && !pending && (this.mode === 'files' || this.mode === 'direct')) {
-      finishDataTraffic(win.webContents, destroy);
-    } else destroy();
+    const destroy = () => {
+      try {
+        if (!win.isDestroyed()) win.destroy();
+      } catch {
+      }
+    };
+    if (beforeDestroy && !pending && this.mode !== 'recording') {
+      let contents: Electron.WebContents | null = null;
+      try {
+        contents = win.isDestroyed() ? null : win.webContents;
+      } catch {
+        contents = null;
+      }
+      if (contents && !contents.isDestroyed()) {
+        beforeDestroy(contents, destroy);
+        return;
+      }
+    }
+    destroy();
   }
 }

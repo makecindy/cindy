@@ -1,19 +1,8 @@
-// Cindy menu bar quota helper (macOS).
-//
-// Main (TypeScript) owns data, product wording and settings; it sends a complete view
-// model as newline-delimited JSON on stdin. This process owns the NSStatusItem, the panel
-// window and the SwiftUI pages, and reports user intent back on stdout.
-//
-// Built with `-parse-as-library` so SwiftUI state behaves normally (the top-level script
-// mode used by the Agent Island helper drops `@State` initial values).
-
 import AppKit
 import Charts
 import Combine
 import CoreText
 import SwiftUI
-
-// MARK: - Protocol
 
 struct MBSettings: Codable, Equatable {
   var enabled: Bool
@@ -25,6 +14,7 @@ struct MBSettings: Codable, Equatable {
   var privacy: Bool
   var scope: String
   var currency: String?
+  var routingScope: String?
 }
 
 struct MBCell: Decodable, Identifiable, Equatable {
@@ -37,13 +27,52 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let valueLabel: String?
   let level: String
   let fill: Double?
+  let cycleFill: Double?
   let reserve: Bool
-  let emphasized: Bool
-  /// A running task is drawing on this source; its liquid ripples. Optional for older main.
   let active: Bool?
   let when: String
   let whenLevel: String
+  let expiringPercent: Double?
+  let accountCount: Int?
+  let low: Bool?
+  let groupId: String?
   let accessibilityLabel: String
+
+  var drained: Bool { low == true && fill == 0 }
+}
+
+struct MBVerdict: Decodable, Equatable {
+  let text: String
+  let level: String
+  let detail: String?
+  let count: String?
+}
+
+struct MBGroupSummary: Decodable, Equatable {
+  let text: String
+  let when: String
+  let level: String
+}
+
+struct MBGroup: Decodable, Identifiable, Equatable {
+  let id: String
+  let logoSvg: String
+  let name: String
+  let fill: Double?
+  let cycleFill: Double?
+  let level: String?
+  let summary: MBGroupSummary?
+  let accessibilityLabel: String
+}
+
+struct MBAllModels: Decodable, Equatable {
+  let label: String
+}
+
+struct MBQuotaAlert: Decodable, Equatable {
+  let level: String
+  let badge: String
+  let detail: String
 }
 
 struct MBRing: Decodable, Equatable {
@@ -55,6 +84,7 @@ struct MBFact: Decodable, Equatable, Hashable {
   let label: String
   let value: String
   let sub: String
+  let detail: String?
 }
 
 struct MBAction: Decodable, Equatable {
@@ -77,6 +107,7 @@ protocol MBDetailContent {
   var legend: [MBLegend] { get }
   var sayPrimary: String { get }
   var saySecondary: String? { get }
+  var expiringPercent: Double? { get }
   var facts: [MBFact] { get }
 }
 
@@ -94,6 +125,7 @@ struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
 }
 
@@ -111,6 +143,7 @@ struct MBDetail: Decodable, Equatable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
   let groups: [MBDetailGroup]?
   let defaultGroupId: String?
@@ -138,16 +171,33 @@ struct MBModelUsage: Decodable, Equatable {
   let harness: String
   let money: Double
   let tokens: Double
+  let engineName: String?
+
+  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil) {
+    self.name = name
+    self.harness = harness
+    self.money = money
+    self.tokens = tokens
+    self.engineName = engineName
+  }
 }
 
-extension MBModelUsage {
-  /// The usage page's model list: valued models first, then models with tokens only. Plugin
-  /// engines record tokens without a value (and another currency's value is not converted), so a
-  /// value-only filter hid models the user did use; they show "—" in the value column instead.
-  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
-    Array(models.filter { $0.money > 0 || $0.tokens > 0 }
-      .sorted { $0.money != $1.money ? $0.money > $1.money : $0.tokens > $1.tokens }
-      .prefix(limit))
+struct MBUsageSlice: Decodable, Equatable {
+  let id: String
+  let name: String
+  let color: String
+}
+
+struct MBUsageBreakdown: Decodable, Equatable {
+  let slices: [MBUsageSlice]
+  let tokens: [[Double]]
+
+  func value(day: Int, slice: Int) -> Double {
+    tokens.indices.contains(day) && tokens[day].indices.contains(slice) ? tokens[day][slice] : 0
+  }
+
+  func total(slice: Int) -> Double {
+    tokens.indices.reduce(0) { $0 + value(day: $1, slice: slice) }
   }
 }
 
@@ -165,22 +215,104 @@ struct MBActivity: Decodable, Identifiable, Equatable {
   let lastActivityAtMs: Double
 }
 
+struct MBDevice: Decodable, Identifiable, Equatable {
+  let id: String
+  let name: String
+  let kind: String
+  let system: String
+  let online: Bool
+  let busy: Bool
+  let isSelf: Bool
+  let controlling: Bool
+  let lastSeenAtMs: Double?
+  let icon: String?
+
+  var symbol: String {
+    switch kind {
+    case "laptop": return "laptopcomputer"
+    case "phone": return "iphone"
+    case "tablet": return "ipad"
+    default: return "desktopcomputer"
+    }
+  }
+}
+
 struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
+  let acpEstimate: Double?
+  let acpMissingPrice: Bool?
+
+  init(money: [Double], paid: Double, tokens: [Double], acpEstimate: Double? = nil, acpMissingPrice: Bool? = nil) {
+    self.money = money
+    self.paid = paid
+    self.tokens = tokens
+    self.acpEstimate = acpEstimate
+    self.acpMissingPrice = acpMissingPrice
+  }
+
+  func usage(at index: Int, money showMoney: Bool) -> Double {
+    if showMoney && index == 4 { return acpEstimate ?? 0 }
+    let values = showMoney ? money : tokens
+    return values.indices.contains(index) ? values[index] : 0
+  }
+
+  func tokenAt(_ index: Int) -> Double { index < tokens.count ? tokens[index] : 0 }
+  var totalTokens: Double { tokens.reduce(0, +) }
+  var acpTokens: Double { tokenAt(4) }
+}
+
+func roundedSharePercents(_ values: [Double]) -> [Int] {
+  let clamped = values.map { max(0, $0.isFinite ? $0 : 0) }
+  let total = clamped.reduce(0, +)
+  guard total > 0 else { return Array(repeating: 0, count: clamped.count) }
+  let exact = clamped.map { $0 / total * 100 }
+  var floors = exact.map { Int($0.rounded(.down)) }
+  var remainder = max(0, 100 - floors.reduce(0, +))
+  let ranked = exact.enumerated().sorted { lhs, rhs in
+    let dl = lhs.element - Double(floors[lhs.offset])
+    let dr = rhs.element - Double(floors[rhs.offset])
+    if dl != dr { return dl > dr }
+    if lhs.element != rhs.element { return lhs.element > rhs.element }
+    return lhs.offset < rhs.offset
+  }
+  for item in ranked where remainder > 0 {
+    floors[item.offset] += 1
+    remainder -= 1
+  }
+  return floors
 }
 
 struct MBScopeData: Decodable, Equatable {
+  let monthLine: String?
   let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
+  let breakdowns: [String: [String: MBUsageBreakdown]]?
   let note: String
+  let devicesNote: String?
+}
+
+struct MBPlanCapacity: Decodable, Identifiable, Equatable {
+  let id: String
+  let sourceId: String
+  let name: String
+  let subtitle: String
+  let logoSvg: String
+  let color: String
+  let ready: Bool
+  let fullValue: Double
+  let remainingValue: Double
+  let valueLabel: String
+  let meta: String
+  let remainingFraction: Double
 }
 
 struct MBUsage: Decodable, Equatable {
   let days: [String]
   let scopes: [String: MBScopeData]
+  let plans: [MBPlanCapacity]?
 }
 
 struct MBManageRow: Decodable, Identifiable, Equatable {
@@ -192,12 +324,58 @@ struct MBManageRow: Decodable, Identifiable, Equatable {
   let hidden: Bool
 }
 
+struct MBExpiringItem: Decodable, Equatable, Identifiable {
+  let id: String
+  let cell: MBCell
+  let title: String
+  let subtitle: String?
+  let detailId: String
+  let detailGroupId: String?
+  let resetsAtMs: Double
+}
+
+struct MBRouteNode: Decodable, Equatable, Identifiable {
+  let id: String
+  let cell: MBCell
+  let title: String
+  let subtitle: String
+  let headlinePrimary: String
+  let headlineSecondary: String?
+  let headlineAlert: Bool
+  let headlineExpiringPercent: Double?
+  let headlineExpiringBadge: String?
+  let expiringItems: [MBExpiringItem]?
+  let quotaAlert: MBQuotaAlert?
+  let childIds: [String]
+  let detailId: String?
+  let detailGroupId: String?
+}
+
+struct MBRoutingScope: Decodable, Equatable, Identifiable {
+  let id: String
+  let label: String
+  let headlinePrimary: String
+  let headlineSecondary: String?
+  let headlineAlert: Bool
+  let headlineExpiringPercent: Double?
+  let headlineExpiringBadge: String?
+  let expiringItems: [MBExpiringItem]?
+  let quotaAlert: MBQuotaAlert?
+  let nodeIds: [String]
+}
+
+struct MBRouting: Decodable, Equatable {
+  let defaultScope: String
+  let scopes: [MBRoutingScope]
+  let nodes: [String: MBRouteNode]
+  let allModels: MBAllModels?
+}
+
 struct MBPanelDesign: Decodable, Equatable {
   let metrics: [String: Double]
   let colors: [String: [String]]
 }
 
-/// Defaults keep older preview fixtures readable; production values arrive from shared/quotaPanelDesign.ts.
 enum PanelDesign {
   static var current: MBPanelDesign?
   static func metric(_ name: String, _ fallback: CGFloat) -> CGFloat {
@@ -215,23 +393,31 @@ struct MBView: Decodable, Equatable {
   let attentionCount: Int?
   let activities: [MBActivity]?
   let remotelyControlled: Bool?
-  let remoteControllerNames: [String]?
+  let devices: [MBDevice]?
+  let deviceIcons: [String: String]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
-  /// The second line warns about sources running low; it gets the warning dot.
   let headlineAlert: Bool?
+  let providersLabel: String?
+  let expiringLabel: String?
+  let headlineExpiringPercent: Double?
+  let headlineExpiringBadge: String?
+  let headlineExpiringDetail: String?
+  let expiringItems: [MBExpiringItem]?
+  let quotaAlert: MBQuotaAlert?
   let sources: [MBCell]
+  let quotaVerdict: MBVerdict?
+  let sourceGroups: [MBGroup]?
+  let routing: MBRouting?
   let details: [String: MBDetail]
   let taskSummary: String
   let tasks: [MBTask]
   let usage: MBUsage
   let manage: [MBManageRow]
   let settings: MBSettings
-  /// "sign-in" until the user signs in or skips sign-in; nothing was read.
   let gate: String?
 
-  /// The real item and its settings preview always use the same text.
   var statusTitle: String {
     guard gate == nil else { return "" }
     let usage = (statusTextByMode[settings.statusText] ?? nil) ?? ""
@@ -264,8 +450,6 @@ enum Bridge {
   }
 }
 
-// MARK: - Palette
-
 enum Palette {
   private static func hex(_ value: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(
@@ -296,54 +480,37 @@ enum Palette {
     })
   }
 
-  // Every neutral is Cindy's warm black (Light) or warm white (Dark) at an opacity, never a
-  // fixed gray: the panel is translucent, so a fixed gray's contrast drifts with whatever
-  // shows through, while an opacity darkens or lightens what is behind it and keeps the
-  // relationship steady. Only state, brand and harness colors stay solid.
   private static let warmBlack: UInt32 = 0x26221C
   private static let warmWhite: UInt32 = 0xF2EFE9
   private static func neutral(_ light: CGFloat, _ dark: CGFloat) -> Color {
     dynamic(hex(warmBlack, light), hex(warmWhite, dark))
   }
-  /// Titles and values: nearly opaque so they stay crisp.
   static var ink: Color { shared("ink", neutral(0.92, 0.94)) }
   static var ink2: Color { shared("ink2", neutral(0.60, 0.62)) }
-  /// Times, units and captions.
   static var ink3: Color { shared("ink3", neutral(0.42, 0.42)) }
-  /// Outlines and tube borders.
   static var ink4: Color { shared("ink4", neutral(0.14, 0.13)) }
-  /// Faint fills: hover, ring tracks.
   static var ink5: Color { shared("ink5", neutral(0.05, 0.05)) }
   static var line: Color { shared("line", neutral(0.08, 0.07)) }
   static var tile: Color { shared("tile", dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.05))) }
   static var segmentThumb: Color { shared("segmentThumb", dynamic(NSColor(white: 1, alpha: 0.90), hex(warmWhite, 0.16))) }
   static var edge: Color { shared("edge", dynamic(NSColor(white: 1, alpha: 0.8), hex(warmWhite, 0.09))) }
-  /// Solid fill for the primary pill: it is the one control that must read at full contrast.
   static var cta: Color { shared("cta", dynamic(hex(0x1F1E1C), hex(warmWhite))) }
-  // The liquid is the ink color at partial opacity, not a flat gray: the glass well shows
-  // through, so it reads as water instead of paint, and it stays softer than text so seven
-  // full tubes do not read as hard black or white bars.
-  /// One flat tone, no gradient: warm black (Light) or warm white (Dark) at an opacity.
   static var liquid: Color { shared("liquid", neutral(0.46, 0.72)) }
-  /// Neutral ring arcs (Grok, a balance) share the liquid's color; nested neutral rings step down.
   static var fill: Color { shared("fill", neutral(0.42, 0.80)) }
   static var fill2: Color { shared("fill2", neutral(0.24, 0.36)) }
   static var fill3: Color { shared("fill3", neutral(0.14, 0.21)) }
-  /// Text on an `ink` pill.
   static var onInk: Color { shared("onInk", dynamic(hex(0xFFFFFF), hex(0x0E0E0D))) }
-  /// Warm tint and glows laid over the popover material.
   static var panelTint: Color { shared("panelTint", dynamic(hex(0xF8F7F3, 0.5), hex(0x1A1918, 0.54))) }
+  static var glassScrim: Color { shared("glassScrim", dynamic(hex(0xF8F7F3, 0.3), hex(0x1A1918, 0.5))) }
   static var panelGlow: Color { shared("panelGlow", dynamic(hex(0xEA6B17, 0.09), hex(0xEA6B17, 0.12))) }
   static var panelGlow2: Color { shared("panelGlow2", dynamic(NSColor(white: 1, alpha: 0.55), hex(0xFFF4E4, 0.04))) }
-  /// Glass well behind the liquid.
   static var wellTop: Color { shared("wellTop", dynamic(NSColor(white: 1, alpha: 0.7), hex(warmWhite, 0.07))) }
   static var wellBottom: Color { shared("wellBottom", dynamic(NSColor(white: 1, alpha: 0.5), hex(warmWhite, 0.025))) }
-  static var wellShade: Color { shared("wellShade", dynamic(NSColor(white: 0, alpha: 0.08), NSColor(white: 0, alpha: 0.5))) }
-  /// Red of the Cindy logo's ">" mark (the logo red, not a state color).
+  static var wellShade: Color { shared("wellShade", dynamic(NSColor(white: 0, alpha: 0.06), NSColor(white: 0, alpha: 0.34))) }
+  static var sheen: Color { shared("sheen", dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.11))) }
   static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
-  /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
   static var warn: Color { shared("warn", Color(nsColor: hex(0xF3A115))) }
-  /// Shared by the menu-bar dot and its explanation inside the panel.
+  static var spare: Color { shared("spare", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
   private static let remoteControlValue: UInt32 = 0xFF9F0A
   static let remoteControlHex = String(format: "#%06X", remoteControlValue)
   static let remoteControl = Color(nsColor: hex(remoteControlValue))
@@ -354,7 +521,13 @@ enum Palette {
   static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
   static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
   static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
+  static var acp: Color { shared("acp", dynamic(hex(0x7C3AED), hex(0xA78BFA))) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
+  static var model1: Color { shared("model1", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
+  static var model2: Color { shared("model2", dynamic(hex(0xF43F5E), hex(0xFB7185))) }
+  static var model3: Color { shared("model3", dynamic(hex(0x8B5CF6), hex(0xA78BFA))) }
+  static var model4: Color { shared("model4", dynamic(hex(0x6366F1), hex(0x818CF8))) }
+  static var model5: Color { shared("model5", dynamic(hex(0xF59E0B), hex(0xFBBF24))) }
 
   static func named(_ name: String?) -> Color {
     switch name {
@@ -364,6 +537,7 @@ enum Palette {
     case "fill2": return fill2
     case "fill3": return fill3
     case "warn": return warn
+    case "spare": return spare
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
@@ -371,6 +545,12 @@ enum Palette {
     case "codex": return codex
     case "codex2": return codex2
     case "pi": return pi
+    case "acp": return acp
+    case "model1": return model1
+    case "model2": return model2
+    case "model3": return model3
+    case "model4": return model4
+    case "model5": return model5
     default: return ink
     }
   }
@@ -383,28 +563,99 @@ enum Palette {
     }
   }
 
+  static func when(_ level: String) -> Color? {
+    level == "warn" || level == "error" ? spare : nil
+  }
+
   static func harness(_ harness: String) -> Color {
     switch harness {
     case "claude-code": return claude
     case "pi": return pi
+    case "acp": return acp
+    case "auxiliary": return ink3
     default: return codex
     }
   }
 }
 
-/// The open/fill curve shared by tubes, rings, page slides and the panel width.
 enum Motion {
   static let fill = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
-  /// Tube liquid rises slower than the rings, like a liquid settling.
   static let liquid = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.9)
   static let page = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
   static let quick = Animation.easeOut(duration: 0.2)
+  static let route = Animation.spring(response: 0.5, dampingFraction: 0.84)
+  static let routeExit = Animation.linear(duration: 0.12)
+  static let routeEnter = Animation.easeOut(duration: 0.16)
+  static let routePour = Animation.spring(response: 0.55, dampingFraction: 0.82)
+  static let routeMerge = Animation.spring(response: 0.3, dampingFraction: 0.92)
+  static let routeMergeDuration: Double = 0.2
 }
 
-// MARK: - Formatting
+enum PanelGlass {
+  private(set) static var on = false
+  static var suppressed = false
+  static var radius: CGFloat { PanelDesign.metric("glassRadius", 26) }
+  static var bleed: CGFloat { on ? 36 : 0 }
+
+  static var wanted: Bool {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+      return !suppressed && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+    #endif
+    return false
+  }
+
+  static func settle() { on = wanted }
+
+  static func sheet(frame: NSRect, content: NSView) -> NSView? {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+      let container = NSView(frame: frame)
+      let glass = NSGlassEffectView(frame: container.bounds.insetBy(dx: bleed, dy: bleed))
+      glass.autoresizingMask = [.width, .height]
+      glass.cornerRadius = radius
+      glass.style = .regular
+      content.frame = glass.bounds
+      glass.contentView = content
+      container.addSubview(glass)
+      return container
+    }
+    #endif
+    return nil
+  }
+}
+
+extension View {
+  @ViewBuilder
+  func glassBacking<S: Shape, Fallback: View>(
+    in shape: S, interactive: Bool = false, enabled: Bool = true,
+    @ViewBuilder fallback: () -> Fallback
+  ) -> some View {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *), PanelGlass.on, enabled {
+      glassEffect(Glass.regular.interactive(interactive), in: shape)
+    } else {
+      background { fallback() }
+    }
+    #else
+    background { fallback() }
+    #endif
+  }
+
+  func pillBacking(_ color: Color, strong: Bool = false, interactive: Bool = false) -> some View {
+    background {
+      Capsule()
+        .fill(color.opacity(strong ? 0.21 : 0.13))
+        .overlay {
+          if !PanelGlass.on { Capsule().strokeBorder(color.opacity(strong ? 0.42 : 0.24), lineWidth: 0.5) }
+        }
+    }
+    .glassBacking(in: Capsule(), interactive: interactive) { EmptyView() }
+  }
+}
 
 enum Fmt {
-  /// Currency symbol of the usage ledger ($ on Global, ¥ in mainland China); set by main.
   @MainActor static var symbol = "$"
 
   @MainActor static var taskSymbol = "$"
@@ -417,11 +668,13 @@ enum Fmt {
   }
 
   static func tokens(_ value: Double) -> String {
-    let millions = value / 1_000_000
-    if millions >= 1000 { return String(format: "%.1fB", millions / 1000) }
-    if millions >= 1 { return "\(Int(millions.rounded()))M" }
-    if value >= 1000 { return "\(Int((value / 1000).rounded()))K" }
-    return "\(Int(max(0, value).rounded()))"
+    let safe = max(0, value.isFinite ? value : 0)
+    if safe >= 999_500_000 { return String(format: "%.1fB", safe / 1_000_000_000) }
+    if safe >= 99_950_000 { return "\(Int((safe / 1_000_000).rounded()))M" }
+    if safe >= 999_500 { return String(format: "%.1fM", safe / 1_000_000) }
+    if safe >= 99_950 { return "\(Int((safe / 1_000).rounded()))K" }
+    if safe >= 999.5 { return String(format: "%.1fK", safe / 1_000) }
+    return "\(Int(safe.rounded()))"
   }
 
   static func grouped(_ value: Double) -> String {
@@ -484,12 +737,9 @@ enum Fmt {
   }
 }
 
-// MARK: - Logos
-
 enum Logos {
   private static var cache: [String: NSImage] = [:]
 
-  /// Main sends this instead of the Cindy mark's long path; see `MENUBAR_CINDY_LOGO`.
   static let cindySentinel = "cindy:mark"
 
   static func image(_ svg: String) -> NSImage? {
@@ -503,8 +753,6 @@ enum Logos {
     return image
   }
 
-  /// Opaque silhouette with tonal, tapered strands and a larger, left-shifted earring.
-  /// Fit the mark to the 18pt status canvas; other brand surfaces keep their original mark.
   static func statusIcon(dark: Bool, controlled: Bool = false) -> NSImage? {
     if controlled { return dark ? darkControlledStatusIcon : lightControlledStatusIcon }
     return dark ? darkStatusIcon : lightStatusIcon
@@ -519,7 +767,6 @@ enum Logos {
     let silhouette = dark ? "#ffffff" : "#000000"
     let strand = dark ? "#686868" : "#bdbdbd"
     let earring = "M 10.22879,11.96118 L 13.40721,13.91787 L 13.40721,14.65125 L 10.22879,16.60782 L 10.22879,15.50708 L 12.30648,14.28390 L 10.22879,13.06192 L 10.22879,11.96118 Z"
-    // Gray overlays sit on the opaque silhouette rather than cutting holes in it.
     let hairStrands = """
     <path fill="\(strand)" fill-opacity="0.58" d="
     M 17.700,4.600 L 17.423,4.473 L 17.142,4.366 L 16.861,4.275 L 16.578,4.200 L 16.295,4.139 L 16.012,4.094
@@ -578,8 +825,6 @@ enum Logos {
     L 17.346,7.646 L 17.475,7.644 L 17.604,7.649 L 17.735,7.660 L 17.866,7.678 L 18.000,7.700 Z
     "/>
     """
-    // Brighter orange for this small menu-bar indicator. The clear rim lets
-    // wallpaper show through and keeps the 5pt dot distinct from the silhouette.
     let svg = """
     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
       <defs><mask id="control-dot-cutout"><rect width="18" height="18" fill="white"/>
@@ -622,63 +867,60 @@ struct LogoView: View {
   }
 }
 
-// MARK: - Store
-
 enum Page: Equatable {
   case main
   case detail(String)
   case usage
   case manage
+  case devices
 }
 
 enum UsageList: String {
-  case models
   case tasks
+  case plans
 }
 
-enum TaskTab: String, CaseIterable {
-  case unread, ongoing, usage
+enum UsageLens: String {
+  case models
+  case engines
 }
 
 @MainActor
 final class MenubarStore: ObservableObject {
   @Published var view: MBView?
   @Published var page: Page = .main
-  /// Bumped every time the panel opens; tubes and rings replay their fill from zero.
   @Published var fillToken = 0
   @Published var refreshing = false
   @Published var usageRange = 30
-  @Published var usageList: UsageList = .models
-  @Published var taskTab: TaskTab = .ongoing
+  @Published var usageList: UsageList = .tasks
+  @Published var usageLens: UsageLens = .models
   @Published var tasksExpanded = false
-  /// Manual non-unread choice survives panel closes; automatic unread selection never overwrites it.
-  private var preferredTaskTab: TaskTab?
-  /// Manage list order while the user drags, before main echoes the saved settings back.
+  @Published var runningExpanded = false
   @Published var draftOrder: [String]?
   @Published var mainContentHeight: CGFloat = 0
-  /// Width of the narrow pages; follows the number of tubes so a few don't sit in a wide panel.
   @Published var narrowWidth: CGFloat = StatusController.narrowWidth
-  /// Natural height of the open detail page; the panel grows to fit it when main is shorter.
   @Published var detailContentHeight: CGFloat = 0
-  /// Natural height of the usage page; the panel takes it instead of the main page's height.
   @Published var usageContentHeight: CGFloat = 0
-  /// Natural height of the manage page; the panel takes it instead of the main page's height.
   @Published var manageContentHeight: CGFloat = 0
+  @Published var devicesContentHeight: CGFloat = 0
+  @Published var offlineDevicesShown = false
   @Published var shakeId: String?
-  /// Set when the panel opens on a short screen (13–14" laptops at default scaling): tubes,
-  /// rings and the task list tighten so the main page stays well clear of the Dock.
   @Published var short = false
-  /// True from `open` until the closing fade has ordered the panel out. While false the pages
-  /// are not rendered, so their clocks and repeating animations stop instead of running in a
-  /// hidden window.
   @Published var panelVisible = false
+  @Published var routeScope: String?
+  @Published var routePath: [String] = []
+  @Published var routeMotion: RouteMotion = .open
+  @Published var routeCollapsing = false
+  @Published var showingExpiring = false
+  @Published var detailGroupId: String? = nil
+  @Published var detailOpenToken: Int = 0
+  var routeScopeHeld = false
+  @Published var openPools: Set<String> = []
 
   var strings: [String: String] { view?.strings ?? [:] }
 
   func s(_ key: String) -> String { strings[key] ?? key }
 
-  /// Fills `{{name}}` placeholders. A count in `n` picks the `_one` / `_other` variant when
-  /// main sent one, so languages with singular forms read naturally.
   func s(_ key: String, _ values: [String: String]) -> String {
     var resolved = key
     if let n = values["n"], let count = Int(n) {
@@ -688,25 +930,46 @@ final class MenubarStore: ObservableObject {
     return Fmt.template(s(resolved), values)
   }
 
-  var locale: String { view?.locale ?? "en" }
-
-  func openTaskTab() {
-    tasksExpanded = false
-    if (view?.attentionCount ?? 0) > 0 { taskTab = .unread }
-    else if let preferredTaskTab { taskTab = preferredTaskTab }
-    else { taskTab = (view?.activities ?? []).contains { $0.phase == "running" || $0.phase == "needs-interaction" } ? .ongoing : .usage }
+  func counted(_ key: String, _ n: Int, legacy: String) -> String {
+    strings[key] != nil || strings["\(key)_other"] != nil ? s(key, ["n": String(n)]) : "\(s(legacy)) \(n)"
   }
 
-  func selectTaskTab(_ tab: TaskTab) {
-    taskTab = tab
+  var locale: String { view?.locale ?? "en" }
+
+  func resetMainPage() {
     tasksExpanded = false
-    if tab != .unread { preferredTaskTab = tab }
+    runningExpanded = false
+    offlineDevicesShown = false
+    openPools = []
+  }
+
+  func togglePool(_ id: String) {
+    let change = {
+      if self.openPools.contains(id) { self.openPools.remove(id) } else { self.openPools.insert(id) }
+    }
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.page, change) }
+  }
+
+  func activityTime(_ activity: MBActivity, now: Date) -> String {
+    if activity.phase == "running", let started = activity.startedAtMs {
+      return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
+    }
+    return ago(activity.lastActivityAtMs, now: now)
+  }
+
+  func ago(_ ms: Double, now: Date) -> String {
+    let minutes = max(0, Int((now.timeIntervalSince1970 - ms / 1000) / 60))
+    if minutes < 1 { return s("activityNow") }
+    if minutes < 60 { return s("activityMinutes", ["n": String(minutes)]) }
+    if minutes < 1440 { return s("activityHours", ["n": String(minutes / 60)]) }
+    return s("activityDays", ["n": String(minutes / 1440)])
   }
 
   func apply(_ next: MBView) {
     Fmt.symbol = next.moneySymbol
     Fmt.taskSymbol = next.taskMoneySymbol ?? next.moneySymbol
     PanelDesign.current = next.presentation
+    let previousRouting = view?.routing
     view = next
     if refreshing { refreshing = false }
     if let draft = draftOrder, draft == next.settings.order || draftMatches(next) {
@@ -714,12 +977,165 @@ final class MenubarStore: ObservableObject {
     }
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
-    let width = Self.narrowWidth(tubes: next.gate == nil ? next.sources.filter { $0.fill != nil }.count : 0)
+    if page == .devices, next.gate != nil || (next.devices ?? []).isEmpty { page = .main }
+    reconcileRoute(next.routing, previous: previousRouting)
+    let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routing in
+      allModelsShown(routing) ? next.expiringItems ?? [] : routeLayer(routing)?.expiringItems
+    } ?? next.expiringItems ?? []
+    if showingExpiring && activeExpiring.isEmpty { showingExpiring = false }
+    let width = Self.narrowWidth(tubes: next.gate == nil ? Self.widestLayer(next) : 0)
     if width != narrowWidth { narrowWidth = width }
   }
 
-  /// Five or more tubes use the full 368pt; fewer give width back, down to 320pt, which still
-  /// fits the captions, task rows and the month card in every language.
+  private static func widestLayer(_ view: MBView) -> Int {
+    guard let routing = view.routing else { return view.sources.filter { $0.fill != nil }.count }
+    let measured: ([String]) -> Int = { ids in ids.filter { routing.nodes[$0]?.cell.fill != nil }.count }
+    let tubes = max(routing.scopes.map { measured($0.nodeIds) }.max() ?? 0, routing.nodes.values.map { measured($0.childIds) }.max() ?? 0)
+    return routing.allModels != nil ? max(tubes, 5) : tubes
+  }
+
+  private func reconcileRoute(_ routing: MBRouting?, previous: MBRouting?) {
+    guard let routing else {
+      if routeScope != nil { routeScope = nil }
+      if !routePath.isEmpty { routePath = [] }
+      return
+    }
+    if let scope = routeScope, !routing.scopes.contains(where: { $0.id == scope }),
+       !(scope == Self.allModelsScope && routing.allModels != nil) { routeScope = nil }
+    if panelVisible, routeScope == nil, let previous, !allModelsShown(previous), allModelsShown(routing) {
+      let onScreen = routeLayer(previous)?.scope.id
+      routeScope = routing.scopes.first(where: { $0.id == onScreen })?.id ?? routing.scopes.first?.id
+      routeScopeHeld = true
+    }
+    let resolved = allModelsShown(routing) ? [] : routeLayer(routing)?.crumbs.map(\.id) ?? []
+    if resolved != routePath { routePath = resolved }
+  }
+
+  func routeLayer(_ routing: MBRouting) -> RouteLayer? {
+    guard let scope = routing.scopes.first(where: { $0.id == (routeScope ?? routing.defaultScope) }) ?? routing.scopes.first else { return nil }
+    var crumbs: [MBRouteNode] = []
+    var ids = scope.nodeIds
+    for id in routePath {
+      guard ids.contains(id), let node = routing.nodes[id], !node.childIds.isEmpty else { break }
+      crumbs.append(node)
+      ids = node.childIds
+    }
+    return RouteLayer(scope: scope, crumbs: crumbs, nodes: ids.compactMap { routing.nodes[$0] })
+  }
+
+  private func animateRoute(_ motion: RouteMotion, _ change: () -> Void) {
+    routeMotion = motion
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+  }
+
+  static let allModelsScope = "all"
+
+  func allModelsShown(_ routing: MBRouting) -> Bool {
+    routing.allModels != nil && (routeScope ?? routing.defaultScope) == Self.allModelsScope
+  }
+
+  func scopeTabs(_ routing: MBRouting) -> [ScopeTab] {
+    routing.scopes.map { ScopeTab(id: $0.id, label: $0.label) }
+      + (routing.allModels.map { [ScopeTab(id: Self.allModelsScope, label: $0.label)] } ?? [])
+  }
+
+  func selectRouteScope(_ id: String) {
+    guard let routing = view?.routing,
+          let current = allModelsShown(routing) ? Self.allModelsScope : routeLayer(routing)?.scope.id,
+          current != id || showingExpiring,
+          id != Self.allModelsScope || routing.allModels != nil else { return }
+    let order = scopeTabs(routing).map(\.id)
+    let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: current) ?? 0)
+    routeScopeHeld = false
+    animateRoute(.scope(forward: forward)) {
+      showingExpiring = false
+      routeScope = id
+      routePath = []
+    }
+    if current != id { Bridge.emitSettings(["routingScope": id]) }
+  }
+
+  func openExpiring() {
+    guard !showingExpiring else { return }
+    let change = { self.showingExpiring = true }
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+  }
+
+  func closeExpiring() {
+    guard showingExpiring else { return }
+    let change = { self.showingExpiring = false }
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+  }
+
+  func openDetail(_ id: String, groupId: String? = nil) {
+    detailGroupId = groupId
+    detailOpenToken += 1
+    go(.detail(id))
+  }
+
+  static let routeInset: CGFloat = 16
+  static func routeSpacing(columns: Int) -> CGFloat { columns > 6 ? 4 : 8 }
+
+  func routeColumnCenters(_ columns: Int) -> [CGFloat] {
+    guard columns > 0 else { return [] }
+    let spacing = Self.routeSpacing(columns: columns)
+    let column = (narrowWidth - Self.routeInset * 2 - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+    return (0..<columns).map { Self.routeInset + column / 2 + CGFloat($0) * (column + spacing) }
+  }
+
+  func routeOrigin(of layer: RouteLayer) -> CGFloat? {
+    guard let parent = layer.parent, let routing = view?.routing else { return nil }
+    let above = layer.crumbs.count > 1 ? layer.crumbs[layer.crumbs.count - 2].childIds : layer.scope.nodeIds
+    let tubes = above.filter { routing.nodes[$0]?.cell.fill != nil }
+    guard let index = tubes.firstIndex(of: parent.id) else { return nil }
+    return routeColumnCenters(tubes.count)[index]
+  }
+
+  func openRoute(_ node: MBRouteNode) {
+    guard !routeCollapsing else { return }
+    if !node.childIds.isEmpty {
+      animateRoute(.drill) {
+        showingExpiring = false
+        routePath.append(node.id)
+      }
+    } else if let detail = node.detailId, view?.details[detail] != nil {
+      openDetail(detail, groupId: node.detailGroupId)
+    }
+  }
+
+  func popRoute(to depth: Int? = nil) {
+    if showingExpiring {
+      let target = depth ?? routePath.count
+      if target >= routePath.count {
+        closeExpiring()
+        return
+      }
+      showingExpiring = false
+      finishPop(to: max(0, target))
+      return
+    }
+    guard !routePath.isEmpty, !routeCollapsing else { return }
+    let target = max(0, min(depth ?? routePath.count - 1, routePath.count - 1))
+    let layer = view?.routing.flatMap { routeLayer($0) }
+    let gathers = target == routePath.count - 1
+      && layer.map { routeOrigin(of: $0) != nil && $0.nodes.contains { $0.cell.fill != nil } } == true
+      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    guard gathers else { finishPop(to: target); return }
+    withAnimation(Motion.routeMerge) { routeCollapsing = true }
+    DispatchQueue.main.asyncAfter(deadline: .now() + Motion.routeMergeDuration) { [weak self] in
+      guard let self, self.routeCollapsing else { return }
+      self.finishPop(to: min(target, max(0, self.routePath.count - 1)))
+    }
+  }
+
+  private func finishPop(to target: Int) {
+    guard target < routePath.count else { routeCollapsing = false; return }
+    animateRoute(.pop(hero: routePath[target])) {
+      routePath = Array(routePath.prefix(target))
+      routeCollapsing = false
+    }
+  }
+
   static func narrowWidth(tubes: Int) -> CGFloat {
     switch tubes {
     case ...2: return PanelDesign.metric("widthTwo", 320)
@@ -735,6 +1151,7 @@ final class MenubarStore: ObservableObject {
   }
 
   func go(_ next: Page) {
+    if next != .main { routeMotion = .open }
     withAnimation(Motion.page) { page = next }
   }
 
@@ -754,8 +1171,6 @@ final class MenubarStore: ObservableObject {
     return draft.compactMap { byId[$0] }
   }
 
-  /// Live reorder while dragging: the dragged row takes the slot of the row it enters, so
-  /// entering the next row down moves it down by one (and up likewise).
   func move(_ id: String, into target: String) {
     var order = manageRows.map(\.id)
     guard let from = order.firstIndex(of: id), let to = order.firstIndex(of: target), from != to else { return }
@@ -800,10 +1215,6 @@ final class MenubarStore: ObservableObject {
   }
 }
 
-// MARK: - Status button
-
-/// A panel update can change task previews without changing anything in the status item.
-/// Avoid even assigning equal AppKit properties: setters can invalidate the button's bitmap.
 @MainActor
 enum StatusButtonPresentation {
   static func update(_ button: NSButton, view: MBView?) {
@@ -830,22 +1241,17 @@ enum StatusButtonPresentation {
   static func updateIcon(_ button: NSButton, controlled: Bool) {
     let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     let image = Logos.statusIcon(dark: dark, controlled: controlled)
-    // Logos owns one image per appearance/control state; identity avoids new allocations.
     if button.image !== image { button.image = image }
   }
 }
-
-// MARK: - Panel window
 
 final class MenubarPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 }
 
-/// Rounded, frosted backing for the panel. Uses the system popover material so the panel
-/// reads like other menu bar extras in both appearances.
 final class PanelBackgroundView: NSVisualEffectView {
-  static var radius: CGFloat { PanelDesign.metric("panelRadius", 20) }
+  static var radius: CGFloat { PanelGlass.on ? PanelGlass.radius : PanelDesign.metric("panelRadius", 20) }
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -875,41 +1281,33 @@ final class StatusController: NSObject, NSWindowDelegate {
   static var narrowWidth: CGFloat { PanelDesign.metric("widthMany", 368) }
   private static let screenGap: CGFloat = 6
   private static let sideMargin: CGFloat = 12
-  /// Screens with less visible height than this get the short layout.
   private static var shortScreenHeight: CGFloat { PanelDesign.metric("shortScreenHeight", 1000) }
-  /// The panel never takes more than this share of the visible height, so it reads as a
-  /// menu and not a window; anything longer scrolls between the fixed header and footer.
   private static var heightShare: CGFloat { PanelDesign.metric("heightShare", 0.86) }
-  /// Preview mode only: forces the short layout regardless of the screen.
   var forceShort = false
-  /// Preview mode only: focus moving to another app must not close the panel mid-snapshot.
   var pinned = false
+  var previewLeft = false
 
   let store: MenubarStore
   private let statusItem: NSStatusItem
   private var statusAppearanceObservation: NSKeyValueObservation?
   private var panel: MenubarPanel?
   private var hosting: NSHostingView<PanelRoot>?
+  private var transparencyObserver: NSObjectProtocol?
   private var outsideMonitor: Any?
   private var keyMonitor: Any?
   private var cancellables = Set<AnyCancellable>()
   private(set) var isOpen = false
   private var closing = false
   private var openRetries = 0
-  /** True while the open animation runs; a frame set directly then would be overwritten. */
   private var openAnimating = false
-  /** When a press on the status item closed the panel; that click's own action is then ignored. */
   private var closedByStatusPressAt: TimeInterval?
 
   init(store: MenubarStore) {
     self.store = store
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     super.init()
-    // Give macOS a stable identity so menu-bar managers can persist the user's
-    // placement across helper restarts and menu-bar reordering.
     statusItem.autosaveName = "cindy.menubar.primary"
     if let button = statusItem.button {
-      // Wallpaper can give the menu bar a different appearance from the app.
       statusAppearanceObservation = button.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] _, _ in
         MainActor.assumeIsolated {
           self?.updateStatusIcon()
@@ -920,6 +1318,11 @@ final class StatusController: NSObject, NSWindowDelegate {
       button.action = #selector(toggle)
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
       button.setAccessibilityLabel("Cindy")
+    }
+    transparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.rebuildPanelIfLookChanged() }
     }
     store.$view
       .receive(on: RunLoop.main)
@@ -953,6 +1356,14 @@ final class StatusController: NSObject, NSWindowDelegate {
       .sink { [weak self] _ in
         guard let self, self.isOpen, self.store.page == .manage else { return }
         self.layoutPanel(for: .manage, animated: true)
+      }
+      .store(in: &cancellables)
+    store.$devicesContentHeight
+      .removeDuplicates()
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        guard let self, self.isOpen, self.store.page == .devices else { return }
+        self.layoutPanel(for: .devices, animated: true)
       }
       .store(in: &cancellables)
     store.$detailContentHeight
@@ -993,8 +1404,6 @@ final class StatusController: NSObject, NSWindowDelegate {
 
   func open() {
     guard !isOpen else { return }
-    // Right after launch the status item may not be placed in the menu bar yet; its rect is
-    // then empty or off every screen. Wait a few runloop turns before falling back.
     if statusAnchor() == nil && openRetries < 20 {
       openRetries += 1
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.open() }
@@ -1009,7 +1418,16 @@ final class StatusController: NSObject, NSWindowDelegate {
     let short = forceShort || (screen.map { $0.visibleFrame.height < Self.shortScreenHeight } ?? false)
     if store.short != short { store.short = short }
     store.page = .main
-    store.openTaskTab()
+    store.resetMainPage()
+    if store.routeScopeHeld {
+      store.routeScope = nil
+      store.routeScopeHeld = false
+    }
+    store.routePath = []
+    store.routeCollapsing = false
+    store.showingExpiring = false
+    store.detailGroupId = nil
+    store.routeMotion = .open
     store.fillToken += 1
     layoutPanel(for: .main, animated: false)
     let target = panel.frame
@@ -1026,8 +1444,6 @@ final class StatusController: NSObject, NSWindowDelegate {
       Task { @MainActor in
         guard let self else { return }
         self.openAnimating = false
-        // Opening asks main for fresh data, which often lands mid-animation and changes the
-        // content height; settle on the latest frame once the animation is done.
         if self.isOpen { self.layoutPanel(for: self.store.page, animated: false) }
       }
     })
@@ -1078,21 +1494,48 @@ final class StatusController: NSObject, NSWindowDelegate {
     panel.animationBehavior = .none
     panel.delegate = self
 
-    let background = PanelBackgroundView(frame: panel.contentLayoutRect)
-    background.autoresizingMask = [.width, .height]
+    PanelGlass.settle()
     let hosting = NSHostingView(rootView: PanelRoot(store: store, controller: self))
     hosting.translatesAutoresizingMaskIntoConstraints = true
     hosting.autoresizingMask = [.width, .height]
-    hosting.frame = background.bounds
     hosting.sizingOptions = []
-    background.addSubview(hosting)
-    panel.contentView = background
+    if PanelGlass.on, let sheet = PanelGlass.sheet(frame: panel.contentLayoutRect, content: hosting) {
+      sheet.autoresizingMask = [.width, .height]
+      panel.contentView = sheet
+      panel.hasShadow = false
+    } else {
+      let background = PanelBackgroundView(frame: panel.contentLayoutRect)
+      background.autoresizingMask = [.width, .height]
+      hosting.frame = background.bounds
+      background.addSubview(hosting)
+      panel.contentView = background
+    }
     self.hosting = hosting
     self.panel = panel
     return panel
   }
 
-  /// The status button's rect on screen, or nil while the item is not placed yet.
+  private func rebuildPanelIfLookChanged() {
+    guard let panel, PanelGlass.wanted != PanelGlass.on else { return }
+    if isOpen {
+      removeMonitors()
+      statusItem.button?.highlight(false)
+      Bridge.emit(["type": "panel", "open": false])
+    }
+    if isOpen || closing {
+      store.panelVisible = false
+      store.page = .main
+      store.draftOrder = nil
+    }
+    isOpen = false
+    closing = false
+    openAnimating = false
+    panel.orderOut(nil)
+    panel.delegate = nil
+    hosting = nil
+    self.panel = nil
+  }
+
   private func statusAnchor() -> (rect: NSRect, screen: NSScreen)? {
     guard let button = statusItem.button, let buttonWindow = button.window else { return nil }
     let rect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
@@ -1102,9 +1545,6 @@ final class StatusController: NSObject, NSWindowDelegate {
     return (rect, screen)
   }
 
-  /// Keeps the panel's right edge under the status item (inside the screen) and its top just
-  /// below the menu bar. Every page shares the narrow width; a detail page may grow the
-  /// panel, and the usage and manage pages take their own height.
   private func targetFrame(for page: Page) -> NSRect? {
     let buttonRect: NSRect
     let screen: NSScreen
@@ -1112,7 +1552,6 @@ final class StatusController: NSObject, NSWindowDelegate {
       buttonRect = anchor.rect
       screen = anchor.screen
     } else {
-      // Not placed: anchor to the top-right of the main screen, where status items live.
       guard let main = NSScreen.main ?? NSScreen.screens.first else { return nil }
       screen = main
       let frame = main.frame
@@ -1123,20 +1562,20 @@ final class StatusController: NSObject, NSWindowDelegate {
     let maxHeight = max(320, min(top - visible.minY - Self.sideMargin, (visible.height * Self.heightShare).rounded(.down)))
     let width = min(store.narrowWidth, visible.width - Self.sideMargin * 2)
     let right = min(visible.maxX - Self.sideMargin, buttonRect.midX + store.narrowWidth / 2)
-    let x = max(visible.minX + Self.sideMargin, right - width)
+    let x = previewLeft ? visible.minX + 64 : max(visible.minX + Self.sideMargin, right - width)
     var natural = store.mainContentHeight > 0 ? store.mainContentHeight : 640
     if case .detail = page { natural = max(natural, store.detailContentHeight) }
     if page == .usage, store.usageContentHeight > 0 { natural = store.usageContentHeight }
     if page == .manage, store.manageContentHeight > 0 { natural = store.manageContentHeight }
+    if page == .devices, store.devicesContentHeight > 0 { natural = store.devicesContentHeight }
     let height = min(maxHeight, natural)
-    return NSRect(x: x, y: top - height, width: width, height: height)
+    return NSRect(x: x, y: top - height, width: width, height: height).insetBy(dx: -PanelGlass.bleed, dy: -PanelGlass.bleed)
   }
 
   func layoutPanel(for page: Page, animated: Bool) {
     guard let panel, isOpen, let target = targetFrame(for: page) else { return }
     if panel.frame.equalTo(target) { return }
     if openAnimating {
-      // Retarget the running open animation instead of being overwritten by it.
       NSAnimationContext.runAnimationGroup { context in
         context.duration = 0.18
         context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
@@ -1148,7 +1587,6 @@ final class StatusController: NSObject, NSWindowDelegate {
     let heightChanged = abs(panel.frame.height - target.height) > 0.5
     if animated && (widthChanged || heightChanged) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
       NSAnimationContext.runAnimationGroup { context in
-        // Width changes slide with the page; a height-only change just settles the bottom edge.
         context.duration = widthChanged ? 0.55 : 0.25
         context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
         context.allowsImplicitAnimation = true
@@ -1164,8 +1602,6 @@ final class StatusController: NSObject, NSWindowDelegate {
     outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
       Task { @MainActor in
         guard let self, !self.pinned else { return }
-        // The menu bar reports a press on our own status item here too, and a quick tap may
-        // never reach the item's action. Close on the press and let `toggle` skip that click.
         if self.statusAnchor()?.rect.contains(NSEvent.mouseLocation) == true {
           guard self.isOpen else { return }
           self.close()
@@ -1192,11 +1628,19 @@ final class StatusController: NSObject, NSWindowDelegate {
     let command = event.modifierFlags.contains(.command)
     let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
     if event.keyCode == 53 {
-      if store.page == .main { close() } else { store.go(.main) }
+      if store.page != .main { store.go(.main) }
+      else if store.showingExpiring { store.closeExpiring() }
+      else if !store.routePath.isEmpty { store.popRoute() }
+      else { close() }
       return true
     }
     guard command else { return false }
     switch key {
+    case "[":
+      if store.page != .main { store.go(.main) }
+      else if store.showingExpiring { store.closeExpiring() }
+      else if !store.routePath.isEmpty { store.popRoute() }
+      else { return false }
     case "r":
       store.refresh()
     case "o":
@@ -1222,26 +1666,22 @@ final class StatusController: NSObject, NSWindowDelegate {
   }
 
   func windowDidResignKey(_ notification: Notification) {
-    // A press on our own status item takes focus first; its click then toggles the panel
-    // closed. Closing here too would let that click reopen it.
     if let event = NSApp.currentEvent,
        event.type == .leftMouseDown || event.type == .rightMouseDown,
        let buttonWindow = statusItem.button?.window,
        event.window === buttonWindow {
       return
     }
-    // Clicking another app: behave like a menu.
     if isOpen && !pinned { close() }
   }
 
-  /// Preview mode only: open without a click so screenshots show the panel.
-  /// `ready` runs once the requested page is showing, so a snapshot timed from it never
-  /// captures the main page instead.
-  func openForPreview(page: Page, ready: @escaping () -> Void) {
-    pinned = true
+  func openForPreview(page: Page, route: [String] = [], pinned: Bool = false, ready: @escaping () -> Void) {
+    self.pinned = pinned
     open()
-    // `open` may retry until the status item is placed and then shows the main page; switch
-    // pages only after it has settled.
+    if let scope = route.first, !scope.isEmpty {
+      store.routeScope = scope
+      store.routePath = Array(route.dropFirst())
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
       guard let self else { return }
       self.store.page = page
@@ -1251,8 +1691,6 @@ final class StatusController: NSObject, NSWindowDelegate {
   }
 }
 
-// MARK: - Root
-
 struct PanelRoot: View {
   @ObservedObject var store: MenubarStore
   let controller: StatusController
@@ -1260,7 +1698,6 @@ struct PanelRoot: View {
   var body: some View {
     ZStack(alignment: .topTrailing) {
       if !store.panelVisible {
-        // Ordered out: render nothing, so no clock or repeating animation keeps running.
       } else if let view = store.view {
         pages(view)
       } else {
@@ -1269,12 +1706,14 @@ struct PanelRoot: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     .background { PanelBackdrop() }
-    .overlay(
-      RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular)
-        .strokeBorder(Palette.edge, lineWidth: 0.5)
-        .allowsHitTesting(false)
-    )
-    .clipShape(RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular))
+    .overlay {
+      if !PanelGlass.on {
+        RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular)
+          .strokeBorder(Palette.edge, lineWidth: 0.5)
+          .allowsHitTesting(false)
+      }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: PanelGlass.on ? .continuous : .circular))
     .foregroundStyle(Palette.ink)
     .environment(\.locale, Locale(identifier: store.locale))
   }
@@ -1298,12 +1737,17 @@ struct PanelRoot: View {
           ))
       }
       if case .detail(let id) = store.page, let detail = view.details[id] {
-        DetailPage(store: store, detail: detail, controller: controller)
+        DetailPage(store: store, detail: detail, initialGroupId: store.detailGroupId, openToken: store.detailOpenToken, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
       if store.page == .manage {
         ManagePage(store: store, view: view, controller: controller)
+          .frame(width: store.narrowWidth)
+          .transition(.move(edge: .trailing).combined(with: .opacity))
+      }
+      if store.page == .devices {
+        DevicesPage(store: store, view: view, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
@@ -1316,19 +1760,18 @@ struct PanelRoot: View {
   }
 }
 
-/// Warm tint over the popover material with a faint Heart Orange glow in the top-left corner.
 struct PanelBackdrop: View {
   var body: some View {
     ZStack {
-      Palette.panelTint
+      if PanelGlass.on { Palette.glassScrim } else { Palette.panelTint }
       RadialGradient(colors: [Palette.panelGlow, .clear], center: .topLeading, startRadius: 0, endRadius: 240)
-      RadialGradient(colors: [Palette.panelGlow2, .clear], center: UnitPoint(x: 1, y: 0.18), startRadius: 0, endRadius: 220)
+      if !PanelGlass.on {
+        RadialGradient(colors: [Palette.panelGlow2, .clear], center: UnitPoint(x: 1, y: 0.18), startRadius: 0, endRadius: 220)
+      }
     }
     .allowsHitTesting(false)
   }
 }
-
-// MARK: - Shared pieces
 
 struct IconButton: View {
   let systemName: String
@@ -1345,7 +1788,7 @@ struct IconButton: View {
         .rotationEffect(.degrees(rotation))
         .frame(width: 28, height: 28)
         .foregroundStyle(hovering ? Palette.ink : Palette.ink2)
-        .background(Circle().fill(hovering ? Palette.ink5 : .clear))
+        .glassBacking(in: Circle(), interactive: true) { Circle().fill(hovering ? Palette.ink5 : .clear) }
         .contentShape(Circle())
     }
     .buttonStyle(.plain)
@@ -1361,15 +1804,12 @@ struct InkPillButton: View {
   var height: CGFloat = 30
   var fullWidth = false
   var disabled = false
-  /// Opening Cindy itself: the logo's red ">" leads the title, slides in when the panel opens,
-  /// leans forward on hover and pushes on press.
   var brandMark = false
   var replayToken = 0
   let action: () -> Void
   @State private var hovering = false
 
   var body: some View {
-    // The style draws the pill itself; the label only names the button for VoiceOver.
     Button(action: action) { Text(title) }
       .buttonStyle(InkPillStyle(title: title, shortcut: shortcut, height: height, fullWidth: fullWidth,
                                 brandMark: brandMark, hovering: hovering, replayToken: replayToken))
@@ -1410,13 +1850,18 @@ private struct InkPillStyle: ButtonStyle {
     .frame(maxWidth: fullWidth ? .infinity : nil)
     .foregroundStyle(Palette.onInk)
     .background(Capsule().fill(Palette.cta))
+    .overlay {
+      if PanelGlass.on {
+        Capsule().strokeBorder(
+          LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+      }
+    }
     .contentShape(Capsule())
     .scaleEffect(configuration.isPressed ? 0.97 : 1)
     .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
   }
 }
 
-/// The ">" from the Cindy logo, traced from `cindy-wordmark-*.svg` (normalized to its box).
 struct BrandPrompt: Shape {
   func path(in rect: CGRect) -> Path {
     let points: [(CGFloat, CGFloat)] = [
@@ -1478,15 +1923,12 @@ struct Tile<Content: View>: View {
   }
 }
 
-/// The one hairline of the panel: 0.5pt in the soft `line` color. (A system `Divider` draws its
-/// own darker separator, so an overlay on it only made lines heavier.)
 struct Hairline: View {
   var body: some View {
     Rectangle().fill(Palette.line).frame(height: 0.5)
   }
 }
 
-/// Fixed bar above or below a scroll area; shows a hairline only while content runs under it.
 struct EdgeLine: View {
   let visible: Bool
   var body: some View {
@@ -1505,7 +1947,6 @@ private struct ContentHeightKey: PreferenceKey {
   static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// Scroll view that reports how far it is scrolled and how tall its content is.
 struct TrackedScroll<Content: View>: View {
   @Binding var offset: CGFloat
   @Binding var contentHeight: CGFloat
@@ -1530,94 +1971,122 @@ struct TrackedScroll<Content: View>: View {
   }
 }
 
-// MARK: - Tube
-
 struct TubeView: View {
   let fill: Double?
+  var cycleFill: Double? = nil
   let level: String
   let reserve: Bool
-  let emphasized: Bool
-  /// A running task is drawing on this source: the liquid surface ripples gently.
+  var tint: Color? = nil
   var active = false
-  /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
   var hovered = false
   let index: Int
   let fillToken: Int
   var height: CGFloat = 104
+  var stackCount: Int = 1
+  var entry: TubeEntry = .rise
+  var fillAnimation: Animation = Motion.liquid
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown = true
-  /// Set while the opening slosh plays; the wave clock runs for every tube meanwhile.
   @State private var openedAt: Date?
-  // The standing ripple of a source in use eases between levels on the wave clock itself
-  // (not through SwiftUI's animator, which a per-frame clock would fight and make pop).
   @State private var rippleFrom: CGFloat = 0
   @State private var rippleGoal: CGFloat = 0
   @State private var rippleChangedAt: Date = .distantPast
-  /// Keeps the clock alive while a ripple change eases in or out.
   @State private var rippleEasing = false
-  /// Drawn anew every time the panel opens, so no two openings slosh the same way.
   @State private var slosh = SloshProfile.random()
   @State private var nudgedAt: Date?
   @State private var nudgeDirection: CGFloat = 1
 
   private static let inset: CGFloat = 3
   private static let outerRadius: CGFloat = 13
-  /// Peak height of the ripple; small enough that the level still reads exactly.
+  private static let settleLanding: Double = 0.26
   private static let rippleAmplitude: CGFloat = 1.5
 
-  // Opening slosh. While the liquid rushes up it stays nearly flat; when it stops, inertia
-  // tips the surface from side to side like a damped pendulum (first mode, one side up while
-  // the other is down) with a faster, smaller second mode on top, and both decay to still.
-  /// Seconds after a tube's own start at which the rising liquid has all but arrived.
   private static let arrival: Double = 0.5
-  /// Edge height of the first tilt, in points, for a full tube (less when the tube is lower).
   private static let sloshTilt: CGFloat = 5.0
-  /// While rising the surface only shivers this much…
   private static let riseShiver: CGFloat = 0.3
-  /// …and rocks a little, quicker and far smaller than the slosh after it stops.
   private static let riseRock: CGFloat = 1.1
   private static let riseRockPeriod: Double = 0.34
   private static let sloshDuration: Double = 4.6
-  /// Hover nudge: a small, short sway, a third of the opening slosh.
   private static let nudgeTilt: CGFloat = 1.7
   private static let nudgePeriod: Double = 0.72
   private static let nudgeDecay: Double = 0.5
   private static let nudgeDuration: Double = 2.2
 
+  private var stackLayers: Int {
+    guard fill != nil else { return 0 }
+    if stackCount >= 3 { return 2 }
+    if stackCount == 2 { return 1 }
+    return 0
+  }
+
   var body: some View {
     let wellHeight = height - Self.inset * 2
     let fraction = max(0, min(1, fill ?? 0))
+    let cycleFraction = max(0, min(1, cycleFill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
-    let warn = Palette.level(level)
+    let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquid + 3, cycleFraction * wellHeight)) : 0
+    let warn = tint == nil ? Palette.level(level) : nil
     ZStack {
       if fill == nil {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
       } else {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
-            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
+        if !PanelGlass.on {
+          RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
+            .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+              .shadow(.inner(color: Palette.wellShade, radius: 2.5, y: 1)))
+        }
         if reserve {
           HatchPattern()
             .stroke(Palette.ink4, lineWidth: 2)
             .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
             .padding(Self.inset)
         }
-        // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
-        // levels, so the liquid never touches the tube wall.
+        if !reserve && cycleHeight > 0 {
+          let partialCap = cycleFraction < 0.985
+          VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            ZStack(alignment: .top) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if partialCap {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(height: 1)
+              }
+            }
+            .frame(height: cycleHeight)
+            .clipShape(UnevenRoundedRectangle(
+              topLeadingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
+              bottomLeadingRadius: 0,
+              bottomTrailingRadius: 0,
+              topTrailingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
+              style: .continuous
+            ))
+          }
+          .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
+          .padding(Self.inset)
+          .animation(fillAnimation, value: cycleHeight)
+        }
         VStack(spacing: 0) {
           Spacer(minLength: 0)
-          surface(warn: warn)
+          surface(color: tint ?? warn ?? Palette.liquid)
             .frame(height: liquid)
             .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
         }
         .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
         .padding(Self.inset)
-        .animation(Motion.liquid, value: liquid)
+        .animation(fillAnimation, value: liquid)
+        if !PanelGlass.on { GlassSheen(radius: Self.outerRadius) }
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
-          // selection; the headline names the source it marks.
-          .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
+          .strokeBorder(Palette.ink4, lineWidth: 0.5)
+      }
+    }
+    .glassBacking(in: RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular), enabled: fill != nil) { EmptyView() }
+    .background {
+      if stackLayers > 0 {
+        TubeStackEchoes(layers: stackLayers, radius: Self.outerRadius, hovered: hovered && !reduceMotion)
       }
     }
     .background(alignment: .bottom) {
@@ -1642,7 +2111,6 @@ struct TubeView: View {
     }
   }
 
-  /// The standing ripple at `now`, easing from where it was toward its goal.
   private func rippleLevel(at now: Date) -> CGFloat {
     let duration = rippleGoal > rippleFrom ? 0.8 : 1.4
     let p = max(0, min(1, now.timeIntervalSince(rippleChangedAt) / duration))
@@ -1650,13 +2118,11 @@ struct TubeView: View {
     return rippleFrom + (rippleGoal - rippleFrom) * eased
   }
 
-  /// Surface state at `now`, including a hover nudge on top of whatever else is moving.
   private func surfaceState(at now: Date, fraction: Double) -> (ripple: CGFloat, tilt: CGFloat, second: CGFloat) {
     var state = baseSurfaceState(at: now, fraction: fraction)
     if let nudgedAt {
       let u = now.timeIntervalSince(nudgedAt)
       if u >= 0, u < Self.nudgeDuration {
-        // Fuller tubes sway a little more; even a low one visibly answers the pointer.
         let m = CGFloat(0.35 + 0.65 * fraction)
         state.tilt += nudgeDirection * Self.nudgeTilt * m
           * CGFloat(exp(-u / Self.nudgeDecay) * sin(2 * .pi * u / Self.nudgePeriod))
@@ -1667,26 +2133,19 @@ struct TubeView: View {
     return state
   }
 
-  /// Surface state at `now`: wave amplitude and the side-to-side tilt, both in points.
   private func baseSurfaceState(at now: Date, fraction: Double) -> (ripple: CGFloat, tilt: CGFloat, second: CGFloat) {
     let standing = rippleLevel(at: now)
     guard let openedAt else { return (standing, 0, 0) }
     let t = now.timeIntervalSince(openedAt) - Double(index) * 0.06
     let arrival = Self.arrival + slosh.arrivalShift
-    // How far the liquid climbs sets how hard it moves: a nearly full tube swings widely, a
-    // low one barely does (momentum grows faster than the level).
     let momentum = CGFloat(max(0.04, pow(fraction, 1.5)))
     if t < arrival {
-      // Rising: a small, quick rock that swells mid-climb and is back to level on arrival
-      // (the envelope is zero at both ends), handing over smoothly to the slosh.
       let p = max(0, t) / arrival
       let rock = Self.riseRock * CGFloat(0.5 + 0.5 * fraction) * CGFloat(sin(.pi * p))
         * CGFloat(sin(2 * .pi * max(0, t) / Self.riseRockPeriod)) * slosh.direction
       return (max(standing, Self.riseShiver), rock, 0)
     }
     let s = t - arrival
-    // Both modes start from zero (sin), so the surface leans away from flat smoothly the
-    // moment the liquid stops rather than snapping to a lean.
     let tilt = slosh.direction * slosh.strength * Self.sloshTilt * momentum
       * CGFloat(exp(-s / slosh.decay) * sin(2 * .pi * s / slosh.period))
     let second = -slosh.direction * slosh.secondRatio * Self.sloshTilt * momentum
@@ -1696,10 +2155,7 @@ struct TubeView: View {
   }
 
   @ViewBuilder
-  private func surface(warn: Color?) -> some View {
-    let color = warn ?? Palette.liquid
-    // The clock only runs for a source in use; when it stops, the amplitude eases to zero and
-    // the frozen phase settles into a flat, still surface.
+  private func surface(color: Color) -> some View {
     TimelineView(.animation(minimumInterval: 1 / 30, paused: !(active || openedAt != nil || rippleEasing || nudgedAt != nil) || reduceMotion)) { context in
       let state = surfaceState(at: context.date, fraction: max(0, min(1, fill ?? 0)))
       LiquidSurface(
@@ -1715,7 +2171,6 @@ struct TubeView: View {
   private var rippleTarget: CGFloat { active && !reduceMotion ? Self.rippleAmplitude : 0 }
 
   private func updateRipple() {
-    // While the opening slosh plays the standing ripple waits; the slosh's end calls this.
     guard openedAt == nil, rippleTarget != rippleGoal else { return }
     let now = Date()
     let target = rippleTarget
@@ -1732,7 +2187,6 @@ struct TubeView: View {
   private func nudge() {
     guard !reduceMotion, fill != nil else { return }
     let now = Date()
-    // Sweeping the pointer across the row should not restart a nudge that just began.
     if let nudgedAt, now.timeIntervalSince(nudgedAt) < 0.35 { return }
     nudgeDirection = Bool.random() ? 1 : -1
     nudgedAt = now
@@ -1750,6 +2204,25 @@ struct TubeView: View {
       return
     }
     let delay = Double(index) * 0.06
+    if entry == .settle {
+      let landing = Self.settleLanding + Double(index) * 0.03
+      let started = Date().addingTimeInterval(landing - Self.arrival - delay)
+      var transaction = Transaction()
+      transaction.disablesAnimations = true
+      withTransaction(transaction) {
+        shown = true
+        openedAt = started
+        slosh = SloshProfile.random()
+        rippleFrom = 0
+        rippleGoal = 0
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + landing + 0.1 + Self.sloshDuration) {
+        guard openedAt == started else { return }
+        openedAt = nil
+        updateRipple()
+      }
+      return
+    }
     let started = Date()
     var transaction = Transaction()
     transaction.disablesAnimations = true
@@ -1757,14 +2230,12 @@ struct TubeView: View {
       shown = false
       openedAt = started
       slosh = SloshProfile.random()
-      // The standing ripple restarts from still once the slosh is over.
       rippleFrom = 0
       rippleGoal = 0
     }
     DispatchQueue.main.async {
       withAnimation(Motion.liquid.delay(delay)) { shown = true }
     }
-    // The slosh is over once the tilt has decayed; an active source then keeps its ripple.
     DispatchQueue.main.asyncAfter(deadline: .now() + delay + Self.arrival + 0.1 + Self.sloshDuration) {
       guard openedAt == started else { return }
       openedAt = nil
@@ -1773,18 +2244,127 @@ struct TubeView: View {
   }
 }
 
-/// One opening's slosh: which way the surface first leans, how strongly, how fast it swings and
-/// how quickly it dies down. Redrawn on every opening so the tubes never repeat themselves.
+enum TubeEntry {
+  case rise
+  case settle
+}
+
+struct GlassSheen: View {
+  let radius: CGFloat
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: radius, style: .circular)
+    ZStack {
+      shape
+        .fill(
+          LinearGradient(
+            stops: [
+              .init(color: Palette.sheen.opacity(0.06), location: 0),
+              .init(color: Palette.sheen.opacity(0.30), location: 0.20),
+              .init(color: Palette.sheen.opacity(0.10), location: 0.44),
+              .init(color: .clear, location: 0.74),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+          )
+        )
+        .mask(
+          LinearGradient(
+            stops: [
+              .init(color: .white, location: 0),
+              .init(color: .white.opacity(0.45), location: 0.34),
+              .init(color: .clear, location: 0.68),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+          )
+        )
+      shape
+        .strokeBorder(
+          LinearGradient(
+            stops: [
+              .init(color: Palette.sheen.opacity(0.72), location: 0),
+              .init(color: Palette.sheen.opacity(0.16), location: 0.28),
+              .init(color: .clear, location: 0.56),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          ),
+          lineWidth: 0.5
+        )
+    }
+    .clipShape(shape)
+    .allowsHitTesting(false)
+  }
+}
+
+private struct OutsideRoundedRect: Shape {
+  let hole: CGRect
+  let radius: CGFloat
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.addRect(rect.insetBy(dx: -24, dy: -24))
+    path.addPath(RoundedRectangle(cornerRadius: radius, style: .circular).path(in: hole))
+    return path
+  }
+}
+
+private struct TubeStackEchoes: View {
+  let layers: Int
+  let radius: CGFloat
+  let hovered: Bool
+
+  var body: some View {
+    GeometryReader { proxy in
+      let w = proxy.size.width
+      let h = proxy.size.height
+      let frontRect = CGRect(x: 0, y: 0, width: w, height: h)
+      let x1: CGFloat = hovered ? 6.5 : 5.0
+      let x2: CGFloat = hovered ? 11.5 : 9.0
+      let r1 = echoRect(w: w, h: h, scale: 0.92, offsetX: x1)
+      let r2 = echoRect(w: w, h: h, scale: 0.84, offsetX: x2)
+      ZStack {
+        if layers >= 2 {
+          echoView(rect: r2, radius: radius * 0.84, fillOpacity: 0.65, strokeOpacity: 0.65)
+            .clipShape(OutsideRoundedRect(hole: r1, radius: radius * 0.92), style: FillStyle(eoFill: true))
+        }
+        if layers >= 1 {
+          echoView(rect: r1, radius: radius * 0.92, fillOpacity: 0.9, strokeOpacity: 0.95)
+        }
+      }
+      .clipShape(OutsideRoundedRect(hole: frontRect, radius: radius), style: FillStyle(eoFill: true))
+    }
+    .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25), value: hovered)
+    .allowsHitTesting(false)
+  }
+
+  private func echoRect(w: CGFloat, h: CGFloat, scale: CGFloat, offsetX: CGFloat) -> CGRect {
+    let ew = w * scale
+    let eh = h * scale
+    return CGRect(x: (w - ew) / 2 + offsetX, y: (h - eh) / 2, width: ew, height: eh)
+  }
+
+  private func echoView(rect: CGRect, radius: CGFloat, fillOpacity: Double, strokeOpacity: Double) -> some View {
+    RoundedRectangle(cornerRadius: radius, style: .circular)
+      .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom))
+      .opacity(fillOpacity)
+      .overlay(
+        RoundedRectangle(cornerRadius: radius, style: .circular)
+          .strokeBorder(Palette.ink4.opacity(strokeOpacity), lineWidth: 0.75)
+      )
+      .frame(width: rect.width, height: rect.height)
+      .position(x: rect.midX, y: rect.midY)
+  }
+}
+
 struct SloshProfile {
-  /// +1 leans left-up first, -1 right-up first.
   var direction: CGFloat
-  /// Scales the first tilt (0.8...1.15).
   var strength: CGFloat
   var period: Double
   var decay: Double
   var secondRatio: CGFloat
   var secondPeriodRatio: Double
-  /// Moves the instant the liquid stops, so the tubes do not all lurch at once.
   var arrivalShift: Double
 
   static func random() -> SloshProfile {
@@ -1800,14 +2380,10 @@ struct SloshProfile {
   }
 }
 
-/// Liquid with a gently waving top edge. The wave stays inside the frame (it dips at most
-/// twice the amplitude below the top), and zero amplitude is a flat surface.
 struct LiquidSurface: Shape {
   var phase: Double
   var amplitude: CGFloat
-  /// First slosh mode: the surface leans, left edge up while the right is down (and back).
   var tilt: CGFloat = 0
-  /// Second slosh mode: both edges rise while the middle sinks.
   var second: CGFloat = 0
 
   var animatableData: CGFloat {
@@ -1823,15 +2399,11 @@ struct LiquidSurface: Shape {
     func y(_ x: CGFloat) -> CGFloat {
       let k = 2 * Double.pi / wavelength
       let wave = 0.65 * sin(k * Double(x) + phase) + 0.35 * sin(1.7 * k * Double(x) - 1.3 * phase)
-      // Both slosh modes average to zero across the width, so the liquid volume is unchanged;
-      // the surface may rise above the nominal level (the well clips it).
       let u = Double(x / rect.width)
       let lean = Double(tilt) * (1 - 2 * u)
       let mode2 = Double(second) * cos(2 * Double.pi * u)
       return rect.minY + amp * CGFloat(1 + wave) - CGFloat(lean + mode2)
     }
-    // The surface meets the walls in a soft corner rather than a hard angle (owner request,
-    // 2026-11-01), the same 4pt as the iPhone widgets; a very low level gets a smaller one.
     let corner = min(4, rect.height / 2, rect.width / 4)
     path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
     path.addLine(to: CGPoint(x: rect.minX, y: y(0) + corner))
@@ -1850,9 +2422,10 @@ struct LiquidSurface: Shape {
 }
 
 struct HatchPattern: Shape {
+  var step: CGFloat = 7
+
   func path(in rect: CGRect) -> Path {
     var path = Path()
-    let step: CGFloat = 7
     var x = -rect.height
     while x < rect.width {
       path.move(to: CGPoint(x: x, y: rect.maxY))
@@ -1863,59 +2436,63 @@ struct HatchPattern: Shape {
   }
 }
 
-// MARK: - Main page
+struct RecoveryWaterline: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+    return path
+  }
+}
 
-/// A quiet status strip, tied to the same state and color as the menu-bar dot.
-struct RemoteControlStatus: View {
-  let title: String
-  let detail: String
-  let names: [String]
-  let actionLabel: String
-  let action: () -> Void
+
+struct DeviceChip: View {
+  @ObservedObject var store: MenubarStore
+  let devices: [MBDevice]
   @State private var hovering = false
 
-  private var description: String { names.isEmpty ? detail : names.joined(separator: " · ") }
+  private var others: Int { devices.filter { $0.online && !$0.isSelf }.count }
+  private var controllers: [String] { devices.filter(\.controlling).map(\.name) }
+
+  private var summary: String {
+    var lines: [String] = []
+    if !controllers.isEmpty {
+      lines.append(store.s("devicesControlledHelp", ["names": controllers.joined(separator: " · ")]))
+    }
+    lines.append(others > 0 ? store.s("devicesOtherOnline", ["n": String(others)]) : store.s("devicesNoneOnline"))
+    return lines.joined(separator: "\n")
+  }
 
   var body: some View {
-    Button(action: action) {
-      HStack(alignment: .center, spacing: 10) {
-        Image(systemName: "desktopcomputer")
-          .font(.system(size: 16, weight: .regular))
-          .foregroundStyle(Palette.ink2)
-          .frame(width: 32, height: 32)
-          .background(Circle().fill(Palette.ink5))
-          .overlay(alignment: .topTrailing) {
-            Circle().fill(Palette.remoteControl)
-              .frame(width: 6, height: 6)
-              .offset(x: -1, y: 1)
-          }
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 3) {
-          Text(title)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Palette.ink)
-          Text(description)
-            .font(.system(size: 11))
-            .foregroundStyle(Palette.ink2)
-            .lineSpacing(2)
-            .lineLimit(2)
+    Button { store.go(.devices) } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "macbook.and.iphone")
+          .font(.system(size: 12, weight: .medium))
+        if others > 0 {
+          Text(String(others))
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
-          .accessibilityHidden(true)
       }
-      .padding(10)
-      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(Rectangle())
+      .padding(.horizontal, others > 0 ? 9 : 0)
+      .frame(minWidth: 28, minHeight: 28)
+      .foregroundStyle(hovering ? Palette.ink : Palette.ink2)
+      .glassBacking(in: Capsule(), interactive: true) { Capsule().fill(hovering ? Palette.ink5 : .clear) }
+      .overlay(alignment: .topLeading) {
+        if !controllers.isEmpty {
+          Circle().fill(Palette.remoteControl)
+            .frame(width: 6, height: 6)
+            .offset(x: 2, y: 2)
+            .accessibilityHidden(true)
+        }
+      }
+      .contentShape(Capsule())
     }
-    .buttonStyle(PressScaleStyle())
+    .buttonStyle(.plain)
     .onHover { value in withAnimation(Motion.quick) { hovering = value } }
-    .help(description + "\n" + actionLabel)
-    .accessibilityLabel(title + ", " + description)
-    .accessibilityHint(actionLabel)
+    .help(summary)
+    .accessibilityLabel(store.s("devicesTitle"))
+    .accessibilityValue(summary)
   }
 }
 
@@ -1965,24 +2542,21 @@ struct MainPage: View {
             .padding(.leading, 8)
         }
         Spacer(minLength: 0)
-        RefreshButton(store: store)
+        if let devices = view.devices, !devices.isEmpty {
+          DeviceChip(store: store, devices: devices)
+        }
       }
-      .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 12))
-      if view.remotelyControlled == true {
-        RemoteControlStatus(
-          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
-          names: view.remoteControllerNames ?? [], actionLabel: store.s("settings")
-        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
-          .padding(EdgeInsets(top: 0, leading: 8, bottom: 4, trailing: 8))
-        Hairline().padding(.horizontal, 18)
-      }
+      .frame(minHeight: 28)
+      .padding(EdgeInsets(top: 10, leading: 18, bottom: 0, trailing: 10))
     }
   }
+
+  private static let staleAfter: TimeInterval = 600
 
   private func updatedText(now: Date) -> String {
     guard let updated = view.updatedAtMs else { return "" }
     let seconds = max(0, now.timeIntervalSince1970 - updated / 1000)
-    if seconds < 60 { return store.s("updatedJustNow") }
+    if seconds < Self.staleAfter { return "" }
     if seconds < 3600 { return store.s("updatedMinutes", ["n": String(Int(seconds / 60))]) }
     if seconds < 86400 { return store.s("updatedHours", ["n": String(Int(seconds / 3600))]) }
     return store.s("updatedDays", ["n": String(Int(seconds / 86400))])
@@ -1990,36 +2564,78 @@ struct MainPage: View {
 
   private var content: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Headline(
-        primary: view.headlinePrimary,
-        secondary: view.headlineSecondary,
-        alert: view.headlineAlert == true,
-        short: store.short
-      )
-        .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 20, bottom: 0, trailing: 20))
+      if let routing = view.routing, let layer = store.routeLayer(routing) {
+        RouteSection(store: store, routing: routing, layer: layer, controller: controller)
+      } else {
+        let headerTitle = view.providersLabel ?? ""
+        let flatExpiring = view.expiringItems ?? []
+        let showFlatExpiring = store.showingExpiring && !flatExpiring.isEmpty
+        let hasFlatHeader = !headerTitle.isEmpty || view.quotaAlert != nil
+          || (view.headlineExpiringPercent != nil && !(view.headlineExpiringBadge ?? "").isEmpty)
+        if hasFlatHeader {
+          FlatHeaderBar(
+            store: store,
+            title: headerTitle,
+            alert: view.quotaAlert,
+            expiringLabel: view.expiringLabel ?? "",
+            expiringPercent: view.headlineExpiringPercent,
+            expiringBadge: view.headlineExpiringBadge,
+            expiringTooltip: view.headlineExpiringDetail ?? view.headlineSecondary,
+            expiringItems: flatExpiring
+          )
+          .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
+        }
 
-      // Only sources with a level get a tube; the rest (not read yet, pay-as-you-go) are
-      // listed as quiet rows so an empty tube never stands in for missing data.
-      let measured = view.sources.filter { $0.fill != nil }
-      let unmeasured = view.sources.filter { $0.fill == nil }
-      if !measured.isEmpty {
-        Cells(store: store, cells: measured)
-          .padding(.horizontal, 16)
-          .padding(.top, store.short ? 10 : 14)
+        if showFlatExpiring {
+          ExpiringLayerView(store: store, items: flatExpiring)
+            .transition(.opacity)
+        } else {
+          let measured = view.sources.filter { $0.fill != nil }
+          let unmeasured = view.sources.filter { $0.fill == nil }
+          if !measured.isEmpty {
+            Color.clear
+              .frame(height: store.short ? 6 : 10)
+              .accessibilityHidden(true)
+            Cells(store: store, cells: measured)
+              .padding(.horizontal, 16)
+          }
+          if !unmeasured.isEmpty {
+            UnmeasuredSources(store: store, cells: unmeasured)
+              .padding(.horizontal, 10)
+              .padding(.top, measured.isEmpty ? (store.short ? 6 : 10) : 4)
+          }
+          if measured.isEmpty && unmeasured.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(view.headlinePrimary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.ink2)
+              if let secondary = view.headlineSecondary, !secondary.isEmpty {
+                Text(secondary)
+                  .font(.system(size: 11.5))
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(EdgeInsets(top: 10, leading: 18, bottom: 4, trailing: 18))
+          }
+        }
       }
-      if !unmeasured.isEmpty {
-        UnmeasuredSources(store: store, cells: unmeasured)
-          .padding(.horizontal, 10)
-          .padding(.top, measured.isEmpty ? 12 : 4)
-      }
 
-      TaskOverview(store: store, view: view, controller: controller)
-        .padding(.top, store.short ? 12 : 16)
-
-      MonthCard(store: store, view: view)
-        .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+      zoneRule
+      TaskZone(store: store, view: view, controller: controller)
+        .padding(EdgeInsets(top: store.short ? 2 : 6, leading: 14, bottom: 0, trailing: 14))
+      zoneRule
+      SpendRow(store: store, view: view)
+        .padding(EdgeInsets(top: 0, leading: 14, bottom: 4, trailing: 14))
     }
     .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private var zoneRule: some View {
+    Rectangle()
+      .fill(Palette.ink5)
+      .frame(height: 1)
+      .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 18, bottom: 4, trailing: 18))
   }
 
   private var foot: some View {
@@ -2034,8 +2650,6 @@ struct MainPage: View {
   }
 }
 
-/// Shown before the user signs in or skips sign-in: nothing has been read, so there is
-/// nothing to show but the way in.
 struct GatePage: View {
   @ObservedObject var store: MenubarStore
   let controller: StatusController
@@ -2044,15 +2658,6 @@ struct GatePage: View {
     VStack(alignment: .leading, spacing: 0) {
       Wordmark().frame(height: 13)
         .padding(EdgeInsets(top: 18, leading: 18, bottom: 0, trailing: 18))
-
-      if store.view?.remotelyControlled == true {
-        RemoteControlStatus(
-          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
-          names: store.view?.remoteControllerNames ?? [], actionLabel: store.s("settings")
-        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
-          .padding(EdgeInsets(top: 8, leading: 8, bottom: 4, trailing: 8))
-        Hairline().padding(.horizontal, 18)
-      }
 
       Image(systemName: "person.crop.circle")
         .font(.system(size: 26, weight: .regular))
@@ -2115,7 +2720,6 @@ struct Wordmark: View {
   }
 }
 
-/// Images and fonts shipped next to the helper binary.
 enum HelperAssets {
   static let dir: String = ProcessInfo.processInfo.environment["CINDY_MENUBAR_ASSET_DIR"]
     ?? (CommandLine.arguments.first.map { ($0 as NSString).deletingLastPathComponent } ?? "")
@@ -2123,8 +2727,6 @@ enum HelperAssets {
   static func path(_ name: String) -> String { (dir as NSString).appendingPathComponent(name) }
 }
 
-/// Barlow Condensed for numbers and the % sign (OFL, shipped next to the helper). Falls back
-/// to a smaller system font when the files are missing, so numbers still fit their columns.
 enum NumFont {
   private static let faces = ["BarlowCondensed-Light", "BarlowCondensed-Medium", "BarlowCondensed-SemiBold"]
   private(set) static var available = false
@@ -2148,9 +2750,6 @@ enum NumFont {
     return .custom(face, fixedSize: size)
   }
 
-  /// A pure number ("53", "$31.17", "12.5k", "98%") takes the number font. Anything that mixes
-  /// in words or Chinese ("15天12时后重置", "周四 14:13", "5d 11h") stays entirely in the system
-  /// font: a condensed face next to Chinese reads uneven.
   static func adaptive(_ string: String, size: CGFloat, weight: Font.Weight = .semibold, textSize: CGFloat, textWeight: Font.Weight = .medium) -> Text {
     if isPureNumber(string) { return Text(string).font(font(size, weight)) }
     return Text(string).font(.system(size: textSize, weight: textWeight)).monospacedDigit()
@@ -2170,7 +2769,6 @@ enum NumFont {
   }
 }
 
-/// The wordmark keeps its red ">" and dot, so it is a full-color pair, not a template image.
 enum WordmarkAsset {
   private static let dir = HelperAssets.dir
   private static let light = NSImage(contentsOfFile: (dir as NSString).appendingPathComponent("wordmark-light.png"))
@@ -2181,52 +2779,43 @@ enum WordmarkAsset {
   }
 }
 
-struct RefreshButton: View {
-  @ObservedObject var store: MenubarStore
-  @State private var angle: Double = 0
+struct QuotaLeftPieView: View {
+  let percent: Double
+  var size: CGFloat = 8.5
 
   var body: some View {
-    IconButton(systemName: "arrow.clockwise", label: store.s("refresh"), help: store.s("refresh") + " ⌘R", rotation: angle) {
-      store.refresh()
+    let visiblePercent = percent > 0 ? max(8, min(100, percent)) : 0
+    let fraction = visiblePercent / 100
+    ZStack {
+      Circle().fill(Palette.ink4)
+      if fraction >= 0.999 {
+        Circle().fill(Palette.spare)
+      } else if fraction > 0 {
+        QuotaPieWedge(fraction: fraction).fill(Palette.spare)
+      }
     }
-    .onChange(of: store.refreshing) { _, refreshing in
-      guard refreshing else { return }
-      withAnimation(.timingCurve(0.4, 0.1, 0.3, 1, duration: 0.9)) { angle += 360 }
-    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
 }
 
-struct Headline: View {
-  let primary: String
-  let secondary: String?
-  var alert = false
-  var short = false
+private struct QuotaPieWedge: Shape {
+  let fraction: Double
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text(primary)
-        .font(.system(size: short ? 19 : 21, weight: .semibold))
-        .tracking(-0.5)
-        .lineSpacing(1)
-      if let secondary {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          if alert {
-            // Centered on the x-height of the first line, so it sits right on wrapped text too.
-            Circle()
-              .fill(Palette.warn)
-              .frame(width: 7, height: 7)
-              .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1.5 : 2) }
-          }
-          Text(secondary)
-            .font(.system(size: short ? 14.5 : 16, weight: .semibold))
-            .tracking(-0.3)
-            .foregroundStyle(Palette.ink3)
-        }
-      }
-    }
-    .fixedSize(horizontal: false, vertical: true)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    let radius = min(rect.width, rect.height) / 2
+    path.move(to: center)
+    path.addArc(
+      center: center,
+      radius: radius,
+      startAngle: .degrees(-90),
+      endAngle: .degrees(-90 + 360 * fraction),
+      clockwise: false
+    )
+    path.closeSubpath()
+    return path
   }
 }
 
@@ -2252,15 +2841,19 @@ struct Cells: View {
   var body: some View {
     HStack(alignment: .top, spacing: cells.count > 6 ? 4 : 8) {
       ForEach(Array(cells.enumerated()), id: \.element.id) { index, cell in
-        CellView(cell: cell, index: index, fillToken: store.fillToken, tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104)) {
-          store.go(.detail(cell.id))
+        CellView(
+          cell: cell,
+          index: index,
+          fillToken: store.fillToken,
+          tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104)
+        ) {
+          store.openDetail(cell.id)
         }
       }
     }
   }
 }
 
-/// Sources without a level: logo, name and why there is no tube, opening the detail page.
 struct UnmeasuredSources: View {
   @ObservedObject var store: MenubarStore
   let cells: [MBCell]
@@ -2268,7 +2861,7 @@ struct UnmeasuredSources: View {
   var body: some View {
     VStack(spacing: 2) {
       ForEach(cells) { cell in
-        UnmeasuredRow(cell: cell) { store.go(.detail(cell.id)) }
+        UnmeasuredRow(cell: cell) { store.openDetail(cell.id) }
       }
     }
   }
@@ -2276,6 +2869,7 @@ struct UnmeasuredSources: View {
 
 struct UnmeasuredRow: View {
   let cell: MBCell
+  var opens = true
   let action: () -> Void
   @State private var hovering = false
 
@@ -2304,12 +2898,14 @@ struct UnmeasuredRow: View {
         Image(systemName: "chevron.right")
           .font(.system(size: 10, weight: .semibold))
           .foregroundStyle(Palette.ink4)
+          .opacity(opens ? 1 : 0)
       }
       .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering && opens ? Palette.ink5 : .clear))
       .contentShape(RoundedRectangle(cornerRadius: 10, style: .circular))
     }
     .buttonStyle(.plain)
+    .disabled(!opens)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .accessibilityLabel(cell.accessibilityLabel)
   }
@@ -2320,38 +2916,99 @@ struct CellView: View {
   let index: Int
   let fillToken: Int
   var tubeHeight: CGFloat = 96
+  var displayName: String? = nil
+  var tooltipOverride: String? = nil
+  var liquidTint: Color? = nil
+  var route: RouteCellContext? = nil
   let action: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var hovering = false
+  @State private var labelsIn = true
+  @State private var vesselIn = true
+  @State private var parted = true
+  @State private var emerged = true
 
   var body: some View {
     Button(action: action) {
       VStack(spacing: 7) {
         valueLabel.frame(height: 22, alignment: .bottom)
-        TubeView(
-          fill: cell.kind == "payg" ? nil : cell.fill,
-          level: cell.level,
-          reserve: cell.reserve,
-          emphasized: cell.emphasized,
-          active: cell.active == true,
-          hovered: hovering,
-          index: index,
-          fillToken: fillToken,
-          height: tubeHeight
-        )
-        VStack(spacing: 4) {
-          LogoView(svg: cell.logoSvg, size: 12)
-          Text(cell.name)
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(1)
-            .truncationMode(.tail)
+          .opacity(labelsShown ? 1 : 0)
+          .offset(y: labelsShown ? 0 : 5)
+        if let route {
+          let home = parted && !route.collapsing ? nil : route.origin
+          TubeView(
+            fill: cell.kind == "payg" ? nil : (home?.fill ?? cell.fill),
+            cycleFill: cell.kind == "payg" ? nil : (home != nil ? nil : cell.cycleFill),
+            level: home?.level ?? cell.level,
+            reserve: cell.reserve,
+            active: cell.active == true,
+            hovered: hovering,
+            index: index,
+            fillToken: fillToken,
+            height: tubeHeight,
+            stackCount: home != nil ? 1 : (cell.accountCount ?? 1),
+            entry: route.entry,
+            fillAnimation: route.collapsing ? Motion.routeMerge : route.origin != nil ? Motion.routePour : Motion.liquid
+          )
+          .opacity(!vesselIn || !emerged || (route.collapsing && !route.anchor) ? 0 : 1)
+          .scaleEffect(vesselIn ? 1 : 0.86, anchor: .bottom)
+          .offset(x: home?.dx ?? 0)
+        } else {
+          TubeView(
+            fill: cell.kind == "payg" ? nil : cell.fill,
+            cycleFill: cell.kind == "payg" ? nil : cell.cycleFill,
+            level: cell.level,
+            reserve: cell.reserve,
+            tint: liquidTint,
+            active: cell.active == true,
+            hovered: hovering,
+            index: index,
+            fillToken: fillToken,
+            height: tubeHeight
+          )
         }
-        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-          .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
+        Group {
+          VStack(spacing: 4) {
+            HStack(spacing: 3) {
+              LogoView(svg: cell.logoSvg, size: 12)
+              if let count = cell.accountCount, count > 1 {
+                Text("×\(count)")
+                  .font(.system(size: 10, weight: .medium))
+                  .monospacedDigit()
+                  .foregroundStyle(Palette.ink3)
+                  .lineLimit(1)
+                  .fixedSize()
+              }
+            }
+            HStack(spacing: 2) {
+              Text(displayName ?? cell.name)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.ink2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+              if route?.node.childIds.isEmpty == false {
+                Image(systemName: "chevron.right")
+                  .font(.system(size: 7.5, weight: .semibold))
+                  .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
+                  .offset(x: hovering ? 1.5 : 0)
+                  .accessibilityHidden(true)
+              }
+            }
+          }
+          HStack(spacing: 3) {
+            if let expiringPercent = cell.expiringPercent {
+              QuotaLeftPieView(percent: expiringPercent, size: 8.5)
+            }
+            NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
+              .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink2)
+              .lineLimit(1)
+              .minimumScaleFactor(0.75)
+          }
           .frame(height: 15)
           .padding(.top, -4)
+        }
+        .opacity(labelsShown ? 1 : 0)
+        .offset(y: labelsShown ? 0 : -5)
       }
       .padding(.top, 4)
       .padding(.bottom, 2)
@@ -2364,13 +3021,40 @@ struct CellView: View {
       withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25)) { self.hovering = hovering }
     }
     .accessibilityLabel(cell.accessibilityLabel)
+    .accessibilityHint(route?.hint ?? tooltipOverride ?? "")
+    .help(route?.hint ?? tooltipOverride ?? "")
+    .onAppear { arrive() }
+  }
+
+  private var labelsShown: Bool { labelsIn && route?.collapsing != true }
+
+  private func arrive() {
+    guard let route, !reduceMotion, route.motion != .open else { return }
+    let pours = route.motion == .drill && route.origin != nil
+    let inPlace = pours || route.carried
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      labelsIn = false
+      vesselIn = inPlace
+      emerged = !pours || route.anchor
+      parted = !pours
+    }
+    let stagger = Double(index) * 0.035
+    DispatchQueue.main.async {
+      withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.42).delay((inPlace ? 0.16 : 0.06) + stagger)) { labelsIn = true }
+      if pours {
+        withAnimation(Motion.route) { parted = true }
+        withAnimation(Motion.routeEnter.delay(0.03)) { emerged = true }
+      } else if !inPlace {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.78).delay(0.03 + stagger)) { vesselIn = true }
+      }
+    }
   }
 
   @ViewBuilder
   private var valueLabel: some View {
     if cell.reserve, let value = cell.value {
-      // Credits have no percentage denominator. Stack their unit inside the existing
-      // 22pt header so five narrow columns keep their widths and tube alignment.
       VStack(spacing: 0) {
         NumFont.adaptive(value, size: 15, weight: .semibold, textSize: 12)
           .foregroundStyle(Palette.ink)
@@ -2381,9 +3065,10 @@ struct CellView: View {
       .lineLimit(1)
       .minimumScaleFactor(0.75)
     } else if let value = cell.value {
-      // The % sign uses the number font at about 60% of the value, on the same baseline.
       HStack(alignment: .firstTextBaseline, spacing: 1) {
-        CountUpText(text: value, font: NumFont.font(cell.kind == "balance" ? 16 : 18), replayToken: fillToken, delay: Double(index) * 0.06)
+        CountUpText(text: value, font: NumFont.font(cell.kind == "balance" ? 16 : 18), replayToken: fillToken, delay: Double(index) * 0.06,
+                    countsOnAppear: route?.returning != true,
+                    from: route?.motion == .drill ? route?.origin?.value ?? 0 : 0)
           .lineLimit(1)
           .minimumScaleFactor(0.75)
         if let unit = cell.valueUnit {
@@ -2391,7 +3076,6 @@ struct CellView: View {
         }
       }
       .monospacedDigit()
-      // The number keeps its ink; the liquid and its glow carry the quota color.
       .foregroundStyle(Palette.ink)
       .animation(Motion.quick, value: value)
     } else if let label = cell.valueLabel {
@@ -2405,35 +3089,48 @@ struct CellView: View {
   }
 }
 
-/// A plain number ("53", "$31.17", "$20.0k") counts up from zero each time the panel opens
-/// (`replayToken`), alongside the rising liquid. The final text reserves the width, so the
-/// count never shifts its neighbours; anything that is not a plain number shows as-is.
+struct CellPressStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.95 : 1)
+      .animation(configuration.isPressed ? .easeOut(duration: 0.1) : .spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
+  }
+}
+
 struct CountUpText: View {
   let text: String
   let font: Font
   let replayToken: Int
   var delay: Double = 0
+  var countsOnAppear = true
+  var from: Double = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var progress: Double = 1
+  @State private var start: Double = 0
 
   var body: some View {
     if let parts = CountUpParts(text) {
       Text(text)
         .opacity(0)
-        .modifier(CountUpModifier(progress: progress, parts: parts))
+        .modifier(CountUpModifier(progress: progress, parts: parts, start: start))
         .font(font.monospacedDigit())
-        .onAppear { replay() }
+        .onAppear { if countsOnAppear { replay(from: from) } }
         .onChange(of: replayToken) { replay() }
     } else {
       Text(text).font(font.monospacedDigit())
     }
   }
 
-  private func replay() {
+  private func replay(from start: Double = 0) {
     guard !reduceMotion else { progress = 1; return }
     var transaction = Transaction()
     transaction.disablesAnimations = true
-    withTransaction(transaction) { progress = 0 }
+    withTransaction(transaction) {
+      self.start = start
+      progress = 0
+    }
     DispatchQueue.main.async {
       withAnimation(Motion.liquid.delay(delay)) { progress = 1 }
     }
@@ -2443,22 +3140,20 @@ struct CountUpText: View {
 private struct CountUpModifier: ViewModifier, Animatable {
   var progress: Double
   let parts: CountUpParts
+  var start: Double = 0
 
   var animatableData: Double {
     get { progress }
     set { progress = newValue }
   }
 
-  /// The visible count is laid out in the hidden final text's frame and inherits the same
-  /// line limit and scale factor, so a long value shrinks together with its placeholder.
   func body(content: Content) -> some View {
     content.overlay(alignment: .trailing) {
-      Text(parts.render(progress)).accessibilityHidden(true)
+      Text(parts.render(progress, from: start)).accessibilityHidden(true)
     }
   }
 }
 
-/// "$20.0k" → prefix "$", value 20.0 with one decimal, suffix "k".
 struct CountUpParts: Equatable {
   let prefix: String
   let value: Double
@@ -2484,8 +3179,8 @@ struct CountUpParts: Equatable {
     grouped = number.contains(",")
   }
 
-  func render(_ progress: Double) -> String {
-    let current = value * max(0, min(1, progress))
+  func render(_ progress: Double, from start: Double = 0) -> String {
+    let current = start + (value - start) * max(0, min(1, progress))
     let body: String
     if grouped {
       let formatter = NumberFormatter()
@@ -2501,364 +3196,1446 @@ struct CountUpParts: Equatable {
   }
 }
 
-/// Pressing a source squeezes it a little, then it springs back as the detail page opens.
-struct CellPressStyle: ButtonStyle {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+struct VerdictLine: View {
+  let text: String
+  var level = "normal"
+  var quiet = false
+  var side: String?
+  var detail: String?
+  var spoken: String?
 
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.95 : 1)
-      .animation(configuration.isPressed ? .easeOut(duration: 0.1) : .spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      HStack(alignment: .firstTextBaseline, spacing: 7) {
+        if let color = Palette.level(level) {
+          Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+        }
+        Text(text)
+          .font(.system(size: 15, weight: quiet ? .medium : .semibold))
+          .tracking(-0.2)
+          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 8)
+        if let side {
+          Text(side)
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+        }
+      }
+      if let detail {
+        Text(detail)
+          .font(.system(size: 11.5))
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(EdgeInsets(top: 2, leading: 4, bottom: 5, trailing: 4))
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(spoken ?? "")
+    .accessibilityAddTraits(.isHeader)
   }
 }
 
-// MARK: - Tasks
+private struct RowChrome: ViewModifier {
+  let hovering: Bool
+  func body(content: Content) -> some View {
+    content
+      .padding(.horizontal, 4)
+      .background(RoundedRectangle(cornerRadius: 7, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(RoundedRectangle(cornerRadius: 7, style: .circular))
+  }
+}
 
-struct TaskOverview: View {
-  @ObservedObject var store: MenubarStore
-  let view: MBView
-  let controller: StatusController
+enum RouteMotion: Equatable {
+  case open
+  case scope(forward: Bool)
+  case drill
+  case pop(hero: String)
+}
 
-  private var activities: [MBActivity] { view.activities ?? [] }
-  private var ongoing: [MBActivity] { activities.filter { $0.phase == "running" || $0.phase == "needs-interaction" } }
-  private var unread: [MBActivity] { activities.filter(\.attention) }
+struct RouteLayer: Equatable {
+  let scope: MBRoutingScope
+  let crumbs: [MBRouteNode]
+  let nodes: [MBRouteNode]
+
+  var parent: MBRouteNode? { crumbs.last }
+  var key: String { ([scope.id] + crumbs.map(\.id)).joined(separator: "\u{1F}") }
+  var headlinePrimary: String { parent?.headlinePrimary ?? scope.headlinePrimary }
+  var headlineSecondary: String? { parent.map(\.headlineSecondary) ?? scope.headlineSecondary }
+  var headlineAlert: Bool { parent?.headlineAlert ?? scope.headlineAlert }
+  var headlineExpiringPercent: Double? { parent.map(\.headlineExpiringPercent) ?? scope.headlineExpiringPercent }
+  var headlineExpiringBadge: String? { parent.map(\.headlineExpiringBadge) ?? scope.headlineExpiringBadge }
+  var expiringItems: [MBExpiringItem] { parent.map { $0.expiringItems ?? [] } ?? scope.expiringItems ?? [] }
+  var quotaAlert: MBQuotaAlert? { parent.map(\.quotaAlert) ?? scope.quotaAlert }
+}
+
+struct RouteOrigin: Equatable {
+  let dx: CGFloat
+  let fill: Double?
+  let level: String
+  let value: Double?
+}
+
+struct RouteCellContext {
+  let node: MBRouteNode
+  let motion: RouteMotion
+  let hint: String
+  var origin: RouteOrigin? = nil
+  var anchor = false
+  var collapsing = false
+
+  var carried: Bool {
+    if case .pop(let hero) = motion { return hero == node.id }
+    return false
+  }
+
+  var returning: Bool {
+    if case .pop = motion { return true }
+    return false
+  }
+
+  var entry: TubeEntry {
+    switch motion {
+    case .open, .scope: return .rise
+    case .drill: return origin != nil ? .settle : .rise
+    case .pop: return .settle
+    }
+  }
+}
+
+struct ExpiringPill: View {
+  let percent: Double
+  let badge: String
+  let tooltip: String
+  var action: (() -> Void)? = nil
+  @State private var hovering = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 16) {
-        taskTab(.unread, title: store.s("tabUnread"), count: unread.count)
-        taskTab(.ongoing, title: store.s("tabOngoing"), count: ongoing.count)
-        taskTab(.usage, title: store.s("tabUsage"))
-        Spacer(minLength: 0)
+    if let action {
+      Button(action: action) {
+        pillBody(interactive: true)
       }
-      .padding(.horizontal, 20)
+      .buttonStyle(PressScaleStyle())
+      .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+      .help(tooltip)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(tooltip)
+      .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    } else {
+      pillBody(interactive: false)
+        .help(tooltip)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(tooltip)
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    }
+  }
 
-      if store.taskTab == .usage {
-        Caption(title: store.s("tasks"), detail: view.taskSummary) {
-          TaskTotal(tasks: view.tasks, tokenUnit: store.s("tokenUnit"), showsTokens: store.narrowWidth >= 350, replayToken: store.fillToken)
+  private func pillBody(interactive: Bool) -> some View {
+    HStack(spacing: 4.5) {
+      QuotaLeftPieView(percent: percent, size: 9)
+      Text(badge)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(Palette.spare)
+        .lineLimit(1)
+      if interactive {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 7.5, weight: .bold))
+          .foregroundStyle(Palette.spare.opacity(hovering ? 1 : 0.72))
+          .offset(x: hovering ? 1.5 : 0)
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(.leading, 6)
+    .padding(.trailing, interactive ? 6.5 : 8)
+    .frame(height: 22)
+    .pillBacking(Palette.spare, strong: hovering && interactive, interactive: interactive)
+    .contentShape(Capsule())
+    .fixedSize()
+  }
+}
+
+struct QuotaAlertPill: View {
+  let alert: MBQuotaAlert
+
+  var body: some View {
+    let color = Palette.level(alert.level) ?? Palette.warn
+    HStack(spacing: 5) {
+      Circle()
+        .fill(color)
+        .frame(width: 6, height: 6)
+        .accessibilityHidden(true)
+      Text(alert.badge)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(color)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, 8)
+    .frame(height: 22)
+    .pillBacking(color)
+    .fixedSize()
+    .help(alert.detail)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(alert.badge)
+    .accessibilityValue(alert.detail)
+    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+  }
+}
+
+struct ExpiringNotice {
+  let percent: Double
+  let badge: String
+  let tooltip: String
+  let action: (() -> Void)?
+}
+
+struct HeaderNotices: View {
+  let alert: MBQuotaAlert?
+  let expiring: ExpiringNotice?
+
+  var isEmpty: Bool { alert == nil && expiring == nil }
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 6) { pills }
+      VStack(alignment: .leading, spacing: 4) { pills }
+    }
+  }
+
+  @ViewBuilder
+  private var pills: some View {
+    if let alert { QuotaAlertPill(alert: alert) }
+    if let expiring {
+      ExpiringPill(percent: expiring.percent, badge: expiring.badge, tooltip: expiring.tooltip, action: expiring.action)
+    }
+  }
+}
+
+struct HeaderRow<Leading: View>: View {
+  let notices: HeaderNotices
+  @ViewBuilder let leading: () -> Leading
+
+  var body: some View {
+    if notices.isEmpty {
+      leading()
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          leading().fixedSize(horizontal: true, vertical: false)
+          Spacer(minLength: 4)
+          notices
         }
-        .padding(.horizontal, 20)
-        TaskList(store: store, tasks: view.tasks, controller: controller)
-          .padding(.horizontal, 10)
+        .frame(minHeight: 28)
+
+        VStack(alignment: .leading, spacing: 4) {
+          leading().frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+          notices
+        }
+      }
+    }
+  }
+}
+
+struct ExpiringBreadcrumb: View {
+  let backLabel: String
+  let crumbs: [String]
+  let expiringLabel: String
+  let expiringPercent: Double
+  let count: Int
+  let onBack: () -> Void
+  let onSelectCrumb: (Int) -> Void
+
+  var body: some View {
+    HStack(spacing: 2) {
+      IconButton(systemName: "chevron.left", label: backLabel, action: onBack)
+        .padding(.leading, -6)
+      ForEach(Array(crumbs.enumerated()), id: \.offset) { index, title in
+        if index > 0 {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(Palette.ink4)
+            .accessibilityHidden(true)
+        }
+        RouteCrumbButton(title: title) { onSelectCrumb(index) }
+      }
+      if !crumbs.isEmpty {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+          .accessibilityHidden(true)
+      }
+      HStack(spacing: 5) {
+        QuotaLeftPieView(percent: expiringPercent, size: 9)
+        Text(expiringLabel.isEmpty ? "Use freely" : expiringLabel)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        if count > 1 {
+          Text("\(count)")
+            .font(NumFont.font(13, .semibold))
+            .foregroundStyle(Palette.spare)
+            .lineLimit(1)
+            .fixedSize()
+        }
+      }
+      .layoutPriority(1)
+      .padding(.horizontal, 3)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+    }
+    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+  }
+}
+
+struct ExpiringLayerView: View {
+  @ObservedObject var store: MenubarStore
+  let items: [MBExpiringItem]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Color.clear
+        .frame(height: store.short ? 6 : 10)
+        .accessibilityHidden(true)
+      if items.count <= 4 {
+        HStack(alignment: .top, spacing: 8) {
+          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            let caption = items.count <= 3 || item.title.count <= 14 ? item.title : item.cell.name
+            let tooltip = [item.title, item.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            CellView(
+              cell: item.cell,
+              index: index,
+              fillToken: store.fillToken,
+              tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
+              displayName: caption,
+              tooltipOverride: tooltip,
+              liquidTint: Palette.spare
+            ) {
+              store.openDetail(item.detailId, groupId: item.detailGroupId)
+            }
+          }
+        }
+        .padding(.horizontal, MenubarStore.routeInset)
       } else {
-        let rows = store.taskTab == .unread ? unread : ongoing
-        let limit = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
-        let shown = store.tasksExpanded ? rows : Array(rows.prefix(limit))
-        VStack(spacing: 0) {
-          if rows.isEmpty {
-            Text(store.s(store.taskTab == .unread ? "noUnread" : "noOngoing"))
-              .font(.system(size: 12))
-              .foregroundStyle(Palette.ink3)
-              .padding(.vertical, 16)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, 10)
-          }
-          ForEach(shown) { row in
-            ActivityRow(store: store, activity: row) {
-              controller.emitAndClose(["type": "open-session", "sessionId": row.sessionId])
+        VStack(spacing: 2) {
+          ForEach(items) { item in
+            ExpiringItemRow(item: item) {
+              store.openDetail(item.detailId, groupId: item.detailGroupId)
             }
-          }
-          if rows.count > limit {
-            MoreRow(label: store.s(store.tasksExpanded ? "collapseTasks" : "allTasks"), value: String(rows.count)) {
-              store.tasksExpanded.toggle()
-            }
-            .padding(.horizontal, 10)
           }
         }
         .padding(.horizontal, 10)
       }
     }
   }
-
-  private func taskTab(_ tab: TaskTab, title: String, count: Int = 0) -> some View {
-    let selected = store.taskTab == tab
-    return Button { store.selectTaskTab(tab) } label: {
-      HStack(spacing: 4) {
-        Text(title)
-          .foregroundStyle(selected ? Palette.ink : Palette.ink3)
-        if count > 0 {
-          Text(String(count))
-            .foregroundStyle(Palette.ink3)
-            .monospacedDigit()
-        }
-      }
-      .font(.system(size: 12, weight: .medium))
-      .lineLimit(1)
-      .fixedSize()
-      .frame(minHeight: 28)
-      .overlay(alignment: .bottomLeading) {
-        Capsule().fill(selected ? Palette.ink2 : .clear).frame(width: 12, height: 1.5)
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
-  }
 }
 
-struct ActivityRow: View {
-  @ObservedObject var store: MenubarStore
-  let activity: MBActivity
+struct ExpiringItemRow: View {
+  let item: MBExpiringItem
   let action: () -> Void
   @State private var hovering = false
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 10) {
-        if activity.companion {
-          Image(systemName: "bubble.left.and.bubble.right")
-            .font(.system(size: 15))
-            .foregroundStyle(Palette.ink2)
-            .frame(width: 28, height: 28)
-        } else {
-          TaskIcon(svg: activity.logoSvg, running: activity.phase == "running")
+        LogoView(svg: item.cell.logoSvg, size: 12)
+          .frame(width: 24, height: 24)
+          .background(RoundedRectangle(cornerRadius: 7, style: .circular).fill(Palette.ink5))
+        VStack(alignment: .leading, spacing: 1) {
+          Text(item.title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .tracking(-0.1)
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          if let subtitle = item.subtitle, !subtitle.isEmpty {
+            Text(subtitle)
+              .font(.system(size: 10.5))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
         }
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(activity.title)
-              .font(.system(size: 12.5, weight: .semibold))
+        Spacer(minLength: 8)
+        HStack(spacing: 6) {
+          if let value = item.cell.value {
+            Text(value + (item.cell.valueUnit ?? ""))
+              .font(NumFont.font(14, .semibold))
               .foregroundStyle(Palette.ink)
+              .monospacedDigit()
+              .lineLimit(1)
+              .fixedSize()
+          }
+          HStack(spacing: 3) {
+            if let pct = item.cell.expiringPercent {
+              QuotaLeftPieView(percent: pct, size: 8.5)
+            }
+            Text(item.cell.when)
+              .font(.system(size: 11, weight: .medium))
+              .monospacedDigit()
+              .foregroundStyle(Palette.spare)
+              .lineLimit(1)
+          }
+          .frame(minWidth: 58, alignment: .trailing)
+          .fixedSize()
+        }
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink4)
+          .accessibilityHidden(true)
+      }
+      .padding(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(RoundedRectangle(cornerRadius: 10, style: .circular))
+    }
+    .buttonStyle(PressScaleStyle())
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel("\(item.title), \(item.cell.value ?? "")\(item.cell.valueUnit ?? ""), \(item.cell.when)")
+  }
+}
+
+struct FlatHeaderBar: View {
+  @ObservedObject var store: MenubarStore
+  let title: String
+  let alert: MBQuotaAlert?
+  let expiringLabel: String
+  let expiringPercent: Double?
+  let expiringBadge: String?
+  let expiringTooltip: String?
+  let expiringItems: [MBExpiringItem]
+
+  var body: some View {
+    if store.showingExpiring, !expiringItems.isEmpty {
+      ExpiringBreadcrumb(
+        backLabel: store.s("back"),
+        crumbs: title.isEmpty ? [] : [title],
+        expiringLabel: expiringLabel,
+        expiringPercent: expiringPercent ?? expiringItems.first?.cell.expiringPercent ?? 0,
+        count: expiringItems.count,
+        onBack: { store.closeExpiring() },
+        onSelectCrumb: { _ in store.closeExpiring() }
+      )
+      .transition(.asymmetric(
+        insertion: .offset(x: 14).combined(with: .opacity),
+        removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+    } else {
+      HeaderRow(notices: notices) { leading }
+    }
+  }
+
+  private var notices: HeaderNotices {
+    var expiring: ExpiringNotice?
+    if let percent = expiringPercent, let badge = expiringBadge, !badge.isEmpty {
+      expiring = ExpiringNotice(
+        percent: percent, badge: badge, tooltip: expiringTooltip ?? badge,
+        action: expiringItems.isEmpty ? nil : { store.openExpiring() })
+    }
+    return HeaderNotices(alert: alert, expiring: expiring)
+  }
+
+  private var leading: some View {
+    Text(title)
+      .font(.system(size: 12.5, weight: .semibold))
+      .foregroundStyle(Palette.ink2)
+      .lineLimit(1)
+      .accessibilityAddTraits(.isHeader)
+  }
+}
+
+struct RouteBar: View {
+  @ObservedObject var store: MenubarStore
+  let routing: MBRouting
+  let layer: RouteLayer
+
+  var body: some View {
+    if store.allModelsShown(routing) {
+      allModelsBar
+    } else if store.showingExpiring, !layer.expiringItems.isEmpty {
+      let crumbTitles: [String] = [layer.scope.label] + layer.crumbs.enumerated().map { index, node in
+        let before = index == 0 ? layer.scope.label : layer.crumbs[index - 1].title
+        return node.title == before && !node.subtitle.isEmpty ? node.subtitle : node.title
+      }
+      ExpiringBreadcrumb(
+        backLabel: store.s("back"),
+        crumbs: crumbTitles,
+        expiringLabel: store.view?.expiringLabel ?? "",
+        expiringPercent: layer.headlineExpiringPercent ?? layer.expiringItems.first?.cell.expiringPercent ?? 0,
+        count: layer.expiringItems.count,
+        onBack: { store.closeExpiring() },
+        onSelectCrumb: { index in
+          if index == crumbTitles.count - 1 {
+            store.closeExpiring()
+          } else {
+            store.popRoute(to: index)
+          }
+        }
+      )
+      .transition(.asymmetric(
+        insertion: .offset(x: 14).combined(with: .opacity),
+        removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+    } else {
+      HeaderRow(notices: notices) { leading }
+    }
+  }
+
+  private var notices: HeaderNotices {
+    var expiring: ExpiringNotice?
+    if let percent = layer.headlineExpiringPercent, let badge = layer.headlineExpiringBadge, !badge.isEmpty {
+      expiring = ExpiringNotice(
+        percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge,
+        action: layer.expiringItems.isEmpty ? nil : { store.openExpiring() })
+    }
+    return HeaderNotices(alert: layer.quotaAlert, expiring: expiring)
+  }
+
+  private var leading: some View {
+    ZStack(alignment: .leading) {
+      if layer.crumbs.isEmpty {
+        top
+          .transition(.asymmetric(
+            insertion: .offset(x: -14).combined(with: .opacity),
+            removal: .offset(x: -14).combined(with: .opacity).animation(Motion.routeExit)))
+      } else {
+        RouteBreadcrumb(store: store, layer: layer)
+          .transition(.asymmetric(
+            insertion: .offset(x: 14).combined(with: .opacity),
+            removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var allModelsBar: some View {
+    let view = store.view
+    let items = view?.expiringItems ?? []
+    let label = routing.allModels?.label ?? ""
+    if store.showingExpiring, !items.isEmpty {
+      ExpiringBreadcrumb(
+        backLabel: store.s("back"),
+        crumbs: [label],
+        expiringLabel: view?.expiringLabel ?? "",
+        expiringPercent: view?.headlineExpiringPercent ?? items.first?.cell.expiringPercent ?? 0,
+        count: items.count,
+        onBack: { store.closeExpiring() },
+        onSelectCrumb: { _ in store.closeExpiring() }
+      )
+      .transition(.asymmetric(
+        insertion: .offset(x: 14).combined(with: .opacity),
+        removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+    } else {
+      HeaderRow(notices: allModelsNotices) {
+        RouteScopeSwitch(store: store, tabs: store.scopeTabs(routing), selectedId: MenubarStore.allModelsScope)
+      }
+    }
+  }
+
+  private var allModelsNotices: HeaderNotices {
+    var expiring: ExpiringNotice?
+    if let view = store.view, let percent = view.headlineExpiringPercent, let badge = view.headlineExpiringBadge, !badge.isEmpty {
+      let items = view.expiringItems ?? []
+      expiring = ExpiringNotice(
+        percent: percent, badge: badge, tooltip: view.headlineExpiringDetail ?? badge,
+        action: items.isEmpty ? nil : { store.openExpiring() })
+    }
+    return HeaderNotices(alert: nil, expiring: expiring)
+  }
+
+  @ViewBuilder
+  private var top: some View {
+    let tabs = store.scopeTabs(routing)
+    if tabs.count > 1 {
+      RouteScopeSwitch(store: store, tabs: tabs, selectedId: layer.scope.id)
+    } else {
+      Text(layer.scope.label)
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(Palette.ink2)
+        .lineLimit(1)
+    }
+  }
+}
+
+struct ScopeTab: Identifiable, Equatable {
+  let id: String
+  let label: String
+}
+
+struct RouteScopeSwitch: View {
+  @ObservedObject var store: MenubarStore
+  let tabs: [ScopeTab]
+  let selectedId: String
+  @Namespace private var underlineSpace
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      row(spacing: 14, size: 12.5, variant: 0)
+      row(spacing: 10, size: 11.5, variant: 1)
+      ScrollView(.horizontal, showsIndicators: false) { row(spacing: 10, size: 11.5, variant: 2) }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(store.s("routingScope"))
+  }
+
+  private func row(spacing: CGFloat, size: CGFloat, variant: Int) -> some View {
+    HStack(spacing: spacing) {
+      ForEach(tabs) { scope in
+        let active = scope.id == selectedId
+        Button {
+          store.selectRouteScope(scope.id)
+        } label: {
+          Text(scope.label)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(active ? Palette.ink : Palette.ink3)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(height: 26)
+            .overlay(alignment: .bottom) {
+              if active {
+                Capsule()
+                  .fill(Palette.ink)
+                  .frame(height: 1.5)
+                  .matchedGeometryEffect(id: "route-scope-underline-\(variant)", in: underlineSpace)
+              }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+      }
+    }
+  }
+}
+
+struct RouteBreadcrumb: View {
+  @ObservedObject var store: MenubarStore
+  let layer: RouteLayer
+
+  var body: some View {
+    HStack(spacing: 2) {
+      IconButton(systemName: "chevron.left", label: store.s("back")) { store.popRoute() }
+        .padding(.leading, -6)
+      crumb(layer.scope.label, value: nil, depth: 0, last: false)
+      ForEach(Array(layer.crumbs.enumerated()), id: \.element.id) { index, node in
+        let isLast = index == layer.crumbs.count - 1
+        let pct: String? = isLast ? node.cell.value.map { $0 + (node.cell.valueUnit ?? "") } : nil
+        Image(systemName: "chevron.right")
+          .font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+          .accessibilityHidden(true)
+        crumb(label(at: index), value: pct, depth: index + 1, last: isLast)
+          .transition(.asymmetric(
+            insertion: .offset(x: 10).combined(with: .opacity),
+            removal: .opacity.animation(Motion.routeExit)))
+      }
+    }
+  }
+
+  private func label(at index: Int) -> String {
+    let node = layer.crumbs[index]
+    let before = index == 0 ? layer.scope.label : layer.crumbs[index - 1].title
+    return node.title == before && !node.subtitle.isEmpty ? node.subtitle : node.title
+  }
+
+  @ViewBuilder
+  private func crumb(_ title: String, value: String?, depth: Int, last: Bool) -> some View {
+    if last {
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        Text(title)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .fixedSize(horizontal: false, vertical: true)
+          .layoutPriority(1)
+        if let value {
+          Text(value)
+            .font(NumFont.font(14, .semibold))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .fixedSize()
+            .layoutPriority(2)
+        }
+      }
+      .padding(.horizontal, 3)
+      .layoutPriority(1)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+    } else {
+      RouteCrumbButton(title: title) { store.popRoute(to: depth) }
+    }
+  }
+}
+
+struct RouteCrumbButton: View {
+  let title: String
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      Text(title)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(hovering ? Palette.ink : Palette.ink3)
+        .lineLimit(1)
+        .padding(.horizontal, 4)
+        .frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Palette.ink5 : .clear))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+  }
+}
+
+struct BranchRail: Shape {
+  var progress: CGFloat
+  let columns: Int
+  let spacing: CGFloat
+
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    guard columns > 0, rect.width > 0, progress > 0 else { return path }
+    let column = (rect.width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+    let centers = (0..<columns).map { rect.minX + column / 2 + CGFloat($0) * (column + spacing) }
+    let middle = rect.midX
+    let railY = rect.minY + rect.height * 0.45
+    let corner: CGFloat = 3
+    let stem = min(1, progress / 0.25)
+    path.move(to: CGPoint(x: middle, y: rect.minY))
+    path.addLine(to: CGPoint(x: middle, y: rect.minY + (railY - rect.minY) * stem))
+    guard progress > 0.25, let first = centers.first, let last = centers.last else { return path }
+    let spread = (progress - 0.25) / 0.75
+    let reach = max(middle - first, last - middle) * spread
+    let left = max(first, middle - reach)
+    let right = min(last, middle + reach)
+    if right > left {
+      path.move(to: CGPoint(x: left, y: railY))
+      path.addLine(to: CGPoint(x: right, y: railY))
+    }
+    for center in centers where abs(center - middle) <= reach + 0.5 {
+      let passed = reach <= 0 ? 1 : min(1, (reach - abs(center - middle)) / max(1, reach) * 3 + (columns == 1 ? 1 : 0))
+      let drop = (rect.maxY - railY) * max(0, min(1, passed + (spread >= 1 ? 1 : 0)))
+      guard drop > 0 else { continue }
+      if abs(center - middle) < 0.5 || columns == 1 {
+        path.move(to: CGPoint(x: center, y: railY))
+        path.addLine(to: CGPoint(x: center, y: railY + drop))
+      } else {
+        let outer = center == first || center == last
+        let sign: CGFloat = center < middle ? 1 : -1
+        if outer {
+          path.move(to: CGPoint(x: center + sign * corner, y: railY))
+          path.addQuadCurve(to: CGPoint(x: center, y: railY + min(corner, drop)), control: CGPoint(x: center, y: railY))
+          path.addLine(to: CGPoint(x: center, y: railY + drop))
+        } else {
+          path.move(to: CGPoint(x: center, y: railY))
+          path.addLine(to: CGPoint(x: center, y: railY + drop))
+        }
+      }
+    }
+    return path
+  }
+}
+
+struct RouteLayerView: View {
+  @ObservedObject var store: MenubarStore
+  let layer: RouteLayer
+  let motion: RouteMotion
+  let collapsing: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var rail: CGFloat = 1
+
+  static let railHeight: CGFloat = 12
+  private static let inset = MenubarStore.routeInset
+
+  var body: some View {
+    let measured = layer.nodes.filter { $0.cell.fill != nil }
+    let unmeasured = layer.nodes.filter { $0.cell.fill == nil }
+    let spacing = MenubarStore.routeSpacing(columns: measured.count)
+    let centers = store.routeColumnCenters(measured.count)
+    let parent = layer.parent
+    let originX = store.routeOrigin(of: layer)
+    let anchor = originX.flatMap { x in centers.indices.min { abs(centers[$0] - x) < abs(centers[$1] - x) } }
+    VStack(spacing: 0) {
+      Group {
+        if parent != nil, !measured.isEmpty {
+          BranchRail(progress: collapsing ? 0 : rail, columns: measured.count, spacing: spacing)
+            .stroke(Palette.ink4, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+            .frame(height: Self.railHeight)
+        } else {
+          Color.clear
+            .frame(height: store.short ? 6 : 10)
+        }
+      }
+      .padding(.horizontal, Self.inset)
+      .accessibilityHidden(true)
+      if !measured.isEmpty {
+        HStack(alignment: .top, spacing: spacing) {
+          ForEach(Array(measured.enumerated()), id: \.element.id) { index, node in
+            CellView(
+              cell: node.cell,
+              index: index,
+              fillToken: store.fillToken,
+              tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
+              route: RouteCellContext(
+                node: node, motion: motion,
+                hint: node.childIds.isEmpty ? "" : store.s("routingOpenLayer", ["name": node.title]),
+                origin: originX.map {
+                  RouteOrigin(
+                    dx: $0 - centers[index], fill: parent?.cell.fill, level: parent?.cell.level ?? node.cell.level,
+                    value: parent?.cell.value.flatMap(Double.init))
+                },
+                anchor: index == anchor,
+                collapsing: collapsing)
+            ) {
+              store.openRoute(node)
+            }
+            .zIndex(index == anchor ? 1 : 0)
+          }
+        }
+        .padding(.horizontal, Self.inset)
+      }
+      if !unmeasured.isEmpty {
+        VStack(spacing: 2) {
+          ForEach(unmeasured) { node in
+            UnmeasuredRow(cell: node.cell, opens: !node.childIds.isEmpty || node.detailId != nil) { store.openRoute(node) }
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, measured.isEmpty ? 0 : 4)
+        .opacity(collapsing ? 0 : 1)
+      }
+    }
+    .onAppear { drawRail() }
+  }
+
+  private func drawRail() {
+    guard layer.parent != nil, !reduceMotion, motion != .open else { rail = 1; return }
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) { rail = 0 }
+    DispatchQueue.main.async {
+      withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.6).delay(0.05)) { rail = 1 }
+    }
+  }
+}
+
+struct RouteSection: View {
+  @ObservedObject var store: MenubarStore
+  let routing: MBRouting
+  let layer: RouteLayer
+  let controller: StatusController
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      RouteBar(store: store, routing: routing, layer: layer)
+        .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
+
+      ZStack(alignment: .top) {
+        if store.allModelsShown(routing) {
+          let items = store.view?.expiringItems ?? []
+          if store.showingExpiring, !items.isEmpty {
+            ExpiringLayerView(store: store, items: items)
+              .id("\(MenubarStore.allModelsScope)\u{1F}expiring")
+              .transition(.asymmetric(
+                insertion: .offset(x: 16).combined(with: .opacity),
+                removal: .opacity.animation(Motion.routeExit)))
+          } else if let view = store.view {
+            AllModelsList(store: store, view: view)
+              .id(MenubarStore.allModelsScope)
+              .transition(.asymmetric(
+                insertion: insertion,
+                removal: .opacity.animation(Motion.routeExit)))
+          }
+        } else if store.showingExpiring, !layer.expiringItems.isEmpty {
+          ExpiringLayerView(store: store, items: layer.expiringItems)
+            .id("\(layer.key)\u{1F}expiring")
+            .transition(.asymmetric(
+              insertion: .offset(x: 16).combined(with: .opacity),
+              removal: .opacity.animation(Motion.routeExit)))
+        } else {
+          RouteLayerView(store: store, layer: layer, motion: store.routeMotion, collapsing: store.routeCollapsing)
+            .id(layer.key)
+            .transition(.asymmetric(insertion: insertion, removal: .opacity.animation(Motion.routeExit)))
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .top)
+    }
+  }
+
+  private var insertion: AnyTransition {
+    if case .scope(let forward) = store.routeMotion {
+      return .offset(x: forward ? 28 : -28).combined(with: .opacity)
+    }
+    return .identity
+  }
+}
+
+struct AllModelsList: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+
+  var body: some View {
+    let measured = view.sources.filter { $0.fill != nil }
+    let unmeasured = view.sources.filter { $0.fill == nil }
+    VStack(alignment: .leading, spacing: 0) {
+      if let verdict = view.quotaVerdict {
+        VerdictLine(text: verdict.text, level: verdict.level, quiet: verdict.level == "normal", side: verdict.count, detail: verdict.detail)
+          .padding(.top, store.short ? 4 : 8)
+      }
+      QuotaList(store: store, cells: measured, groups: view.sourceGroups ?? [])
+      ForEach(unmeasured) { cell in
+        ReasonRow(cell: cell, short: store.short) { store.openDetail(cell.id) }
+      }
+    }
+    .padding(.horizontal, 14)
+  }
+}
+
+enum QuotaMetrics {
+  static let gap: CGFloat = 8
+  static let logo: CGFloat = 16
+  static let bar: CGFloat = 88
+  static let value: CGFloat = 44
+  static let when: CGFloat = 60
+  static let barThickness: CGFloat = 8
+  static func rowHeight(short: Bool) -> CGFloat { short ? 24 : 26 }
+}
+
+enum QuotaRow: Identifiable, Equatable {
+  case account(MBCell, child: Bool)
+  case pool(MBGroup, members: [MBCell], open: Bool)
+  case summary(MBGroup)
+
+  var id: String {
+    switch self {
+    case .account(let cell, _): return cell.id
+    case .pool(let group, _, _): return group.id
+    case .summary(let group): return group.id + ":summary"
+    }
+  }
+
+  static func build(cells: [MBCell], groups: [MBGroup], open: Set<String>) -> [QuotaRow] {
+    let byId = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var placed = Set<String>()
+    var rows: [QuotaRow] = []
+    for cell in cells {
+      guard let groupId = cell.groupId, let group = byId[groupId] else {
+        rows.append(.account(cell, child: false))
+        continue
+      }
+      guard placed.insert(groupId).inserted else { continue }
+      let members = cells.filter { $0.groupId == groupId }
+      let isOpen = open.contains(groupId)
+      rows.append(.pool(group, members: members, open: isOpen))
+      if isOpen {
+        rows += members.map { .account($0, child: true) }
+      } else if group.summary != nil {
+        rows.append(.summary(group))
+      } else {
+        rows += members.filter { $0.low == true }.map { .account($0, child: true) }
+      }
+    }
+    return rows
+  }
+}
+
+struct QuotaList: View {
+  @ObservedObject var store: MenubarStore
+  let cells: [MBCell]
+  let groups: [MBGroup]
+
+  var body: some View {
+    let rows = QuotaRow.build(cells: cells, groups: groups, open: store.openPools)
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+        switch row {
+        case .account(let cell, let child):
+          AccountRow(cell: cell, child: child, index: index, fillToken: store.fillToken, short: store.short) {
+            store.openDetail(cell.id)
+          }
+        case .pool(let group, let members, let open):
+          PoolRow(group: group, members: members, open: open, hint: store.s(open ? "collapseTasks" : "expand"), index: index, fillToken: store.fillToken, short: store.short) {
+            store.togglePool(group.id)
+          }
+        case .summary(let group):
+          PoolSummaryRow(group: group, short: store.short) { store.togglePool(group.id) }
+        }
+      }
+    }
+  }
+}
+
+struct QuotaBar: View {
+  let fill: Double?
+  let level: String
+  var cycleFill: Double? = nil
+  var reserve = false
+  var drained = false
+  let index: Int
+  let fillToken: Int
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var shown = true
+
+  private static let inset: CGFloat = 1.5
+
+  var body: some View {
+    let fraction = CGFloat(max(0, min(1, fill ?? 0)))
+    let cycleFraction = CGFloat(max(0, min(1, cycleFill ?? 0)))
+    ZStack(alignment: .leading) {
+      if !PanelGlass.on {
+        Capsule()
+          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 0.5)))
+      }
+      if reserve {
+        HatchPattern(step: 4)
+          .stroke(Palette.ink4, lineWidth: 1.2)
+          .clipShape(Capsule())
+          .padding(Self.inset)
+      }
+      GeometryReader { geo in
+        let height = max(0, geo.size.height - Self.inset * 2)
+        let well = max(0, geo.size.width - Self.inset * 2)
+        let width = fraction > 0 ? min(well, max(height, fraction * well)) : 0
+        let cycleWidth = min(well, max(width + 3, cycleFraction * well))
+        ZStack(alignment: .leading) {
+          if fill != nil, !reserve, cycleFraction > fraction + 0.01, cycleWidth > width {
+            ZStack(alignment: .trailing) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if cycleFraction < 0.985 {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(width: height, height: 1)
+                  .rotationEffect(.degrees(90))
+                  .frame(width: 1, height: height)
+              }
+            }
+            .frame(width: cycleWidth, height: height)
+            .clipShape(Capsule())
+          }
+          Capsule()
+            .fill(Palette.level(level) ?? Palette.liquid)
+            .frame(width: width, height: height)
+            .scaleEffect(x: shown ? 1 : 0.001, y: 1, anchor: .leading)
+        }
+          .offset(x: Self.inset, y: Self.inset)
+          .animation(Motion.liquid, value: width)
+          .animation(Motion.liquid, value: cycleWidth)
+      }
+      Capsule()
+        .strokeBorder(drained ? Palette.error : Palette.ink4, lineWidth: drained ? 1 : 0.5)
+    }
+    .frame(height: QuotaMetrics.barThickness)
+    .glassBacking(in: Capsule(), enabled: fill != nil) { EmptyView() }
+    .onChange(of: fillToken) { replay() }
+    .onAppear { replay() }
+    .accessibilityHidden(true)
+  }
+
+  private func replay() {
+    guard !reduceMotion else { shown = true; return }
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) { shown = false }
+    DispatchQueue.main.async {
+      withAnimation(Motion.liquid.delay(Double(index) * 0.06)) { shown = true }
+    }
+  }
+}
+
+struct AccountRow: View {
+  let cell: MBCell
+  var child = false
+  let index: Int
+  let fillToken: Int
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  private var quiet: Bool { child && cell.low != true }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        Group {
+          if child { Color.clear } else { LogoView(svg: cell.logoSvg, size: 13) }
+        }
+        .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(cell.name)
+          .font(.system(size: 11.5, weight: quiet ? .regular : .medium))
+          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index, fillToken: fillToken)
+          .frame(width: QuotaMetrics.bar)
+        valueLabel.frame(width: QuotaMetrics.value, alignment: .trailing)
+        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
+          .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink3)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .frame(width: QuotaMetrics.when, alignment: .trailing)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .help(cell.name)
+    .accessibilityLabel(cell.accessibilityLabel)
+    .accessibilityValue(cell.when)
+  }
+
+  @ViewBuilder
+  private var valueLabel: some View {
+    if cell.reserve, let value = cell.value {
+      VStack(alignment: .trailing, spacing: -2) {
+        NumFont.adaptive(value, size: 13, weight: .semibold, textSize: 10.5)
+          .foregroundStyle(Palette.ink)
+        if let unit = cell.valueUnit {
+          Text(unit).font(.system(size: 8)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .lineLimit(1)
+      .minimumScaleFactor(0.75)
+    } else if let value = cell.value {
+      HStack(alignment: .firstTextBaseline, spacing: 1) {
+        CountUpText(text: value, font: NumFont.font(16), replayToken: fillToken, delay: Double(index) * 0.04)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+        if let unit = cell.valueUnit {
+          Text(unit).font(NumFont.font(10.5)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .monospacedDigit()
+      .foregroundStyle(Palette.ink)
+      .animation(Motion.quick, value: value)
+    } else if let label = cell.valueLabel {
+      Text(label)
+        .font(.system(size: 11))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+    }
+  }
+}
+
+struct PoolRow: View {
+  let group: MBGroup
+  let members: [MBCell]
+  let open: Bool
+  let hint: String
+  let index: Int
+  let fillToken: Int
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  static let maxBars = 10
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        LogoView(svg: group.logoSvg, size: 13)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          Text(group.name)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Palette.ink)
+          Text(String(members.count))
+            .font(.system(size: 11.5))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 3) {
+          if !open, members.count > Self.maxBars {
+            QuotaBar(
+              fill: group.fill ?? members.compactMap(\.fill).reduce(0, +) / Double(members.count),
+              level: group.level ?? "normal",
+              cycleFill: group.cycleFill,
+              drained: members.allSatisfy(\.drained),
+              index: index,
+              fillToken: fillToken)
+          } else if !open {
+            ForEach(Array(members.enumerated()), id: \.element.id) { offset, cell in
+              QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index + offset, fillToken: fillToken)
+            }
+          }
+        }
+        .frame(width: QuotaMetrics.bar + QuotaMetrics.gap + QuotaMetrics.value)
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
+          .frame(width: QuotaMetrics.when, alignment: .trailing)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel(group.accessibilityLabel)
+    .accessibilityValue(members.filter { $0.low == true }.map(\.accessibilityLabel).joined(separator: ", "))
+    .accessibilityHint(hint)
+  }
+}
+
+struct PoolSummaryRow: View {
+  let group: MBGroup
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        Circle()
+          .fill(Palette.level(group.summary?.level ?? "normal") ?? Palette.ink3)
+          .frame(width: 6, height: 6)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(group.summary?.text ?? "")
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        NumFont.adaptive(group.summary?.when ?? "", size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(1)
+          .fixedSize()
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+  }
+}
+
+struct ReasonRow: View {
+  let cell: MBCell
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  private var status: String {
+    [cell.valueLabel, cell.when]
+      .compactMap { $0 }
+      .filter { !$0.isEmpty && $0 != "—" }
+      .joined(separator: " · ")
+  }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        LogoView(svg: cell.logoSvg, size: 13)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(cell.name)
+          .font(.system(size: 11.5, weight: .medium))
+          .lineLimit(1)
+        Spacer(minLength: 8)
+        Text(status)
+          .font(.system(size: 11))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel(cell.accessibilityLabel)
+  }
+}
+
+struct TaskZone: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+  let controller: StatusController
+
+  static func groups(_ activities: [MBActivity]) -> (waiting: [MBActivity], unread: [MBActivity], running: [MBActivity]) {
+    (
+      activities.filter { $0.phase == "needs-interaction" },
+      activities.filter { $0.attention && $0.phase != "needs-interaction" },
+      activities.filter { $0.phase == "running" && !$0.attention }
+    )
+  }
+
+  var body: some View {
+    let (waiting, unread, running) = Self.groups(view.activities ?? [])
+    let limit = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
+    let shownUnread = store.tasksExpanded ? unread : Array(unread.prefix(limit))
+    VStack(alignment: .leading, spacing: 0) {
+      if !waiting.isEmpty {
+        VerdictLine(
+          text: store.counted("needsInput", waiting.count, legacy: "activityWaiting"),
+          side: unread.isEmpty ? nil : store.counted("unreadCount", unread.count, legacy: "tabUnread")
+        )
+      } else if !unread.isEmpty {
+        VerdictLine(text: store.counted("unreadCount", unread.count, legacy: "tabUnread"))
+      } else {
+        VerdictLine(text: store.s("noUnread"), quiet: true)
+      }
+      ForEach(waiting) { row in
+        TaskLine(store: store, activity: row, glyph: .waiting) { open(row) }
+      }
+      ForEach(shownUnread) { row in
+        TaskLine(store: store, activity: row, glyph: row.phase == "error" ? .failed : row.phase == "running" ? .running : .done) { open(row) }
+      }
+      if unread.count > limit {
+        MoreRow(label: store.s(store.tasksExpanded ? "collapseTasks" : "allTasks"), value: String(unread.count)) {
+          store.tasksExpanded.toggle()
+        }
+        .padding(.leading, 4 + 16 + 8)
+        .padding(.trailing, 4)
+      }
+      if running.count == 1, let only = running.first {
+        TaskLine(store: store, activity: only, glyph: .running) { open(only) }
+      } else if let first = running.first {
+        RunningFold(
+          title: first.title,
+          more: store.strings["moreRunning"] != nil ? store.s("moreRunning", ["n": String(running.count - 1)]) : "+\(running.count - 1)",
+          count: store.counted("runningCount", running.count, legacy: "activityRunning"),
+          open: store.runningExpanded,
+          hint: store.s(store.runningExpanded ? "collapseTasks" : "expand")
+        ) { store.runningExpanded.toggle() }
+        if store.runningExpanded {
+          ForEach(running) { row in
+            TaskLine(store: store, activity: row, glyph: .none) { open(row) }
+          }
+        }
+      }
+    }
+  }
+
+  private func open(_ activity: MBActivity) {
+    controller.emitAndClose(["type": "open-session", "sessionId": activity.sessionId])
+  }
+}
+
+struct RunningGlyph: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private static let period: TimeInterval = 1.1
+
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+      let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+      ZStack {
+        Circle().strokeBorder(Palette.ink4, lineWidth: 1.5)
+        Circle()
+          .inset(by: 0.75)
+          .trim(from: 0, to: 0.28)
+          .stroke(Palette.ink2, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+          .rotationEffect(.degrees(turn * 360))
+      }
+    }
+    .frame(width: 9, height: 9)
+  }
+}
+
+struct TaskLine: View {
+  enum Glyph { case waiting, done, failed, running, none }
+
+  @ObservedObject var store: MenubarStore
+  let activity: MBActivity
+  let glyph: Glyph
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(alignment: .top, spacing: 8) {
+        mark.frame(width: 16, height: 16)
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(activity.title)
+              .font(.system(size: 12, weight: glyph == .waiting ? .semibold : glyph == .none ? .regular : .medium))
+              .foregroundStyle(glyph == .none ? Palette.ink2 : Palette.ink)
               .lineLimit(1)
               .frame(maxWidth: .infinity, alignment: .leading)
             TimelineView(.periodic(from: .now, by: activity.phase == "running" ? 1 : 60)) { context in
-              Text(timeLabel(now: context.date))
-                .font(.system(size: 10.5))
+              Text(store.activityTime(activity, now: context.date))
+                .font(.system(size: 11))
                 .foregroundStyle(Palette.ink3)
                 .monospacedDigit()
             }
             .fixedSize()
           }
-          Text(activity.phase == "needs-interaction" || activity.phase == "error"
-               ? (activity.preview == activity.status ? activity.status : activity.status + " · " + activity.preview)
-               : activity.preview)
-            .font(.system(size: 11.5))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(minHeight: 16)
+          if glyph == .waiting || glyph == .failed {
+            Text(activity.preview == activity.status ? activity.status : activity.status + " · " + activity.preview)
+              .font(.system(size: 11.5))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 8)
-      .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(Rectangle())
+      .padding(.vertical, store.short ? 4 : 5)
+      .modifier(RowChrome(hovering: hovering))
     }
     .buttonStyle(.plain)
     .onHover { hovering = $0 }
-  }
-
-  private func timeLabel(now: Date) -> String {
-    if activity.phase == "running", let started = activity.startedAtMs {
-      return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
-    }
-    let minutes = max(0, Int((now.timeIntervalSince1970 - activity.lastActivityAtMs / 1000) / 60))
-    if minutes < 1 { return store.s("activityNow") }
-    if minutes < 60 { return store.s("activityMinutes", ["n": String(minutes)]) }
-    if minutes < 1440 { return store.s("activityHours", ["n": String(minutes / 60)]) }
-    return store.s("activityDays", ["n": String(minutes / 1440)])
-  }
-}
-
-struct TaskTotal: View {
-  let tasks: [MBTask]
-  let tokenUnit: String
-  /// A narrow panel keeps just the money; each task row still shows its tokens.
-  var showsTokens = true
-  var replayToken = 0
-
-  /// Today's total reads larger than each task's own amount below it.
-  var body: some View {
-    let money = tasks.reduce(0) { $0 + $1.value }
-    let tokens = tasks.reduce(0) { $0 + $1.tokens }
-    // Tokens first, then the amount: the amount ends flush with the task amounts below, so the
-    // two columns line up. Without tokens (a narrow panel) the amount alone sits at the right.
-    HStack(alignment: .firstTextBaseline, spacing: 0) {
-      if showsTokens {
-        Text("\(Fmt.tokens(tokens)) \(tokenUnit) · ")
-          .font(.system(size: 11.5))
-          .foregroundStyle(Palette.ink3)
-          .monospacedDigit()
-      }
-      CountUpText(text: Fmt.money(money, symbol: Fmt.taskSymbol), font: NumFont.font(19), replayToken: replayToken)
-        .foregroundStyle(Palette.ink)
-    }
-    .lineLimit(1)
-  }
-}
-
-struct TaskList: View {
-  @ObservedObject var store: MenubarStore
-  let tasks: [MBTask]
-  let controller: StatusController
-
-  var body: some View {
-    let sorted = tasks.sorted { $0.value > $1.value }
-    let total = max(0.0001, sorted.reduce(0) { $0 + $1.value })
-    // A short screen keeps two rows; the rest are one click away on the usage page.
-    let shown = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
-    let top = Array(sorted.prefix(shown))
-    let rest = Array(sorted.dropFirst(shown))
-    VStack(spacing: 0) {
-      if sorted.isEmpty {
-        Text(store.s("noTasksToday"))
-          .font(.system(size: 11.5))
-          .foregroundStyle(Palette.ink3)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 4)
-      }
-      ForEach(top) { task in
-        TaskRow(store: store, task: task, share: task.value / total) {
-          controller.emitAndClose(["type": "open-session", "sessionId": task.sessionId])
-        }
-      }
-      if !rest.isEmpty {
-        MoreRow(
-          label: store.s("moreTasks", ["n": String(rest.count)]),
-          value: Fmt.money(rest.reduce(0) { $0 + $1.value }, symbol: Fmt.taskSymbol)
-        ) {
-          store.usageList = .tasks
-          store.go(.usage)
-        }
-        .padding(.horizontal, 10)
-      }
-    }
-  }
-}
-
-struct TaskRow: View {
-  @ObservedObject var store: MenubarStore
-  let task: MBTask
-  let share: Double
-  let action: () -> Void
-  @State private var hovering = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    Button(action: action) {
-      HStack(alignment: .center, spacing: 10) {
-        TaskIcon(svg: task.logoSvg, running: task.running)
-        // Two baseline-aligned lines: the amount sits on the title's baseline and the share on
-        // the meta line's, so the number font and the system text read as one row.
-        VStack(alignment: .leading, spacing: 0) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(task.title)
-              .font(.system(size: 12.5, weight: .semibold))
-              .tracking(-0.1)
-              .lineLimit(1)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            CountUpText(text: Fmt.money(task.value, symbol: Fmt.taskSymbol), font: NumFont.font(14), replayToken: store.fillToken, delay: 0.12)
-              .fixedSize()
-          }
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            metaLine
-              .frame(maxWidth: .infinity, alignment: .leading)
-            Text("\(Int((share * 100).rounded()))%")
-              .font(NumFont.font(11, .medium))
-              .foregroundStyle(Palette.ink3)
-              .monospacedDigit()
-              .fixedSize()
-          }
-        }
-      }
-      .padding(EdgeInsets(top: 6, leading: 10, bottom: 8, trailing: 10))
-      .background(alignment: .bottomLeading) { shareBar }
-      .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
-    }
-    .buttonStyle(.plain)
-    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
-    .help(task.title)
-    .accessibilityLabel("\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
-  }
-
-  private var shareBar: some View {
-    GeometryReader { geometry in
-      // Starts under the title: 10pt inset + 28pt icon + 10pt gap.
-      let width = geometry.size.width - 48 - 10
-      ZStack(alignment: .leading) {
-        Capsule().fill(Palette.ink5)
-        ShareFill(running: task.running && !reduceMotion).frame(width: max(4, width * share))
-      }
-      .frame(width: max(0, width), height: 2)
-      .offset(x: 48, y: geometry.size.height - 3 - 2)
-    }
+    .accessibilityValue(glyph == .waiting || glyph == .failed ? "" : activity.status)
   }
 
   @ViewBuilder
-  private var metaLine: some View {
-    if task.running, let started = task.startedAtMs {
-      TimelineView(.periodic(from: .now, by: 1)) { context in
-        HStack(spacing: 0) {
-          BreathingDot(animate: !reduceMotion)
-            .padding(.trailing, 5)
-          Text(store.s("running") + " " + Fmt.clock(context.date.timeIntervalSince1970 - started / 1000))
-            .fontWeight(.semibold)
-            .foregroundStyle(Palette.ink2)
-          Text(" · " + task.meta).foregroundStyle(Palette.ink3)
-        }
-        .font(.system(size: 10.5))
-        .monospacedDigit()
-        .lineLimit(1)
-      }
-    } else {
-      Text(task.idleStatus + " · " + task.meta)
-        .font(.system(size: 10.5))
-        .foregroundStyle(Palette.ink3)
-        .monospacedDigit()
-        .lineLimit(1)
+  private var mark: some View {
+    switch glyph {
+    case .waiting: Circle().fill(Palette.ink).frame(width: 8, height: 8)
+    case .done: Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink2)
+    case .failed: Image(systemName: "exclamationmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.warn)
+    case .running: RunningGlyph()
+    case .none: Color.clear
     }
   }
 }
 
-/// A task's share of today's value. While it runs, a soft highlight travels along the bar:
-/// tokens are being spent right now.
-struct ShareFill: View {
-  let running: Bool
+struct RunningFold: View {
+  let title: String
+  let more: String
+  let count: String
+  let open: Bool
+  let hint: String
+  let action: () -> Void
+  @State private var hovering = false
 
   var body: some View {
-    if running {
-      TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-        Capsule()
-          .fill(LinearGradient(
-            stops: [
-              .init(color: Palette.ink3, location: 0),
-              .init(color: Palette.ink, location: 0.5),
-              .init(color: Palette.ink3, location: 1),
-            ],
-            startPoint: UnitPoint(x: -1 + 2 * t, y: 0.5),
-            endPoint: UnitPoint(x: 2 * t, y: 0.5)
-          ))
-      }
-    } else {
-      Capsule().fill(Palette.ink3)
-    }
-  }
-}
-
-struct TaskIcon: View {
-  let svg: String
-  let running: Bool
-  @State private var pulse = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 9, style: .circular).fill(Palette.tile)
-      RoundedRectangle(cornerRadius: 9, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5)
-      LogoView(svg: svg, size: 13)
-      if running && !reduceMotion {
-        RoundedRectangle(cornerRadius: 11, style: .circular)
-          .strokeBorder(Palette.ink3, lineWidth: 1)
-          .padding(-3)
-          .scaleEffect(pulse ? 1.12 : 0.92)
-          .opacity(pulse ? 0 : 0.7)
-          .onAppear {
-            withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) { pulse = true }
+    Button(action: action) {
+      HStack(spacing: 8) {
+        RunningGlyph().frame(width: 16, height: 16)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          if open {
+            Text(count).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
+          } else {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
+            Text(more).font(.system(size: 12)).foregroundStyle(Palette.ink3).monospacedDigit().fixedSize().layoutPriority(1)
           }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
       }
+      .frame(minHeight: 26)
+      .modifier(RowChrome(hovering: hovering))
     }
-    .frame(width: 28, height: 28)
+    .buttonStyle(.plain)
+    .onHover { hovering = $0 }
+    .accessibilityLabel(open ? count : "\(title), \(count)")
+    .accessibilityHint(hint)
   }
 }
 
@@ -2903,9 +4680,7 @@ struct MoreRow: View {
   }
 }
 
-// MARK: - Month card
-
-struct MonthCard: View {
+struct SpendRow: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
   @State private var hovering = false
@@ -2913,82 +4688,110 @@ struct MonthCard: View {
   var body: some View {
     let scope = view.settings.scope
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
-    let last = Array((data?.daily ?? []).suffix(30))
-    let days = Array(view.usage.days.suffix(30))
+    let values = (data?.daily ?? []).suffix(30).map { $0.totalTokens }
+    let line = data?.monthLine ?? (data?.monthSummary ?? []).joined(separator: " · ")
     Button {
-      store.usageList = .models
+      store.usageList = .tasks
       store.go(.usage)
     } label: {
-      HStack(spacing: 12) {
-        VStack(alignment: .leading, spacing: 0) {
-          Text(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink3)
-          ForEach(data?.monthSummary ?? [], id: \.self) { line in
-            Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+      HStack(spacing: 8) {
+        Sparkline(values: values)
+          .stroke(Palette.ink3, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+          .frame(width: 44, height: 14)
+        let amounts = Text(line)
+          .foregroundStyle(Palette.ink2)
+          .monospacedDigit()
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 0) {
+            Text(store.s("range30")).fixedSize()
+            Spacer(minLength: 8)
+            amounts.fixedSize()
           }
+          amounts.minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .layoutPriority(1)
-        UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
-          .frame(minWidth: 40)
-          .frame(height: 28)
-        HStack(spacing: 4) {
-          Text(store.s("expand")).lineLimit(1)
-          Image(systemName: "arrow.up.right").font(.system(size: 8.5, weight: .semibold))
-        }
-        .font(.system(size: 11.5, weight: .semibold))
-        .foregroundStyle(Palette.ink2)
-        .fixedSize()
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
       }
-      .padding(EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12))
-      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(Palette.tile))
-      .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
-      .contentShape(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular))
-      .offset(y: hovering ? -1 : 0)
+      .font(.system(size: 11))
+      .foregroundStyle(Palette.ink3)
+      .lineLimit(1)
+      .frame(height: 28)
+      .modifier(RowChrome(hovering: hovering))
     }
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
+    .help(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
     .accessibilityLabel(store.s("expandUsage"))
+    .accessibilityValue(line)
   }
 }
 
-// MARK: - Usage chart (Swift Charts)
+struct Sparkline: Shape {
+  let values: [Double]
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    guard values.count > 1 else { return path }
+    let peak = max(values.max() ?? 0, 0)
+    for (index, value) in values.enumerated() {
+      let x = rect.minX + rect.width * CGFloat(index) / CGFloat(values.count - 1)
+      let share = peak > 0 ? CGFloat(max(0, value) / peak) : 0
+      let point = CGPoint(x: x, y: rect.maxY - 0.5 - share * (rect.height - 1))
+      if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+    }
+    return path
+  }
+}
 
 struct UsagePoint: Identifiable {
   let id: String
   let date: Date
-  let harness: String
+  let slice: String
   let value: Double
 }
 
-/// Harness stacking order, bottom to top: Codex, Claude Code, Pi.
 let harnessOrder: [(index: Int, key: String)] = [(1, "codex"), (0, "claude-code"), (2, "pi")]
+let usageMoneyOrder = harnessOrder + [(index: 4, key: "acp")]
+let usageTokenOrder = usageMoneyOrder + [(index: 3, key: "auxiliary")]
+
+func harnessTokenTotals(_ daily: [MBDaily]) -> [(key: String, value: Double)] {
+  usageTokenOrder.compactMap { harness in
+    let value = daily.reduce(0) { $0 + $1.tokenAt(harness.index) }
+    if (harness.index == 3 || harness.index == 4) && value <= 0 { return nil }
+    return (key: harness.key, value: value)
+  }
+}
+
+func harnessBreakdown(_ daily: [MBDaily], name: (String) -> String) -> MBUsageBreakdown {
+  let order = harnessTokenTotals(daily).compactMap { total in usageTokenOrder.first { $0.key == total.key } }
+  return MBUsageBreakdown(
+    slices: order.map { harness in
+      MBUsageSlice(id: harness.key, name: name(harness.key),
+        color: harness.key == "claude-code" ? "claude" : harness.key == "auxiliary" ? "ink3" : harness.key)
+    },
+    tokens: daily.map { day in order.map { day.tokenAt($0.index) } }
+  )
+}
 
 struct UsageChart: View {
   let days: [String]
-  let daily: [MBDaily]
-  let money: Bool
-  let compact: Bool
+  let breakdown: MBUsageBreakdown
   @Binding var selection: Int?
   var axisLabels: [(Int, String)] = []
 
   var body: some View {
-    let count = min(days.count, daily.count)
+    let count = min(days.count, breakdown.tokens.count)
     let dates = days.suffix(count).map(Fmt.day)
-    let rows = Array(daily.suffix(count))
-    let points = harnessOrder.flatMap { harness in
+    let offset = breakdown.tokens.count - count
+    let slices = Array(breakdown.slices.enumerated())
+    let points = slices.flatMap { index, slice in
       (0..<count).map { i in
-        UsagePoint(
-          id: "\(harness.key)-\(i)",
-          date: dates[i],
-          harness: harness.key,
-          value: money ? rows[i].money[harness.index] : rows[i].tokens[harness.index]
-        )
+        UsagePoint(id: "\(slice.id)-\(i)", date: dates[i], slice: slice.id,
+          value: breakdown.value(day: offset + i, slice: index))
       }
     }
     let totals = (0..<count).map { i in
-      money ? rows[i].money.reduce(0, +) : rows[i].tokens.reduce(0, +)
+      slices.reduce(0) { $0 + breakdown.value(day: offset + i, slice: $1.offset) }
     }
     let maxTotal = max(totals.max() ?? 0, 0.0001) * 1.08
     Chart {
@@ -2998,13 +4801,13 @@ struct UsageChart: View {
           y: .value("Value", point.value),
           stacking: .standard
         )
-        .foregroundStyle(by: .value("Harness", point.harness))
+        .foregroundStyle(by: .value("Slice", point.slice))
         .interpolationMethod(.monotone)
       }
       ForEach(0..<count, id: \.self) { i in
         LineMark(x: .value("Day", dates[i]), y: .value("Total", totals[i]), series: .value("Series", "total"))
           .foregroundStyle(Palette.ink.opacity(0.55))
-          .lineStyle(StrokeStyle(lineWidth: compact ? 1 : 1.2))
+          .lineStyle(StrokeStyle(lineWidth: 1.2))
           .interpolationMethod(.monotone)
       }
       if let selection, selection < count {
@@ -3020,16 +4823,15 @@ struct UsageChart: View {
           }
       }
     }
-    .chartForegroundStyleScale([
-      "codex": gradient(Palette.codex),
-      "claude-code": gradient(Palette.claude),
-      "pi": gradient(Palette.pi),
-    ])
+    .chartForegroundStyleScale(
+      domain: breakdown.slices.map(\.id),
+      range: breakdown.slices.map { gradient(Palette.named($0.color)) }
+    )
     .chartLegend(.hidden)
     .chartYAxis(.hidden)
     .chartYScale(domain: 0...maxTotal)
     .chartXAxis {
-      if compact || axisLabels.isEmpty {
+      if axisLabels.isEmpty {
         AxisMarks { _ in }
       } else {
         AxisMarks(values: axisLabels.map { dates[$0.0] }) { value in
@@ -3043,28 +4845,25 @@ struct UsageChart: View {
     }
     .chartPlotStyle { plot in plot.clipped(antialiased: true) }
     .chartOverlay { proxy in
-      if !compact {
-        GeometryReader { geometry in
-          Rectangle()
-            .fill(Color.clear)
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-              switch phase {
-              case .active(let location):
-                guard let plotFrame = proxy.plotFrame else { return }
-                let origin = geometry[plotFrame].origin
-                let x = location.x - origin.x
-                guard let date: Date = proxy.value(atX: x) else { return }
-                let index = nearestIndex(dates: dates, to: date)
-                if selection != index { selection = index }
-              case .ended:
-                selection = nil
-              }
+      GeometryReader { geometry in
+        Rectangle()
+          .fill(Color.clear)
+          .contentShape(Rectangle())
+          .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+              guard let plotFrame = proxy.plotFrame else { return }
+              let origin = geometry[plotFrame].origin
+              let x = location.x - origin.x
+              guard let date: Date = proxy.value(atX: x) else { return }
+              let index = nearestIndex(dates: dates, to: date)
+              if selection != index { selection = index }
+            case .ended:
+              selection = nil
             }
-        }
+          }
       }
     }
-    .accessibilityHidden(compact)
   }
 
   private func gradient(_ color: Color) -> LinearGradient {
@@ -3085,8 +4884,6 @@ struct UsageChart: View {
   }
 }
 
-// MARK: - Detail page
-
 struct RingArc: Shape {
   var progress: Double
   let lineWidth: CGFloat
@@ -3096,9 +4893,6 @@ struct RingArc: Shape {
     set { progress = newValue }
   }
 
-  /// The visible arc including both round caps spans exactly 0...progress of the circle:
-  /// the stroke starts half a line width after 12 o'clock and ends half a line width early.
-  /// A full ring uses butt caps so two round caps never meet; zero draws nothing.
   func path(in rect: CGRect) -> Path {
     let radius = min(rect.width, rect.height) / 2 - lineWidth / 2
     let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -3124,7 +4918,6 @@ struct RingsView: View {
   @State private var shown = true
 
   var body: some View {
-    // Line width follows the ring size so the nested rings keep the same proportions.
     let lineWidth: CGFloat = (size * (rings.count > 1 ? 0.06 : 0.068)).rounded()
     let gap: CGFloat = 3
     ZStack {
@@ -3214,6 +5007,8 @@ struct DetailGroupPicker: View {
 struct DetailPage: View {
   @ObservedObject var store: MenubarStore
   let detail: MBDetail
+  var initialGroupId: String? = nil
+  var openToken: Int = 0
   let controller: StatusController
   @State private var offset: CGFloat = 0
   @State private var contentHeight: CGFloat = 0
@@ -3233,13 +5028,15 @@ struct DetailPage: View {
     if let selected = selectedGroupId, let match = groups.first(where: { $0.id == selected }) {
       return match
     }
+    if let initial = initialGroupId, let match = groups.first(where: { $0.id == initial }) {
+      return match
+    }
     if let fallback = detail.defaultGroupId, let match = groups.first(where: { $0.id == fallback }) {
       return match
     }
     return groups.first
   }
 
-  /// Back and the action stay put; only the body between them scrolls when the screen is short.
   var body: some View {
     let group = activeGroup
     let content: any MBDetailContent = group ?? detail
@@ -3302,15 +5099,22 @@ struct DetailPage: View {
             .padding(.top, 10)
         }
 
-        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
-          .font(.system(size: 15.5, weight: .semibold))
-          .tracking(-0.3)
-          .lineSpacing(2)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+          if let spare = content.expiringPercent {
+            QuotaLeftPieView(percent: spare, size: 12)
+              .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+          }
+          sayText(primary: content.sayPrimary, secondary: content.saySecondary, spare: content.expiringPercent != nil)
+            .font(.system(size: 15.5, weight: .semibold))
+            .tracking(-0.3)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(content.facts, id: \.self) { fact in
+          ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
             FactCard(fact: fact)
           }
         }
@@ -3329,8 +5133,6 @@ struct DetailPage: View {
         }
         .frame(width: store.narrowWidth, alignment: .leading)
       }
-      // The panel may be taller than this page (it keeps the main page's height); the
-      // action then follows the content instead of sinking to the bottom.
       .frame(maxHeight: contentHeight > 0 ? contentHeight : nil)
     InkPillButton(title: detail.actionLabel, height: 32, fullWidth: true, disabled: detail.action.kind == "none") {
       controller.emitAndClose(["type": "detail-action", "sourceId": detail.id])
@@ -3343,7 +5145,10 @@ struct DetailPage: View {
         })
     }
     .frame(maxHeight: .infinity, alignment: .top)
-    .onChange(of: detail.id) { selectedGroupId = detail.defaultGroupId }
+    .onChange(of: detail.id) { selectedGroupId = initialGroupId ?? detail.defaultGroupId }
+    .onChange(of: initialGroupId) { _, next in selectedGroupId = next ?? detail.defaultGroupId }
+    .onChange(of: openToken) { selectedGroupId = initialGroupId ?? detail.defaultGroupId }
+    .onDisappear { selectedGroupId = nil }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: footerHeight) { report() }
@@ -3380,9 +5185,8 @@ struct DetailPage: View {
     .monospacedDigit()
   }
 
-  /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private func sayText(primary: String, secondary: String?) -> Text {
-    var text = Text(primary)
+  private func sayText(primary: String, secondary: String?, spare: Bool = false) -> Text {
+    var text = spare ? Text(primary).foregroundColor(Palette.spare) : Text(primary)
     if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)
@@ -3393,10 +5197,43 @@ struct DetailPage: View {
 
 struct FactCard: View {
   let fact: MBFact
+  @State private var expanded = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var hasDetail: Bool {
+    guard let detail = fact.detail else { return false }
+    return !detail.isEmpty
+  }
 
   var body: some View {
+    if hasDetail {
+      Button {
+        if reduceMotion {
+          expanded.toggle()
+        } else {
+          withAnimation(Motion.quick) { expanded.toggle() }
+        }
+      } label: {
+        cardContent
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(fact.detail ?? "")
+    } else {
+      cardContent
+    }
+  }
+
+  private var cardContent: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+      HStack(spacing: 4) {
+        Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+        if hasDetail {
+          Spacer(minLength: 2)
+          Image(systemName: expanded ? "info.circle.fill" : "info.circle")
+            .font(.system(size: 9.5))
+            .foregroundStyle(expanded ? Palette.ink2 : Palette.ink3)
+        }
+      }
       Text(fact.value)
         .font(.system(size: fact.value.count > 14 ? 12 : 15, weight: .semibold))
         .tracking(fact.value.count > 14 ? 0 : -0.3)
@@ -3404,19 +5241,27 @@ struct FactCard: View {
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.top, fact.value.count > 14 ? 4 : 2)
-      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).padding(.top, 1)
+      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.85).padding(.top, 1)
+      if expanded, let detail = fact.detail, !detail.isEmpty {
+        Rectangle()
+          .fill(Palette.line)
+          .frame(height: 0.5)
+          .padding(.vertical, 6)
+        Text(detail)
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink2)
+          .lineSpacing(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(EdgeInsets(top: 9, leading: 11, bottom: 9, trailing: 11))
     .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(Palette.tile))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+    .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
   }
 }
 
-// MARK: - Usage page
-
-/// Usage over 7/30/90 days at the panel's own width: one total, one chart, the harness split
-/// and a short list. It slides in like a detail page instead of turning into a dashboard.
 struct UsagePage: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
@@ -3434,8 +5279,8 @@ struct UsagePage: View {
     let range = store.usageRange
     let days = Array(view.usage.days.suffix(range))
     let daily = Array((data?.daily ?? []).suffix(range))
-    let byHarness = harnessTotals(daily)
-    let total = byHarness.reduce(0, +)
+    let breakdown = breakdown(data: data, daily: daily, range: range)
+    let totalTokens = daily.reduce(0) { $0 + $1.totalTokens }
     VStack(spacing: 0) {
       header
         .background(GeometryReader { g in
@@ -3444,37 +5289,53 @@ struct UsagePage: View {
             .onChange(of: g.size.height) { _, h in headerHeight = h }
         })
       EdgeLine(visible: offset > 2)
-      // Only the body scrolls, so back and the range switch stay in reach on long task lists.
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
-          summary(days: days, daily: daily, total: total)
+          summary(days: days, daily: daily, breakdown: breakdown, totalTokens: totalTokens)
             .padding(.horizontal, 18)
-          UsageChart(days: days, daily: daily, money: true, compact: false, selection: $selection)
+          if data?.breakdowns != nil {
+            HStack(spacing: 14) {
+              textTab(store.s("lensModels"), active: store.usageLens == .models) { store.usageLens = .models }
+              textTab(store.s("lensEngines"), active: store.usageLens == .engines) { store.usageLens = .engines }
+              Spacer(minLength: 0)
+            }
+            .padding(EdgeInsets(top: 8, leading: 18, bottom: 0, trailing: 18))
+          }
+          UsageChart(days: days, breakdown: breakdown, selection: $selection)
             .frame(height: store.short ? 84 : 100)
-            .padding(EdgeInsets(top: 12, leading: 18, bottom: 0, trailing: 18))
+            .padding(EdgeInsets(top: data?.breakdowns != nil ? 6 : 12, leading: 18, bottom: 0, trailing: 18))
           dateRange(days: days)
             .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
-          harnessSplit(byHarness: byHarness, total: total)
+          split(breakdown)
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
-          Picker("", selection: $store.usageList) {
-            Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
-            Text(store.s("listTasks")).tag(UsageList.tasks)
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .controlSize(.small)
-          .fixedSize()
-          .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
-          Group {
-            if store.usageList == .models {
-              modelList(data?.models[String(range)] ?? [])
+          let plans = view.usage.plans ?? []
+          let effectiveList: UsageList = plans.isEmpty ? .tasks : store.usageList
+          HStack(spacing: 14) {
+            if plans.isEmpty {
+              Text(store.s("listTasks"))
+                .foregroundStyle(Palette.ink)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .frame(minHeight: 28)
+                .accessibilityAddTraits(.isHeader)
             } else {
+              textTab(store.s("listTasks"), active: effectiveList == .tasks) { store.usageList = .tasks }
+              textTab(store.s("listPlans"), active: effectiveList == .plans) { store.usageList = .plans }
+            }
+            Spacer(minLength: 0)
+          }
+          .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
+          Group {
+            if effectiveList == .tasks {
               taskList
+            } else {
+              planList(plans)
             }
           }
           .padding(.horizontal, 10)
-          if let note = data?.note, !note.isEmpty {
-            Text(note)
+          let footnoteText = effectiveList == .plans ? store.s("plansNote") : (data?.note ?? "")
+          if !footnoteText.isEmpty {
+            Text(footnoteText)
               .font(.system(size: 10.5))
               .foregroundStyle(Palette.ink3)
               .lineSpacing(2)
@@ -3490,7 +5351,13 @@ struct UsagePage: View {
     .onChange(of: store.usageRange) { selection = nil }
   }
 
-  /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
+  private func breakdown(data: MBScopeData?, daily: [MBDaily], range: Int) -> MBUsageBreakdown {
+    if let tabs = data?.breakdowns, let current = tabs[store.usageLens.rawValue]?[String(range)] {
+      return current
+    }
+    return harnessBreakdown(daily, name: harnessName)
+  }
+
   private func report() {
     guard contentHeight > 0 else { return }
     let natural = (headerHeight + contentHeight + 1).rounded(.up)
@@ -3515,24 +5382,41 @@ struct UsagePage: View {
     .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
   }
 
-  /// The total, or the hovered day's amount and its harness split.
   @ViewBuilder
-  private func summary(days: [String], daily: [MBDaily], total: Double) -> some View {
+  private func summary(days: [String], daily: [MBDaily], breakdown: MBUsageBreakdown, totalTokens: Double) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
-        bigNumber(Fmt.money(row.money.reduce(0, +)))
+        let day = breakdown.tokens.count - daily.count + selection
+        bigTokenNumber(Fmt.tokens(row.totalTokens))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = harnessOrder.filter { row.money[$0.index] > 0 }
+        let present = breakdown.slices.enumerated()
+          .map { (name: $0.element.name, value: breakdown.value(day: day, slice: $0.offset)) }
+          .filter { $0.value > 0 }
         caption(present.isEmpty
-          ? store.s("noUsage")
-          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.money[$0.index]))" }.joined(separator: " · "))
+          ? (row.totalTokens > 0 ? "\(Fmt.tokens(row.totalTokens)) \(store.s("tokenUnit"))" : store.s("noUsage"))
+          : present.map { "\($0.name) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
       } else {
-        bigNumber(Fmt.money(total))
-        caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
-        caption(stats(daily: daily, total: total))
+        bigTokenNumber(Fmt.tokens(totalTokens))
+        let hasTokenCaption = store.strings["wideCaptionTokens"] != nil
+          || store.strings["wideCaptionTokens_other"] != nil
+          || store.strings["wideCaptionTokens_one"] != nil
+        let captionKey = hasTokenCaption ? "wideCaptionTokens" : "wideCaptionMoney"
+        caption(store.s(captionKey, ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
+          .help(scope == "local" ? "" : scopeData?.devicesNote ?? "")
+        caption(stats(daily: daily, totalTokens: totalTokens))
       }
+    }
+  }
+
+  private func bigTokenNumber(_ text: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 5) {
+      bigNumber(text)
+      Text(store.s("tokenUnit"))
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
     }
   }
 
@@ -3555,56 +5439,72 @@ struct UsagePage: View {
       .truncationMode(.tail)
   }
 
-  private func stats(daily: [MBDaily], total: Double) -> String {
+  private func stats(daily: [MBDaily], totalTokens: Double) -> String {
     let range = Double(max(1, store.usageRange))
     let paid = daily.reduce(0) { $0 + $1.paid }
-    let tokens = daily.reduce(0) { $0 + $1.tokens.reduce(0, +) }
-    return [
-      "\(store.s("dailyAverage")) \(Fmt.money(total / range))",
-      "\(store.s("paid")) \(Fmt.money(paid))",
-      "\(Fmt.tokens(tokens)) \(store.s("tokenUnit"))",
-    ].joined(separator: " · ")
-  }
-
-  private func harnessTotals(_ daily: [MBDaily]) -> [Double] {
-    var totals = [0.0, 0.0, 0.0]
-    for day in daily {
-      for j in 0..<3 { totals[j] += day.money[j] }
+    var parts = ["\(store.s("dailyAverage")) \(Fmt.tokens(totalTokens / range)) \(store.s("tokenUnit"))"]
+    if paid > 0 {
+      parts.append("\(store.s("paid")) \(Fmt.money(paid))")
     }
-    return totals
+    return parts.joined(separator: " · ")
   }
 
-  /// One thin bar and three columns: name and share above, amount below.
   @ViewBuilder
-  private func harnessSplit(byHarness: [Double], total: Double) -> some View {
+  private func split(_ breakdown: MBUsageBreakdown) -> some View {
+    let items = breakdown.slices.enumerated().map { (slice: $0.element, value: breakdown.total(slice: $0.offset)) }
+    let shares = roundedSharePercents(items.map(\.value))
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: harnessOrder.map { ($0.key, byHarness[$0.index]) })
+      HarnessBar(values: items.map { (Palette.named($0.slice.color), $0.value) })
         .frame(height: 4)
-      HStack(alignment: .top, spacing: 0) {
-        ForEach(Array(harnessOrder.enumerated()), id: \.element.index) { position, harness in
-          if position > 0 { Spacer(minLength: 10) }
-          VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 5) {
-              Circle().fill(Palette.harness(harness.key)).frame(width: 6, height: 6)
-              Text(store.s("harness." + harness.key)).lineLimit(1)
-              Text("\(Int((byHarness[harness.index] / max(total, 0.0001) * 100).rounded()))%")
-                .foregroundStyle(Palette.ink3)
-            }
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink2)
-            Text(Fmt.money(byHarness[harness.index]))
-              .font(NumFont.font(16))
-              .padding(.leading, 11)
+      if items.isEmpty {
+        caption(store.s("noUsage"))
+      } else if items.count <= 3 {
+        HStack(alignment: .top, spacing: 0) {
+          ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
+            if position > 0 { Spacer(minLength: 10) }
+            splitCell(item.slice, share: shares[position], tokens: item.value)
+              .fixedSize(horizontal: false, vertical: true)
           }
-          .monospacedDigit()
-          .fixedSize()
+        }
+      } else {
+        LazyVGrid(
+          columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+          alignment: .leading,
+          spacing: 8
+        ) {
+          ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
+            splitCell(item.slice, share: shares[position], tokens: item.value)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
       }
     }
     .accessibilityElement(children: .combine)
   }
 
-  /// First day on the left, "Today" on the right; hovering the chart names the exact day.
+  private func harnessName(_ key: String) -> String {
+    if let localized = store.strings["harness." + key], !localized.isEmpty { return localized }
+    return key == "acp" ? "ACP" : key.uppercased()
+  }
+
+  private func splitCell(_ slice: MBUsageSlice, share: Int, tokens: Double) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      HStack(spacing: 5) {
+        Circle().fill(Palette.named(slice.color)).frame(width: 6, height: 6)
+        Text(slice.name).lineLimit(1).truncationMode(.tail)
+        Text("\(share)%")
+          .foregroundStyle(Palette.ink3)
+          .fixedSize()
+      }
+      .font(.system(size: 10.5))
+      .foregroundStyle(Palette.ink2)
+      Text(Fmt.tokens(tokens))
+        .font(NumFont.font(16))
+        .padding(.leading, 11)
+    }
+    .monospacedDigit()
+  }
+
   private func dateRange(days: [String]) -> some View {
     HStack {
       if let first = days.first {
@@ -3620,34 +5520,47 @@ struct UsagePage: View {
   }
 
   @ViewBuilder
-  private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = MBModelUsage.listed(models)
-    VStack(spacing: 0) {
-      if rows.isEmpty {
+  private func textTab(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title)
+        .foregroundStyle(active ? Palette.ink : Palette.ink3)
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .frame(minHeight: 28)
+        .overlay(alignment: .bottomLeading) {
+          Capsule().fill(active ? Palette.ink2 : .clear).frame(width: 12, height: 1.5)
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(active ? .isSelected : [])
+  }
+
+  private func planList(_ plans: [MBPlanCapacity]) -> some View {
+    let maxFull = max(plans.filter(\.ready).map(\.fullValue).max() ?? 0, 0.01)
+    return VStack(spacing: 4) {
+      if plans.isEmpty {
         emptyRow(store.s("noUsage"))
       }
-      ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
-        HStack(spacing: 8) {
-          Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
-          Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-          Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
+      ForEach(plans) { plan in
+        UsagePlanRow(plan: plan, maxFull: maxFull) {
+          if view.details[plan.sourceId] != nil {
+            store.openDetail(plan.sourceId)
+          }
         }
-        .font(.system(size: 12))
-        .monospacedDigit()
-        .padding(.horizontal, 8)
-        .frame(height: 26)
       }
     }
   }
 
   private var taskList: some View {
-    let tasks = view.tasks.sorted { $0.value > $1.value }
+    let tasks = view.tasks.sorted { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.value > $1.value }
     return VStack(spacing: 0) {
       if tasks.isEmpty {
         emptyRow(store.s("noTasksToday"))
       }
       ForEach(tasks) { task in
-        UsageTaskRow(task: task, runningLabel: store.s("running")) {
+        UsageTaskRow(task: task, runningLabel: store.s("running"), tokenUnit: store.s("tokenUnit")) {
           controller.emitAndClose(["type": "open-session", "sessionId": task.sessionId])
         }
       }
@@ -3664,18 +5577,99 @@ struct UsagePage: View {
   }
 }
 
+struct UsagePlanRow: View {
+  let plan: MBPlanCapacity
+  let maxFull: Double
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 7) {
+          LogoView(svg: plan.logoSvg, size: 12)
+          Text(plan.name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          if !plan.subtitle.isEmpty {
+            Text(plan.subtitle)
+              .font(.system(size: 10.5))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          Spacer(minLength: 6)
+          Text(plan.valueLabel)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(plan.ready ? Palette.ink : Palette.ink3)
+            .monospacedDigit()
+            .lineLimit(1)
+        }
+        if plan.ready, plan.fullValue > 0 {
+          GeometryReader { geo in
+            let totalFraction = CGFloat(min(1, max(0.06, plan.fullValue / maxFull)))
+            let remainFraction = totalFraction * CGFloat(min(1, max(0, plan.remainingFraction)))
+            let barColor = Palette.named(plan.color)
+            ZStack(alignment: .leading) {
+              Capsule().fill(Palette.ink5)
+              Capsule()
+                .fill(barColor.opacity(0.28))
+                .frame(width: max(4, geo.size.width * totalFraction))
+              if remainFraction > 0.005 {
+                Capsule()
+                  .fill(barColor)
+                  .frame(width: max(4, geo.size.width * remainFraction))
+              }
+            }
+          }
+          .frame(height: 4)
+        }
+        Text(plan.meta)
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink3)
+          .monospacedDigit()
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .background(RoundedRectangle(cornerRadius: 8, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(plan.name), \(plan.valueLabel), \(plan.meta)")
+  }
+}
+
 struct UsageTaskRow: View {
   let task: MBTask
   let runningLabel: String
+  let tokenUnit: String
   let action: () -> Void
   @State private var hovering = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  private var showsTokens: Bool {
+    task.tokens > 0 || task.value <= 0
+  }
+
+  private var metricText: String {
+    showsTokens
+      ? Fmt.tokens(task.tokens)
+      : Fmt.money(task.value, symbol: Fmt.taskSymbol)
+  }
+
+  private var accessibilityMetric: String {
+    showsTokens ? "\(metricText) \(tokenUnit)" : metricText
+  }
+
   var body: some View {
     Button(action: action) {
       HStack(spacing: 8) {
-        // A running task's harness dot breathes; one dot carries both facts. With Reduce
-        // Motion the dot stays still, so a ring marks it as running instead.
         if task.running {
           BreathingDot(animate: !reduceMotion, color: Palette.harness(task.harness), size: 6)
             .overlay {
@@ -3687,7 +5681,7 @@ struct UsageTaskRow: View {
           Circle().fill(Palette.harness(task.harness)).frame(width: 6, height: 6)
         }
         Text(task.title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-        Text(Fmt.money(task.value, symbol: Fmt.taskSymbol)).fontWeight(.semibold)
+        Text(metricText).fontWeight(.semibold)
       }
       .font(.system(size: 12))
       .monospacedDigit()
@@ -3700,15 +5694,13 @@ struct UsageTaskRow: View {
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
     .help(task.title)
     .accessibilityLabel(task.running
-      ? "\(task.title), \(runningLabel), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))"
-      : "\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
+      ? "\(task.title), \(runningLabel), \(accessibilityMetric)"
+      : "\(task.title), \(accessibilityMetric)")
   }
 }
 
-/// Capsule segments in harness order. Each segment is its own capsule, so rounding comes from
-/// a single shape per segment and tiny shares keep a readable minimum width.
 struct HarnessBar: View {
-  let values: [(String, Double)]
+  let values: [(Color, Double)]
 
   var body: some View {
     GeometryReader { geometry in
@@ -3723,14 +5715,241 @@ struct HarnessBar: View {
       HStack(spacing: 2) {
         ForEach(Array(present.enumerated()), id: \.offset) { index, item in
           let width = raw[index] <= minimum ? minimum : raw[index] - deficit * (raw[index] / max(flexible, 0.0001))
-          Capsule().fill(Palette.harness(item.0)).frame(width: max(minimum, width))
+          Capsule().fill(item.0).frame(width: max(minimum, width))
         }
       }
     }
   }
 }
 
-// MARK: - Manage page
+struct DevicesPage: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+  let controller: StatusController
+  @State private var offset: CGFloat = 0
+  @State private var contentHeight: CGFloat = 0
+  @State private var headerHeight: CGFloat = 0
+
+  private var devices: [MBDevice] { view.devices ?? [] }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 4) {
+        IconButton(systemName: "chevron.left", label: store.s("back")) { store.go(.main) }
+        Text(store.s("devicesTitle")).font(.system(size: 13, weight: .bold)).lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
+      .background(GeometryReader { g in
+        Color.clear
+          .onAppear { headerHeight = g.size.height }
+          .onChange(of: g.size.height) { _, h in headerHeight = h }
+      })
+      EdgeLine(visible: offset > 2)
+      TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
+        content
+      }
+    }
+    .onChange(of: contentHeight) { report() }
+    .onChange(of: headerHeight) { report() }
+  }
+
+  private func report() {
+    guard contentHeight > 0 else { return }
+    let natural = (headerHeight + contentHeight + 1).rounded(.up)
+    if abs(store.devicesContentHeight - natural) > 0.5 { store.devicesContentHeight = natural }
+  }
+
+  private var content: some View {
+    let online = devices.filter(\.online)
+    let offline = devices.filter { !$0.online }
+    let controllers = devices.filter(\.controlling).map(\.name)
+    return VStack(alignment: .leading, spacing: 0) {
+      heading(store.s("devicesOnline"), online.count)
+      VStack(spacing: 0) {
+        ForEach(online) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
+      }
+      .padding(.horizontal, 8)
+      if !offline.isEmpty {
+        Button {
+          withAnimation(Motion.quick) { store.offlineDevicesShown.toggle() }
+        } label: {
+          heading(store.s("devicesOffline"), offline.count, expanded: store.offlineDevicesShown)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
+        if store.offlineDevicesShown {
+          VStack(spacing: 0) {
+            ForEach(offline) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
+          }
+          .padding(.horizontal, 8)
+          .transition(.opacity)
+        }
+      }
+      SettingsLinkRow(title: store.s("devicesManage")) {
+        controller.emitAndClose(["type": "open-device-management"])
+      }
+      .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
+    }
+    .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private func iconSource(_ device: MBDevice) -> String? {
+    guard let key = device.icon else { return nil }
+    return view.deviceIcons?[key]
+  }
+
+  private func heading(_ title: String, _ count: Int, expanded: Bool? = nil) -> some View {
+    HStack(alignment: .center, spacing: 6) {
+      Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Palette.ink3).lineLimit(1)
+      Spacer(minLength: 0)
+      Text(String(count)).font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit()
+      if let expanded {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
+          .rotationEffect(.degrees(expanded ? 90 : 0))
+          .frame(width: 10)
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(EdgeInsets(top: 12, leading: 18, bottom: 4, trailing: 18))
+  }
+}
+
+struct DeviceRow: View {
+  @ObservedObject var store: MenubarStore
+  let device: MBDevice
+  let icon: String?
+  let controllers: [String]
+
+  private var status: (text: String, controlled: Bool)? {
+    if device.isSelf {
+      if !controllers.isEmpty {
+        return (store.s("deviceControlledBy", ["names": controllers.joined(separator: " · ")]), true)
+      }
+      return device.system.isEmpty ? nil : (device.system, false)
+    }
+    if device.controlling { return (store.s("deviceControlling"), true) }
+    let state: String
+    if device.online {
+      state = store.s(device.busy ? "deviceBusy" : "deviceOnline")
+    } else if let seen = device.lastSeenAtMs {
+      state = store.s("deviceSeen", ["time": store.ago(seen, now: Date())])
+    } else {
+      state = store.s("devicesOffline")
+    }
+    return ([device.system, state].filter { !$0.isEmpty }.joined(separator: " · "), false)
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      DeviceIconView(source: icon, symbol: device.symbol)
+        .frame(width: 30, height: 30)
+        .background(Circle().fill(Palette.ink5))
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(device.name)
+            .font(.system(size: 12.5, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.middle)
+          if device.isSelf, device.name != store.s("deviceThisComputer") {
+            Text(store.s("deviceThisComputer"))
+              .font(.system(size: 10, weight: .medium))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .padding(.horizontal, 5)
+              .frame(height: 16)
+              .overlay(Capsule().strokeBorder(Palette.ink4, lineWidth: 0.5))
+              .fixedSize()
+          }
+        }
+        if let status {
+          HStack(spacing: 5) {
+            if status.controlled {
+              Circle().fill(Palette.remoteControl).frame(width: 6, height: 6).accessibilityHidden(true)
+            }
+            Text(status.text)
+              .font(.system(size: 11))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .opacity(device.online ? 1 : 0.6)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+struct DeviceIconView: View {
+  let source: String?
+  let symbol: String
+
+  var body: some View {
+    if let source, let picture = DeviceIcons.picture(source) {
+      Image(nsImage: picture)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(contentMode: .fill)
+        .frame(width: 16, height: 16)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    } else if let source, Logos.image(source) != nil {
+      LogoView(svg: source, size: 16, color: Palette.ink2)
+    } else {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .regular))
+        .foregroundStyle(Palette.ink2)
+    }
+  }
+}
+
+enum DeviceIcons {
+  private static let prefix = "data:image/png;base64,"
+  private static var cache: [String: NSImage] = [:]
+
+  static func picture(_ source: String) -> NSImage? {
+    guard source.hasPrefix(prefix) else { return nil }
+    if let cached = cache[source] { return cached }
+    guard let data = Data(base64Encoded: String(source.dropFirst(prefix.count))),
+          let image = NSImage(data: data) else { return nil }
+    if cache.count > 64 { cache.removeAll() }
+    cache[source] = image
+    return image
+  }
+}
+
+struct SettingsLinkRow: View {
+  let title: String
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+        Spacer(minLength: 0)
+        Image(systemName: "arrow.up.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal, 14)
+      .frame(height: 36)
+      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : Palette.tile))
+      .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PressScaleStyle())
+    .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+  }
+}
 
 struct ManagePage: View {
   @ObservedObject var store: MenubarStore
@@ -3774,7 +5993,6 @@ struct ManagePage: View {
     .onChange(of: headerHeight) { report() }
   }
 
-  /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
   private func report() {
     guard contentHeight > 0 else { return }
     let natural = (headerHeight + contentHeight + 1).rounded(.up)
@@ -3792,7 +6010,6 @@ struct ManagePage: View {
       section(store.s("statusIcon"), nil)
       StatusPreview(store: store, view: view)
         .padding(.horizontal, 12)
-      // Four labels never fit one segmented row in every language; two columns always do.
       ChoiceGrid(
         label: store.s("statusIcon"),
         options: ["icon", "lowest", "today", "task"].map { ($0, store.s("statusIconMode." + $0)) },
@@ -3822,7 +6039,6 @@ struct ManagePage: View {
             }.pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
           }
           Hairline()
-          // The picker moves under its title when the two labels don't fit beside it.
           ViewThatFits(in: .horizontal) {
             settingRow(store.s("usageScope"), nil) { scopePicker }
             VStack(alignment: .leading, spacing: 6) {
@@ -3912,10 +6128,6 @@ struct ManagePage: View {
   }
 }
 
-/// Exclusive choice laid out in two columns of equal chips; used where a segmented control
-/// would be wider than the panel in some languages.
-/// Two columns of mutually exclusive choices. Assistive technologies see one radio group,
-/// like the segmented control it replaces, rather than four separate buttons.
 struct ChoiceGrid: View {
   let label: String
   let options: [(id: String, label: String)]
@@ -4035,7 +6247,6 @@ struct ManageRow: View {
     .padding(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 8))
     .background(RoundedRectangle(cornerRadius: 11, style: .circular).fill(hovering ? Palette.ink5 : .clear))
     .overlay(alignment: .top) {
-      // Starts under the title: 6pt inset + 14pt handle + 9pt + 26pt logo + 9pt.
       if showDivider {
         Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 64).padding(.trailing, 10)
       }
@@ -4060,7 +6271,6 @@ struct ManageRow: View {
   }
 }
 
-/// A slice of a menu bar over a wallpaper, showing exactly what the status item will look like.
 struct StatusPreview: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
@@ -4120,8 +6330,6 @@ struct StatusPreview: View {
   }
 }
 
-// MARK: - App
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let store = MenubarStore()
@@ -4140,20 +6348,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     Bridge.emit(["type": "ready"])
   }
 
-  /// Development preview: render a saved view model and open the panel without main.
   private func startPreview(path: String, args: [String]) {
     guard let data = FileManager.default.contents(atPath: path) else {
-      FileHandle.standardError.write(Data("menubar: preview file missing\n".utf8))
-      NSApp.terminate(nil)
-      return
+      Self.failPreview("preview file missing")
     }
     do {
       let view = try decoder.decode(MBView.self, from: data)
       store.apply(view)
     } catch {
-      FileHandle.standardError.write(Data("menubar: preview decode failed: \(error)\n".utf8))
-      NSApp.terminate(nil)
-      return
+      Self.failPreview("preview decode failed: \(error)")
     }
     if let index = args.firstIndex(of: "--appearance"), index + 1 < args.count {
       NSApp.appearance = NSAppearance(named: args[index + 1] == "dark" ? .darkAqua : .aqua)
@@ -4163,11 +6366,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let value = args[index + 1]
       if value == "usage" || value == "wide" { page = .usage }
       if value == "manage" { page = .manage }
+      if value == "devices" { page = .devices }
       if value.hasPrefix("detail:") { page = .detail(String(value.dropFirst(7))) }
     }
     if args.contains("--short") { controller?.forceShort = true }
+    if args.contains("--left") { controller?.previewLeft = true }
+    var routeStart: [String] = []
+    if let index = args.firstIndex(of: "--route"), index + 1 < args.count {
+      routeStart = args[index + 1].components(separatedBy: "\t")
+    }
+    var routeAction: String?
+    if let index = args.firstIndex(of: "--route-action"), index + 1 < args.count { routeAction = args[index + 1] }
+    var recordDir: String?
+    if let index = args.firstIndex(of: "--record"), index + 1 < args.count { recordDir = args[index + 1] }
+    var recordFrames = 24
+    if let index = args.firstIndex(of: "--frames"), index + 1 < args.count, let value = Int(args[index + 1]) { recordFrames = value }
+    var recordGap = 0.04
+    if let index = args.firstIndex(of: "--frame-gap"), index + 1 < args.count, let value = Double(args[index + 1]) { recordGap = value }
+    var recordLead = 0.0
+    if let index = args.firstIndex(of: "--record-lead"), index + 1 < args.count, let value = Double(args[index + 1]) { recordLead = value }
     if let index = args.firstIndex(of: "--list"), index + 1 < args.count, args[index + 1] == "tasks" {
       store.usageList = .tasks
+    }
+    if let index = args.firstIndex(of: "--lens"), index + 1 < args.count, args[index + 1] == "engines" {
+      store.usageLens = .engines
     }
     var snapshotPath: String?
     if let index = args.firstIndex(of: "--snapshot"), index + 1 < args.count {
@@ -4177,30 +6399,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if let index = args.firstIndex(of: "--delay"), index + 1 < args.count, let value = Double(args[index + 1]) {
       snapshotDelay = value
     }
+    var stage: String?
+    if let index = args.firstIndex(of: "--stage"), index + 1 < args.count { stage = args[index + 1] }
+    PanelGlass.suppressed = args.contains("--no-glass") || recordDir != nil || (snapshotPath != nil && stage == nil)
+    var hold: Double?
+    if let index = args.firstIndex(of: "--hold"), index + 1 < args.count { hold = Double(args[index + 1]) }
+    let capturesOutput = snapshotPath != nil || recordDir != nil
+    if let hold, !capturesOutput { DispatchQueue.main.asyncAfter(deadline: .now() + hold) { NSApp.terminate(nil) } }
+    let shouldPin = capturesOutput || hold != nil
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-      self?.controller?.openForPreview(page: page) {
-        guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else { return }
+      self?.controller?.openForPreview(page: page, route: routeStart, pinned: shouldPin) {
+        guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else {
+          if capturesOutput { Self.failPreview("preview window unavailable") }
+          return
+        }
         FileHandle.standardError.write(Data("menubar: preview window \(window.windowNumber)\n".utf8))
-        guard let snapshotPath else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
-          Self.writeSnapshot(of: window, to: snapshotPath)
-          NSApp.terminate(nil)
+        if let stage, !PreviewStage.show(stage, behind: window) {
+          Self.failPreview("could not set up the preview backdrop")
+        }
+        if stage != nil || hold != nil {
+          NSApp.activate(ignoringOtherApps: true)
+          window.makeKeyAndOrderFront(nil)
+        }
+        let shoot = {
+          if let recordDir {
+            Self.record(window, into: recordDir, frames: recordFrames, gap: recordGap, lead: recordLead)
+            return
+          }
+          guard let snapshotPath else { return }
+          DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
+            do {
+              if stage != nil {
+                if !window.isKeyWindow {
+                  FileHandle.standardError.write(Data("menubar: the panel is not key, so its glass is dimmer in this capture than in use\n".utf8))
+                }
+                try PreviewStage.capture(window, to: snapshotPath)
+              } else {
+                try Self.writeSnapshot(of: window, to: snapshotPath)
+              }
+            } catch {
+              Self.failPreview("snapshot failed: \(error)")
+            }
+            NSApp.terminate(nil)
+          }
+        }
+        guard let routeAction, let store = self?.store else { shoot(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+          if routeAction == "back" {
+            store.popRoute()
+          } else if routeAction == "expiring" {
+            store.openExpiring()
+          } else if routeAction.hasPrefix("scope:") {
+            store.selectRouteScope(String(routeAction.dropFirst(6)))
+          } else if routeAction.hasPrefix("open:"), let node = store.view?.routing?.nodes[String(routeAction.dropFirst(5))] {
+            store.openRoute(node)
+          }
+          shoot()
         }
       }
     }
   }
 
-  /// Renders the panel into a PNG without screen recording access. The frosted material
-  /// cannot be sampled this way, so the backdrop is a flat stand-in for it.
-  private static func writeSnapshot(of window: NSWindow, to path: String) {
-    guard let view = window.contentView else { return }
+  private static func failPreview(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("menubar: \(message)\n".utf8))
+    exit(EXIT_FAILURE)
+  }
+
+  private static func record(_ window: NSWindow, into dir: String, frames: Int, gap: Double, lead: Double) {
+    do {
+      try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    } catch {
+      failPreview("could not create recording directory: \(error)")
+    }
+    let started = Date()
+    var taken = 0
+    func next() {
+      let elapsed = Int((Date().timeIntervalSince(started) * 1000).rounded())
+      do {
+        try writeSnapshot(of: window, to: (dir as NSString).appendingPathComponent(String(format: "frame-%05d.png", elapsed)))
+      } catch {
+        failPreview("could not write recording frame: \(error)")
+      }
+      taken += 1
+      guard taken < frames else { NSApp.terminate(nil); return }
+      let due = started.addingTimeInterval(lead + Double(taken) * gap)
+      DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, due.timeIntervalSinceNow)) { next() }
+    }
+    if lead > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + lead) { next() } } else { next() }
+  }
+
+  private static func writeSnapshot(of window: NSWindow, to path: String) throws {
+    guard let view = window.contentView else { throw PreviewCaptureError.renderFailed }
     let scale = window.backingScaleFactor
     let size = view.bounds.size
     guard let rep = NSBitmapImageRep(
       bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-    else { return }
+    else { throw PreviewCaptureError.renderFailed }
     rep.size = size
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
@@ -4209,7 +6505,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSBezierPath(roundedRect: view.bounds, xRadius: PanelBackgroundView.radius, yRadius: PanelBackgroundView.radius).fill()
     NSGraphicsContext.restoreGraphicsState()
     view.cacheDisplay(in: view.bounds, to: rep)
-    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    guard let png = rep.representation(using: .png, properties: [:]) else { throw PreviewCaptureError.renderFailed }
+    try png.write(to: URL(fileURLWithPath: path))
   }
 
   private func startReadingStdin() {
@@ -4247,6 +6544,126 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+private enum PreviewCaptureError: Error {
+  case renderFailed
+  case screenCaptureFailed(status: Int32)
+  case emptyScreenCapture
+}
+
+@MainActor
+enum PreviewStage {
+  private static var window: NSWindow?
+  private static let margin: CGFloat = 40
+
+  static func show(_ kind: String, behind panel: NSWindow) -> Bool {
+    guard let screen = panel.screen ?? NSScreen.main else { return false }
+    let sheet = panel.frame.insetBy(dx: PanelGlass.bleed, dy: PanelGlass.bleed)
+    let top = sheet.maxY + margin
+    let bottom = max(screen.frame.minY, sheet.minY - margin - 240)
+    let frame = NSRect(x: sheet.minX - margin, y: bottom, width: sheet.width + margin * 2, height: top - bottom)
+    let stage = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    stage.level = NSWindow.Level(rawValue: panel.level.rawValue - 1)
+    stage.isOpaque = true
+    stage.hasShadow = false
+    stage.ignoresMouseEvents = true
+    stage.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+    if kind.hasPrefix("page") {
+      stage.contentView = NSHostingView(rootView: StagePage(forced: kind == "page-light" ? .light : kind == "page-dark" ? .dark : nil))
+    } else if let image = NSImage(contentsOfFile: kind) {
+      stage.contentView = StageWallpaper(image: image, screenFrame: screen.frame, mirrored: sheet.midX < screen.frame.midX)
+    } else {
+      return false
+    }
+    stage.setFrame(frame, display: true)
+    stage.order(.below, relativeTo: panel.windowNumber)
+    window = stage
+    return true
+  }
+
+  static func capture(_ panel: NSWindow, to path: String) throws {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent("cindy-menubar-capture-\(UUID().uuidString)", isDirectory: true)
+    try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: folder) }
+    let image = folder.appendingPathComponent("snapshot.png")
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? panel.screen?.frame.height ?? 0
+    let frame = panel.frame.insetBy(dx: PanelGlass.bleed - margin, dy: PanelGlass.bleed - margin)
+    let rect = [frame.minX, primaryHeight - frame.maxY, frame.width, frame.height].map { String(Int($0.rounded())) }.joined(separator: ",")
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    task.arguments = ["-x", "-t", "png", "-R", rect, image.path]
+    try task.run()
+    task.waitUntilExit()
+    guard task.terminationReason == .exit, task.terminationStatus == 0 else {
+      throw PreviewCaptureError.screenCaptureFailed(status: task.terminationStatus)
+    }
+    let png = try Data(contentsOf: image)
+    guard !png.isEmpty else { throw PreviewCaptureError.emptyScreenCapture }
+    try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+  }
+}
+
+private final class StageWallpaper: NSView {
+  private let image: NSImage
+  private let screenFrame: NSRect
+  private let mirrored: Bool
+
+  init(image: NSImage, screenFrame: NSRect, mirrored: Bool) {
+    self.image = image
+    self.screenFrame = screenFrame
+    self.mirrored = mirrored
+    super.init(frame: .zero)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let window else { return }
+    var origin = window.convertPoint(fromScreen: screenFrame.origin)
+    if mirrored, let context = NSGraphicsContext.current?.cgContext {
+      context.translateBy(x: bounds.width, y: 0)
+      context.scaleBy(x: -1, y: 1)
+      origin.x = bounds.width - (origin.x + screenFrame.width)
+    }
+    let scale = max(screenFrame.width / image.size.width, screenFrame.height / image.size.height)
+    let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+    let target = NSRect(
+      x: origin.x + (screenFrame.width - size.width) / 2, y: origin.y + (screenFrame.height - size.height) / 2,
+      width: size.width, height: size.height)
+    image.draw(in: target, from: .zero, operation: .copy, fraction: 1)
+  }
+}
+
+private struct StagePage: View {
+  let forced: ColorScheme?
+  @Environment(\.colorScheme) private var ambient
+  private var scheme: ColorScheme { forced ?? ambient }
+  private static let paragraph = "The quick brown fox jumps over the lazy dog while the menu bar panel floats above. 敏捷的棕色狐狸跳过了懒狗，菜单栏面板悬浮在文字上方，仍然要读得清楚。"
+
+  var body: some View {
+    let dark = scheme == .dark
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Release notes").font(.system(size: 30, weight: .bold))
+      ForEach(0..<3, id: \.self) { _ in
+        Text(Self.paragraph).font(.system(size: 14)).lineSpacing(4)
+      }
+      HStack(spacing: 10) {
+        RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.16, green: 0.47, blue: 0.96)).frame(height: 96)
+        RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.95, green: 0.33, blue: 0.24)).frame(height: 96)
+        RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.2, green: 0.72, blue: 0.4)).frame(height: 96)
+      }
+      ForEach(0..<8, id: \.self) { _ in
+        Text(Self.paragraph).font(.system(size: 14)).lineSpacing(4)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .foregroundStyle(dark ? Color.white.opacity(0.9) : Color.black.opacity(0.88))
+    .background(dark ? Color(white: 0.11) : Color.white)
+  }
+}
+
 #if !MENUBAR_TEST
 @main
 enum MenubarHelperMain {
@@ -4260,6 +6677,5 @@ enum MenubarHelperMain {
 }
 #endif
 
-// The Cindy "A" mark from the brand kit (24pt viewBox, 20pt ink, even-odd `>` cut-out).
 let cindySilhouettePath = "M 18.163,3.549 C 18.561,3.879 18.876,4.238 19.198,4.64 C 19.268,4.71 19.339,4.78 19.411,4.852 C 19.492,4.934 19.574,5.015 19.658,5.099 C 19.707,5.148 19.756,5.196 19.807,5.246 C 20.975,6.474 21.548,8.384 21.521,10.044 C 21.495,10.615 21.368,11.261 20.977,11.697 C 20.936,11.732 20.894,11.768 20.852,11.805 C 20.852,11.562 20.852,11.32 20.852,11.07 C 20.633,11.931 20.637,12.526 20.946,13.369 C 21.317,14.501 21.213,15.792 20.72,16.867 C 20.364,17.549 20.364,17.549 20.025,17.775 C 20.039,17.703 20.054,17.631 20.068,17.557 C 20.077,17.511 20.077,17.511 20.123,17.275 C 20.141,17.183 20.159,17.09 20.178,16.994 C 20.188,16.919 20.198,16.843 20.209,16.764 C 20.178,16.734 20.148,16.704 20.117,16.673 C 20.107,16.753 20.098,16.833 20.088,16.915 C 19.896,17.855 19.189,18.653 18.463,19.244 C 17.965,19.568 17.495,19.757 16.902,19.796 C 17.054,19.644 17.205,19.492 17.361,19.336 C 17.086,19.336 17.086,19.336 16.81,19.428 C 16.621,19.435 16.431,19.436 16.242,19.434 C 16.142,19.433 16.042,19.432 15.939,19.431 C 15.863,19.43 15.787,19.429 15.708,19.428 C 15.799,19.368 15.89,19.307 15.983,19.244 C 15.898,19.247 15.813,19.249 15.725,19.251 C 15.611,19.253 15.498,19.254 15.381,19.256 C 15.269,19.258 15.157,19.26 15.042,19.262 C 14.677,19.243 14.4,19.174 14.055,19.061 C 14.149,18.786 14.248,18.513 14.347,18.24 C 14.374,18.162 14.401,18.084 14.429,18.003 C 14.638,17.438 14.638,17.438 14.908,17.298 C 15.231,17.321 15.513,17.399 15.823,17.494 C 16.353,17.646 16.809,17.746 17.361,17.683 C 17.713,17.485 17.801,17.281 17.918,16.902 C 18.096,16.333 18.096,16.333 18.372,16.122 C 18.432,16.122 18.493,16.122 18.555,16.122 C 18.55,16.051 18.544,15.981 18.538,15.909 C 18.555,15.662 18.555,15.662 18.693,15.533 C 18.87,15.345 18.853,15.256 18.848,15.002 C 18.875,14.596 19.004,14.442 19.302,14.17 C 19.37,14.114 19.439,14.059 19.509,14.002 C 19.658,13.825 19.658,13.825 19.651,13.601 C 19.559,13.348 19.446,13.159 19.29,12.941 C 18.966,12.484 18.91,12.168 18.897,11.606 C 18.895,11.541 18.894,11.477 18.892,11.41 C 18.886,11.203 18.882,10.996 18.877,10.788 C 18.858,9.96 18.837,9.138 18.739,8.314 C 18.678,8.314 18.618,8.314 18.555,8.314 C 18.538,8.426 18.521,8.538 18.504,8.653 C 18.133,10.262 16.849,11.349 15.68,12.413 C 14.855,13.168 14.222,13.835 14.115,14.994 C 14.099,15.675 14.158,16.228 14.422,16.856 C 14.109,16.759 13.87,16.672 13.595,16.489 C 13.563,16.603 13.531,16.716 13.498,16.833 C 13.279,17.493 12.925,18.134 12.467,18.657 C 12.309,18.877 12.309,18.877 12.315,19.07 C 12.413,19.269 12.522,19.396 12.677,19.554 C 12.985,19.893 13.235,20.25 13.481,20.634 C 13.515,20.688 13.55,20.741 13.585,20.797 C 14.146,21.686 14.146,21.686 14.146,22 C 13.75,21.874 13.374,21.722 12.993,21.558 C 11.378,20.9 9.722,20.714 7.992,20.622 C 8.028,20.575 8.064,20.528 8.101,20.479 C 8.37,20.121 8.637,19.761 8.894,19.394 C 8.947,19.317 9.001,19.241 9.056,19.162 C 9.187,18.969 9.187,18.969 9.278,18.785 C 9.245,18.78 9.245,18.78 9.077,18.756 C 8.797,18.688 8.6,18.576 8.36,18.418 C 8.36,18.478 8.36,18.539 8.36,18.602 C 7.479,18.463 6.695,17.922 6.155,17.224 C 5.981,16.926 5.832,16.623 5.696,16.305 C 5.74,16.453 5.784,16.6 5.828,16.747 C 5.853,16.829 5.877,16.911 5.903,16.996 C 5.954,17.164 6.008,17.332 6.064,17.499 C 5.299,17.281 4.772,16.857 4.318,16.213 C 3.714,15.033 3.82,13.901 4.043,12.631 C 3.577,13.432 3.387,14.102 3.308,15.019 C 2.824,14.591 2.572,13.903 2.481,13.274 C 2.397,11.547 3.913,10.126 4.944,8.882 C 5.479,8.227 5.879,7.592 6.224,6.822 C 6.567,6.064 6.997,5.455 7.533,4.824 C 7.593,4.75 7.652,4.675 7.713,4.599 C 10.235,1.556 15.063,1.158 18.163,3.549 Z"
 let cindyMarkPath = cindySilhouettePath + " M 11.024,12.539 L 13.412,14.009 L 13.412,14.56 L 11.024,16.03 L 11.024,15.203 L 12.585,14.284 L 11.024,13.366 L 11.024,12.539 Z"

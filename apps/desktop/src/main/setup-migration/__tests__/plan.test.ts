@@ -29,7 +29,6 @@ describe('buildSetupPlan', () => {
     ]);
     const gmail = plan.plugins[0];
     expect(gmail.consent?.ghostId).toBe('gmail');
-    // The version this computer will install, not the source's.
     expect(gmail.version).toBe('2.0.0');
     expect(plan.checklist.map((item) => item.kind)).toContain('plugin-manual');
   });
@@ -56,8 +55,6 @@ describe('buildSetupPlan', () => {
   });
 
   it('compares on/off with the copy in the source namespace when this computer has several', () => {
-    // Root and organization copies of one plugin can coexist (#6878). The copy in the source
-    // namespace is the same plugin: copy its on/off state, never install yet another copy.
     const plan = buildSetupPlan(
       planInputs({
         snapshot: snapshot({ plugins: [plugin({ ghostId: 'mivo', namespace: 'xd', enabled: false })] }),
@@ -122,7 +119,6 @@ describe('buildSetupPlan', () => {
             { id: 'openrouter', name: 'OpenRouter', auth: 'apiKey', config: { id: 'openrouter', runtimes: { codex: { baseUrl: 'https://openrouter.ai/api/v1' } } } },
             { id: 'ollama', name: 'My Ollama', auth: 'none', config: { id: 'ollama', runtimes: { pi: { baseUrl: 'http://127.0.0.1:11434/v1' } } } },
             { id: 'existing', name: 'Existing', auth: 'oauth', config: { id: 'existing', runtimes: {} } },
-            // The source dropped a query-string key from its address; the address is entered again.
             { id: 'gateway', name: 'Gateway', auth: 'none', urlSecretsRemoved: true, config: { id: 'gateway', runtimes: { codex: { baseUrl: 'https://gw.example.com/v1' } } } },
           ],
           mcpServers: [
@@ -196,7 +192,6 @@ describe('buildSetupPlan', () => {
       ['ssh:db', 'present'],
     ]);
     expect(current.checklist.some((item) => item.kind === 'ssh')).toBe(false);
-    // An older computer only reports a count: the servers stay a checklist item.
     const older = buildSetupPlan(
       planInputs({ snapshot: snapshot({ sshHosts: hosts, hints: { builtinKeys: [], imChannels: [], sshHostCount: 2 } }) }),
     );
@@ -205,8 +200,6 @@ describe('buildSetupPlan', () => {
     expect(older.checklist.map((item) => item.id)).toContain('ssh');
   });
 
-  // PR #6473: two setup-ready plugins without user keys inflated the review count.
-  // Existing plan cases did not distinguish OAuth readiness from saved user keys (unit).
   it('counts saved plugin keys, including incomplete setup, but not setup readiness', () => {
     const plugins = [
       plugin({ ghostId: 'oauth', setupReady: true, hasUserSecrets: false }),
@@ -379,5 +372,54 @@ describe('optimization regressions: loopback MCP, same-platform settings, plugin
       'sidebar.cardMode': 'compact',
       'notifications.agentIslandLiveActivity': 'true',
     });
+  });
+
+  it('emits provider-sign-in for unconnected builtinOAuthProviders, routes legacy xai to sign-in, and separates android-automation', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({
+          builtinTools: [
+            { id: 'computer', enabled: true },
+            { id: 'android', enabled: true },
+          ],
+          hints: {
+            builtinKeys: ['xai', 'gemini'],
+            builtinOAuthProviders: [
+              { id: 'anthropic', name: 'Claude' },
+              { id: 'openai', name: 'OpenAI' },
+            ],
+            imChannels: [],
+            sshHostCount: 0,
+          },
+        }),
+        connectedBuiltinOAuthIds: new Set(['openai']),
+      }),
+    );
+    expect(plan.checklist).toContainEqual({
+      id: 'android-automation',
+      kind: 'android-automation',
+      label: 'android',
+      ref: 'android',
+    });
+    expect(plan.checklist).toContainEqual({
+      id: 'computer-use',
+      kind: 'computer-use',
+      label: 'computer',
+      ref: 'computer',
+    });
+    expect(plan.checklist).toContainEqual({
+      id: 'provider-sign-in:anthropic',
+      kind: 'provider-sign-in',
+      label: 'Claude',
+      ref: 'anthropic',
+    });
+    expect(plan.checklist).toContainEqual({
+      id: 'provider-sign-in:xai',
+      kind: 'provider-sign-in',
+      label: 'xAI',
+      ref: 'xai',
+    });
+    expect(plan.checklist.some((item) => item.id === 'provider-sign-in:openai')).toBe(false);
+    expect(plan.checklist.some((item) => item.id === 'builtin-key:xai')).toBe(false);
   });
 });

@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// All model selector purposes side by side (model-selector-unified §1.2 入口表, owner ruling r19):
-// one width rule (content width, 300–460px, never narrower than the field), narrow rows below 400px,
-// the follow-default first row with 「现在是 X」, and row-end depth menus only on full-config purposes.
 const ENTRIES = [
   { id: 'companion', label: 'task-config', purpose: 'task-config', width: 300 },
   { id: 'im-default', label: 'im-config', purpose: 'im-config', width: 300,
@@ -31,19 +28,19 @@ export default {
   },
   async check(page, ui) {
     const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    let sawNarrowPanel = false;
+    let checkedNarrowSourceDetails = 0;
     for (const entry of ui.data.entries) {
       const field = page.locator(`[data-entry="${entry.id}"] [data-entry-field]`);
       const trigger = field.locator('button[aria-haspopup="listbox"]');
       const fieldBox = await field.boundingBox();
       assert.ok(fieldBox, `${entry.id}: field is laid out`);
-      // Two buttons only: the settings field is 36px whatever the entry.
       const triggerBox = await trigger.boundingBox();
       assert.ok(Math.abs(triggerBox.height - 36) <= 0.5, `${entry.id}: field trigger is 36px, got ${triggerBox.height}`);
       if (entry.placeholder) {
         assert.equal((await trigger.innerText()).trim(), await ui.t(entry.placeholder), `${entry.id}: placeholder text`);
       }
       if (entry.follow?.badge) {
-        // Following: the trigger shows the resolved model and the small tag.
         assert.equal((await trigger.locator('[data-follow-badge]').innerText()).trim(), await ui.t(entry.follow.badge));
       }
 
@@ -51,9 +48,6 @@ export default {
       const panel = page.locator('[data-unified-model-panel]');
       await panel.waitFor();
       if (ui.case === 'filter-stability') {
-        // Browser regression for model-selector-unified §1.2: short visible rows and a
-        // longer hidden model straddle the compact row threshold. A single snapshot
-        // cannot detect the panel resizing repeatedly while its filter stays selected.
         let openWidth;
         for (const rail of ['all', 'provider:openai', 'provider:xai', 'all']) {
           await panel.locator(`[data-rail-item="${rail}"]`).click();
@@ -78,14 +72,12 @@ export default {
       }
       await page.locator('[data-unified-anchor]').first().waitFor();
       const panelBox = await panel.boundingBox();
-      // One width rule: at least max(300, field) unless the window is narrower; at most 460 or the field.
       const cap = Math.min(460, viewport.width - 48);
       const floor = Math.min(Math.max(300, fieldBox.width), viewport.width - 16);
       assert.ok(panelBox.width >= Math.min(floor, cap) - 1, `${entry.id}: panel ${panelBox.width}px narrower than ${floor}px`);
       assert.ok(panelBox.width <= Math.max(cap, fieldBox.width) + 1, `${entry.id}: panel ${panelBox.width}px wider than the cap`);
       assert.ok(panelBox.x >= -0.5 && panelBox.x + panelBox.width <= viewport.width + 0.5, `${entry.id}: panel leaves the window`);
 
-      // Rows never overflow; the model name keeps priority (narrow rows below 400px).
       const narrowExpected = panelBox.width < 400;
       const rows = page.locator('[data-unified-model-panel] [data-unified-anchor]');
       const rowCount = await rows.count();
@@ -94,17 +86,26 @@ export default {
         assert.ok(overflow <= 1, `${entry.id}: row ${index} overflows by ${overflow}px`);
       }
       const secondLinePrices = await page.locator('[data-unified-model-panel] [data-model-row-second-line]').count();
-      if (narrowExpected) assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
-      else assert.equal(secondLinePrices, 0, `${entry.id}: wide panel keeps prices on the first line`);
+      if (narrowExpected) {
+        sawNarrowPanel = true;
+        assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
+        const sourceDetails = page.locator('[data-unified-model-panel] [data-model-row-second-line] [data-model-source-details]');
+        const sourceCount = await sourceDetails.count();
+        checkedNarrowSourceDetails += sourceCount;
+        for (let index = 0; index < sourceCount; index += 1) {
+          const box = await sourceDetails.nth(index).boundingBox();
+          assert.ok(box && box.width > 1, `${entry.id}: narrow row ${index} source details collapsed to ${box?.width ?? 0}px`);
+        }
+      } else {
+        assert.equal(secondLinePrices, 0, `${entry.id}: wide panel keeps prices on the first line`);
+      }
 
-      // Follow-default is the first list row; while following it carries 「现在是 X」 when a model resolves.
       if (entry.follow) {
         const follow = page.locator('[data-follow-session-row]');
         assert.ok((await follow.innerText()).includes(await ui.t(entry.follow.label)), `${entry.id}: follow row label`);
         if (entry.follow.badge) assert.equal(await follow.locator('[data-follow-detail]').count(), 1, `${entry.id}: follow row says what it resolves to`);
       }
 
-      // No footer controls in any entry (#13993); full-config purposes adjust depth from the row-end tag.
       assert.equal(await page.locator('[data-model-quick-config] [role="slider"]').count(), 0, `${entry.id}: no footer slider`);
       const adjustable = ['task-config', 'im-config', 'one-shot'].includes(entry.purpose);
       const rowMenus = await page.locator('[data-unified-model-panel] button[data-unified-triple]').count();
@@ -114,6 +115,9 @@ export default {
       await ui.capture(entry.id);
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'detached' });
+    }
+    if (sawNarrowPanel) {
+      assert.ok(checkedNarrowSourceDetails > 0, 'narrow panels must render at least one source details line');
     }
   },
 };

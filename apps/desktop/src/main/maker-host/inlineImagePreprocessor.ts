@@ -1,17 +1,11 @@
 import { hash } from 'node:crypto';
-import { compressImageBuffer, detectSupportedImageMime, imageCompressionCacheKey, isCompressedImageOutput, rememberCompressedImage } from '@cindy/maker-core/image-compressor';
+import { MODEL_IMAGE_PREVIEW_BUDGET, compressImageBuffer, detectSupportedImageMime, imageCompressionCacheKey, isCompressedImageOutput, rememberCompressedImage } from '@cindy/maker-core/image-compressor';
 import { acceptsWebpImageInput } from '@cindy/model-providers';
 import { readInlineImageBase64Hint, type ImageRouteInfo, type InlineImagePrepareInput, type InlineImagePreprocessor, type PreparedImage } from '@cindy/anthropic-compat-proxy';
 
 export type { ImageRouteInfo, InlineImagePreprocessor, PreparedImage } from '@cindy/anthropic-compat-proxy';
 type Input = InlineImagePrepareInput;
 
-/** Hidden runtime override: XDT_IMAGE_COMPRESSION_DISABLE=1 disables compression;
- * Unset enables the current default. No preferences are written; removing
- * the environment override restores the default. Read for each call, including
- * cache hits. This switch is independent of the proxy's request-size recovery.
- * Memory-only derived cache: at most 64 MiB / 512 entries, no media disk store.
- */
 export function createInlineImagePreprocessor(
   enabled: () => boolean = () => process.env.XDT_IMAGE_COMPRESSION_DISABLE !== '1',
   encode: typeof compressImageBuffer = compressImageBuffer,
@@ -20,14 +14,9 @@ export function createInlineImagePreprocessor(
     | { kind: 'primary'; cacheKey: string }
     | { kind: 'passthrough' };
   const cache = new Map<string, PreparedImage | null>();
-  // Secondary index mapping (blake2b512(rawBase64) + normalized route) -> primary cache key
-  // or passthrough marker. Never holds strong PreparedImage references independently of
-  // `cache`, so primary 64 MiB / 512-entry evictions immediately release image buffers.
   const base64Cache = new Map<string, Base64CacheEntry>();
   const primaryToRawKeys = new Map<string, Set<string>>();
   const pending = new Map<string, Promise<PreparedImage | null>>();
-  // Budget covers both PreparedImage.bytes and the 4/3-size ASCII base64 Buffer
-  // cached lazily per PreparedImage in request-size-control.ts.
   const MAX_CACHE_BYTES = 64 * 1024 * 1024;
   const cacheEntryBytes = (item: PreparedImage | null | undefined): number =>
     item ? item.bytes.length + Math.ceil(item.bytes.length / 3) * 4 : 0;
@@ -54,16 +43,14 @@ export function createInlineImagePreprocessor(
   const runInternal = async (input: Input, maxBytes?: number): Promise<{ result: PreparedImage | null; cacheable: boolean; cacheKey?: string }> => {
     if (!enabled() || input.signal.aborted) return { result: null, cacheable: false };
     const bytes = input.bytes;
-    // Returning null preserves the original bytes, including EXIF orientation.
-    // Do this before cache lookup or encoder scheduling; tighten is unaffected.
-    if (maxBytes === undefined && detectSupportedImageMime(bytes) === 'image/jpeg') return { result: null, cacheable: true };
+    const needsPreview = maxBytes === undefined && !input.preserveDimensions && bytes.length > MODEL_IMAGE_PREVIEW_BUDGET.maxBytes;
+    if (!needsPreview && maxBytes === undefined && detectSupportedImageMime(bytes) === 'image/jpeg') return { result: null, cacheable: true };
     const { denied, rejectsWebp, acceptsWebp, deniedKey } = routeSignature(input.mimeType, input.route);
-    const request = { bytes, mimeType: input.mimeType, route: { acceptsWebp, rejectsWebp }, budget: maxBytes === undefined ? undefined : { maxBytes } };
+    const budget = maxBytes !== undefined ? { maxBytes } : needsPreview ? MODEL_IMAGE_PREVIEW_BUDGET : undefined;
+    const request = { bytes, mimeType: input.mimeType, route: { acceptsWebp, rejectsWebp }, budget };
     const key = imageCompressionCacheKey(bytes, request) + ':' + deniedKey;
-    // A result fed back through a later request must never be JPEG-recompressed.
-    // Explicit format rejection may convert our own WebP output losslessly.
     const convertRejectedWebp = maxBytes === undefined && rejectsWebp && detectSupportedImageMime(bytes) === 'image/webp';
-    if (maxBytes === undefined && !convertRejectedWebp && isCompressedImageOutput(bytes)) return { result: null, cacheable: true };
+    if (maxBytes === undefined && !needsPreview && !convertRejectedWebp && isCompressedImageOutput(bytes)) return { result: null, cacheable: true };
     if (cache.has(key)) {
       const hit = cache.get(key)!;
       cache.delete(key);
@@ -73,7 +60,6 @@ export function createInlineImagePreprocessor(
     }
     let work = pending.get(key);
     if (!work) {
-      // Bound queued source buffers too; overload simply keeps the original.
       if (active >= 2 && waiters.length >= 32) return { result: null, cacheable: false };
       work = (async () => {
         if (active >= 2) await new Promise<void>(resolve => waiters.push(resolve));
@@ -83,7 +69,6 @@ export function createInlineImagePreprocessor(
           const result = await encode(request);
           const accepted = result.changed && !denied.includes(result.mimeType)
             && (maxBytes === undefined || result.bytes.length <= maxBytes) ? result : null;
-          // An aborted caller never publishes a late result into the cache.
           if (input.signal.aborted || !enabled()) return null;
           const entryBytes = cacheEntryBytes(accepted);
           if (!accepted || entryBytes <= MAX_CACHE_BYTES) {
@@ -113,15 +98,26 @@ export function createInlineImagePreprocessor(
       pending.set(key, work);
       void work.finally(() => pending.delete(key));
     }
-    // Abort returns promptly, but encoding retains its semaphore until finished.
     return new Promise(resolve => {
-      const abort = () => { input.signal.removeEventListener('abort', abort); resolve({ result: null, cacheable: false }); };
-      input.signal.addEventListener('abort', abort, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        input.signal.removeEventListener('abort', fallback);
+      };
+      const fallback = () => {
+        cleanup();
+        resolve({ result: null, cacheable: false });
+      };
+      input.signal.addEventListener('abort', fallback, { once: true });
+      if (needsPreview) {
+        timer = setTimeout(fallback, 5_000);
+        timer.unref?.();
+      }
       void work!.then(result => {
-        input.signal.removeEventListener('abort', abort);
+        cleanup();
         const usable = !input.signal.aborted && enabled();
         resolve({ result: usable ? result : null, cacheable: usable && cache.has(key), cacheKey: key });
-      }, () => abort());
+      }, fallback);
     });
   };
 
@@ -130,7 +126,7 @@ export function createInlineImagePreprocessor(
     const hint = readInlineImageBase64Hint(input);
     if (hint) {
       const { acceptsWebp, rejectsWebp, deniedKey, mimeLower } = routeSignature(input.mimeType, input.route);
-      const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}`;
+      const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}:${input.preserveDimensions ? 1 : 0}`;
       const existing = base64Cache.get(rawKey);
       if (existing) {
         if (existing.kind === 'passthrough') {
@@ -149,7 +145,6 @@ export function createInlineImagePreprocessor(
           if (hit) rememberCompressedImage(hit.bytes);
           return hit;
         }
-        // Primary cache evicted this entry; drop the stale alias and recompute.
         base64Cache.delete(rawKey);
         unlinkRawKey(rawKey, existing);
       }

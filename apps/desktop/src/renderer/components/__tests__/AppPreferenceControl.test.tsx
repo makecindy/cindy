@@ -6,7 +6,6 @@ import type { AppPreferenceRequest } from '../../../shared/appPreferenceControl'
 const state = vi.hoisted(() => ({ current: true, families: ['old-local'], refresh: vi.fn(), reply: vi.fn() }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ isDataOwnerPushStampCurrent: () => state.current }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({ setModelVisibility: vi.fn(), resetModelVisibilities: vi.fn(), isModelEnabled: vi.fn(), isModelVisibilityCustomized: vi.fn() }));
-vi.mock('@/lib/memorySettingsStore', () => ({ setMakerMemoryEnabled: vi.fn() }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
 vi.mock('@/hooks/useNotificationSettings', () => ({ useNotificationSettings: () => ({ enabled: true }) }));
 vi.mock('@/hooks/useComposerSendShortcutPreference', () => ({ useComposerSendShortcutPreference: () => ({ preference: 'enter' }) }));
@@ -53,18 +52,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-/** Unit: real mounted host-request bridge, not a view snapshot. Screenshot
- * regression: Agent installation did not refresh the theme cache. Existing
- * palette tests cannot prove refresh confirmation or stale-owner rejection.
- * Minimum input is one refresh request; deferred promises exercise its lifetime. */
 describe('theme refresh confirmation', () => {
-  // Compatibility contract: real renderer setters remain the authority, even
-  // when the Agent initiates a change. Minimum input: one builtin update; unit.
   it('applies an Agent selection through the original setters and confirms browser storage', async () => {
     const input = { ...request(), operation: 'update' as const, patch: { theme: 'dark' as const, themeFamily: 'default' } };
     let pending!: Promise<void>;
     act(() => { pending = receive(input); });
-    expect(state.reply).toHaveBeenCalledTimes(1); // Builtins retain the synchronous request path.
+    expect(state.reply).toHaveBeenCalledTimes(1);
     await pending;
     expect(state.reply).toHaveBeenCalledWith(expect.objectContaining({ ok: true,
       state: expect.objectContaining({ theme: 'dark', themeFamily: 'default' }) }));
@@ -72,7 +65,6 @@ describe('theme refresh confirmation', () => {
     expect(localStorage.getItem('theme.familyId')).toBe('default');
   });
 
-  // Unit: a cloud save sends the values it read; this window saved a newer one since, which stays.
   it('applies nothing from a change read before this window saved a newer value', async () => {
     await act(async () => { await receive({ ...request(), requestId: 'read', operation: 'get' }); });
     const read = state.reply.mock.calls[0]![0].state.theme as 'system' | 'light' | 'dark';
@@ -86,10 +78,6 @@ describe('theme refresh confirmation', () => {
     expect(localStorage.getItem('theme')).toBe('dark');
   });
 
-  // Unit through the mounted Agent bridge and real ThemeProvider: a mixed
-  // mode/family update must wait before either write, then return its actual
-  // result. Old persistence-only coverage confirmed a rejected package too early.
-  // One deferred preparation also covers owner/deadline cancellation at commit.
   it.each(['success', 'failure', 'owner', 'deadline', 'superseded'] as const)(
     'confirms package preparation before committing an Agent update (%s)', async outcome => {
       const selectTheme = vi.fn().mockResolvedValue(DEFAULT_APPEARANCE_SETTINGS);

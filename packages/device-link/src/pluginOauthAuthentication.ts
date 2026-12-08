@@ -5,7 +5,6 @@ import {
   type PluginOauthAction,
 } from "./pluginOauth.js";
 
-/** Host-only protocol. First keys use the authenticated account route; controllers persist pins after verifying the signed handshake. */
 export interface PluginOauthPublicIdentity {
   version: 1;
   publicKey: string;
@@ -130,7 +129,6 @@ export function parsePluginOauthHelloReply(
   return v as unknown as PluginOauthHelloReply;
 }
 
-/** Canonical signed transcript shared by both native controllers and the execution Host. */
 export function pluginOauthTranscript(
   hello: PluginOauthHello,
   reply: Omit<PluginOauthHelloReply, "signature">,

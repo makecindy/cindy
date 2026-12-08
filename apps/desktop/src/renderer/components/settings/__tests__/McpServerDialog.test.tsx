@@ -64,7 +64,6 @@ it('preserves create ID, transport, trimmed headers and raw token arguments', as
   change('name', ' Example ');
   change('url', ' https://example.test/mcp ');
   change('token', ' token ');
-  // transport 走共享分段控件(review P2):role=radio 的 radiogroup,不再是独立 button。
   expect(screen.getByRole('radiogroup', { name: 'settings.mcp.fields.transport' })).toBeTruthy();
   fireEvent.click(screen.getByRole('radio', { name: 'sse' }));
   fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerNamePlaceholder'), {
@@ -151,17 +150,11 @@ it('raises secret eye and remove-row tooltips above the z-10000 modal overlay', 
   render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
   await waitFor(() => expect(document.activeElement).toBe(field('name')));
 
-  // Tip 经 Portal 渲染到 body;默认在 tooltip 层(10011),高于 modal 层(10000/10001),
-  // 弹窗内不需要再抬层级(DESIGN.md §6 层级刻度,review P2)。Radix Tooltip 1.2 的
-  // role="tooltip" 挂在 Content 内的 sr-only 副本上,带 z class 的可见层
-  // 是它的父节点(Popper.Content)。
   const eye = screen.getByRole('button', { name: 'settings.apiKey.showKey' });
   await user.hover(eye);
   const eyeTip = await screen.findByRole('tooltip');
   expect(eyeTip.textContent).toBe('settings.apiKey.showKey');
   expect(eyeTip.parentElement!.className).toContain('z-tooltip');
-  // 模态 open 时 Radix 会把 body 置 pointer-events:none,userEvent.unhover 的
-  // 交互前检查会拒绝;直接派发 pointerleave 关闭提示(Radix 监听 pointer 事件)。
   fireEvent.pointerLeave(eye);
   await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
 
@@ -202,7 +195,6 @@ it('saves through a supplied persistence without touching this computer or its c
   );
   expect(screen.getByText('Credentials are managed elsewhere')).toBeTruthy();
   expect(screen.queryByLabelText('settings.mcp.fields.token')).toBeNull();
-  // An endpoint that is not shown back stays as stored when the field is left empty.
   fireEvent.click(save());
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
   expect(persistence.update).toHaveBeenCalledWith({

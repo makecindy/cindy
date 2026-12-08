@@ -1,3 +1,4 @@
+import type { SessionContextWindowRequest, SessionContextWindowView } from '../maker-ipc/sessionContextWindowControl.js';
 import {
   DeviceLinkError,
   DL_SESSION_HANDOFF_CHANNEL,
@@ -22,16 +23,8 @@ import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
 } from '../maker-ipc/taskActionAuthorization.js';
-import type { RemoteSessionHandoffRequest } from './sessionHandoffRemote.js';
+import { readTaskMovedTo, type RemoteSessionHandoffRequest, type TaskMovedTo } from './sessionHandoffRemote.js';
 
-/**
- * 跨电脑任务运行控制与输入队列管理的发送端（经既有 `maker:session:handoff` 通道）。
- *
- * - 所有动作都先探测 `task-action-capability` 的 `sessionControlVersion === 1`，
- *   旧版电脑与未装配该能力的 Node Host 明确报 `REMOTE_UNSUPPORTED`，绝不静默降级为 UI 通道。
- * - 所有写操作不自动重试：请求已发出但未收到可信回执时返回 `REMOTE_RESULT_UNKNOWN`
- *   （`steer_session` 返回 `DELIVERY_UNKNOWN`），要求调用方先查再决定。
- */
 export interface RemoteSessionControlDeps {
   captureAccess(): () => void;
   captureRequest?: (
@@ -53,6 +46,7 @@ type Failure<Code extends string = string> = {
   errorCode: Code;
   message: string;
   data?: Record<string, unknown>;
+  movedTo?: TaskMovedTo;
 };
 
 const READ_TARGET_REJECTIONS = new Set([
@@ -60,6 +54,13 @@ const READ_TARGET_REJECTIONS = new Set([
   'INVALID_ARGS',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
 ]);
+
+export type RemoteSessionControlCapability = 'sessionControlContextWindow' | 'sessionControlModelGroupDetach';
+
+const REMOTE_CAPABILITY_MESSAGES: Record<RemoteSessionControlCapability, string> = {
+  sessionControlContextWindow: '目标电脑的版本不支持调整任务上下文窗口，请更新目标电脑。',
+  sessionControlModelGroupDetach: '目标电脑的版本不支持远程退出任务的智能路由，请更新目标电脑。',
+};
 
 const WRITE_TARGET_REJECTIONS = new Set([
   'NOT_FOUND',
@@ -71,6 +72,7 @@ const WRITE_TARGET_REJECTIONS = new Set([
   'PRECONDITION_FAILED',
   'SESSION_RUNNING',
   'COMPACT_FAILED',
+  'RETRY_NOT_STARTED',
   'NO_ACTIVE_TURN',
   'INPUT_LOCKED',
   'DELIVERY_FAILED',
@@ -80,6 +82,8 @@ const WRITE_TARGET_REJECTIONS = new Set([
   'QUEUE_HELD_BOUNDARY',
   'NOT_AUTHORIZED',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
+  'TASK_MOVED',
+  'TASK_MOVING',
 ]);
 
 function encodedIpcCode(message: string): string | null {
@@ -171,7 +175,6 @@ function mapTransportFailure(
       if (options.read) {
         return { ok: false, errorCode: 'NOT_FOUND', message: '目标电脑上找不到该任务。' };
       }
-      // dispatch also emits NOT_FOUND *after* handler completion on owner/visibility changes.
       return unknownWriteFailure(options.unknownKind ?? 'mutation');
     default:
       if (options.read || options.beforeSend) {
@@ -194,6 +197,8 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       assertActionSync?: () => void;
       requireTaskAction?: boolean;
       requirePluginCaller?: boolean;
+      requireSessionControlModelGroup?: boolean;
+      requireCapabilities?: readonly RemoteSessionControlCapability[];
       read?: boolean;
     } = {},
   ): Promise<{ ok: true; plainRequestBody: boolean } | Failure> {
@@ -224,6 +229,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       }
       const capability = support.result as {
         sessionControlVersion?: unknown;
+        sessionControlModelGroup?: unknown;
         taskActionVersion?: unknown;
         plainRequestBody?: unknown;
         pluginCaller?: unknown;
@@ -234,6 +240,22 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           errorCode: 'REMOTE_UNSUPPORTED',
           message: '目标电脑的版本不支持跨电脑运行控制与队列管理，请更新目标电脑。',
         };
+      }
+      if (options.requireSessionControlModelGroup && capability.sessionControlModelGroup !== 1) {
+        return {
+          ok: false,
+          errorCode: 'REMOTE_UNSUPPORTED',
+          message: '目标电脑的版本不支持通过自定义路由 / 模型组切换运行设置，请更新目标电脑。',
+        };
+      }
+      for (const name of options.requireCapabilities ?? []) {
+        if ((capability as Record<string, unknown>)[name] !== 1) {
+          return {
+            ok: false,
+            errorCode: 'REMOTE_UNSUPPORTED',
+            message: REMOTE_CAPABILITY_MESSAGES[name],
+          };
+        }
       }
       if (options.requireTaskAction && capability.taskActionVersion !== 1) {
         return {
@@ -281,6 +303,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     sessionId: string,
     payload: Record<string, unknown>,
     validateResult: (result: Record<string, unknown>) => T | null,
+    requireCapabilities?: readonly RemoteSessionControlCapability[],
   ): Promise<T | Failure> {
     let assertCurrent: () => void;
     try {
@@ -288,7 +311,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     } catch {
       return { ok: false, errorCode: 'HOST_NOT_READY', message: '账号正在切换，请稍后重试。' };
     }
-    const probe = await probeCapability(deviceId, sessionId, assertCurrent, { read: true });
+    const probe = await probeCapability(deviceId, sessionId, assertCurrent, { read: true, requireCapabilities });
     if (!probe.ok) return probe;
     let response: InvokeResultPayload;
     try {
@@ -340,6 +363,8 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     unknownKind?: 'steer' | 'mutation';
     requirePluginCaller?: boolean;
     requireTaskAction?: boolean;
+    requireSessionControlModelGroup?: boolean;
+    requireCapabilities?: readonly RemoteSessionControlCapability[];
     allowPartialInternalData?: boolean;
     buildPayload(plainRequestBody: boolean, assertCurrent: () => void): Promise<
       | { ok: true; wire: Record<string, unknown>; receiptId?: string; releaseOnSuccess?: boolean }
@@ -364,6 +389,8 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       assertActionSync,
       requireTaskAction: params.requireTaskAction,
       requirePluginCaller: params.requirePluginCaller,
+      requireSessionControlModelGroup: params.requireSessionControlModelGroup,
+      requireCapabilities: params.requireCapabilities,
     });
     if (!probe.ok) return probe;
 
@@ -425,7 +452,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           unknownKind,
         });
       }
-      // preSend/local rejection before bytes leave this host
       const failure = mapTransportFailure('IPC_ERROR', error instanceof Error ? error.message : '', {
         unknownKind,
       });
@@ -438,7 +464,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     try {
       assertCurrent();
     } catch {
-      // Request was already sent; account switched before handling response.
       return unknownWriteFailure(unknownKind);
     }
 
@@ -479,6 +504,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       }
       if (typeof raw.errorCode === 'string' && WRITE_TARGET_REJECTIONS.has(raw.errorCode)) {
         releaseReceipt();
+        const movedTo = raw.errorCode === 'TASK_MOVED' ? readTaskMovedTo(raw.movedTo) : undefined;
         return {
           ok: false,
           errorCode: raw.errorCode,
@@ -486,6 +512,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           ...(raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
             ? { data: raw.data as Record<string, unknown> }
             : {}),
+          ...(movedTo ? { movedTo } : {}),
         };
       }
       return unknownWriteFailure(unknownKind);
@@ -530,6 +557,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string | null;
         providerId?: string | null;
         effort?: Effort;
         fastMode?: boolean | 'ultrafast';
@@ -541,12 +569,16 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         status: 'applied' | 'deferred';
         effectiveBoundary?: 'next_send';
         generation: number;
-        effectiveProfile: NonNullable<SessionRuntimeSnapshot['effectiveProfile']>;
+        effectiveProfile: NonNullable<SessionRuntimeSnapshot<EngineKind>['effectiveProfile']>;
         pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
         permissionMode?: PermissionMode;
+        modelGroup?: string;
+        detached?: boolean;
       }>({
         deviceId: params.deviceId,
         sessionId: params.sessionId,
+        requireSessionControlModelGroup: Boolean(params.patch.modelGroup),
+        ...(params.patch.modelGroup === null ? { requireCapabilities: ['sessionControlModelGroupDetach'] as const } : {}),
         allowPartialInternalData: true,
         buildPayload: async () => ({
           ok: true,
@@ -569,13 +601,48 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 status: raw.status,
                 ...(raw.effectiveBoundary === 'next_send' ? { effectiveBoundary: 'next_send' as const } : {}),
                 generation: raw.generation,
-                effectiveProfile: raw.effectiveProfile as NonNullable<SessionRuntimeSnapshot['effectiveProfile']>,
+                effectiveProfile: raw.effectiveProfile as NonNullable<SessionRuntimeSnapshot<EngineKind>['effectiveProfile']>,
                 pendingMutation: (raw.pendingMutation ?? null) as SessionRuntimeSnapshot['pendingMutation'],
                 ...(typeof raw.permissionMode === 'string'
                   ? { permissionMode: raw.permissionMode as PermissionMode }
                   : {}),
+                ...(typeof raw.modelGroup === 'string' && raw.modelGroup
+                  ? { modelGroup: raw.modelGroup }
+                  : {}),
+                ...(typeof raw.detached === 'boolean' ? { detached: raw.detached } : {}),
               }
             : null,
+      });
+    },
+
+    getSessionContextWindow(deviceId: string, sessionId: string) {
+      return invokeRead<{ ok: true; contextWindow: SessionContextWindowView }>(
+        deviceId,
+        sessionId,
+        { action: 'get-context-window', sessionId },
+        (raw) => {
+          const contextWindow = parseRemoteContextWindowView(raw.contextWindow);
+          return raw.ok === true && contextWindow ? { ok: true, contextWindow } : null;
+        },
+        ['sessionControlContextWindow'],
+      );
+    },
+
+    setSessionContextWindow(params: { deviceId: string; sessionId: string; window: SessionContextWindowRequest }) {
+      return invokeWrite<{ ok: true; changed: boolean; effectiveBoundary: 'next_send'; contextWindow: SessionContextWindowView }>({
+        deviceId: params.deviceId,
+        sessionId: params.sessionId,
+        requireCapabilities: ['sessionControlContextWindow'],
+        buildPayload: async () => ({
+          ok: true,
+          wire: { action: 'set-context-window', sessionId: params.sessionId, window: params.window },
+        }),
+        validateResult: (raw) => {
+          const contextWindow = parseRemoteContextWindowView(raw.contextWindow);
+          return raw.ok === true && typeof raw.changed === 'boolean' && contextWindow
+            ? { ok: true, changed: raw.changed, effectiveBoundary: 'next_send', contextWindow }
+            : null;
+        },
       });
     },
 
@@ -769,7 +836,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           return {
             ok: true,
             receiptId,
-            // Receipt stays live until the updated queued message is dispatched or cancelled.
             releaseOnSuccess: false,
             wire: {
               action: 'queue-update',
@@ -933,5 +999,35 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
             : null,
       });
     },
+  };
+}
+
+export function parseRemoteContextWindowView(value: unknown): SessionContextWindowView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const tokens = (input: unknown): number | null =>
+    typeof input === 'number' && Number.isFinite(input) && input > 0 ? Math.round(input) : null;
+  if (typeof raw.harness !== 'string' || typeof raw.model !== 'string' || typeof raw.available !== 'boolean') return null;
+  const options: SessionContextWindowView['options'] = Array.isArray(raw.options) ? raw.options.flatMap((option): SessionContextWindowView['options'] => {
+    if (!option || typeof option !== 'object') return [];
+    const entry = option as Record<string, unknown>;
+    const value = tokens(entry.tokens);
+    const kind = entry.kind === 'default' || entry.kind === 'percent' || entry.kind === 'current' ? entry.kind : null;
+    if (value === null || kind === null) return [];
+    return [{ tokens: value, kind, percent: typeof entry.percent === 'number' && Number.isFinite(entry.percent) ? entry.percent : null }];
+  }).slice(0, 16) : [];
+  return {
+    harness: raw.harness as SessionContextWindowView['harness'],
+    model: raw.model.slice(0, 256),
+    providerId: typeof raw.providerId === 'string' ? raw.providerId.slice(0, 256) : null,
+    available: raw.available,
+    currentWindow: tokens(raw.currentWindow),
+    defaultWindow: tokens(raw.defaultWindow),
+    maxWindow: tokens(raw.maxWindow),
+    customized: raw.customized === true,
+    budget: tokens(raw.budget),
+    modelLimit: tokens(raw.modelLimit),
+    options,
+    compactionPercent: typeof raw.compactionPercent === 'number' && Number.isFinite(raw.compactionPercent) ? raw.compactionPercent : null,
   };
 }

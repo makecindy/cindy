@@ -117,6 +117,7 @@ describe('hostCapabilities protocol contracts', () => {
         'scheduler.dedicatedSession': true,
         'scheduler.modelGroup': true,
         'scheduler.prTrigger': true,
+        'models.publicPrices': false,
         'models.remoteRoutes': false,
         'tasks.hiddenTasks': false,
         'tasks.pluginDefaultModel': false,
@@ -151,6 +152,8 @@ describe('hostCapabilities protocol contracts', () => {
         'scheduler.dedicatedSession': true,
         'scheduler.modelGroup': true,
         'scheduler.prTrigger': true,
+        'models.byokPluginRelay': false,
+        'models.publicPrices': false,
         'models.remoteRoutes': false,
         'tasks.hiddenTasks': false,
         'tasks.pluginDefaultModel': false,
@@ -163,7 +166,6 @@ describe('hostCapabilities protocol contracts', () => {
         { group: 'computer', server: 'cindy_computer', available: false, reason: 'unsupported', tools: [] },
       ],
     });
-    // Undeclared host services (ssh) must never leak to the calling plugin.
     expect(result.hostTools.some((entry) => entry.group === 'ssh')).toBe(false);
   });
 });

@@ -4,8 +4,10 @@ import {
   createGhostAgentModelsCache,
   GHOST_AGENT_MODELS_CACHE_MAX_CATALOGS,
   projectGhostAgentModels,
+  projectGhostModelGroups,
   withGhostModelDescriptions,
 } from '../ghostAgentModels.js';
+import type { ModelGroupRoute } from '../../../shared/modelGroups.js';
 
 const provider = (id: string, efforts: string[]) =>
   ({
@@ -26,6 +28,20 @@ const provider = (id: string, efforts: string[]) =>
   }) as unknown as ProviderView;
 
 describe('plugin model projection', () => {
+  it('keeps an in-flight share catalog when another computer loses access', async () => {
+    const revisions = new Map<string, string>();
+    const cache = createGhostAgentModelsCache({ accessRevision: id => revisions.get(id ?? 'directory') });
+    let finish!: (views: ProviderView[]) => void;
+    const read = vi.fn(() => new Promise<ProviderView[]>(resolve => { finish = resolve; }));
+    const pending = cache.catalog('owner', 'share:s', read);
+    await Promise.resolve();
+    revisions.set('directory', '1');
+    revisions.set('device-x', '1');
+    finish([]);
+    await expect(pending).resolves.toMatchObject({ ok: true, agentDeviceId: 'share:s' });
+    await expect(cache.catalog('owner', 'share:s', read)).resolves.toMatchObject({ ok: true });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
   it('uses per-route user visibility before catalog defaults without removing hidden models', () => {
     const a = provider('a', ['high']);
     a.models.codex![0]!.defaultEnabled = false;
@@ -68,16 +84,6 @@ describe('plugin model projection', () => {
       ],
     });
   });
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：插件 GET /agent-models 的投影带上与 App 模型选择器同源的展示数据
-   *   （图标、分组、上下文窗口、Fast、档位显示名、供应商标、本地化说明），缺的字段不输出。
-   * - Bug／规则依据：plugin-security-and-authoring.md「只读 Agent 模型目录」2026-11 可选展示字段。
-   * - 现有覆盖缺口：既有用例只钉住原字段集合，没有新增字段的来源与缺省行为。
-   * - 最小失败输入：一个带 icon/group/contextWindow/Fast/档位显示名的目录行和一个全缺省的目录行。
-   * - tier：unit。
-   * - 实测耗时：1.2 s（与 ghost.tasks.test.ts 同跑，macOS arm64）。
-   */
   it('adds optional picker display data from the catalog and omits what is missing', () => {
     const rich = provider('rich', ['high']);
     (rich as { logoKind?: string }).logoKind = 'openai';
@@ -147,6 +153,56 @@ describe('plugin model projection', () => {
     const after = projectGhostAgentModels([p], ['codex', 'pi']);
     expect(after.ok && after.models.map(m => m.agent)).toEqual(['codex', 'pi']);
   });
+  it('projects both custom and visible merged-provider model groups while excluding hidden routes', () => {
+    const routes: ModelGroupRoute[] = [
+      {
+        id: 'custom-pr',
+        name: 'PR Follow',
+        note: 'Review pull requests',
+        strategy: 'order',
+        effort: 'high',
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol' },
+          { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6.2-sol', off: true },
+        ],
+      },
+      {
+        id: 'src:auto:openai:gpt-6.2-sol',
+        name: 'GPT-6.2-Sol',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-6.2-sol' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol' },
+          { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6.2-sol' },
+        ],
+      },
+      {
+        id: 'src:auto:openai:hidden-model',
+        name: 'Hidden Model',
+        strategy: 'expiring',
+        hidden: true,
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'hidden-model' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'hidden-model' }],
+      },
+    ];
+    expect(projectGhostModelGroups(routes)).toEqual([
+      {
+        id: 'custom-pr',
+        name: 'PR Follow',
+        note: 'Review pull requests',
+        strategy: 'order',
+        candidateCount: 1,
+        effort: 'high',
+      },
+      {
+        id: 'src:auto:openai:gpt-6.2-sol',
+        name: 'GPT-6.2-Sol',
+        strategy: 'expiring',
+        candidateCount: 2,
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+      },
+    ]);
+  });
 
   it('projects a remote location with catalog defaults and distinct provider rows', async () => {
     const anthropic = provider('anthropic', ['high']);
@@ -183,15 +239,6 @@ describe('plugin model projection', () => {
     });
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：插件目录缓存同 owner+device 的并发读取只请求一次；失败结果不缓存，下一次读取返回目录。
-   * - Bug／规则依据：makecindy/cindy#7472 Greptile「同时读取会重复发请求」。
-   * - 现有覆盖缺口：既有用例只覆盖已完成的目录结果，没有覆盖空缓存下的并发读取或失败清理。
-   * - 最小失败输入：同一 owner 和 device 两次并发读取，首次拒绝、重试返回一个可见模型。
-   * - tier：unit。
-   * - 实测耗时：0.59 s（修复后单文件运行，macOS arm64）。
-   */
   it('shares an in-flight catalog read for the same owner and device, then retries after failure', async () => {
     const cache = createGhostAgentModelsCache();
     const read = vi.fn<() => Promise<ProviderView[]>>()
@@ -216,15 +263,6 @@ describe('plugin model projection', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：插件目录缓存命中仍有效的目录，过期或被容量淘汰的目录重新读取。
-   * - Bug／规则依据：makecindy/cindy#7472 Greptile「旧目录一直占内存」。
-   * - 现有覆盖缺口：现有用例没有验证 TTL 过期回收，也没有跨 owner 的总目录条数上限。
-   * - 最小失败输入：达到 64 项后保留 1 个新鲜目录，其余过期；写入超限目录后重读新鲜项与最早项。
-   * - tier：unit。
-   * - 实测耗时：0.57 s（修复后单文件运行，macOS arm64）。
-   */
   it('evicts expired catalogs before enforcing a bounded cache size', async () => {
     let now = 0;
     const cache = createGhostAgentModelsCache({ now: () => now, ttlMs: 60_000 });

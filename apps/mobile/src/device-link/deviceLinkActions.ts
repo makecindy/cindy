@@ -1,0 +1,28 @@
+import { createContext } from 'react';
+import type { DeviceLinkContextValue } from './DeviceLinkContext';
+
+export type DeviceLinkActionsValue = Pick<
+  DeviceLinkContextValue,
+  | 'beginBackgroundTransition'
+  | 'holdBackgroundConnection'
+  | 'getDeviceConnections'
+  | 'getConnectionEpoch'
+  | 'getPeerLinkIdentity'
+  | 'getSubscriptionIdentity'
+  | 'getPresenceAvailability'
+  | 'getDevicePresenceEpoch'
+  | 'readDeviceList'
+  | 'openLink'
+  | 'recoverWaitingPeer'
+  | 'reopenLink'
+  | 'getUserCloseEpoch'
+  | 'onUserClose'
+  | 'closeLink'
+  | 'invoke'
+  | 'subscribe'
+  | 'unsubscribe'
+  | 'onAgentsChanged'
+  | 'onRemoteResourceChanged'
+>;
+
+export const DeviceLinkActionsContext = createContext<DeviceLinkActionsValue | null>(null);

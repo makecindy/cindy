@@ -1,14 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-/**
- * 待发送气泡 → 消息流渲染项的构造。
- *
- * 这些气泡原来挂在列表 footer,消息回流时跨 footer↔data 搬家,位置会跳(空会话时被撑满高度
- * 的居中同步占位顶到屏幕中间,实测差约 18% 屏高),用户看到「气泡在中间 → 消失 → 在底部
- * 重新出现」。改成消息流项后靠两点保证连续:key 与正式消息一致(`message-${clientId}`)、
- * 已回流的 clientId 立刻不再产出气泡(避免同一句话双显)。
- */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CONTINUE_AFTER_ERROR_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
@@ -22,6 +14,7 @@ import {
   pendingSendItemKey,
   pendingSendBubbleText,
   pendingSendSpins,
+  pendingSendPreparationKey,
   type MobilePendingSendActions,
 } from '@/session/pendingSendItems';
 import type { MobileOutboxDisplayItem } from '@/session/sessionOutbox';
@@ -93,7 +86,6 @@ describe('appendPendingSendItems', () => {
     const previous = { key: 'message-previous', type: 'message' };
     const delivered = { key: pendingSendItemKey('sent'), type: 'message' };
     expect(appendPendingSendItems([previous], pending)).toEqual([previous, ...pending]);
-    // The history snapshot advanced, but raw-store token / pending snapshot did not.
     const during = appendPendingSendItems([previous, delivered], pending);
     expect(during).toEqual([previous, delivered, pending[1]]);
     expect(new Set(during.map((row) => row.key)).size).toBe(during.length);
@@ -129,8 +121,6 @@ describe('reply before user echo', () => {
   }
   afterEach(() => { remoteSessionStore.clear(); vi.useRealTimers(); });
 
-  // P3-3 (#14058), unit: a host-retained failed head replaces the local
-  // outbox/settling copies and stays above the next committed user turn.
   it('keeps one unsent row at its original place after the following turn is delivered', () => {
     const old = queued('old', 'Keep the original body');
     push(row('new', 'user', 2));
@@ -149,7 +139,6 @@ describe('reply before user echo', () => {
     push(row('current', 'user', 0));
     push(row('current-reply', 'assistant', 1));
     const previousQueue = [queued('sent')];
-    // Busy sends keep the existing pending tail, without claiming a turn slot.
     expect(render(build({ queue: previousQueue }), []).at(-1)?.key).toBe('message-sent');
     push(row('next-reply', 'assistant', 3));
     if (separateRenders) {
@@ -170,8 +159,6 @@ describe('reply before user echo', () => {
     ]);
   });
 
-  // Unit: a cached echo can be visible even when the legacy proof page missed.
-  // Annotate it in place and keep the later message; no duplicate or skip control.
   it('keeps a visible user row in place while its delivery still needs confirmation', () => {
     const initial = buildMobileMessageRenderItems([
       row('sent', 'user', 0), row('reply', 'assistant', 1),
@@ -221,7 +208,7 @@ describe('reply before user echo', () => {
   it.each(['settling', 'sending'])('keeps the %s bubble before an early reply and replaces it in place', (phase) => {
     push(row('old-user', 'user', 0));
     push(row('old-reply', 'assistant', 1));
-    const slots = reserve(); // The production send path reserves BEFORE enqueue.
+    const slots = reserve();
     const pending = build({
       settling: phase === 'settling' ? [queued('sent')] : [],
       queue: phase === 'sending' ? [queued('sent'), queued('next')] : [queued('next')],
@@ -328,8 +315,109 @@ describe('reply before user echo', () => {
 });
 
 describe('buildPendingSendItems', () => {
-  // PR #9727: history can be absent while an answer is queued or settling.
-  // Existing dedup tests did not cover card-only replies. Tier: unit.
+  it('shows preparing only between durable acknowledgement and execution or history', () => {
+    const input = { outbox: [outboxItem('preparing', { deliveryAccepted: true })] };
+    const status = { turnRunning: false, replyStreaming: false, runStatus: { isRunning: false, sideTaskRunning: false }, blocked: false };
+    const items = build(input);
+    expect(pendingSendPreparationKey(items, status)).toBe('session.screen.preparing');
+    for (const evidence of ['turnRunning', 'replyStreaming', 'blocked'] as const) {
+      expect(pendingSendPreparationKey(items, { ...status, [evidence]: true })).toBeNull();
+    }
+    expect(pendingSendPreparationKey(items, { ...status, runStatus: { ...status.runStatus, sideTaskRunning: true } })).toBeNull();
+    expect(pendingSendPreparationKey(build({ ...input, hiddenClientIds: new Set(['preparing']) }), status)).toBeNull();
+    expect(pendingSendPreparationKey(build({ outbox: [outboxItem('legacy', { dispatching: true })] }), status)).toBeNull();
+    expect(pendingSendPreparationKey(build({ queue: [queued('preparing')], ...input }), status)).toBeNull();
+    expect(pendingSendPreparationKey(build({ outbox: [outboxItem('failed', { deliveryAccepted: true, failed: true })] }), status)).toBeNull();
+  });
+
+  it('keeps the accepted message preparing through enqueue preview, then exits on runtime evidence', () => {
+    const id = 'preparing-runtime';
+    const items = build({ outbox: [outboxItem(id, { deliveryAccepted: true })] });
+    const caption = () => pendingSendPreparationKey(items, {
+      turnRunning: remoteSessionStore.isSessionMakerTurnRunning(id),
+      runStatus: remoteSessionStore.getSessionRunStatus(id),
+      activityPhase: remoteSessionStore.getSessionLiveActivity(id)?.phase,
+      replyStreaming: false,
+      blocked: false,
+    });
+    try {
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running', workingPhase: 'thinking' });
+      expect(remoteSessionStore.isSessionRunning(id)).toBe(true);
+      expect(caption()).toBe('session.screen.preparing');
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false, activityPhase: 'running', activityAttention: false }]);
+      expect(caption()).toBe('session.screen.preparing');
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }]);
+      expect(remoteSessionStore.isSessionMakerTurnRunning(id)).toBe(false);
+      expect(caption()).toBeNull();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: id, event: { type: 'done' } });
+      for (const phase of ['completed', 'error', 'running']) {
+        remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase, attention: true });
+        expect(caption()).toBe('session.screen.preparing');
+      }
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'needs-interaction' });
+      expect(caption()).toBeNull();
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running' });
+      const beforeStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: id, event: { type: 'status', data: { isRunning: true } } });
+      expect(caption()).toBeNull();
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false }], beforeStart);
+      expect(caption()).toBeNull();
+      const beforeDone = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: id, event: { type: 'done' } });
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforeDone);
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running' });
+      expect(caption()).toBe('session.screen.preparing');
+      const beforePreview = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running', workingPhase: 'thinking' });
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false }], beforePreview);
+      expect(remoteSessionStore.isSessionRunning(id)).toBe(true);
+      expect(caption()).toBe('session.screen.preparing');
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforePreview);
+      expect(caption()).toBeNull();
+      const coldId = 'preparing-cold-reopen';
+      const beforeTool = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: coldId, event: { type: 'tool_use', data: { name: 'Bash' } } });
+      expect(remoteSessionStore.isSessionRunning(coldId)).toBe(false);
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: coldId, isTurnRunning: true }], beforeTool);
+      expect(remoteSessionStore.isSessionRunning(coldId)).toBe(true);
+      expect(remoteSessionStore.getSessionRunStatus(coldId).runtimeTurnRunning).toBe(true);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  });
+
+  it.each(['outbox', 'sending', 'settling'] as const)('stops the accepted %s bubble before history arrives', (stage) => {
+    const accepted = outboxItem('ack', { deliveryAccepted: true, dispatching: true });
+    const projection = stage === 'sending' ? { queue: [queued('ack')], sendingClientIds: new Set(['ack']) }
+      : stage === 'settling' ? { settling: [queued('ack')] } : {};
+    const input = { ...projection, outbox: [accepted], outboxWaitingFor: 'computer' as const };
+    const result = build(input);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ key: 'message-ack', phase: 'accepted' });
+    expect(pendingSendSpins(result[0].phase)).toBe(false);
+    expect(isPendingSendItemSelected(result[0], 'ack')).toBe(false);
+    expect(build({ ...input, hiddenClientIds: new Set(['ack']) })).toEqual([]);
+  });
+
+  it('keeps queued actions, in-flight steer, unknown receipts and later failures distinct from accepted delivery', () => {
+    const result = build({
+      queue: [queued('queued'), queued('steered')],
+      steeringClientIds: new Set(['steered']),
+      outbox: [
+        outboxItem('queued', { deliveryAccepted: true, dispatching: true }),
+        outboxItem('steered', { deliveryAccepted: true, dispatching: true }),
+        outboxItem('unknown', { dispatching: true }),
+        outboxItem('failed', { deliveryAccepted: true, failed: true, errorText: 'startup failed' }),
+        outboxItem('unconfirmed', { deliveryAccepted: true, historyConfirmation: 'unconfirmed' }),
+      ],
+    });
+    expect(result.map(row => row.phase)).toEqual(['queued', 'sending', 'sending', 'failed', 'failed']);
+    expect(pendingSendSpins(result[1].phase)).toBe(true);
+    expect(pendingSendSpins(result[2].phase)).toBe(true);
+    expect(result[3].errorText).toBe('startup failed');
+    expect(result[4].historyConfirmation).toBe('unconfirmed');
+  });
+
   it.each(['queued', 'settling', 'outbox'] as const)('keeps card answers out of %s bubbles and menus', (phase) => {
     const answerId = 'question-reply:answered:request-1';
     const supplementId = 'question-reply:request-2';
@@ -382,7 +470,6 @@ describe('buildPendingSendItems', () => {
     });
     expect(items).toHaveLength(1);
     expect(items[0].phase).toBe('queued');
-    // 回到队列的条目重新可操作(取消 / 编辑 / 插队)。
     expect(items[0].actions).not.toBeNull();
     expect(items[0].queueIndex).toBe(1);
   });
@@ -407,7 +494,6 @@ describe('buildPendingSendItems', () => {
     });
     expect(items.map((entry) => entry.phase)).toEqual(['uploading', 'sending', 'failed']);
     expect(items[2].errorText).toBe('boom');
-    // 失败条目不给队列操作(它还没入队),重试 / 删除走 outbox 侧动作。
     expect(items[2].actions).toBeNull();
   });
 
@@ -423,13 +509,10 @@ describe('buildPendingSendItems', () => {
     });
     expect(ready).toMatchObject({ phase: 'waiting', waitingFor: 'computer' });
     expect(isPendingSendItemSelected(ready, 'ready')).toBe(true);
-    // 断开时附件上传也停着:写等待,图片不转圈。
     expect(uploading).toMatchObject({ phase: 'waiting', waitingFor: 'computer' });
     expect(uploading.thumbs.every((thumb) => !thumb.uploading)).toBe(true);
     expect(failed.phase).toBe('failed');
-    // 已交给电脑的条目在等对账,不是在等着发。
     expect(handed.phase).toBe('sending');
-    // 发件箱的发送时刻带进气泡,伙伴对话按它分组。
     expect(handed.sentAt).toBe(1_700_000_000_000);
     expect(build({ outbox: [outboxItem('ready')] })[0].phase).toBe('sending');
   });
@@ -586,7 +669,6 @@ describe('pending bubble source labels', () => {
     origin,
   }) as QueuedRemoteMessage;
 
-  // 回归：合批数量不能被首个 Worker 的名字替代；正文保持原样（unit）。
   it('labels a system batch by count while preserving every report', () => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const [item] = build({ queue: [withOrigin('batch', { kind: 'orca', senderLabel: 'A',
@@ -600,7 +682,6 @@ describe('pending bubble source labels', () => {
       queue: [
         withOrigin('auto', { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'PR 心跳' }),
         withOrigin('auto-redacted', { kind: 'scheduler' }),
-        // Hook 渠道消息复用 scheduler 形态:不是自动化,与历史消息一致不出自动化标签。
         withOrigin('hook', { kind: 'scheduler', scheduleId: 'hook:conn-1', scheduleName: 'Hook · Team Slack' }),
         withOrigin('task', { kind: 'session', senderSessionId: 's1', senderSessionTitle: '发布清单', displayText: 'body' }),
         withOrigin('task-redacted', { kind: 'session', senderSessionId: '', displayText: 'body' }),
@@ -625,18 +706,15 @@ describe('pending bubble source labels', () => {
       ['plugin', 'plugin', '由插件「日报」发送'],
       ['mine', null, null],
     ]);
-    // 来源 ID 随标签保留(长按显示);脱敏来源与 Orca 没有。
     expect(Object.fromEntries(items.map((item) => [item.clientId, item.source?.idText ?? null]))).toMatchObject({
       auto: '自动化 ID：sch-1',
       'auto-redacted': null,
       task: '任务 ID：s1',
       'task-redacted': null,
-      // 伙伴来源与模型说明一致:伙伴 ID + 来源任务 ID。
       mate: '伙伴 ID：b1\n任务 ID：s2',
       plugin: '插件 ID：pl-1',
       mine: null,
     });
-    // Orca 条目显示正文,不显示发给 Agent 的前缀或落库 JSON。
     expect(items.find((item) => item.clientId === 'lead')?.text).toBe('先跑测试');
     expect(items.find((item) => item.clientId === 'worker')?.text).toBe('完成');
     for (const item of items) expect(item.text).not.toMatch(/orcaSource|\[From Orca/);
@@ -647,7 +725,6 @@ describe('pending bubble source labels', () => {
     const items = build({
       queue: [
         queued('synthetic', hidden),
-        // 发给 Agent 的 text 带前缀、落库正文不带:仍按 text 判定为合成指令。
         withOrigin('synthetic-auto', { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: '巡检' }, hidden, 'regenerate image 42'),
         queued('continue', CONTINUE_AFTER_ERROR_PROMPT),
       ],
@@ -660,8 +737,6 @@ describe('pending bubble source labels', () => {
     expect(items[1].source?.label).toBe('由自动化「巡检」发送');
   });
 
-  // Unit: cindy_exec background-command wakeups should never surface as a
-  // 「系统指令」 pending bubble on mobile, and visible rows keep contiguous queueIndex.
   it('omits remote-exec background wakeups from queue and settling while keeping contiguous queueIndex', () => {
     const bgQueued = queued('remote-exec-bg:batch-1', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`);
     const bgSettling = queued('remote-exec-bg:batch-0', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_0 exited.`);
@@ -682,12 +757,72 @@ describe('pending bubble source labels', () => {
 });
 
 
-// Unit regression: remote pending bubble used to expose transport escapes. The
-// original queue item is retained for sending; a human draft is not decoded.
 it('decodes only attributed forwarded pending bubbles', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n第二段"';
   const item = { ...queued('forwarded', content), origin: { kind: 'session' as const, senderSessionId: 'sender' } };
   expect(pendingSendBubbleText(item)).toContain('第一段\n第二段');
   expect(item.persistedContent).toBe(content);
   expect(pendingSendBubbleText(queued('human', content))).toBe(content);
+});
+
+describe('lag-resilient ordering and creation failure deduplication', () => {
+  it('places an already host-accepted outbox message before newer queued and unsent messages while history lags', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const items = build({
+      queue: [queued('msg-b', 'second message')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first message', deliveryAccepted: true, dispatching: true, sentAt: queuedAt - 1_000 }),
+        outboxItem('msg-c', { text: 'third message', sentAt: queuedAt + 1_000 }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'accepted'],
+      ['msg-b', 'queued'],
+      ['msg-c', 'sending'],
+    ]);
+  });
+
+  it('never promotes a newer accepted message ahead of an earlier queued message when ACK arrives before projection', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const items = build({
+      queue: [queued('msg-a', 'earlier queued message')],
+      outbox: [
+        outboxItem('msg-b', { text: 'newer acked before projection', deliveryAccepted: true, dispatching: true, sentAt: queuedAt + 1_000 }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'queued'],
+      ['msg-b', 'accepted'],
+    ]);
+  });
+
+  it('preserves same-phone outbox order for accepted items even under clock skew', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const ackBeforeProjection = build({
+      queue: [queued('msg-a', 'first')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first', deliveryAccepted: true, dispatching: true, sentAt: queuedAt }),
+        outboxItem('msg-b', { text: 'second', deliveryAccepted: true, dispatching: true, sentAt: queuedAt - 5_000 }),
+      ],
+    });
+    expect(ackBeforeProjection.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
+
+    const drainedBeforeQueued = build({
+      queue: [queued('msg-b', 'second')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first', deliveryAccepted: true, dispatching: true, sentAt: queuedAt + 5_000 }),
+        outboxItem('msg-b', { text: 'second', deliveryAccepted: true, dispatching: true, sentAt: queuedAt }),
+      ],
+    });
+    expect(drainedBeforeQueued.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
+  });
+
+  it('forwards hideFailureNotice and marks creation-notice-owned failed rows non-interactive', () => {
+    const [item] = build({
+      outbox: [outboxItem('first', { failed: true, errorText: 'worktree conflict', hideFailureNotice: true })],
+    });
+    expect(item.phase).toBe('failed');
+    expect(item.hideFailureNotice).toBe(true);
+    expect(isPendingSendItemSelected(item, 'first')).toBe(false);
+  });
 });

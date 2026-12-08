@@ -14,9 +14,11 @@ import { createPluginTaskService } from '../../maker-ipc/pluginTaskService.js';
 import { LayoutStore } from '../../layout/LayoutStore.js';
 import { createDefaultLayout, walkPanes } from '../../../shared/layoutTree.js';
 import { GhostManager } from '../GhostManager.js';
-import { createGhostInstallReceipt, GhostInstallReceiptStore, hashApprovedSkillContent } from '../ghostInstallReceipt.js';
+import { createGhostInstallReceipt, GhostInstallReceiptStore, hashApprovedSkillContent, isValidGhostSourceStateArchiveId } from '../ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import { relocateGhostUserDataResources, type GhostUserDataRelocationResources } from '../ghostUserDataRelocation.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
+import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 
@@ -26,6 +28,10 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(scope.dir, ...parts),
   activeOwnerScopeKey: () => scope.dir,
   isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../ownerContext.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  ownerScopedPath: (...parts: string[]) => path.join(scope.dir, ...parts),
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
@@ -67,6 +73,12 @@ beforeEach(() => {
     secrets: noOp, libraryBinding: noOp, libraryMeta: noOp,
     tasks: noOp,
     cindyPreferences: cindy.relocateGhostCindyPrefs,
+    companionPayloadPreferences: (source, destination) => {
+      const restore = isValidGhostSourceStateArchiveId(source);
+      return runtimePreferences.relocateCompanionPayloadPlugins(
+        restore ? destination : source, restore ? source : destination, restore, resources.assertCurrent,
+      );
+    },
     errandPreferences: errand.relocateGhostErrandPrefs,
     pickedDirectories: pick.relocateGhostPickedDirs,
     workdirPreferences: workdir.relocateGhostWorkdirPrefs,
@@ -155,7 +167,6 @@ it('archives and restores source-owned data without changing logical UI placemen
   await tasks.insert(run);
   await tasks.insert({ ...task, id: 'other', pluginId: to });
   await relocateGhostUserDataResources(from, archive, resources);
-  // Chat file handoff copies move with the archived source, invisible to the new one.
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', archive, 'copy'))).toBe(true);
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', from))).toBe(false);
   expect(await tasks.find(from, 'create', '', task.requestKey)).toBeUndefined();
@@ -176,6 +187,54 @@ it('archives and restores source-owned data without changing logical UI placemen
   expect(errand.readGhostErrandSessionId(from, 'draft')).toBe('org-keyed-session');
   expect(await cards.getGhostCard('org-card', db)).toMatchObject({ ghostId: from });
   expect(unread.readGhostUnread(from)).toMatchObject({ summary: 'org activity', at: 100 });
+});
+
+it('keeps companion grants on same-source updates and rotates them on source rollback', async () => {
+  await seedSourceResources();
+  const archive = 'arch_' + 'a'.repeat(32);
+  const relocate = vi.fn((source: string, destination: string) =>
+    relocateGhostUserDataResources(source, destination, resources));
+  const manager = new GhostManager({ getRootDir: () => root, onArchiveSourceState: relocate });
+  await manager.commitPendingNamespace(from, 'acme', 'market-organization');
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {});
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', 'other-plugin', true, () => {});
+  const readGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy')[from];
+  const originalGrant = readGrant();
+  const otherGrant = runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin'];
+  expect(originalGrant).toBeDefined();
+  const expectedInstalledApproval = () =>
+    ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval);
+  const packageFile = await writeTestCindyPackage(path.join(scope.dir, 'same.cindy'), { ...manifest, version: '1.1.0' });
+  expect(await manager.update(packageFile, { namespace: 'acme', expectedInstalledApproval: expectedInstalledApproval() }))
+    .toMatchObject({ ghost: { manifest: { version: '1.1.0' } } });
+  expect(relocate).not.toHaveBeenCalled();
+  expect(readGrant()).toBe(originalGrant);
+
+  const retained = createToolResultRetention();
+  const token = 'a'.repeat(16);
+  retained.put(token, { sessionId: 'canonical', toolUseId: '', file: path.join(scope.dir, 'original.txt'),
+    point: 'will-model-request', chars: 1 });
+  const alias = retained.bindCompanionReader(token, {
+    pluginId: from, grant: originalGrant, isCurrent: async () => readGrant() === originalGrant,
+  })!;
+  const replacement = await writeTestCindyPackage(path.join(scope.dir, 'replacement.cindy'), { ...manifest, version: '2.0.0' });
+  const failure = await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
+    expectedInstalledApproval: expectedInstalledApproval(), beforePackageCommit: () => {
+      expect(readGrant()).toBeUndefined();
+      throw new Error('update failed before commit');
+    } });
+  expect(failure).toMatchObject({ rejection: { reason: 'update failed before commit' } });
+  expect(relocate.mock.calls).toEqual([[from, archive], [archive, from]]);
+  expect(manager.list().find(ghost => ghost.manifest.id === from)?.manifest.version).toBe('1.1.0');
+  const restoredGrant = readGrant();
+  expect(restoredGrant).toBeDefined();
+  expect(restoredGrant).not.toBe(originalGrant);
+  expect(await retained.companionReader(alias)?.isCurrent()).toBe(false);
+
+  expect(await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
+    expectedInstalledApproval: expectedInstalledApproval() })).toMatchObject({ ghost: { manifest: { version: '2.0.0' } } });
+  expect(readGrant()).toBeUndefined();
+  expect(runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin']).toBe(otherGrant);
 });
 
 it('keeps task ownership isolated after partial archival and restores it through inverse replay', async () => {
@@ -217,18 +276,23 @@ it('completes source replacement and another plugin uninstall without reversing 
   await started;
   const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
   const start = source.indexOf('    const uninstallTasks = pluginTaskUninstaller;');
-  const end = source.indexOf('    // Library(', start);
+  const libraryDispose = source.indexOf(
+    'await getGhostLibrarySlot().disposeGhost(storagePart);',
+    start,
+  );
+  const end = source.lastIndexOf('    try {', libraryDispose);
   expect(start).toBeGreaterThan(0);
+  expect(libraryDispose).toBeGreaterThan(start);
   expect(end).toBeGreaterThan(start);
   const code = ts.transpileModule(`return (async () => { ${source.slice(start, end)} })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', code);
+  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', 'reportRemoval', code);
   const detach = vi.fn(async () => {});
   const log = { warn: vi.fn() };
   const removing = remove((id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
     '_root__other', manager, '_ns/_root/other', (failure: { reason: string }) => { throw new Error(failure.reason); },
-    () => ({ detach }), log, {}, {}, () => undefined);
+    () => ({ detach }), log, {}, {}, () => undefined, undefined);
   await new Promise<void>(resolve => setImmediate(resolve));
   finish();
   const [updated] = await Promise.all([updating, removing]);

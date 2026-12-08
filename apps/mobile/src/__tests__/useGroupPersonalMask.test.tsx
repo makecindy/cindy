@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Tier: unit. Production hook boundary: human-only read acknowledgements and
-// membership revocation while a settings mutation is in flight (transport tests do not cover React lifetime).
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -37,8 +35,6 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-// Unit, group-open latency: opening the screen started the same read from two effects, so
-// the mask and its mentions were requested twice before anything had changed.
 it('reads the mask once on opening and again only when the group changes', async () => {
   await render();
   expect(h.client.mask).toHaveBeenCalledTimes(1);
@@ -50,8 +46,6 @@ it('reads the mask once on opening and again only when the group changes', async
   expect(h.client.maskMentions).toHaveBeenCalledTimes(2);
 });
 
-// Unit: the production hook must keep permanent delegation on while typing,
-// while its existing explicit switch still persists off. Prior tests cover reads/retries only.
 it.each(['always', 'scheduled', 'manual'] as const)('preserves the %s participation policy and explicit disable', async trigger => {
   server.settings.trigger = trigger;
   h.client.mask.mockImplementation(async (_room, action) => {
@@ -68,9 +62,6 @@ it.each(['always', 'scheduled', 'manual'] as const)('preserves the %s participat
   expect(result.state?.status).toBe('off');
 });
 
-// Unit timing regression at the production hook: fixed-trigger tests miss stale
-// queued/retried participation after a mode switch. A separate failed read must
-// stay retryable when that obsolete presence action is discarded.
 it.each(['queued', 'failed'] as const)('drops %s participation after switching to permanent and retains another retry', async mode => {
   server.settings.trigger = 'scheduled';
   let failRead = true;
@@ -129,8 +120,6 @@ it('discards late receipts and queued grants after access disappears, even when 
   expect(h.client.mask.mock.calls.filter(call => call[1])).toHaveLength(1);
 });
 
-// Independent mutations used to clear the shared failure ref. Exercise the real
-// hook with a failed save followed by successful presence/read, then retry it.
 it.each(['participate', 'read'] as const)('retains a failed save after %s succeeds', async operation => {
   server.settings.trigger = 'scheduled';
   let fail = true;
@@ -171,8 +160,6 @@ it('replaces a failed setting with a newer explicit intent without replaying the
   expect(h.client.mask.mock.calls.filter(call => call[1]?.type === 'save')).toHaveLength(2);
 });
 
-// Unit: a supported server with an existing binding still supplies the mention
-// inbox independently of personal reply settings on the paused release.
 it('loads and acknowledges mentions without fetching personal settings while paused', async () => {
   vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(false);
   await render();
