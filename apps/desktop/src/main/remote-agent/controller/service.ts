@@ -839,7 +839,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           noteOpaqueWrite: () => deps.noteOpaqueTurnChange({ sessionId, provider, cwd: startOpts.workingDir }),
         };
       },
-      collectProjectFiles: (workingDir) => collectProjectInstructionFiles(workingDir, collect),
+      collectProjectFiles: async (workingDir) => {
+        const disabledSkillPaths = isolatedBot
+          ? undefined
+          : [...(await deps.disabledSkillPaths?.(agentKind) ?? [])];
+        return collectProjectInstructionFiles(workingDir, {
+          ...collect,
+          ...(disabledSkillPaths?.length ? { disabledSkillPaths } : {}),
+        });
+      },
       collectAncestorFiles: agentKind === 'codex'
         ? undefined
         : (workingDir) => collectAncestorInstructionFiles(workingDir, collect),
@@ -861,6 +869,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         return collectPersonalConfig(kind, projectFiles, {
           ...collect,
+          workingDir: opts.workingDir,
           ...(isolatedBot ? {} : { disabledSkillPaths }),
           ...(managedSkills ? { managedSkills } : {}),
           ...(managedSkills && agent?.managedSkillDigests ? { agentDigests: agent.managedSkillDigests } : {}),

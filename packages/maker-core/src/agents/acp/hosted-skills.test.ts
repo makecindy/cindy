@@ -84,7 +84,17 @@ describe('listHostedPluginEngineSkills', () => {
     await mkdir(path.join(shadow, '.agents', 'skills', 'poteto-mode'), { recursive: true });
     await writeFile(
       path.join(shadow, '.agents', 'skills', 'poteto-mode', 'SKILL.md'),
-      '---\nname: poteto-mode\ndescription: Apply Lauren Tan workflows.\n---\n\n# Poteto Mode\nUse align.\n',
+      '---\nname: poteto-workflow-alias\ndescription: Apply Lauren Tan workflows.\n---\n\n# Poteto Mode\nUse align.\n',
+    );
+    await mkdir(path.join(shadow, '.agents', 'skills', 'team', 'nested-demo'), { recursive: true });
+    await writeFile(
+      path.join(shadow, '.agents', 'skills', 'team', 'nested-demo', 'SKILL.md'),
+      '---\nname: nested-workflow-alias\ndescription: Team namespace skill.\n---\n\n# Nested\n',
+    );
+    await mkdir(path.join(shadow, '.agents', 'skills', 'node_modules', 'ignored-pkg'), { recursive: true });
+    await writeFile(
+      path.join(shadow, '.agents', 'skills', 'node_modules', 'ignored-pkg', 'SKILL.md'),
+      '---\nname: ignored-pkg\n---\n',
     );
     await mkdir(path.join(shadow, '.agents', 'skills', 'cindy-pr-abc12345'), { recursive: true });
     await writeFile(
@@ -127,7 +137,7 @@ describe('listHostedPluginEngineSkills', () => {
       managedSkillDirs: ['.agents/skills/cindy-pr-abc12345'],
     });
 
-    expect(skills.slice(0, 3)).toEqual([
+    expect(skills.slice(0, 4)).toEqual([
       {
         name: 'pr',
         description: 'Carry a GitHub PR.',
@@ -142,19 +152,25 @@ describe('listHostedPluginEngineSkills', () => {
         scope: 'repo',
       },
       {
+        name: 'nested-demo',
+        description: 'Team namespace skill.',
+        path: path.join(shadow, '.agents', 'skills', 'team', 'nested-demo', 'SKILL.md'),
+        scope: 'repo',
+      },
+      {
         name: 'quick-note',
         description: 'Quick note helper',
         path: path.join(shadow, '.pi', 'skills', 'quick-note.md'),
         scope: 'repo',
       },
     ]);
-    expect(skills).toHaveLength(4);
-    expect(skills[3]).toMatchObject({
+    expect(skills).toHaveLength(5);
+    expect(skills[4]).toMatchObject({
       name: 'lower-case',
       description: 'Lowercase entrypoint',
       scope: 'repo',
     });
-    expect(skills[3]!.path?.toLowerCase()).toBe(
+    expect(skills[4]!.path?.toLowerCase()).toBe(
       path.join(shadow, '.codex', 'skills', 'lower-case', 'skill.md').toLowerCase(),
     );
   });

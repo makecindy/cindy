@@ -1,7 +1,8 @@
-import { open, readdir, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { PluginEngineBriefingSkill } from './briefing.js';
 import { parseFrontmatter } from '../shared/customization-scanner.js';
+import { shouldPruneSkillScanDirectory } from '../shared/skill-scan-limits.js';
 
 const HOSTED_SKILL_DIRS = ['.agents/skills', '.pi/skills', '.claude/skills', '.codex/skills'] as const;
 const SKILL_ENTRY_FILES = ['SKILL.md', 'skill.md'] as const;
@@ -16,6 +17,14 @@ function isInsideRoot(target: string, root: string): boolean {
 
 function normalizeRelativeDir(dir: string): string {
   return dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+async function isSymlinkPath(target: string): Promise<boolean> {
+  try {
+    return (await lstat(target)).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 async function readContainedPrefixUtf8(
@@ -78,6 +87,29 @@ export async function listHostedPluginEngineSkills(
   const seenNames = new Set<string>();
   let scanned = 0;
 
+  const pushSkill = (
+    relEntryDir: string,
+    fallbackName: string,
+    loaded: { mdPath: string; raw: string },
+  ): void => {
+    if (!fallbackName || fallbackName.toLowerCase() === EXCLUDED_HOSTED_SKILL_NAME) return;
+    const parsed = parseFrontmatter(loaded.raw);
+    const fmName = typeof parsed.frontmatter?.name === 'string' ? parsed.frontmatter.name.trim() : '';
+    if (fmName.toLowerCase() === EXCLUDED_HOSTED_SKILL_NAME) return;
+    const managed = managedSet.has(normalizeRelativeDir(relEntryDir));
+    const name = managed && fmName ? fmName : fallbackName;
+    const key = name.toLowerCase();
+    if (!key || key === EXCLUDED_HOSTED_SKILL_NAME || seenNames.has(key)) return;
+    seenNames.add(key);
+    skills.push({
+      name,
+      ...(parsed.description ? { description: parsed.description } : {}),
+      path: loaded.mdPath,
+      scope: managed ? 'user' : 'repo',
+      ...(managed ? { managed: true } : {}),
+    });
+  };
+
   for (const relDir of HOSTED_SKILL_DIRS) {
     if (scanned >= MAX_HOSTED_SKILL_ENTRIES) break;
     const absDir = path.join(shadowDir, ...relDir.split('/'));
@@ -94,32 +126,52 @@ export async function listHostedPluginEngineSkills(
       if (scanned >= MAX_HOSTED_SKILL_ENTRIES) break;
       if (entry.name.startsWith('.') || /\.bak\.\d+$/.test(entry.name)) continue;
 
-      const isDir = entry.isDirectory();
-      const isMdFile = !isDir && entry.isFile() && /\.md$/i.test(entry.name);
-      if (!isDir && !isMdFile) continue;
+      const isMdFile = entry.isFile() && /\.md$/i.test(entry.name);
+      if (isMdFile) {
+        const fallbackName = entry.name.replace(/\.md$/i, '');
+        if (!fallbackName || fallbackName.toLowerCase() === EXCLUDED_HOSTED_SKILL_NAME) continue;
+        scanned += 1;
+        const loaded = await readHostedSkillEntry(absDir, entry.name, false, realShadowRoot);
+        if (loaded) pushSkill(`${relDir}/${entry.name}`, fallbackName, loaded);
+        continue;
+      }
 
-      const fallbackName = isDir ? entry.name : entry.name.replace(/\.md$/i, '');
-      if (!fallbackName || fallbackName.toLowerCase() === EXCLUDED_HOSTED_SKILL_NAME) continue;
-
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       scanned += 1;
-      const loaded = await readHostedSkillEntry(absDir, entry.name, isDir, realShadowRoot);
-      if (!loaded) continue;
+      const loaded = await readHostedSkillEntry(absDir, entry.name, true, realShadowRoot);
+      if (loaded) {
+        pushSkill(`${relDir}/${entry.name}`, entry.name, loaded);
+        continue;
+      }
 
-      const parsed = parseFrontmatter(loaded.raw);
-      const fmName = typeof parsed.frontmatter?.name === 'string' ? parsed.frontmatter.name.trim() : '';
-      const name = fmName || fallbackName;
-      const key = name.toLowerCase();
-      if (!key || key === EXCLUDED_HOSTED_SKILL_NAME || seenNames.has(key)) continue;
-      seenNames.add(key);
+      const folder = path.join(absDir, entry.name);
+      if (
+        entry.isSymbolicLink()
+        || !entry.isDirectory()
+        || await isSymlinkPath(folder)
+        || shouldPruneSkillScanDirectory(entry.name)
+      ) {
+        continue;
+      }
 
-      const managed = managedSet.has(normalizeRelativeDir(`${relDir}/${entry.name}`));
-      skills.push({
-        name,
-        ...(parsed.description ? { description: parsed.description } : {}),
-        path: loaded.mdPath,
-        scope: managed ? 'user' : 'repo',
-        ...(managed ? { managed: true } : {}),
-      });
+      let nestedEntries: import('node:fs').Dirent[];
+      try {
+        if (!isInsideRoot(await realpath(folder), realShadowRoot)) continue;
+        nestedEntries = await readdir(folder, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      nestedEntries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const nested of nestedEntries) {
+        if (scanned >= MAX_HOSTED_SKILL_ENTRIES) break;
+        if (nested.name.startsWith('.') || /\.bak\.\d+$/.test(nested.name)) continue;
+        if (!nested.isDirectory() && !nested.isSymbolicLink()) continue;
+        scanned += 1;
+        const nestedLoaded = await readHostedSkillEntry(folder, nested.name, true, realShadowRoot);
+        if (nestedLoaded) {
+          pushSkill(`${relDir}/${entry.name}/${nested.name}`, nested.name, nestedLoaded);
+        }
+      }
     }
   }
 

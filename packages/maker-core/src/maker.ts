@@ -1501,7 +1501,9 @@ export class Maker {
         && sessionMeta.reviewMode !== true
         && !sessionMeta.remoteHostId
       ));
-    const fallbackPluginSkills = agentKind === 'acp' && !this.agents.acp ? this.listFallbackPluginEngineSkills : undefined;
+    const fallbackPluginSkills = agentKind === 'acp' && !this.agents?.acp
+      ? this.listFallbackPluginEngineSkills
+      : undefined;
     const agent = fallbackPluginSkills ? undefined : this.requireAgent(agentKind);
     const session = sessionId ? this.getSession(sessionId) : undefined;
     const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
