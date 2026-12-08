@@ -63,7 +63,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     };
     const sourcePromise = preparePdfPreviewSource(uri, abort.signal).then(
       (source) => {
-        if (cancelled) {
+        if (cancelled || abort.signal.aborted) {
           source.release();
           throw new Error("ABORTED");
         }
