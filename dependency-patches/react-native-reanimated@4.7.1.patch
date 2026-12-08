@@ -1,0 +1,54 @@
+diff --git a/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp b/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp
+index c0825bb47a6fac02331138b5e0a0e5bbb52df0fa..10d3a27797099790788d2210a5960a9a25566e73 100644
+--- a/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp
++++ b/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp
+@@ -416,10 +416,12 @@ void LayoutAnimationsProxy::updateLightTree(
+         // of the view only after it.
+         if (removedSubtreeRoots.erase(tag)) {
+           react_native_assert(it != lightNodes_.end() && "Delete mutation for an unknown node");
+-          const auto node = it->second;
+-          const auto parent = node->parent.lock();
+-          react_native_assert(parent && "Parent node is nullptr");
+-          handleSubtreeRemoval(node, parent, transaction);
++          if (it != lightNodes_.end() && it->second != nullptr) {
++            const auto node = it->second;
++            const auto parent = node->parent.lock();
++            react_native_assert(parent && "Parent node is nullptr");
++            handleSubtreeRemoval(node, parent, transaction);
++          }
+         }
+         staleSynchronousProps_.forget(tag);
+         break;
+@@ -737,6 +739,9 @@ void LayoutAnimationsProxy::handleSubtreeRemoval(
+     const std::shared_ptr<LightNode> &parent,
+     TransactionMeta &transaction) const {
+   ReanimatedSystraceSection s("handleSubtreeRemoval");
++  if (!node) {
++    return;
++  }
+   const bool defersTeardown = holdsSnapshottedScreen(node);
+   const StartAnimationsRecursivelyConfig config = {
+       .shouldRemoveSubviewsWithoutAnimations = true,
+@@ -748,16 +753,18 @@ void LayoutAnimationsProxy::handleSubtreeRemoval(
+     return;
+   }
+   react_native_assert(node->state == DECISION_PENDING && "A subtree that does not animate stays DECISION_PENDING");
+-  const auto hostIndex = parent->removeChild(node);
+-  react_native_assert(hostIndex != -1 && "Removed node not found in its parent");
++  const int hostIndex = parent ? parent->removeChild(node) : -1;
++  react_native_assert((!parent || hostIndex != -1) && "Removed node not found in its parent");
+   node->setExitingState(TORN_DOWN);
+   unmapLightNode(node);
+   cancelLayoutAnimation(node->current.tag);
+   if constexpr (StaticFeatureFlags::getFlag("ENABLE_SHARED_ELEMENT_TRANSITIONS")) {
+     hiddenViewTags_.erase(node->current.tag);
+   }
+-  transaction.filteredMutations.push_back(
+-      ShadowViewMutation::RemoveMutation(parent->current.tag, node->current, hostIndex));
++  if (parent && hostIndex != -1) {
++    transaction.filteredMutations.push_back(
++        ShadowViewMutation::RemoveMutation(parent->current.tag, node->current, hostIndex));
++  }
+   (defersTeardown ? transaction.teardownMutations : transaction.filteredMutations)
+       .push_back(ShadowViewMutation::DeleteMutation(node->current));
+ }
