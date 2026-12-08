@@ -24,7 +24,7 @@ import type {
   CompanionTransferTarget,
 } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
-import {
+import { isCompanionOutcomeUnknown,
   companionCloudApi,
   getCompanionCloudSnapshot,
   refreshCompanionCloud,
@@ -32,6 +32,7 @@ import {
 } from './companionCloudStore';
 
 const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
+  REMOTE_RESULT_UNKNOWN: 'bots.cloud.operationResultUnknown',
   HOME_CONFLICT: 'bots.cloud.switchConflict',
   LOCAL_CINDY_CONFLICT: 'bots.cloud.localCindyConflict',
   OFFLINE: 'bots.cloud.switchOffline',
@@ -181,12 +182,14 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       if (!current()) return;
       refreshCompanionCloud();
       navigate(`/bots/${encodeURIComponent(bot.id)}`);
-    } catch {
+    } catch (error) {
       if (!current()) return;
       setPending(null);
       setBusyTarget(null);
       setMissingProfileTarget(null);
-      report(t('bots.cloud.switchFailed', { name: bot.name, device }));
+      report(t(isCompanionOutcomeUnknown(error) ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.switchFailed',
+        { name: bot.name, device }));
+      if (isCompanionOutcomeUnknown(error)) refreshCompanionCloud();
     } finally {
       inFlight.current = false;
       setBusy(false);

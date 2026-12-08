@@ -14805,6 +14805,7 @@
       "switchDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
       "switchAction": "換到「{{device}}」",
       "switched": "{{name}} 已換到「{{device}}」執行",
+      "operationResultUnknown": "夥伴操作的結果尚未確認。請先更新狀態，再決定是否重試。",
       "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
       "switchOffline": "連線不上，{{name}} 的主力電腦沒有變",
       "switchFailed": "未能把 {{name}} 換到「{{device}}」",
@@ -16065,6 +16066,7 @@
         },
         "agent": {
           "completedNoText": "✅ 跑完囉（這一輪 Agent 沒說話）",
+          "deliveryUnconfirmed": "尚未確認飛書送達。結果保留在本任務中，請核對原對話和訊息回執後再決定是否補發。",
           "runtimeError": "⚠️ Agent 出狀況了：{{error}}",
           "sendInternalError": "❌ 內部出 bug 了：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 還沒設定喔~\n到桌面端的「設定 → 模型供應商」連接 Cindy AI，再來 ping 我",

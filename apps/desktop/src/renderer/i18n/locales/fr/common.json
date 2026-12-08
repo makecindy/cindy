@@ -15008,6 +15008,7 @@
       "switchDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
       "switchAction": "Déplacer vers « {{device}} »",
       "switched": "{{name}} s'exécute désormais sur « {{device}} »",
+      "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Actualisez l’état du compagnon avant de réessayer.",
       "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
       "switchOffline": "Connexion impossible. L'ordinateur principal de {{name}} n'a pas changé",
       "switchFailed": "Impossible de déplacer {{name}} vers « {{device}} »",
@@ -16290,6 +16291,7 @@
         },
         "agent": {
           "completedNoText": "✅ Terminé (l'Agent n'a rien dit pendant ce tour)",
+          "deliveryUnconfirmed": "La remise dans Feishu n’a pas pu être confirmée. Le résultat reste dans cette tâche. Vérifiez le chat d’origine et l’accusé de réception avant tout nouvel envoi.",
           "runtimeError": "⚠️ L'Agent a rencontré un problème : {{error}}",
           "sendInternalError": "❌ Erreur interne : {{error}}",
           "apiKeyMissing": "⚠️ La Cindy AI Key n'est pas encore configurée~\nConnectez Cindy AI dans l'app de bureau, sous Paramètres → Fournisseurs, puis relancez-moi",

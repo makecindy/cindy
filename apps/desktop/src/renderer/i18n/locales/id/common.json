@@ -14858,6 +14858,7 @@
       "switchDescription": "Mulai sekarang {{name}} berjalan di “{{device}}”, dan riwayat obrolan ikut terbawa. Direktori kerja, koneksi, dan berkas lokal tetap di komputer asalnya.",
       "switchAction": "Pindah ke “{{device}}”",
       "switched": "{{name}} sudah berjalan di “{{device}}”",
+      "operationResultUnknown": "Hasilnya belum dapat dikonfirmasi. Muat ulang status rekan sebelum mencoba lagi.",
       "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
       "switchOffline": "Tidak dapat terhubung; komputer utama {{name}} tidak berubah",
       "switchFailed": "Tidak dapat memindahkan {{name}} ke “{{device}}”",
@@ -16127,6 +16128,7 @@
         },
         "agent": {
           "completedNoText": "✅ Selesai (Agent tidak bicara apa pun di giliran ini)",
+          "deliveryUnconfirmed": "Pengiriman ke Feishu belum dapat dikonfirmasi. Hasilnya tetap tersimpan dalam tugas ini. Periksa obrolan asal dan tanda terima pesan sebelum mengirim ulang.",
           "runtimeError": "⚠️ Agent mengalami masalah: {{error}}",
           "sendInternalError": "❌ Terjadi bug internal: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key belum diatur~\nSambungkan Cindy AI di Settings → Penyedia di desktop, lalu ping lagi ke sini",

@@ -2871,6 +2871,7 @@ const canPublishSkillhub = () => account.authenticated && !!accountUser && !!cur
 const companionCloudReads = createHostCompanionCloudReadPort({
   runtime: () => companionAssembly?.cloudReads() ?? null,
   readAuthority: () => companionAssembly?.readAuthority(),
+  captureWriteReplyScope: () => companionAssembly?.captureWriteReplyScope() ?? (() => false),
   assertWritable: assertHostIpcWritable,
   readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   holdGeneration: taskWriteAdmission.profileHoldGeneration,
@@ -2946,6 +2947,7 @@ const hostAssemblyContext = createHostAssemblyContext({
       ? claudeStartupProbe.done : undefined,
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
+  getGhostsIpcService: () => ghostsIpcService,
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -3003,7 +3005,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
@@ -4943,6 +4944,11 @@ function startDeviceLink(): void {
         if (!result.ok) throw new Error('AVATAR_UPLOAD_FAILED');
         return result.publicUrl;
       },
+    },
+    handOver: (...args) => {
+      const link = deviceLink?.companionHomeLink;
+      if (!link) throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
+      return link.handOver(...args);
     },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
     onProfileChanged: publishCompanionProfileChanged,
