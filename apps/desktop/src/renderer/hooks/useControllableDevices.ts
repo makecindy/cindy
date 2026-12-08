@@ -51,6 +51,16 @@ export function toSelectableDevices(list: readonly DeviceLinkDeviceView[]): Sele
     .map((d) => ({ deviceId: d.deviceId, name: d.name, platform: d.platform, online: d.online }));
 }
 
+export function deviceLinkDisplayName(
+  list: readonly DeviceLinkDeviceView[] | null,
+  deviceId: string | undefined,
+): string | undefined {
+  if (!deviceId || !list) return undefined;
+  const device = list.find((entry) => entry.deviceId === deviceId);
+  if (!device) return undefined;
+  return device.isSelf ? device.selfName || device.name : device.name;
+}
+
 export function sameSelectableList(
   a: readonly SelectableDevice[],
   b: readonly SelectableDevice[],
