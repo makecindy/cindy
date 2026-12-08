@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "La limite de terminaux en cours d’exécution est atteinte. Fermez-en un et réessayez.",
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
     "DEVICE_LINK_NOT_CONNECTED": "La connexion à distance n’est pas prête. Vérifiez votre réseau et réessayez.",

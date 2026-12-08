@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "並行終端數已滿。請關閉其一，再試。",
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
     "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請察網路而後再試。",
