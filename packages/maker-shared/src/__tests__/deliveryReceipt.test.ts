@@ -179,6 +179,9 @@ describe('buildDeliveryReceipt', () => {
     })).toBeUndefined();
     expect(judgeCommandOutcome({ text: '2 tests failed' })).toBe('tests failed');
     expect(judgeCommandOutcome({
+      text: '0 tests failed out of 1\n1 tests failed out of 1',
+    })).toBe('tests failed');
+    expect(judgeCommandOutcome({
       text: 'auto-resume exit 1: keeps the running turn',
     })).toBeUndefined();
     expect(judgeCommandOutcome({

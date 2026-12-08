@@ -199,11 +199,10 @@ export function judgeCommandOutcome(input: {
   const exitMatch = text.match(/(?:^|\n)\s*(?:process\s+)?exit(?:ed)?(?:\s+with)?(?:\s+code)?[:\s]+(-?\d+)/i);
   if (exitMatch) return `exit ${exitMatch[1]}`;
   if (text.startsWith('<tool_use_error>') && text.endsWith('</tool_use_error>')) return 'failed';
-  const countedFailures = text.match(/\b(\d+)\s+tests?\s+failed\b/i);
-  if (countedFailures) {
-    if (countedFailures[1] !== '0') return 'tests failed';
-  } else if (
-    /\b(tests? failed|failing tests)\b/i.test(text)
+  const countedFailures = [...text.matchAll(/\b(\d+)\s+tests?\s+failed\b/gi)];
+  if (countedFailures.some((match) => match[1] !== '0')) return 'tests failed';
+  if (
+    (countedFailures.length === 0 && /\b(tests? failed|failing tests)\b/i.test(text))
     || /(?:^|\n)\s*AssertionError\b/.test(text)
   ) {
     return 'tests failed';

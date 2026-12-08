@@ -522,6 +522,9 @@ function extractFailedPathHints(text: string): string[] {
 export function extractCommandOutcome(content: Record<string, unknown>): string | undefined {
   if (content.type === 'tool_result_compacted') {
     const diag = asRecord(content.diagnostics);
+    if (typeof diag?.exitCode === 'number' && Number.isFinite(diag.exitCode)) {
+      return `exit ${diag.exitCode}`;
+    }
     const outcome = judgeCommandOutcome({ isError: diag?.isError ?? content.isError });
     if (outcome) return outcome;
     if (diag?.ok === false) return 'failed';
