@@ -176,6 +176,7 @@ export interface AgentFacingTextSource {
 export interface AgentSendToSessionHint {
   agentKind: 'claude-code' | 'codex' | 'pi';
   supportsRemote: boolean;
+  initiatorSessionId?: string;
 }
 
 export interface AgentSessionReadHint {

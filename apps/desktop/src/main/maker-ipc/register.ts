@@ -10566,11 +10566,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       const db = getDbClient().drizzle;
       const [efRow] = await db
-        .select({ effort: sessions.effort, fastMode: sessions.fastMode })
+        .select({ effort: sessions.effort, fastMode: sessions.fastMode, createdBySession: sessions.createdBySession })
         .from(sessions)
         .where(eq(sessions.id, session.id))
         .limit(1);
       assertAccess?.();
+      const initiator = parseSessionCreatedBy(efRow?.createdBySession ?? null);
+      const hint = (session as { sendToSessionHint?: AgentSendToSessionHint }).sendToSessionHint;
+      if (hint && initiator && !initiator.deviceId && !initiator.botId) {
+        Object.assign(session, { sendToSessionHint: { ...hint, initiatorSessionId: initiator.sessionId } });
+      }
       if (runtimeOverride) {
         setSessionEffort(session.id, runtimeOverride.effort);
         setSessionFastMode(session.id, runtimeOverride.fastMode);
