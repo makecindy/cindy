@@ -111,8 +111,12 @@ const REQUIRED_REPLY_CHANNELS = {
   'companion-cloud': [
     'maker:companion-cloud:attachment',
     'maker:companion-cloud:cindy-copies',
+    'maker:companion-cloud:dismiss-notices',
     'maker:companion-cloud:home-choices',
+    'maker:companion-cloud:repair-profile',
     'maker:companion-cloud:state',
+    'maker:companion-cloud:switch-home',
+    'maker:companion-cloud:take-over',
     'maker:companion-cloud:transcript',
   ],
   'ghosts': [
@@ -142,6 +146,10 @@ const REQUIRED_REPLY_CHANNELS = {
     'binding:resolve-session',
     'binding:revoke',
   ],
+  'local-db-records': [
+    'local-db:messages:updateAgentMeta',
+    'local-db:recent-workdirs:remove',
+  ],
   'maker-auxiliary-models': [
     'maker:auxiliary-model-health:dismiss',
     'maker:auxiliary-model-health:get',
@@ -160,6 +168,9 @@ const REQUIRED_REPLY_CHANNELS = {
     'dialogue-workspace:reset',
     'projects-root:choose',
     'projects-root:reset',
+  ],
+  'profile': [
+    'profile:update',
   ],
   'provider-custom': [
     'maker:provider:custom:create',

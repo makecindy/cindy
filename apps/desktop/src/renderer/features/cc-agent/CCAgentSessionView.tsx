@@ -7285,6 +7285,7 @@ function CCAgentSessionContent({
                         },
                       )}
                       deviceId={remoteDeviceId}
+                      remoteHostId={session?.remoteHostId ?? null}
                       onCompact={
                         !readOnly &&
                         compactChannel !== null &&

@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Jumlah terminal yang berjalan telah mencapai batas. Tutup salah satu terminal yang sedang berjalan, lalu coba lagi.",
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
     "DEVICE_LINK_NOT_CONNECTED": "Koneksi jarak jauh belum siap. Periksa jaringan Anda lalu coba lagi.",
@@ -3017,7 +3018,8 @@
           "zoomOut": "Perkecil",
           "exportFailed": "Tidak dapat mengekspor avatar yang disesuaikan"
         }
-      }
+      },
+      "myQrCode": "Kode QR saya"
     },
     "contactChange": {
       "phone": {
@@ -8284,7 +8286,35 @@
         "activityTasksOnly_other": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” di tiap tugas setelah selesai.",
         "activityTasksAndBackground_one": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
         "activityTasksAndBackground_other": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
-        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang."
+        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang.",
+        "cloudHost": {
+          "statusUpdating": "Memperbarui",
+          "statusBlocked": "Belum bisa diperbarui",
+          "availableNote": "Dapat diperbarui dari {{current}} ke {{target}}. Pembaruan memulai ulang layanan latar belakang Cindy selama sekitar 1–2 menit.",
+          "availableNoteNoCurrent": "Dapat diperbarui ke {{target}}. Pembaruan memulai ulang layanan latar belakang Cindy selama sekitar 1–2 menit.",
+          "updatingNote": "Memperbarui ke {{version}}. Layanan latar belakang Cindy akan dimulai ulang. Anda dapat menutup jendela ini.",
+          "updatingNoteNoVersion": "Memperbarui. Layanan latar belakang Cindy akan dimulai ulang. Anda dapat menutup jendela ini.",
+          "readFailed": "Tidak dapat mengambil status pembaruan. Coba lagi nanti.",
+          "reasonNotRunning": "Nyalakan komputer cloud untuk memperbaruinya.",
+          "reasonNotDelivered": "Pembaruan dapat dilakukan setelah komputer cloud selesai disiapkan.",
+          "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
+          "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
+          "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
+          "outcomeUpdated": "Diperbarui ke {{version}}.",
+          "outcomeAlreadyCurrent": "Sudah versi terbaru.",
+          "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
+          "outcomeNotChanged": "Pembaruan tidak berhasil. Versi saat ini tetap berjalan.",
+          "outcomeRolledBack": "Versi baru tidak berjalan dengan benar, jadi versi sebelumnya dipulihkan.",
+          "outcomeFailed": "Pembaruan gagal. Coba lagi nanti.",
+          "outcomeUnreachable": "Tidak dapat terhubung ke komputer cloud ini. Pastikan sudah menyala, lalu coba lagi.",
+          "forceUpdate": "Tetap perbarui",
+          "confirmDescription": "Akan diperbarui dari {{from}} ke {{to}}. Layanan latar belakang Cindy dimulai ulang selama sekitar 1–2 menit; tidak diperbarui selama ada tugas yang berjalan.",
+          "confirmDescriptionNoCurrent": "Akan diperbarui ke {{to}}. Layanan latar belakang Cindy dimulai ulang selama sekitar 1–2 menit; tidak diperbarui selama ada tugas yang berjalan.",
+          "forceConfirmDescription": "Layanan latar belakang Cindy akan langsung dimulai ulang dan tugas yang sedang berjalan akan terputus.",
+          "toastUnavailable": "Belum bisa diperbarui. Periksa lagi, lalu coba kembali.",
+          "toastResultUnknown": "Permintaan pembaruan mungkin sudah terkirim. Periksa hasilnya sebentar lagi.",
+          "toastFailed": "Tidak dapat meminta pembaruan. Coba lagi nanti."
+        }
       },
       "remotePowerControl": "Izinkan tidur dan mulai ulang jarak jauh",
       "remotePowerControlHint": "Nonaktif secara default untuk mencegah gangguan daya yang tidak disengaja. Jika diaktifkan, perangkat lain di akun Anda dapat meminta komputer ini masuk mode tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tetap berfungsi tanpa mengaktifkan ini.",
@@ -12538,6 +12568,7 @@
       "processExited": "Proses berhenti (kode {{code}})",
       "processKilled": "Proses dihentikan (sinyal {{signal}})",
       "restart": "Mulai ulang",
+      "capacityReached": "Batas terminal yang berjalan telah tercapai. Tutup salah satu terminal yang berjalan, lalu coba lagi.",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
       "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
@@ -14913,6 +14944,30 @@
         "backupFailed": "Pencadangan profil asli gagal, jadi koreksimu belum diterapkan. Periksa ruang disk yang tersedia lalu coba lagi.",
         "saveFailed": "Rekan belum dipulihkan. Isianmu tetap tersimpan di sini. Coba lagi nanti.",
         "reload": "Muat Ulang Profil"
+      },
+      "sync": {
+        "label": "Sinkronisasi cloud",
+        "onHint": "Menyimpan salinan percakapan, profil, dan memori di cloud agar bisa dilanjutkan dari komputer lain atau saat komputer ini offline",
+        "offHint": "Hanya berjalan di komputer ini. Percakapan dan profil tidak pernah lewat cloud",
+        "clearing": "Hanya di komputer ini · Menghapus isi yang tersimpan di cloud…",
+        "cleared": "Hanya di komputer ini · Isi yang tersimpan di cloud sudah dihapus",
+        "clearAction": "Hapus isi yang tersimpan di cloud",
+        "offTitle": "Matikan sinkronisasi cloud untuk “{{name}}”?",
+        "offDescription": "{{name}} hanya akan berjalan di komputer ini. Percakapan, profil, memori, dan Skill tidak lagi diunggah; perangkat lain menjangkaunya lewat tautan perangkat.",
+        "offDescriptionClear": "{{name}} hanya akan berjalan di komputer ini. Percakapan, profil, memori, dan Skill tidak lagi diunggah; perangkat lain menjangkaunya lewat tautan perangkat. Lampiran pesan baru terhapus sepenuhnya setelah server mendukungnya.",
+        "offLimits": "Selama sinkronisasi mati, {{name}} tidak bisa bergabung ke obrolan grup atau pindah komputer, dan perangkat lain tidak bisa melihatnya saat komputer ini offline.",
+        "offClear": "Hapus juga percakapan dan profil yang sudah ada di cloud",
+        "offConfirm": "Matikan",
+        "onTitle": "Nyalakan sinkronisasi cloud untuk “{{name}}”?",
+        "onDescription": "Profil, memori, dan Skill diunggah lagi. Hanya percakapan mulai sekarang yang disinkronkan ke cloud.",
+        "onConfirm": "Nyalakan",
+        "clearTitle": "Hapus isi “{{name}}” yang tersimpan di cloud?",
+        "clearDescription": "Menghapus percakapan, profil, memori, dan Skill yang tersimpan di cloud. Catatan di komputer ini tetap ada. Lampiran pesan baru terhapus sepenuhnya setelah server mendukungnya.",
+        "clearConfirm": "Hapus",
+        "notHere": "Sinkronisasi cloud hanya bisa diubah di komputer tempat {{name}} berjalan",
+        "offline": "Tidak bisa terhubung ke cloud. Coba lagi nanti",
+        "stillClearing": "Isi di cloud masih dihapus. Nyalakan lagi sinkronisasi setelah selesai",
+        "failed": "Tidak bisa mengubah sinkronisasi cloud untuk {{name}}. Coba lagi nanti"
       }
     },
     "market": {
@@ -19368,6 +19423,13 @@
       "untitled": "Tugas tanpa judul",
       "startedOne": "Dimulai",
       "handedToOne": "Diserahkan ke",
+      "orcaHandedTo": "Diserahkan kepada",
+      "orcaSeparator": ", ",
+      "orcaAnd": " dan ",
+      "orcaUnnamed_one": "{{count}} Worker tanpa nama",
+      "orcaUnnamed_other": "{{count}} Worker tanpa nama",
+      "orcaMore": "total {{count}} Worker",
+      "orcaCollapse": "Ciutkan",
       "status": {
         "running": "Berjalan",
         "needsAction": "Menunggu kamu",
@@ -19529,7 +19591,19 @@
       "costHint": "Jendela yang lebih besar menampung lebih banyak isi, dan bisa menambah biaya.",
       "technical": "Detail teknis",
       "auto": "Pemadatan otomatis",
-      "autoHelp": "Codex memadatkan konteks otomatis saat mendekati ambang pemadatan."
+      "autoHelp": "Codex memadatkan konteks otomatis saat mendekati ambang pemadatan.",
+      "breakdownTitle": "Rincian konteks",
+      "breakdownEstimated": "Estimasi lokal",
+      "breakdownTopItems": "Item terbesar",
+      "breakdownNote": "Rincian kategori diestimasi dari riwayat percakapan lokal. Total token berasal dari runtime model.",
+      "breakdownCategoryUser": "Pengguna",
+      "breakdownCategoryAssistant": "Asisten",
+      "breakdownCategoryTools": "Alat",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Belum teratribusi",
+      "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
+      "breakdownTruncatedBadge": "Terpotong",
+      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",
@@ -26880,7 +26954,32 @@
     "keepEditing": "Lanjut mengubah",
     "discard": "Buang perubahan",
     "colors": {
-      "default": "Default (ikut tema)"
+      "default": "Default (ikut tema)",
+      "soft": "Lembut",
+      "vivid": "Cerah",
+      "gradient": "Gradasi",
+      "peach": "Persik",
+      "apricot": "Aprikot",
+      "butter": "Mentega",
+      "lime": "Jeruk nipis",
+      "mint": "Mint",
+      "aqua": "Aqua",
+      "sky": "Langit",
+      "periwinkle": "Periwinkle",
+      "lilac": "Lilac",
+      "orchid": "Anggrek",
+      "sakura": "Sakura",
+      "rosy": "Mawar",
+      "gradient-sunset": "Matahari terbenam",
+      "gradient-glow": "Senja",
+      "gradient-grape": "Anggur",
+      "gradient-ocean": "Samudra",
+      "gradient-forest": "Hutan",
+      "gradient-lime": "Jeruk nipis",
+      "gradient-rainbow": "Pelangi",
+      "gradient-holo": "Holografik",
+      "gradient-polar": "Kutub",
+      "gradient-tropic": "Tropis"
     },
     "directories": "Direktori proyek",
     "directoriesHint": "Berlaku untuk semua tugas proyek ini mulai putaran berikutnya. Direktori yang ditambahkan terpisah per tugas tetap dipertahankan.",

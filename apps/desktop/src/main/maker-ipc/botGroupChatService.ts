@@ -189,6 +189,7 @@ export interface BotGroupChatServiceDeps {
   memberTurnTimeoutMs?: number;
   stepTurnTimeoutMs?: number;
   log?: { warn: (message: string, meta?: Record<string, unknown>) => void; info?: (message: string, meta?: Record<string, unknown>) => void };
+  watchConnectivity?: (onChange: () => void) => () => void;
 }
 
 export interface BotGroupPreparedAttachments {
