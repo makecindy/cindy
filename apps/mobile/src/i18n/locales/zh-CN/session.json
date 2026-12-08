@@ -426,6 +426,7 @@
     "discardQueueEdit": "放弃编辑排队消息",
     "savingHint": "正在保存修改，完成后再操作。",
     "composerPlaceholder": "输入远程消息",
+    "holdToTalkPlaceholder": "继续聊一聊，或按住说话",
     "openSessionMenu": "打开任务菜单",
     "searchTitle": "搜索当前任务",
     "searchPlaceholder": "搜索当前任务的消息",
@@ -476,6 +477,7 @@
     "workspaceProject": "项目",
     "selectProject": "选择项目",
     "composerPlaceholder": "今天我们做点什么呢~",
+    "holdToTalkPlaceholder": "今天做点什么，或按住说话",
     "voiceSelectDeviceFirst": "请选择设备后再使用语音输入。",
     "creatingSession": "正在创建任务",
     "slowSend": {

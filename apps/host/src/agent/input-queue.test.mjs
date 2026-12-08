@@ -48,6 +48,8 @@ import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
@@ -6187,6 +6189,86 @@ test('auto-resume Antigravity transient 404: Host fails fast on fresh first beat
     assert.equal(pending?.reason, ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON);
     assert.equal(pending?.attempt, 1);
     assert.equal(pending?.maxAttempts, ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat and rebuilds after tool progress or native resume', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_400 = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    fresh.session.emit({ type: 'error', data: AGY_400 });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat 400 must fail fast');
+    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
+    assert.equal(fresh.errorRows().length, 1);
+    assert.equal(fresh.session.sent.length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const progressed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = progressed.session;
+    firstSession.emit({ type: 'tool_use', data: { id: 'tool-1', name: 'slack_list_tools', input: {} } });
+    firstSession.emit({ type: 'error', data: AGY_400 });
+    await settle();
+    assert.equal(progressed.response.writableEnded, false, 'mid-turn 400 after tool progress must auto-resume');
+    const pending = progressed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS);
+
+    for (let i = 0; i < 100; i += 1) {
+      const current = progressed.h.maker.sessions.get('r');
+      if (current && current !== firstSession && current.sent.length >= 1) break;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    const rebuiltSession = progressed.h.maker.sessions.get('r');
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale runtime must be closed and rebuilt on retry');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
+    rebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(progressed.response.writableEnded, true);
+    assert.deepEqual(progressed.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await progressed.h.queue.dispose();
+  }
+
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    resumed.session.resumedFromNativeSession = true;
+    resumed.session.emit({ type: 'error', data: AGY_400 });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session 400 must auto-resume');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS);
   } finally {
     t.mock.timers.reset();
     await resumed.h.queue.dispose();
