@@ -87,6 +87,7 @@ export interface DeferredHistoryWork {
   owner?: object;
   key?: string;
   revision?: string;
+  timelineBoundaries?: readonly Pick<HistoryWorkSummary, 'lastMessageId' | 'endedAtMs' | 'isStreaming'>[];
   setVisible?(expanded: boolean, preview: boolean): () => void;
   livePreview?: boolean;
   previewComplete?: boolean;
