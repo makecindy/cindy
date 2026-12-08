@@ -592,14 +592,105 @@ describe('PtyManager.dispose', () => {
     expect(mgr.has('t1')).toBe(false);
   });
 
-  it('已 exit 时不再 kill', () => {
-    const mgr = makeManager();
+  it('已 exit 时不再 kill (POSIX)', () => {
+    const mgr = makeManager({ platform: 'darwin' });
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
     lastSpawn!.__triggerExit({ exitCode: 0 });
     mgr.dispose('t1');
     expect(lastSpawn!.__killed).toBe(false);
     expect(mgr.has('t1')).toBe(false);
+  });
+
+  it('Windows 自然 exit 时立即释放 ConPTY 句柄且 dispose/restart 不重复 kill', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const first = lastSpawn!;
+    first.__triggerExit({ exitCode: 42 });
+    expect(first.kill).toHaveBeenCalledExactlyOnceWith();
+    mgr.restart('t1', owner);
+    expect(first.kill).toHaveBeenCalledTimes(1);
+    const second = lastSpawn!;
+    second.__triggerExit({ exitCode: 0 });
+    expect(second.kill).toHaveBeenCalledExactlyOnceWith();
+    mgr.dispose('t1');
+    expect(second.kill).toHaveBeenCalledTimes(1);
+    expect(mgr.has('t1')).toBe(false);
+  });
+
+  it('Windows stop 触发 exit 后不再重复 kill', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const pty = lastSpawn!;
+    mgr.stop('t1');
+    expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+    pty.__triggerExit({ exitCode: 1 });
+    mgr.dispose('t1');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows ConPTY 自然 exit 时销毁 _inSocket 并关闭伪终端与输出 worker', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const pty = lastSpawn!;
+    const inSocket = {
+      destroyed: false,
+      destroy: vi.fn(() => {
+        inSocket.destroyed = true;
+      }),
+    };
+    const nativeKill = vi.fn();
+    const disposeWorker = vi.fn();
+    Object.assign(pty, {
+      _agent: {
+        _inSocket: inSocket,
+        _ptyNative: { kill: nativeKill },
+        _pty: 7,
+        _useConptyDll: false,
+        _conoutSocketWorker: { dispose: disposeWorker },
+      },
+    });
+    pty.__triggerExit({ exitCode: 42 });
+    expect(inSocket.destroy).toHaveBeenCalledTimes(1);
+    expect(nativeKill).toHaveBeenCalledExactlyOnceWith(7, false);
+    expect(disposeWorker).toHaveBeenCalledTimes(1);
+    expect(pty.kill).not.toHaveBeenCalled();
+    mgr.dispose('t1');
+    expect(inSocket.destroy).toHaveBeenCalledTimes(1);
+    expect(nativeKill).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows 运行中 dispose 与 stop 也会销毁 ConPTY _inSocket 避免事件循环挂起', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', owner });
+    const first = lastSpawn!;
+    const firstSocket = {
+      destroyed: false,
+      destroy: vi.fn(() => {
+        firstSocket.destroyed = true;
+      }),
+    };
+    Object.assign(first, { _agent: { _inSocket: firstSocket } });
+    mgr.dispose('t1');
+    expect(first.kill).toHaveBeenCalledTimes(1);
+    expect(firstSocket.destroy).toHaveBeenCalledTimes(1);
+
+    mgr.create({ id: 't2', cwd: '/tmp', owner });
+    const second = lastSpawn!;
+    const secondSocket = {
+      destroyed: false,
+      destroy: vi.fn(() => {
+        secondSocket.destroyed = true;
+      }),
+    };
+    Object.assign(second, { _agent: { _inSocket: secondSocket } });
+    mgr.stop('t2');
+    expect(second.kill).toHaveBeenCalledTimes(1);
+    expect(secondSocket.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('未知 id dispose 是 no-op', () => {

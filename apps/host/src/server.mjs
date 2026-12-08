@@ -20,6 +20,8 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
 function send(response, status, body, extraHeaders = {}) {
@@ -582,6 +584,8 @@ export function createHostServer(input) {
       }
     }
   });
+  server.keepAliveTimeout = HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HOST_SERVER_HEADERS_TIMEOUT_MS;
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     if (request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight

@@ -130,6 +130,7 @@ interface PtySession<Owner extends PtyOwner> {
   retainOutput?: boolean;
   active: boolean;
   stopping: boolean;
+  killed: boolean;
   generation: string;
   startedAt: number;
   output: OutputChunk[];
@@ -213,6 +214,17 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     try {
       if (this.platform === 'win32') session.pty.kill();
       else session.pty.kill('SIGKILL');
+      session.killed = true;
+      if (this.platform === 'win32') {
+        try {
+          releaseWindowsConPtyResources(session.pty, false);
+        } catch (err) {
+          log.warn('windows conpty cleanup failed on stop', {
+            safe: { id },
+            sensitive: { error: err },
+          });
+        }
+      }
     } catch (error) { session.stopping = false; throw error; }
   }
 
@@ -311,11 +323,28 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       session.exitDisposer.dispose();
     } catch {
     }
-    if (!session.exit && !session.stopping) {
+    if (!session.killed && (!session.exit || this.platform === 'win32') && !session.stopping) {
+      session.killed = true;
       try {
-        session.pty.kill();
+        if (session.exit && this.platform === 'win32') {
+          releaseWindowsConPtyResources(session.pty, true);
+        } else {
+          session.pty.kill();
+          if (this.platform === 'win32') {
+            releaseWindowsConPtyResources(session.pty, false);
+          }
+        }
       } catch (err) {
         log.warn('pty kill failed on dispose', {
+          safe: { id },
+          sensitive: { error: err },
+        });
+      }
+    } else if (this.platform === 'win32') {
+      try {
+        releaseWindowsConPtyResources(session.pty, false);
+      } catch (err) {
+        log.warn('windows conpty cleanup failed on dispose', {
           safe: { id },
           sensitive: { error: err },
         });
@@ -414,6 +443,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       retainOutput: opts.retainOutput,
       active: true,
       stopping: false,
+      killed: false,
       generation: opts.retainOutput ? randomUUID() : '',
       startedAt: Date.now(),
       output: [],
@@ -450,7 +480,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     } : (chunk: string) => emitData(chunk));
 
     session.exitDisposer = pty.onExit(({ exitCode, signal }) => {
-      if (!session.active) return;
+      if (!session.active || session.exit) return;
       const exitInfo: ExitInfo = {
         code: typeof exitCode === 'number' ? exitCode : null,
         signal: signal != null ? String(signal) : null,
@@ -465,6 +495,21 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       log.info('pty exit', {
         safe: { id: session.id, code: exitInfo.code, signal: exitInfo.signal },
       });
+      if (this.platform === 'win32' && !session.killed) {
+        session.killed = true;
+        try {
+          session.exitDisposer.dispose();
+        } catch {
+        }
+        try {
+          releaseWindowsConPtyResources(session.pty, true);
+        } catch (err) {
+          log.warn('pty kill failed on windows exit', {
+            safe: { id: session.id },
+            sensitive: { error: err },
+          });
+        }
+      }
       if (!session.owner.isDestroyed()) {
         this.sink.emitExit(session.owner, { id: session.id, exit: exitInfo,
           ...(session.retainOutput ? { generation: session.generation } : {}),
@@ -502,6 +547,38 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       });
     }
   }
+}
+
+interface WindowsPtyAgentLike {
+  _inSocket?: { destroyed?: boolean; destroy?: () => void };
+  _ptyNative?: { kill?: (pty: unknown, useConptyDll?: unknown) => void };
+  _pty?: unknown;
+  _useConptyDll?: unknown;
+  _conoutSocketWorker?: { dispose?: () => void };
+}
+
+function getWindowsPtyAgent(pty: IPty): WindowsPtyAgentLike | null {
+  const candidate = Reflect.get(pty, '_agent');
+  if (!candidate || typeof candidate !== 'object') return null;
+  return candidate as WindowsPtyAgentLike;
+}
+
+function releaseWindowsConPtyResources(pty: IPty, closePseudoConsole: boolean): void {
+  const agent = getWindowsPtyAgent(pty);
+  if (!agent) {
+    if (closePseudoConsole) pty.kill();
+    return;
+  }
+  if (agent._inSocket && !agent._inSocket.destroyed) {
+    agent._inSocket.destroy?.();
+  }
+  if (!closePseudoConsole) return;
+  if (typeof agent._ptyNative?.kill === 'function' && agent._pty !== undefined) {
+    agent._ptyNative.kill(agent._pty, agent._useConptyDll);
+    agent._conoutSocketWorker?.dispose?.();
+    return;
+  }
+  pty.kill();
 }
 
 export function ensureMacTerminalUtf8Locale(

@@ -748,3 +748,10 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
   await replay.cancel();
 });
+
+test('loopback server configures keepAliveTimeout above synchronous helper pauses', () => {
+  const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }) });
+  assert.ok(server.keepAliveTimeout >= 65_000);
+  assert.ok(server.headersTimeout > server.keepAliveTimeout);
+});
+
