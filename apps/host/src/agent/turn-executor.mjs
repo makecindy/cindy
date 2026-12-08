@@ -1033,10 +1033,10 @@ export function createTurnExecutor(deps) {
       await deps.markStarted?.(id);
       turn.check();
     },
-    assertBeforeVendorDispatch: (id, _sendOpts, _scheduled, session) => {
+    assertBeforeVendorDispatch: id => {
       assertTaskAcceptsInput(id);
       const turn = turns.get(id);
-      turn.check(session);
+      turn.check();
       assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
@@ -1156,24 +1156,20 @@ export function createTurnExecutor(deps) {
     });
   }
 
-  function openTurn(sessionId, createOpts, sendOpts, clientId,
-    assertLearnRevisionCommit = sendOpts.assertInputCommit ?? deps.captureLearnRevisionCommit?.(sessionId)) {
-    assertLearnRevisionCommit?.();
+  function openTurn(sessionId, createOpts, sendOpts, clientId) {
     assertExclusiveMarkerCanBeReplaced(sessionId);
     const group = deps.groupInput?.(sessionId);
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
-      createOpts, sendOpts: { ...sendOpts, ...(group?.toolsDisabled && { toolsDisabled: true }),
-        ...(assertLearnRevisionCommit && { assertInputCommit: assertLearnRevisionCommit }) },
+      createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
       clientId, groupInputId: group?.clientId,
       previousGeneration: turns.get(sessionId)?.generation };
     turns.get(sessionId)?.learnTerminal?.resolve(false);
     turns.get(sessionId)?.learnEnd?.resolve(false);
     turns.set(sessionId, turn);
     const ownerGeneration = getActiveAppSession().generation;
-    turn.check = session => {
+    turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
-      assertLearnRevisionCommit?.(session);
       group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
       sendOpts.assertOrcaAuthority?.();
@@ -1202,17 +1198,16 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  function send(sessionId, message, createOpts, sendOpts, lockSignal,
-    assertCommit = sendOpts?.assertInputCommit ?? deps.captureLearnRevisionCommit?.(sessionId)) {
-    return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts, assertCommit),
+  function send(sessionId, message, createOpts, sendOpts, lockSignal) {
+    return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts),
       undefined, lockSignal);
   }
 
-  async function sendUnlocked(sessionId, message, createOpts, sendOpts, assertCommit) {
+  async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
     createOpts = { ...createOpts, id: sessionId };
     sendOpts = sendOpts ?? {};
     if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
-    const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId, assertCommit);
+    const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
     if (sendOpts.persistUserMessage?.autoResume === true) turn.resumeOf = deps.resumeOriginOf?.(sessionId);
     const check = turn.check;
     turn.preparing = (async () => {

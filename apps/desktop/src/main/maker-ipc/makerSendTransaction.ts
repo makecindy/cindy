@@ -160,7 +160,6 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
-  assertInputCommit?: (session: object) => void;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -397,7 +396,7 @@ export interface MakerSendTransactionDeps {
   readPiUserEntry?(sessionId: string, clientId: string): Promise<string | undefined>;
   beforeDispatchDirectUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
-  assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean, session: object) => void;
+  assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean) => void;
   beforeProviderStart?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   assertQuotaContinuation?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   onUndispatchedDirectUserTurn?: (sessionId: string) => void;
@@ -1854,11 +1853,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
           return withImTurnPermissions({ session: imSession, policy }, dispatch);
         };
-        const sendToBoundSession = (options: Parameters<typeof sess.send>[1]) => {
-          requestedSendOpts.assertInputCommit?.(sess);
-          return sess.send(outgoing as never, options);
-        };
-        const send = () => withInputPolicy(questionOptions => sendToBoundSession({
+        const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
@@ -2060,7 +2055,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded',
               );
             }
-            deps.assertBeforeVendorDispatch?.(sessionId, finalFenceSendOpts, !!scheduledOrigin, sess);
+            deps.assertBeforeVendorDispatch?.(sessionId, finalFenceSendOpts, !!scheduledOrigin);
             const batchAttempt = requestedSendOpts[QUEUED_TURN_BATCH_ATTEMPT];
             if (batchAttempt) batchAttempt.handedToVendor = true;
             recovery?.onDispatching();

@@ -2178,7 +2178,6 @@ const inputQueue = createInputQueue({
   goalInputIdle: (id: string) => hostGoal.inputIdle(id),
   retireGoals: () => { hostGoal.retire(); },
   isLearnRevisionIsolated: (id: string) => hostLearn.isRevisionIsolated(id),
-  captureLearnRevisionInput: (id: string) => hostLearn.captureRevisionInput(id),
   supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
@@ -2237,7 +2236,7 @@ const inputQueue = createInputQueue({
   persistMessage: insertSessionMessage,
   deliverCodexGeneratedImage: generatedImages.deliverCodexGeneratedImage,
   persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  loadQueueSnapshot: (id: string, assertRepair?: () => void) => loadAgentInputQueueSnapshotState(id, { assertRepair }),
+  loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
   markStarted: markSessionTurnStartedDurable,
   markEnded: async (sessionId: string, endedAt: number, assertAdmission?: () => void) => {

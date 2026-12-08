@@ -770,12 +770,6 @@ export class LearnController {
     this.watchers.set(runId, { session, stopListening });
   }
 
-  revisionSession(sessionId: string): LearnSessionLike | undefined {
-    for (const watcher of this.watchers.values()) {
-      if (watcher.session.id === sessionId) return watcher.session;
-    }
-  }
-
   isRevisionRetiring(sessionId: string): boolean {
     for (const pending of this.pendingSessionDrains.values()) {
       if (pending.revision?.id === sessionId) return true;

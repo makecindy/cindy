@@ -256,15 +256,10 @@ export function createInputQueue(deps) {
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
-    const inputCommitScope = new AsyncLocalStorage();
-    function captureLearnRevisionCommit(id) {
-      const scope = inputCommitScope.getStore();
-      if (scope?.id === id) return scope.assertCommit;
-      return deps.captureLearnRevisionInput?.(id) ?? (() => {
-        if (deps.isLearnRevisionIsolated?.(id)) {
-          throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
-        }
-      });
+    function assertLearnRevisionAvailable(id) {
+      if (deps.isLearnRevisionIsolated?.(id)) {
+        throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
+      }
     }
     function holdIfHeld(id) {
       if (profileHold) holdTaskForProfile(coordinator, id);
@@ -326,23 +321,15 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false, assertItemsCurrent) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
       const state = stateFor(id);
       if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
-      const assertCommit = deps.captureLearnRevisionInput || deps.isLearnRevisionIsolated
-        ? captureLearnRevisionCommit(id) : undefined;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
       const writing = state.writing.catch(() => {}).then(() => {
         if (state.deleted) return;
         assertCurrent();
-        if (assertCommit || assertItemsCurrent) {
-          return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, queuePausedByUser, () => {
-            assertCommit?.();
-            assertItemsCurrent?.();
-          });
-        }
         return queuePausedByUser
           ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
           : orcaReportsStopped
@@ -350,9 +337,7 @@ export function createInputQueue(deps) {
             : deps.persistQueueSnapshot?.(id, snapshot);
       });
       state.writing = writing;
-      void writing.catch(error => {
-        if (error?.code !== 'PRECONDITION_FAILED') persistenceFailed(id, error);
-      });
+      void writing.catch(error => persistenceFailed(id, error));
       return writing;
     }
     async function flushed(id) {
@@ -365,8 +350,7 @@ export function createInputQueue(deps) {
     }
     const legacyControllerInput = item => item.fromDeviceLinkClient === true && !item.origin && !item.durableDelivery;
     const loadQueueSnapshot = deps.loadQueueSnapshot && (async id => {
-      const snapshot = await (deps.captureLearnRevisionInput
-        ? deps.loadQueueSnapshot(id, captureLearnRevisionCommit(id)) : deps.loadQueueSnapshot(id));
+      const snapshot = await deps.loadQueueSnapshot(id);
       const items = Array.isArray(snapshot) ? snapshot : snapshot.items;
       if (!items.some(legacyControllerInput)) return snapshot;
       const stored = await deps.readSession(id, { allowInactive: true });
@@ -380,9 +364,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
       for (const clientId of clientIds) {
-        void saveCancelledInputDelivery(id, clientId, undefined, captureLearnRevisionCommit(id)).catch(error => {
-          if (error?.code !== 'PRECONDITION_FAILED') persistenceFailed(id, error);
-        });
+        void saveCancelledInputDelivery(id, clientId).catch(error => persistenceFailed(id, error));
       }
     }
     let rollover = null;
@@ -432,7 +414,7 @@ export function createInputQueue(deps) {
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
     const isAutoResumeHeld = id => coordinator.isAutoResumePending(id) || coordinator.isAutoResumeDeferred(id);
-    const executor = createTurnExecutor({ ...deps, storedSessionOptions, captureLearnRevisionCommit,
+    const executor = createTurnExecutor({ ...deps, storedSessionOptions,
       turnNotificationRegistry,
       runtimeOwner: () => owner ?? null,
       getAutoResume: () => autoResume,
@@ -524,7 +506,7 @@ export function createInputQueue(deps) {
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
-      mayStartQueuedDispatch, captureLearnRevisionCommit,
+      mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
@@ -588,11 +570,11 @@ export function createInputQueue(deps) {
         }
       },
     });
-    async function command(id, fn, { restoreQueue = true, assertCommit = captureLearnRevisionCommit(id) } = {}) {
+    async function command(id, fn, { restoreQueue = true } = {}) {
       assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
-      const result = state.commands.catch(() => {}).then(() => inputCommitScope.run({ id, assertCommit }, async () => {
+      const result = state.commands.catch(() => {}).then(async () => {
         if (closing && !ownerStopping) refuseWhileHeld();
         if (closing || state.closed) throw new Error('session is closed');
         assertCurrent();
@@ -602,7 +584,7 @@ export function createInputQueue(deps) {
         assertTaskNotBeingRemoved(id);
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
-      }));
+      });
       state.commands = result;
       return result;
     }
@@ -1115,8 +1097,7 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
-        const assertCommit = captureLearnRevisionCommit(id);
-        assertCommit();
+        assertLearnRevisionAvailable(id);
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
         const continuationNotQueued = () => throwIpcError(
@@ -1165,7 +1146,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
-          assertCommit();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
@@ -1359,15 +1340,15 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
-        const assertCommit = captureLearnRevisionCommit(id);
-        assertCommit();
+        assertLearnRevisionAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          return executor.send(id, message, createOpts, sendOpts, signal, assertCommit);
+          return executor.send(id, message, createOpts, sendOpts, signal);
         });
       },
       stop,
@@ -1405,9 +1386,10 @@ export function createInputQueue(deps) {
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
-        captureLearnRevisionCommit(id)();
+        assertLearnRevisionAvailable(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
@@ -1420,15 +1402,13 @@ export function createInputQueue(deps) {
           let accepted = false;
           try {
             await control?.beforeMutation?.();
-            accepted = await coordinator.steer(id, prepared.item, {
-              ...(control?.expectedTurn && {
-                expectedTurnSession: control.expectedTurn.session,
-                expectedTurnGeneration: control.expectedTurn.turnGeneration,
-                beforeMutation: control.beforeMutation,
-                touchUserSend: true,
-                fallbackToTurn: false,
-              }),
-            });
+            accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
+              expectedTurnSession: control.expectedTurn.session,
+              expectedTurnGeneration: control.expectedTurn.turnGeneration,
+              beforeMutation: control.beforeMutation,
+              touchUserSend: true,
+              fallbackToTurn: false,
+            } : undefined);
             if (accepted) {
               await flushed(id);
               await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
@@ -1496,7 +1476,7 @@ export function createInputQueue(deps) {
           }
           const pausedForCancellation = pauseForWrite(id);
           try {
-            const cancellation = saveCancelledInputDelivery(id, clientId, undefined, captureLearnRevisionCommit(id));
+            const cancellation = saveCancelledInputDelivery(id, clientId);
             removeInput();
             const cancelled = await cancellation;
             await flushed(id);
@@ -1512,11 +1492,14 @@ export function createInputQueue(deps) {
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
-        return mutate(id, () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-          remote ? updated => {
-            const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-            return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
+        return mutate(id, () => {
+          assertLearnRevisionAvailable(id);
+          return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+            remote ? updated => {
+              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
+              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+            } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices));
+        }, parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {

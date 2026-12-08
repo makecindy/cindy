@@ -280,20 +280,6 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     operations, retire,
     tools: { authorizeSkillLearning, skillLearning },
     isRevisionIsolated: (sessionId: string) => !!revisionRetirement(deps.readOwnerStamp(), sessionId),
-    captureRevisionInput(sessionId: string) {
-      const isolated = revisionRetirement(deps.readOwnerStamp(), sessionId);
-      const current = active;
-      const session = current?.controller.revisionSession(sessionId);
-      return (target?: object) => {
-        const owner = deps.readOwnerStamp();
-        const retirement = revisionRetirement(owner, sessionId);
-        if (retirement) retryIsolated(owner, retirement);
-        if (isolated || (session && (active !== current || !current?.scope.isCurrentWriter(owner)
-          || current.controller.revisionSession(sessionId) !== session || (target !== undefined && target !== session)))) {
-          throwIpcError('PRECONDITION_FAILED', 'The Learn revision session changed; retry shortly');
-        }
-      };
-    },
     recover() {
       const owner = deps.readOwnerStamp();
       if (!canRecover(owner)) return;

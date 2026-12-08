@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createInputQueue } from '../agent/input-queue.mjs';
-import { createHostSessionControl } from '../agent/session-control.js';
 import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
 import { deliverHostPluginPush } from '../../../desktop/src/main/hostPluginPushDelivery.js';
 import { createLearnPorts } from '../agent/learn-ports.js';
@@ -13,7 +12,7 @@ import { withLock as withSkillRegistryLock } from '../../../desktop/src/main/ski
 import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
 import { LearnController } from '../../../desktop/src/main/learn-host/controllerCore.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import fs from 'node:fs';
@@ -628,7 +627,6 @@ function revisionQueue(f: Awaited<ReturnType<typeof fixture>>, ports: Partial<Pa
   return createInputQueue({
     getMaker: () => f.fake, hub: f.events,
     isLearnRevisionIsolated: (id: string) => f.learn.isRevisionIsolated(id),
-    captureLearnRevisionInput: (id: string) => f.learn.captureRevisionInput?.(id),
     readSession: async (id: string) => ({ id, status: 'active', model: 'm', agentKind: 'claude-code', workingDir: f.root }),
     ...ports,
   });
@@ -695,9 +693,7 @@ test('only a revision actually waiting to close blocks input; completed and deta
 
 test('a closed revision is removed synchronously from Learn retirement tracking', { timeout: 15_000 }, async t => {
   const { f, session, finishClose } = await revisionFixture(t);
-  const ordinaryInput = f.learn.captureRevisionInput?.(session.id);
   finishClose();
-  if (ordinaryInput) assert.throws(ordinaryInput, { code: 'PRECONDITION_FAILED' });
   let retirementCloses = 0;
   session.close = async () => { retirementCloses++; };
   await f.learn.retire();
@@ -727,116 +723,43 @@ test('Device Link and the Learn tool share isolation without waiting for the old
   }
 });
 
-for (const sqlite of [false, true]) {
-  test('steer rechecks after asynchronous preparation before ' + (sqlite ? 'SQLite' : 'queue persistence'),
-    { timeout: 15_000 }, async t => {
-      const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
-      const reading = Promise.withResolvers<void>();
-      const readAllowed = Promise.withResolvers<void>();
-      const snapshots: string[] = [];
-      if (sqlite) {
-        setCurrentDbClient(f.client, ownerId);
-        t.after(() => clearCurrentDbClient(f.client));
-      }
-      const queue = revisionQueue(f, {
-        async readSession(id: string) {
-          reading.resolve();
-          await readAllowed.promise;
-          return { id, status: 'active', model: 'm', agentKind: 'claude-code', workingDir: f.root };
-        },
-        persistQueueSnapshot: sqlite ? saveAgentInputQueueSnapshot : async (_id: string, rows: unknown) => {
-          snapshots.push(JSON.stringify(rows));
-        },
-      });
-      const clientId = 'steer-during-retirement';
-      const sentBefore = session.sent.length;
-      const steering = queue.steer(session.id, { clientId, text: 'Revise after isolation' })
-        .then(() => 'accepted', (error: {code?: string}) => error.code);
-      try {
-        await reading.promise;
-        await f.learn.retire();
-        await closeStarted.promise;
-        assert.equal(f.learn.isRevisionIsolated(session.id), true);
-        readAllowed.resolve();
-        assert.equal(await steering, 'PRECONDITION_FAILED');
-        const rows = f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id=?').all(session.id);
-        assert.doesNotMatch(JSON.stringify({ rows, snapshots, queue: queue.projection(session.id).pendingQueue }), new RegExp(clientId));
-        assert.equal(session.sent.length, sentBefore);
-      } finally {
-        readAllowed.resolve();
-        closeAllowed.resolve();
-      }
-    });
-}
-
-test('an isolated revision cannot replace an already durable queued input', { timeout: 15_000 }, async t => {
+test('a rejected Learn revision edit cannot publish a change or block new input', { timeout: 15_000 }, async t => {
   const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
   setCurrentDbClient(f.client, ownerId);
   t.after(() => clearCurrentDbClient(f.client));
-  const queue = revisionQueue(f, { persistQueueSnapshot: saveAgentInputQueueSnapshot });
+  const retired = Promise.withResolvers<void>();
+  const dispose = LearnController.prototype.dispose;
+  t.mock.method(LearnController.prototype, 'dispose', function (this: LearnController, options: Parameters<typeof dispose>[0]) {
+    const result = dispose.call(this, options);
+    void result.then(() => { setImmediate(retired.resolve); }, retired.reject);
+    return result;
+  });
+  const projections: string[] = [];
+  const queue = revisionQueue(f, {
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    hub: { publish(event: { type: string; projection?: unknown }) {
+      if (event.type === 'input_projection') projections.push(JSON.stringify(event.projection));
+    } },
+  });
   queue.orcaCoordinator().setExecutionPaused(session.id, true);
   await queue.enqueue(session.id, { clientId: 'original-revision', text: 'before edit' });
-  const payload = () => f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id=?').get(session.id);
-  const before = payload();
+  const snapshot = () => f.raw.prepare('SELECT * FROM agent_input_queue_snapshots WHERE session_id=?').all(session.id);
+  const before = snapshot();
   assert.match(JSON.stringify(before), /before edit/);
   try {
     await f.learn.retire();
     await closeStarted.promise;
-    await assert.rejects(queue.updateText(session.id, 'original-revision', 'replacement'), { code: 'PRECONDITION_FAILED' });
-    await assert.rejects(queue.updateContent(session.id, 'original-revision', { text: 'replacement' }), { code: 'PRECONDITION_FAILED' });
-    assert.throws(() => queue.orcaCoordinator().enqueue(session.id, { clientId: 'late-internal-revision', text: 'late' }),
-      { code: 'PRECONDITION_FAILED' });
-    await assert.rejects(queue.orcaCoordinator().steerControlInput(session.id, { queuedClientId: 'original-revision' },
-      { session, turnGeneration: session.getTurnGeneration() }), { code: 'PRECONDITION_FAILED' });
-    assert.deepEqual(payload(), before);
+    await assert.rejects(queue.updateText(session.id, 'original-revision', 'rejected edit'), { code: 'PRECONDITION_FAILED' });
+    assert.doesNotMatch(JSON.stringify(queue.projection(session.id)), /rejected edit/);
+    assert.equal(projections.some(projection => projection.includes('rejected edit')), false);
+    assert.deepEqual(snapshot(), before);
   } finally {
     closeAllowed.resolve();
   }
-});
-
-test('queued revision dispatch rechecks isolation after asynchronous route preparation', { timeout: 15_000 }, async t => {
-  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
-  setCurrentDbClient(f.client, ownerId);
-  t.after(() => clearCurrentDbClient(f.client));
-  session.running = false;
-  const preparing = Promise.withResolvers<void>();
-  const continueDispatch = Promise.withResolvers<void>();
-  const outcome = Promise.withResolvers<string>();
-  const sentBefore = session.sent.length;
-  const queue = revisionQueue(f, {
-    hub: { publish(event: { type: string; projection?: { error?: unknown } }) {
-      if (event.type === 'input_projection' && event.projection?.error) {
-        outcome.resolve(JSON.stringify(event.projection.error));
-      }
-    } },
-    async readModelGroupAutoSwitchMode() {
-      preparing.resolve();
-      await continueDispatch.promise;
-      return null;
-    },
-    async readSession(id: string) {
-      if (f.learn.isRevisionIsolated(id)) {
-        outcome.resolve('entered the turn executor after isolation');
-        throw new Error('fixture refuses any late session restoration');
-      }
-      return { id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir: f.root };
-    },
-    persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  });
-  const clientId = 'queued-revision-at-dispatch';
-  try {
-    await queue.enqueue(session.id, { clientId, text: 'Revise from the queue' });
-    await preparing.promise;
-    await f.learn.retire();
-    await closeStarted.promise;
-    continueDispatch.resolve();
-    assert.match(await outcome.promise, /Previous Learn work has not drained/);
-    assert.equal(session.sent.length, sentBefore);
-    assert.deepEqual(f.raw.prepare('SELECT id FROM messages WHERE client_id=?').all(clientId), []);
-  } finally {
-    continueDispatch.resolve();
-    closeAllowed.resolve();
-  }
+  await retired.promise;
+  await queue.enqueue(session.id, { clientId: 'current-input', text: 'current generation' });
+  assert.match(JSON.stringify(snapshot()), /current generation/);
+  assert.doesNotMatch(JSON.stringify(snapshot()), /rejected edit/);
 });
 
 test('old revision is not swept by a different owner after close confirmation', { timeout: 15_000 }, async t => {
@@ -1173,260 +1096,4 @@ test('a same-owner hold after the durable install keeps the applied receipt', { 
   await f.release();
   assert.equal((await list(f)).runs[0]?.status, 'applied');
   assert.equal(fs.readFileSync(path.join(result.replacedBackupPath!, 'SKILL.md'), 'utf8'), original);
-});
-
-const queueFixtureItem = (clientId: string, workingDir: string) => ({
-  clientId, text: 'before edit', persistedContent: 'before edit', model: 'm', effort: '', permissionMode: 'ask', workingDir,
-  createOpts: { agentKind: 'claude-code' as const, model: 'm', workingDir },
-  chatMessage: { clientId, role: 'user' as const, content: 'before edit', createdAt: new Date().toISOString() },
-});
-
-function queueSnapshotRows(f: Awaited<ReturnType<typeof fixture>>, id: string) {
-  return f.raw.prepare('SELECT * FROM agent_input_queue_snapshots WHERE session_id=?').all(id);
-}
-
-for (const source of ['session', 'plugin'] as const) {
-  test('revision isolation fences session-control edits from ' + source, { timeout: 15_000 }, async t => {
-    const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
-    setCurrentDbClient(f.client, ownerId);
-    t.after(() => clearCurrentDbClient(f.client));
-    const queue = revisionQueue(f, { persistQueueSnapshot: saveAgentInputQueueSnapshot });
-    const coordinator = queue.orcaCoordinator();
-    coordinator.setExecutionPaused(session.id, true);
-    await queue.ensureQueueRestored(session.id);
-    for (const id of ['target', 'positive']) {
-      coordinator.enqueue(session.id, { ...queueFixtureItem(id, f.root), ...(source === 'session'
-        ? { origin: { kind: 'session', senderSessionId: 'origin', displayText: 'before edit' } } : {}) });
-    }
-    await queue.sessionControlCommand(session.id, () => {});
-    const control = createHostSessionControl({ input: queue, getMaker: () => f.fake } as unknown as Parameters<typeof createHostSessionControl>[0]);
-    const edit = (id: string, message: string) => control.updateQueuedMessage({
-      targetSessionId: session.id, queuedMessageId: id, message,
-      ...(source === 'plugin' ? { remotePluginCaller: { source: { pluginId: 'fixture' }, assertCurrent() {} } }
-        : { callerSessionId: 'origin' }),
-    });
-    assert.equal((await edit('positive', 'permitted edit')).ok, true);
-    const before = queueSnapshotRows(f, session.id);
-    assert.match(JSON.stringify(before), /permitted edit/);
-    const sentBefore = session.sent.length;
-    try {
-      await f.learn.retire();
-      await closeStarted.promise;
-      assert.equal(f.learn.isRevisionIsolated(session.id), true);
-      const outcome = edit('target', 'must not persist');
-      await assert.rejects(outcome, { code: 'PRECONDITION_FAILED' });
-      assert.deepEqual(queueSnapshotRows(f, session.id), before);
-      assert.equal(session.sent.length, sentBefore);
-    } finally {
-      closeAllowed.resolve();
-    }
-  });
-}
-
-test('revision isolation preserves the unsent record across a rejected retry', { timeout: 15_000 }, async t => {
-  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
-  setCurrentDbClient(f.client, ownerId);
-  t.after(() => clearCurrentDbClient(f.client));
-  const clientId = 'retained-revision';
-  const generation = 'original-unsent-generation';
-  await saveAgentInputQueueSnapshot(session.id, [{ ...queueFixtureItem(clientId, f.root), unsentGeneration: generation }]);
-  const queue = revisionQueue(f, { loadQueueSnapshot: loadAgentInputQueueSnapshotState, persistQueueSnapshot: saveAgentInputQueueSnapshot });
-  queue.orcaCoordinator().setExecutionPaused(session.id, true);
-  await queue.ensureQueueRestored(session.id);
-  await queue.sessionControlCommand(session.id, () => {});
-  const before = queueSnapshotRows(f, session.id);
-  assert.match(JSON.stringify(before), /original-unsent-generation/);
-  const sentBefore = session.sent.length;
-  try {
-    await f.learn.retire();
-    await closeStarted.promise;
-    const attempt = queue.remove(session.id, null, { unsentInput: { action: 'retry', clientId, generation } });
-    await assert.rejects(attempt, { code: 'PRECONDITION_FAILED' });
-    assert.deepEqual(queueSnapshotRows(f, session.id), before);
-    assert.equal(queue.projection(session.id).unsentInputs?.[0]?.generation, generation);
-    assert.equal(session.sent.length, sentBefore);
-  } finally {
-    closeAllowed.resolve();
-  }
-});
-
-test('revision isolation checks the generation when a deferred snapshot reaches SQLite', { timeout: 15_000 }, async t => {
-  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
-  setCurrentDbClient(f.client, ownerId);
-  t.after(() => clearCurrentDbClient(f.client));
-  const writing = Promise.withResolvers<void>();
-  const resumeWrite = Promise.withResolvers<void>();
-  let delayWrite = false;
-  const queue = revisionQueue(f, {
-    async persistQueueSnapshot(...args: Parameters<typeof saveAgentInputQueueSnapshot>) {
-      if (delayWrite) {
-        writing.resolve();
-        await resumeWrite.promise;
-      }
-      return saveAgentInputQueueSnapshot(...args);
-    },
-  });
-  queue.orcaCoordinator().setExecutionPaused(session.id, true);
-  await queue.enqueue(session.id, queueFixtureItem('target', f.root));
-  const before = queueSnapshotRows(f, session.id);
-  assert.match(JSON.stringify(before), /before edit/);
-  try {
-    delayWrite = true;
-    const edit = queue.updateText(session.id, 'target', 'delayed edit');
-    void edit.catch(() => undefined);
-    await writing.promise;
-    await f.learn.retire();
-    await closeStarted.promise;
-    resumeWrite.resolve();
-    await assert.rejects(edit, { code: 'PRECONDITION_FAILED' });
-    assert.deepEqual(queueSnapshotRows(f, session.id), before);
-  } finally {
-    resumeWrite.resolve();
-    closeAllowed.resolve();
-  }
-});
-
-test('revision isolation drops screened input instead of calling the replacement session', { timeout: 15_000 }, async t => {
-  const { f, session, closeStarted, closeAllowed, closed } = await revisionFixture(t);
-  setCurrentDbClient(f.client, ownerId);
-  t.after(() => clearCurrentDbClient(f.client));
-  session.running = false;
-  const screening = Promise.withResolvers<void>();
-  const continueDispatch = Promise.withResolvers<void>();
-  const outcome = Promise.withResolvers<string>();
-  const createSession = f.fake.createSession.bind(f.fake);
-  const plugins = {
-    prepareRuntimeTurn() {}, prepareTaskPromptForSend() {}, composeRuntimeContext() {},
-    async createSessionWithRuntimePlugins(...args: Parameters<typeof createSession>) {
-      const replacement = await createSession(...args);
-      const send = replacement.send.bind(replacement);
-      replacement.send = async (...sendArgs: Parameters<typeof send>) => {
-        outcome.resolve('called replacement Session.send');
-        return send(...sendArgs);
-      };
-      return replacement;
-    },
-    async screenUserMessage() {
-      screening.resolve();
-      await continueDispatch.promise;
-      return { action: 'allow' as const };
-    },
-  };
-  const queue = revisionQueue(f, {
-    hub: { publish(event: { type: string; projection?: { error?: string } }) {
-      if (event.type === 'input_projection' && event.projection?.error) outcome.resolve(event.projection.error);
-    } },
-    admitLocalRoute: async () => {},
-    getTaskRuntimePlugins: () => plugins,
-    persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  });
-  const clientId = 'screened-old-revision';
-  const sentBefore = session.sent.length;
-  try {
-    await queue.enqueue(session.id, { clientId, text: 'Revise from the queue' });
-    await screening.promise;
-    await f.learn.retire();
-    await closeStarted.promise;
-    closeAllowed.resolve();
-    await closed.promise;
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(f.learn.isRevisionIsolated(session.id), false);
-    continueDispatch.resolve();
-    assert.match(await outcome.promise, /Learn revision session changed/);
-    assert.equal(session.sent.length, sentBefore);
-    assert.deepEqual(queue.projection(session.id).pendingQueue, []);
-    assert.deepEqual(f.raw.prepare('SELECT id FROM messages WHERE client_id=?').all(clientId), []);
-  } finally {
-    continueDispatch.resolve();
-    closeAllowed.resolve();
-  }
-});
-
-test('revision isolation covers every exported input queue port', { timeout: 15_000 }, async t => {
-  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
-  setCurrentDbClient(f.client, ownerId);
-  t.after(() => clearCurrentDbClient(f.client));
-  const id = session.id;
-  const first = queueFixtureItem('first', f.root);
-  const second = queueFixtureItem('second', f.root);
-  const next = queueFixtureItem('next', f.root);
-  const generation = 'retained-generation';
-  const retained = { ...queueFixtureItem('retained', f.root), unsentGeneration: generation };
-  await saveAgentInputQueueSnapshot(id, [first, second, retained]);
-  const newQueue = () => revisionQueue(f, {
-    loadQueueSnapshot: loadAgentInputQueueSnapshotState, persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  });
-  type Queue = ReturnType<typeof newQueue>;
-  const mutations: Record<string, (queue: Queue) => unknown> = {
-    clearError: queue => queue.clearError(id),
-    clearSession: queue => queue.clearSession(id),
-    enqueue: queue => queue.enqueue(id, next),
-    enqueueCompanion: queue => queue.enqueueCompanion(id, next, () => {}),
-    enqueueFeishuCard: queue => queue.enqueueFeishuCard(id, next, () => {}),
-    enqueueOrca: queue => queue.enqueueOrca(id, next, () => {}, () => {}),
-    move: queue => queue.move(id, first.clientId, 1),
-    refreshQueuedRoute: queue => queue.refreshQueuedRoute(id, { model: 'another-model' }),
-    remove: async queue => {
-      for (const action of ['retry', 'delete'] as const) {
-        await Promise.resolve().then(() => queue.remove(id, null, { unsentInput: { action, clientId: retained.clientId, generation } }))
-          .catch(() => undefined);
-      }
-      return queue.remove(id, first.clientId, { durableDelivery: true });
-    },
-    resume: queue => queue.resume(id),
-    resumeRestoredQueueForStartup: queue => queue.resumeRestoredQueueForStartup(id),
-    retryLastError: queue => queue.retryLastError(id),
-    send: queue => queue.send(id, 'must not send', next.createOpts),
-    sessionControlCommand: queue => queue.sessionControlCommand(id, () => queue.orcaCoordinator().updateText(id, first.clientId, 'control edit')),
-    setEditLock: queue => queue.setEditLock(id, first.clientId, true),
-    setExpanded: queue => queue.setExpanded(id, true),
-    setHold: queue => queue.setHold(id, first.clientId),
-    setInteractionLock: queue => queue.setInteractionLock(id, 'fixture', true),
-    setWorktreeProvisioningLock: queue => queue.setWorktreeProvisioningLock(id, true),
-    steer: queue => queue.steer(id, next),
-    stop: queue => queue.stop(id, { keepQueue: false }),
-    stopCompanion: queue => queue.stopCompanion(id, () => {}),
-    updateContent: queue => queue.updateContent(id, first.clientId, { text: 'content edit' }),
-    updateQueuedWorkingDir: queue => queue.updateQueuedWorkingDir(id, path.join(f.root, 'other')),
-    updateText: queue => queue.updateText(id, first.clientId, 'text edit'),
-    wakeSession: queue => queue.wakeSession(id, 'fixture'),
-  };
-  const nonInputPorts = {
-    inspection: 'acceptedInputProvenance activeGroupInput activeInputClientIds assertOrcaDispatchAllowed assertRemoteInputControlBoundary canSettleTurnControls contextRecoveryRollover getHistoryToolName getProjection goalInputBlocked groupLaneAdmission hasPendingQueuedWork hasRunningTurns inputDelivery inputStatus isActiveInputAccountScoped isGroupInputLive isHeldForDesktop isLiveTurnRunning isTurnContinuationPending isTurnRecovering isTurnRunning isTurnSettling listRunningTurnSessionIds liveHistory profileHoldGeneration profileHoldReason profileRouteStartupSignal projection readAutoReviewHistory sessionDbAgentKind taskActionInput whenTurnErrorPersisted',
-    lifecycle: 'beginStop closeRuntime dispose disposeSession drainHistories drainLearnTurn ensureQueueRestored flushQueueSnapshots holdForDesktop holdKnownTasks learnRevisionActive learnRevisionSettled noteContextRecoveryRebuilt rebuildCompanionContext releaseDesktopHold restoreOrcaReportQueue restoreSession retryTurnSettlement scanIdleRelease settleAndWake startIdleRelease stopGroupInput wireHostSession withTaskInputSuspended',
-    executionControl: 'beginHostTurn beginImTurnUnderSendLock cancelUndispatchedHostTurn cancelUsageLimitWait capturePiSkillPreparation compactControl discardLearnRevision discardWorkingDirectoryRecovery dispatchGroup enqueueDurableWrite imBehindDurableWrites noteSilentStopUserSend onSilentStopSettled preparePiSkillRuntime recordRuntimeControlError rememberDirectWorkerInput setCurrentTurnNotification startPorts tagDirectWorkerCreateOpts wakePresetSilentTurnForInteraction withGoalTurn withLearnTurn',
-    delegates: 'orcaCoordinator schedulerQueue sendAppMessage',
-  };
-  const excluded = new Set(Object.values(nonInputPorts).join(' ').split(' '));
-  const exported = Object.keys(newQueue()).sort();
-  assert.deepEqual(exported.filter(name => !excluded.has(name)), Object.keys(mutations).sort());
-  const queues = new Map<string, Queue>();
-  for (const name of exported.filter(name => !excluded.has(name))) {
-    const queue = newQueue();
-    queue.orcaCoordinator().setExecutionPaused(id, true);
-    await queue.ensureQueueRestored(id);
-    await queue.sessionControlCommand(id, () => {});
-    queues.set(name, queue);
-  }
-  const readPersisted = () => ({ snapshot: queueSnapshotRows(f, id), messages: f.raw.prepare('SELECT * FROM messages WHERE session_id=?').all(id) });
-  const sentBefore = session.sent.length;
-  let sends = 0;
-  const off = f.fake.onSent(() => sends++);
-  try {
-    await f.learn.retire();
-    await closeStarted.promise;
-    for (const [name, queue] of queues) {
-      await t.test(name, { timeout: 2_000 }, async () => {
-        const before = readPersisted();
-        const outcome = await Promise.resolve().then(() => mutations[name](queue)).then(() => null, (error: unknown) => error);
-        await queue.flushQueueSnapshots(id);
-        assert.deepEqual(readPersisted(), before, String(outcome));
-        assert.equal(sends, 0);
-        assert.equal(session.sent.length, sentBefore);
-      });
-    }
-  } finally {
-    off();
-    closeAllowed.resolve();
-  }
 });

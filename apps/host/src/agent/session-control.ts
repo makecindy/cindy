@@ -291,8 +291,9 @@ export function createHostSessionControl(ports: {
   };
   const write = async <T>(id: string, work: (check: () => void) => Promise<T>, serialized = false): Promise<T> => {
     const check = captureScope(true);
-    const operation = async () => {
-      await assertExecutionTarget(id, check);
+    await assertExecutionTarget(id, check);
+    const operation = () => {
+      check();
       return work(check);
     };
     const result = serialized ? await ports.input.sessionControlCommand(id, operation) : await operation();
