@@ -2,6 +2,7 @@ import type { BrowserWindow, WebContents } from 'electron';
 
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
+  SidebarTabPluginFilePreviewPayload,
   SidebarTabReturnSnapshot,
   SidebarTabReturnedPayload,
   SidebarTabWindowAssignment,
@@ -53,7 +54,11 @@ export interface WindowSlot {
   pendingOpen: boolean;
   adoptedSnapshots: Map<string, SidebarTabReturnSnapshot>;
   pendingPosition: { x: number; y: number } | null;
-  pendingReveal: { tabId: string; statePatch?: Record<string, unknown> } | null;
+  pendingReveal: {
+    tabId: string;
+    statePatch?: Record<string, unknown>;
+    pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
+  } | null;
   destroyingWindow: boolean;
   tearingDown: boolean;
   openTimeout: NodeJS.Timeout | null;
@@ -120,7 +125,10 @@ export class SidebarTabWindowsController {
   open(request: SidebarTabWindowOpenRequest): boolean {
     if (this.disposed) return false;
     if (this.tabToWindow.has(request.tabId)) {
-      this.focus(request.tabId);
+      this.focus(
+        request.tabId,
+        request.pluginFilePreview ? { pluginFilePreview: request.pluginFilePreview } : {},
+      );
       return true;
     }
     const target = request.targetWindowId ? this.slots.get(request.targetWindowId) : undefined;
@@ -128,7 +136,10 @@ export class SidebarTabWindowsController {
       this.addTabToSlot(target, request);
       this.broadcast();
       this.deliverAssignment(target);
-      this.focus(request.tabId);
+      this.focus(
+        request.tabId,
+        request.pluginFilePreview ? { pluginFilePreview: request.pluginFilePreview } : {},
+      );
       this.deps.log.info('sidebar tab moved into window', {
         tabId: request.tabId,
         windowId: target.assignment.windowId,
@@ -149,12 +160,18 @@ export class SidebarTabWindowsController {
     slot.presentationReady = false;
     slot.pendingOpen = true;
     slot.pendingPosition = request.position ?? null;
-    slot.pendingReveal = null;
+    slot.pendingReveal = request.pluginFilePreview
+      ? { tabId: request.tabId, pluginFilePreview: request.pluginFilePreview }
+      : null;
     this.slots.set(windowId, slot);
     this.tabToWindow.set(request.tabId, windowId);
     if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
     this.broadcast();
-    if (slot.rendererReady) this.deliverAssignment(slot);
+    if (slot.rendererReady) {
+      const pending = slot.pendingReveal;
+      slot.pendingReveal = null;
+      this.deliverAssignment(slot, pending?.tabId, pending?.statePatch, pending?.pluginFilePreview);
+    }
     this.scheduleOpenFallback(slot);
     this.scheduleSpareReplenish();
     this.deps.log.info('sidebar tab window assigned', {
@@ -211,24 +228,25 @@ export class SidebarTabWindowsController {
     return slot ?? null;
   }
 
-  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): void {
+  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): boolean {
     const slot = this.slotForTab(tabId);
-    if (!slot || slot.win.isDestroyed()) return;
+    if (!slot || slot.win.isDestroyed()) return false;
     if (!slot.visible && slot.pendingOpen) {
       if (slot.rendererReady) {
-        this.deliverAssignment(slot, tabId, options.statePatch);
+        this.deliverAssignment(slot, tabId, options.statePatch, options.pluginFilePreview);
       } else {
         slot.pendingReveal = {
           tabId,
           ...(options.statePatch ? { statePatch: options.statePatch } : {}),
+          ...(options.pluginFilePreview ? { pluginFilePreview: options.pluginFilePreview } : {}),
         };
       }
-      return;
+      return true;
     }
-    if (!slot.visible && options.userInitiated === false) return;
+    if (!slot.visible && options.userInitiated === false) return false;
     slot.pendingReveal = null;
-    this.deliverAssignment(slot, tabId, options.statePatch);
-    if (options.userInitiated === false) return;
+    this.deliverAssignment(slot, tabId, options.statePatch, options.pluginFilePreview);
+    if (options.userInitiated === false) return true;
     if (slot.win.isMinimized()) slot.win.restore();
     slot.win.show();
     slot.win.moveTop?.();
@@ -240,6 +258,7 @@ export class SidebarTabWindowsController {
       });
       this.broadcast();
     }
+    return true;
   }
 
   closeForTab(tabId: string): void {
@@ -263,7 +282,12 @@ export class SidebarTabWindowsController {
     this.deps.log.info('sidebar tab window dropped closed tab', { tabId });
   }
 
-  mergeBack(sender: WebContents, tabId: string, snapshot: SidebarTabReturnSnapshot | null): void {
+  mergeBack(
+    sender: WebContents,
+    tabId: string,
+    snapshot: SidebarTabReturnSnapshot | null,
+    pluginFilePreview?: SidebarTabPluginFilePreviewPayload,
+  ): void {
     const slot = this.slotForSender(sender);
     if (!slot?.assignment) return;
     const ref = this.removeTabFromSlot(slot, tabId);
@@ -273,12 +297,18 @@ export class SidebarTabWindowsController {
     } else {
       this.deliverAssignment(slot);
     }
+    const boundPluginFilePreview =
+      pluginFilePreview &&
+      pluginFilePreview.scope === (ref.sessionId === null ? 'global' : 'task')
+        ? pluginFilePreview
+        : undefined;
     if (!this.deps.isQuitting()) {
       this.deps.notifyTabReturned({
         sessionId: ref.sessionId,
         tabId,
         snapshot: snapshotBoundTo(snapshot, tabId, ref.sessionId),
         reason: 'merge',
+        ...(boundPluginFilePreview ? { pluginFilePreview: boundPluginFilePreview } : {}),
       });
     }
     this.broadcast();
@@ -346,6 +376,9 @@ export class SidebarTabWindowsController {
       handoff: slot.handoff,
       ...(pending ? { revealTabId: pending.tabId } : {}),
       ...(pending?.statePatch ? { revealStatePatch: pending.statePatch } : {}),
+      ...(pending?.pluginFilePreview
+        ? { revealPluginFilePreview: pending.pluginFilePreview }
+        : {}),
     };
   }
 
@@ -362,7 +395,12 @@ export class SidebarTabWindowsController {
     if (slot.assignment && (!slot.assignmentDelivered || slot.pendingReveal)) {
       const pending = slot.pendingReveal;
       slot.pendingReveal = null;
-      this.deliverAssignment(slot, pending?.tabId, pending?.statePatch);
+      this.deliverAssignment(
+        slot,
+        pending?.tabId,
+        pending?.statePatch,
+        pending?.pluginFilePreview,
+      );
     }
   }
 
@@ -534,6 +572,7 @@ export class SidebarTabWindowsController {
     slot: WindowSlot,
     revealTabId?: string,
     revealStatePatch?: Record<string, unknown>,
+    revealPluginFilePreview?: SidebarTabPluginFilePreviewPayload,
   ): void {
     if (!slot.assignment || slot.win.isDestroyed()) return;
     if (!slot.rendererReady) return;
@@ -543,6 +582,7 @@ export class SidebarTabWindowsController {
       handoff: slot.handoff,
       ...(revealTabId ? { revealTabId } : {}),
       ...(revealStatePatch ? { revealStatePatch } : {}),
+      ...(revealPluginFilePreview ? { revealPluginFilePreview } : {}),
     };
     this.deps.sendToWindow(slot.win, SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL, payload);
   }
@@ -654,7 +694,6 @@ export class SidebarTabWindowsController {
 
   private scheduleOpenFallback(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
-    slot.pendingReveal = null;
     slot.openTimeout = setTimeout(() => {
       slot.openTimeout = null;
       if (slot.win.isDestroyed() || !slot.pendingOpen) return;
@@ -713,6 +752,7 @@ export class SidebarTabWindowsController {
     slot.rendererReady = false;
     slot.presentationReady = false;
     slot.assignmentDelivered = false;
+    slot.pendingReveal = null;
     if (slot.assignment && (slot.visible || slot.pendingOpen)) {
       slot.pendingOpen = true;
       this.scheduleOpenFallback(slot);

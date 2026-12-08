@@ -1083,6 +1083,7 @@ export interface InstalledGhost {
   approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
+  approvedFileOpenerView?: string;
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
   dir: string;
@@ -1667,12 +1668,16 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
     });
   }
   if (manifest.fileOpener) {
+    const openerViewId = manifest.fileOpener.view;
     items.push({
       key: 'file-opener',
       kind: 'file-opener',
       labelKey: 'fileOpener',
-      detailKey: 'fileOpenerDetail',
-      detail: manifest.fileOpener.extensions.join(' '),
+      detailKey: openerViewId ? 'fileOpenerViewDetail' : 'fileOpenerDetail',
+      ...(openerViewId ? { detailArgs: { view: openerViewId } } : {}),
+      detail: openerViewId
+        ? `${manifest.fileOpener.extensions.join(' ')} → ${openerViewId}`
+        : manifest.fileOpener.extensions.join(' '),
     });
   }
   if (manifest.browserExtension) {
@@ -2048,7 +2053,11 @@ export function diffInstalledGhostPermissionItems(
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
-        ? { extensions: installed.approvedFileOpenerExtensions } : undefined,
+        ? {
+            extensions: installed.approvedFileOpenerExtensions,
+            ...(installed.approvedFileOpenerView ? { view: installed.approvedFileOpenerView } : {}),
+          }
+        : undefined,
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
@@ -4375,7 +4384,9 @@ function validateGhostManifestInput(
   }
   let fileOpener: GhostFileOpenerDecl | undefined;
   if (prepared.schemaVersion === 3 && raw.fileOpener !== undefined) {
-    const parsed = parseGhostFileOpener(raw.fileOpener, node);
+    const parsed = parseGhostFileOpener(raw.fileOpener, node, {
+      preserveHistorical: preserveHistoricalParameterSize,
+    });
     if (parsed.ok) fileOpener = parsed.fileOpener;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
@@ -5822,6 +5833,19 @@ function validateGhostManifestInput(
   const parsedMcpApps = raw.mcpApps === undefined ? undefined : parseGhostMcpApps(raw.mcpApps, tools ?? [], network?.hosts ?? [], isSafePluginUiPath);
   if (parsedMcpApps === null) return { ok: false, reason: ghostMcpAppsValidationError(raw.mcpApps) };
   const mcpApps = parsedMcpApps;
+  if (fileOpener?.view !== undefined) {
+    const hasView = mcpApps?.host?.views?.some((v) => v.id === fileOpener?.view) === true;
+    if (!hasView) {
+      if (!preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: `fileOpener.view ${JSON.stringify(fileOpener.view)} must match a view id declared in mcpApps.host.views`,
+        };
+      }
+      const { view: _dropped, ...rest } = fileOpener;
+      fileOpener = rest;
+    }
+  }
   return {
     ok: true,
     manifest: {
@@ -7830,4 +7854,26 @@ export type GhostPipeRoutineRequest =
 export function hasGhostUiPermission(ghost: InstalledGhost): boolean {
   return ghost.enabled && ghost.approval.state === 'approved' && ghost.uiCapabilityApproved === true
     && pluginHasToolUi(ghost.manifest);
+}
+
+export interface PluginFileOpenerPreviewCandidate {
+  instanceId: string;
+  viewId: string;
+  scope: 'global' | 'task';
+  approvalToken: string;
+}
+
+export interface PluginFileOpenerPreviewResolution {
+  filePath: string;
+  ownerStamp: import('./dataOwnerPush.js').DataOwnerPushStamp;
+  prefRevision?: number;
+  prefEpoch?: string;
+  candidates: PluginFileOpenerPreviewCandidate[];
+}
+
+export interface PluginFileOpenerChangedPayload {
+  instanceId: string;
+  enabled: boolean;
+  revision: number;
+  epoch?: string;
 }

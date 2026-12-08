@@ -1,4 +1,12 @@
-import type { RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+import type { RsbPluginFileOpenerAuth, RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+
+export interface SidebarTabPluginFilePreviewPayload {
+  instanceId: string;
+  resourceViewId: string;
+  scope: 'global' | 'task';
+  resourceInput: Record<string, unknown>;
+  fileOpenerAuth: RsbPluginFileOpenerAuth;
+}
 
 export interface SidebarTabWindowContext {
   workdir: string | null;
@@ -23,11 +31,13 @@ export interface SidebarTabWindowAssignmentPayload extends SidebarTabWindowAssig
   handoff: RsbWindowTabSnapshot | null;
   revealTabId?: string;
   revealStatePatch?: Record<string, unknown>;
+  revealPluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 export interface SidebarTabWindowFocusOptions {
   userInitiated?: boolean;
   statePatch?: Record<string, unknown>;
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 export interface SidebarTabWindowOpenRequest {
@@ -38,6 +48,7 @@ export interface SidebarTabWindowOpenRequest {
   topicKey?: string;
   targetWindowId?: string;
   position?: { x: number; y: number };
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 export interface SidebarTabReturnSnapshot {
@@ -48,6 +59,7 @@ export interface SidebarTabReturnSnapshot {
 export interface SidebarTabWindowMergeBackRequest {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 export interface SidebarTabWindowAdoptRequest {
@@ -75,6 +87,7 @@ export interface SidebarTabReturnedPayload {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
   reason: 'merge' | 'crash' | 'closed';
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 export interface RightSidebarTabsChangedPayload {

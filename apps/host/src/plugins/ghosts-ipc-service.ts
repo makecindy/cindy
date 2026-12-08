@@ -11,6 +11,7 @@ import type {
   GhostPickerModel,
   GhostSetupStatus,
   InstalledGhost,
+  PluginFileOpenerPreviewResolution,
 } from '../../../desktop/src/shared/ghost.js';
 import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
 import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
@@ -37,9 +38,24 @@ import {
 } from '../../../desktop/src/shared/pluginTasks.js';
 import { prepareGhostCardHeightUpdate } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import {
+  getPluginFileOpenerEpoch,
+  getPluginFileOpenerRevision,
   isPluginFileOpenerEnabled,
   setPluginFileOpenerEnabled,
 } from '../../../desktop/src/main/cindy-brain/fileOpenerPrefs.js';
+import { resolvePluginSidebarFilePreview } from '../../../desktop/src/main/cindy-brain/fileOpenerSlot.js';
+import {
+  chatAttachmentCacheRoot,
+  remoteFileCacheRoot,
+} from '../../../desktop/src/main/cindy-media/profileCachePaths.js';
+import {
+  getSensitiveMediaBlocklist,
+  isPathAllowedAgainst,
+} from '../../../desktop/src/main/filePathPolicy.js';
+import {
+  resolveAbsoluteLocalPathTarget,
+  resolveLocalOriginalForPluginOpen,
+} from '../../../desktop/src/main/pluginFileOpenerPath.js';
 import { readGhostReadmeFromDir } from '../../../desktop/src/main/cindy-brain/ghostReadme.js';
 import {
   loadGhostRecentIds,
@@ -121,6 +137,7 @@ export interface HostGhostsIpcServiceDeps {
   getOwnerId(): string | null;
   getProvisionIdentity(): ProvisionIdentity | null;
   getBuiltinGhostsDir(): string;
+  getProfileDir?(): string;
   getAuxiliaryModelLabel(): string | null;
   assertWritable(): void;
   isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
@@ -554,6 +571,38 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
     },
 
+    async resolveFileOpenerPreview(
+      filePathOrUrl: string,
+      opts: { hasSessionId?: boolean } | undefined,
+      owner: HostIpcOwnerStamp,
+    ): Promise<PluginFileOpenerPreviewResolution | null> {
+      const runtime = requireRuntime();
+      const profileDir = deps.getProfileDir?.();
+      if (!profileDir) return null;
+      const isAllowed = (candidatePath: string) =>
+        isPathAllowedAgainst(candidatePath, getSensitiveMediaBlocklist());
+      const managedCopyRoots = [
+        remoteFileCacheRoot(profileDir),
+        chatAttachmentCacheRoot(profileDir),
+      ];
+      return resolvePluginSidebarFilePreview(filePathOrUrl, opts?.hasSessionId === true, {
+        listGhosts: () => runtime.availableGhostsReadOnly(),
+        instanceId: installedGhostStoragePart,
+        isEnabledByUser: isPluginFileOpenerEnabled,
+        prefRevision: getPluginFileOpenerRevision,
+        prefEpoch: getPluginFileOpenerEpoch,
+        ownerStamp: () => ({
+          dataOwnerId: owner.dataOwnerId,
+          ownerGeneration: owner.ownerGeneration,
+        }),
+        isRequestCurrent: () => deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending(),
+        resolveTarget: resolveAbsoluteLocalPathTarget,
+        isPathAllowed: isAllowed,
+        resolveLocalOriginal: (input, target) =>
+          resolveLocalOriginalForPluginOpen(input, target, managedCopyRoots, isAllowed),
+      });
+    },
+
     setFileOpener(
       ghostId: string,
       enabled: boolean,
@@ -569,7 +618,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         if (!ghost?.approvedFileOpenerExtensions?.length) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
-        setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+        const instanceId = installedGhostStoragePart(ghost);
+        const revision = setPluginFileOpenerEnabled(instanceId, enabled);
+        publishPush(
+          'ghosts:file-opener-changed',
+          { instanceId, enabled, revision, epoch: getPluginFileOpenerEpoch() },
+          owner,
+        );
         return { declared: true, enabled };
       } finally {
         release();

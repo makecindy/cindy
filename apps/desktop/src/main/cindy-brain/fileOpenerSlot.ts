@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import { ghostFileOpenerMatches } from '@cindy/plugin-protocol';
 
-import type { InstalledGhost } from '../../shared/ghost.js';
+import {
+  getApprovedGhostHostUi,
+  ghostInstallApprovalToken,
+  type InstalledGhost,
+  type PluginFileOpenerPreviewCandidate,
+  type PluginFileOpenerPreviewResolution,
+} from '../../shared/ghost.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 export const GHOST_FILE_OPEN_TIMEOUT_MS = 15_000;
 
@@ -117,4 +124,62 @@ export class GhostFileOpenerSlot {
     if (!entry || entry.instanceId !== senderInstanceId) return;
     entry.resolve(ok === true);
   }
+}
+
+export interface PluginSidebarFilePreviewDeps {
+  listGhosts(): InstalledGhost[];
+  instanceId(ghost: InstalledGhost): string;
+  isEnabledByUser(instanceId: string): boolean;
+  prefRevision?(): number;
+  prefEpoch?(): string;
+  ownerStamp(): DataOwnerPushStamp;
+  isRequestCurrent(): boolean;
+  resolveTarget(filePathOrUrl: string): string | null;
+  isPathAllowed(filePath: string): boolean;
+  resolveLocalOriginal(input: string, targetPath: string): Promise<string | null>;
+}
+
+export async function resolvePluginSidebarFilePreview(
+  filePathOrUrl: string,
+  hasSessionId: boolean,
+  deps: PluginSidebarFilePreviewDeps,
+): Promise<PluginFileOpenerPreviewResolution | null> {
+  if (typeof filePathOrUrl !== 'string' || filePathOrUrl.length === 0) return null;
+  if (!deps.isRequestCurrent()) return null;
+  const target = deps.resolveTarget(filePathOrUrl);
+  if (target === null || !deps.isPathAllowed(target)) return null;
+  const resolvedPath = await deps.resolveLocalOriginal(filePathOrUrl, target);
+  if (!resolvedPath || !deps.isRequestCurrent()) return null;
+
+  const candidates: PluginFileOpenerPreviewCandidate[] = [];
+  for (const ghost of deps.listGhosts()) {
+    if (!ghost.enabled || ghost.approval.state !== 'approved') continue;
+    if (ghost.manifest.node === undefined) continue;
+    const viewId = ghost.approvedFileOpenerView;
+    if (typeof viewId !== 'string' || viewId.length === 0 || ghost.manifest.fileOpener?.view !== viewId) continue;
+    const approvedExts = ghost.approvedFileOpenerExtensions ?? [];
+    if (!ghostFileOpenerMatches({ extensions: approvedExts }, resolvedPath)) continue;
+    const view = getApprovedGhostHostUi(ghost)?.views?.find((v) => v.id === viewId);
+    if (!view) continue;
+    const scope = view.scope === 'task' ? 'task' : 'global';
+    if (scope === 'task' && !hasSessionId) continue;
+    const instanceId = deps.instanceId(ghost);
+    if (!deps.isEnabledByUser(instanceId)) continue;
+    candidates.push({
+      instanceId,
+      viewId,
+      scope,
+      approvalToken: ghostInstallApprovalToken(ghost.approval),
+    });
+  }
+  if (candidates.length === 0 || !deps.isRequestCurrent()) return null;
+  const prefRevision = deps.prefRevision?.();
+  const prefEpoch = deps.prefEpoch?.();
+  return {
+    filePath: resolvedPath,
+    ownerStamp: deps.ownerStamp(),
+    ...(prefRevision !== undefined ? { prefRevision } : {}),
+    ...(prefEpoch !== undefined ? { prefEpoch } : {}),
+    candidates,
+  };
 }

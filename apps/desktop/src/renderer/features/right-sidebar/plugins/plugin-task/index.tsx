@@ -11,6 +11,10 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import type { InstalledGhost } from '../../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
+import {
+  taskPluginResourceKey,
+  useEphemeralPluginResourceInput,
+} from '../../lib/ephemeralPluginResourceInput';
 import { registerTabKind } from '../../registry';
 import type { TabKindBodyProps, TabKindPlugin } from '../../types';
 
@@ -72,11 +76,15 @@ function RemotePluginTaskWebview({
 function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   const runtimeState = useGhostRuntimeState(state.instanceId);
+  const ephemeralInput = useEphemeralPluginResourceInput(
+    state.resourceViewId ? taskPluginResourceKey(ctx.sessionId, state.instanceId, state.resourceViewId) : null,
+    ghost,
+  );
   if (ctx.remoteHostId || ctx.deviceLinkDeviceId === undefined) return null;
   if (!ghost || ghost.enabled === false) return null;
   const remoteDevice = ctx.deviceLinkDeviceId;
   if (state.resourceViewId) return remoteDevice === null
-    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
+    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={ephemeralInput ?? state.resourceInput}
         context={state.resourceWorkingDir ? { workingDir: state.resourceWorkingDir } : undefined} />
     : null;
   if (!ghost.manifest.taskView) return null;

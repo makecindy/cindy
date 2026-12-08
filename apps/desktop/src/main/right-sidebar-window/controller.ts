@@ -809,7 +809,17 @@ export class RsbWindowController {
         !snapshot.persistable &&
         (allowStaleSession || (currentSessionId !== null && snapshot.sessionId === currentSessionId)),
     );
-    return snapshots.length > 0 ? { snapshots } : null;
+    const pluginFilePreviews = (handoff.pluginFilePreviews ?? []).filter(
+      (preview) =>
+        preview.scope === 'global' ||
+        allowStaleSession ||
+        (currentSessionId !== null && preview.sessionId === currentSessionId),
+    );
+    if (snapshots.length === 0 && pluginFilePreviews.length === 0) return null;
+    return {
+      snapshots,
+      ...(pluginFilePreviews.length > 0 ? { pluginFilePreviews } : {}),
+    };
   }
 
   private adoptHostSession(sessionId: string, retrying = false): void | Promise<void> {

@@ -3,11 +3,17 @@ import { useSyncExternalStore } from 'react';
 import { ghostPanelKind, type InstalledGhost } from '../../../shared/ghost';
 import { paneEdgeRelativeToChat, type Layout } from '../../../shared/layoutTree';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import type { RsbPluginFileOpenerAuth } from '../../../shared/rightSidebarWindow';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, getTabGroupAssignments, setTabGroup, type TabGroupId } from './tabGroups';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+  setEphemeralPluginResourceInput,
+} from './lib/ephemeralPluginResourceInput';
 import type { TabState } from './types';
 
 const log = createLogger('rightSidebar.globalTabs');
@@ -206,12 +212,24 @@ export function defaultGroupForGhost(ghost: InstalledGhost, view?: PluginViewKin
 
 export function addGlobalPluginTab(
   instanceId: string,
-  opts?: { groupId?: TabGroupId; ghost?: InstalledGhost; view?: PluginViewKind; resourceViewId?: string; resourceInput?: Record<string, unknown> },
+  opts?: {
+    groupId?: TabGroupId;
+    ghost?: InstalledGhost;
+    view?: PluginViewKind;
+    resourceViewId?: string;
+    resourceInput?: Record<string, unknown>;
+    ephemeralResourceInput?: boolean;
+    approvalToken?: string;
+    fileOpenerAuth?: RsbPluginFileOpenerAuth;
+  },
 ): TabState | null {
   const current = freshSnapshot();
   const existing = current.tabs.find(
     (tab) => (tab.state as PluginViewTabState | null)?.instanceId === instanceId &&
       (tab.state as PluginViewTabState).resourceViewId === opts?.resourceViewId,
+  );
+  const ephemeralFilePreview = Boolean(
+    opts?.ephemeralResourceInput && opts?.resourceViewId && opts?.approvalToken,
   );
   const dismissed = current.dismissedInstanceIds.filter((id) => id !== instanceId);
   if (existing) {
@@ -221,14 +239,38 @@ export function addGlobalPluginTab(
     const switched =
       wantedView !== undefined && effectivePluginView(existingState, opts?.ghost) !== wantedView;
     const changedInput = Boolean(opts?.resourceViewId);
-    const next = switched || changedInput
-      ? { ...existing, state: { ...existingState, ...(switched ? { view: wantedView } : {}),
-          ...(changedInput ? { resourceInput: opts?.resourceInput ?? {} } : {}) } as PluginViewTabState }
-      : existing;
-    if (switched || changedInput || dismissed.length !== current.dismissedInstanceIds.length) {
+    if (opts?.resourceViewId) {
+      const ephemeralKey = globalPluginResourceKey(instanceId, opts.resourceViewId);
+      if (ephemeralFilePreview && opts.approvalToken) {
+        setEphemeralPluginResourceInput(
+          ephemeralKey,
+          instanceId,
+          opts.resourceInput ?? {},
+          opts.approvalToken,
+          opts.fileOpenerAuth,
+        );
+      } else {
+        clearEphemeralPluginResourceInput(ephemeralKey);
+      }
+    }
+    const nextState: PluginViewTabState = (() => {
+      if (!switched && !changedInput) return existingState;
+      if (ephemeralFilePreview) {
+        const { resourceInput: _dropped, ...rest } = existingState;
+        return { ...rest, ...(switched ? { view: wantedView } : {}) };
+      }
+      return {
+        ...existingState,
+        ...(switched ? { view: wantedView } : {}),
+        ...(changedInput ? { resourceInput: opts?.resourceInput ?? {} } : {}),
+      };
+    })();
+    const needsPersistState = switched || (changedInput && (!ephemeralFilePreview || existingState.resourceInput !== undefined));
+    const next = needsPersistState ? { ...existing, state: nextState } : existing;
+    if (needsPersistState || dismissed.length !== current.dismissedInstanceIds.length) {
       persist({
         ...current,
-        tabs: switched || changedInput ? current.tabs.map((tab) => (tab === existing ? next : tab)) : current.tabs,
+        tabs: needsPersistState ? current.tabs.map((tab) => (tab === existing ? next : tab)) : current.tabs,
         dismissedInstanceIds: dismissed,
       });
     }
@@ -238,13 +280,27 @@ export function addGlobalPluginTab(
     log.warn('global tab limit reached', { instanceId });
     return null;
   }
+  if (opts?.resourceViewId) {
+    const ephemeralKey = globalPluginResourceKey(instanceId, opts.resourceViewId);
+    if (ephemeralFilePreview && opts.approvalToken) {
+      setEphemeralPluginResourceInput(
+        ephemeralKey,
+        instanceId,
+        opts.resourceInput ?? {},
+        opts.approvalToken,
+        opts.fileOpenerAuth,
+      );
+    } else {
+      clearEphemeralPluginResourceInput(ephemeralKey);
+    }
+  }
   const view: PluginViewKind | undefined =
     opts?.view ?? (opts?.ghost ? effectivePluginView(undefined, opts.ghost) : undefined);
   const tab: TabState = {
     id: opts?.resourceViewId ? `${globalTabIdForInstance(instanceId)}_view_${opts.resourceViewId}` : globalTabIdForInstance(instanceId),
     kind: 'plugin-view',
     state: { instanceId, ...(view ? { view } : {}), ...(opts?.resourceViewId ? { resourceViewId: opts.resourceViewId } : {}),
-      ...(opts?.resourceInput ? { resourceInput: opts.resourceInput } : {}) } satisfies PluginViewTabState,
+      ...(!ephemeralFilePreview && opts?.resourceInput ? { resourceInput: opts.resourceInput } : {}) } satisfies PluginViewTabState,
   };
   let placed = current.placedInstanceIds;
   if (opts?.groupId) {
@@ -266,7 +322,11 @@ export function removeGlobalTab(tabId: string): void {
   const current = freshSnapshot();
   const tab = current.tabs.find((candidate) => candidate.id === tabId);
   if (!tab) return;
-  const instanceId = (tab.state as PluginViewTabState).instanceId;
+  const state = tab.state as PluginViewTabState;
+  const instanceId = state.instanceId;
+  if (state.resourceViewId) {
+    clearEphemeralPluginResourceInput(globalPluginResourceKey(instanceId, state.resourceViewId));
+  }
   const dismissed = current.dismissedInstanceIds.includes(instanceId)
     ? current.dismissedInstanceIds
     : [...current.dismissedInstanceIds, instanceId];

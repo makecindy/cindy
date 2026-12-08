@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Switch } from '@/components/ui/switch';
+import { clearEphemeralPluginResourceInputsForInstance } from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
 import { cn } from '@/lib/utils';
 
 export function PluginFileOpenerSwitch({
@@ -60,6 +61,7 @@ export function PluginFileOpenerSwitch({
           try {
             const result = await window.electronAPI.ghosts.setFileOpener(ghostId, next);
             setEnabled(result.enabled);
+            if (!result.enabled) clearEphemeralPluginResourceInputsForInstance(ghostId);
           } catch {
             setEnabled(!next);
           } finally {

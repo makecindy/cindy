@@ -1,0 +1,68 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+import { stripWinNamespace } from './filePathPolicy.js';
+import { stripWindowsDriveUriSlash } from '../shared/pathText.js';
+
+export function resolveAbsoluteLocalPathTarget(
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (!value) return null;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const target = platform === 'win32' ? stripWindowsDriveUriSlash(value) : value;
+  if (pathApi.isAbsolute(target)) return pathApi.normalize(target);
+  return null;
+}
+
+export function isLocalOriginalForPluginOpen(
+  input: string,
+  resolvedPath: string,
+  managedCopyRoots: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (input.startsWith('cindy-media://')) return false;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const fold = (value: string) => {
+    const normalized = pathApi.resolve(platform === 'win32' ? stripWinNamespace(value) : value);
+    return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  };
+  const target = fold(resolvedPath);
+  return !managedCopyRoots.some((root) => {
+    if (!root) return false;
+    const base = fold(root);
+    return target === base || target.startsWith(base.endsWith(pathApi.sep) ? base : base + pathApi.sep);
+  });
+}
+
+export async function resolveLocalOriginalForPluginOpen(
+  input: string,
+  filePath: string,
+  managedCopyRoots: readonly string[],
+  isPathAllowed: (filePath: string) => boolean,
+  files: {
+    realpath(path: string): Promise<string>;
+    stat(path: string): Promise<{ isFile(): boolean }>;
+  } = fs,
+): Promise<string | null> {
+  if (!isLocalOriginalForPluginOpen(input, filePath, managedCopyRoots)) return null;
+  try {
+    const [target, ...roots] = await Promise.all([
+      files.realpath(filePath),
+      ...managedCopyRoots.filter(Boolean).map(async (root) => {
+        try {
+          return await files.realpath(root);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return root;
+          throw error;
+        }
+      }),
+    ]);
+    if (!isPathAllowed(target) || !isLocalOriginalForPluginOpen(input, target, [...managedCopyRoots, ...roots])) {
+      return null;
+    }
+    return (await files.stat(target)).isFile() ? target : null;
+  } catch {
+    return null;
+  }
+}

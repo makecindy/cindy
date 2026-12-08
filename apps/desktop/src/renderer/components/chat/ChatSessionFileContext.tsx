@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 
+import { useSidebarPanelReachable } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   LOCAL_FILE_ORIGIN,
@@ -12,6 +13,7 @@ export interface ChatSessionFileContextValue {
   workingDir: string;
   origin: SessionFileOrigin;
   localConfirmed?: boolean;
+  taskSidebarReachable?: boolean;
   disableFileSidebar?: boolean;
 }
 
@@ -41,6 +43,7 @@ export function useChatSessionFileValue(
   const deviceId = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     sessionId ? getSessionDeviceId(sessionId) : undefined,
   );
+  const taskSidebarReachable = useSidebarPanelReachable(sessionId);
   return useMemo<ChatSessionFileContextValue>(() => {
     const origin = resolveSessionFileOrigin(deviceId, remoteHostId, sessionId);
     return {
@@ -48,8 +51,9 @@ export function useChatSessionFileValue(
       workingDir,
       origin,
       localConfirmed: ownerDeviceId === null && origin.kind === 'local',
+      taskSidebarReachable,
     };
-  }, [sessionId, workingDir, remoteHostId, deviceId, ownerDeviceId]);
+  }, [sessionId, workingDir, remoteHostId, deviceId, ownerDeviceId, taskSidebarReachable]);
 }
 
 export function ChatSessionFileProvider({

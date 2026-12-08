@@ -9,6 +9,14 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+  listEphemeralPluginFilePreviewHandoffs,
+  taskPluginResourceKey,
+} from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
+import type { PluginTaskTabState } from '@/features/right-sidebar/plugins/plugin-task';
+import { applyPoppedOutPluginFilePreview } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
@@ -75,25 +83,84 @@ export function SidebarWindowLayout() {
       contextRevisionRef.current += 1;
       setCtx(next);
     });
+    const previewAbort = new AbortController();
     const offTabHandoff = window.electronAPI.rightSidebarWindow.onTabHandoff((handoff) => {
       for (const snapshot of handoff.snapshots) importTabSnapshot(snapshot);
+      for (const preview of handoff.pluginFilePreviews ?? []) {
+        const handoffKey =
+          preview.scope === 'task' && preview.sessionId
+            ? taskPluginResourceKey(preview.sessionId, preview.instanceId, preview.resourceViewId)
+            : globalPluginResourceKey(preview.instanceId, preview.resourceViewId);
+        void applyPoppedOutPluginFilePreview({
+          tabId: `rsb-handoff:${handoffKey}`,
+          sessionId: preview.scope === 'task' ? preview.sessionId : null,
+          payload: {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            scope: preview.scope,
+            resourceInput: preview.resourceInput,
+            fileOpenerAuth: preview.fileOpenerAuth,
+          },
+          isCancelled: () => cancelled,
+          signal: previewAbort.signal,
+        }).catch((err) => {
+          log.warn('apply detached sidebar plugin file preview failed', {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            err,
+          });
+        });
+      }
     });
     const sidebar = window.electronAPI.rightSidebarWindow;
     const offYield = sidebar.onYieldToSecondaryWindow?.((payload) => {
       const snapshot = getTabSnapshot(payload.sessionId);
-      for (const tab of getBucket(payload.sessionId).tabs) {
+      const bucket = getBucket(payload.sessionId);
+      const liveKeys = new Set<string>();
+      let activeTabKey: string | null = null;
+      for (const tab of bucket.tabs) {
         browserWebviewPool.release(tab.id);
         if (tab.kind === 'terminal') markPtyDetached(tab.id);
+        if (tab.kind === 'plugin-task') {
+          const state = tab.state as PluginTaskTabState | null;
+          if (state?.instanceId && state?.resourceViewId) {
+            const key = taskPluginResourceKey(payload.sessionId, state.instanceId, state.resourceViewId);
+            liveKeys.add(key);
+            if (bucket.activeTabId && tab.id === bucket.activeTabId) activeTabKey = key;
+          }
+        }
       }
-      void sidebar.handoffToSecondaryWindow?.({ ...payload, snapshot, reveal: true }).catch((err) => {
-        log.warn('handoff to secondary window failed', err);
+      const pluginFilePreviews = listEphemeralPluginFilePreviewHandoffs({
+        sessionId: payload.sessionId,
+        activeSessionId: payload.sessionId,
+        activeTabKey,
+        ...(liveKeys.size > 0 ? { liveKeys } : {}),
       });
+      void sidebar
+        .handoffToSecondaryWindow?.({
+          ...payload,
+          snapshot,
+          reveal: true,
+          ...(pluginFilePreviews.length > 0 ? { pluginFilePreviews } : {}),
+        })
+        .then((accepted) => {
+          if (!accepted) return;
+          for (const preview of pluginFilePreviews) {
+            clearEphemeralPluginResourceInput(
+              taskPluginResourceKey(payload.sessionId, preview.instanceId, preview.resourceViewId),
+            );
+          }
+        })
+        .catch((err) => {
+          log.warn('handoff to secondary window failed', err);
+        });
     });
     void window.electronAPI.rightSidebarWindow.rendererReady().catch((err) => {
       log.warn('renderer-ready handshake failed', err);
     });
     return () => {
       cancelled = true;
+      previewAbort.abort();
       offCtx();
       offTabHandoff();
       offYield?.();

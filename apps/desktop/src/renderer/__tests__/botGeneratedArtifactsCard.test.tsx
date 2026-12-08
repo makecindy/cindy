@@ -14,6 +14,11 @@ import type { GeneratedFileRef } from '../lib/generatedFiles';
 
 const mocks = vi.hoisted(() => ({
   openHtmlFileByPreference: vi.fn(async () => undefined),
+  tryOpenLocalFileInPluginSidebar: vi.fn(async () => false),
+}));
+
+vi.mock('@/features/right-sidebar/lib/openPluginFilePreview', () => ({
+  tryOpenLocalFileInPluginSidebar: mocks.tryOpenLocalFileInPluginSidebar,
 }));
 
 vi.mock('react-i18next', async (importOriginal) => {
@@ -263,6 +268,45 @@ describe('伙伴成果卡', () => {
     await act(async () => { view.rerender(<Conversation items={updated} scope={scope} />); });
     expect(screen.getByTestId('main-prose')).toBeTruthy();
     expect(stat).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes specialized generated file cards (.png, .glb, .html) to an approved plugin before native image/model/HTML dispatch', async () => {
+    mocks.openHtmlFileByPreference.mockClear();
+    mocks.tryOpenLocalFileInPluginSidebar.mockReset().mockResolvedValue(true);
+    const localScope: ChatSessionFileContextValue = {
+      origin: LOCAL_FILE_ORIGIN,
+      workingDir: '/bot/workspace',
+      sessionId: 'bot-session',
+      localConfirmed: true,
+    };
+    const files = [
+      generated('/bot/workspace/hero.png'),
+      generated('/bot/workspace/scene.glb'),
+      generated('/bot/workspace/report.html'),
+    ];
+    window.electronAPI.fsBrowse.statPath = vi.fn(async (target: string): Promise<FileStat> => ({
+      kind: 'file',
+      resolvedPath: target,
+      birthtimeMs: START + 100,
+      mtimeMs: START + 100,
+    }));
+
+    render(
+      <ChatSessionFileProvider value={localScope}>
+        <GeneratedFilesCard files={files} turnStartMs={START} turnEndMs={END} />
+      </ChatSessionFileProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText('hero.png')).toBeTruthy());
+    fireEvent.click(screen.getByText('hero.png'));
+    await waitFor(() => expect(mocks.tryOpenLocalFileInPluginSidebar).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText('scene.glb'));
+    await waitFor(() => expect(mocks.tryOpenLocalFileInPluginSidebar).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByText('report.html'));
+    await waitFor(() => expect(mocks.tryOpenLocalFileInPluginSidebar).toHaveBeenCalledTimes(3));
+    expect(screen.queryByTestId('image-lightbox')).toBeNull();
+    expect(screen.queryByTestId('model-lightbox')).toBeNull();
+    expect(mocks.openHtmlFileByPreference).not.toHaveBeenCalled();
   });
 
 });

@@ -18,6 +18,7 @@ import {
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
+  type RsbWindowPluginFilePreviewHandoff,
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
@@ -88,6 +89,60 @@ function parseContext(raw: unknown): RsbWindowContext {
   };
 }
 
+function parsePluginFileOpenerAuth(raw: unknown) {
+  if (raw === undefined) return undefined;
+  const auth = requireObject(raw, 'command.fileOpenerAuth');
+  if (
+    typeof auth.filePath !== 'string' ||
+    auth.filePath.length === 0 ||
+    auth.filePath.length > MAX_CONTEXT_PATH_LENGTH ||
+    (auth.workingDir !== undefined &&
+      (typeof auth.workingDir !== 'string' ||
+        auth.workingDir.length === 0 ||
+        auth.workingDir.length > MAX_CONTEXT_PATH_LENGTH)) ||
+    !isDataOwnerPushStamp(auth.ownerStamp) ||
+    typeof auth.approvalToken !== 'string' ||
+    auth.approvalToken.length === 0 ||
+    auth.approvalToken.length > 256 ||
+    (auth.prefRevision !== undefined &&
+      (typeof auth.prefRevision !== 'number' ||
+        !Number.isSafeInteger(auth.prefRevision) ||
+        auth.prefRevision < 0)) ||
+    (auth.prefEpoch !== undefined &&
+      (typeof auth.prefEpoch !== 'string' ||
+        auth.prefEpoch.length === 0 ||
+        auth.prefEpoch.length > 128))
+  ) {
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin file opener authorization context');
+  }
+  const { dataOwnerId, ownerGeneration } = auth.ownerStamp;
+  return {
+    filePath: auth.filePath,
+    ...(auth.workingDir !== undefined ? { workingDir: auth.workingDir } : {}),
+    ownerStamp: { dataOwnerId, ownerGeneration },
+    approvalToken: auth.approvalToken,
+    ...(auth.prefRevision !== undefined ? { prefRevision: auth.prefRevision } : {}),
+    ...(auth.prefEpoch !== undefined ? { prefEpoch: auth.prefEpoch } : {}),
+  };
+}
+
+function assertFileOpenerInputMatchesAuth(
+  resourceInput: Record<string, unknown> | undefined,
+  filePath: string,
+): void {
+  if (resourceInput === undefined) return;
+  const keys = Object.keys(resourceInput);
+  if (
+    keys.length !== 2 ||
+    !keys.every((key) => key === 'path' || key === 'filePath') ||
+    resourceInput.filePath !== filePath ||
+    typeof resourceInput.path !== 'string' ||
+    resourceInput.path.length === 0
+  ) {
+    throwIpcError('INVALID_PARAMS', 'Plugin file opener resourceInput must match authorized filePath');
+  }
+}
+
 function parsePluginResource(r: Record<string, unknown>) {
   if (typeof r.instanceId !== 'string' || !r.instanceId || r.instanceId.length > 256)
     throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
@@ -95,9 +150,19 @@ function parsePluginResource(r: Record<string, unknown>) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin resource view');
   if (r.resourceInput !== undefined && (!r.resourceInput || typeof r.resourceInput !== 'object' || Array.isArray(r.resourceInput) ||
     Buffer.byteLength(JSON.stringify(r.resourceInput), 'utf8') > MAX_STATE_JSON_BYTES)) throwIpcError('INVALID_PARAMS', 'Invalid plugin resource input');
+  if (r.fileOpenerAuth !== undefined && r.resourceViewId === undefined)
+    throwIpcError('INVALID_PARAMS', 'Plugin file opener authorization requires a resource view');
+  const fileOpenerAuth = parsePluginFileOpenerAuth(r.fileOpenerAuth);
+  if (fileOpenerAuth !== undefined) {
+    assertFileOpenerInputMatchesAuth(
+      r.resourceInput as Record<string, unknown> | undefined,
+      fileOpenerAuth.filePath,
+    );
+  }
   return { instanceId: r.instanceId,
     ...(r.resourceViewId === undefined ? {} : { resourceViewId: r.resourceViewId as string }),
-    ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }) };
+    ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }),
+    ...(fileOpenerAuth === undefined ? {} : { fileOpenerAuth }) };
 }
 
 function parseCommand(raw: unknown): RsbWindowCommand {
@@ -409,7 +474,71 @@ function parseTabHandoff(raw: unknown): RsbWindowTabHandoff | undefined {
     });
     return { sessionId, tabs, activeTabId, persistable: false };
   });
-  return { snapshots };
+  const pluginFilePreviews = parseTabHandoffPluginFilePreviews(root.pluginFilePreviews);
+  return {
+    snapshots,
+    ...(pluginFilePreviews && pluginFilePreviews.length > 0 ? { pluginFilePreviews } : {}),
+  };
+}
+
+export function parseTabHandoffPluginFilePreviews(
+  raw: unknown,
+): RsbWindowPluginFilePreviewHandoff[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > MAX_HANDOFF_TABS) {
+    throwIpcError('INVALID_PARAMS', 'tab handoff pluginFilePreviews must be an array');
+  }
+  return raw.map((rawItem, index) => {
+    const item = requireObject(rawItem, `tab handoff pluginFilePreviews[${index}]`);
+    const scope = requireEnum(item.scope, ['global', 'task'] as const, 'pluginFilePreview.scope');
+    let sessionId: string | null = null;
+    if (scope === 'task') {
+      if (
+        typeof item.sessionId !== 'string' ||
+        item.sessionId.length === 0 ||
+        item.sessionId.length > MAX_CONTEXT_SESSION_ID_LENGTH
+      ) {
+        throwIpcError('INVALID_PARAMS', 'task pluginFilePreview requires a valid sessionId');
+      }
+      sessionId = item.sessionId;
+    } else if (item.sessionId !== null && item.sessionId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'global pluginFilePreview must not include sessionId');
+    }
+    if (typeof item.instanceId !== 'string' || !item.instanceId || item.instanceId.length > 256) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin instance in tab handoff');
+    }
+    if (
+      typeof item.resourceViewId !== 'string' ||
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(item.resourceViewId)
+    ) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource view in tab handoff');
+    }
+    if (item.fileOpenerAuth === undefined) {
+      throwIpcError('INVALID_PARAMS', 'tab handoff pluginFilePreview requires fileOpenerAuth');
+    }
+    const fileOpenerAuth = parsePluginFileOpenerAuth(item.fileOpenerAuth);
+    if (!fileOpenerAuth) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin file opener authorization context');
+    }
+    if (
+      !item.resourceInput ||
+      typeof item.resourceInput !== 'object' ||
+      Array.isArray(item.resourceInput) ||
+      Buffer.byteLength(JSON.stringify(item.resourceInput), 'utf8') > MAX_STATE_JSON_BYTES
+    ) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource input in tab handoff');
+    }
+    const resourceInput = item.resourceInput as Record<string, unknown>;
+    assertFileOpenerInputMatchesAuth(resourceInput, fileOpenerAuth.filePath);
+    return {
+      sessionId,
+      instanceId: item.instanceId,
+      resourceViewId: item.resourceViewId,
+      scope,
+      resourceInput,
+      fileOpenerAuth,
+    };
+  });
 }
 
 export function registerRsbWindowIpc(opts: {

@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.1.0';
+const revision = 'v3.2.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
-const publishedDeclaration = fileURLToPath(new URL('../author/v3.0.0/ghost.d.ts', import.meta.url));
+const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
 const program = ts.createProgram([
   ...['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))),
   publishedDeclaration,
@@ -220,6 +220,7 @@ Object.assign(schema.definitions.GhostFileOpenerDecl.properties.extensions, {
   minItems: 1, uniqueItems: true, maxItems: number('pluginFileOpener.ts', 'GHOST_FILE_OPENER_MAX_EXTENSIONS'),
   items: { type: 'string', pattern: regexp('pluginFileOpener.ts', 'GHOST_FILE_OPENER_EXTENSION_RE') },
 });
+Object.assign(schema.definitions.GhostFileOpenerDecl.properties.view, nonblank(64));
 const has = field => ({ required: [field] });
 const network = schema.definitions.GhostNetworkNeeds;
 Object.assign(network.properties.hosts, { maxItems: number('manifest.ts', 'GHOST_NETWORK_MAX_HOSTS') });

@@ -317,6 +317,7 @@
       "previewDetail": "Somente os sites listados abaixo podem ser abertos; cada página aberta é atribuída a este plugin.",
       "fileOpener": "Pode abrir os tipos de arquivo abaixo quando você os abre pelo Cindy",
       "fileOpenerDetail": "O plugin recebe o caminho completo do arquivo e o abre no lugar do seu app padrão; se não conseguir, o app padrão o abre. Você pode desativar isso nos detalhes do plugin.",
+      "fileOpenerViewDetail": "O plugin recebe o caminho completo do arquivo, abre-o no lugar do seu app padrão e abre links ou cartões de arquivo correspondentes no chat em sua visualização lateral \"{{view}}\"; se não conseguir, volta ao comportamento padrão. Você pode desativar isso nos detalhes do plugin.",
       "nodeChildSpawn": "Seu programa Node pode pedir ao host para iniciar subprocessos declarados no pacote",
       "nodeChildSpawnDetail": "Somente arquivos JS declarados dentro do próprio pacote podem ser iniciados (com as mesmas permissões locais do programa principal); comandos arbitrários não podem ser executados. Os subprocessos são encerrados juntos quando o plugin é desativado ou encerrado.",
       "skill": "Adiciona a Skill “{{name}}” aos seus assistentes de IA",

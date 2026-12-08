@@ -132,6 +132,47 @@ describe('sidebar-tab-window IPC', () => {
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(controller.focus).toHaveBeenCalledTimes(3);
+
+    const pluginFilePreview = {
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/report.docx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+      },
+    };
+    controller.focus.mockReturnValueOnce(true);
+    expect(
+      await call(focus, { sender: mainSender }, 'tab-a', {
+        userInitiated: true,
+        pluginFilePreview,
+      }),
+    ).toBe(true);
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', {
+      userInitiated: true,
+      pluginFilePreview,
+    });
+    await expect(
+      call(focus, { sender: mainSender }, 'tab-a', {
+        pluginFilePreview: { ...pluginFilePreview, scope: 'invalid' },
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(focus, { sender: mainSender }, 'tab-a', {
+        pluginFilePreview: { ...pluginFilePreview, fileOpenerAuth: { ...pluginFilePreview.fileOpenerAuth, filePath: '' } },
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(focus, { sender: mainSender }, 'tab-a', {
+        pluginFilePreview: {
+          ...pluginFilePreview,
+          resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+        },
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();
@@ -282,5 +323,90 @@ describe('sidebar-tab-window IPC', () => {
     const teardownDone = handlers().get(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL)!;
     await call(teardownDone, { sender: otherSender });
     expect(controller.markTeardownDone).toHaveBeenCalledWith(otherSender);
+  });
+
+  it('validates and forwards pluginFilePreview on open and merge-back while rejecting mismatched paths or scopes', async () => {
+    const controller = makeController();
+    controller.slotForSender.mockImplementation((sender: unknown) =>
+      sender === otherSender ? { assignment: { tabs: [{ tabId: 'tab-a' }] } } : null,
+    );
+    register(controller);
+    const open = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!;
+    const merge = handlers().get(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL)!;
+
+    const validPreview = {
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/plan.docx', filePath: '/repo/docs/plan.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/plan.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:v1',
+      },
+    };
+
+    await call(
+      open,
+      { sender: mainSender },
+      {
+        tabId: 'tab-a',
+        sessionId: 's1',
+        context: { workdir: '/repo', remoteHostId: null },
+        pluginFilePreview: validPreview,
+      },
+    );
+    expect(controller.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tabId: 'tab-a',
+        sessionId: 's1',
+        pluginFilePreview: validPreview,
+      }),
+    );
+
+    await expect(
+      call(
+        open,
+        { sender: mainSender },
+        {
+          tabId: 'tab-g',
+          sessionId: null,
+          context: { workdir: null, remoteHostId: null },
+          pluginFilePreview: validPreview,
+        },
+      ),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+
+    const tamperedPreview = {
+      ...validPreview,
+      resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+    };
+    await expect(
+      call(
+        open,
+        { sender: mainSender },
+        {
+          tabId: 'tab-a',
+          sessionId: 's1',
+          context: { workdir: '/repo', remoteHostId: null },
+          pluginFilePreview: tamperedPreview,
+        },
+      ),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(
+        merge,
+        { sender: otherSender },
+        { tabId: 'tab-a', snapshot: null, pluginFilePreview: tamperedPreview },
+      ),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+
+    await call(
+      merge,
+      { sender: otherSender },
+      { tabId: 'tab-a', snapshot: null, pluginFilePreview: validPreview },
+    );
+    expect(controller.mergeBack).toHaveBeenLastCalledWith(otherSender, 'tab-a', null, validPreview);
   });
 });

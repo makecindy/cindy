@@ -315,6 +315,7 @@
       "previewDetail": "Nur die unten aufgeführten Websites können geöffnet werden. Jede geöffnete Seite wird diesem Plugin zugeordnet.",
       "fileOpener": "Kann die folgenden Dateitypen öffnen, wenn Sie sie aus Cindy öffnen",
       "fileOpenerDetail": "Das Plugin erhält den vollständigen Pfad der Datei und öffnet sie anstelle Ihrer Standard-App. Gelingt das nicht, öffnet Ihre Standard-App sie. Sie können das in den Plugin-Details ausschalten.",
+      "fileOpenerViewDetail": "Das Plugin erhält den vollständigen Pfad der Datei, öffnet sie anstelle Ihrer Standard-App und öffnet passende Datei-Links oder -Karten im Chat in seiner Seitenleisten-Ansicht „{{view}}“. Gelingt das nicht, greift das Standardverhalten. Sie können das in den Plugin-Details ausschalten.",
       "nodeChildSpawn": "Sein Node-Programm kann den Host bitten, deklarierte Unterprozesse aus seinem Paket zu starten",
       "nodeChildSpawnDetail": "Nur JS-Dateien, die innerhalb des eigenen Pakets deklariert sind, können gestartet werden (mit denselben lokalen Berechtigungen wie das Hauptprogramm). Beliebige Befehle können nicht ausgeführt werden. Unterprozesse werden gemeinsam beendet, wenn das Plugin deaktiviert wird oder endet.",
       "skill": "Fügt deinen KI-Assistenten den Skill „{{name}}“ hinzu",

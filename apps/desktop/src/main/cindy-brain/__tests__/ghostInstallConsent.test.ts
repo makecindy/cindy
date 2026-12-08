@@ -18,6 +18,7 @@ import {
   confirmedCindyModelActions,
   confirmedHarnesses,
   confirmedFileOpenerExtensions,
+  confirmedFileOpenerView,
   confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
   confirmedUiCapability,
@@ -382,6 +383,36 @@ it('requires consent for previously unknown file opener declarations', async () 
   const approved = { ...legacy, approvedFileOpenerExtensions: ['.docx', '.xlsx'] };
   const narrowed = { ...next, fileOpener: { extensions: ['.docx'] } };
   await expect(obtainGhostInstallConsent(policy, approved, narrowed, reviewedDigest))
+    .resolves.toEqual({ mode: 'unprompted' });
+
+  const withView: GhostManifest = {
+    ...next,
+    mcpApps: {
+      ui: { resources: [{ uri: 'ui://demo/studio', file: 'studio.html' }], tools: {} },
+      host: { views: [{ id: 'studio', title: 'Studio', resourceUri: 'ui://demo/studio', scope: 'task' }] },
+    },
+    fileOpener: { extensions: ['.docx', '.xlsx'], view: 'studio' },
+  };
+  const legacyWithHistoricalView = {
+    ...installed(withView),
+    uiCapabilityApproved: true as const,
+    approvedFileOpenerExtensions: ['.docx', '.xlsx'],
+  };
+  prompt.mockClear();
+  const viewDecision = await obtainGhostInstallConsent(policy, legacyWithHistoricalView, withView, reviewedDigest);
+  expect(prompt).toHaveBeenCalledOnce();
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({
+    kind: 'update',
+    added: [expect.objectContaining({
+      key: 'file-opener',
+      detailKey: 'fileOpenerViewDetail',
+      detailArgs: { view: 'studio' },
+      detail: '.docx .xlsx → studio',
+    })],
+  });
+  expect(confirmedFileOpenerView(viewDecision, legacyWithHistoricalView, withView)).toBe('studio');
+  const approvedWithView = { ...legacyWithHistoricalView, approvedFileOpenerView: 'studio' };
+  await expect(obtainGhostInstallConsent(policy, approvedWithView, withView, reviewedDigest))
     .resolves.toEqual({ mode: 'unprompted' });
 });
 

@@ -4,6 +4,7 @@ const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface GhostFileOpenerDecl {
   extensions: string[];
+  view?: string;
   [key: string]: unknown;
 }
 
@@ -15,7 +16,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function parseGhostFileOpener(raw: unknown, node: unknown): GhostFileOpenerParse {
+export function parseGhostFileOpener(
+  raw: unknown,
+  node: unknown,
+  options?: { preserveHistorical?: boolean },
+): GhostFileOpenerParse {
   if (!isRecord(raw)) {
     return { ok: false, reason: 'fileOpener must be an object such as { "extensions": [".docx"] }' };
   }
@@ -40,10 +45,18 @@ export function parseGhostFileOpener(raw: unknown, node: unknown): GhostFileOpen
     }
     extensions.push(ext);
   }
+  let view: string | undefined;
+  if (raw.view !== undefined) {
+    if (typeof raw.view === 'string' && raw.view.trim().length > 0 && raw.view.length <= 64) {
+      view = raw.view;
+    } else if (!options?.preserveHistorical) {
+      return { ok: false, reason: 'fileOpener.view must be a non-empty view id string (1–64 chars)' };
+    }
+  }
   const extra = Object.fromEntries(
-    Object.entries(raw).filter(([key]) => key !== 'extensions' && !RESERVED_KEYS.has(key)),
+    Object.entries(raw).filter(([key]) => key !== 'extensions' && key !== 'view' && !RESERVED_KEYS.has(key)),
   );
-  return { ok: true, fileOpener: { ...extra, extensions } };
+  return { ok: true, fileOpener: { ...extra, extensions, ...(view !== undefined ? { view } : {}) } };
 }
 
 export function ghostFileOpenerMatches(
@@ -56,10 +69,12 @@ export function ghostFileOpenerMatches(
 }
 
 export function ghostFileOpenerWithinCap(
-  actual: Pick<GhostFileOpenerDecl, 'extensions'> | undefined,
-  cap: Pick<GhostFileOpenerDecl, 'extensions'> | undefined,
+  actual: Pick<GhostFileOpenerDecl, 'extensions' | 'view'> | undefined,
+  cap: Pick<GhostFileOpenerDecl, 'extensions' | 'view'> | undefined,
 ): boolean {
   if (!actual) return true;
   if (!cap) return false;
-  return actual.extensions.every((ext) => cap.extensions.includes(ext));
+  if (!actual.extensions.every((ext) => cap.extensions.includes(ext))) return false;
+  if (actual.view !== undefined && actual.view !== cap.view) return false;
+  return true;
 }

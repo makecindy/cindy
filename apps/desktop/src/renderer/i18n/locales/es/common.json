@@ -10359,6 +10359,7 @@
         "previewDetail": "Solo se pueden abrir los sitios que se enumeran a continuación; cada página que abre se atribuye a este complemento.",
         "fileOpener": "Puede abrir los tipos de archivo siguientes cuando los abres desde Cindy",
         "fileOpenerDetail": "El complemento recibe la ruta completa del archivo y lo abre en lugar de tu aplicación predeterminada; si no puede, lo abre la aplicación predeterminada. Puedes desactivarlo en los detalles del complemento.",
+        "fileOpenerViewDetail": "El complemento recibe la ruta completa del archivo, lo abre en lugar de tu aplicación predeterminada y abre los enlaces o tarjetas de archivo coincidentes en el chat en su vista lateral «{{view}}»; si no puede, se vuelve al comportamiento predeterminado. Puedes desactivarlo en los detalles del complemento.",
         "browserExtension": "Permite que su extensión de navegador incluida se conecte a Cindy",
         "browserNativeHost": "Puede registrar la conexión de navegador “{{name}}”",
         "browserNativeHostDetail": "El programa registrado se ejecuta fuera del entorno aislado y accede al equipo con tu cuenta y los permisos del sistema.",

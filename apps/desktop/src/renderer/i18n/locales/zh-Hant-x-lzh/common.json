@@ -10163,6 +10163,7 @@
         "previewDetail": "僅能啟下方所列網站；每啟一頁，皆示為何法器所啟。",
         "fileOpener": "君於 Cindy 中啟下列諸類文件時，由此法器啟之",
         "fileOpenerDetail": "法器得文件之全徑，代系統預設之器啟之；不能啟則仍用預設之器。可於法器詳情中關之。",
+        "fileOpenerViewDetail": "法器得文件之全徑，代系統預設之器啟之，且於對話中點文件鏈或卡時優先於右欄視圖「{{view}}」啟之；不能啟則仍從預設。可於法器詳情中關之。",
         "browserExtension": "可令其自帶之瀏覽器擴充功能連 Cindy",
         "browserNativeHost": "可註冊瀏覽器連線「{{name}}」",
         "browserNativeHostDetail": "所註冊程式行於沙箱之外，依系統帳號與授權存取本機。",

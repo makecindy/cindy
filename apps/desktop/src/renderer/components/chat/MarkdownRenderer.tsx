@@ -95,7 +95,10 @@ import { useChatSessionFile } from './ChatSessionFileContext';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
-import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import {
+  shouldOpenTextLightboxForOrigin,
+  tryOpenSharedPluginFilePreview,
+} from '@/lib/filePreview';
 import { isRemoteFileOrigin, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -782,7 +785,7 @@ function FileTargetChip({
   localKind: MarkdownLocalKind;
   line?: number;
   column?: number;
-  onOpen: () => void | Promise<void>;
+  onOpen: (options?: { skipPluginOpener?: boolean }) => void | Promise<void>;
   title?: string;
   children: ReactNode;
   sessionId?: string;
@@ -813,13 +816,15 @@ function FileTargetChip({
     canOpenInBrowser: localKind !== 'directory' && isBrowserOpenablePath(resolvedAbsPath),
     sidebarFileBrowserKind: localKind === 'directory' ? 'directory' : 'file',
     sidebarOpenSessionId: htmlWithSession,
-    onViewSource: htmlWithSession ? onOpen : undefined,
+    onViewSource: htmlWithSession ? () => onOpen({ skipPluginOpener: true }) : undefined,
   });
 
   const activate = (event: React.MouseEvent<HTMLElement>) => {
     setImagePreviewOpen(false);
     ctxMenu.onActivate(event, async () => {
       if (htmlWithSession && sidebarTargetSessionId) {
+        const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, resolvedAbsPath);
+        if (pluginVerdict !== 'fallback') return;
         await openHtmlFileByPreference(sidebarTargetSessionId, resolvedAbsPath, t, fileCtx);
       } else {
         await onOpen();
@@ -888,7 +893,7 @@ function ResolvedLocalLink({
   line?: number;
   column?: number;
   href: string;
-  onOpen: () => void | Promise<void>;
+  onOpen: (options?: { skipPluginOpener?: boolean }) => void | Promise<void>;
   anchorProps: Record<string, unknown>;
   children: ReactNode;
   sessionId?: string;
@@ -906,11 +911,13 @@ function ResolvedLocalLink({
     canOpenInBrowser: localKind !== 'directory' && isBrowserOpenablePath(resolvedAbsPath),
     sidebarFileBrowserKind: localKind === 'directory' ? 'directory' : 'file',
     sidebarOpenSessionId: htmlWithSession,
-    onViewSource: htmlWithSession ? onOpen : undefined,
+    onViewSource: htmlWithSession ? () => onOpen({ skipPluginOpener: true }) : undefined,
   });
 
   const activate = (event: React.MouseEvent<HTMLElement>) => ctxMenu.onActivate(event, async () => {
     if (htmlWithSession && sidebarTargetSessionId) {
+      const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, resolvedAbsPath);
+      if (pluginVerdict !== 'fallback') return;
       await openHtmlFileByPreference(sidebarTargetSessionId, resolvedAbsPath, t, fileCtx);
       return;
     }
@@ -1066,12 +1073,15 @@ async function activateResolvedLocalTarget(
   ctx: {
     origin: SessionFileOrigin;
     workingDir: string;
+    sessionId?: string;
+    localConfirmed?: boolean;
     sidebarTargetSessionId?: string;
     disableFileSidebar?: boolean;
   },
   setLightboxSrc: (src: string) => void,
   setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void,
   setModelLightboxPath: (absPath: string | null) => void,
+  options?: { skipPluginOpener?: boolean },
 ): Promise<void> {
   const remoteOrigin = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
   if (target.localKind === 'directory') {
@@ -1088,6 +1098,8 @@ async function activateResolvedLocalTarget(
     toast.error(i18n.t(ctx.disableFileSidebar ? 'chat.markdownRenderer.fileUnavailable' : 'chat.remoteFile.dirOutsideWorkdir'));
     return;
   }
+  const pluginVerdict = await tryOpenSharedPluginFilePreview(ctx, target.absPath, options);
+  if (pluginVerdict !== 'fallback') return;
   if (target.localKind === 'image') {
     const localUrl = toLocalFileUrl(target.absPath);
     if (!remoteOrigin) {
@@ -1118,7 +1130,7 @@ async function activateResolvedLocalTarget(
     setModelLightboxPath(target.absPath);
     return;
   }
-  if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath))) return;
+  if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath, { skipPluginOpener: true }))) return;
   setTextLightboxFile({
     path: target.absPath,
     name: basename(target.absPath),
@@ -1259,6 +1271,10 @@ function MarkdownTargetLink({
           return;
         }
         if (resolved.localKind !== 'directory' && isHtmlFilePath(resolved.absPath) && fileSidebarTargetSessionId) {
+          if (browserTarget !== 'external') {
+            const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, resolved.absPath);
+            if (pluginVerdict !== 'fallback') return;
+          }
           await openHtmlFileByPreference(
             fileSidebarTargetSessionId, resolved.absPath, t, fileCtx, browserTarget,
           );
@@ -1297,13 +1313,14 @@ function MarkdownTargetLink({
   }
 
   if (target.kind === 'resolved-local') {
-    const openResolvedTarget = () =>
+    const openResolvedTarget = (options?: { skipPluginOpener?: boolean }) =>
       activateResolvedLocalTarget(
         target,
         { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
         setLightboxSrc,
         setTextLightboxFile,
         setModelLightboxPath,
+        options,
       );
     if (fromBarePath || !shouldRenderCodeReferenceLabel(target, children)) {
       return (
@@ -1444,13 +1461,14 @@ function InlineCodeWithTarget({
       line={target.line}
       column={target.column}
       title={target.absPath}
-      onOpen={() =>
+      onOpen={(options) =>
         activateResolvedLocalTarget(
           target,
           { ...fileCtx, sidebarTargetSessionId },
           setLightboxSrc,
           setTextLightboxFile,
           setModelLightboxPath,
+          options,
         )
       }
       sessionId={sessionId}

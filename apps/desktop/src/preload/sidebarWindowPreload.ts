@@ -363,6 +363,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:acknowledge-retirement', id),
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string): Promise<{ ok: true }> =>
       ipcRenderer.invoke('ghosts:set-enabled', id, enabled, expectedInstalledApproval),
+    resolveFileOpenerPreview: (
+      filePath: string,
+      opts?: { hasSessionId?: boolean },
+    ): Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null> =>
+      ipcRenderer.invoke('ghosts:file-opener:resolve-preview', filePath, opts),
+    onFileOpenerChanged: (
+      cb: (
+        payload: import('../shared/ghost').PluginFileOpenerChangedPayload,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) => onPayloadWithMetadata('ghosts:file-opener-changed', cb),
     resolvePanelMedia: (
       uri: string,
       purpose?: 'attach' | 'menu',
@@ -457,7 +468,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>
       onPayload('maker:sidebar-tab-window:state-changed', cb),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<boolean> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),

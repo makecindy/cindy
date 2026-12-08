@@ -25,7 +25,10 @@ import {
   type RemotePathVerdict,
   verifyRemotePathCached,
 } from '@/lib/remoteFileOpen';
-import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import {
+  shouldOpenTextLightboxForOrigin,
+  tryOpenSharedPluginFilePreview,
+} from '@/lib/filePreview';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { useChatSessionFile } from './ChatSessionFileContext';
@@ -237,13 +240,15 @@ function GeneratedFileChip({
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
       ? async () => {
-          if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path))) return;
+          if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path, { skipPluginOpener: true }))) return;
           setTextLightboxOpen(true);
         }
       : undefined,
   });
 
   const open = async (): Promise<void> => {
+    const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, file.path);
+    if (pluginVerdict !== 'fallback') return;
     const kind = classifyMarkdownHref(file.path);
     if (kind === 'image-local') {
       const localUrl = toLocalFileUrl(file.path);
@@ -281,7 +286,7 @@ function GeneratedFileChip({
       }
       return;
     }
-    if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path))) return;
+    if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path, { skipPluginOpener: true }))) return;
     setTextLightboxOpen(true);
   };
 

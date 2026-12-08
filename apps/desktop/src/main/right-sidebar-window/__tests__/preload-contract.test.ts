@@ -56,6 +56,26 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
 });
 
+it('exposes ghosts.resolveFileOpenerPreview through the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const filePath = path.resolve('deck.pptx');
+  const resolved = {
+    filePath,
+    ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    candidates: [],
+  };
+  bridge.invoke.mockClear().mockResolvedValueOnce(resolved);
+  await expect(api.ghosts.resolveFileOpenerPreview(filePath, { hasSessionId: true })).resolves.toBe(resolved);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith(
+    'ghosts:file-opener:resolve-preview',
+    filePath,
+    { hasSessionId: true },
+  );
+  expect(typeof api.ghosts.onFileOpenerChanged).toBe('function');
+  expect(source).toContain("onPayloadWithMetadata('ghosts:file-opener-changed', cb)");
+});
+
 let source = '';
 try {
   source = readFileSync(PRELOAD_PATH, 'utf-8').replace(/\r\n/g, '\n');
@@ -259,7 +279,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolveFileOpenerPreview', 'onFileOpenerChanged', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));

@@ -45,6 +45,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'ghosts:errand-prefs:set': 'd31908fa9598b255',
   'ghosts:event-sources': 'ea1e6eef1df4e9bd',
   'ghosts:file-opener:get': 'd4ba502eb99e4828',
+  'ghosts:file-opener:resolve-preview': '758643823ee3d020',
   'ghosts:file-opener:set': 'cc41f8408e6f9692',
   'ghosts:mark-used': '9df5cc15776fae48',
   'ghosts:models:list': '11da63386aff74db',

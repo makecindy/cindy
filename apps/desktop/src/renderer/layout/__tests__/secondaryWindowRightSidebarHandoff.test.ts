@@ -126,4 +126,50 @@ describe('applySecondaryWindowRightSidebarHandoff', () => {
     expect(revealCurrentSessionSidebar).not.toHaveBeenCalled();
     expect(rememberPendingReveal).toHaveBeenCalledExactlyOnceWith('session-1');
   });
+
+  it('transfers and applies ephemeral pluginFilePreviews across main and secondary chat window handoffs', () => {
+    const preview = {
+      sessionId: 'session-1',
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/spec.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 2 },
+        approvalToken: 'approved:v1',
+        prefRevision: 1,
+        prefEpoch: 'epoch-1',
+      },
+    };
+    const deps = makeYieldDeps({
+      getSessionPluginFilePreviews: vi.fn(() => [preview]),
+    });
+
+    expect(
+      yieldRightSidebarToSecondaryWindow({ sessionId: 'session-1', targetWindowId: 42 }, deps),
+    ).toBe(true);
+    expect(deps.sendHandoff).toHaveBeenCalledExactlyOnceWith({
+      targetWindowId: 42,
+      sessionId: 'session-1',
+      reveal: true,
+      snapshot: null,
+      pluginFilePreviews: [preview],
+    });
+
+    const applyPluginFilePreviews = vi.fn();
+    applySecondaryWindowRightSidebarHandoff(
+      'session-1',
+      { reveal: true, snapshot: null, pluginFilePreviews: [preview] },
+      {
+        currentSessionId: 'session-1',
+        importTabSnapshot: vi.fn(),
+        applyPluginFilePreviews,
+        revealCurrentSessionSidebar: vi.fn(),
+        rememberPendingReveal: vi.fn(),
+      },
+    );
+    expect(applyPluginFilePreviews).toHaveBeenCalledExactlyOnceWith('session-1', [preview]);
+  });
 });

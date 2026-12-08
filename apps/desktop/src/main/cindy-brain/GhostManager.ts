@@ -131,6 +131,7 @@ import {
   approvedByokModelRelayField,
   runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
+  approvedFileOpenerViewField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
   legacyFirstPartyEligibilityAfterUpdate,
@@ -3111,6 +3112,7 @@ export class GhostManager {
           ...approvedByokModelRelayField(receipt.approvedByokModelRelay, receipt.manifest),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
+          ...approvedFileOpenerViewField(receipt.approvedFileOpenerView, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
           ...(!retired && receipt.manifest.skill?.items.length
@@ -3978,6 +3980,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4011,6 +4014,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4178,6 +4182,7 @@ export class GhostManager {
           approvedByokModelRelay: opts?.approvedByokModelRelay,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
+          approvedFileOpenerView: opts?.approvedFileOpenerView,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
           ...(opts?.checksCapabilityApproved === true && approvedManifest.agent?.checks === true ? { checksCapabilityApproved: true as const } : {}),
@@ -4294,6 +4299,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4333,6 +4339,7 @@ export class GhostManager {
       approvedByokModelRelay?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4637,6 +4644,11 @@ export class GhostManager {
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
         ],
+        approvedFileOpenerView:
+          opts.approvedFileOpenerView ??
+          (archiveId === undefined && approvalResult.state === 'approved'
+            ? approvalResult.receipt.approvedFileOpenerView
+            : undefined),
         approvedByokModelRelay: [
           ...(opts.approvedByokModelRelay ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedByokModelRelay ?? [] : []),
@@ -5043,6 +5055,7 @@ export class GhostManager {
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
+        approvedFileOpenerView: approvedManifest.fileOpener?.view,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...(current.state === 'approved' && current.receipt.companionsCapabilityApproved === true &&

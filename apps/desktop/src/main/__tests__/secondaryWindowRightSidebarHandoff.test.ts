@@ -241,5 +241,79 @@ describe('secondary window right-sidebar IPC payload validation', () => {
         snapshot: { sessionId: 's1', tabs: [], activeTabId: null, persistable: true },
       }),
     ).toThrow(/INVALID_PARAMS/);
+
+    const validPreview = {
+      sessionId: 's1',
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/spec.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:v1',
+        prefRevision: 0,
+        prefEpoch: 'epoch-1',
+      },
+    };
+    expect(
+      parseRightSidebarHandoffPayload({
+        targetWindowId: 5,
+        sessionId: 's1',
+        reveal: true,
+        snapshot: null,
+        pluginFilePreviews: [validPreview],
+      }),
+    ).toMatchObject({
+      targetWindowId: 5,
+      sessionId: 's1',
+      reveal: true,
+      snapshot: null,
+      pluginFilePreviews: [validPreview],
+    });
+
+    expect(() =>
+      parseRightSidebarHandoffPayload({
+        targetWindowId: 5,
+        sessionId: 's1',
+        reveal: true,
+        snapshot: null,
+        pluginFilePreviews: [{ ...validPreview, scope: 'global', sessionId: null }],
+      }),
+    ).toThrow(/INVALID_PARAMS/);
+
+    expect(() =>
+      parseRightSidebarHandoffPayload({
+        targetWindowId: 5,
+        sessionId: 's1',
+        reveal: true,
+        snapshot: null,
+        pluginFilePreviews: [{ ...validPreview, sessionId: 's2' }],
+      }),
+    ).toThrow(/INVALID_PARAMS/);
+
+    const mainWin = fakeWindow(10);
+    const targetWin = fakeWindow(20);
+    const sends: Array<{ win: BrowserWindow; channel: string; payload: unknown }> = [];
+    const coordinator = new SecondaryWindowRightSidebarCoordinator({
+      getLiveAppContentWindows: () => [mainWin.win, targetWin.win],
+      sendToWindow: (win, channel, payload) => sends.push({ win, channel, payload }),
+    });
+    coordinator.onSecondaryWindowOpened(targetWin.win, 's1');
+    expect(
+      coordinator.receiveHandoffFromWindow(mainWin.win, {
+        targetWindowId: 20,
+        sessionId: 's1',
+        reveal: true,
+        snapshot: null,
+        pluginFilePreviews: [validPreview],
+      }),
+    ).toBe(true);
+    expect(coordinator.claimForSecondaryWindow(targetWin.win, 's1')).toEqual({
+      reveal: true,
+      snapshot: null,
+      pluginFilePreviews: [validPreview],
+    });
   });
 });

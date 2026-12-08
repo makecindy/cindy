@@ -18,6 +18,12 @@ vi.mock('../openPluginTaskTab', () => ({
   openPluginTaskTab: vi.fn(async () => undefined),
 }));
 vi.mock('../openPluginUiView', () => ({ openPluginUiView: vi.fn(async () => undefined) }));
+vi.mock('../openPluginFilePreview', () => ({
+  revalidateQueuedPluginFilePreviewCommand: vi.fn(async () => ({
+    path: 'docs/report.docx',
+    filePath: '/repo/docs/report.docx',
+  })),
+}));
 vi.mock('../openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(async () => undefined),
   openExternalFileInSidebarFileBrowser: vi.fn(async () => undefined),
@@ -39,6 +45,7 @@ import {
 import { executeSidebarCommand } from '../executeSidebarCommand';
 import { openPluginTaskTab } from '../openPluginTaskTab';
 import { openPluginUiView } from '../openPluginUiView';
+import { revalidateQueuedPluginFilePreviewCommand } from '../openPluginFilePreview';
 import {
   openDirInSidebarFileBrowser,
   openExternalFileInSidebarFileBrowser,
@@ -57,10 +64,80 @@ describe('executeSidebarCommand', () => {
 
   it('opens the global named resource in the actual sidebar renderer', async () => {
     await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } });
-    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
+    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' }, undefined, undefined);
     expect(ensureHydrated).not.toHaveBeenCalled();
   });
 
+  it('revalidates queued file-opener commands at delivery, drops unauthorized opens, and delivers rebuilt input', async () => {
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/report.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      approvalToken: 'approved:rev-1',
+    };
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(null);
+    await executeSidebarCommand({
+      type: 'open-plugin-view',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+      fileOpenerAuth,
+    });
+    expect(openPluginUiView).not.toHaveBeenCalled();
+
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(null);
+    await executeSidebarCommand({
+      type: 'open-plugin-task',
+      sessionId: 's1',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+      fileOpenerAuth,
+    });
+    expect(openPluginTaskTab).not.toHaveBeenCalled();
+
+    const rebuilt = { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' };
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(rebuilt);
+    await executeSidebarCommand({
+      type: 'open-plugin-view',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: 'spoofed', filePath: '/spoofed' },
+      fileOpenerAuth,
+    });
+    expect(openPluginUiView).toHaveBeenCalledWith(
+      'sim',
+      'board',
+      null,
+      rebuilt,
+      '/repo',
+      expect.objectContaining({
+        fileOpenerAuth,
+        revalidateFileOpener: expect.any(Function),
+      }),
+    );
+
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(rebuilt);
+    await executeSidebarCommand({
+      type: 'open-plugin-task',
+      sessionId: 's1',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: 'spoofed', filePath: '/spoofed' },
+      fileOpenerAuth,
+    });
+    expect(openPluginTaskTab).toHaveBeenCalledWith(
+      's1',
+      'sim',
+      expect.objectContaining({
+        userInitiated: false,
+        resourceViewId: 'board',
+        resourceInput: rebuilt,
+        fileOpenerAuth,
+        revalidateFileOpener: expect.any(Function),
+      }),
+    );
+  });
   it.each([true, false, undefined])('preserves plugin task intent, defaulting old commands to passive: %s', async (userInitiated) => {
     await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: userInitiated === true });

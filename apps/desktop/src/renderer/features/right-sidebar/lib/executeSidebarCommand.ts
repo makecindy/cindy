@@ -1,5 +1,11 @@
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { openPluginUiView } from './openPluginUiView';
+import { revalidateQueuedPluginFilePreviewCommand } from './openPluginFilePreview';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+  taskPluginResourceKey,
+} from './ephemeralPluginResourceInput';
 import { openMailPreview, openMailCard } from './mailPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
@@ -23,7 +29,45 @@ export async function executeSidebarCommand(
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
 ): Promise<void> {
   if (command.type === 'open-plugin-view') {
-    await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
+    let deliveredInput = command.resourceInput;
+    if (command.fileOpenerAuth) {
+      const rebuiltInput = await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: command.instanceId,
+        resourceViewId: command.resourceViewId,
+        scope: 'global',
+        fileOpenerAuth: command.fileOpenerAuth,
+        resourceInput: command.resourceInput,
+        workingDir: command.fileOpenerAuth.workingDir,
+      });
+      if (!rebuiltInput) {
+        clearEphemeralPluginResourceInput(
+          globalPluginResourceKey(command.instanceId, command.resourceViewId),
+        );
+        return;
+      }
+      deliveredInput = rebuiltInput;
+    }
+    await openPluginUiView(
+      command.instanceId,
+      command.resourceViewId,
+      null,
+      deliveredInput,
+      command.fileOpenerAuth?.workingDir,
+      command.fileOpenerAuth
+        ? {
+            fileOpenerAuth: command.fileOpenerAuth,
+            revalidateFileOpener: async () =>
+              (await revalidateQueuedPluginFilePreviewCommand({
+                instanceId: command.instanceId,
+                resourceViewId: command.resourceViewId,
+                scope: 'global',
+                fileOpenerAuth: command.fileOpenerAuth!,
+                resourceInput: deliveredInput,
+                workingDir: command.fileOpenerAuth!.workingDir,
+              })) !== null,
+          }
+        : undefined,
+    );
     return;
   }
   if (command.type === 'open-mail-card') {
@@ -35,11 +79,46 @@ export async function executeSidebarCommand(
     return;
   }
   if (command.type === 'open-plugin-task') {
+    let deliveredInput = command.resourceInput;
+    if (command.fileOpenerAuth) {
+      if (!command.resourceViewId) return;
+      const rebuiltInput = await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: command.instanceId,
+        resourceViewId: command.resourceViewId,
+        scope: 'task',
+        sessionId: command.sessionId,
+        fileOpenerAuth: command.fileOpenerAuth,
+        resourceInput: command.resourceInput,
+        workingDir: command.fileOpenerAuth.workingDir ?? command.resourceWorkingDir,
+      });
+      if (!rebuiltInput) {
+        clearEphemeralPluginResourceInput(
+          taskPluginResourceKey(command.sessionId, command.instanceId, command.resourceViewId),
+        );
+        return;
+      }
+      deliveredInput = rebuiltInput;
+    }
     await openPluginTaskTab(command.sessionId, command.instanceId, {
       userInitiated: command.userInitiated === true,
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
-      ...(command.resourceInput ? { resourceInput: command.resourceInput } : {}),
+      ...(deliveredInput ? { resourceInput: deliveredInput } : {}),
+      ...(command.fileOpenerAuth
+        ? {
+            fileOpenerAuth: command.fileOpenerAuth,
+            revalidateFileOpener: async () =>
+              (await revalidateQueuedPluginFilePreviewCommand({
+                instanceId: command.instanceId,
+                resourceViewId: command.resourceViewId!,
+                scope: 'task',
+                sessionId: command.sessionId,
+                fileOpenerAuth: command.fileOpenerAuth!,
+                resourceInput: deliveredInput,
+                workingDir: command.fileOpenerAuth!.workingDir ?? command.resourceWorkingDir,
+              })) !== null,
+          }
+        : {}),
       ...(command.usageActivation ? { usageActivation: command.usageActivation } : {}),
     });
     return;

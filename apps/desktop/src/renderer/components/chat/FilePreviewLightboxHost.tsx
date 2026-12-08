@@ -19,6 +19,12 @@ import {
   editedPathsOfToolCall,
   isSameWorkdirPath,
 } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  findPluginFilePreviewCandidates,
+  tryOpenLocalFileInPluginSidebar,
+} from '@/features/right-sidebar/lib/openPluginFilePreview';
+import * as filePreviewModule from '@/lib/filePreview';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 
 import { ImageLightbox } from './ImageLightbox';
@@ -75,20 +81,60 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
 }
 
 export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
-  const { workingDir } = useChatSessionFile();
+  const { workingDir, origin, localConfirmed, taskSidebarReachable, disableFileSidebar } = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const changeGen = useRef(0);
   const refreshGen = useRef(0);
+  const openGen = useRef(0);
+
+  useEffect(() => {
+    openGen.current += 1;
+  }, [origin, localConfirmed, workingDir]);
+
+  useEffect(() => subscribeDataOwnerGeneration(() => {
+    openGen.current += 1;
+  }), []);
+
+  useEffect(() => () => {
+    openGen.current += 1;
+  }, []);
 
   const open = useCallback((request: FilePreviewRequest) => {
+    filePreviewModule.cancelPendingSharedFileOpen?.();
+    const gen = ++openGen.current;
+    if (request.kind === 'document' && origin.kind === 'local' && localConfirmed === true) {
+      const previewReq = {
+        filePath: request.filePath,
+        sessionId: request.sessionId,
+        workingDir,
+        origin,
+        localConfirmed,
+        taskSidebarReachable: taskSidebarReachable !== false && !disableFileSidebar,
+      };
+      if (findPluginFilePreviewCandidates(previewReq).length > 0) {
+        void tryOpenLocalFileInPluginSidebar(previewReq, {
+          isCancelled: () => openGen.current !== gen,
+        }).then((handled) => {
+          if (openGen.current !== gen) return;
+          if (!handled) {
+            setPreview(request);
+            setChanged(false);
+            setRefreshToken(0);
+          }
+        });
+        return;
+      }
+    }
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
-  }, []);
+  }, [disableFileSidebar, localConfirmed, origin, taskSidebarReachable, workingDir]);
 
   const close = useCallback(() => {
+    filePreviewModule.cancelPendingSharedFileOpen?.();
+    openGen.current += 1;
     setPreview(null);
     setChanged(false);
   }, []);

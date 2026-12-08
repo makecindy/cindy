@@ -203,6 +203,7 @@ export interface GhostInstallReceipt {
   approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
+  approvedFileOpenerView?: string;
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
   id: string;
@@ -1184,11 +1185,19 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
   return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
 }
 
+export function approvedFileOpenerViewField(raw: unknown, manifest: GhostManifest): {
+  approvedFileOpenerView?: string;
+} {
+  if (typeof raw !== 'string' || raw.length === 0) return {};
+  return manifest.fileOpener?.view === raw ? { approvedFileOpenerView: raw } : {};
+}
+
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
   approvedByokModelRelay?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
+  approvedFileOpenerView?: string;
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -1245,6 +1254,7 @@ export function createGhostInstallReceipt(input: {
     ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
+    ...approvedFileOpenerViewField(input.approvedFileOpenerView, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
     ...(input.iconDataUrl ? { iconDataUrl: input.iconDataUrl } : {}),
@@ -1456,6 +1466,7 @@ function validateReceipt(
       ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
+      ...approvedFileOpenerViewField(value.approvedFileOpenerView, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),
       ...(typeof value.iconDataUrl === 'string' ? { iconDataUrl: value.iconDataUrl } : {}),

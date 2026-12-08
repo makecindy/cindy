@@ -1582,6 +1582,17 @@ interface ElectronAPI {
     /** 「用插件打开文件」开关(只对声明了 fileOpener 的插件有意义;默认开)。 */
     fileOpener: (id: string) => Promise<{ declared: boolean; enabled: boolean }>;
     setFileOpener: (id: string, enabled: boolean) => Promise<{ declared: boolean; enabled: boolean }>;
+    /** 主进程校验本机原件路径并按当前 owner/批准版本解析可打开的右侧栏 fileOpener.view 候选。 */
+    resolveFileOpenerPreview: (
+      filePath: string,
+      opts?: { hasSessionId?: boolean },
+    ) => Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null>;
+    onFileOpenerChanged: (
+      callback: (
+        payload: import('../shared/ghost').PluginFileOpenerChangedPayload,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
     /** 系统文件选择框(.cindy 过滤),只选不装;取消返回 { canceled: true }。 */
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number) =>
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean>;
@@ -2432,7 +2443,7 @@ interface ElectronAPI {
     focus: (
       tabId: string,
       options?: import('../shared/sidebarTabWindow').SidebarTabWindowFocusOptions,
-    ) => Promise<void>;
+    ) => Promise<boolean>;
     closeForTab: (tabId: string) => Promise<void>;
     /** 主窗口:把弹在独立窗口里的全局页签交回侧栏(任务页签不支持)。 */
     returnTab?: (tabId: string) => Promise<boolean>;

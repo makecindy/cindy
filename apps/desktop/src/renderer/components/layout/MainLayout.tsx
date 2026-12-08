@@ -114,6 +114,15 @@ import {
   setActiveGlobalTabId,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
+import type { PluginTaskTabState } from '@/features/right-sidebar/plugins/plugin-task';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+  listEphemeralPluginFilePreviewHandoffs,
+  readEphemeralPluginFilePreviewPayload,
+  taskPluginResourceKey,
+} from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
+import { applyPoppedOutPluginFilePreview } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import { TabGroupHostProvider, type TabGroupHostValue } from '@/features/right-sidebar/tabGroupHost';
 import { useTabGroupPanes } from '@/features/right-sidebar/tabGroupPanes';
 import { TabDragController } from '@/features/right-sidebar/TabDragController';
@@ -470,6 +479,34 @@ export function MainLayout() {
               applySecondaryWindowRightSidebarHandoff(sessionId, result, {
                 currentSessionId: rightSidebarSessionIdRef.current,
                 importTabSnapshot,
+                applyPluginFilePreviews: (targetSessionId, previews) => {
+                  for (const preview of previews) {
+                    if (preview.scope !== 'task' || preview.sessionId !== targetSessionId) continue;
+                    const handoffKey = taskPluginResourceKey(
+                      targetSessionId,
+                      preview.instanceId,
+                      preview.resourceViewId,
+                    );
+                    void applyPoppedOutPluginFilePreview({
+                      tabId: `secondary-handoff:${handoffKey}`,
+                      sessionId: targetSessionId,
+                      payload: {
+                        instanceId: preview.instanceId,
+                        resourceViewId: preview.resourceViewId,
+                        scope: preview.scope,
+                        resourceInput: preview.resourceInput,
+                        fileOpenerAuth: preview.fileOpenerAuth,
+                      },
+                    }).catch((err) => {
+                      log.warn('apply claimed secondary window plugin file preview failed', {
+                        sessionId: targetSessionId,
+                        instanceId: preview.instanceId,
+                        resourceViewId: preview.resourceViewId,
+                        err,
+                      });
+                    });
+                  }
+                },
                 revealCurrentSessionSidebar: (targetSessionId) => {
                   writeCollapsedFor(targetSessionId, false);
                   setIsRightSidebarCollapsed(false);
@@ -1042,6 +1079,29 @@ export function MainLayout() {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onTabHandoff((handoff) => {
       for (const snapshot of handoff.snapshots) importTabSnapshot(snapshot);
+      for (const preview of handoff.pluginFilePreviews ?? []) {
+        const handoffKey =
+          preview.scope === 'task' && preview.sessionId
+            ? taskPluginResourceKey(preview.sessionId, preview.instanceId, preview.resourceViewId)
+            : globalPluginResourceKey(preview.instanceId, preview.resourceViewId);
+        void applyPoppedOutPluginFilePreview({
+          tabId: `rsb-handoff:${handoffKey}`,
+          sessionId: preview.scope === 'task' ? preview.sessionId : null,
+          payload: {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            scope: preview.scope,
+            resourceInput: preview.resourceInput,
+            fileOpenerAuth: preview.fileOpenerAuth,
+          },
+        }).catch((err) => {
+          applicationMenuLog.warn('apply merged sidebar plugin file preview failed', {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            err,
+          });
+        });
+      }
     });
   }, []);
 
@@ -1176,6 +1236,25 @@ export function MainLayout() {
         isDetached: rsbDetachedRef.current,
         getTabSnapshot,
         getSessionTabs: (sessionId) => getBucket(sessionId).tabs,
+        getSessionPluginFilePreviews: (sessionId) => {
+          const bucket = getBucket(sessionId);
+          const liveKeys = new Set<string>();
+          let activeTabKey: string | null = null;
+          for (const tab of bucket.tabs) {
+            if (tab.kind !== 'plugin-task') continue;
+            const state = tab.state as PluginTaskTabState | null;
+            if (!state?.instanceId || !state?.resourceViewId) continue;
+            const key = taskPluginResourceKey(sessionId, state.instanceId, state.resourceViewId);
+            liveKeys.add(key);
+            if (bucket.activeTabId && tab.id === bucket.activeTabId) activeTabKey = key;
+          }
+          return listEphemeralPluginFilePreviewHandoffs({
+            sessionId,
+            activeSessionId: sessionId,
+            activeTabKey,
+            ...(liveKeys.size > 0 ? { liveKeys } : {}),
+          });
+        },
         releaseBrowserWebview: (tabId) => browserWebviewPool.release(tabId),
         markTerminalPtyDetached: markPtyDetached,
         ensurePersistedExpanded: (sessionId) => writeCollapsedFor(sessionId, false),
@@ -1186,6 +1265,18 @@ export function MainLayout() {
         sendHandoff: (handoff) => {
           void window.electronAPI?.maker
             ?.handoffSecondaryWindowRightSidebar?.(handoff)
+            .then((accepted) => {
+              if (!accepted || !handoff.pluginFilePreviews?.length) return;
+              for (const preview of handoff.pluginFilePreviews) {
+                clearEphemeralPluginResourceInput(
+                  taskPluginResourceKey(
+                    handoff.sessionId,
+                    preview.instanceId,
+                    preview.resourceViewId,
+                  ),
+                );
+              }
+            })
             .catch((err) => {
               log.warn('handoff right sidebar to secondary window failed', {
                 sessionId: handoff.sessionId,
@@ -1201,16 +1292,49 @@ export function MainLayout() {
     if (!isSecondaryWindow()) return;
     const onHandoff = window.electronAPI?.maker?.onSecondaryWindowRightSidebarHandoff;
     if (!onHandoff) return;
-    return onHandoff((payload) => {
+    const previewAbort = new AbortController();
+    const off = onHandoff((payload) => {
       applySecondaryWindowRightSidebarHandoff(
         payload.sessionId,
         {
           reveal: payload.reveal,
           snapshot: payload.snapshot ?? null,
+          ...(payload.pluginFilePreviews && payload.pluginFilePreviews.length > 0
+            ? { pluginFilePreviews: payload.pluginFilePreviews }
+            : {}),
         },
         {
           currentSessionId: rightSidebarSessionIdRef.current,
           importTabSnapshot,
+          applyPluginFilePreviews: (targetSessionId, previews) => {
+            for (const preview of previews) {
+              if (preview.scope !== 'task' || preview.sessionId !== targetSessionId) continue;
+              const handoffKey = taskPluginResourceKey(
+                targetSessionId,
+                preview.instanceId,
+                preview.resourceViewId,
+              );
+              void applyPoppedOutPluginFilePreview({
+                tabId: `secondary-handoff:${handoffKey}`,
+                sessionId: targetSessionId,
+                payload: {
+                  instanceId: preview.instanceId,
+                  resourceViewId: preview.resourceViewId,
+                  scope: preview.scope,
+                  resourceInput: preview.resourceInput,
+                  fileOpenerAuth: preview.fileOpenerAuth,
+                },
+                signal: previewAbort.signal,
+              }).catch((err) => {
+                log.warn('apply secondary window plugin file preview handoff failed', {
+                  sessionId: targetSessionId,
+                  instanceId: preview.instanceId,
+                  resourceViewId: preview.resourceViewId,
+                  err,
+                });
+              });
+            }
+          },
           revealCurrentSessionSidebar: (targetSessionId) => {
             writeCollapsedFor(targetSessionId, false);
             setIsRightSidebarCollapsed(false);
@@ -1221,6 +1345,10 @@ export function MainLayout() {
         },
       );
     });
+    return () => {
+      previewAbort.abort();
+      off();
+    };
   }, []);
 
   useEffect(() => {
@@ -1292,11 +1420,35 @@ export function MainLayout() {
     };
     const globalTab = findGlobalTab(tabId);
     if (globalTab) {
-      const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
+      const globalState = globalTab.state as PluginViewTabState | null;
+      const instanceId = globalState?.instanceId;
+      const pluginFilePreview =
+        instanceId && globalState?.resourceViewId
+          ? readEphemeralPluginFilePreviewPayload({
+              sessionId: null,
+              instanceId,
+              resourceViewId: globalState.resourceViewId,
+            })
+          : null;
       void api
-        .open({ tabId, sessionId: null, context, handoff: null, ...target })
+        .open({
+          tabId,
+          sessionId: null,
+          context,
+          handoff: null,
+          ...(pluginFilePreview ? { pluginFilePreview } : {}),
+          ...target,
+        })
         .then(() => {
           if (instanceId) rememberPluginWindowPlacement(instanceId, true);
+          if (pluginFilePreview) {
+            clearEphemeralPluginResourceInput(
+              globalPluginResourceKey(
+                pluginFilePreview.instanceId,
+                pluginFilePreview.resourceViewId,
+              ),
+            );
+          }
         })
         .catch((err) => {
           applicationMenuLog.warn('pop out global sidebar tab failed', { tabId, err });
@@ -1308,6 +1460,16 @@ export function MainLayout() {
     const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
     if (!tab) return;
     const topicKey = topicKeyForTab(tab, sessionId);
+    const taskState =
+      tab.kind === 'plugin-task' ? (tab.state as PluginTaskTabState | null) : null;
+    const pluginFilePreview =
+      taskState?.instanceId && taskState?.resourceViewId
+        ? readEphemeralPluginFilePreviewPayload({
+            sessionId,
+            instanceId: taskState.instanceId,
+            resourceViewId: taskState.resourceViewId,
+          })
+        : null;
     void api
       .open({
         tabId,
@@ -1315,11 +1477,21 @@ export function MainLayout() {
         context,
         handoff: getTabSnapshot(sessionId),
         ...(topicKey ? { topicKey } : {}),
+        ...(pluginFilePreview ? { pluginFilePreview } : {}),
         ...target,
       })
       .then(() => {
         if (tab.kind === 'web-browser') browserWebviewPool.release(tabId);
         if (tab.kind === 'terminal') markPtyDetached(tabId);
+        if (pluginFilePreview) {
+          clearEphemeralPluginResourceInput(
+            taskPluginResourceKey(
+              sessionId,
+              pluginFilePreview.instanceId,
+              pluginFilePreview.resourceViewId,
+            ),
+          );
+        }
       })
       .catch((err) => {
         applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
@@ -1353,7 +1525,7 @@ export function MainLayout() {
     if (isSecondaryWindow()) return;
     const api = window.electronAPI.sidebarTabWindow;
     if (!api?.onTabReturned) return;
-    return api.onTabReturned(({ sessionId, tabId, snapshot, reason }) => {
+    return api.onTabReturned(({ sessionId, tabId, snapshot, reason, pluginFilePreview }) => {
       if (reason === 'closed') {
         if (sessionId !== null) removeTabLocally(sessionId, tabId);
         return;
@@ -1361,8 +1533,26 @@ export function MainLayout() {
       if (sessionId === null) {
         const globalTab = findGlobalTab(tabId);
         if (globalTab) {
+          const globalState = globalTab.state as PluginViewTabState | null;
+          if (
+            pluginFilePreview &&
+            pluginFilePreview.scope === 'global' &&
+            globalState?.instanceId === pluginFilePreview.instanceId &&
+            globalState?.resourceViewId === pluginFilePreview.resourceViewId
+          ) {
+            void applyPoppedOutPluginFilePreview({
+              tabId,
+              sessionId: null,
+              payload: pluginFilePreview,
+            }).catch((err) => {
+              applicationMenuLog.warn('apply returned global plugin file preview failed', {
+                tabId,
+                err,
+              });
+            });
+          }
           setActiveGlobalTabId(tabId);
-          const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
+          const instanceId = globalState?.instanceId;
           if (instanceId && reason === 'merge') rememberPluginWindowPlacement(instanceId, false);
         }
         if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
@@ -1380,6 +1570,29 @@ export function MainLayout() {
           applicationMenuLog.warn('refresh returned sidebar tab failed', { sessionId, tabId, err });
         })
         .then(() => {
+          const returnedTab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
+          const taskState =
+            returnedTab?.kind === 'plugin-task'
+              ? (returnedTab.state as PluginTaskTabState | null)
+              : null;
+          if (
+            pluginFilePreview &&
+            pluginFilePreview.scope === 'task' &&
+            taskState?.instanceId === pluginFilePreview.instanceId &&
+            taskState?.resourceViewId === pluginFilePreview.resourceViewId
+          ) {
+            void applyPoppedOutPluginFilePreview({
+              tabId,
+              sessionId,
+              payload: pluginFilePreview,
+            }).catch((err) => {
+              applicationMenuLog.warn('apply returned task plugin file preview failed', {
+                sessionId,
+                tabId,
+                err,
+              });
+            });
+          }
           if (rightSidebarSessionIdRef.current !== sessionId) return;
           void setActiveTab(sessionId, tabId).catch((err) => {
             applicationMenuLog.warn('activate returned sidebar tab failed', {

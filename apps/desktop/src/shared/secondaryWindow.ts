@@ -1,4 +1,7 @@
-import type { RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+import type {
+  RsbWindowPluginFilePreviewHandoff,
+  RsbWindowTabSnapshot,
+} from './rightSidebarWindow.js';
 
 export const SECONDARY_WINDOW_ASSIGN_CHANNEL = 'maker:secondary-window:assign';
 export const SECONDARY_WINDOW_RENDERER_READY_CHANNEL = 'maker:secondary-window:renderer-ready';
@@ -29,9 +32,11 @@ export interface SecondaryWindowRightSidebarHandoffPayload {
   sessionId: string;
   reveal: boolean;
   snapshot?: RsbWindowTabSnapshot | null;
+  pluginFilePreviews?: RsbWindowPluginFilePreviewHandoff[];
 }
 
 export interface SecondaryWindowRightSidebarClaimResult {
   reveal: boolean;
   snapshot: RsbWindowTabSnapshot | null;
+  pluginFilePreviews?: RsbWindowPluginFilePreviewHandoff[];
 }

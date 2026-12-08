@@ -771,6 +771,7 @@ const fanOutGithubPluginReleaseProgress = createIpcFanOut('ghosts:github-release
 const fanOutGhostsChanged = createIpcFanOut('ghosts:changed');
 const fanOutGhostUiPromptsChanged = createIpcFanOut('ghosts:ui-prompts-changed');
 const fanOutGhostWorkdirPrefsChanged = createIpcFanOut('ghosts:workdir-prefs-changed');
+const fanOutGhostFileOpenerChanged = createIpcFanOut('ghosts:file-opener-changed');
 const fanOutGhostErrandPrefsChanged = createIpcFanOut('ghosts:errand-prefs-changed');
 const fanOutPluginPublisherProgress = createIpcFanOut('plugin-publisher:progress');
 const fanOutPluginPublisherConfirm = createIpcFanOut('plugin-publisher:confirm');
@@ -1550,6 +1551,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:file-opener:get', id),
     setFileOpener: (id: string, enabled: boolean): Promise<{ declared: boolean; enabled: boolean }> =>
       ipcRenderer.invoke('ghosts:file-opener:set', id, enabled),
+    resolveFileOpenerPreview: (
+      filePath: string,
+      opts?: { hasSessionId?: boolean },
+    ): Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null> =>
+      ipcRenderer.invoke('ghosts:file-opener:resolve-preview', filePath, opts),
+    onFileOpenerChanged: (
+      cb: (
+        payload: import('../shared/ghost').PluginFileOpenerChangedPayload,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) =>
+      fanOutGhostFileOpenerChanged((data, ownerStamp) =>
+        cb(
+          data as import('../shared/ghost').PluginFileOpenerChangedPayload,
+          ownerStamp as import('../shared/dataOwnerPush').DataOwnerPushStamp | undefined,
+        ),
+      ),
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number):
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean> =>
       ipcRenderer.invoke('ghosts:github-release', action, instanceId, assetId),
@@ -2457,7 +2475,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<boolean> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),

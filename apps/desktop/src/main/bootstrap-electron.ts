@@ -1463,6 +1463,7 @@ import {
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
+  resolvePluginFileOpenerSidebarPreview,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -2120,7 +2121,7 @@ function installHostClientMode(): boolean {
         void ghostsSync?.refresh().catch(() => undefined);
       }
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
-        'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
+        'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused', 'ghosts:file-opener-changed',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
         MAKER_PUSH.BOT_GROUP_CHANGED, MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, APP_SETTINGS_CHANGED,
@@ -8443,6 +8444,40 @@ const registerIpcHandlers = () => {
     },
   );
 
+  ipcMain.handle(
+    'ghosts:file-opener:resolve-preview',
+    async (
+      event: Electron.IpcMainInvokeEvent,
+      filePathOrUrl: unknown,
+      opts?: unknown,
+    ) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof filePathOrUrl !== 'string' || filePathOrUrl.length === 0) return null;
+      const hasSessionId =
+        Boolean(opts && typeof opts === 'object' && (opts as { hasSessionId?: unknown }).hasSessionId === true);
+      const ownerAtStart = getActiveDataOwnerPushStamp();
+      const requestIsCurrent = () => {
+        if (isAppSessionBoundaryPending()) return false;
+        const current = getActiveDataOwnerPushStamp();
+        return (
+          current.dataOwnerId === ownerAtStart.dataOwnerId &&
+          current.ownerGeneration === ownerAtStart.ownerGeneration
+        );
+      };
+      return resolvePluginFileOpenerSidebarPreview(filePathOrUrl, hasSessionId, {
+        isRequestCurrent: requestIsCurrent,
+        resolveTarget: resolveShellOpenPathTarget,
+        isPathAllowed,
+        resolveLocalOriginal: (input, target) =>
+          resolveLocalOriginalForPluginOpen(
+            input,
+            target,
+            [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()],
+            isPathAllowed,
+          ),
+      });
+    },
+  );
   {
     const appIconCache = new Map<string, string | null>();
     const getAppIcon = async (exePath: string): Promise<string | null> => {

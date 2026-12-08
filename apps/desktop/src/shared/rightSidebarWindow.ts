@@ -10,6 +10,14 @@ export interface RsbPluginPreview {
   ownerStamp: DataOwnerPushStamp;
 }
 
+export interface RsbPluginFileOpenerAuth {
+  filePath: string;
+  workingDir?: string;
+  ownerStamp: DataOwnerPushStamp;
+  approvalToken: string;
+  prefRevision?: number;
+  prefEpoch?: string;
+}
 export interface RsbWindowState {
   detached: boolean;
   lastOpen: boolean;
@@ -28,7 +36,13 @@ export interface RsbWindowContext {
 }
 
 export type RsbWindowCommand =
-  | { type: 'open-plugin-view'; instanceId: string; resourceViewId: string; resourceInput?: Record<string, unknown> }
+  | {
+      type: 'open-plugin-view';
+      instanceId: string;
+      resourceViewId: string;
+      resourceInput?: Record<string, unknown>;
+      fileOpenerAuth?: RsbPluginFileOpenerAuth;
+    }
   | {
       type: 'open-plugin-task';
       sessionId: string;
@@ -36,6 +50,7 @@ export type RsbWindowCommand =
       resourceViewId?: string;
       resourceInput?: Record<string, unknown>;
       resourceWorkingDir?: string;
+      fileOpenerAuth?: RsbPluginFileOpenerAuth;
       usageActivation?: PluginViewUsageActivation;
       userInitiated?: boolean;
     }
@@ -106,8 +121,18 @@ export interface RsbWindowTabSnapshot {
   persistable: boolean;
 }
 
+export interface RsbWindowPluginFilePreviewHandoff {
+  sessionId: string | null;
+  instanceId: string;
+  resourceViewId: string;
+  scope: 'global' | 'task';
+  resourceInput: Record<string, unknown>;
+  fileOpenerAuth: RsbPluginFileOpenerAuth;
+}
+
 export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
+  pluginFilePreviews?: RsbWindowPluginFilePreviewHandoff[];
 }
 
 export const RSB_WINDOW_RENDERER_READY_CHANNEL = 'rsb-window:renderer-ready';

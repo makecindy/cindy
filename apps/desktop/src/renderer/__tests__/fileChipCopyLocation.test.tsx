@@ -34,6 +34,7 @@ vi.mock('@/lib/chatAttachmentSave', async (importOriginal) => ({
 }));
 vi.mock('@/lib/filePreview', () => ({
   shouldOpenTextLightboxForOrigin: mocks.shouldOpenTextLightbox,
+  tryOpenSharedPluginFilePreview: vi.fn(async () => 'fallback'),
 }));
 vi.mock('@/components/chat/ChatSessionFileContext', () => ({
   useChatSessionFile: () => mocks.context,

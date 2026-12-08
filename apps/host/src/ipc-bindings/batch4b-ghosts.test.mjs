@@ -55,6 +55,9 @@ function makeGhost(overrides = {}) {
     uiCapabilityApproved: overrides.uiCapabilityApproved ?? false,
     approvedControlPoints: overrides.approvedControlPoints ?? ['will-start-task'],
     approvedFileOpenerExtensions: overrides.approvedFileOpenerExtensions ?? ['.pdf'],
+    ...(overrides.approvedFileOpenerView !== undefined
+      ? { approvedFileOpenerView: overrides.approvedFileOpenerView }
+      : {}),
     manifest: {
       schemaVersion: 3,
       id: overrides.id ?? 'helper',
@@ -109,6 +112,9 @@ function createFixture(t, options = {}) {
 
   const ghost = makeGhost({
     dir: pluginDir,
+    ...(options.approvedFileOpenerView !== undefined
+      ? { approvedFileOpenerView: options.approvedFileOpenerView }
+      : {}),
     manifest: {
       readme: { en: 'README.md' },
       tools: [{ name: 'ping', description: 'Ping tool' }],
@@ -229,6 +235,7 @@ function createFixture(t, options = {}) {
     getOwnerId: () => ownerId,
     getProvisionIdentity: () => ({ userId: ownerId, email: `${ownerId}@example.com` }),
     getBuiltinGhostsDir: () => builtinDir,
+    getProfileDir: () => profileDir,
     getAuxiliaryModelLabel: () => 'Aux Mini',
     assertWritable,
     isOwnerCurrent: (ingress) => {
@@ -915,4 +922,60 @@ test('card height SQL executes with its original owner and profile admission', a
       sqlite.close();
     }
   }
+});
+
+test('ghosts:file-opener:resolve-preview validates local files, honors user toggle, and excludes cache roots', async (t) => {
+  const fx = createFixture(t, {
+    approvedFileOpenerView: 'viewer',
+    manifest: {
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' },
+      fileOpener: { extensions: ['.pdf'], view: 'viewer' },
+      mcpApps: {
+        ui: { resources: [{ uri: 'ui://helper/viewer', file: 'viewer.html' }], tools: {} },
+        host: { views: [{ id: 'viewer', title: 'PDF Viewer', resourceUri: 'ui://helper/viewer', scope: 'task' }] },
+      },
+    },
+  });
+  const docDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-file-opener-doc-'));
+  t.after(() => fs.rmSync(docDir, { recursive: true, force: true }));
+  const localPdf = path.join(docDir, 'report.pdf');
+  fs.writeFileSync(localPdf, '%PDF-1.4\n');
+  const realLocalPdf = fs.realpathSync(localPdf);
+
+  const ok = await fx.invoke('ghosts:file-opener:resolve-preview', [localPdf, { hasSessionId: true }]);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.result.filePath, realLocalPdf);
+  assert.deepEqual(ok.body.result.ownerStamp, getActiveDataOwnerPushStamp());
+  assert.equal(ok.body.result.candidates.length, 1);
+  assert.equal(ok.body.result.candidates[0].instanceId, 'helper');
+  assert.equal(ok.body.result.candidates[0].viewId, 'viewer');
+  assert.equal(ok.body.result.candidates[0].scope, 'task');
+
+  const noSession = await fx.invoke('ghosts:file-opener:resolve-preview', [localPdf, { hasSessionId: false }]);
+  assert.equal(noSession.status, 200);
+  assert.equal(noSession.body.result, null);
+
+  const cacheDir = path.join(fx.profileDir, 'remote-file-cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const cachedPdf = path.join(cacheDir, 'remote.pdf');
+  fs.writeFileSync(cachedPdf, '%PDF-1.4\n');
+  const cachedRes = await fx.invoke('ghosts:file-opener:resolve-preview', [cachedPdf, { hasSessionId: true }]);
+  assert.equal(cachedRes.status, 200);
+  assert.equal(cachedRes.body.result, null);
+
+  const off = await fx.invoke('ghosts:file-opener:set', ['helper', false]);
+  assert.equal(off.status, 200);
+  assert.ok(
+    fx.pushes.some(
+      (p) =>
+        p.channel === 'ghosts:file-opener-changed' &&
+        p.payload.instanceId === 'helper' &&
+        p.payload.enabled === false &&
+        typeof p.payload.revision === 'number' &&
+        p.payload.revision > 0,
+    ),
+  );
+  const afterOff = await fx.invoke('ghosts:file-opener:resolve-preview', [localPdf, { hasSessionId: true }]);
+  assert.equal(afterOff.status, 200);
+  assert.equal(afterOff.body.result, null);
 });

@@ -473,8 +473,18 @@ import { readRefImagesWithinBudget } from './refImageBudget.js';
 import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from './repoRoot.js';
 import { takePendingCindyInstall } from './openFileInstall.js';
 import { GhostRuntime } from './runtime/GhostRuntime.js';
-import { GhostFileOpenerSlot, type GhostFileOpenOutcome } from './fileOpenerSlot.js';
-import { isPluginFileOpenerEnabled, setPluginFileOpenerEnabled } from './fileOpenerPrefs.js';
+import {
+  GhostFileOpenerSlot,
+  resolvePluginSidebarFilePreview,
+  type GhostFileOpenOutcome,
+  type PluginSidebarFilePreviewDeps,
+} from './fileOpenerSlot.js';
+import {
+  getPluginFileOpenerEpoch,
+  getPluginFileOpenerRevision,
+  isPluginFileOpenerEnabled,
+  setPluginFileOpenerEnabled,
+} from './fileOpenerPrefs.js';
 import {
   electronSandboxAdapter,
   ensureGhostProtocolRegistered,
@@ -1549,6 +1559,24 @@ export function openFileWithPluginFileOpener(
   return getGhostFileOpenerSlot().open(filePath, requestIsCurrent);
 }
 
+export function resolvePluginFileOpenerSidebarPreview(
+  filePathOrUrl: string,
+  hasSessionId: boolean,
+  guards: Pick<
+    PluginSidebarFilePreviewDeps,
+    'isRequestCurrent' | 'resolveTarget' | 'isPathAllowed' | 'resolveLocalOriginal'
+  >,
+) {
+  return resolvePluginSidebarFilePreview(filePathOrUrl, hasSessionId, {
+    listGhosts: availableGhosts,
+    instanceId: installedGhostStoragePart,
+    isEnabledByUser: isPluginFileOpenerEnabled,
+    prefRevision: getPluginFileOpenerRevision,
+    prefEpoch: getPluginFileOpenerEpoch,
+    ownerStamp: getActiveDataOwnerPushStamp,
+    ...guards,
+  });
+}
 export async function listInstalledGhostsAsync(): Promise<InstalledGhost[]> {
   return listInstalledGhostsForOwner(ghostOwnerScope, getGhostManager);
 }
@@ -10852,7 +10880,13 @@ export function registerGhostIpc(
     try {
       const ghost = findGhostForInstanceId(ghostId);
       if (!ghost?.approvedFileOpenerExtensions?.length) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
-      setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+      const instanceId = installedGhostStoragePart(ghost);
+      const revision = setPluginFileOpenerEnabled(instanceId, enabled);
+      broadcastGhostWindowPush(
+        'ghosts:file-opener-changed',
+        { instanceId, enabled, revision, epoch: getPluginFileOpenerEpoch() },
+        getGhostOwnerPushStamp(),
+      );
       return { declared: true, enabled };
     } finally {
       release();

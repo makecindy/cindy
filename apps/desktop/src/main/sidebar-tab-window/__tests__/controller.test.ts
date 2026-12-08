@@ -310,6 +310,49 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it('forwards ephemeral pluginFilePreview on focus (live and pendingOpen) and returns false when unreachable', () => {
+    const h = makeHarness();
+    const pluginFilePreview = {
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/report.docx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+      },
+    };
+    expect(h.controller.focus('missing-tab', { userInitiated: true, pluginFilePreview })).toBe(false);
+
+    h.controller.open(request('tab-plugin', 's1'));
+    const win = h.created[0];
+    expect(h.controller.focus('tab-plugin', { userInitiated: true, pluginFilePreview })).toBe(true);
+    h.controller.markRendererReady(h.wc(win));
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: {
+        revealTabId: 'tab-plugin',
+        revealPluginFilePreview: pluginFilePreview,
+      },
+    });
+
+    h.controller.markPresentationReady(h.wc(win));
+    const nextPreview = {
+      ...pluginFilePreview,
+      resourceInput: { path: 'docs/next.docx', filePath: '/repo/docs/next.docx' },
+      fileOpenerAuth: { ...pluginFilePreview.fileOpenerAuth, filePath: '/repo/docs/next.docx' },
+    };
+    expect(h.controller.focus('tab-plugin', { userInitiated: true, pluginFilePreview: nextPreview })).toBe(true);
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: {
+        revealTabId: 'tab-plugin',
+        revealPluginFilePreview: nextPreview,
+      },
+    });
+  });
+
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));
@@ -839,5 +882,105 @@ describe('SidebarTabWindowsController', () => {
     winS1.close = vi.fn();
     h.controller.mergeBack(h.wc(winS1), 'tab-s1-a', null);
     expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([]);
+  });
+
+  it('forwards pluginFilePreview across initial cold/warm/move-in pop-out and merge-back', () => {
+    const taskPreview = {
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/spec.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:v1',
+      },
+    };
+    const globalPreview = {
+      instanceId: 'sim',
+      resourceViewId: 'viewer',
+      scope: 'global' as const,
+      resourceInput: { path: '/repo/docs/deck.pptx', filePath: '/repo/docs/deck.pptx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/deck.pptx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:v1',
+      },
+    };
+
+    const cold = makeHarness();
+    expect(cold.controller.open({ ...request('tab-cold', 's1'), pluginFilePreview: taskPreview })).toBe(true);
+    const coldWin = cold.created[0];
+    cold.controller.markRendererReady(cold.wc(coldWin));
+    expect(cold.sends).toContainEqual({
+      winId: coldWin.webContents.id,
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: expect.objectContaining({
+        revealTabId: 'tab-cold',
+        revealPluginFilePreview: taskPreview,
+      }),
+    });
+
+    const coldPull = makeHarness();
+    expect(coldPull.controller.open({ ...request('tab-pull', 's1'), pluginFilePreview: taskPreview })).toBe(true);
+    const pullWin = coldPull.created[0];
+    expect(coldPull.controller.getAssignment(coldPull.wc(pullWin))).toEqual(
+      expect.objectContaining({
+        revealTabId: 'tab-pull',
+        revealPluginFilePreview: taskPreview,
+      }),
+    );
+
+    const warm = makeHarness();
+    warm.controller.prewarm();
+    const spareWin = warm.created[0];
+    warm.controller.markRendererReady(warm.wc(spareWin));
+    expect(warm.controller.open({ ...request('tab-warm', 's1'), pluginFilePreview: taskPreview })).toBe(true);
+    expect(warm.sends).toContainEqual({
+      winId: spareWin.webContents.id,
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: expect.objectContaining({
+        revealTabId: 'tab-warm',
+        revealPluginFilePreview: taskPreview,
+      }),
+    });
+
+    warm.controller.markPresentationReady(warm.wc(spareWin));
+    warm.sends.length = 0;
+    expect(
+      warm.controller.open({
+        ...request('g_sim_view_viewer', null),
+        targetWindowId: 'w1',
+        pluginFilePreview: globalPreview,
+      }),
+    ).toBe(true);
+    expect(warm.sends).toContainEqual({
+      winId: spareWin.webContents.id,
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: expect.objectContaining({
+        revealTabId: 'g_sim_view_viewer',
+        revealPluginFilePreview: globalPreview,
+      }),
+    });
+
+    warm.returned.length = 0;
+    warm.controller.mergeBack(warm.wc(spareWin), 'tab-warm', null, taskPreview);
+    expect(warm.returned[0]).toEqual({
+      sessionId: 's1',
+      tabId: 'tab-warm',
+      snapshot: null,
+      reason: 'merge',
+      pluginFilePreview: taskPreview,
+    });
+
+    warm.returned.length = 0;
+    warm.controller.mergeBack(warm.wc(spareWin), 'g_sim_view_viewer', null, taskPreview);
+    expect(warm.returned[0]).toEqual({
+      sessionId: null,
+      tabId: 'g_sim_view_viewer',
+      snapshot: null,
+      reason: 'merge',
+    });
   });
 });

@@ -154,6 +154,19 @@ export function confirmedFileOpenerExtensions(
   return shown?.some(item => item.key === 'file-opener') ? declared : [];
 }
 
+export function confirmedFileOpenerView(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): string | undefined {
+  const declared = next.fileOpener?.view;
+  if (!declared) return undefined;
+  if (decision.mode === 'exempt') return declared;
+  if (decision.mode !== 'confirmed') return undefined;
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'file-opener') ? declared : undefined;
+}
 export function confirmedAutoTools(
   decision: GhostInstallConsentDecision,
   installed: InstalledGhost | null | undefined,
@@ -382,6 +395,7 @@ export function verifyGhostPackageApproval(
     approvedByokModelRelay: confirmedByokModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
+    approvedFileOpenerView: confirmedFileOpenerView(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
     checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),

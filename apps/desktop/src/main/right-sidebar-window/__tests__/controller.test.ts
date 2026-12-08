@@ -647,6 +647,44 @@ describe('setDetached', () => {
     expect(h.sendTargets[handoffIndex]).toBe(h.mainWin.webContents.id);
     expect(win.destroy).toHaveBeenCalledOnce();
   });
+
+  it('delivers pluginFilePreviews to the attached host even when snapshots are empty', () => {
+    const h = makeHarness({ detached: true });
+    h.controller.prewarm();
+    const win = h.windows[0];
+    markReady(h.controller, win);
+    h.controller.setContext(ctx);
+    h.controller.open({ userInitiated: false });
+
+    const handoff = {
+      snapshots: [],
+      pluginFilePreviews: [
+        {
+          sessionId: 's1',
+          instanceId: 'sim',
+          resourceViewId: 'board',
+          scope: 'task' as const,
+          resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+          fileOpenerAuth: {
+            filePath: '/repo/docs/spec.docx',
+            workingDir: '/repo',
+            ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+            approvalToken: 'approved:v1',
+          },
+        },
+      ],
+    };
+    h.controller.setDetached(false, handoff);
+
+    const handoffIndex = h.sends.findIndex((entry) => entry.channel === 'handoff-channel');
+    expect(handoffIndex).toBeGreaterThanOrEqual(0);
+    expect(h.sends[handoffIndex]).toEqual({
+      channel: 'handoff-channel',
+      payload: handoff,
+    });
+    expect(h.sendTargets[handoffIndex]).toBe(h.mainWin.webContents.id);
+    expect(win.destroy).toHaveBeenCalledOnce();
+  });
 });
 
 describe('closed event', () => {

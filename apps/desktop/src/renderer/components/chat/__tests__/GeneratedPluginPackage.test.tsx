@@ -92,7 +92,7 @@ it.each(['existing', 'sidebar', 'window', 'page', 'existing-panel', 'new-panel',
     const resolve = vi.spyOn(placement, 'resolvePluginOpenTarget').mockReturnValue(target === 'sidebar' || target === 'window' ? target : 'page');
     const sidebar = vi.spyOn(placement, 'openPluginInSidebar').mockResolvedValue();
     const popout = vi.spyOn(placement, 'openPluginInWindow').mockImplementation(() => {});
-    const taskOpen = vi.spyOn(taskTabs, 'openPluginTaskTab').mockResolvedValue();
+    const taskOpen = vi.spyOn(taskTabs, 'openPluginTaskTab').mockResolvedValue(true);
     const container = document.createElement('div');
     const root = createRoot(container);
     try {
