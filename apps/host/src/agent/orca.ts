@@ -989,8 +989,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     async startTeam(id: string, mode?: typeof permissionMode) {
       const assertCurrent = captureAuthority();
-      await alignWorkerPermissionMode();
-      assertCurrent();
       if (closingTeams.has(id)) throwIpcError('PRECONDITION_FAILED', 'Collaboration is ending');
       const scope = pendingTeamStarts.get(id) ?? { count: 0 };
       pendingTeamStarts.set(id, scope);
@@ -1003,6 +1001,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const approval = { confirmedUpgrade: false };
       let confirmationUnavailable = false;
       try {
+        await alignWorkerPermissionMode();
+        assertStartCurrent();
         await admitLead(id, assertStartCurrent);
         const result = await startOrcaTeamWithPermissionGate({ leadSessionId: id, workerPermissionMode: mode }, {
           getCurrentWorkerPermissionMode: currentWorkerPermissionMode,

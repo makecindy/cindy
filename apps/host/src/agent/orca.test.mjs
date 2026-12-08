@@ -53,6 +53,7 @@ import { createHostService } from '../service.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
 import { createHostOrcaMcp } from './orca-mcp.ts';
@@ -1105,8 +1106,10 @@ test('controllers share the authoritative Orca team, permission decisions and pe
 
     const loaded = await attempt('loaded');
     assert.deepEqual(workerModes(), []);
-    loaded.gate.resolve();
-    const [worker, started, enabled] = await Promise.all(loaded.requests);
+    const [worker, started, enabled] = await Promise.all([
+      ...loaded.requests,
+      assertTeamStartCancelledDuringPermissionReload(runtime.orca, failed.leads[0], loaded.gate.resolve),
+    ]);
     assert.equal(worker.ok, true, JSON.stringify(worker));
     assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
     assert.equal(enabled.ok, true, JSON.stringify(enabled));
