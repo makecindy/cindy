@@ -376,6 +376,7 @@
 | `device-link:plugin-settings:close` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:plugin-settings:open` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:rejoin` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
+| `device-link:remote-control-consent:answer` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/remoteControlConsentPrompt.ts` |
 | `device-link:rename-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:replace-device-identity` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-link:restore` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
