@@ -8,6 +8,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread, subscribeRemoteResourceCache, remoteResourceCacheRevision } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMemberLinks } from './botGroupRemote';
 import { CompanionListRow } from './CompanionListRow';
@@ -44,7 +45,7 @@ export function BotGroupListRow({ row, online, last = false, onPress }: {
       .filter(Boolean).join(', ')}
     avatar={<View>
       <View style={offline ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
-      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} />
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }} />
       </View>
       <TeammateStatusDot status={status} />
     </View>}

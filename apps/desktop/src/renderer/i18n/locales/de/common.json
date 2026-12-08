@@ -14362,6 +14362,9 @@
           "myProfile": "Mein Profil in dieser Gruppe",
           "groupAvatar": "Gruppenavatar ändern",
           "groupAvatarHint": "Nur in dieser Gruppe sichtbar. Dein Konto und andere Gruppen bleiben unverändert. Setze den Avatar zurück, um deinen Kontoavatar zu verwenden.",
+          "groupPicture": "Gruppenbild",
+          "changeGroupPicture": "Gruppenbild ändern",
+          "groupPictureHint": "Alle in dieser Gruppe sehen es. Setze es zurück, um die Avatare der Mitglieder anzuzeigen.",
           "editProfile": "Name und Foto bearbeiten",
           "nickname": "Mein Name in dieser Gruppe",
           "nicknameHint": "Nur hier sichtbar. Leer lassen, um deinen Profilnamen zu verwenden.",
@@ -20055,6 +20058,7 @@
       "taskInfo": {
         "harness": "Harness-Symbol",
         "project": "Projektsymbol",
+        "projectPinnedHint": "In Angeheftet immer sichtbar",
         "projectName": "Projektname",
         "automation": "Automatisierungssymbol",
         "teammate": "Avatar des Freundes",
@@ -21099,6 +21103,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unbekannt",
     "off": "Aus",
     "minimal": "Minimal",
     "low": "Niedrig",
@@ -26463,6 +26468,7 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Verbleibendes Kontingent aktualisieren",
     "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",
     "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",

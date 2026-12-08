@@ -14492,6 +14492,9 @@
           "myProfile": "Mi perfil en este grupo",
           "groupAvatar": "Cambiar avatar del grupo",
           "groupAvatarHint": "Solo se muestra en este grupo. Tu cuenta y los demás grupos no cambian. Restablécelo para usar el avatar de tu cuenta.",
+          "groupPicture": "Foto del grupo",
+          "changeGroupPicture": "Cambiar foto del grupo",
+          "groupPictureHint": "Todos los miembros del grupo la ven. Restablécela para mostrar los avatares de los miembros.",
           "editProfile": "Editar nombre y foto",
           "nickname": "Mi nombre en este grupo",
           "nicknameHint": "Solo se muestra aquí. Déjalo vacío para usar el nombre de tu perfil.",
@@ -20263,6 +20266,7 @@
       "taskInfo": {
         "harness": "Icono del harness",
         "project": "Icono del proyecto",
+        "projectPinnedHint": "Siempre visible en Fijados",
         "projectName": "Nombre del proyecto",
         "automation": "Icono de automatización",
         "teammate": "Avatar del amigo",
@@ -21345,6 +21349,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconocido",
     "off": "Desactivado",
     "minimal": "Mínimo",
     "low": "Bajo",
@@ -26769,6 +26774,7 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Actualizar la cuota restante",
     "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",
     "pluginLoginBusy": "Ya hay un inicio de sesión en curso. Espera a que termine.",

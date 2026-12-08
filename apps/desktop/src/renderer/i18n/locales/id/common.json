@@ -14360,6 +14360,9 @@
           "myProfile": "Profilku di grup ini",
           "groupAvatar": "Ubah avatar grup",
           "groupAvatarHint": "Hanya tampil di grup ini. Akun dan grup lain tidak terpengaruh. Setelah dipulihkan ke (Default), avatar akun akan dipakai.",
+          "groupPicture": "Foto grup",
+          "changeGroupPicture": "Ubah foto grup",
+          "groupPictureHint": "Terlihat oleh semua anggota grup. Setelah dipulihkan, avatar anggota akan ditampilkan.",
           "editProfile": "Ubah nama panggilan dan avatar",
           "nickname": "Nama panggilanku di grup ini",
           "nicknameHint": "Hanya tampil di grup ini; biarkan kosong untuk memakai nama profil.",
@@ -20038,6 +20041,7 @@
       "taskInfo": {
         "harness": "Ikon Harness",
         "project": "Ikon proyek",
+        "projectPinnedHint": "Selalu tampil di Sematan",
         "projectName": "Nama proyek",
         "automation": "Ikon otomatisasi",
         "teammate": "Foto profil Rekan",
@@ -21063,6 +21067,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Tidak diketahui",
     "off": "Nonaktif",
     "minimal": "Minimal",
     "low": "Rendah",
@@ -26426,6 +26431,7 @@
     "refresh": "Segarkan kuota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Perbarui sisa kuota",
     "managementUnavailable": "Akun langganan tidak dapat dikelola di jendela ini.",
     "pluginLoginTimeout": "Waktu untuk masuk habis. Coba masuk lagi.",
     "pluginLoginBusy": "Proses masuk sedang berlangsung. Tunggu sampai selesai.",
