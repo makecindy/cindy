@@ -1911,6 +1911,41 @@ describe('db worker tx handlers', () => {
   );
 
   it.each([false, true])(
+    'generic archive keeps an active cross-computer Worker proxy for archive_worker (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(
+        async (client) => {
+          for (const id of ['lead', 'ordinary']) await seedSession(client, id);
+          for (const id of ['remote-proxy', 'local-worker']) await seedSession(client, id, { orcaRole: 'worker' });
+          await client.exec("INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES ('team', 'lead', 'active', 1, 1)");
+          await client.exec(`INSERT INTO orca_workers (id, team_id, session_id, label, execution_device_id, remote_session_id, created_at, updated_at)
+            VALUES ('remote', 'team', 'remote-proxy', 'remote', 'device-b', 'remote-task', 1, 1),
+                   ('local', 'team', 'local-worker', 'local', NULL, NULL, 1, 1)`);
+
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['ordinary', 'remote-proxy'], status: 'archived' }))
+            .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+          await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'remote-proxy', status: 'archived' }))
+            .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+          await expect(client.query("SELECT id, status FROM sessions WHERE id IN ('ordinary', 'remote-proxy') ORDER BY id"))
+            .resolves.toEqual([{ id: 'ordinary', status: 'active' }, { id: 'remote-proxy', status: 'active' }]);
+
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['ordinary', 'local-worker'], status: 'archived' }))
+            .resolves.toHaveLength(2);
+          await client.exec("UPDATE orca_workers SET remote_stop_confirmed_at = 5 WHERE id = 'remote'");
+          await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'remote-proxy', status: 'archived' }))
+            .resolves.toEqual(expect.objectContaining({ status: 'archived' }));
+          await client.exec("UPDATE sessions SET status = 'active' WHERE id = 'remote-proxy'");
+          await client.exec("UPDATE orca_workers SET remote_stop_confirmed_at = NULL WHERE id = 'remote'");
+          await client.exec("UPDATE orca_teams SET status = 'completed' WHERE id = 'team'");
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['remote-proxy'], status: 'archived' }))
+            .resolves.toEqual([expect.objectContaining({ sessionId: 'remote-proxy', status: 'archived' })]);
+        },
+        { useInlineWorker },
+      );
+    },
+  );
+
+  it.each([false, true])(
     'sessions.setTerminalStatus commits the local-close fence atomically (inline=%s)',
     async (useInlineWorker) => {
       await withClient(
