@@ -808,6 +808,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     phase: 'patching' | 'waiting_stop' | 'continuing';
     patchInFlight?: boolean;
     inFlightPatch?: Promise<void>;
+    uncertainContinue?: boolean;
     expectedText?: string;
     knownExecutionIds?: Set<string>;
     inFlightContinue?: Promise<void>;
@@ -3273,6 +3274,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           rerunIfActive: z.boolean().optional(),
         }).strict().parse(input);
         const room = await groupRoom(i.groupId);
+        const rerunKey = `${room}:${i.messageId}:${i.clientId}`;
+        const msgKey = messageEditKey(room, i.messageId);
+        const stopGenAtCheck = {
+          room: roomEditStopGenerations.get(room) ?? 0,
+          message: messageEditStopGenerations.get(msgKey) ?? 0,
+        };
+        const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) !== stopGenAtCheck.room
+          || (messageEditStopGenerations.get(msgKey) ?? 0) !== stopGenAtCheck.message;
         if (!selfId) await ensureRegistered();
         const invalidateMessage = (messageId: string, threadRootId: string | null | undefined, deleted: boolean) => {
           failureSourceCache.delete(`${room}\0${messageId}`);
@@ -3291,8 +3300,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             threadIndexCache.save(room, { ...cachedIndex, entries: nextEntries });
           }
         };
-        const rerunKey = `${room}:${i.messageId}:${i.clientId}`;
-        const msgKey = messageEditKey(room, i.messageId);
         const now = Date.now();
         for (const [key, entry] of pendingEditReruns) {
           if (now - entry.createdAt > 5 * 60_000) pendingEditReruns.delete(key);
@@ -3384,7 +3391,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 const transient = !(continueError instanceof ChatResponseError) || retryableResponse(continueError);
                 if (serverRejectedRetryable) {
                   const retryEntry = pendingEditReruns.get(rerunKey);
-                  if (retryEntry && retryEntry.continueOpId === continueOpId) retryEntry.phase = 'waiting_stop';
+                  if (retryEntry && retryEntry.continueOpId === continueOpId) {
+                    retryEntry.phase = 'waiting_stop';
+                    retryEntry.uncertainContinue = false;
+                  }
+                } else if (transient) {
+                  const retryEntry = pendingEditReruns.get(rerunKey);
+                  if (retryEntry && retryEntry.continueOpId === continueOpId) {
+                    retryEntry.phase = 'waiting_stop';
+                    retryEntry.uncertainContinue = true;
+                  }
                 }
                 if (!waitingStop && !transient) {
                   if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
@@ -3478,14 +3494,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   return { ok: true, revision: currentRevision, unchanged: true };
                 }
               }
-              const resumeStopGen = {
-                room: roomEditStopGenerations.get(room) ?? 0,
-                message: messageEditStopGenerations.get(msgKey) ?? 0,
-              };
+              if (stoppedSinceCheck()) {
+                if (pendingEditReruns.get(rerunKey)?.continueOpId === pending.continueOpId) {
+                  pendingEditReruns.delete(rerunKey);
+                }
+                return { ok: true, revision: currentRevision, unchanged: true };
+              }
               pending.phase = 'waiting_stop';
               if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
               executionCore.checkRoomLeases(room);
-              const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, resumeStopGen);
+              const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, stopGenAtCheck);
               if (pendingEditReruns.get(rerunKey)?.continueOpId === pending.continueOpId) {
                 pendingEditReruns.delete(rerunKey);
               }
@@ -3502,12 +3520,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         }
         if (!built.ok) return { ok: false, errorCode: built.errorCode };
         if (built.unchanged) return { ok: true, revision: currentRevision, unchanged: true };
-        const stopGenAtCheck = {
-          room: roomEditStopGenerations.get(room) ?? 0,
-          message: messageEditStopGenerations.get(msgKey) ?? 0,
-        };
-        const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) !== stopGenAtCheck.room
-          || (messageEditStopGenerations.get(msgKey) ?? 0) !== stopGenAtCheck.message;
         let shouldRerun = false;
         let knownExecutionIds: Set<string> | undefined;
         while (current()) {
@@ -3535,7 +3547,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               && (entry.phase === 'patching' || entry.phase === 'waiting_stop'),
           );
           const hasLiveUnfulfilledPendingRerun = matchingUnfulfilled.some(
-            ([, entry]) => entry.phase === 'waiting_stop' || entry.patchInFlight === true,
+            ([, entry]) => (entry.phase === 'waiting_stop' && entry.uncertainContinue !== true) || entry.patchInFlight === true,
           );
           const readServerExecutions = async () => {
             serverExecutions ??= await api<Execution[]>(`/conversations/${room}/executions`);

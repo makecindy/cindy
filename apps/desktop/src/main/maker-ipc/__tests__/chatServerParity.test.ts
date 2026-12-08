@@ -767,11 +767,13 @@ describe('server group feature parity', () => {
     let patchCount = 0;
     let holdNextPatch: 'before_commit' | 'after_commit' | null = null;
     let releaseHeldPatch: (() => void) | null = null;
-    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | '403' | null = null;
+    let holdNextMessageGet = false;
+    let releaseHeldMessageGet: (() => void) | null = null;
+    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | '403' | 'econnreset' | null = null;
     let releaseHeldContinue: (() => void) | null = null;
+    let firstContinueStarted: (() => void) | null = null;
     let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
-    let firstContinueStarted: (() => void) | null = null;
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === `/conversations/${roomId}/snapshot` && method === 'GET') {
@@ -810,6 +812,13 @@ describe('server group feature parity', () => {
         return { body: [storedMessage] };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        if (holdNextMessageGet) {
+          holdNextMessageGet = false;
+          const snap = storedMessage;
+          return new Promise<{ body: typeof storedMessage }>((resolve) => {
+            releaseHeldMessageGet = () => resolve({ body: snap });
+          }) as unknown as { status?: number; body?: unknown };
+        }
         return { body: storedMessage };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
@@ -861,6 +870,12 @@ describe('server group feature parity', () => {
           }
           if (outcome === '403') {
             return { status: 403, body: { error: { code: 'FORBIDDEN' } } };
+          }
+          if (outcome === 'econnreset') {
+            executionStatus = 'cancelled';
+            firstContinueStarted?.();
+            firstContinueStarted = null;
+            throw new Error('ECONNRESET');
           }
           executionStatus = outcome === 'ok_succeeded' ? 'succeeded' : 'cancelled';
           return new Promise<{ status?: number; body: Record<string, unknown> }>((resolve) => {
@@ -1375,6 +1390,41 @@ describe('server group feature parity', () => {
     });
     expect(retryAfterPreEditSucceeded).toEqual({ ok: true, revision: 41, unchanged: true, rerun: 'restarted' });
     expect(continueOps).toHaveLength(23);
+
+    releaseHeldMessageGet = null;
+    executionId = '90000000-0000-4000-8000-000000000099';
+    executionStatus = 'running';
+    holdNextMessageGet = true;
+    const editDuringInitialGetPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v42 stop during initial get', expectedRevision: 41, clientId: 'edit-stop-initial-get-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldMessageGet).not.toBeNull());
+    const stopDuringInitialGet = await service.stopRound(roomId);
+    expect(stopDuringInitialGet).toEqual({ ok: true });
+    executionStatus = 'running';
+    releaseHeldMessageGet!();
+    const editAfterStopDuringGet = await editDuringInitialGetPromise;
+    expect(editAfterStopDuringGet).toEqual({ ok: true, revision: 42 });
+    expect(continueOps).toHaveLength(23);
+
+    executionId = '90000000-0000-4000-8000-000000000110';
+    executionStatus = 'running';
+    holdNextContinue = 'econnreset';
+    const econnresetStarted = new Promise<void>(resolve => { firstContinueStarted = resolve; });
+    const econnresetEditPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v43 transport failed continue', expectedRevision: 42, clientId: 'edit-econnreset-1',
+    });
+    await econnresetStarted;
+    expect(continueOps).toHaveLength(24);
+    const newerEditDuringEconnresetBackoff = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v44 inherits uncertain continue', expectedRevision: 43, clientId: 'edit-econnreset-2',
+    });
+    expect(newerEditDuringEconnresetBackoff).toEqual({ ok: true, revision: 44, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(25);
+    await vi.advanceTimersByTimeAsync(200);
+    const econnresetEdit = await econnresetEditPromise;
+    expect(econnresetEdit).toEqual({ ok: true, revision: 43, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(25);
   });
 
   it('keeps another message pending edit rerun when manual continue resumes a different source', async () => {
