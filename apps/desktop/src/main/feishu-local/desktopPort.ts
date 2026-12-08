@@ -13,6 +13,7 @@ import {
 import { getSelfDeviceId } from '../device-link/index.js';
 import { resolveGhostAttachmentUrl } from '../mcp-integrations/ghostAttachmentResolve.js';
 import { getBotAuthorizationService } from '../maker-ipc/botAuthorizationService.js';
+import { oauthSecureStorageAvailable } from '../plugin-oauth/identityStore.js';
 import { launchFeishuLocalNodeWithUtilityProcess } from './utilityNodeLauncher.desktop.js';
 import { assertManagedImageGrant } from './mediaGrantCore.js';
 
@@ -28,6 +29,17 @@ interface BoundCredentialAdapter {
   read(): Promise<string | null>;
   write(value: string): Promise<void>;
   assertCurrent(): void;
+}
+
+function assertSecureCredentialStorage(): void {
+  const platform = process.platform;
+  if (!oauthSecureStorageAvailable({
+    platform,
+    available: safeStorage.isEncryptionAvailable(),
+    backend: platform === 'linux' ? safeStorage.getSelectedStorageBackend?.() : undefined,
+  })) {
+    throw new Error('safeStorage unavailable');
+  }
 }
 
 function credentialBinding(): CredentialBinding | null {
@@ -56,18 +68,21 @@ function bindCredential(): BoundCredentialAdapter | null {
     async read(): Promise<string | null> {
       try {
         assertCurrent();
+        assertSecureCredentialStorage();
         const encoded = await fs.readFile(file, 'utf8');
         assertCurrent();
+        assertSecureCredentialStorage();
         return safeStorage.decryptString(Buffer.from(encoded, 'base64'));
       } catch {
         return null;
       }
     },
     async write(value: string): Promise<void> {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('safeStorage unavailable');
       assertCurrent();
+      assertSecureCredentialStorage();
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       assertCurrent();
+      assertSecureCredentialStorage();
       const temporary = `${file}.tmp-${randomUUID()}`;
       try {
         await fs.writeFile(temporary, safeStorage.encryptString(value).toString('base64'), { encoding: 'utf8', mode: 0o600, flag: 'wx' });

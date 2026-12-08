@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   root: '',
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     generation: number;
   },
   boundaryPending: false,
+  storageBackend: vi.fn<() => string | undefined>(),
   portOptions: null as null | {
     credentials: {
       read(): Promise<string | null>;
@@ -32,6 +33,7 @@ vi.mock('electron', () => ({
   app: { getPath: (kind: string) => kind === 'home' ? path.join(mocks.root, 'home') : mocks.root },
   safeStorage: {
     isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: mocks.storageBackend,
     encryptString: (value: string) => Buffer.from(`encrypted:${value}`, 'utf8'),
     decryptString: (value: Buffer) => {
       const raw = value.toString('utf8');
@@ -74,6 +76,16 @@ function credentialFile(owner: string): string {
   return path.join(mocks.root, 'owners', `key-${owner}`, 'feishu-local-cli', 'safe-storage', 'feishu_local_cli_profile_v1.enc');
 }
 
+beforeEach(() => {
+  mocks.session = { mode: 'local', dataOwnerId: 'owner-a', generation: 1 };
+  mocks.boundaryPending = false;
+  mocks.storageBackend.mockReset().mockReturnValue('gnome_libsecret');
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 afterAll(() => {
   fs.rmSync(mocks.root, { recursive: true, force: true });
 });
@@ -82,6 +94,44 @@ describe('Feishu local CLI Desktop credentials', () => {
   it('injects the Desktop utilityProcess Node launcher for resolved Windows shims', () => {
     getFeishuLocalDesktopPort();
     expect(mocks.portOptions!.nodeLauncher).toBe(mocks.desktopNodeLauncher);
+  });
+
+  it.each(['basic_text', 'unknown', undefined])('rejects credential access on Linux backend %s', async (backend) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    const ownerId = `owner-storage-${backend ?? 'missing'}`;
+    mocks.session.dataOwnerId = ownerId;
+    getFeishuLocalDesktopPort();
+    const credentials = mocks.portOptions!.credentials;
+    const bound = credentials.bind!()!;
+    await bound.write('fixture-preserved');
+    const file = credentialFile(ownerId);
+    const ciphertext = fs.readFileSync(file);
+
+    mocks.storageBackend.mockReturnValue(backend);
+    await expect(bound.read()).resolves.toBeNull();
+    await expect(credentials.read()).resolves.toBeNull();
+    await expect(bound.write('fixture-bound')).rejects.toThrow('safeStorage unavailable');
+    await expect(credentials.write('fixture-unbound')).rejects.toThrow('safeStorage unavailable');
+    expect(fs.readFileSync(file)).toEqual(ciphertext);
+  });
+
+  it('rechecks the Linux backend after asynchronous work and before using credentials', async () => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    const ownerId = 'owner-storage-changed';
+    mocks.session.dataOwnerId = ownerId;
+    getFeishuLocalDesktopPort();
+    const credentials = mocks.portOptions!.credentials;
+    const file = credentialFile(ownerId);
+
+    mocks.storageBackend.mockReturnValueOnce('gnome_libsecret').mockReturnValue('basic_text');
+    await expect(credentials.write('fixture-rejected')).rejects.toThrow('safeStorage unavailable');
+    expect(fs.existsSync(file)).toBe(false);
+
+    mocks.storageBackend.mockReturnValue('gnome_libsecret');
+    await credentials.write('fixture-stored');
+    await expect(credentials.read()).resolves.toBe('fixture-stored');
+    mocks.storageBackend.mockReturnValueOnce('gnome_libsecret').mockReturnValue('basic_text');
+    await expect(credentials.read()).resolves.toBeNull();
   });
 
   it('binds ciphertext to the committed owner and drops stale queued writes', async () => {
