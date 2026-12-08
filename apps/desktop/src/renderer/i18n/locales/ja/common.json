@@ -20901,7 +20901,6 @@
       "logShow": "ログを表示",
       "logHide": "ログを隠す",
       "logTitle": "最近のログ",
-      "logRefresh": "更新",
       "logEmpty": "出力はまだありません",
       "logUnavailable": "ログを読み取れませんでした",
       "restartMarker": "再起動 #{{count}}",

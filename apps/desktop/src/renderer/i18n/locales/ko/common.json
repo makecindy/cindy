@@ -20901,7 +20901,6 @@
       "logShow": "로그 보기",
       "logHide": "로그 숨기기",
       "logTitle": "최근 로그",
-      "logRefresh": "새로 고침",
       "logEmpty": "아직 출력 없음",
       "logUnavailable": "로그를 읽을 수 없습니다",
       "restartMarker": "재시작 #{{count}}",

@@ -21274,7 +21274,6 @@
       "logShow": "Afficher les journaux",
       "logHide": "Masquer les journaux",
       "logTitle": "Journaux récents",
-      "logRefresh": "Actualiser",
       "logEmpty": "Aucune sortie pour l’instant",
       "logUnavailable": "Impossible de lire les journaux",
       "restartMarker": "Redémarrage n° {{count}}",

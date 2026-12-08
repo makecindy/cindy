@@ -20993,7 +20993,6 @@
       "logShow": "Lihat log",
       "logHide": "Sembunyikan log",
       "logTitle": "Log terbaru",
-      "logRefresh": "Segarkan",
       "logEmpty": "Belum ada keluaran",
       "logUnavailable": "Log tidak dapat dibaca",
       "restartMarker": "Mulai ulang #{{count}}",

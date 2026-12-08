@@ -21027,7 +21027,6 @@
       "logShow": "View logs",
       "logHide": "Hide logs",
       "logTitle": "Recent log",
-      "logRefresh": "Refresh",
       "logEmpty": "No output yet",
       "logUnavailable": "Could not read the log",
       "restartMarker": "Restart #{{count}}",

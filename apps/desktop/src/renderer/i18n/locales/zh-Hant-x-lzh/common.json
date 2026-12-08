@@ -20901,7 +20901,6 @@
       "logShow": "觀其誌",
       "logHide": "收其誌",
       "logTitle": "邇來之誌",
-      "logRefresh": "更新",
       "logEmpty": "尚無所出",
       "logUnavailable": "誌不可讀",
       "restartMarker": "重啟 #{{count}}",

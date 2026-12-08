@@ -20901,7 +20901,6 @@
       "logShow": "檢視日誌",
       "logHide": "收合日誌",
       "logTitle": "最近日誌",
-      "logRefresh": "重新整理",
       "logEmpty": "尚無輸出",
       "logUnavailable": "無法讀取日誌",
       "restartMarker": "重新啟動 #{{count}}",

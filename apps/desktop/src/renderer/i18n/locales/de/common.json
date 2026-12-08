@@ -21029,7 +21029,6 @@
       "logShow": "Protokoll anzeigen",
       "logHide": "Protokoll ausblenden",
       "logTitle": "Letztes Protokoll",
-      "logRefresh": "Aktualisieren",
       "logEmpty": "Noch keine Ausgabe",
       "logUnavailable": "Protokoll konnte nicht gelesen werden",
       "restartMarker": "Neustart #{{count}}",

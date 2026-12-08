@@ -20901,7 +20901,6 @@
       "logShow": "查看日志",
       "logHide": "收起日志",
       "logTitle": "最近日志",
-      "logRefresh": "刷新",
       "logEmpty": "还没有输出",
       "logUnavailable": "日志读取失败",
       "restartMarker": "重启 #{{count}}",

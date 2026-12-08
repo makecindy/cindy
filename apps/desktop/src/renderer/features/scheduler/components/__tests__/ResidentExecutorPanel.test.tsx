@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
+
+const viewVisibility = vi.hoisted(() => ({ shown: true }));
+
+vi.mock('@/hooks/useWindowVisible', () => ({
+  useWindowShown: () => viewVisibility.shown,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -38,6 +44,7 @@ function stubLog(impl: () => Promise<{ lines: string[]; restartMarkers: Array<{ 
 
 afterEach(() => {
   cleanup();
+  viewVisibility.shown = true;
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -78,24 +85,54 @@ describe('ResidentExecutorPanel', () => {
     expect(screen.queryByText('scheduler.resident.logShow')).toBeNull();
   });
 
-  it('reads the log only on demand, caps it at 200 lines and marks restarts', async () => {
+  it('reads the log on open, keeps it fresh while open, caps it at 200 lines and marks restarts', async () => {
     const lines = Array.from({ length: 201 }, (_, index) => `line-${index}`);
     const residentLog = stubLog(async () => ({ lines, restartMarkers: [{ afterLine: 1, count: 2 }] }));
-    render(<ResidentExecutorPanel scheduleId="s1" status={status({})} />);
-    expect(residentLog).not.toHaveBeenCalled();
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      render(<ResidentExecutorPanel scheduleId="s1" status={status({})} />);
+      expect(residentLog).not.toHaveBeenCalled();
 
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logShow' }));
+      await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(1));
+      await screen.findByText(/line-200/);
+
+      const pre = document.querySelector('pre');
+      expect(pre?.textContent).not.toContain('line-0\n');
+      expect(pre?.textContent).toContain('scheduler.resident.restartMarker:2');
+      expect(pre?.textContent).toContain('line-200');
+      expect(screen.queryByRole('textbox')).toBeNull();
+
+      const poll = intervalSpy.mock.calls.find(([, delay]) => delay === 5000)?.[0] as () => void;
+      expect(poll).toBeTypeOf('function');
+      await act(async () => { poll(); await Promise.resolve(); });
+      await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(2));
+    } finally {
+      intervalSpy.mockRestore();
+    }
+  });
+
+  it('reloads the log when the panel is reopened', async () => {
+    const residentLog = stubLog(async () => ({ lines: ['opened'], restartMarkers: [] }));
+    render(<ResidentExecutorPanel scheduleId="s1" status={status({})} />);
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logShow' }));
     await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(1));
-    await screen.findByText(/line-200/);
-
-    const pre = document.querySelector('pre');
-    expect(pre?.textContent).not.toContain('line-0\n');
-    expect(pre?.textContent).toContain('scheduler.resident.restartMarker:2');
-    expect(pre?.textContent).toContain('line-200');
-    expect(screen.queryByRole('textbox')).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logRefresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logHide' }));
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logShow' }));
     await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(2));
+  });
+
+  it('stops reading and polling the log while the window is hidden', async () => {
+    viewVisibility.shown = false;
+    const residentLog = stubLog(async () => ({ lines: ['hidden'], restartMarkers: [] }));
+    const { rerender } = render(<ResidentExecutorPanel scheduleId="s1" status={status({})} />);
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logShow' }));
+    expect(residentLog).not.toHaveBeenCalled();
+
+    viewVisibility.shown = true;
+    rerender(<ResidentExecutorPanel scheduleId="s1" status={status({})} />);
+    await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(1));
+    await screen.findByText(/hidden/);
   });
 
   it('reads the new log instead of showing an empty one when the executor restarts while open', async () => {

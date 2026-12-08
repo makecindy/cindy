@@ -21274,7 +21274,6 @@
       "logShow": "Ver registro",
       "logHide": "Ocultar registro",
       "logTitle": "Registro recente",
-      "logRefresh": "Atualizar",
       "logEmpty": "Ainda sem saída",
       "logUnavailable": "Não foi possível ler o registro",
       "restartMarker": "Reinício nº {{count}}",

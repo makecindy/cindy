@@ -6,6 +6,8 @@ import type {
   ResidentExecutorStatus,
 } from '@cindy/maker-shared/resident-executor';
 
+import { useWindowShown } from '@/hooks/useWindowVisible';
+
 import { getScheduleOnDevice } from '../lib/schedulerTransport';
 
 const POLL_MS = 5000;
@@ -21,6 +23,7 @@ export function useResidentExecutor(scheduleId: string, resident: boolean, enabl
   restart: () => Promise<ResidentExecutorStatus>;
 } {
   const [status, setStatus] = useState<ResidentExecutorStatus | null>(null);
+  const windowShown = useWindowShown();
   const aliveRef = useRef(true);
   const terminalRef = useRef(false);
 
@@ -51,13 +54,14 @@ export function useResidentExecutor(scheduleId: string, resident: boolean, enabl
       setStatus(null);
       return;
     }
+    if (!windowShown) return;
     void refresh();
     if (!enabled) return;
     const timer = setInterval(() => {
       if (!terminalRef.current) void refresh();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [resident, enabled, refresh]);
+  }, [resident, enabled, refresh, windowShown]);
 
   const restart = useCallback(async () => {
     const api = residentApi();
@@ -91,6 +95,7 @@ export function useResidentStates(
     [schedules],
   );
   const [states, setStates] = useState<Map<string, ResidentExecutorState>>(() => new Map());
+  const windowShown = useWindowShown();
 
   useEffect(() => {
     const ids = idsKey ? idsKey.split('\n') : [];
@@ -98,6 +103,7 @@ export function useResidentStates(
       setStates((previous) => (previous.size === 0 ? previous : new Map()));
       return;
     }
+    if (!windowShown) return;
     let alive = true;
     const load = () => {
       const api = residentApi();
@@ -120,7 +126,7 @@ export function useResidentStates(
       alive = false;
       clearInterval(timer);
     };
-  }, [idsKey]);
+  }, [idsKey, windowShown]);
 
   return states;
 }
@@ -145,10 +151,11 @@ export function useRemoteResidentExecutor(
   enabled: boolean,
 ): RemoteResidentSnapshot {
   const [snapshot, setSnapshot] = useState<{ key: string; status: ResidentExecutorStatus | null } | null>(null);
+  const windowShown = useWindowShown();
   const key = `${deviceId ?? ''}\n${scheduleId}`;
 
   useEffect(() => {
-    if (!deviceId) {
+    if (!deviceId || !windowShown) {
       setSnapshot(null);
       return;
     }
@@ -183,7 +190,7 @@ export function useRemoteResidentExecutor(
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [deviceId, scheduleId, enabled]);
+  }, [deviceId, scheduleId, enabled, windowShown]);
 
   if (!snapshot || snapshot.key !== key) return { live: false, status: null };
   return { live: true, status: snapshot.status };

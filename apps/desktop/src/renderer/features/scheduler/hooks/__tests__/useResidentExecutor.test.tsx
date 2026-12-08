@@ -4,7 +4,18 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
-import { remoteResidentStatus, useRemoteResidentExecutor, useResidentStates } from '../useResidentExecutor';
+import {
+  remoteResidentStatus,
+  useRemoteResidentExecutor,
+  useResidentExecutor,
+  useResidentStates,
+} from '../useResidentExecutor';
+
+const viewVisibility = vi.hoisted(() => ({ shown: true }));
+
+vi.mock('@/hooks/useWindowVisible', () => ({
+  useWindowShown: () => viewVisibility.shown,
+}));
 
 function stubResidentStatus() {
   const residentStatus = vi.fn(async (id: string) => ({
@@ -22,7 +33,25 @@ function stubResidentStatus() {
 }
 
 afterEach(() => {
+  viewVisibility.shown = true;
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+});
+
+describe('useResidentExecutor', () => {
+  it('does not read the executor while the window is hidden, and catches up when shown', async () => {
+    viewVisibility.shown = false;
+    const residentStatus = stubResidentStatus();
+    const { result, rerender } = renderHook(() =>
+      useResidentExecutor('a', true, true),
+    );
+    expect(residentStatus).not.toHaveBeenCalled();
+    expect(result.current.status).toBeNull();
+
+    viewVisibility.shown = true;
+    rerender();
+    await waitFor(() => expect(result.current.status?.state).toBe('running'));
+    expect(residentStatus).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('useResidentStates', () => {
@@ -44,6 +73,20 @@ describe('useResidentStates', () => {
     rerender();
     await waitFor(() => expect(result.current.get('b')).toBe('starting'));
     expect(residentStatus.mock.calls.length).toBeLessThanOrEqual(callsAfterMount + 2);
+  });
+
+  it('stops reading executor states while the window is hidden', async () => {
+    viewVisibility.shown = false;
+    const residentStatus = stubResidentStatus();
+    const schedules = [{ id: 'a', lifecycle: 'resident' as const, status: 'active' }];
+    const { result, rerender } = renderHook(() => useResidentStates(schedules));
+    expect(residentStatus).not.toHaveBeenCalled();
+    expect(result.current.size).toBe(0);
+
+    viewVisibility.shown = true;
+    rerender();
+    await waitFor(() => expect(result.current.get('a')).toBe('running'));
+    expect(residentStatus).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -81,6 +124,23 @@ describe('useRemoteResidentExecutor', () => {
     await waitFor(() => expect(result.current.live).toBe(true));
     expect(result.current.status?.state).toBe('stopped');
     expect(invoke).toHaveBeenCalledWith('studio', 'maker:schedule:get', ['remote']);
+  });
+
+  it('does not read a remote executor while the window is hidden', async () => {
+    viewVisibility.shown = false;
+    const invoke = vi.fn(async () => ({
+      id: 'remote',
+      residentExecutor: { state: 'running', startedAt: 2_000, restartCount: 0 },
+    }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    const { result, rerender } = renderHook(() => useRemoteResidentExecutor('studio', 'remote', true));
+    expect(invoke).not.toHaveBeenCalled();
+    expect(result.current.live).toBe(false);
+
+    viewVisibility.shown = true;
+    rerender();
+    await waitFor(() => expect(result.current.status?.state).toBe('running'));
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it('does not carry a previous device snapshot into the next one', async () => {

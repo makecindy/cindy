@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
-import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '../lib/formatters';
 import { ResidentStateChip } from './ScheduleStatusChip';
 
 const LOG_LIMIT = 200;
+const LOG_POLL_MS = 5000;
 
 export function ResidentExecutorPanel({
   scheduleId,
@@ -33,6 +35,9 @@ export function ResidentExecutorPanel({
   const cacheKey = `${scheduleId}:${refreshKey ?? ''}`;
   const cacheKeyRef = useRef(cacheKey);
   cacheKeyRef.current = cacheKey;
+  const logRef = useRef(log);
+  logRef.current = log;
+  const windowShown = useWindowShown();
 
   const loadLog = useCallback(async () => {
     const api = window.electronAPI?.maker?.schedule;
@@ -40,7 +45,8 @@ export function ResidentExecutorPanel({
       setFailed(true);
       return;
     }
-    setLoading(true);
+    const firstRead = logRef.current?.key !== cacheKey || logRef.current.lines.length === 0;
+    if (firstRead) setLoading(true);
     setFailed(false);
     try {
       const next = await api.residentLog(scheduleId);
@@ -54,9 +60,11 @@ export function ResidentExecutorPanel({
   }, [cacheKey, scheduleId]);
 
   useEffect(() => {
-    if (!open || log?.key === cacheKey) return;
+    if (!open || !windowShown) return;
     void loadLog();
-  }, [cacheKey, loadLog, log?.key, open]);
+    const timer = setInterval(() => void loadLog(), LOG_POLL_MS);
+    return () => clearInterval(timer);
+  }, [cacheKey, loadLog, open, windowShown]);
 
   const toggleLog = () => {
     if (open) {
@@ -129,19 +137,6 @@ export function ResidentExecutorPanel({
             <span className="text-11 font-medium text-[var(--text-secondary)]">
               {t('scheduler.resident.logTitle')}
             </span>
-            <Button
-              variant="secondary"
-              size="xs"
-              compact
-              type="button"
-              disabled={loading}
-              onClick={() => void loadLog()}
-            >
-              <span className={cn('inline-flex', loading && 'animate-spin motion-reduce:animate-none')}>
-                <RefreshCw size={12} strokeWidth={2} />
-              </span>
-              {t('scheduler.resident.logRefresh')}
-            </Button>
           </div>
           {failed ? (
             <p className="text-11 text-[var(--text-secondary)]">{t('scheduler.resident.logUnavailable')}</p>
