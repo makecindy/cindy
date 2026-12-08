@@ -327,4 +327,19 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     expect(read?.state).toBe('sealed');
     expect(await resolveSessionPlanReconcileDecision('sc')).toBeNull();
   });
+  it('pages the ledger fallback so a plan row beyond the first window is still found', async () => {
+    insertSession('page');
+    for (let i = 0; i < 1200; i += 1) {
+      insertPlainRow({ sessionId: 'page', role: 'assistant', createdAt: 1000 + i });
+    }
+    insertPlanRow({
+      sessionId: 'page',
+      toolUseId: 'plan-deep',
+      toolName: 'update_plan',
+      steps: [{ step: '深尾未完成', status: 'in_progress' }],
+      createdAt: 10,
+    });
+    const decision = await resolveSessionPlanReconcileDecision('page');
+    expect(decision?.note).toContain('深尾未完成');
+  });
 });

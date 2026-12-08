@@ -241,9 +241,9 @@ describe('shouldReconcileSessionPlan', () => {
     expect(shouldReconcileSessionPlan(undefined, false)).toBe(true);
   });
 
-  it('excludes acp: its update_plan is the plugin engine own report, fail-closed for unknown kinds', () => {
-    expect(shouldReconcileSessionPlan('acp', true)).toBe(false);
-    expect(shouldReconcileSessionPlan('acp', false)).toBe(false);
+  it('includes acp: its published plan must still be tidied up, fail-closed for unknown kinds', () => {
+    expect(shouldReconcileSessionPlan('acp', true)).toBe(true);
+    expect(shouldReconcileSessionPlan('acp', false)).toBe(true);
     expect(shouldReconcileSessionPlan('some-future-engine', true)).toBe(false);
   });
 

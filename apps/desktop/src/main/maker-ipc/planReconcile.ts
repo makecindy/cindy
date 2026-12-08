@@ -2,12 +2,11 @@ import {
   findLatestMessageTodoInsertion,
   type MessageRenderSourceMessageLike,
 } from '@cindy/maker-shared/message-render';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { isCindyTodoWriteEnabled } from '@cindy/maker-core';
 import { getDbClient } from '../localDb/client/current.js';
 import { readCodexPlanState } from '../localDb/codexPlanState.js';
-import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
-import { sessions } from '../localDb/schema.js';
+import { messages, sessions } from '../localDb/schema.js';
 
 export interface PlanReconcileCandidateRow {
   clientId: string;
@@ -103,6 +102,7 @@ export function shouldReconcileSessionPlan(
 ): boolean {
   if (agentKind == null) return true;
   if (agentKind === 'codex') return true;
+  if (agentKind === 'acp') return true;
   if (agentKind === 'pi') return todoWriteEnabled;
   return false;
 }
@@ -141,7 +141,79 @@ export async function resolveSessionPlanReconcileDecision(
     if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
     return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
   }
-  const rows = await listMessagesForAgentHandoff(sessionId, 1000);
+  const rows = await readRecentPlanRows(sessionId);
   const summary = summarizeOpenPlan(rows);
   return summary ? { note: buildPlanReconcileNote(summary) } : null;
+}
+
+const PLAN_TOOL_NAMES = ['TodoWrite', 'update_plan', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'];
+
+async function readRecentPlanRows(
+  sessionId: string,
+  pageSize = 200,
+  maxPages = 10,
+): Promise<PlanReconcileCandidateRow[]> {
+  const db = getDbClient().drizzle;
+  const toolName = sql<string>`json_extract(${messages.content}, '$.toolName')`;
+  const collected: Array<{
+    clientId: string;
+    role: string;
+    content: string;
+    createdAt: number;
+    agentMeta: string | null;
+    rowid: number;
+  }> = [];
+  let cursor: { createdAt: number; rowid: number } | null = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const where = and(
+      eq(messages.sessionId, sessionId),
+      eq(messages.role, 'tool_use'),
+      isNull(messages.rewindAt),
+      sql`${messages.createdAt} > COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions} WHERE ${sessions.id} = ${sessionId}), 0)`,
+      sql`json_valid(${messages.content})`,
+      sql`${toolName} IN (${sql.join(PLAN_TOOL_NAMES.map((name) => sql`${name}`), sql`, `)})`,
+      cursor
+        ? sql`(${messages.createdAt} < ${cursor.createdAt} OR (${messages.createdAt} = ${cursor.createdAt} AND rowid < ${cursor.rowid}))`
+        : undefined,
+    );
+    const raw = await db
+      .select({
+        clientId: messages.clientId,
+        role: messages.role,
+        content: messages.content,
+        createdAt: messages.createdAt,
+        agentMeta: messages.agentMeta,
+        rowid: sql<number>`rowid`,
+      })
+      .from(messages)
+      .where(where)
+      .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+      .limit(pageSize);
+    collected.push(...raw);
+    if (raw.length < pageSize) break;
+    const tail = raw[raw.length - 1];
+    cursor = { createdAt: tail.createdAt, rowid: tail.rowid };
+  }
+  return collected
+    .reverse()
+    .map((r): PlanReconcileCandidateRow | null => {
+    let content: unknown = r.content;
+    try {
+      content = JSON.parse(r.content);
+    } catch {
+    }
+    let agentMeta: Record<string, unknown> | null = null;
+    if (typeof r.agentMeta === 'string' && r.agentMeta.length > 0) {
+      try {
+        const parsed: unknown = JSON.parse(r.agentMeta);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          agentMeta = parsed as Record<string, unknown>;
+        }
+      } catch {
+      }
+    }
+    if (agentMeta?.voiceCall) return null;
+    if (agentMeta && (agentMeta.contextRebuild || agentMeta.sessionImport || agentMeta.taskMove)) return null;
+    return { clientId: r.clientId, role: r.role, content, createdAt: r.createdAt, agentMeta };
+  }).filter((row): row is PlanReconcileCandidateRow => row !== null);
 }
