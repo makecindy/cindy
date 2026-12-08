@@ -1,6 +1,7 @@
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
 import { billingFamily } from './billing.js';
 import { companionCloudAssembly } from './companion-cloud.js';
@@ -14,6 +15,7 @@ import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
@@ -36,6 +38,7 @@ const families = [
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
   makerGoalAssembly,
+  makerProjectAutomationAssembly,
   makerProviderAuthFamily,
   makerSubscriptionPoolFamily,
   ownerLocationResetAssembly,
@@ -52,6 +55,7 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = families;
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
   BUILTIN_API_KEY_REPLY_SCOPE,
+  MAKER_SCHEDULE_READ_REPLY_SCOPE,
   SKILLHUB_WRITE_REPLY_SCOPE,
 ];
 

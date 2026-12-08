@@ -3274,6 +3274,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       },
     }),
     getPiPackages: () => agentGraph?.piPackages ?? null,
+    getScheduleGhosts: () => plugins,
     getScheduleOperations: access => access === 'write'
       ? hostScheduler.localWriteOperations
       : hostScheduler.localOperations,

@@ -213,18 +213,18 @@
 | `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-balance` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-catalog` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-credit-usage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-gift-card-purchase-policy` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-orders` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-payment-history` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-purchased-gift-cards` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:get-balance` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-catalog` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-credit-usage` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-current-subscription` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-gift-card-purchase-policy` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-order` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-orders` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-payment-history` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-purchased-gift-cards` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:open-payment-redirect` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
 | `billing:open-subscription-portal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
-| `billing:preview-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:preview-gift-card` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:quote-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:redeem-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:refresh-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
@@ -812,6 +812,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:hiddenGroups` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1067,7 +1068,7 @@
 | `maker:plugins:set-enabled` | invoke | contract | — | 0 | `maker-ipc/pluginEnableHandlers.ts` |
 | `maker:plugins:set-project-enabled` | invoke | contract | — | 0 | `maker-ipc/projectPluginPolicyHandlers.ts` |
 | `maker:predict-prompt` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
-| `maker:project-automation:list-consents` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
+| `maker:project-automation:list-consents` | invoke | contract | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:pending-imports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:reconcile` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:remove-schedule` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
@@ -1168,17 +1169,17 @@
 | `maker:schedule:group-delivery` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:group-delivery-targets` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` |
-| `maker:schedule:list-cost-summaries` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:list-cost-summaries` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list-runs` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list-sidebar-index-runs` | invoke | contract | — | 2 | `maker-ipc/schedule.ts` |
-| `maker:schedule:list-templates` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:list-templates` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-all-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-run-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-schedule-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:pause` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:resume` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:run-now` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:schedule:script-capability-status` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:script-capability-status` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:test-pre-run-hook` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:update` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-account` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |

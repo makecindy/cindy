@@ -30,6 +30,7 @@ import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
 import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
 import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
+import { MAKER_PROJECT_AUTOMATION_IPC } from './hostIpcEntries/makerProjectAutomation.js';
 import { MAKER_PROVIDER_AUTH_IPC } from './hostIpcEntries/makerProviderAuth.js';
 import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
 import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
@@ -116,6 +117,7 @@ export interface HostIpcEntry {
   readonly ipcKind?: 'invoke' | 'event';
   readonly readActions?: readonly string[];
   readonly sender: HostIpcSenderKind;
+  readonly nativeOnly?: true;
   readonly params: readonly HostIpcSchema[];
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
@@ -214,6 +216,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
   'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
   'maker-plugins': MAKER_PLUGINS_IPC,
+  'maker-project-automation': MAKER_PROJECT_AUTOMATION_IPC,
   'maker-provider-auth': MAKER_PROVIDER_AUTH_IPC,
   'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
   'maker-schedule': MAKER_SCHEDULE_IPC,
