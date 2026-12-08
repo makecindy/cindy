@@ -25,35 +25,6 @@ import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
 import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 
 describe('task runtime plugin control', () => {
-  it('requests full model history only for explicitly scoped, current grants', async () => {
-    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
-    let companionGrant = true;
-    let installation = true;
-    let conversation = async () => true;
-    const screen = vi.fn();
-    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
-    const policy = createRuntimeModelRequestProxyPolicy({
-      control: () => control,
-      readSettings: () => settings,
-      readTaskSettings: sessionId => sessionId === 'task' ? settings : undefined,
-      readOwnerId: () => 'owner-1',
-      pluginRequiresFullModelHistory: pluginId => pluginId === 'folder' && installation,
-      hasCompanionPayloadPlugins: () => true,
-      readCompanionPayloadTargets: async sessionId => sessionId !== 'delegated' ? [] : [{
-        pluginId: 'folder', onFailure: 'allow',
-        payloadScope: { grant: 'grant', isConversationCurrent: () => conversation(), isGrantCurrent: () => companionGrant },
-      }],
-    });
-    await expect(policy.requiresFullModelHistory('task')).resolves.toBe(true);
-    await expect(policy.requiresFullModelHistory('unselected')).resolves.toBe(false);
-    await expect(policy.requiresFullModelHistory('delegated')).resolves.toBe(true);
-    conversation = async () => { companionGrant = false; return true; };
-    await expect(policy.requiresFullModelHistory('delegated')).resolves.toBe(false);
-    installation = false;
-    await expect(policy.requiresFullModelHistory('task')).resolves.toBe(false);
-    expect(screen).not.toHaveBeenCalled();
-  });
-
   it.each(['applied', 'ignored', 'failed', 'revoked'] as const)(
     'meters a plugin control result only when the host adopts it: %s',
     async mode => {

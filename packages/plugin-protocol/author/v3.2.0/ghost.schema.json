@@ -1236,9 +1236,6 @@
         "defaultOn": {
           "description": "纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务\n生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。",
           "const": true
-        },
-        "requiresFullModelHistory": {
-          "const": true
         }
       },
       "additionalProperties": {},
@@ -1260,25 +1257,6 @@
                     "will-model-request",
                     "did-tool-result"
                   ]
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": [
-              "requiresFullModelHistory"
-            ]
-          },
-          "then": {
-            "required": [
-              "hooks"
-            ],
-            "properties": {
-              "hooks": {
-                "contains": {
-                  "const": "will-model-request"
                 }
               }
             }

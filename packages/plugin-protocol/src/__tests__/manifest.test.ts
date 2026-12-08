@@ -306,18 +306,6 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest({ ...base, subscribe: { hooks: ['will-user-message'] } }).ok).toBe(false);
   });
 
-  it('accepts a full model history hint only for a model request hook', () => {
-    const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
-    const valid = { hooks: ['will-model-request'], requiresFullModelHistory: true };
-    expect(validateGhostManifest({ ...base, subscribe: valid })).toMatchObject({ ok: true, manifest: { subscribe: valid } });
-    for (const subscribe of [{ ...valid, requiresFullModelHistory: false }, { ...valid, hooks: ['did-tool-result'] }]) {
-      expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
-      const stored = validateStoredGhostManifest({ ...base, subscribe });
-      expect(stored.ok).toBe(true);
-      if (stored.ok) expect(stored.manifest.subscribe?.requiresFullModelHistory).toBeUndefined();
-    }
-  });
-
   it('accepts defaultOn only with optimisation-only runtime controls and keeps it in the manifest', () => {
     const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
     const hooks = ['will-model-request', 'did-tool-result'];

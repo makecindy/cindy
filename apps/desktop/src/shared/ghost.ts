@@ -529,7 +529,6 @@ export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
   defaultOn?: true;
-  requiresFullModelHistory?: true;
 }
 
 export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
@@ -4667,7 +4666,7 @@ function validateGhostManifestInput(
       return { ok: false, reason: '声明了 subscribe 订阅详单但 slots 未包含 "subscribe"' };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn', 'requiresFullModelHistory']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -4702,15 +4701,8 @@ function validateGhostManifestInput(
         };
       }
     }
-    if (subRaw.requiresFullModelHistory !== undefined) {
-      if (subRaw.requiresFullModelHistory === true && subscribe.hooks?.includes('will-model-request')) {
-        subscribe.requiresFullModelHistory = true;
-      } else if (!preserveHistoricalTasks && !preserveHistoricalParameterSize) {
-        return { ok: false, reason: 'subscribe.requiresFullModelHistory 只能是 true，且 hooks 须声明 will-model-request' };
-      }
-    }
     if (Object.keys(subscribe).length === 0) {
-      if (subRaw.defaultOn === undefined && subRaw.requiresFullModelHistory === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
       subscribe = undefined;
     }
     if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {

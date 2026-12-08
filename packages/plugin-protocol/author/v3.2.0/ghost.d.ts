@@ -294,7 +294,6 @@ export type GhostSubscribeNeeds = {
   /** 纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务
    * 生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。 */
   defaultOn?: true;
-  requiresFullModelHistory?: true;
   [key: string]: unknown;
 };
 

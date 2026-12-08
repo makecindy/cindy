@@ -925,8 +925,6 @@ export interface AgentDeps {
     reasoningEffort?: string;
   } | undefined;
 
-  resolveCodexFullModelHistory?: (sessionId: string, signal?: AbortSignal) => Promise<boolean>;
-
   armCodexHttpRecovery?: (args: {
     sessionId: string;
     threadId: string;

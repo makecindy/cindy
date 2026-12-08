@@ -322,13 +322,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return installedGhostStoragePart(resolved.ghost);
   }
 
-  function pluginRequiresFullModelHistory(pluginId: string): boolean {
-    if (isAppSessionBoundaryPending() || ports.hookDeliveryPauseSignal?.()?.aborted) return false;
-    const ghost = findGhostNotificationTarget(pluginId);
-    return !!ghost && ghost.manifest.subscribe?.requiresFullModelHistory === true
-      && ghostControlPointActive(ghost, 'will-model-request');
-  }
-
   async function isPluginModelRouteAvailableNow(route: PluginModelPickerRoute): Promise<boolean> {
     const owner = activeOwnerScopeKey();
     const available = await isGhostCardModelRouteAvailable(route, ports.modelRouteSources());
@@ -361,6 +354,5 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   return { getGhostSubscriptionGateway, dropGhost, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
     screenGhostUserMessage, getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext,
     ghostTaskSystemPrompt, searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin,
-    pluginRequiresFullModelHistory,
     isPluginModelRouteAvailableNow, resolveToolApproval, resolveStartupToolApproval };
 }

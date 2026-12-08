@@ -356,29 +356,8 @@ export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCom
 export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps & {
   hasCompanionPayloadPlugins?(): boolean;
   readCompanionPayloadTargets?(sessionId: string, signal?: AbortSignal): Promise<readonly CompanionPayloadTarget[]>;
-  pluginRequiresFullModelHistory?(pluginId: string): boolean;
 }) {
   const runner = createModelRequestPayloadRunner(deps);
-
-  async function requiresFullModelHistory(sessionId: string, signal?: AbortSignal): Promise<boolean> {
-    const needsHistory = deps.pluginRequiresFullModelHistory;
-    if (signal?.aborted || !needsHistory) return false;
-    const readOwner = deps.readOwnerId ?? activeOwnerScopeKey;
-    const owner = readOwner();
-    const hasExplicitTarget = () => deps.readTaskSettings?.(sessionId)?.['will-model-request']
-      ?.some(target => needsHistory(target.pluginId)) === true;
-    if (hasExplicitTarget()) return true;
-    if (!deps.hasCompanionPayloadPlugins?.()) return false;
-    const targets = await deps.readCompanionPayloadTargets?.(sessionId, signal) ?? [];
-    if (signal?.aborted || owner !== readOwner()) return false;
-    if (hasExplicitTarget()) return true;
-    for (const { pluginId, payloadScope } of targets) {
-      if (needsHistory(pluginId) && await payloadScope.isConversationCurrent()
-        && !signal?.aborted && owner === readOwner() && payloadScope.isGrantCurrent()
-        && needsHistory(pluginId)) return true;
-    }
-    return false;
-  }
 
   function companionTargetsFor(identity: RuntimeModelRequestCompanionScope & { sessionId?: string | null }, signal?: AbortSignal) {
     const isRouteCurrent = identity.companionEligible;
@@ -580,7 +559,6 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
   }
 
   return {
-    requiresFullModelHistory,
     runPayload: runner.runPayload,
     prepareManagedModelRequest,
     withRuntimeModelRequestPolicy,
