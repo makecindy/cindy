@@ -116,6 +116,7 @@ import { readProviderShareGroupSize } from '@cindy/device-link';
 import { modelPriceDiscountLabelValues, modelPriceDetailRows } from '@/lib/modelPriceFormat';
 import { resolveModelPricePresentation } from '@/lib/modelPricePresentation';
 import {
+  deriveModelsFromProviders,
   filterChatBridgedCodexProviders,
   isLocalOnlyProviderForAgent,
   isDeviceModelVisible,
@@ -140,7 +141,6 @@ import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory
 import {
   connectedProvidersForAgent,
   chatEligibleSourcesForModel,
-  deriveModelsFromProviders,
   actualSourceIdForModel,
   effectiveSourceIdForModel,
   findCatalogModel,
