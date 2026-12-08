@@ -180,6 +180,29 @@ describe('desktop task digest error sources', () => {
     });
     expect(suggest).not.toHaveBeenCalled();
   });
+
+  it('reports a running turn when the runtime keeps the previous error but the turn is active', async () => {
+    const { host, read } = setup('error', 502);
+    vi.mocked(host.getSessionRuntime).mockResolvedValue({
+      ok: true,
+      runtime: { phase: 'error', currentTurnActive: true, startedAtMs: 100 },
+    });
+    expect(await read({ sessionId: 'task' })).toMatchObject({ ok: true, digest: { phase: 'running', error: null } });
+    expect(host.readRuntimeFacts).not.toHaveBeenCalled();
+  });
+
+  it('trusts isTurnRunning from another computer over its stale activity phase', async () => {
+    const { host, read } = setup('error', 502);
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get' ? { ...row } :
+        channel === 'maker:list-active'
+          ? { format: 'active-sessions-v2', sessions: [{ sessionId: 'task', isTurnRunning: true, activityPhase: 'error', activityAttention: true }] }
+          : [],
+    }));
+    expect(await read({ sessionId: 'laptop::task' })).toMatchObject({ ok: true, digest: { phase: 'running' } });
+  });
+
   it.each([502, 403])('returns HTTP %s from runtime even without a caller or watcher', async (status) => {
     const { read } = setup('error', status);
     expect(await read({ sessionId: 'task' })).toMatchObject({ ok: true, digest: { phase: 'errored', error: expect.stringContaining(`HTTP ${status}`) } });
