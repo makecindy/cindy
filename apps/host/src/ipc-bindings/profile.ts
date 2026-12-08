@@ -234,7 +234,7 @@ export function createHostProfile(ports: HostProfilePorts) {
         },
         async patchProfile(patch) {
           const { token } = currentAccount();
-          let sequence = 0;
+          let patchDispatched = false;
           let completedThrough = 0;
           try {
             const response = await fetchProfile(account.authBaseUrl + '/api/me/profile', {
@@ -244,7 +244,7 @@ export function createHostProfile(ports: HostProfilePorts) {
             }, signal, () => {
               beforeDispatch();
               accepted = true;
-              sequence = dispatchProjection();
+              patchDispatched = true;
             }).finally(() => { completedThrough = dispatched; });
             const body = await response.json().catch(() => null);
             currentAccount();
@@ -260,13 +260,14 @@ export function createHostProfile(ports: HostProfilePorts) {
               throwIpcError('RESULT_UNKNOWN', 'Profile changed without a verifiable receipt');
             }
             const profile = mapMembershipToAuthUser(parsed.data);
-            adoptProjection(account.id, sequence, () => ports.applyProfile(profile));
+            const receiptSequence = dispatchProjection();
+            adoptProjection(account.id, receiptSequence, () => ports.applyProfile(profile));
             return { ok: true };
           } catch (error) {
-            if (sequence) markUnknown(account.id, completedThrough);
+            if (patchDispatched) markUnknown(account.id, completedThrough);
             currentAccount();
             if (isIpcError(error)) throw error;
-            if (sequence) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
+            if (patchDispatched) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
             return { ok: false, status: 0 };
           }
         },

@@ -54,6 +54,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   };
   let remoteName = profile.name;
   let remoteEmail: string | null = null;
+  let projectedEmail: string | null = null;
   let stalledResponse: { method: string; headers: ReturnType<typeof Promise.withResolvers<void>>;
     closed: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
   let disconnectedPatch: (ReturnType<typeof latch> & { committed: ReturnType<typeof Promise.withResolvers<void>> }) | undefined;
@@ -61,6 +62,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   let incompleteReceipt = false;
   let rejectNextPatch = false;
   let unavailableReadback = false;
+  let patchCommit: ReturnType<typeof latch> | undefined;
   let patchReply: (ReturnType<typeof latch> & { name: string }) | undefined;
   let queuedIngress: { name: string; reached: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
   const dispatched: string[] = [];
@@ -126,6 +128,12 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
         res.destroy();
         disconnected.reached.resolve();
         await disconnected.release.promise;
+      }
+      const pendingCommit = patchCommit;
+      if (pendingCommit) {
+        patchCommit = undefined;
+        pendingCommit.reached.resolve();
+        await pendingCommit.release.promise;
       }
       remoteName = patch.displayName ?? remoteName;
       if ('avatarUrl' in patch) remoteAvatar = patch.avatarUrl;
@@ -234,10 +242,12 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       const sequence = service.dispatchProjection();
       const response = await fetch(upstream + '/api/me');
       const { membership } = await response.json();
-      service.adoptProjection(membership.id, sequence, () => {
-        applyProfile({ id: membership.id, name: membership.displayName, avatar: membership.avatarUrl });
-      });
+      service.adoptProjection(membership.id, sequence, profileIsCurrent => {
+        projectedEmail = membership.email;
+        if (profileIsCurrent) applyProfile({ id: membership.id, name: membership.displayName, avatar: membership.avatarUrl });
+      }, 'auth');
     },
+    projectedEmail: () => projectedEmail,
     projectedNames,
     hold() { held = true; holdGeneration++; },
     unhold() { held = false; holdGeneration++; },
@@ -248,6 +258,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     pauseBeforePut: () => beforePut = pause(),
     pauseDuringPut: () => duringPut = pause(),
     pauseAfterRoute: () => afterRoute = pause(),
+    pausePatchCommit: () => patchCommit = pause(),
     pausePatchReply: (name: string) => patchReply = { name, ...pause() },
     expectIngress(name: string) {
       queuedIngress = { name, reached: Promise.withResolvers<void>() };
@@ -525,6 +536,42 @@ for (const firstReply of ['profile', 'auth'] as const) {
     assert.deepEqual(f.dispatched, ['Unknown', 'Original']);
     assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH']);
     assert.equal(f.remoteName(), 'Original');
+  });
+}
+
+for (const firstReply of ['auth', 'profile'] as const) {
+  test(`a confirmed save survives a stale overlapping auth GET when the ${firstReply} reply arrives first`, async t => {
+    const f = await fixture(t);
+    const commit = f.pausePatchCommit();
+    const write = f.update(rename('Saved'));
+    void write.catch(() => undefined);
+    await commit.reached.promise;
+
+    const email = 'refreshed@example.invalid';
+    f.setRemoteName('Original', email);
+    const snapshot = f.pauseReadback();
+    const refresh = f.refreshProjection();
+    void refresh.catch(() => undefined);
+    await snapshot.reached.promise;
+    if (firstReply === 'auth') {
+      snapshot.release.resolve();
+      await refresh;
+    }
+    commit.release.resolve();
+    assert.deepEqual(await write, { ok: true });
+    snapshot.release.resolve();
+    await refresh;
+
+    assert.deepEqual(await f.get(), { name: 'Saved', avatarUrl: null });
+    assert.equal(f.projectedEmail(), email);
+    assert.deepEqual(await f.update(rename('Original')), { ok: true });
+    assert.equal(f.remoteName(), 'Original');
+    assert.deepEqual(f.dispatched, ['Saved', 'Original']);
+
+    f.setRemoteName('Fresh');
+    await f.refreshProjection();
+    assert.deepEqual(await f.get(), { name: 'Fresh', avatarUrl: null });
+    assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH', 'GET']);
   });
 }
 
