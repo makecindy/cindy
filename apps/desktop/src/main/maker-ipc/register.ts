@@ -1042,6 +1042,7 @@ import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordina
 import {
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
+  resolveRemoteAgentDeviceDraftPref,
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -8408,6 +8409,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsScheduleModelGroup: true,
       supportsScheduleGroupDelivery: true,
       supportsRemoteScheduleDirectoryCheck: true,
+      supportsNewMakerAgentDevicePref: true,
     };
   });
 
@@ -8430,7 +8432,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       taskProviderId?: unknown;
       modelGroup?: unknown;
       deviceId?: unknown;
+      agentDeviceId?: unknown;
+      agentDeviceName?: unknown;
     };
+    const agentDevice = resolveRemoteAgentDeviceDraftPref(p);
+    if (agentDevice === null || (agentDevice !== undefined && (p.taskProviderId !== undefined
+      || (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi')))) {
+      throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a valid agent device id for a built-in agent without taskProviderId');
+    }
     const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
     let modelGroup: { type: 'route'; id: string } | null | undefined;
     if (hasModelGroup) {
@@ -8531,6 +8540,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(p.fast !== undefined ? { fast: p.fast } : {}),
       ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
       ...(hasModelGroup ? { modelGroup } : {}),
+      ...(agentDevice ? agentDevice : {}),
     });
   });
 
