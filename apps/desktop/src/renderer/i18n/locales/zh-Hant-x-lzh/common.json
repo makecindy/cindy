@@ -25680,10 +25680,10 @@
     "sharedTaskReadOnly": "此卡唯差事發起人可操作。",
     "retry": "重載",
     "loadFailed": "應用程式載入未成。請察連線後重載。",
-    "updateRequired": "此機尚不支援 MCP Apps，請更新該機之 Cindy 後再試。",
-    "appName": "MCP App",
+    "updateRequired": "此機尚不支援互動視圖，請更新該機之 Cindy 後再試。",
+    "appName": "互動視圖",
     "cardTitle": "{{title}}",
-    "messageSource": "由 $t(mcpApps.appName)「{{name}}」所遣",
+    "messageSource": "由$t(mcpApps.appName)「{{name}}」所遣",
     "serverId": "MCP 伺服器 ID：{{id}}",
     "exitFullscreen": "離全螢幕",
     "pluginTrust": {
