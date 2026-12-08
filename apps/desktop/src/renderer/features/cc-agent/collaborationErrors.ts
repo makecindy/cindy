@@ -83,23 +83,14 @@ export function getCollaborationStartErrorMessage(
   return base;
 }
 
-export function workerAgentDeviceErrorMessage(
-  err: unknown,
-  t: TFunction,
-  options: { sharedProvider?: boolean } = {},
-): string | null {
+export function workerAgentDeviceErrorMessage(err: unknown, t: TFunction): string | null {
   const code = extractIpcError(err)?.code;
   switch (code) {
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
-      return t(options.sharedProvider
-        ? 'logic.confirm.remoteModelUnavailableDescription'
-        : 'chat.remoteError.REMOTE_AGENT_UNAVAILABLE');
-    case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
-      return t(options.sharedProvider
-        ? 'logic.confirm.remoteModelUnavailableDescription'
-        : 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
+      return t('chat.remoteError.REMOTE_AGENT_UNAVAILABLE');
     case 'REMOTE_AGENT_SHARE_PAUSED':
     case 'REMOTE_AGENT_SHARE_REMOVED':
+    case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
     case 'REMOTE_AGENT_SHARE_LEGACY_DISABLED':
       return t(`chat.remoteError.${code}`);
     default:
