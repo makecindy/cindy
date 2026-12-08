@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   endpoint: vi.fn(),
   guardedFetch: vi.fn(),
   recycle: vi.fn(),
+  loggerWarn: vi.fn(),
   hash: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
 }));
 vi.mock('electron', () => ({ app: { getPath: () => m.dir, getVersion: () => m.version } }));
@@ -35,6 +36,7 @@ vi.mock('../../shared/wallpaper-video-manifest.json', () => ({
   },
 }));
 vi.mock('../downloader/index.js', () => ({ createDownloader: () => m.download }));
+vi.mock('../logger', () => ({ createLogger: () => ({ warn: m.loggerWarn }) }));
 vi.mock('../clientEndpointsService.js', () => ({ getClientEndpoint: m.endpoint }));
 vi.mock('../maker-host/outbound-fetch.js', () => ({ guardedOutboundFetch: m.guardedFetch }));
 vi.mock('../cindy-media/ingest.js', async () => {
@@ -238,6 +240,23 @@ describe('official wallpaper downloads', () => {
       expect(m.download).toHaveBeenCalledTimes(2);
     },
   );
+  // Production request callback regression: generic downloader errors must leave only a safe category in logs.
+  it('logs a fixed network category without exposing the nested error message', async () => {
+    const cause = Object.assign(
+      new Error('connect ECONNREFUSED 198.18.0.42:443 https://alice:secret@example.test/path?token=secret'),
+      { code: 'ECONNREFUSED' },
+    );
+    m.guardedFetch.mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause }));
+    m.download.mockImplementationOnce(async (options: DownloadOptions) => {
+      await options.request(options.url, {});
+      return { path: options.targetPath };
+    });
+
+    expect(await ensureWallpaperVideo('cindy-window')).toBeNull();
+    expect(m.loggerWarn).toHaveBeenCalledWith('Wallpaper network request failed', {
+      reason: 'connection failed',
+    });
+  });
   it.each(['http://cdn.example', 'https://user:password@cdn.example'])(
     'rejects unsafe CDN configuration %s',
     async (base) => {
