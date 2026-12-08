@@ -461,7 +461,7 @@ describe('BotGroupMessageEdit', () => {
     const { rerender } = render(
       <Harness
         messages={[makeMessage({ content: 'V1', revision: 1 })]}
-        speakers={[{ botId: 'bot-1', sessionId: 'sess-1', activity: 'running', sourceMessageId: MSG_ID }]}
+        speakers={[{ botId: 'bot-1', sessionId: 'sess-1', activity: 'reply', sourceMessageId: MSG_ID }]}
       />,
     );
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
