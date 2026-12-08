@@ -389,6 +389,45 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it.each([true, false])('keeps verified organization when a companion switches to local-only (pinned: %s)', async pinned => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const canonical = '["cloud","actor-writer",null]';
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer', pinnedAt: 1 })];
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [canonical]: 'work' }, pins: pinned ? [canonical] : [], legacyUnpinned: pinned ? [] : [canonical],
+    }));
+    const cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', humanActorId: 'human', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    mocks.cloud = cloud;
+    const view = await renderSidebar();
+    const row = () => screen.getByText('Writer').closest('[data-teammate-organization-key]')!;
+    const checkPreference = (expectedPinned: boolean) => {
+      expect.soft(row().getAttribute('data-teammate-organization-key')).toBe(canonical);
+      expect.soft(Boolean(row().closest('[aria-label="bots.folders.pinned"]'))).toBe(expectedPinned);
+      expect.soft(Boolean(row().closest('[data-teammate-folder]'))).toBe(!expectedPinned);
+    };
+    checkPreference(pinned);
+    mocks.cloud = { ...cloud, actors: [], localOnly: [{ botId: 'writer' }] };
+    mocks.remoteBots = [{ ...remote('peer', 'Peer'), id: 'writer', name: 'Peer Writer' }];
+    view.rerender(<TeammatesSection />);
+    checkPreference(pinned);
+    expect(screen.getByText('Peer Writer').closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+      .toBe('["peer","writer"]');
+    fireEvent.contextMenu(screen.getByText('Writer'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: pinned ? 'bots.list.unpin' : 'bots.list.pin' }));
+    checkPreference(!pinned);
+    mocks.cloud = cloud;
+    view.rerender(<TeammatesSection />);
+    checkPreference(!pinned);
+    mocks.cloud = { ...cloud, actors: [], localOnly: [{ botId: 'writer' }] };
+    mocks.dataOwnerId = 'other-owner';
+    setDataOwnerGeneration('other-owner');
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
+  });
+
   it('reads previously verified organization after an offline roster remount within the same account', async () => {
     const localKey = '[null,"writer"]';
     const peerKey = '["peer","writer"]';
