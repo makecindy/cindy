@@ -27,7 +27,7 @@
 | [通用工程规范（不可约简判断）](engineering-conventions.md) | 新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前 | 主题 |
 | [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖或修改依赖配置之前 | 路径 |
 | [IM 轮次与续接回传](im-turn-flow.md) | 修改 IM 任务派发、插话、轮次回传或宿主续接之前 | 路径 |
-| [交互视图工程规则](interactive-views.md) | 修改交互视图隔离、授权、跨端兼容、作者契约，或相关共享消息投影、设备通道、安装批准、权限展示之前 | 路径 |
+| [交互视图工程规则](interactive-views.md) | 改动交互视图隔离、授权、跨端兼容、作者契约或共享消息投影、设备通道、安装批准、权限展示前 | 路径 |
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | 修改客户端日志采集、脱敏、上报、崩溃补传或手机诊断卡之前 | 路径 |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | 修改 `packages/maker-core/**` 或进入模型 system 段的提示词之前 | 路径 |
 | [Mobile 开发与冷更边界](mobile-development.md) | 开发/调试 `apps/mobile` 或修改原生配置/插件/模块之前 | 路径 |
