@@ -2651,6 +2651,34 @@ export class GhostManager {
     return this.scanInstalled(true, locale).ghosts;
   }
 
+  readRegisteredGhostStates(): ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null {
+    try {
+      const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+      if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== this.ownerContextKey) return null;
+      const read = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(stateRoot)).read();
+      if (read.kind !== 'ok') return null;
+      const receipts = new GhostInstallReceiptStore(() => stateRoot);
+      const states = [];
+      for (const record of Object.values(read.registry.instances)) {
+        if (!record.active) continue;
+        const relId = record.contentRelId;
+        const identity = parsePluginInstallRelId(relId);
+        if (identity?.ghostId !== record.ghostId || !assertManagedPluginParentSync(contentRoot, relId)
+          || receipts.readPendingMutationSync(relId).state !== 'missing') return null;
+        const dir = path.join(contentRoot, relId);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+        const approval = this.readApproval(relId, () => receipts.read(relId));
+        if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId
+          || approval.receipt.revision !== record.receiptRevision) return null;
+        const { manifest, enabled } = approval.receipt;
+        states.push({ id: manifest.id, name: manifest.name, enabled: !findFeatureRetirement(manifest) && this.effectiveEnabled(dir, enabled) });
+      }
+      return states;
+    } catch {
+      return null;
+    }
+  }
+
   isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
     return this.withResolvedReadRootsSync(() => {
       const relId = installedGhostPhysicalRelId(target);

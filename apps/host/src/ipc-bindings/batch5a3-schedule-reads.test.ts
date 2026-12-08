@@ -140,6 +140,7 @@ async function fixture(t: TestContext) {
     switchOwner(dataOwnerId: string) { owner = { ...owner, dataOwnerId, ownerGeneration: owner.ownerGeneration + 1 }; },
     replaceDb() { setCurrentDbClient(client, owner.dataOwnerId); },
     clearGhosts() { ghosts = null; },
+    disableFeishu() { installed[1]!.enabled = false; },
   };
 }
 
@@ -160,7 +161,8 @@ test('5A-3a: the four local projections retain shapes and remain read-only under
   ]);
   f.clearGhosts();
   assert.deepEqual(await f.invoke(SCRIPT), ok({ statuses: [] }));
-  assert.deepEqual(f.counts(), { writableChecks: 0, reads: 1 });
+  assert.equal(f.counts().writableChecks, 0);
+  assert.ok(f.counts().reads > 0);
   assert.equal(f.storageWrites(), baseline);
   assert.equal(f.logs.some(log => log.outcome === 'result_mismatch'), false);
 });
@@ -195,6 +197,19 @@ for (const boundary of ['owner generation', 'DB swap', 'Ghost runtime swap', 'ho
     assert.equal(response.body.ok, boundary === 'hold');
   });
 }
+
+test('5A-3a: disabling a Ghost in the same runtime before HTTP writeout updates capability status', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.pauseReply();
+  const pending = f.invoke(SCRIPT);
+  await Promise.race([gate.entered, pending.then(() => assert.fail('response bypassed the reply latch'))]);
+  f.disableFeishu();
+  gate.release();
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.result.statuses.find((status: { capability: string }) => status.capability === 'feishu.read'),
+    { capability: 'feishu.read', state: 'ghost-asleep', ghostName: 'Fixture Feishu' });
+});
 
 test('5A-3a: pending owner re-entry refuses every projection', { timeout: 15_000 }, async t => {
   const f = await fixture(t);

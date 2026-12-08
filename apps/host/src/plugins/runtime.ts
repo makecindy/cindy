@@ -766,13 +766,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     }
   }
-  let scheduleGhosts: ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null = null;
   async function reconcileInstalled() {
     assertCurrent();
     if (desktopPause) return;
     const ghosts = await options.manager.listAsync(); assertCurrent();
     if (desktopPause) return;
-    scheduleGhosts = ghosts.map(ghost => ({ id: ghost.manifest.id, name: ghost.manifest.name, enabled: ghost.enabled }));
     const approvals = summarizeLegacyPluginApprovals(ghosts);
     if (legacyApprovals === null) log.info('legacy plugin approval census: %j', approvals);
     legacyApprovals = approvals;
@@ -1311,7 +1309,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
       && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
-    readScheduleGhosts: () => current() ? scheduleGhosts : null,
+    readScheduleGhosts: () => current() ? options.manager.readRegisteredGhostStates() : null,
     profileDir: options.profileDir,
     root,
     appContext: options.appContext,

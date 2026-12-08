@@ -273,8 +273,15 @@ export function makerScheduleIpcBindings(deps: MakerScheduleDeps): Record<string
       throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
     }
     ctx.registerReplyCheck?.(() => (deps.getScheduleGhosts?.() ?? null) === runtime);
-    const ghosts = runtime?.readScheduleGhosts();
-    return { statuses: ghosts ? resolveScriptCapabilityStatuses(ghosts) : [] };
+    const readStatuses = () => {
+      const ghosts = runtime?.readScheduleGhosts();
+      return ghosts ? resolveScriptCapabilityStatuses(ghosts) : [];
+    };
+    const result = { statuses: readStatuses() };
+    ctx.checkBeforeReply?.(async () => () => {
+      result.statuses = readStatuses();
+    });
+    return result;
   };
   return bindings;
 }

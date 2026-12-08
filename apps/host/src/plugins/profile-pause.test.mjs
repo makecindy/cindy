@@ -1283,3 +1283,26 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
     push.payload.ghostId === f.id && push.payload.unread === false));
 });
+
+test('review schedule ghost status during desktop hold', async t => {
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  const view = () => f.runtime.readScheduleGhosts()?.find(g => g.id === f.installed.manifest.id)?.enabled;
+  assert.equal(view(), true);
+  f.desktopEntered();
+  f.hold();
+  assert.deepEqual(await f.manager.setEnabled(installedGhostPhysicalRelId(f.installed), false), { ok: true });
+  assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === f.installed.manifest.id)?.enabled, false);
+  await f.runtime.reconcile();
+  const reads = async () => {
+    for (const method of ['list', 'listAsync', 'listReadOnly']) {
+      t.mock.method(f.manager, method, () => assert.fail('reading schedule status must not scan'));
+    }
+    try { assert.equal(view(), false); }
+    finally { t.mock.restoreAll(); }
+  };
+  await reads();
+  f.desktopExited();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  await reads();
+});
