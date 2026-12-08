@@ -47,7 +47,7 @@ export function SettingsSidebar({
           data-settings-search-action="Toggle narrow-window settings navigation"
           aria-controls={navigationId}
           aria-expanded={expanded}
-          className="hidden min-h-8 items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-titlebar-button-hover max-sm:inline-flex"
+          className="hidden min-h-8 items-center gap-2 rounded-full px-2 text-sm font-medium hover:bg-titlebar-button-hover max-sm:inline-flex"
           onClick={() => setExpanded(!expanded)}
         >
           {title}
