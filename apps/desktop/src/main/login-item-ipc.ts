@@ -5,7 +5,6 @@ import { isManagedCloudInstance } from './host-settings/personalization.js';
 import { createLoginItemSettings } from './login-item-settings.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 
-/** Local app-content IPC only: system-wide settings are not device-link capabilities. */
 export function registerLoginItemIpc(): void {
   const settings = createLoginItemSettings({
     app,

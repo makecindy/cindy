@@ -5,7 +5,6 @@ import { mountPage, type UiPageContext } from '../../ui-page/harness';
 
 type Login = ReturnType<typeof useLogin>;
 
-/** 场景数据只给 step 名与渠道；邮箱是示例数据。 */
 function stateFor(ctx: UiPageContext): DesktopLoginState {
   const data = ctx.data as { step: string; channel?: string };
   switch (data.step) {

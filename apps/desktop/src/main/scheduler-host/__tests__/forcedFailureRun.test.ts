@@ -27,15 +27,11 @@ function runRow(overrides: Partial<ScheduleRun> = {}): ScheduleRun {
 
 describe('buildForcedFailureRun', () => {
   it('行还停在 running(终态落库失败)→ 覆盖成 failed 并带上卡死原因', () => {
-    // 这条补发出口最要紧的调用场景就是"终态落库失败 / updateRun 返回 null":库里那行
-    // 仍是 running 且没有 errorMsg。透传下去飞书会渲染成"运行中"、移动端拿不到卡死详情,
-    // 补发通知等于白发(review #944 第十八轮 P1)。
     const out = buildForcedFailureRun({ ...BASE, run: runRow({ sessionId: 'sess-9' }) });
 
     expect(out.status).toBe('failed');
     expect(out.errorMsg).toBe(BASE.errorMsg);
     expect(out.finishedAt).toBe(BASE.now);
-    // 行里的事实字段照旧复用,通知内容不该凭空造一个新的 firedAt / 会话
     expect(out.firedAt).toBe(1_700_000_000_000);
     expect(out.sessionId).toBe('sess-9');
   });
@@ -80,8 +76,6 @@ describe('buildForcedFailureRun', () => {
   });
 });
 
-// 回归: 取消调度派发阶段提前写 userSendAt 后, 卡死守卫强制收口绕过 runner.finalizeRun,
-// 必须在强制失败通知出口同步补记 touchUserSendInDb 以唤回「稍后处理」并推进排序时间。
 describe('deliverForcedFailureNotification', () => {
   const baseSchedule = (overrides: Partial<Schedule> = {}): Schedule => ({
     id: BASE.scheduleId,
@@ -158,9 +152,6 @@ describe('deliverForcedFailureNotification', () => {
   });
 });
 
-// 回归: 插件前置检查 will-schedule-run 拦停(notifyPluginStop)属于同一失败通知族，
-// 必须与 finalizeRun / notifyFailureSilent / notifyForcedFailure 一致地在发失败通知前
-// 对绑定任务补记 touchUserSendInDb，否则稍后处理中的任务收到失败通知却不会被唤回。
 describe('createSchedulerHost notifyPluginStop', () => {
   function pluginSchedule(overrides: Partial<Schedule> = {}): Schedule {
     return {

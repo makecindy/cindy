@@ -712,6 +712,7 @@
     "readableHistoryRecoveryDescription": "Mantenha seu histórico de conversa e a sessão original. Reenvie sua última mensagem na nova sessão.",
     "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
     "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
+    "companionModelRequired": "Não há um modelo disponível para este amigo no computador principal. Nesse computador, selecione um modelo ativado em Configurações → Provedores de modelos → Roteamento inteligente → Modelos dos amigos e tente enviar a mensagem original de novo.",
     "replyFailed": "Não foi possível concluir a resposta",
     "usageLimitReached": "A conta do modelo atingiu o limite de uso",
     "showErrorDetails": "Detalhes do erro",
@@ -1077,6 +1078,7 @@
   },
   "worktreeRestore": {
     "text": "O worktree “{{name}}” desta sessão foi removido (diretório ausente).",
+    "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
     "textPendingSnapshot": "O worktree “{{name}}” desta sessão tem um snapshot de alterações não aplicado.",
     "restoreAction": "Restaurar worktree",
     "applySnapshotAction": "Aplicar alterações",

@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import group from '../group-control/ui-page.mjs';
 import { checkSplit } from './split-check.mjs';
 
-// Regression for #10810: the production group view must keep the same responsive
-// content column and responsive padding as tasks/private chats.
-// Exercise real DOM geometry, including narrow panes and topic splits.
 const tables = [
   '| 项目 | 进展 | 负责人 | 依赖 | 时间 | 风险 | 下一步 |',
   '|---|---|---|---|---|---|---|',
@@ -126,7 +123,6 @@ export default {
       await ui.capture('wide-tables');
     }
     await ui.capture('aligned');
-    // Resize the mounted pane, as when opening a sidebar; drafts and layout stay live.
     await page.locator('[data-ui-page-subject]').evaluate(el => {
       el.style.height = `${el.getBoundingClientRect().height}px`;
       el.style.width = '600px'; el.style.maxWidth = '100%'; el.style.flex = 'none';
@@ -152,10 +148,6 @@ export default {
   },
 };
 
-// UI integration regression for PR #10810: the generic column override also
-// widened the non-bubble self thread-share column. Existing cases had no shares.
-// A shared reply with a long quote in a wide group reproduces the wrong cap;
-// resize the same mounted view to ensure the retained cap still fits small panes.
 async function checkSelfThreadShare(page, ui) {
   await page.evaluate(async () => {
     const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
@@ -212,7 +204,6 @@ async function checkSelfThreadShare(page, ui) {
   await check();
   await row.scrollIntoViewIfNeeded();
   await ui.capture('narrow-share');
-  // Restore the wide pane so the final before/after capture compares the same state.
   await page.locator('[data-ui-page-subject]').evaluate(el => {
     el.style.width = ''; el.style.flex = '';
   });

@@ -1,14 +1,3 @@
-/**
- * turnRunner: 连接交给伙伴后的路由(整合方案 §7.2)。
- *
- *  - 未交出 → 原有渠道行(不碰伙伴路由);
- *  - 本人私聊 → 伙伴主任务(不注入渠道 vendorOptions, 按共享任务给投递说明);
- *  - 群 / 话题 → 伙伴 channel 专线(route key 按 chat / topic, 照常挂渠道工具);
- *  - 伙伴任务不跟随渠道默认、不对齐渠道默认路由;
- *  - 伙伴解析不出 → 拒绝并回「伙伴暂时不可用」, 不回落渠道路由(瞬时态先重试), 每个连接只告警一次;
- *  - 发送前伙伴守卫拒绝 → 回一句提示, 不发送;
- *  - 停止 / `/new` 走同一解析, 停止不建行。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import { acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch, clearSessionRuntimeControlState,
@@ -351,12 +340,9 @@ async function runTurn(userId: string, text = 'hello'): Promise<void> {
 }
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
-// Unit, #12820: the permission picker and its selection validator use the runner's modes.
-// Existing companion routing tests exercise dispatch, never a cold ACP task's settings.
 describe('turnRunner: plugin engine permission modes', () => {
   it.each([true, false])('uses the execution computer for a cold task (reachable: %s)', async (reachable) => {
     const providerId = 'acp-plugin:test:engine';
@@ -377,9 +363,6 @@ describe('turnRunner: plugin engine permission modes', () => {
 });
 
 describe('turnRunner: connection handed to a companion bot', () => {
-  // #14901, unit: real IM runner admission through the companion prepareSend
-  // port; previous routing tests never held a Bot permission writer pending.
-  // The local adapter is synthetic: no native IM transport is claimed.
   it.each(['success', 'stop', 'dispose', 'failed-write'] as const)(
     'settles an IM input waiting for permission admission after %s', async boundary => {
       vi.useFakeTimers();
@@ -425,8 +408,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
       }
     },
   );
-  // Tier 1: one busy owner DM shares a task with Desktop; a fifth chat must still defer.
-  // Existing route tests only send idle messages and never exercise same-turn admission.
   it('steers exactly the configured iMessage chats into their own live inbound turns', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'imessage-steering-'));
     const file = path.join(directory, 'steering.json');
@@ -447,8 +428,9 @@ describe('turnRunner: connection handed to a companion bot', () => {
         steerWhileBusy: (bot, chat) => isIMessageSteeringEnabled(connection, bot, chat),
       }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
       mocks.persistUserMessage.mockImplementation(async ({ text }) => ({ clientId: 'receipt-' + text }));
-      const receive = (chat: string, text: string, owner = chat === OWNER, respondent = chat) => runner.dispatchAgentTurn({
-        queueMode: 'external', beforeProviderStart: async () => {}, botContextId: BOT_CONTEXT,
+      const receive = (chat: string, text: string, owner = chat === OWNER, respondent = chat,
+        beforeProviderStart = async () => {}, isInputCurrent?: () => boolean) => runner.dispatchAgentTurn({
+        queueMode: 'external', beforeProviderStart, isInputCurrent, botContextId: BOT_CONTEXT,
         userId: chat, text, attachments: [], userMessageId: chat + text, requesterIsOwner: owner, questionRespondentId: respondent,
         channelToolScope: { channel: 'imessage', botId: BOT_CONTEXT, laneUserId: chat, chatId: chat,
           im: mocks.im as unknown as IMessageToolScope['im'], requesterIsOwner: owner,
@@ -501,9 +483,15 @@ describe('turnRunner: connection handed to a companion bot', () => {
         if (chat === OWNER) expect((await receive(chat, 'changed authority', false)).kind).toBe('busy');
         expect(h.send).toHaveBeenCalledOnce();
         if (chat === OWNER) {
+          let inputCurrent = true;
+          const cancelled = await receive(chat, 'cancelled follow-up', true, chat, async () => {
+            inputCurrent = false;
+          }, () => inputCurrent);
+          expect(cancelled).toMatchObject({ kind: 'rejected', reason: 'aborted' });
+          expect(readChannelToolScope({ sessionId: first.sessionId, sessionInstanceId: h.session.instanceId })?.inputClientId)
+            .toBe('receipt-follow ' + chat);
           h.emit({ type: 'done', data: {} } as AgentEvent);
           await first.terminal;
-          // Desktop now occupies the same canonical session, with no IM lease.
           expect((await receive(chat, 'during desktop turn')).kind).toBe('busy');
           vi.mocked(h.session.isTurnRunning).mockReturnValue(false);
           expect((await receive(chat, 'idle again')).kind).toBe('accepted');
@@ -516,8 +504,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     }
   });
 
-  // PR #10271, unit: cold wiring used to start the exhausted legacy source before the shared
-  // pre-send recovery could run. A real runner input must use the recovered row on its first startup.
   it.each([false, true])('prepares a cold legacy task before wiring its first channel message (temporary settings: %s)', async temporary => {
     const id = 'mimi-main';
     botRows.set(id, rowFor(id, { providerId: 'openai-old', model: temporary ? 'saved-model' : 'bot-model', sdkSessionId: 'old-native' }));
@@ -558,7 +544,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     clearSessionRuntimeControlState(id);
   });
 
-  // Cold subscription admission has the same early-rejection contract, before TurnState exists.
   it.each([{ failure: 'acquire', external: false }, { failure: 'read', external: true }])(
     'settles cold account preparation failure without leaving a processing reaction: %j', async ({ failure, external }) => {
       const release = vi.fn();
@@ -588,8 +573,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect(createSessionArgs).toHaveLength(0);
     });
 
-  // Durable transports settle receipts only from dispatch outcomes. Preparation
-  // must reject before provider start even when there is no TurnState to clean up.
   it.each([
     { failure: 'prepare', external: false },
     { failure: 'read', external: false },
@@ -686,8 +669,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     const maker = mocks.getMaker();
     const create = maker.createSession.getMockImplementation();
     maker.createSession.mockImplementation(async (args: { id: string; model: string }) => {
-      // A cold start against the disconnected route must not be attempted.
-      // Warm createSession calls reuse Maker's existing singleton without booting.
       if (!warm) expect(args.model).toBe('bot-model');
       return create(args);
     });
@@ -773,7 +754,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(companion.resolveSession).not.toHaveBeenCalled();
     expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
     expect(harnesses.get(legacyIdFor(BOT_CONTEXT, OWNER))!.send).toHaveBeenCalledTimes(2);
-    // An existing channel-owned row still follows the channel default route.
     expect(previewSwitchTarget).toHaveBeenCalledTimes(1);
     expect(createSessionArgs[0]!.vendorOptions).toEqual({ telegramChatId: OWNER, source: 'telegram' });
   });
@@ -787,7 +767,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     });
     expect(fakeRepo.findActiveSession).not.toHaveBeenCalled();
     expect(fakeRepo.createSession).not.toHaveBeenCalled();
-    // Bot sessions keep their own route; no channel-default following.
     expect(previewSwitchTarget).not.toHaveBeenCalled();
     expect(createSessionArgs).toHaveLength(1);
     expect(createSessionArgs[0]).toMatchObject({ id: 'mimi-main', model: 'bot-model', permissionMode: 'ask' });
@@ -795,12 +774,40 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(createSessionArgs[0]!.title).toBeUndefined();
     const h = harnesses.get('mimi-main')!;
     expect(h.send).toHaveBeenCalledTimes(1);
-    // Shared with Desktop → the model is told replies are delivered automatically.
     expect(h.send).toHaveBeenCalledWith(
       expect.objectContaining({ content: expect.stringContaining('<cindy_delivery_context>') }),
       expect.anything(),
     );
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
+  });
+
+  it('routes private topic scopes to independent durable companion lanes', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu',
+      companionLane: (userId, scopeKey) => scopeKey
+        ? { kind: 'direct-topic', userId, scopeKey } : { kind: 'owner-dm' },
+    }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    for (const topic of ['a', 'b']) {
+      const scopeKey = 'feishu-topic:om_' + topic + ':omt_' + topic + ':oc_private';
+      await runner.runAgentTurn({ botContextId: BOT_CONTEXT, userId: OWNER, scopeKey,
+        userMessageId: 'om_input_' + topic, text: 'verification', attachments: [], requesterIsOwner: true });
+      expect(companion.resolveSession).toHaveBeenCalledWith(expect.objectContaining({
+        target: expect.objectContaining({ kind: 'channel', routeKey: 'im:feishu:777:p:' + OWNER + ':' + scopeKey }),
+      }));
+    }
+    expect(harnesses.has('mimi-main')).toBe(false);
+  });
+
+  it.each(['other-task', 'scheduler'] as const)('relays a cold private-topic %s result to its exact scope', async source => {
+    const topic = 'feishu-topic:om_root:omt_topic:oc_private';
+    const h = makeSessionHarness('cold-topic');
+    runner.attachSessionOutput(h.session, topic, { attached: false, companionChannel: true },
+      source === 'other-task' ? 'other-task' : undefined);
+    const origin = source === 'scheduler' ? { kind: 'scheduler' as const, scheduleId: 'schedule', scheduleName: 'verification' } : undefined;
+    h.emit({ type: 'text', data: { text: 'verification result' }, ...(origin ? { turnOrigin: origin } : {}) });
+    h.emit({ type: 'done', data: {}, ...(origin ? { turnOrigin: origin } : {}) });
+    await vi.waitFor(() => expect(mocks.im.startStreamingText).toHaveBeenCalledWith(topic, undefined, { threadTs: undefined }));
+    expect(mocks.im.startStreamingText.mock.calls.every(call => call[0] === topic)).toBe(true);
+    await runner.disposeOneSession('cold-topic');
   });
 
   it('routes a group and a topic into their own channel lanes with channel tools mounted', async () => {
@@ -845,15 +852,11 @@ describe('turnRunner: connection handed to a companion bot', () => {
     }));
     await runTurn(OWNER);
     expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('mimi-main', { channelOwned: false });
-    // The bot guard runs before the send lock is taken.
     expect(companion.prepareSend.mock.invocationCallOrder[0]!)
       .toBeLessThan(acquirePendingAgentSwitch.mock.invocationCallOrder[0]!);
   });
 
   it('keeps the turn alive when the bot guard applies the pending agent switch and closes the live session', async () => {
-    // reconcileBotModelRoute applies the staged switch immediately on an idle task:
-    // the live session closes with reason 'agent-switch' *inside* prepareSend, before
-    // the send lock's own suppression window. The runner must not forget the task.
     const listeners: Array<(event: MakerEvent) => void> = [];
     const switched = makeSessionHarness('mimi-main');
     harnesses.set('mimi-main', makeSessionHarness('mimi-main'));
@@ -907,10 +910,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
   });
 
   it('runs the shared pre-send context check between the bot guard and the send lock, and rebinds the refreshed session', async () => {
-    // prepareUnhealthySessionForSend closes the live handle with reason 'runtime-refresh'
-    // (idle-gap / pressure rebuild). The runner must keep the task, recreate the session from
-    // the DB row and send this message to the new handle.
-    // This case exercises the already-running handle; cold wiring has its own recovery test.
     harnesses.set('mimi-main', makeSessionHarness('mimi-main'));
     const listeners: Array<(event: MakerEvent) => void> = [];
     const rebuilt = makeSessionHarness('mimi-main');
@@ -966,8 +965,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(runner.getMakerSessionById('mimi-main')).toBe(rebuilt.session);
   });
 
-  // Use the public runner and inspect Session.send: a binding alone must never
-  // suppress the policy on a channel-owned session. No network or extra runtime is required.
   it.each([
     { route: 'companion', owner: true, optIn: true, forced: false },
     { route: 'companion', owner: false, optIn: true, forced: true },
@@ -992,10 +989,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(send.mock.calls[0]![1]?.turnPermissionPolicy).toBe(forced ? policy : undefined);
   });
 
-  // Bug: an unresolvable companion (paused, canonical task changing, no model for a new
-  // group) used to fall back to a plain channel task that answered under another identity.
-  // A companion connection must reject with the same notice as the pre-send guard and never
-  // start or persist anything. In a group nobody, the owner included, sees internal details.
   it.each([
     { name: 'paused owner DM', userId: OWNER, owner: true, errorCode: 'TARGET_BOT_INACTIVE',
       says: 'Bot 当前未启用', hides: null },
@@ -1031,10 +1024,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(warnings).toHaveLength(1);
   });
 
-  // #12116 keeps an explicitly delegated iMessage group on its recipient: when that buddy is
-  // unavailable the route fails with GROUP_RECIPIENT_UNAVAILABLE. Merging this PR must keep that
-  // maintainer behavior (no transient retry, no notice, no channel task) while other groups
-  // still get the companion-unavailable notice.
   it('keeps the delegated-group failure from #12116 instead of the unavailable notice', async () => {
     runner = createTurnRunner({ ...fakeAdapter, requiresCompanionLane: (userId) => userId === 'g/-100777' },
       fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
@@ -1052,8 +1041,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(fakeRepo.createSession).not.toHaveBeenCalled();
   });
 
-  // A stalled processing-reaction request must not hold the rejected turn (and the lane's
-  // later input queued behind it) open: cleanup is bounded like the other pre-dispatch rejections.
   it('settles a companion-unavailable rejection even when the ack reaction never resolves', async () => {
     companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
     vi.useFakeTimers({ toFake: ['setTimeout'] });
@@ -1127,13 +1114,11 @@ describe('turnRunner: connection handed to a companion bot', () => {
     await expect(runner.rotateCompanionLane!(BOT_CONTEXT, 'g/-100123')).resolves.toBe('rotated');
     expect(companion.archiveLane).toHaveBeenCalledWith('im:telegram:777:g:-100123');
     expect(harnesses.get(before)!.session.close).toHaveBeenCalled();
-    // A fresh lane is ensured for the same route key.
     expect(companion.resolveSession).toHaveBeenLastCalledWith(expect.objectContaining({ create: true }));
 
     await expect(runner.rotateCompanionLane!(BOT_CONTEXT, OWNER)).resolves.toBe('owner-dm');
     expect(companion.archiveLane).toHaveBeenCalledTimes(1);
 
-    // An unresolvable companion answers `/new` with the notice instead of the channel's own `/new`.
     companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
     await expect(runner.rotateCompanionLane!(BOT_CONTEXT, OWNER)).resolves.toEqual({
       unavailable: expect.stringContaining('Bot 当前未启用'),
@@ -1165,9 +1150,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(harnesses.get('desktop-sess-1')!.send).toHaveBeenCalledTimes(1);
   });
 
-  // #16251 (unit, production createTurnRunner): cold companion prepareSend quota errors must
-  // surface sanitized localized guidance with reset time instead of generic sendInternalError('Error'),
-  // and must respect existing fallback authorization boundaries without expanding switching permissions.
   describe('cold companion pre-dispatch subscription quota handling (#16251)', () => {
     const FUTURE_RESET_MS = Date.now() + 3_600_000;
     const quotaError = () =>
@@ -1258,7 +1240,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
           allowBotFallback: false,
         }),
       );
-      // Smart Routing switched before any pre-send unhealthy check; message is delivered once.
       expect(tryModelGroupOverloadFallback.mock.invocationCallOrder[0]!)
         .toBeLessThan(prepareUnhealthySession.mock.invocationCallOrder[0]!);
       expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
@@ -1455,7 +1436,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
         },
         apply,
       });
-      // Simulate an unapplied profile/model-group edit (`previous === ''`).
       reconcile.invalidate('mimi-main');
 
       const runFallback = createChannelModelGroupOverloadFallback({
@@ -1515,8 +1495,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
         requesterIsOwner: true,
       });
 
-      // Reconcile failed once on primary; fallback switched and acknowledged the configured key;
-      // subsequent acquirePendingAgentSwitch + warm companion.prepareSend did NOT revert to primary.
       expect(apply).toHaveBeenCalledTimes(1);
       expect(currentRoute.model).toBe('claude-opus-4-7');
       expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
@@ -1656,7 +1634,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect(apply).toHaveBeenCalledTimes(1);
       expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
 
-      // Concurrent newer profile save (v3) during fallback must NOT be clobbered by CAS.
       const savedV3 = JSON.stringify({
         scopeId: 'mimi-main:profile:3',
         pendingBotProfileVersion: 3,
@@ -1674,7 +1651,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
         isSessionBusy: () => false,
         readPreSwitchToken: async () => persistedBaseline,
         maybeApplySessionRuntimeFallback: async () => {
-          // Newer profile save lands while fallback is switching.
           persistedBaseline = savedV3;
           return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
         },
@@ -1716,7 +1692,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
         prepareUnhealthySession,
         tryModelGroupOverloadFallback,
       });
-      // First turn warms the companion session.
       await runTurn(OWNER, 'warm up');
       harnesses.get('mimi-main')!.emit({ type: 'done', data: {} });
       await vi.waitFor(() => expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1));

@@ -41,7 +41,6 @@ export interface PluginDetailHeroProps {
   enableControl?: ReactNode;
   renderAfterIdentity?: (facts: ReactNode) => ReactNode;
   fallbackFacts?: { permissionCount?: number; toolCount?: number; source?: string };
-  /** Counts for plugins without a market item (team shared plugins); a market item's counts win. */
   usage?: { downloadCount?: string; usageCount?: string };
 }
 
@@ -192,7 +191,6 @@ export function PluginDetailHero({
   );
 }
 
-/** Use the same installed control wherever the catalog resolves a local instance. */
 export function PluginDetailEnableControl({ name, enabled, disabled, onToggle }: {
   name: string;
   enabled: boolean;

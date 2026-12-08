@@ -1,11 +1,3 @@
-/**
- * Resolve a session into the authoritative git workdir used by the review panel.
- *
- * Renderer never supplies cwd directly. The main process reads the session row
- * and managed worktree store, then delegates telemetry/worktree fallback logic
- * to sessionDirResolver.
- */
-
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -31,10 +23,6 @@ export interface SessionReviewRow {
 const sessionRowSnapshot = new AsyncLocalStorage<SessionReviewRow>();
 const selectedReviewWorkspace = new AsyncLocalStorage<{ sessionId: string; workingDir: string }>();
 
-/** Pin one Review invocation to its host-resolved/user-selected directory.
- * Evidence, freshness checks and the Reviewer must all address this same tree.
- * This does not change the source task's persisted directory or other callers.
- */
 export function withSessionReviewWorkspace<T>(
   sessionId: string,
   workingDir: string,
@@ -129,10 +117,6 @@ async function readRepoRoot(workdir: string, git: typeof runGit, remote = false)
     }
     return { repoRoot: path.resolve(root), disabledReason: null };
   } catch (err) {
-    // A remote Git probe can fail before Git runs (SSH channel closure,
-    // timeout, or remote service failure). Preserve that transport error so
-    // the caller can surface a retryable connection failure instead of
-    // misreporting the workspace as a non-Git directory.
     if (remote && !(err instanceof GitRunError)) throw err;
     return { repoRoot: null, disabledReason: isGitUnavailable(err) ? 'git-unavailable' : 'non-git' };
   }
@@ -242,8 +226,6 @@ export async function resolveReviewScope(
   const fallbackWorktreePath = managedWorktreePath ?? row.worktreePath;
   const selected = selectedReviewWorkspace.getStore();
   const pinnedDir = selected?.sessionId === sessionId ? selected.workingDir : null;
-  // Select the registered local working copy before consulting Git telemetry.
-  // Shared reads stay anchored to the host's registered directory.
   const svnDir = sharedTask ? row.workingDir : pinnedDir ?? row.workingDir;
   const svn = svnDir && await probeSvnWorkingCopy(svnDir);
   if (svn && svnDir) {
@@ -274,8 +256,6 @@ export async function resolveReviewScope(
         fallbackWorktreePath,
         fallbackWorkingDir: row.workingDir,
       });
-  // A remote row is handled above through the request-scoped SSH Git backend.
-  // A remote result here would lack the authoritative host id, so fail closed.
   if (resolved.source === 'remote') {
     return makeReviewScope(sessionId, {
       workingDir: row.workingDir,
@@ -325,8 +305,6 @@ export async function resolveReviewScope(
 
   const repoRoot = probe.repoRoot;
   if (sharedTask) {
-    // Only a live task-bound worktree can replace the registered working directory.
-    // A telemetry candidate still needs to pass the independent repository check below.
     const anchor = resolved.source === 'worktree' ? resolved.workdir : row.workingDir!;
     const anchorRoot = path.resolve(anchor) === path.resolve(resolved.workdir)
       ? repoRoot : (await readRepoRoot(anchor, deps.git)).repoRoot;

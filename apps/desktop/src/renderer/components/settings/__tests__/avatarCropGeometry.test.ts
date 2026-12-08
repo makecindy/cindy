@@ -24,7 +24,6 @@ const LANDSCAPE: AvatarImageSize = { width: 4000, height: 3000 };
 const PORTRAIT: AvatarImageSize = { width: 1080, height: 1920 };
 const TINY: AvatarImageSize = { width: 48, height: 40 };
 
-/** 取景正方形完整落在图内、边长在合法范围:导出不会采到图外(透明 / 空白)。 */
 function expectInside(crop: AvatarCrop, size: AvatarImageSize) {
   const { sx, sy, sw, sh } = avatarCropDrawRect(crop);
   const eps = 1e-9;
@@ -38,7 +37,6 @@ function expectInside(crop: AvatarCrop, size: AvatarImageSize) {
   expect(zoom).toBeLessThanOrEqual(AVATAR_CROP_MAX_ZOOM + eps);
 }
 
-/** 视图坐标(相对圆心)下方对应的源图点。 */
 function sourceUnder(crop: AvatarCrop, point: { x: number; y: number }) {
   const scale = VIEW / crop.side;
   return { x: crop.cx + point.x / scale, y: crop.cy + point.y / scale };
@@ -66,7 +64,6 @@ describe('avatarCropGeometry', () => {
 
   it('平移越界被夹住,永远不露出图外空白', () => {
     let crop = initialAvatarCrop(LANDSCAPE);
-    // 横图铺满时只能左右移动:纵向拖动是 no-op。
     expect(panAvatarCrop(crop, LANDSCAPE, 0, 500, VIEW)).toEqual(crop);
     crop = panAvatarCrop(crop, LANDSCAPE, 1e6, 1e6, VIEW);
     expect(crop.cx).toBe(crop.side / 2);
@@ -94,7 +91,6 @@ describe('avatarCropGeometry', () => {
       AVATAR_CROP_MAX_ZOOM,
       12,
     );
-    // 放大后挪到右下角,再以左上焦点缩回 1x:不能露空白。
     let crop = zoomAvatarCrop(base, PORTRAIT, 3, VIEW);
     crop = panAvatarCrop(crop, PORTRAIT, -1e6, -1e6, VIEW);
     crop = zoomAvatarCrop(crop, PORTRAIT, 1, VIEW, { x: -120, y: -120 });
@@ -136,7 +132,6 @@ describe('avatarCropGeometry', () => {
     const stage = { width: 368, height: 288 };
     const { scale, x, y } = avatarStageTransform(crop, VIEW, stage.width, stage.height);
     const { sx, sy, sw } = avatarCropDrawRect(crop);
-    // 导出矩形左上角映射回 stage 上就是取景圆的外接正方形左上角。
     expect(x + sx * scale).toBeCloseTo((stage.width - VIEW) / 2, 9);
     expect(y + sy * scale).toBeCloseTo((stage.height - VIEW) / 2, 9);
     expect(sw * scale).toBeCloseTo(VIEW, 9);
@@ -156,7 +151,6 @@ describe('avatarCropGeometry', () => {
     for (const zoom of [1.1, 1.7, 2, 3.3]) {
       expect(avatarSliderToZoom(avatarZoomToSlider(zoom))).toBeCloseTo(zoom, 12);
     }
-    // 中点 = 几何平均 2x(4x 上限下),而不是线性的 2.5x。
     expect(avatarSliderToZoom(AVATAR_ZOOM_SLIDER_MAX / 2)).toBeCloseTo(2, 12);
   });
 });

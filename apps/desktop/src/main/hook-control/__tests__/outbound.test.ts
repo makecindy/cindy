@@ -1,8 +1,3 @@
-/**
- * hook-control/outbound 单测: xdt 引用收集/去重/限额与正文变换。
- * IO 全注入(readFile / resolveImageUrl), 不碰真盘。
- */
-
 import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,8 +56,6 @@ describe('buildHookPromptNote', () => {
 
   it('X 提示词保留渠道名和正式正文拼接机制', () => {
     const x = buildHookPromptNote('x');
-    // 机制侧: session-runner 的 turnTextsFor 对所有 IM 取 observer.finalText() 当
-    // 公开正文; X 的单条限制只在发送层生效。提示词只陈述这条必要机制。
     expect(x).toContain('本会话来自 X。');
     expect(x).toContain('按桌面版规则拼出正式正文');
     expect(x).toContain('以一条回复发回 X');
@@ -71,8 +64,6 @@ describe('buildHookPromptNote', () => {
   });
 
   it('官方飞书 / Lark 说明点名渠道与格式, 且不把个人飞书机器人当作当前对话的出口', () => {
-    // 回归依据: 未登记的 provider 会落到 Slack 文案, 模型被告知「本会话来自 Slack」
-    // 且「除非用户要求发到飞书」才用 cindy_feishu_bot —— 在飞书里这句话自相矛盾。
     const feishu = buildHookPromptNote('feishu');
     expect(feishu).toContain('本会话来自 飞书 / Lark。');
     expect(feishu).toContain('作为 飞书 / Lark 附件发回');
@@ -86,8 +77,6 @@ describe('buildHookPromptNote', () => {
   });
 
   it('官方 Discord 说明点名渠道与格式, 且不把个人 Discord 机器人(cindy_discord)当作当前对话的出口', () => {
-    // 回归依据: 未登记的 provider 会落到 Slack 文案(「本会话来自 Slack」), 模型会按 Slack 排版,
-    // 还可能去调用户另配的个人 Discord bot 工具回帖, 把同一结果发两遍或发到别的频道。
     const discord = buildHookPromptNote('discord');
     expect(discord).toContain('本会话来自 Discord。');
     expect(discord).toContain('作为 Discord 附件发回');
@@ -102,7 +91,6 @@ describe('buildHookPromptNote', () => {
   it('所有平台都在开头声明「不是用户消息」,防止模型把渠道说明当成用户请求(2026-07 实踩)', () => {
     for (const im of ['telegram', 'slack', 'x', 'feishu', 'discord'] as const) {
       const note = buildHookPromptNote(im);
-      // guard 必须在附件正文之前出现,才能在模型读到附件指令前先定性。
       expect(note).toContain('不是用户发来的消息');
       expect(note).toContain('不要把它当作用户的请求');
       expect(note.indexOf('不是用户发来的消息')).toBeLessThan(note.indexOf('要把文件发给用户'));
@@ -188,8 +176,6 @@ describe('collectOutboundAttachments', () => {
   });
 
   it('未闭合 file 引用在前仍收集后续合法图片(#1856 review P2:共享解析器畸形恢复)', async () => {
-    // 修复前: 畸形候选把 good.png 的右括号当自己的结尾, 图整个不收集,
-    // 正文变换还会把含合法引用的整段错误改写成失败文件标签。
     const text = '[bad](xdt-file://unterminated ![good](xdt-image://good.png) 完事';
     const r = await collectOutboundAttachments(
       text,
@@ -246,7 +232,6 @@ describe('collectOutboundAttachments', () => {
     });
     expect(r.attachments).toHaveLength(0);
     expect(r.skipped).toBe(2);
-    // 失败引用不再谎称已发送，且明确告知用户附件没有完整送达。
     expect(r.text).not.toContain('xdt-file://');
     expect(r.text).not.toContain('已作为附件发送');
     expect(r.text).toContain('🖼️ _a_');
@@ -255,8 +240,6 @@ describe('collectOutboundAttachments', () => {
   });
 
   it('未导入的本地图片按说明点名, 提示文案由调用方按界面语言给出', async () => {
-    // 2026-10-26 Slack 实踩: 工作目录外的预览图没有入库, 群里只看到英文计数,
-    // 不知道是哪几张没发出去。
     const r = await collectOutboundAttachments(
       '![首页纪念行](/tmp/preview/banner.png)\n\n![](/tmp/preview/stars-dark.png)',
       [],
@@ -274,7 +257,6 @@ describe('collectOutboundAttachments', () => {
     expect(r.text).not.toContain('/tmp/preview');
     expect(r.text).toContain('未发送：首页纪念行、stars-dark.png');
 
-    // Windows-style remote paths must not leak their directories on a POSIX host.
     const win = await collectOutboundAttachments('![](C:\\Users\\alice\\private.png)', [], {
       resolveImageUrl: () => {
         throw new Error('unused');
@@ -287,8 +269,6 @@ describe('collectOutboundAttachments', () => {
   });
 
   it('refScanText: 引用范围可宽于正文, 正文变换仍只作用于正文', async () => {
-    // X 只发一条公开回帖, 而图常贴在被折叠的工作过程里。两者绑在一起的话那些
-    // 图会静默丢失(PR #1272 review 指出) —— 所以扫描范围与正文范围分开。
     const turnText = '先看图 ![图](xdt-image://chart.png)\n\n结论: 趋势向上。';
     const publicText = '结论: 趋势向上。';
     const r = await collectOutboundAttachments(publicText, [], {
@@ -296,7 +276,6 @@ describe('collectOutboundAttachments', () => {
       refScanText: turnText,
     });
     expect(r.attachments.map((a) => a.name)).toEqual(['chart.png']);
-    // 正文不该被扩回整轮 —— 扩大的只是"哪些引用要收"。
     expect(r.text).toBe(publicText);
     expect(r.text).not.toContain('先看图');
     expect(r.skipped).toBe(0);
@@ -425,9 +404,6 @@ describe('collectOutboundAttachments', () => {
   });
 });
 
-// 实踩(2026-11-17 官方飞书): 截图超过单图 5 MiB 上限时只提示「未能发送」, 用户不知道原因, 图也看不到。
-// 入口: collectOutboundAttachments; 可观察结果: 发出的附件字节 / 文件名 / MIME, 或正文里的提示。
-// 既有用例没有覆盖超限图片(unit, 压缩器注入, 不依赖 sharp)。
 describe('images over the per-image limit', () => {
   const big = Buffer.alloc(5 * 1024 * 1024 + 1, 1);
 
@@ -436,7 +412,6 @@ describe('images over the per-image limit', () => {
     const r = await collectOutboundAttachments('![首页](xdt-image://big.png)', [], {
       ...deps({ '/cache/big.png': big }), shrinkImage,
     });
-    // 按引用比对: 对 5 MiB 的缓冲做深比较要好几秒。
     const [bytes, mimeType, maxBytes] = shrinkImage.mock.calls[0]! as unknown as [Buffer, string, number];
     expect(bytes).toBe(big);
     expect([mimeType, maxBytes]).toEqual(['image/png', 5 * 1024 * 1024]);
@@ -458,8 +433,6 @@ describe('images over the per-image limit', () => {
     expect(r.text).toContain('未发送：首页（超过 5 MB 上限）');
   });
 
-  // 评审 #11136: 回复里按本机路径引用的图片超过导入上限(20 MiB)时不会入库, 走不到压缩那一步,
-  // 提示里只有图片名。收集器自己不读没导入的本机路径, 由调用方告知是否超限。
   it('names the import limit for a local image that was too large to import', async () => {
     const r = await collectOutboundAttachments('![大图](/work/huge.png) ![丢了](/work/gone.png)', [], {
       ...deps({}),
@@ -482,9 +455,6 @@ describe('images over the per-image limit', () => {
   });
 });
 
-// 实踩(2026-11-17 官方飞书): 回复里写 `![加载态](evidence/loading-68.png)`, 图片没发出, 引用原样进了
-// 飞书卡片, 整张卡被平台拒绝, 答案没送达。入口: resolveRelativeImageRefs(正文, 工作目录); 可观察结果:
-// 哪些引用被补成工作目录内的绝对路径(之后与绝对路径的图片走同一条导入发送流程)。此前只认绝对路径(unit)。
 describe('relative image references', () => {
   const root = path.resolve('/repo');
   const inside = (rel: string) => path.resolve(root, rel);
@@ -514,7 +484,7 @@ describe('relative image references', () => {
     ].join('\n');
     const resolved = await resolveRelativeImageRefs(text, [root], io(
       [inside('docs/readme.md'), outside, inside('link.png')],
-      { [inside('link.png')]: outside }, // 符号链接指到工作目录之外
+      { [inside('link.png')]: outside },
     ));
     expect([...resolved]).toEqual([]);
     expect([...(await resolveRelativeImageRefs('![a](evidence/a.png)', [], io([inside('evidence/a.png')])))]).toEqual([]);
@@ -529,9 +499,7 @@ describe('辅助函数', () => {
     expect(xdtFileUrlToAbsPath('xdt-file:///C:/Users/x/wd/hello.txt')).toBe(
       'C:/Users/x/wd/hello.txt',
     );
-    // Unix 绝对路径不受影响(前导 / 就是根)
     expect(xdtFileUrlToAbsPath('xdt-file:///home/u/f.txt')).toBe('/home/u/f.txt');
-    // URL 编码照常解
     expect(xdtFileUrlToAbsPath('xdt-file:///C:/Users/x/%E6%8A%A5%E5%91%8A.md')).toBe(
       'C:/Users/x/报告.md',
     );
@@ -551,10 +519,7 @@ describe('辅助函数', () => {
   });
 });
 
-// X video regression: real collector input -> attachment bytes/MIME/caption.
-// Existing image and xdt-file cases did not cover managed video links (unit tier).
 describe('X managed video delivery', () => {
-  // #6447: plain-label coverage missed nested visible text (unit, collector output).
   it.each([
     ['**成片**', '成片'],
     ['`clip.mp4`', 'clip.mp4'],
@@ -581,9 +546,6 @@ describe('X managed video delivery', () => {
     expect(result.skipped).toBe(0);
   });
 
-  // 线上回归：Agent 中途导入的预览图经工具结果旁路带上，与 MP4 混发被服务端 X_MEDIA_COMBINATION 拒绝，
-  // 整条回帖连正文都没发出。相邻用例只测单个附件，未覆盖组合规则。unit，入口是出站收集器；
-  // 最小失败输入：一个正文视频 + 一张旁路图。
   it.each([
     ['旁路预览图让位给正文视频', '[视频](cindy-media://blobs/clip.mp4)', ['/blobs/preview.jpg'], ['clip.mp4'], []],
     ['旁路视频不抢正文视频', '[视频](cindy-media://blobs/clip.mp4)', ['/blobs/other.mp4'], ['clip.mp4'], []],
@@ -607,8 +569,6 @@ describe('X managed video delivery', () => {
     for (const name of omitted) expect(result.text).toContain(name);
   });
 
-  // 分块转传：视频不进内存、不受 10 MiB 限制；失败时正文照发并点名。unit，入口是出站收集器。
-  // 相邻用例都走内联。最小失败输入：一个超过内联上限的视频。
   it('relays a video of any size without reading it', async () => {
     const io = deps({ '/blobs/preview.jpg': Buffer.from('preview') });
     const relayVideo = vi.fn(async () => '700');
@@ -616,7 +576,7 @@ describe('X managed video delivery', () => {
       ...io, provider: 'x', relayVideo,
     });
     expect(relayVideo).toHaveBeenCalledExactlyOnceWith('/blobs/blobs/clip.mp4', 'video/mp4');
-    expect(io.readFile).toHaveBeenCalledTimes(1); // 只读了让位的预览图
+    expect(io.readFile).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ attachments: [], xMediaIds: ['700'], skipped: 0 });
     expect(result.text.trim()).toBe('做好了\n\n成片');
   });
@@ -659,8 +619,6 @@ describe('X managed video delivery', () => {
   });
 });
 
-// #6447: declared tool media and Markdown share the production collector.
-// Unit: a managed WebM must never reach the X transport (no transcoding contract).
 it.each(['markdown', 'tool'] as const)('X rejects unsupported WebM from %s with an explicit warning', async (source) => {
   const url = `cindy-media://blobs/${'a'.repeat(64)}.webm`;
   const readFile = vi.fn(async () => Buffer.from('webm'));

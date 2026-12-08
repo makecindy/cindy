@@ -1,12 +1,3 @@
-/**
- * The SSH access target's per-owner record, `owners/<owner>/ssh-access.json`: the source of truth for which device keys
- * and manual keys this computer accepts (the authorized-keys file is derived from it, authorizedKeysFile.ts). It holds
- * public keys, fingerprints, device ids and labels only; no private key ever reaches the target.
- *
- * Mutations run under the ordinary cross-process lock and replace the file atomically (0600 temporary file, rename),
- * so two processes sharing a profile cannot lose each other's change. An unreadable file is never overwritten: reads
- * report it and mutations refuse until the person resets it. Shared by the desktop and the Node Host.
- */
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -35,7 +26,6 @@ export interface SshAccessManualKey {
 
 export interface SshAccessRecord {
   version: 1;
-  /** deviceId → that device's dedicated key (one fingerprint = one device). */
   devices: Record<string, SshAccessDeviceKey>;
   manualKeys: SshAccessManualKey[];
 }
@@ -51,7 +41,6 @@ export class SshAccessRecordError extends Error {
 
 export const emptySshAccessRecord = (): SshAccessRecord => ({ version: 1, devices: {}, manualKeys: [] });
 
-/** OpenSSH's `SHA256:<base64 without padding>` fingerprint of a canonical `ssh-ed25519 <base64>` key. */
 export function sshKeyFingerprint(publicKey: string): string {
   const blob = Buffer.from(publicKey.split(' ')[1] ?? '', 'base64');
   return `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`;
@@ -61,7 +50,6 @@ export function isSshAccessDeviceId(value: unknown): value is string {
   return typeof value === 'string' && DEVICE_ID.test(value);
 }
 
-/** Labels are free text for the person; control characters are removed and the length is bounded. */
 export function normalizeSshKeyLabel(value: unknown): string {
   // eslint-disable-next-line no-control-regex
   const label = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : '';
@@ -75,7 +63,6 @@ function normalizeKey(raw: unknown): { publicKey: string; fingerprint: string } 
 
 const timestamp = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
 
-/** Drops malformed entries and keeps every fingerprint on one row only (devices first). */
 export function normalizeSshAccessRecord(raw: unknown): SshAccessRecord {
   const record = emptySshAccessRecord();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return record;
@@ -119,10 +106,6 @@ export async function readSshAccessRecord(file: string): Promise<SshAccessRecord
   }
 }
 
-/**
- * Reads the record under the cross-process lock, applies `mutate` and writes the result when it returns a record
- * (null = no change). `assertCurrent` runs after the lock is held so an owner switch while waiting refuses the write.
- */
 export async function updateSshAccessRecord(
   file: string,
   mutate: (record: SshAccessRecord) => SshAccessRecord | null,

@@ -1,10 +1,3 @@
-/**
- * Integration: the real Host group resource, account feed, SQLite lane writer and AgentInputCoordinator
- * run together. Only the Chat Server transport and vendor Session are fixtures. The Desktop service and
- * G1 relay tests do not cover this assembly. The smallest regressions are a single announced group
- * request that never reaches the vendor, a lost lease/result receipt that sends the same turn twice,
- * and a stopped ordinary task that aborts its later input (bot-group-chat.md §§4, 7, 9–10).
- */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -210,7 +203,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed' && e.conversation_id === room.id);
     if (endpoint === '/executions') {
       lose('scan');
-      return [...executions.values()].filter(e => e.conversation_id === room.id).map(e => ({ ...e }));
+      return [...executions.values()].filter(e => e.conversation_id === room.id).map(({ conversation_id: _omitted, ...e }) => ({ ...e }));
     }
     if (endpoint === '/plans' && method === 'POST') {
       const plan = { id: randomUUID(), kind: 'work', status: 'proposed', creator_id: humanId, revision: 1,
@@ -649,9 +642,6 @@ async function outboxFixture(t, afterService, options = {}) {
   };
 }
 
-// In-process integration with two loopback HTTP servers. The Host IPC route, group
-// authorizer, message service and actual fetch are production code. Each boundary
-// changes after token acquisition, while the outbound adapter awaits the dispatcher.
 test('outbox dispatch uses the real group service and fences the last hop', async t => {
   for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
     await t.test(scenario, async t => {
@@ -773,8 +763,6 @@ test('outbox arranges an acknowledged request only under its original profile le
   });
 });
 
-// Regression: an accepted POST returning while held used to fail the window, and a
-// committed journal receipt was lost when a new outbox loaded the pending row.
 test('outbox recovers only durable group receipts across hold boundaries', async t => {
   for (const scenario of ['200 during hold', 'journal committed before release', 'journal committed before restart', 'owner switch',
     'process memory lost', 'outbox row replaced', 'journal intent replaced']) {
@@ -944,7 +932,6 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/executions/claim'), 1);
 });
 
-// A signed-in Host has to recover work already waiting even when no client has opened a group (§4.4).
 test('recovers group executor startup after identity and directory failures', async t => {
   const f = await fixture(t, { startupLosses: { identity: 1, directory: 2 } });
   const reads = route => f.requests.filter(request => request.route === route).length;
@@ -981,7 +968,6 @@ test('cancels a pending startup retry when the Host stops group execution', asyn
   assert.equal(f.sockets.length, 0);
 });
 
-// An announced request for another lane must survive a failed scan without a fresh socket event (§4.4).
 test('retries a busy companion scan with the first turn still running', async t => {
   const f = await fixture(t);
   const root = f.say(f.human, 'Work in the main timeline');
@@ -1030,7 +1016,6 @@ test('wakes work deferred while resolving the active companion lane', async t =>
   assert.equal(next.status, 'running');
 });
 
-// Five other rooms exceed the four-read batch. An open first turn must not strand the last reminder (§4.4).
 test('drains every advertised room in bounded batches while the first room stays busy', async t => {
   const f = await fixture(t, { extraRooms: 5 });
   const first = f.enqueue(f.say(f.human, 'Keep this first room running'));
@@ -1088,7 +1073,6 @@ test('stops new claims at a home move, and settles the already leased input once
   assert.equal(session.sent.length, 1);
 });
 
-// #15489 / Host integration: a mention-only opening must still accept the first topic on reuse.
 test('names the existing group Cindy task from the first later request with text', async t => {
   const f = await fixture(t);
   const patches = [];
@@ -1133,6 +1117,30 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
 });
 
+test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
+  const f = await fixture(t, { extraRooms: 1 });
+  const otherRoom = f.rooms[1];
+  const root = f.say(f.human, 'Main group long work for Cindy');
+  const first = f.enqueue(root, { bot_id: f.assistantId });
+  await f.advance();
+  const mainSession = await until(() => f.maker().listActiveSessions().find(routeActor), 'the running group Cindy main turn');
+  assert.equal(first.status, 'running');
+
+  const inThread = f.enqueue(f.say(f.human, 'Thread follow-up for Cindy', { threadRootId: root.id }), { bot_id: f.assistantId });
+  const inOtherRoom = f.enqueue(f.say(f.human, 'Another group request for Cindy', { conversationId: otherRoom.id }), { bot_id: f.assistantId });
+  await f.advance();
+  await until(() => inThread.status === 'running' && inOtherRoom.status === 'running', 'both concurrent group Cindy claims');
+  assert.equal(first.status, 'running');
+  assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inThread.id));
+  assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inOtherRoom.id));
+  const sessions = await until(() => {
+    const active = f.maker().listActiveSessions().filter(routeActor);
+    return active.length === 3 && active.includes(mainSession) ? active : undefined;
+  }, 'all three concurrently dispatched group Cindy turns');
+  for (const session of sessions) done(session);
+  await until(() => [first, inThread, inOtherRoom].every(row => row.status === 'succeeded'), 'all three group Cindy settlements');
+});
+
 test('denies revoked group tools and keeps failures and continue in the same group', async t => {
   const f = await fixture(t);
   const row = f.enqueue(f.say(f.human, 'A task with owner tools'));
@@ -1156,8 +1164,6 @@ async function startDetachedReview(t, f) {
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
   const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'asking the model for a task');
-  // §10 production handoff: a cold child used to lose its first input if the tool returned
-  // success and the group turn ended before the child runtime was ready.
   const startup = Promise.withResolvers();
   const allowStart = Promise.withResolvers();
   const maker = f.maker();
@@ -1189,15 +1195,12 @@ async function startDetachedReview(t, f) {
   assert.deepEqual(card.body.mentions, []);
   await until(() => row.status === 'succeeded', 'the initiating group reply');
   assert.equal(f.queue().activeGroupInput(target.id), undefined);
-  // Like Desktop, a child task cannot send to a hidden partner lane (§3). Its card still follows it.
   const hidden = await f.sendToSession(target.id, { target_session_id: source.id, message: 'Return directly to the group lane' });
   assert.equal(hidden.ok, false);
   assert.equal(source.sent.length, 1);
   return target;
 }
 
-// Integration regression for #14792: a card saved by the original executor must still follow its task
-// after a failed owner read during registration, even if no feed event arrives after reactivation.
 test('runs an authorized group handoff and retries task card updates after the last lease ends', async t => {
   const f = await fixture(t);
   const emptyProfileReads = f.profileGenerationReads();
@@ -1214,7 +1217,6 @@ test('runs an authorized group handoff and retries task card updates after the l
   const cardWarnings = () => f.failures.filter(failure => failure.fields?.phase === 'task cards')
     .map(warning => warning.fields.code);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
-  // Let startup reconciliation finish before faulting the card timer's own scope checks.
   await f.advance(1_000);
   f.loss('profile-generation', 2);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1248,8 +1250,6 @@ test('runs an authorized group handoff and retries task card updates after the l
   assert.equal(f.profileGenerationReads(), retiredProfileReads, 'a stale executor stops checking cards');
 });
 
-// Integration regression for #14792: a terminal queues a second pass while the first pass reads
-// activity. One failing owner check in each pass must leave the reply available for the next tick.
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
   const f = await fixture(t);
   const target = await startDetachedReview(t, f);
@@ -1274,7 +1274,6 @@ test('recovers the queued task card refresh after a terminal overlaps the Host t
   await until(() => replies().some(req => req.body.operationId === operation), 'the saved task reply on the next tick');
   await until(() => f.messages.some(message => readBotGroupLiveTaskCard(message.content[0])?.state === 'idle'), 'the idle task card');
 
-  // Disposing an executor during a read must suppress later writes and timer work for its old scope.
   const disposedRead = f.pauseCardActivity(target.id);
   f.waiting.add(target.id);
   await f.advance(60_000);
@@ -1289,8 +1288,6 @@ test('recovers the queued task card refresh after a terminal overlaps the Host t
   assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'Review complete')).length, 1);
 });
 
-// §10 retains live authorization through dispatch. Stopping the group before the cold
-// child can persist its first input must not leave a success receipt or a group card.
 test('reports a stopped group handoff as undelivered when the child has not recorded its input', async t => {
   const f = await fixture(t);
   f.enqueue(f.say(f.human, 'Make a separate task for the review'));
@@ -1321,9 +1318,6 @@ test('reports a stopped group handoff as undelivered when the child has not reco
   assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-card:')), false);
 });
 
-// §10, #14831: the real Host handoff must report a definitive vendor refusal after
-// SQLite acceptance. The cold-start success and pre-persistence stop cases cannot
-// distinguish this outcome. Only the child Session's native send result is substituted.
 test('reports the recorded first group input when the provider refuses dispatch', async t => {
   const f = await fixture(t);
   const row = f.enqueue(f.say(f.human, 'Open a review task'));
@@ -1373,8 +1367,6 @@ test('reports the recorded first group input when the provider refuses dispatch'
   assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [child.id])).count, 1);
 });
 
-// Group Cindy is an ordinary visible opener. A child may answer it while the task card receipt
-// is pending; the opener's later result still quotes the original group request (§10).
 test('returns a child task result to group Cindy after the group lease ends', async t => {
   const f = await fixture(t);
   await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
@@ -1560,7 +1552,6 @@ test('automatically hands off Host → Desktop → Host after failed plan reads 
   assert.ok(f.sockets[0].sent.some(message => message.type === 'subscribe' && message.scope === scope));
   assert.ok(!f.sockets[0].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
   await f.restart();
-  // The Host currently has no lease or controller. Only the persisted plan keeps this scope alive.
   await until(() => f.sockets[1]?.sent.some(message => message.type === 'subscribe' && message.scope.startsWith('actor:')), 'the restarted account feed');
   await f.advance(1_000);
   await until(() => f.sockets[1]?.sent.some(message => message.type === 'subscribe' && message.scope === scope), 'the plan watch after restart');
@@ -1607,10 +1598,6 @@ test('keeps old Chat Server capabilities at G1 without idle probes', async t => 
   assert.equal(f.requests.filter(req => req.route.startsWith('/executions/')).length, 0);
 });
 
-// Integration (G2 live-acceptance P1 #1): during a WAN companion move, actor.changed
-// reaches group-executor before materializeCompanion inserts the bot_profiles row.
-// When materialization later finishes and calls refreshExecution(), the companion must
-// become mentionable by local botId and claimable without waiting for another actor.changed.
 test('refreshes local bot_profiles on companion materialization after actor.changed', async t => {
   const f = await fixture(t);
   const lateActorId = randomUUID();
@@ -1618,34 +1605,27 @@ test('refreshes local bot_profiles on companion materialization after actor.chan
   const lateActor = { id: lateActorId, kind: 'bot', externalId: lateBotId, name: 'Late buddy', homeDeviceId: hostId };
   f.actors.push(lateActor);
   f.members.push({ ...lateActor, state: 'joined', role: 'member', ownerActorId: f.human.id, guestAccess: 'chat', accessRevision: 1 });
-  // actor.changed arrives while bot_profiles does not yet contain lateBotId.
   f.push(f.sockets[0], null, [{ type: 'actor.changed', entityId: lateActorId }]);
   await f.advance(500);
-  // Before materialization, mentioning by local botId fails because bot_profiles has no row yet.
   await assert.rejects(f.send('Too early by botId', [lateBotId]), /MENTION_UNAVAILABLE/);
-  // Queue work directly by actorId before materialization completes, mirroring a mention sent mid-move.
   await f.send('Wait for materialize', [lateActorId]);
   await f.advance(500);
   const queued = [...f.executions.values()].find(row => row.bot_id === lateActorId);
   assert.equal(queued?.status, 'queued', 'unmaterialized companion must stay unclaimed');
-  // Materialize completes and companionAssembly fires changed() -> refreshExecution().
   await f.database.drizzle.insert(botProfiles).values({ id: lateBotId, displayName: 'Late buddy', createdAt: t0, updatedAt: t0 }).run();
   await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: lateBotId, version: 1, createdAt: t0 }).run();
   f.refreshExecution();
-  // Mentioning by local botId must resolve immediately (no MENTION_UNAVAILABLE) without another actor.changed.
   await f.send('Mention by local botId', [lateBotId]);
   await f.advance(250);
   await f.advance(250);
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'late companion claims work after refreshExecution');
   done(session, 'Claimed after materialize');
   await until(() => queued.status === 'succeeded', 'queued execution settles after materialize');
-  // Settle the second message triggered by the botId mention.
   await f.advance(250);
   await f.advance(250);
   const second = await until(() => [...f.executions.values()].find(row => row.bot_id === lateActorId && row.id !== queued.id && row.status === 'running'), 'second execution claimed');
   done(session, 'Second reply after materialize');
   await until(() => second.status === 'succeeded', 'second execution completes');
-  // Drain post-turn claim check, then verify a no-op refreshExecution() triggers no Chat Server reads.
   await f.advance(500);
   const reqsBefore = f.requests.length;
   f.refreshExecution();
@@ -1653,8 +1633,6 @@ test('refreshes local bot_profiles on companion materialization after actor.chan
   assert.equal(f.requests.length, reqsBefore, 'no-op refreshExecution must not re-fetch /actors or /availability');
 });
 
-// Integration (reverse race): local bot_profiles materializes before actor.changed arrives
-// on the group socket. A single refreshExecution() discovers the new actor from /actors.
 test('discovers newly materialized local companion even before actor.changed arrives', async t => {
   const f = await fixture(t);
   const earlyActorId = randomUUID();
@@ -1673,9 +1651,6 @@ test('discovers newly materialized local companion even before actor.changed arr
   await until(() => [...f.executions.values()].some(row => row.bot_id === earlyActorId && row.status === 'succeeded'), 'early execution completes');
 });
 
-// Regression (Host agentTools hidden-room priority): when supportsListRemoval is enabled,
-// Host must sync personal hidden state so a hidden group never causes AMBIGUOUS_GROUP_NAME
-// or preempts a visible group during name resolution.
 test('host agentTools prioritizes visible groups over personally hidden groups during name resolution', async t => {
   await fixture(t);
   const selfId = randomUUID();
@@ -1724,20 +1699,16 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
     },
   });
 
-  // Same-name hidden group must not cause AMBIGUOUS_GROUP_NAME.
   const sameName = await entry.agentTools.getGroup({ groupId: '产品讨论' });
   assert.equal(sameName.ok, true, JSON.stringify(sameName));
   assert.equal(sameName.group_id, visibleId);
 
-  // Exact-name hidden group must not preempt a visible partial match.
   const partialMatch = await entry.agentTools.getGroup({ groupId: '产品' });
   assert.equal(partialMatch.ok, true, JSON.stringify(partialMatch));
   assert.equal(partialMatch.group_id, visibleId);
 
-  // Within LIST_TTL_MS, personal list state is reused without extra requests.
   assert.equal(listStateReads, 1);
 
-  // Default list_groups excludes hidden rooms; includeArchived returns all.
   const active = await entry.agentTools.listGroups({});
   assert.equal(active.ok, true);
   assert.deepEqual(active.groups.map(g => g.group_id), [visibleId]);

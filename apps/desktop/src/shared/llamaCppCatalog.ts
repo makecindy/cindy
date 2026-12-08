@@ -5,7 +5,6 @@ import {
   type LocalModelRecommendInput,
 } from './localModelRuntime.js';
 
-/** One shortlist for all runtimes. GGUF candidates inherit identity, never Ollama measurements. */
 export function resolveLlamaCppCatalog(remote?: unknown): LlamaCppCatalogEntry[] {
   const spec = resolveCuratedCatalogSpec(remote);
   const ordered = [
@@ -27,9 +26,6 @@ export function resolveLlamaCppCatalog(remote?: unknown): LlamaCppCatalogEntry[]
   );
 }
 
-/** Reuse the existing model-level shortlist and hardware gate; keep GGUF execution provisional.
- * Missing packages and explicit withdrawals never promote unrelated candidates.
- */
 export function resolveLlamaCppModelLists(
   input: LocalModelRecommendInput,
   remote?: unknown,
@@ -42,7 +38,6 @@ export function resolveLlamaCppModelLists(
   const featuredIds = [host.primary, host.secondary].flatMap((model) => {
     if (!model) return [];
     const entry = catalog.find((entry) => entry.id === model.id);
-    // Weight size is only an exclusion, never a claim about runtime memory.
     return entry?.variants.some((variant) => variant.sizeBytes < input.totalmemBytes)
       ? [entry.id]
       : [];

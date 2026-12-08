@@ -1,6 +1,3 @@
-/** Correct only the remaining displacement of a measured anchor. Native scroll
- * anchoring may already have moved the viewport; adding the height delta again
- * would double-compensate. Signed offsets also preserve space above an item. */
 export function viewportAnchorCorrection(
   containerTop: number,
   anchorTop: number,
@@ -10,7 +7,6 @@ export function viewportAnchorCorrection(
   return Math.abs(delta) < 1 ? 0 : delta;
 }
 
-/** Navigation, paging and direct manipulation own their existing scroll paths. */
 export function canCompensateMessageHeight(state: {
   restoring: boolean;
   nearBottom: boolean;
@@ -24,7 +20,6 @@ export function canCompensateMessageHeight(state: {
   return !Object.values(state).some(Boolean);
 }
 
-/** A remembered size is only an offscreen estimate, never a fixed/minimum height. */
 export function rememberedItemIntrinsicSize(
   height: number | undefined,
   measuredWidth: number | undefined,
@@ -44,7 +39,6 @@ export function rememberedItemIntrinsicSize(
   return `auto ${height}px`;
 }
 
-/** Null-rendering cards do not occupy a DOM index. Match the stable render key. */
 export function findRenderItemElement(
   container: HTMLElement | null | undefined,
   key: string | undefined,
@@ -55,7 +49,6 @@ export function findRenderItemElement(
   ) as HTMLElement | undefined;
 }
 
-/** Layout at the last successful restoration, in scroll-content coordinates. */
 export interface RestoredScrollGeometry {
   anchor: HTMLElement;
   scrollTop: number;
@@ -82,9 +75,6 @@ export function measureRestoredScrollGeometry(
   };
 }
 
-/** Cross-origin frames can chain scrolling without bubbling input events.
- * Yield only after positioning has settled and without a layout change; native
- * intrinsic-size corrections still belong to the restoration path. */
 export function isRestoredScrollTakeover(
   container: HTMLElement,
   previous: RestoredScrollGeometry | null,

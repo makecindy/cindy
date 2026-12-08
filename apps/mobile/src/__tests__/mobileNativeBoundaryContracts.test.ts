@@ -3,9 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// guard: Reanimated serializes worklet captures across UI/JS native runtimes.
-// A Node mock cannot reproduce a captured runOnJS wrapper becoming a non-callable
-// RemoteFunction; retain the original cross-runtime regression in required guard.
 it('invokes the composer attach bridge inline inside the worklet', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/session/composerPullThrough.tsx'), 'utf8',
@@ -14,8 +11,6 @@ it('invokes the composer attach bridge inline inside the worklet', () => {
   expect(source).not.toMatch(/=\s*runOnJS\(setAttach\)/);
 });
 
-// guard: export spans Swift rendering, a hidden WebView, and the system share
-// extension's deferred file read. These contracts cannot run in the JS unit host.
 it('bounds native export and preserves the hidden document and system share boundaries', () => {
   const native = readFileSync(resolve(process.cwd(), 'modules/xdt-screenshot-monitor/ios/XdtScreenshotMonitorModule.swift'), 'utf8');
   expect(native).toContain('captureWidth * captureHeight <= conversationShareMaxSourcePixels');
@@ -33,13 +28,9 @@ it('bounds native export and preserves the hidden document and system share boun
   const completed = route.indexOf('shareCompleted = true;', share);
   expect(share).toBeGreaterThanOrEqual(0);
   expect(completed).toBeGreaterThan(share);
-  // Selection now closes before opening the sheet. File lifetime still follows
-  // the native promise, independent of that UI state.
   expect(route).toContain('if (!shareCompleted && localUri)');
 });
 
-// guard: native WebView commands and late callbacks cross the React/native host
-// boundary; the runtime models and richContentViews exercise their behavior.
 it('cancels native player loading and rejects callbacks after editor disposal', () => {
   const media = readFileSync(resolve(process.cwd(), 'src/session/mediaPlayerWebView.tsx'), 'utf8');
   const composer = readFileSync(resolve(process.cwd(), 'src/session/ComposerRichInput.tsx'), 'utf8');
@@ -49,10 +40,6 @@ it('cancels native player loading and rejects callbacks after editor disposal', 
   expect(composer).toContain('if (disposedRef.current) return;');
 });
 
-// guard: mobile-development.md native/runtime boundary and engineering-conventions.md section 3.2.
-// Native distribution authority, recording cleanup, and delegate/JS call sites must stay connected.
-// JS unit tests exercise their bridges but cannot execute Swift, Android delegates, or native clipping.
-// Keep existing cross-runtime assertions here; do not substitute these for the unit behavior suites.
 describe('mobile native boundary contracts', () => {
   it('keeps StoreKit 2 authoritative and receipt lookup as a fallback', () => {
     const swift = readFileSync(
@@ -89,11 +76,7 @@ describe('mobile native boundary contracts', () => {
     expect(swift).toContain('receiptName == "sandboxReceipt"');
     expect(moduleConfig).toContain('"platforms": ["apple"]');
     expect(moduleConfig).not.toContain('"android"');
-    // The async StoreKit lookup must complete inside the endpoint gate, before
-    // REVIEW_MODE is consumed by any update hook or settings screen.
     expect(endpointGate).toContain('resolveIsTestFlight: isTestFlightBuild');
-    // Startup, settings, and resume must all consume the resolved TestFlight
-    // state before deciding whether the full-package channel is available.
     for (const source of [startupBundleCheck, settings, resumeUpdateCheck]) {
       expect(source).toContain('isTestFlightBuild: IS_TESTFLIGHT_BUILD');
     }
@@ -117,9 +100,6 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])');
   });
 
-  // guard: mobile-development.md native audio boundary — JS tests cannot run AVAudioSession or
-  // CoreAudio capture. Lock in speech-ready session mode, Bluetooth HFP input routing,
-  // and shared session ownership matching.
   it('configures iOS realtime voice capture for speech dynamics and Bluetooth HFP', () => {
     const swift = readFileSync(
       resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtMobileRealtimeAudioModule.swift'),
@@ -162,7 +142,6 @@ describe('mobile native boundary contracts', () => {
       'utf8',
     );
 
-    // iOS full-duplex VoiceProcessingIO + in-engine 24 kHz player + CarAudio-scoped fallback & interruption resume
     expect(iosModule).toContain('mode: .voiceChat');
     expect(iosModule).toContain('mode: .default');
     expect(iosModule).toContain('isCarAudioRoute');
@@ -188,7 +167,6 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
     expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
 
-    // CarPlay glossary terminology, native on-demand CPInformationTemplate live captions, host metadata, background survival, non-cancelling disconnect, and pop-race guard
     const carPlayStrings = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
       'utf8',
@@ -218,7 +196,6 @@ describe('mobile native boundary contracts', () => {
     const disconnectBlock = carPlayDelegate.slice(carPlayDelegate.indexOf('func disconnect()'));
     expect(disconnectBlock).not.toContain('command?("cancel")');
 
-    // Android full-duplex MODE_IN_COMMUNICATION + AcousticEchoCanceler + AudioTrack player
     expect(androidCapture).toContain('VOICE_COMMUNICATION');
     expect(androidCapture).toContain('AcousticEchoCanceler');
     expect(androidModule).toContain('MODE_IN_COMMUNICATION');
@@ -228,12 +205,9 @@ describe('mobile native boundary contracts', () => {
     expect(androidModule).toContain('AsyncFunction("setCaptureMuted")');
     expect(androidModule).toContain('AsyncFunction("playCue")');
 
-    // Cold-update capability probe gracefully detects older native binaries
     expect(jsBridge).toContain('isMobileVoiceCallAudioSupported');
     expect(jsBridge).toContain('startMobileVoiceCallAudio');
 
-    // Voice call bar waveform must run on the GPU native driver (never JS-driven setNativeProps height)
-    // to prevent iOS background CPU watchdog kills during locked-screen CarPlay calls.
     const voiceCallBar = readFileSync(
       resolve(process.cwd(), 'src/voice-call/MobileVoiceCallBar.tsx'),
       'utf8',
@@ -275,11 +249,8 @@ describe('mobile native boundary contracts', () => {
 
     expect(source).toContain('Constant("keyboardRecovery") { true }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
-    // A SwiftUI sheet is registered as presented only by the time the keyboard
-    // has finished hiding, and it may be presented by a child hosting controller.
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
-    // React Native Alert.alert (RCTAlertController) presents in a separate UIWindow.
     expect(source).toContain('if let scene = window.windowScene');
     expect(source).toContain('guard editor.isFirstResponder, coveredByPresentation else { return }');
     expect(source).toContain('AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }');
@@ -290,7 +261,6 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('DispatchQueue.main.async { [weak self] in');
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
-    // Older native binaries without keyboardRecovery fall back to JS OTA recovery.
     expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
@@ -392,7 +362,6 @@ describe('mobile native boundary contracts', () => {
     expect(iosSubscriber).toContain('continue userActivity: NSUserActivity');
   });
 
-  // DESIGN §5: the same native ancestor must clip input, palette, and held cards.
   it('keeps all bottom controls under the native reservation clipping ancestor', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const elements = new Map<string, ts.JsxElement>();
@@ -413,7 +382,6 @@ describe('mobile native boundary contracts', () => {
       expect(viewport.getText(source)).toContain('<' + component);
     }
   });
-  // mobile-development.md: Metro-only manifest routing must not enter native fingerprint config.
   it('connects Metro manifest injection to runtime while keeping dev release routing outside production config', () => {
     const runtime = readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8');
     const config = readFileSync(resolve(process.cwd(), 'app.config.js'), 'utf8');
@@ -425,7 +393,6 @@ describe('mobile native boundary contracts', () => {
   });
 });
 
-// guard: mobile-development.md Google Play install authority: all JS update entry points must honor it.
 it('keeps content OTA independent while suppressing website APK checks on Google Play installs', () => {
 const layout = readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8');
 expect(layout).toContain('const otaReady = useStartupOtaGate(channel);');
@@ -436,10 +403,7 @@ expect(settings).toContain('const updateCheckEnabled = bundleCheckEnabled || upd
 expect(settings).toContain("t('settings.version.googlePlayUpdateManaged')");
 });
 
-// guard: native persistent history hosts must wrap routes and replace route prefetch ownership.
 describe('persistent native history ownership', () => {
-  // guard: mobile-development.md native rendering boundary; a route-local notice cannot
-  // paint above Android's opaque resident message surface regardless of its zIndex.
   it('hosts transient route notices above the resident message surface', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(
       resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -455,11 +419,8 @@ describe('persistent native history ownership', () => {
     expect(ts.isJsxElement(parent)).toBe(true);
     if (!ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
-    // Unlike the sidebar panel, a notice needs the overlay on persistent layouts too.
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
-  // guard: keep the real route wired to the shared list and native clipping layers.
-  // The provider behavior suite cannot exercise Android native stacking.
   it('keeps the persistent sidebar on the shared list below its native host', () => {
     const home = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');
     expect(home).toContain('{residentList.enabled ? (');
@@ -477,7 +438,6 @@ describe('persistent native history ownership', () => {
     expect(home).not.toContain('useRecentTaskPreload');
     expect(home).not.toContain('router.prefetch');
     const layout = readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8');
-    // Source structure is independent of checkout line endings.
     for (const source of [layout.replace(/\r\n/g, '\n'), layout.replace(/\r?\n/g, '\r\n')]) {
       const provider = source.search(/<RecentMessageHistoriesProvider(?:\s|>)/);
       const residentProvider = source.indexOf('<ResidentHomeListProvider>');

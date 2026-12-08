@@ -18,25 +18,6 @@ import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-li
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLimitUsage } from '../../../shared/remoteAgentLimits.js';
-/**
- * 远程 Agent 运行服务(被控端：提供 Agent 登录、订阅与供应商的电脑)。
- *
- * 同账号另一台电脑(控制端)上的任务选择「Agent 在这台电脑上运行」时，经 `maker:remote-agent:v1`
- * 打到这里：本机用自己的 Agent 程序、登录与供应商启动 Agent，Agent 的文件、命令与 Cindy 工具
- * 请求经本次任务的隧道变成反向请求，等控制端在它那台电脑上执行后回包。
- *
- * 不变量：
- *  - 只为通过准入的控制端服务(远程控制打开、未撤销、账号未切换)，关闭或撤销后最迟一个
- *    巡检周期内结束全部任务；
- *  - 其他账号的控制端(供应商分享的受邀者，deps.controllerTrust 判定)不可信：载荷按白名单复核
- *    (guestIsolation.ts)，只开放已隔离的 Agent，只能恢复自己建立的会话；
- *  - 本机从不主动向控制端发起请求，一切经控制端拉取的事件流交付；控制端长时间不拉取视为离开；
- *  - 任务不忙且闲置满用户设置的时长(远程任务数量里的「闲置收回」)就结束它的 Agent 进程，事件流以带
- *    idleReclaimed 的 `closed` 收尾，控制端再要它干活时带原来的会话 id 重新打开；
- *  - 本机的地址、凭证与供应商配置不进事件流：事件只含 Agent 输出与反向请求；
- *  - open / call / reply / push / close 都按各自的 id 去重，poll 按游标幂等；
- *  - 同一控制端的全部任务共用一个 poll，任务再多也只占设备互联的一个在途请求。
- */
 import { createHash, randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -44,6 +25,7 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
 import { cleanupStaleTmpFiles, writeAtomicJsonFile } from './atomicJsonFile.js';
+import { isRecoveryArchiveRunId, newRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
@@ -97,6 +79,7 @@ import {
   relayMemberConnId,
   relayRunFailureOf,
   relaySessionIdFor,
+  isRelaySessionId,
   reshareKeyForGuest,
   type RelayRunFailure,
 } from './groupRelay';
@@ -163,31 +146,15 @@ export { hostSessionIdFor } from './sessionIdentity.js';
 
 const gunzipAsync = promisify(gunzip);
 
-/** 控制端不读时最多替它缓存的未读事件字节；超出说明它已跟不上或离开，结束任务。 */
 export const REMOTE_AGENT_HOST_UNREAD_BYTES = 64 * 1024 * 1024;
-/** 运行中的任务超过这么久没有被读取，视为控制端已离开。 */
 export const REMOTE_AGENT_HOST_IDLE_MS = 3 * 60_000;
-/**
- * 控制端在 poll 里报「这边还有工作在进行」(hold)后，在控制端存活窗口内按忙处理；后续 poll 不带 hold 就解除。
- * 组所在电脑据此在拉取组内电脑时接着报 hold。大量任务按批轮转可能超过最短的 1 分钟闲置设置。
- */
 const REMOTE_HOLD_FRESH_MS = REMOTE_AGENT_HOST_IDLE_MS;
-/** 结束后保留一段时间供控制端读完收尾事件。 */
 export const REMOTE_AGENT_HOST_RETAIN_MS = 60_000;
-/** 「需要换一台」凭证多久内有效(受邀者那边交接通常几秒内完成，重开时带回)。 */
 export const GROUP_SWITCH_TOKEN_TTL_MS = 10 * 60_000;
-/** 距上一次换电脑超过这么久算新的一轮(与供应商组本机任务的一轮同一口径)。 */
 const GROUP_SWITCH_ROUND_MS = 30 * 60_000;
-/** 打开的结果不明(超时、断链)时，换下一台之前最多等多久请那台关掉同一个任务。 */
 const RELAY_CLOSE_WAIT_MS = 5_000;
-/**
- * 中转任务的一批帧从收到到推给组内电脑完成超过这么久算慢(每个 Codex 文件请求的回包都要经过这里，
- * 与控制端中继的慢回推同一口径)。每个任务只记第一次，带排队与推送两段耗时。
- */
 const RELAY_SLOW_PUSH_MS = 2_000;
-/** 删除受邀者时没通知到的组内电脑(离线等)，多久后再试一次。 */
 const FORGET_RETRY_MS = 10 * 60_000;
-/** Replacement and explicit owner disconnect must not trigger automatic recovery. */
 const INTENTIONAL_RELAY_CLOSE_REASONS = new Set(['superseded', 'controller-disconnected']);
 const UPLOAD_IDLE_MS = 2 * 60_000;
 const MAX_STAGED_BYTES_PER_CONTROLLER = REMOTE_AGENT_MAX_PAYLOAD_BYTES * 2;
@@ -196,57 +163,34 @@ const SWEEP_INTERVAL_MS = 5_000;
 const STATE_INTERVAL_MS = 2_000;
 const MAX_REMEMBERED_CALLS = 256;
 
-/** 插件引擎的启动输入：与内置引擎相同的影子目录、隧道与选项，只是没有内置引擎种类。 */
 export type PluginEngineHostedStartInput = Omit<HostedStartInput, 'kind'>;
 
 export interface HostedStartInput {
   confirmRuntimeSelection?: true;
-  /** Host-derived path, scoped to controller/relay/application; never from wire. */
   localApplicationStorage?: string;
   groupProviderId?: string;
-  /** True when this guest run is routed by this computer's provider group (subject to live member pause/remove checks). */
   groupRouted?: boolean;
-  /** Missing/expired group speed policy selects ordinary speed, not an unusable task. */
   requireGroupFastPolicy?: boolean;
   kind: RemoteAgentKind;
-  /** 本机侧的任务 id(由控制端与任务 id 派生，恢复同一任务时不变)。 */
   hostSessionId: string;
-  /** 影子目录：只放项目说明类文件，作为 Agent 进程的工作目录。 */
   shadowDir: string;
-  /** Agent 主机上的 opaque 虚拟工作区根。 */
   mirrorRoot: string;
-  /** 虚拟附加目录，与 workspace.extraDirs 按顺序对应。 */
   extraDirs?: string[];
-  /** 虚拟可写目录，与 workspace.writableDirs 按顺序对应。 */
   writableDirs?: string[];
   virtualWorkspace?: boolean;
-  /** 控制端的个人说明(写进给 Agent 的环境说明)。 */
   personalInstructions?: string;
   options: RemoteAgentWireStartOptions;
   workspace: RemoteAgentWireWorkspace;
-  /** linkActivity：隧道上的往来记录，Codex 据此判断慢启动是否仍在推进。 */
   tunnel: { url: string; token: string; linkActivity?: () => DeviceHostedLinkActivity };
   mcpServers: string[];
   onInvalidResumeSession?: (expectedSdkSessionId: string) => Promise<boolean>;
-  /** 控制端是其他账号(供应商分享的受邀者)：Agent 不加载本机的个人化配置与可执行配置。 */
   guest?: boolean;
-  /**
-   * 受邀者专用目录(按控制端分开，跨任务保留)：Codex 的 CODEX_HOME 与 Pi 的会话文件放在这里，
-   * 分享删除时整体清理。只对受邀者提供。
-   */
   guestHome?: string;
-  /**
-   * 受邀者任务的供应商边界(只对受邀者提供)：任务只能经这个供应商出站。routeToken 是本机 proxy
-   * 认出这条任务请求的令牌，modelIds 是该供应商为本 Agent 提供的模型。
-   */
   guestProvider?: { providerId: string; modelIds: string[]; routeToken: string };
-  /** 控制端提供了托管 Skill：Agent 只用这些(Claude Code 的插件目录在影子目录里)，不加载本机的。 */
   controllerManagedSkills?: { claudePluginRoots: string[] };
-  /** 进程内回调：记录本机 Claude Code 子进程实际使用的 CLAUDE_CONFIG_DIR(含多账号 profile)。 */
   onClaudeConfigDir?: (configDir: string) => void;
 }
 
-/** 一次受邀者任务的出站登记(见 RemoteAgentHostDeps.bindGuestProviderRoute)。 */
 export interface GuestProviderRouteBinding {
   estimateTurn?(event: AgentEvent): import('../sharedTurnValue.js').SharedTurnValue | undefined;
   receiptMetering?: boolean;
@@ -257,7 +201,6 @@ export interface GuestProviderRouteBinding {
   release(): void;
 }
 
-/** 同账号托管任务的来源登记；仅当前运行能更新或撤销它。 */
 export interface OwnerProviderRouteBinding {
   setProvider(providerId: string): void;
   currentProvider(): string | null;
@@ -266,29 +209,16 @@ export interface OwnerProviderRouteBinding {
 
 export interface RemoteAgentHostDeps {
   runtimeSelectionDeviceId?(): string | null | undefined;
-  /**
-   * 这台自己的 Cindy 托管 Skill(启用中的；命令名与 SKILL.md 所在目录)。caps 据此报指纹，任务所在电脑报「用你自己那份」
-   * 时据此复制；组所在电脑中转时据此替组内电脑补文件。
-   */
   managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   nativeHistory?(scope: string, command: unknown, workingDir: string, assertCurrent: () => void,
     checkpoint?: NativeHistoryCheckpointSnapshot): Promise<unknown>;
   fastPolicy?(controller: string, command: import('@cindy/device-link').RemoteAgentFastPolicy): Promise<unknown>;
-  /** Prepare native bytes; retain recovery ownership only for receipted controllers. */
   prepareImageEvent?(hostSessionId: string, event: AgentEvent, upstream: GeneratedImageUpstream | undefined, retainForRecovery: boolean): Promise<AgentEvent>;
   imageArtifacts?(hostSessionId: string, request: Extract<RemoteAgentRequest, { op: 'images' }>): Promise<unknown>;
   generateSharedImage?(request: SharedImageStart, assertAllowed: () => void, signal: AbortSignal): Promise<{ buffer: Buffer; mimeType: string }>;
   sharedImageMemberAllowed?(providerId: string, member: GroupRelayMember, reshareKey?: string): boolean;
   readLimits?(): RemoteAgentLimits;
   isAgentAvailable(kind: RemoteAgentKind): boolean;
-  /**
-   * 本机替同账号的另一台电脑运行插件提供的引擎(`open` 的引擎种类为插件引擎；来源即引擎标识
-   * `acp-plugin:<插件>:<引擎>`)。它们不是供应商：不经 providerAccess 解析来源、不计用量、不进供应商组，
-   * 普通任务可用直连分享。本机应用仅限同账号及声明了工具隔离的引擎。缺省 = 这台不支持。
-   *  - isOffered：这个引擎此刻对这台控制端开放(插件声明支持、未报告不可用、用户打开了「允许被远程调用」)，
-   *    打开任务、每轮发送前与换模型时都问一次；
-   *  - start：用引擎自己的入口启动，影子目录与工具隧道同内置引擎。
-   */
   pluginEngines?: {
     canUse?(controller: string): boolean;
     supportsHostToolsOnly?(providerId: string): boolean;
@@ -299,35 +229,12 @@ export interface RemoteAgentHostDeps {
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
   readHostedSessionProvider?(hostSessionId: string): string | null;
   forkHosted?(kind: RemoteAgentKind, options: ForkSdkSessionOptions): Promise<ForkSdkSessionResult>;
-  /** Scope only synchronous common guest checks; per-task leases still run independently. */
   withPollAuthorizationSnapshot?<T>(read: () => T): T;
-  /** 本机仍允许该控制端远程控制(总开关打开且未撤销)。 */
   isControllerAuthorized(controller: string): boolean;
-  /**
-   * 控制端是否是本机同账号的设备。不提供 = 全部按同账号处理(现有接线)。返回 guest 时：
-   * 载荷按白名单复核、只开放已隔离的 Agent、只能恢复自己建立的会话。
-   */
   controllerTrust?(controller: string): RemoteAgentControllerTrust;
-  /**
-   * 清理指定本机侧任务留在本机 Agent 目录里的会话记录(受邀者的分享删除时调用)。nativeIds 是
-   * 这些任务用过的 Agent 会话 id(按 id 存放的附属记录据此精确删除)。
-   */
   purgeHostedTranscripts?(hostSessionIds: readonly string[], nativeIds: readonly string[]): Promise<void>;
-  /**
-   * 记录受邀者每一轮的用量(分享者的管理页按人、按模型、按组内电脑展示)。只对 guest 调用。
-   * memberKey：这一轮在哪台组内电脑运行——转给组内电脑的是那台的键，在本机运行的是 `local`。
-   */
   recordGuestUsage?(controller: string, usage: RunUsageRecord, sessionId?: string): void;
-  /** 记录同账号其他电脑每一轮的用量(远程与分享页按使用方展示)。只对 owner 调用。 */
   recordOwnerUsage?(controller: string, usage: RunUsageRecord): void;
-  /**
-   * 「允许被远程调用」(供应商级授权，默认关)。不提供 = 不做供应商级限制(测试 / 旧接线)。
-   *  - resolve：把对方要用的来源落到本机已开放的供应商上。providerId 是字符串时只核对它是否开放；
-   *    null / 缺省时在已开放的供应商里按本机默认规则挑一个。返回 null = 没有开放的供应商可用。
-   *  - isAllowed：进行中的任务每次发消息前复核(用户可能刚把它关掉)。
-   * 两者都带上控制端：供应商分享的受邀者只能用分享给它的那个供应商。
-   * groupRouting 由宿主在分配或向已确认的组员转发时设定，不来自 wire；本机执行不带它重新 resolve。
-   */
   providerAccess?: {
     resolve(kind: RemoteAgentKind, model: string, providerId: string | null | undefined, controller: string,
       sessionId?: string, context?: { groupRouting?: boolean; actualModel?: string; runtimeAxes?: {
@@ -338,16 +245,8 @@ export interface RemoteAgentHostDeps {
     models?(kind: RemoteAgentKind, providerId: string, controller: string, sessionId?: string): Promise<string[]>;
     restricted?(providerId: string, controller: string, sessionId?: string): boolean;
   };
-  /** 同账号任务在启动前登记来源和逐请求的实时模型授权，子代理同样受此约束。 */
   bindOwnerProviderRoute?(hostSessionId: string, providerId: string, allowsModel?: (providerId: string, model: string) => boolean): OwnerProviderRouteBinding;
-  /** Resolve an owner native request's actual catalog identity before checking its live grant. */
   ownerModelAllowed?(hostSessionId: string, providerId: string, kind: RemoteAgentKind, model: string): boolean;
-  /**
-   * 受邀者任务的出站边界(只对 guest 调用；不提供 = 不接受受邀者)。启动前登记任务用的供应商：本机
-   * proxy 只让这条任务的请求经这个供应商、用它提供的模型。release 在任务结束时调用。
-   * 登记前 `isCurrent()` 为 false(这次启动已被同一任务的新实例取代或已关闭)时不登记、返回 null：
-   * 迟到的旧登记会顶掉新实例的登记，旧实例随后撤销时把新实例的出站边界也清掉。
-   */
   bindGuestProviderRoute?(input: {
     kind: RemoteAgentKind;
     hostSessionId: string;
@@ -357,12 +256,7 @@ export interface RemoteAgentHostDeps {
     isCurrent(): boolean;
     relayModelAccess?: { models: string[]; allows(model: string): Promise<boolean> };
   }): Promise<GuestProviderRouteBinding | null>;
-  /**
-   * 供应商组(本机是组所在电脑，docs/product-rules/provider-groups.md §4)：受邀者的新任务按组策略交给
-   * 组内电脑运行，本机中转。不提供 = 受邀者的任务一律在本机运行(现有接线)。
-   */
   groupRelay?: RemoteAgentGroupRelayDeps;
-  /** Owner-side probe only: another account inside this exact shared provider can accept the task. */
   canSwitchLocalAccount?(input: {
     providerId: string;
     hostSessionId: string;
@@ -370,11 +264,9 @@ export interface RemoteAgentHostDeps {
     nativeSessionId?: string;
   }): Promise<boolean>;
   groupContinuity?(): boolean;
-  /** Group owner chooses an executor; executor accepts a bounded grant from its authenticated owner peer. */
   directGuestExecution?: {
     ownerScope(): string;
     locate?(controller: string, request: Extract<RemoteAgentRequest, { op: 'direct-locate' }>): Promise<{ deviceId: string } | null>;
-    /** O accepts fresh relay history; native history must stay on its recorded M. */
     prepareDelegatedOpen?(controller: string, sessionId: string): Promise<void>;
     acceptDelegated?(controller: string, sessionId: string): Promise<void>;
     beginDelegatedTurn?(controller: string, sessionId: string, executionId: string,
@@ -391,31 +283,23 @@ export interface RemoteAgentHostDeps {
     switch(controller: string, request: Extract<RemoteAgentRequest, { op: 'direct-switch' }>): Promise<{ token?: string; generation?: string }>;
     switched?(controller: string, sessionId: string, token: string): Promise<boolean | void>;
     sessionAllowed(controller: string, sessionId: string, agentKind?: RemoteAgentKind): boolean;
-    /** Unlike sessionAllowed, true only for a current, local G→M delegation. */
     sessionDelegated(controller: string, sessionId: string): boolean;
     usage(controller: string, request: Extract<RemoteAgentRequest, { op: 'direct-usage' }>): Promise<void> | void;
     delegate(controller: string, request: Extract<RemoteAgentRequest, { op: 'delegate' }>): Promise<boolean>;
     forget(ownerDeviceId: string, guestPeer: string, cleanupEpoch: number,
       confirmedOwnership?: boolean): boolean;
   };
-  /**
-   * 转分享(本机是分享者，docs/product-rules/provider-sharing.md §4.3)：受邀者把这里分享的供应商放进了它自己的
-   * 供应商组又分享给了别人。组所在电脑(受邀者)经 op `reshare` 报上它分享的人，本机记下等用户逐人同意；组转来的
-   * 受邀者任务(带 relay)只在用户同意过的人上运行。不提供 = 不接受 op `reshare`、也不核对(测试 / 旧接线)。
-   */
   reshare?: {
-    /** Delegated G→M access never owns the original share's consent list. */
     canUse?(controller: string): boolean;
     sync(controller: string, entries: readonly RemoteAgentReshareEntry[], batch?: RemoteAgentReshareBatch): Promise<RemoteAgentReshareResult>;
     allows(controller: string, reshareKey: string | undefined): boolean;
   };
   captureOwner(): unknown;
   isOwnerCurrent(owner: unknown): boolean;
-  /** 本机存放影子目录与附件的根目录。 */
   runsRoot: string;
-  /** 可选覆盖跨平台宿主机可用内存读取（缺省自动按平台采样，主要用于单测确定性注入）。 */
+  archiveStartupId?: string;
+  archiveGenerationLimit?: number;
   readMemory?: HostMemoryReader;
-  /** 可选覆盖温和空闲驻留 LRU / 内存危险水位提前回收策略；false 表示停用提前回收（仍保留固定 idleMinutes）。 */
   idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
   log?: {
@@ -425,16 +309,9 @@ export interface RemoteAgentHostDeps {
   };
 }
 
-/**
- * Max concurrent + queued direct-guest mutations (`allocate`, `open`, `delegate`, `forget`, etc.)
- * across all guest peers on this host. Sized for 65–200+ device provider groups during bursty
- * allocation/reconnect waves while keeping queued memory strictly bounded.
- */
 export const MAX_DIRECT_GUEST_OPERATIONS = 1024;
 const DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS = 30_000;
 
-/** 受邀者任务交给的组内电脑(组所在电脑视角)。 */
-/** 一轮的用量(`meterRunUsage` 交给 recordGuestUsage / recordOwnerUsage)。 */
 export interface RunUsageRecord {
   kind: RemoteAgentEngineKind;
   providerId: string | null;
@@ -445,28 +322,22 @@ export interface RunUsageRecord {
 export interface GroupRelayMember {
   memberKey: string;
   agentDeviceId: string;
-  /** 那台电脑上这个供应商的 id。 */
   providerId: string;
-  /** 同账号电脑：要求它声明 guestRelay(按受邀者隔离)。分享来的电脑本来就把本机当受邀者。 */
   sameAccount: boolean;
 }
 
-/** 组里的本机这一台(受邀者的任务直接在本机运行时用来冷却与避开它)。 */
 function localGroupMember(providerId: string): GroupRelayMember {
   return { memberKey: PROVIDER_GROUP_LOCAL_MEMBER_KEY, agentDeviceId: '', providerId, sameAccount: false };
 }
 
-/** 计入某台组内电脑负载的一个受邀者任务(按它是否正在运行一轮)；任务结束时 release。 */
 export interface GroupRelayLoad {
   setRunning(running: boolean): void;
   release(): void;
 }
 
 export type GroupRelayPlan =
-  /** 组里选中了本机。`load`：要求预占时已计入本机这一台的负载。 */
   | { kind: 'local'; load?: GroupRelayLoad }
   | ({ kind: 'member'; load?: GroupRelayLoad; imageModelId?: string } & GroupRelayMember)
-  /** 组里没有能接这个任务的电脑。 */
   | { kind: 'unavailable'; full?: true; usageLimit?: ProviderGroupUsageLimit };
 
 function groupUnavailableAfterStartup(
@@ -481,10 +352,6 @@ function groupUnavailableAfterStartup(
 
 export interface RemoteAgentGroupRelayDeps {
   bindFastPolicy?(input: { group: string; deviceId?: string | null; sessionId: string; relay?: string }): Promise<void>;
-  /**
-   * 受邀者的新任务该交给谁；这个供应商没有组返回 null(照常在本机运行)。`reserve`：选中的同一步就计入那台的负载
-   * (返回的 `load`)，同时来的几个任务不会全落到同一台；只是问问有没有能接的电脑时不预占。
-   */
   plan(input: {
     kind: RemoteAgentKind;
     model: string;
@@ -492,52 +359,27 @@ export interface RemoteAgentGroupRelayDeps {
     capability?: 'image.generate';
     exclude: ReadonlySet<string>;
     reserve?: boolean;
-    /** Direct G→M admission has its own authenticated controller quota. */
     direct?: true;
-    /**
-     * 这个受邀者的转分享键(provider-sharing.md §4.3)：分享来的组内电脑只在其拥有者同意过这个人时才选；
-     * 没有时一律不选分享来的电脑。
-     */
     reshareKey?: string;
   }): Promise<GroupRelayPlan | null>;
-  /** 分享来的那台拒绝了这个受邀者(用户没同意或已撤回)：组所在电脑据此重新核对同意情况。 */
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
-  /** 经设备互联连某台组内电脑的远程 Agent 通道(与本机作为控制端共用拉取器)。 */
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
-  /** 核对受邀者任务当前绑定的组成员是否仍在组内且未暂停(暂停/移出后下一轮必须立即拦截或切走)。 */
   isMemberAllowed?(providerId: string, memberKey: string): boolean;
-  /**
-   * 那台在启动阶段没能接下任务：按组的口径判定(provider-group/failurePolicy)，那台账号的问题冷却它。返回 true =
-   * 可以换下一台；false = 换到哪台都一样(模型停用、请求无效等)，照原来的错误报给受邀者。
-   */
   noteStartFailure(providerId: string, member: GroupRelayMember, error: unknown, model?: string): boolean;
-  /**
-   * 那台上的任务运行中失败(终态错误，或一轮进行中任务意外结束)：问题出在那台电脑本身时按组的口径冷却它，组设置
-   * 允许自动换电脑时返回 true(可以换一台)；用户停止、上下文超限等换到哪台都一样的失败返回 false。
-   */
   noteRunFailure(providerId: string, member: GroupRelayMember, failure: RelayRunFailure, model?: string): boolean;
-  /** 计入那台组内电脑的负载(按它是否正在运行一轮)。 */
   trackRun(providerId: string, memberKey: string): GroupRelayLoad;
-  /** 删掉受邀者后，请接过它任务的组内电脑清掉留下的会话记录与目录。 */
   forget(agentDeviceId: string, relay: string): Promise<void>;
 }
 
-/** 本机作为组所在电脑把受邀者的任务转给组内电脑时的后端(代替本机的 Agent 会话)。 */
 interface RelayBackend {
   modelAccess?: boolean;
   client: RemoteAgentRunClient;
   member: GroupRelayMember;
-  /** 第几次启动尝试(WebSocket 连接编号的前缀)。 */
   attempt: number;
-  /** 那台已经开始运行(启动阶段失败才能换下一台)。 */
   started: boolean;
-  /** 那台上正在运行一轮(按它报来的状态)。 */
   turnRunning: boolean;
-  /** 那台报来的忙闲状态(在准备回合、后台任务、待唤醒续跑)：本机按闲置收回时与本机 Agent 同一判据。 */
   activity: Record<string, unknown>;
-  /** 推帧按任务串行，保证 Codex exec-server 帧的顺序。 */
   pushChain: Promise<void>;
-  /** 已记过一次转发慢(排队加推送超过 RELAY_SLOW_PUSH_MS)。 */
   slowPushLogged?: boolean;
   model?: string;
   load: GroupRelayLoad;
@@ -560,17 +402,13 @@ interface Run {
   authorizedUsage?: CaptureCompanyUsage;
   turnUsage?: CaptureCompanyUsage;
   groupProviderId?: string;
-  /** True when this guest run is routed by this computer's provider group (subject to live member pause/remove checks). */
   groupRouted?: boolean;
   id: string;
   sessionId?: string;
-  /** 恢复已有原生会话时记录的原始会话 id（启动完成前即保护对应历史文件不被淘汰）。 */
   resumeSessionId?: string;
   controller: string;
   trust: RemoteAgentControllerTrust;
-  /** 本机侧任务 id：影子目录按它存放，同一任务多次打开共用。 */
   hostSessionId?: string;
-  /** 分叉历史中仍可能出现的祖先任务影子目录。 */
   forkWorkspaceIds?: string[];
   imageDeliveryEpoch?: number;
   acceptsImageDeliveryReceipts?: boolean;
@@ -580,19 +418,11 @@ interface Run {
   kind: RemoteAgentEngineKind;
   log: EventLog;
   lastReadAt: number;
-  /**
-   * 最后一次活动(闲置收回从这里算起)：打开、控制端的调用 / 回包 / 推帧、写进事件流的非状态行、控制端报 hold，
-   * 以及巡检时看到它还忙。只被拉取(poll)不算：闲着的任务控制端也一直在拉。
-   */
   activeAt: number;
-  /** 控制端最近一次在 poll 里报 hold 的时间(中转时接着报给组内电脑)。 */
   heldAt?: number;
   relayWalkApproval?: { approval: RemoteAgentWalkApproval; receivedAt: number };
-  /** 本轮发出了未答异步用户提问卡的剩余待答计数：温和提前回收绝不打断任意未答提问卡。 */
   asyncQuestionsPending?: number;
-  /** 回到某条消息后、下一轮跑完前：Claude Code 要到下一次发送才截断对话，结束进程会丢掉这次回退。 */
   rewindPending?: boolean;
-  /** 按闲置收回结束(收尾的 `closed` 行带 idleReclaimed)。 */
   idleReclaimed?: boolean;
   closedAt?: number;
   archiveMarker?: string;
@@ -602,81 +432,42 @@ interface Run {
   releaseAttachmentPreservation?: () => void;
   execStartupBatches?: Map<string, ReturnType<typeof createExecServerStartupBatch>>;
   attachmentsDir: string;
-  /** 影子工作区根(按 hostSessionId 复用，任务收尾后清理)。 */
   workspaceDir?: string;
   virtualRoot?: string;
   pending: Map<string, PendingReverse>;
   calls: Map<string, 'running' | 'done'>;
   pushSeq: Set<number>;
-  /** 拼接中的分段 WebSocket 消息(按连接)。 */
   pushParts: Map<string, string>;
-  /** 这个任务正在用的本机供应商(已核对开放)；没接供应商授权时为空。 */
   providerId?: string;
-  /** Last authorized model, independent of delayed Agent state frames. */
   authorizedModel?: string;
-  /** 受邀者任务的出站登记，任务结束时撤销。 */
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
-  /** 换模型/来源串行，避免失败回滚覆盖后一次选择。 */
   modelChange?: Promise<void>;
   runtimeSelectionPending?: boolean;
-  /** Executor-owned receipt; retained after revocation until this turn has stopped. */
   standbyTurn?: { complete(): Promise<void>; pending: boolean; countsLocally?: true; stopped?: boolean; completing?: Promise<void> };
   standbyAdmission?: { cancelled: boolean };
   usageMeter?: ReturnType<typeof createGuestUsageMeter>;
   lastState?: string;
   stateTimer?: ReturnType<typeof setInterval>;
   unsubscribeCapabilities?: () => void;
-  /**
-   * 组所在电脑替受邀者中转过来的任务(本机是组内电脑)：组所在电脑为这个受邀者取的键。按受邀者隔离，
-   * 会话索引、受邀者目录与运行数都按(控制端, relay)分开。
-   */
   relayKey?: string;
-  /**
-   * 受邀者(本机的分享成员)的组转来的、它分享的那个人的任务：那个人的转分享键。用户撤回对这个人的同意时
-   * 按它结束任务(abortReshare)。
-   */
   reshareKey?: string;
-  /** 本机是组所在电脑、把这个受邀者任务转给了组内电脑。 */
   relay?: RelayBackend;
-  /**
-   * 本机是组所在电脑、这是受邀者自己的任务(不是被中转来的)，受邀者声明了支持「需要换一台」：在本机或组内电脑上
-   * 运行中失败时可以发凭证。
-   */
   acceptsGroupSwitch?: boolean;
-  /**
-   * 直连分享的插件引擎任务：不进入供应商组，但在续接因原绑定账号不可用失败且同分享来源下另有健康账号时，
-   * 可下发一次性交接重开凭证，由受邀端交接上下文后新开会话。
-   */
   pluginAccountSwitch?: boolean;
-  /** 本机是组所在电脑、组选中了本机这一台来运行受邀者的任务：计入本机这一台的负载。 */
   groupLoad?: GroupRelayLoad;
-  /**
-   * 本机是组所在电脑、组为受邀者的全新任务(不是续接)选中了本机这一台：本机 Agent 没能启动时与组内电脑一样换下一台
-   * (`avoid` = 这一轮已经试过、不再回去的组内电脑)。
-   */
   groupFreshStart?: { avoid: readonly string[] };
-  /**
-   * 本机是组所在电脑、受邀者续接一个经组运行过的任务：续接只能回到原来那台(会话在那台上)。那台接不下时给声明了
-   * 支持的受邀者发「需要换一台」凭证，它交接(带上上下文)后作为全新任务重新打开，组再换一台(§6.1)。
-   */
   groupResumed?: boolean;
-  /** 本机这次运行经隧道告诉了控制端已打开、还没关掉的 WebSocket 连接(换去中转时补发关闭)。 */
   localWs?: Set<string>;
-  /** Product turn awaiting done/terminal error; shared by local and relayed execution. */
   activeTurn?: boolean;
   terminalOwnership?: RemoteTurnTerminalOwnership;
-  /** Stop fences queued foreground output until its terminal or a new send. */
   abortRequested?: boolean;
-  /** 本机 Agent 上一次报来的「正在运行一轮」。 */
   turnRunning?: boolean;
-  /** 同一次发送的账号认证／限额 RPC 失败与终态事件共用一次交付，下一次发送时作废。 */
   accountFailure?: { delivery: Promise<void>; deliver?: () => void };
   lastSendCallId?: string;
 }
 
-/** 控制端真实路径 → 影子目录里逐级镜像的目录名(去掉本机文件系统不允许的字符)。 */
 export function mirrorSegments(realPath: string): string[] {
   const parts = realPath.split(/[\\/]+/).filter(Boolean);
   return parts.slice(-(MAX_ANCESTOR_LEVELS + 1)).map((part) => {
@@ -690,7 +481,6 @@ export function mirrorSegments(realPath: string): string[] {
   });
 }
 
-/** 个人权限规则并入项目 local 设置(保留项目里已有的规则)。 */
 async function mergeLocalPermissions(
   file: string,
   personal: { allow?: string[]; deny?: string[]; ask?: string[] },
@@ -717,9 +507,6 @@ function fail(code: string, message: string): never {
   throw new Error(`[${code}] ${message}`);
 }
 
-/**
- * 内置引擎专用的供应商组与用量分支不接受插件引擎，避免把插件引擎当成某个内置引擎分配或记账。
- */
 function builtinKindOf(kind: RemoteAgentEngineKind): RemoteAgentKind {
   if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
     fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines do not take part in sharing or provider groups');
@@ -757,14 +544,11 @@ export function remoteAgentErrorInfo(error: unknown): RemoteAgentErrorInfo {
   return { code: code.slice(0, 128), message: err.message.slice(0, 2048), name: err.name };
 }
 
-/** Native terminal events prove the attempt ended; share the existing failure policy. */
 function isAccountFailure(failure: RelayRunFailure): boolean {
   const decision = decideProviderGroupFailure(failure, 'run');
   return isAccountUsageLimitError(failure) || (decision.action === 'switch' && decision.cause === 'auth');
 }
 
-/** This stable allocator rejection happens before native send. A generic 401 or
- * auth-looking exception after invocation is not proof that work was rejected. */
 function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
   return isAccountUsageLimitError(failure)
     || failure.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
@@ -789,8 +573,6 @@ function pluginAccountSendFailureOf(error: unknown, info: RemoteAgentErrorInfo):
   return isAccountFailure(signals) ? signals : null;
 }
 
-/** 本机侧的任务 id：控制端设备 + 控制端任务 id 派生，避免与本机自己的任务撞 id。 */
-
 function safeCall<T>(fn: (() => T) | undefined): T | undefined {
   if (!fn) return undefined;
   try {
@@ -800,11 +582,8 @@ function safeCall<T>(fn: (() => T) | undefined): T | undefined {
   }
 }
 
-/** 控制端镜像同步读取的会话状态。 */
 export function snapshotHandleState(handle: AgentSessionHandle): Record<string, unknown> {
   const planMode = safeCall(handle.getPlanMode?.bind(handle));
-  // Handles without getExecutionPlanMode (e.g. ACP) mirror planMode so older controllers
-  // also observe a stable execution Plan state; handles that implement it fail closed to null on throw.
   const executionPlanMode = handle.getExecutionPlanMode
     ? (safeCall(handle.getExecutionPlanMode.bind(handle)) ?? null)
     : planMode;
@@ -825,7 +604,6 @@ export function snapshotHandleState(handle: AgentSessionHandle): Record<string, 
     codexThreadModelProviderId: handle.codexThreadModelProviderId,
     codexThreadMayHaveRollout: handle.codexThreadMayHaveRollout,
     disabledSkillPaths: handle.disabledSkillPaths,
-    // 插件引擎：模型、思考深度与权限档是它握手时给的，控制端没有这个插件，只能从这里得知(内置引擎没有这一项)。
     negotiatedCapabilities: handle.negotiatedCapabilities,
     requiresRuntimeRecycleForExtraDirs: safeCall(handle.requiresRuntimeRecycleForExtraDirs?.bind(handle)),
   };
@@ -833,10 +611,6 @@ export function snapshotHandleState(handle: AgentSessionHandle): Record<string, 
   return JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
 }
 
-/**
- * 状态里还有放不下的事：在跑或在准备的回合、后台任务、待唤醒续跑。与控制端判断能否让出名额同一判据
- * (controller/proxyHandle.ts isQuiet)。
- */
 function activityBusy(state: Record<string, unknown>): boolean {
   return state.turnRunning === true
     || state.preparing === true
@@ -853,7 +627,6 @@ function handleActivity(handle: AgentSessionHandle): Record<string, unknown> {
   };
 }
 
-/** 启动结果里给控制端的会话描述(静态部分 + 支持哪些可选方法)。 */
 function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoot: string, extraDirs: readonly string[], writableDirs: readonly string[], virtualWorkspace: boolean, previousMirrorRoots: readonly string[] = []): Record<string, unknown> {
   const methods = REMOTE_AGENT_METHODS.filter((method) => typeof (handle as unknown as Record<string, unknown>)[method] === 'function');
   return {
@@ -879,7 +652,12 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
   };
 }
 
+const archiveProcessEpoch = randomUUID();
+const archiveMarkerId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
+  const archiveEpoch = deps.archiveStartupId ?? archiveProcessEpoch;
+  const archiveGenerationLimit = deps.archiveGenerationLimit ?? 4096;
   const now = deps.now ?? Date.now;
   function boundProvider(run: Run): string | null {
     return (run.hostSessionId ? deps.readHostedSessionProvider?.(run.hostSessionId) : null)
@@ -923,40 +701,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   const sharedImageJobs = createSharedImageJobs();
   const runs = new Map<string, Run>();
-  // The stream is short lived. Keep the latest owner generation separately so
-  // purging a newer stream can never make an earlier run current again.
-  type ArchiveGeneration = { owner: unknown; runId: string; marker: string; outcome?: 'closed' | 'startup-ended' | 'denied' };
+  type ArchiveGeneration = { owner: unknown; runId: string; marker: string; recovery?: true; restored?: true; outcome?: 'closed' | 'startup-ended' | 'denied' };
   const workerArchiveRuns = new Map<string, ArchiveGeneration>();
   function registerArchiveGeneration(scope: string, generation?: ArchiveGeneration): void {
     workerArchiveRuns.delete(scope);
     if (!generation) return;
     workerArchiveRuns.set(scope, generation);
-    if (workerArchiveRuns.size > 4096) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
+    if (workerArchiveRuns.size > archiveGenerationLimit) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
   }
-  // Until an uploaded payload is decoded its session is unknown. Only this
-  // authenticated controller's receipts are fenced during that short window.
   type OpenAdmission = { controller: string; owner: unknown; sessionId?: string };
   const admitting = new Set<OpenAdmission>();
-  // The authenticated controller negotiates reporting while the (much slower) model runtime starts.
-  // Credentials only cross the control channel. Ownership and expiry are checked again at attachment.
   const reportingHandshakes = new Map<string, { nonce?: string; expires: number; owner: unknown;
     authorization?: { receipt: string; record: CaptureCompanyUsage } }>();
-  // A close can finish before native startup returns its handle. Keep that
-  // reservation until startup has disposed any resources that arrived late.
   const startingRuns = new WeakSet<Run>();
-  // Completion receipts outlive a closed/purged run until the original owner can acknowledge them.
   const pendingStandbyCompletions = new Set<Run>();
   const uploads = new Map<string, Upload>();
-  /** 发给受邀者的「需要换一台」凭证 → 发给了谁的哪个任务、重新打开时要避开哪些台。一次性，过期作废。 */
   const groupSwitchTokens = new Map<string, { controller: string; hostSessionId: string; exclude: string[]; expiresAt: number }>();
-  /**
-   * 受邀者任务这一轮已经因为电脑本身的原因换下来的组内电脑(控制端 + 本机侧任务 id → 那几台)：同一轮每台最多
-   * 试一次，都试过就不再发凭证，受邀者照常看到原来的错误。那台上一轮正常结束或 30 分钟没再换算新的一轮。
-   */
   const groupSwitchRounds = new Map<string, { tried: Set<string>; at: number }>();
-  /** 影子目录重建按 hostSessionId 串行：同一任务的两次打开不并发争用同一个目录。 */
   const shadowLocks = new Map<string, Promise<unknown>>();
-  /** 受邀者目录按 guestDir 名串行：任务启动与按天淘汰不并发读写或删除同一受邀者目录。 */
   const guestHomeLocks = new Map<string, Promise<unknown>>();
   const idleReclaimPolicy = resolveIdleResidentReclaimPolicy(deps.idleResidentReclaim);
   const memorySampler = createHostMemorySampler(deps.readMemory, {
@@ -964,21 +726,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     sampleIntervalMs: idleReclaimPolicy.memorySampleIntervalMs,
     maxAgeMs: idleReclaimPolicy.memorySampleMaxAgeMs,
   });
-  /** 正在做异步后台工作探测（hasLiveBackgroundWork）的冷进程，避免跨巡检重复触发或超量驱逐。 */
   const probingReclaimRuns = new WeakSet<Run>();
-  /** 内存危险水位当前在途批次（含异步探测与异步关闭）；批次全部落定前不启动下一批，关闭完成后才起算冷却。 */
   const memoryReclaimInFlight = new Set<Run>();
   let lruPressureActive = false;
   let memoryPressureActive = false;
   let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
+  function archiveScopePath(scope: string): string {
+    return path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'));
+  }
+  function archiveMarkerPath(scope: string): string {
+    return path.join(archiveScopePath(scope), `${archiveEpoch}.${randomUUID()}`);
+  }
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
   function usageByDevice(exclude?: Run): Map<string, number> {
     const counts = new Map<string, number>();
     for (const run of runs.values()) {
       if (run === exclude) continue;
-      // 清理完成前仍占名额，包括正在关闭的实例。
       if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
       const device = limitDeviceOf(run.controller);
       counts.set(device, (counts.get(device) ?? 0) + 1);
@@ -1003,8 +768,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ? '[DEVICE_LIMIT] remote task limit for this device reached'
       : '[TOTAL_LIMIT] remote task limit for the provider computer reached');
   }
-  /** A reconnect replaces only its own settled, idle instance. Never reclaim a
-   * different session/relay scope or let a closing native process stop counting. */
   async function prepareRunCapacity(controller: string, payload: RemoteAgentOpenPayload, assertAllowed: () => void, onDenied: () => void): Promise<void> {
     if (!runCapacityLimit(controller)) return;
     const hostSessionId = hostSessionIdFor(guestScopeOf(controller, payload.relay), payload.sessionId);
@@ -1013,8 +776,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         assertAllowed();
         if (other.controller !== controller || other.sessionId !== payload.sessionId || other.relayKey !== payload.relay
           || other.closedAt !== undefined || other.closing || startingRuns.has(other) || busyForReclaim(other)) continue;
-        // Lowered limits can leave this host already above its new ceiling.
-        // Closing this instance must actually make room for its replacement.
         if (runCapacityLimit(controller, other)) break;
         await finishRun(other, 'superseded', 'navigation');
         break;
@@ -1023,51 +784,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     assertRunCapacity(controller, onDenied);
   }
   const trustOf = (controller: string): RemoteAgentControllerTrust => deps.controllerTrust?.(controller) ?? 'owner';
-  /** 按控制端分开存放的目录名(影子工作区、附件与受邀者目录)。 */
   const controllerDir = (controller: string) => createHash('sha256').update(controller).digest('hex').slice(0, 16);
-  /**
-   * 受邀者隔离的作用域：一般就是控制端；组所在电脑替受邀者中转过来的任务再按 relay 分开(同一个组所在
-   * 电脑替不同受邀者中转，彼此不能接回对方的会话、不共用受邀者目录)。
-   */
   const guestScopeOf = (controller: string, relay: string | undefined) =>
     (relay ? `${controller}\0relay:${relay}` : controller);
-  /** 受邀者目录：Codex / Pi 的会话历史与 Codex 的运行目录，按作用域跨任务保留，清理时整体删除。 */
   const guestHomeFor = (scope: string) => path.join(deps.runsRoot, 'guest-homes', controllerDir(scope));
 
-  /**
-   * 受邀者在本机建立过的会话：恢复与分叉只能接回自己的会话(不能凭 id 接上本机用户自己的
-   * 会话)；分享删除时据此清理本机留下的会话记录。落盘，重启后仍然有效。
-   */
   interface GuestSessionRecord {
-    /** 控制端 key(供应商分享的本地 peer key，含分享与成员，不是秘密)，按成员清理时据此匹配。 */
     controller: string;
-    /** 组所在电脑替受邀者中转过来的任务：那个受邀者的 relay 键。 */
     relay?: string;
     hostSessionIds: string[];
     nativeIds: string[];
-    /** Direct/relay run IDs whose attachment subdirs may outlive a failed shutdown. */
     attachmentRunIds?: string[];
-    /** 原生分叉会话 → 历史涉及的祖先任务目录；同账号远程任务也使用此索引。 */
     forkWorkspaces?: Record<string, string[]>;
-    /**
-     * 本机是组所在电脑、把这个受邀者的任务转给了组内电脑：原生会话 id → 在哪台。续接只能回到那台
-     * (会话记录在那里)；那台被移出组后也照样回到那台。
-     */
     members?: Record<string, GroupRelayMember>;
-    /**
-     * 本机是组所在电脑：交过这个受邀者任务的组内电脑(发打开之前先记)。那台在启动 Agent 之前就会建受邀者目录与
-     * 会话记录，启动失败、还没有原生会话 id 时也要能在删除受邀者时请它清掉。
-     */
     relayDevices?: string[];
-    /**
-     * 受邀者已删除、本机的数据已清掉，只剩这几台组内电脑还没通知到(当时离线等)：之后每次清理时再试。
-     */
     forgetPending?: string[];
-    /** M's verified O for direct G→M tasks; retained after the short-lived delegation expires. */
     directOwnerDeviceId?: string;
     directOwnerScopeKey?: string;
     cleanupEpoch?: number;
-    /** Completed deletion ID is retained so a lost ACK cannot purge a rejoined guest. */
     lastDirectForgetId?: string;
   }
   const guestIndexFile = path.join(deps.runsRoot, 'guest-sessions.json');
@@ -1108,16 +842,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     );
   }
 
-  /** M serializes direct mutations per local account + guest, never across relay scopes.
-   * O's device identity stays in the ownership check and dedupe key: another O
-   * cannot inherit another owner's ACK. Settled queues are removed; queued
-   * work is bounded even when a native startup or filesystem operation stalls.
-   */
   function withDirectGuestLock(peer: string, fn: () => Promise<unknown>,
     dedupe?: { kind: 'forget' | 'revoke' | 'allocate'; key: string },
     preparation?: Promise<boolean>): Promise<unknown> {
-    // Admission may fail synchronously while decoding continues independently.
-    // Its caller observes the decode result; do not leave this derived promise unhandled.
     void preparation?.catch(() => undefined);
     const ownerScope = deps.directGuestExecution?.ownerScope();
     if (!ownerScope) fail('REMOTE_AGENT_INVALID', 'direct guest account is unavailable');
@@ -1125,19 +852,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const previous = directGuestLocks.get(scope);
     const queue: DirectGuestQueue = previous
       ?? { waiting: [], pending: new Map<string, DirectGuestFlight>(), mutationEpoch: 0 };
-    // A grant/open between two revokes is an ordering boundary: the later
-    // revoke must not borrow an ACK from before the intervening mutation.
     const allocationKey = dedupe?.kind === 'allocate' ? dedupe.key : undefined;
     const dedupeKey = dedupe && dedupe.kind !== 'allocate'
       && JSON.stringify([dedupe.kind, dedupe.kind === 'revoke' ? queue.mutationEpoch : null, dedupe.key]);
     const duplicate = allocationKey ? queue.allocation?.key === allocationKey ? queue.allocation : undefined
       : dedupeKey ? queue.pending.get(dedupeKey) : undefined;
-    // The stable sharing account may survive a same-owner projection repair.
-    // Only join work whose captured app-session generation is still current.
     if (duplicate && deps.isOwnerCurrent(duplicate.owner)) return duplicate.work;
-    // Only adjacent identical in-flight allocations join. A different model,
-    // task, grant, open or revoke must fence the old allocation's receipt.
-    // Fence even a refused reservation: decoded relay opens bypass this budget.
     queue.allocation = undefined;
     if (dedupe?.kind !== 'revoke') queue.mutationEpoch += 1;
     if (directGuestOperations >= MAX_DIRECT_GUEST_OPERATIONS) {
@@ -1177,8 +897,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       settle: outcome => {
         if (settled) return;
         settled = true;
-        // A failed decode or confirmed relay retires before earlier work ends.
-        // Removing the entry avoids retaining an unbounded chain of dead slots.
         const index = queue.waiting.indexOf(operation);
         if (index >= 0) queue.waiting.splice(index, 1);
         if (queue.running === operation) queue.running = undefined;
@@ -1196,8 +914,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (allocationKey) queue.allocation = { key: allocationKey, owner, work };
     directGuestLocks.set(scope, queue);
     if (preparation) {
-      // Only preparation may retire a queued item early. A running mutation
-      // owns its slot until its actual result, including rejection, settles.
       void preparation.then(needed => {
         if (!needed) operation.settle({ ok: true, value: undefined });
         else { operation.ready = true; drainDirectGuestQueue(queue); }
@@ -1260,8 +976,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || record.cleanupEpoch !== undefined || record.lastDirectForgetId !== undefined) {
         if (record.relay !== undefined || parseProviderSharePeer(record.controller as string)?.role !== 'guest') invalid();
       }
-      // Validate the entire file before publishing anything. Optional fields in
-      // older indexes stay optional; never trim ownership or cleanup evidence.
       map.set(digest, { ...record, hostSessionIds: list(record.hostSessionIds),
         nativeIds: list(record.nativeIds) } as unknown as GuestSessionRecord);
     }
@@ -1273,8 +987,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (error.code === 'ENOENT') return new Map<string, GuestSessionRecord>();
       throw error;
     }).catch((error) => {
-      // A transient read/parse failure must not become a cached empty index.
-      // The next request can retry after the original file is readable again.
       guestIndex = null;
       throw error;
     });
@@ -1323,7 +1035,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (nonStrictGuestDrainScheduled) return;
     nonStrictGuestDrainScheduled = true;
     guestIndexWrite = guestIndexWrite
-      // Yield one microtask so same-tick non-strict bursts merge into one serialization + rename.
       .then(() => Promise.resolve())
       .then(async () => {
         nonStrictGuestDrainScheduled = false;
@@ -1346,16 +1057,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       scheduleNonStrictGuestDrain();
       return;
     }
-    // A newer non-strict batch arrived while the failed strict write was in flight;
-    // flushing `map` for that batch will persist these earlier mutations as well.
     void pendingNonStrictGuestWrite.promise.then(() => batch.resolve());
   }
 
   function persistGuestIndex(map: Map<string, GuestSessionRecord>, strict = false,
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
       | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>)): Promise<void> {
-    // Non-strict updates have already mutated `map` in memory; coalesce concurrent
-    // same-tick and in-flight updates into a single JSON.stringify + atomic rename.
     if (!strict && updates === undefined) {
       if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
       const batch = createDeferredNonStrictGuestWrite(map);
@@ -1367,9 +1074,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const commit = guestIndexWrite.then(async () => {
       const pending = typeof updates === 'function' ? updates(map) : updates;
       if (pending?.size === 0) return;
-      // Merge into the latest shared index when this write reaches the queue.
-      // A direct tombstone is not visible to idempotent ACKs until rename wins;
-      // unrelated guests can keep updating their own entries in the meantime.
       const absorbed = pendingNonStrictGuestWrite?.map === map ? pendingNonStrictGuestWrite : null;
       if (absorbed) pendingNonStrictGuestWrite = null;
       const next = pending ? new Map(map) : map;
@@ -1389,7 +1093,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return strict ? commit : guestIndexWrite;
   }
 
-  /** Store O's identity only after M has validated its server-backed delegation. */
   async function recordDirectGuestOwner(ownerDeviceId: string,
     guest: { shareId: string; memberId: string; guestDeviceId: string; cleanupEpoch?: number }): Promise<void> {
     const peer = providerShareGuestPeer(guest.shareId, guest.memberId, guest.guestDeviceId);
@@ -1459,7 +1162,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (!relay && map.get(digest)?.directOwnerDeviceId) {
       await persistGuestIndex(map, true, update);
     } else {
-      // Legacy relay state events publish synchronously for the next resume.
       const pending = update(map);
       if (!pending.size) return;
       applyGuestIndexUpdates(map, pending);
@@ -1472,10 +1174,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return (await loadGuestIndex()).get(guestDigest(scope))?.forkWorkspaces?.[nativeId] ?? [];
   }
 
-  /**
-   * 同一个受邀者作用域又用起来了，而上次删除时还有组内电脑没通知到：这些电脑并回「交过任务的电脑」，下次删除时
-   * 一起清，不单独再去清(否则会清掉它刚在那台留下的新数据)。返回记录是否有变。
-   */
   function reviveForgottenRecord(record: GuestSessionRecord): boolean {
     if (!record.forgetPending?.length) return false;
     record.relayDevices = [...new Set([...(record.relayDevices ?? []), ...record.forgetPending])];
@@ -1483,7 +1181,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return true;
   }
 
-  /** 本机是组所在电脑：发打开之前先记下要交给哪台组内电脑(见 GuestSessionRecord.relayDevices)。 */
   async function recordRelayDevice(controller: string, hostSessionId: string, agentDeviceId: string): Promise<void> {
     const map = await loadGuestIndex();
     const digest = guestDigest(controller);
@@ -1507,7 +1204,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return map.get(guestDigest(guestScopeOf(controller, relay)))?.nativeIds.includes(nativeId) ?? false;
   }
 
-  /** 组所在电脑：受邀者的这个会话当初转给了哪台组内电脑；在本机运行的返回 null。 */
   async function relayMemberOf(controller: string, nativeId: string): Promise<GroupRelayMember | null> {
     const map = await loadGuestIndex();
     return map.get(guestDigest(controller))?.members?.[nativeId] ?? null;
@@ -1549,15 +1245,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** 用户设置的闲置收回时长(分钟，0 = 不收回)；caps 声明的与巡检用的是同一个值。 */
   function idleReclaimMinutes(): number {
     return (deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS).idleMinutes ?? 0;
   }
 
-  /**
-   * 不能按闲置收回：有在等控制端回包的反向请求(权限确认、执行器 / MCP 请求)、在执行的方法调用、待生效的回退，
-   * 宿主独占操作、活跃后台工作、自动压缩中的回复、还没启动好，或 Agent 那边还有放不下的事(中转任务按组内电脑报来的状态)。
-   */
   function busyForReclaim(run: Run): boolean {
     if (run.heldAt !== undefined && now() - run.heldAt < REMOTE_HOLD_FRESH_MS) return true;
     if (run.pending.size > 0 || run.rewindPending) return true;
@@ -1580,16 +1271,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return !workerHasActivity(run) && !(await run.handle?.hasLiveBackgroundWork?.());
   }
 
-  /** 结束进程后下次发消息能否按原原生会话无缝接回（插件引擎未声明 resume/load 时绝不闲置收回）。 */
   function canResumeRunAfterReclaim(run: Run): boolean {
     if (run.relay) return true;
     return safeCall(run.handle?.canResumeAfterClose?.bind(run.handle)) !== false;
   }
 
-  /**
-   * 经既有的无感闲置收回通道（idleReclaimed + ended/navigation）温和结束冷进程；
-   * 若底层引擎提供异步后台工作探测（如 Codex 原生子代理 / 后台终端），先确认空闲并复核状态后再关。
-   */
   function reclaimColdRun(
     run: Run,
     trigger: 'lru' | 'memory-pressure',
@@ -1606,7 +1292,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         idleSeconds: Math.floor((checkAt - run.activeAt) / 1000),
         ...meta,
       });
-      // 复用既有的无感收回通道：控制端保留本机任务状态，下次发消息按原 nativeId 无缝重连。
       run.idleReclaimed = true;
       void finishRun(run, 'ended', 'navigation').finally(() => onSettled?.(true));
     };
@@ -1673,14 +1358,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     try {
       reclaimMs = idleReclaimMinutes() * 60_000;
     } catch (error) {
-      // 换账号途中读不到设置：这一轮不收回。
       deps.log?.warn('remote agent: idle reclaim setting unavailable', { error: String(error) });
     }
     let idleLocalCount = 0;
     const earlyCandidates: Run[] = [];
     for (const run of runs.values()) {
       if (run.closedAt !== undefined) {
-        // 闲置收回的通知必须覆盖控制端 2 分钟的断链重试；否则恢复后只读到 missing，会误关本机部分。
         const retainMs = run.idleReclaimed ? REMOTE_AGENT_HOST_IDLE_MS : REMOTE_AGENT_HOST_RETAIN_MS;
         if (t - run.closedAt > retainMs) void disposeRun(run);
         continue;
@@ -1694,15 +1377,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       } else if (run.closing) {
         continue;
       } else if (busyForReclaim(run)) {
-        // 忙到哪一刻，闲置就从哪一刻算起(后台任务跑得再久，结束后也要再闲置满设置的时长)。
         run.activeAt = t;
       } else if (reclaimMs > 0 && canResumeRunAfterReclaim(run) && t - run.activeAt >= reclaimMs) {
         deps.log?.info('remote agent: reclaiming an idle run', { runId: run.id, idleMinutes: reclaimMs / 60_000 });
-        // 原因写旧控制端也认识的 `ended`(静默收起，下次发消息重建并接回)；新控制端按 idleReclaimed 保留本机部分。
         run.idleReclaimed = true;
         void finishRun(run, 'ended', 'navigation');
       } else if (!run.relay && !startingRuns.has(run) && !probingReclaimRuns.has(run)) {
-        // 仅统计本机实际驻留进程（中转 run 不在本机起 Agent 子进程）。
         idleLocalCount += 1;
         if ((run.asyncQuestionsPending ?? 0) === 0 && canResumeRunAfterReclaim(run)) {
           earlyCandidates.push(run);
@@ -1716,7 +1396,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       earlyCandidates.sort((a, b) => (a.activeAt - b.activeAt) || a.id.localeCompare(b.id));
       const evicted = new Set<Run>();
 
-      // 1) 本机空闲驻留进程 LRU 宽松上限（带迟滞回落水位与最小空闲保底时间）。
       const lruHigh = idleReclaimPolicy.maxIdleResident;
       if (lruHigh > 0) {
         const lruLow = idleReclaimPolicy.targetIdleResident;
@@ -1743,7 +1422,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         lruPressureActive = false;
       }
 
-      // 2) 低可用内存危险水位温和提前回收（带进入/退出双阈值迟滞 + 关闭后冷却窗口）。
       if (idleReclaimPolicy.memoryPressureEnabled) {
         const pressureEligible = earlyCandidates.filter(
           run => !evicted.has(run) && t - run.activeAt >= idleReclaimPolicy.memoryPressureMinIdleMs,
@@ -1771,7 +1449,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                     : {}),
                 }, (reclaimed) => {
                   memoryReclaimInFlight.delete(run);
-                  // 冷却从进程实际关闭完成起算，并作废回收前的低内存缓存，确保下一批依据回收后新鲜样本重估。
                   if (reclaimed) {
                     lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
                     memorySampler.invalidate();
@@ -1815,10 +1492,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return JSON.parse(raw.toString('utf8')) as unknown;
   }
 
-  /**
-   * 去重路径上的载荷丢弃：重复 / 过期 op 的上传载荷若不取走，会一直占着暂存配额到过期，
-   * 歧义交付下反复重试的大载荷会把无关上传挡在门外。
-   */
   function discardPayload(controller: string, payload: RemoteAgentPayload): void {
     if ('json' in payload) return;
     uploads.delete(key(controller, payload.uploadId));
@@ -1846,7 +1519,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           try {
             next = { ...stream, event: await deps.prepareImageEvent!(run.hostSessionId!, stream.event!, upstream, run.acceptsImageDeliveryReceipts === true) };
           } catch {
-            // Even a failed adapter must not advertise the source path as controller-local.
             const data = stream.event!.data as Record<string, unknown> | null;
             if (data?.kind === 'generation') {
               const { path: _path, ...metadata } = data;
@@ -1866,7 +1538,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function appendPrepared(run: Run, item: unknown): void {
     const line = item as { t?: unknown; event?: { type?: unknown } };
-    // 状态行在闲着时也可能有变化(用量等)，不算活动；忙闲由巡检直接看。
     if (line.t !== 'state') run.activeAt = now();
     if (line.t === 'event' && line.event?.type === 'done') run.rewindPending = false;
     if (run.log.append(item)) return;
@@ -1891,7 +1562,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (serialized === run.lastState) return;
     run.lastState = serialized;
     append(run, { t: 'state', state });
-    // 会话 id 可能在任务中途换新(清空上下文等)，受邀者能恢复的会话随之登记。
     if ((run.trust === 'guest' || run.forkWorkspaceIds?.length) && run.hostSessionId) {
       void recordGuestSession(run.controller, run.relayKey, run.hostSessionId, [
         typeof state.id === 'string' ? state.id : undefined,
@@ -1902,7 +1572,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** 经事件流向控制端发一个反向请求，等它回包；signal 中止时通知控制端放弃执行。 */
   function reverse(run: Run, request: RemoteAgentReverseRequest, signal?: AbortSignal): Promise<RemoteAgentReply> {
     if (run.closing) return Promise.reject(new Error('[REMOTE_AGENT_EXPIRED] task has ended'));
     if (signal?.aborted) return Promise.reject(new Error('aborted'));
@@ -1960,16 +1629,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return file;
   }
 
-  /** 影子工作目录根：`<会话根>/fs/<控制端镜像>` 的上级，按控制端 + 本机侧任务 id 定址。 */
   function shadowSessionRoot(controller: string, hostSessionId: string): string {
     return path.join(deps.runsRoot, 'workspaces', controllerDir(controller), hostSessionId);
   }
 
-  /**
-   * 影子目录：`<会话根>/fs/<控制端真实路径逐级镜像>`。逐级镜像让上级目录里的说明文件落在对应的
-   * 上级目录，Agent 照本机方式沿目录向上加载；路径对同一任务固定(恢复会话依赖工作目录不变)。
-   * 个人说明放在会话根(最外层，最先加载、优先级最低)。每次打开都按控制端当前内容重建。
-   */
   async function prepareShadow(
     controller: string,
     payload: RemoteAgentOpenPayload,
@@ -1978,19 +1641,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     kind: RemoteAgentEngineKind,
   ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[] } }> {
     const sessionRoot = shadowSessionRoot(controller, hostSessionId);
-    /** 受邀者的说明文件：指向会话目录之外的 `@` 引用不再被当作导入(否则会在本机读文件)。 */
     const instructionBytes = (data: Buffer, fileDir: string): Buffer => (
       trust === 'guest'
         ? Buffer.from(neutralizeExternalImports(data.toString('utf8'), fileDir, sessionRoot), 'utf8')
         : data
     );
-    // 受邀者的 Markdown(与导入的纯文本)一律按说明文件处理：命令、子代理、规则里的 `@文件` 同样会被 Claude Code 读进上下文，
-    // 指向会话目录之外(本机用户的文件)的引用要断开。
     const markdownBytes = (data: Buffer, file: string): Buffer => (
       /\.(?:md|markdown|txt)$/i.test(file) ? instructionBytes(data, path.dirname(file)) : data
     );
     const mirrorRoot = path.join(sessionRoot, 'fs');
-    // 固定短层级承载最多 MAX_ANCESTOR_LEVELS 个上级说明文件，不带控制端目录名。
     const segments = payload.virtualWorkspace
       ? ['workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p')]
       : mirrorSegments(payload.workspace.workingDir);
@@ -2024,7 +1683,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     let realParent = payload.workspace.workingDir;
     let virtualParent = shadowDir;
-    /** 控制端有对应目录的各级上级目录在影子里的位置(下标 = 向上几级)。 */
     const mappedAncestors: string[] = [];
     const taskAncestors: string[] = [payload.workspace.workingDir];
     for (let up = 1; up <= MAX_ANCESTOR_LEVELS; up += 1) {
@@ -2036,7 +1694,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       taskAncestors[up] = realParent;
       pathAliases.push({ from: realParent, to: virtualParent });
     }
-    // 控制端报来的各级上级目录里不存在的标记名(只认有对应目录的级别；通往工作区的那一级目录名不算)。
     const ancestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
           const dir = mappedAncestors[up];
@@ -2045,8 +1702,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return dir && absent.length ? [{ dir, absent: new Set(absent) }] : [];
         })
       : [];
-    // 镜像外的绝对路径原样交给任务电脑：只复用它已确认不存在的标记，不猜这台电脑上级目录里隐藏文件的存在性。
-    // Windows 与 POSIX 的路径格式不同，不能拿一边的绝对路径直接匹配另一边的 file URI。
     const samePathFormat = (payload.workspace.platform === 'win32') === (process.platform === 'win32');
     const taskAncestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers && samePathFormat
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
@@ -2061,7 +1716,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
     const projectText = (text: string) => payload.virtualWorkspace ? projectPathText(text, pathAliases) : text;
     const projectBytes = (data: Buffer): Buffer => {
-      // Skill 目录允许随包携带非文本资源；只投影有效的文本字节，避免 UTF-8 转换损坏二进制。
       if (!payload.virtualWorkspace || data.includes(0)) return data;
       const text = data.toString('utf8');
       if (!Buffer.from(text, 'utf8').equals(data)) return data;
@@ -2094,13 +1748,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (personal.memory) {
       await writeNew(path.join(sessionRoot, 'CLAUDE.md'), instructionBytes(Buffer.from(projectText(personal.memory), 'utf8'), sessionRoot));
     }
-    // 项目里已有同名文件时以项目为准(只写不存在的)。
     for (const file of [...personal.files, ...(personal.managedFiles ?? [])]) {
       const target = path.join(shadowDir, ...file.path.split('/'));
       if (!inside(target, shadowDir)) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
     }
-    // 任务所在电脑报「与你那份一样」的托管 Skill：复制这台自己的，指纹不再一致(刚更新过)就不带这个 Skill。
     const reused = personal.managedSkills?.filter((skill) => skill.reuse) ?? [];
     if (reused.length) {
       const own = await ownManagedSkills(trust === 'guest');
@@ -2115,7 +1767,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const relative = `${skill.dir}/${file.relative}`;
           const target = path.join(shadowDir, ...relative.split('/'));
           if (!inside(target, shadowDir)) continue;
-          // 与传输过来的同一份内容落地结果相同：受邀者任务里同样过 Markdown 检查与落地改写(不变量：复用 ≡ 传输)。
           const own = { path: relative, data: (await fsp.readFile(file.local)).toString('base64') };
           for (const asset of trust === 'guest' ? guestInstructionAsset(own) : [own]) {
             await writeNew(target, markdownBytes(projectBytes(Buffer.from(asset.data, 'base64')), target));
@@ -2123,8 +1774,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
       }
     }
-    // 说明文件里 `@` 导入的文件：workspace 相对影子目录(可落在上级目录的镜像里)，session 相对会话目录
-    // (个人说明旁边，不进虚拟工作区)。已有同名文件的不覆盖。
     for (const file of payload.importFiles ?? []) {
       const base = file.base === 'workspace' ? shadowDir : sessionRoot;
       const target = path.resolve(base, ...file.path.split('/'));
@@ -2134,10 +1783,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
     }
-    // 控制端提供的托管 Skill(字段存在即由控制端决定，本机的不再加载)。Claude Code 以插件挂载，保持 `cindy:pr`
-    // 这样的命名：从项目 Skill 目录整体挪进插件目录，同一个 Skill 不出现两次。Codex / Pi 本来就不带插件前缀，
-    // 留在项目 Skill 目录加载(Codex 经执行环境在任务所在电脑上找项目 Skill，那边的中继补齐这些目录，见
-    // controller/managedSkillOverlay.ts)。
     let controllerManagedSkills: { claudePluginRoots: string[] } | undefined;
     if (personal.managedSkills) {
       const pluginRoots = new Set<string>();
@@ -2163,7 +1808,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       controllerManagedSkills = { claudePluginRoots: [...pluginRoots] };
     }
     if (personal.permissions) await mergeLocalPermissions(path.join(shadowDir, '.claude', 'settings.local.json'), Object.fromEntries(Object.entries(personal.permissions).map(([key, rules]) => [key, rules?.map(projectText)])));
-    // virtualParent 停在控制端有对应目录的最上一级(与控制端 shadowAliases 逐级映射的范围一致)。
     const shortcutLayout: ExecServerShortcutLayout = { mirrorRoot, mappedRoot: virtualParent, ancestorAbsence, taskAncestorAbsence };
     return {
       shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs: virtualAll.slice(0, extraCount), writableDirs: virtualAll.slice(extraCount), projectText,
@@ -2171,7 +1815,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     };
   }
 
-  /** 内置引擎走 Maker 的同名引擎；插件引擎走它自己的入口(组分配与中转在 open 时已排除)。 */
   async function startHostedRun(run: Run, input: PluginEngineHostedStartInput): Promise<AgentSessionHandle> {
     try {
       if (run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
@@ -2192,8 +1835,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       return await deps.pluginEngines.start(input);
     } catch (error) {
-      // Only the adapter knows whether an unpublished task can still run.
-      // A settled unpublished attempt is evidence for a historical query, not a native close.
       if (error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError
         || error instanceof AgentNotAuthenticatedError) {
         await settleArchiveMarker(run, 'startup-ended');
@@ -2204,11 +1845,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /**
-   * 请任务所在电脑在它本机预备插件引擎要连的 MCP 握手。只一次往返、不受引擎 5 秒预加载的限制，
-   * 按拥塞的中继放宽等待；链路很快报错时再试一次，等满上限就不再等。旧版任务所在电脑不认识这条路径
-   * （404）或预备失败时返回 null，引擎的握手照旧逐条转发，由启动期门禁判定。
-   */
   async function prewarmRunMcp(run: Run): Promise<ReturnType<typeof createMcpPrewarmReplay> | null> {
     for (let attempt = 1; attempt <= 2 && !run.closing; attempt += 1) {
       const deadline = AbortSignal.timeout(MCP_PREWARM_TIMEOUT_MS);
@@ -2225,7 +1861,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return Object.keys(prewarm).length ? createMcpPrewarmReplay(prewarm) : null;
         }
       } catch {
-        /* 链路中断：再试一次，仍不行就照常转发。 */
       }
       if (deadline.aborted) break;
     }
@@ -2254,13 +1889,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     };
     try {
       if (run.trust === 'guest' && run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.groupProviderId && deps.providerAccess) {
-        // Group preflight did not require O's login. Every local start, including a fallback from M,
-        // must resolve again against this computer's real connection state before starting an agent.
         const provider = await deps.providerAccess.resolve(builtinKindOf(run.kind), payload.options.model,
           run.providerId, run.controller, payload.sessionId);
         if (provider !== run.providerId) failProviderNotAllowed();
       }
-      // 中转过来的任务按(控制端, relay)派生：不同受邀者即使任务 id 相同也不会共用本机侧任务。
       const hostSessionId = hostSessionIdFor(guestScopeOf(run.controller, run.relayKey), payload.sessionId);
       run.hostSessionId = hostSessionId;
       run.forkWorkspaceIds = await timing.measure('resume-workspaces', () =>
@@ -2269,7 +1901,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const previousMirrorRoots = run.forkWorkspaceIds.map((id) => path.join(shadowSessionRoot(run.controller, id), 'fs'));
       let guestHome: string | undefined;
       if (run.trust === 'guest') {
-        // 先登记再启动：启动中途失败时，受邀者目录与会话记录也能在分享删除时被找到并清理。
         await timing.measure('guest-registration', () =>
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [], undefined, undefined, run.id),
         );
@@ -2282,8 +1913,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const { shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs, writableDirs, projectText, controllerManagedSkills } = await timing.measure('shadow-workspace', () =>
         withShadowLock(hostSessionId, async () => {
-          // 断线后旧实例还没清理就重新打开同一任务时，新旧实例共用同一个影子目录：
-          // 先结束旧实例再重建，避免删掉旧 Agent 还在使用的目录，或两个实例争用重建后的目录。
           for (const other of runs.values()) {
             if (other !== run && other.controller === run.controller && other.hostSessionId === hostSessionId && !other.closing) {
               await finishRun(other, 'superseded', 'navigation');
@@ -2297,7 +1926,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       );
       run.workspaceDir = sessionRoot;
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
-      // 虚拟工作区里注定不存在的路径查询由本机直接回答，不再逐条跨设备往返(见 execServerShortcut)。
       const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
       const claudeConfigDirs = new Set<string>();
@@ -2311,7 +1939,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
-      // 插件引擎启动期的 MCP 握手由本机按任务所在电脑预备的结果答复（见 mcpStartupPrewarm.ts）。
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
@@ -2321,13 +1948,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (applicationMcp && request.path.split('?')[0] !== `/mcp/${applicationMcp}`) {
               return { status: 403, headers: [] };
             }
-            // Pi API-key providers keep their native transports. Their adapter
-            // checks this authenticated, run-local endpoint before opening a stream.
             if (request.path === '/cindy/model-access') {
               let model: unknown;
               let providerId: unknown;
               try { ({ model, providerId } = JSON.parse(request.body?.toString('utf8') ?? '{}')); } catch {
-                /* deny */
               }
               const current = () => !run.closing && !signal.aborted && deps.isOwnerCurrent(run.owner)
                 && deps.isControllerAuthorized(run.controller);
@@ -2342,7 +1966,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                   allowed = allowed && current();
                 }
               } catch {
-                /* Failed authorization must never open a native stream. */
               }
               const denial = !allowed && typeof model === 'string' ? run.guestRoute?.modelDenial?.(model) : null;
               return { status: 200, headers: [['content-type', 'application/json']], body: Buffer.from(JSON.stringify({ allowed, ...(denial ? { code: denial.code } : {}) })) };
@@ -2396,8 +2019,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }),
       );
       if (run.closing) {
-        // finishRun may already have closed the log before this async listener
-        // was available. Startup owns late resources until it settles.
         await tunnel.close();
         return;
       }
@@ -2417,11 +2038,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             return JSON.parse(response.body.toString('utf8'));
           }, assertCurrent));
       }
-      // 必须先发布映射，再启动 Agent。Codex startSession 会在 started 之前读取 exec-server 环境。
       if (payload.virtualWorkspace) append(run, { t: 'state', state: {
         workspaceProjection: { shadowDir, mirrorRoot, extraDirs, writableDirs, virtualWorkspace: true, ...(previousMirrorRoots.length ? { previousMirrorRoots } : {}) },
       } });
-      // 受邀者：内置引擎先登记出站边界(本机 proxy 只让这条任务经分享的供应商出站)；插件引擎由插件自身隔离并在 isOffered 核对模型。
       let guestProvider: HostedStartInput['guestProvider'];
       if (run.trust === 'guest' && run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
         if (!deps.bindGuestProviderRoute || !run.providerId) failProviderNotAllowed();
@@ -2500,7 +2119,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           writableDirs,
           virtualWorkspace: payload.virtualWorkspace === true,
           ...(!applicationMcp && payload.personal.instructions ? { personalInstructions: projectText(payload.personal.instructions) } : {}),
-          // 恢复标识属于提供方；Pi 的标识即使是文件路径，也不能按控制端路径投影。
           options: Object.fromEntries(Object.entries(payload.options).map(([key, value]) => [
             key,
             typeof value === 'string' && key !== 'resumeSessionId' ? projectText(value) : value,
@@ -2533,11 +2151,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
-        // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
         const handshakes = tunnel.mcpHandshakes();
         const unready = unreadyStartupMcpServers(handshakes, applicationMcp);
         if (unready.length) {
-          // 只记个数：自定义 MCP 的名字由用户起，不进日志。
           deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
             ...(applicationMcp ? {} : { execReady: !unready.includes('cindy_exec') }),
@@ -2549,14 +2165,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         const skippedServers = skippedStartupMcpServerCount(handshakes);
         if (skippedServers) {
-          // 答复了错误的服务由引擎单独跳过，不拦整个任务；记个数便于排查。
           deps.log?.info('remote agent: plugin engine started; MCP servers that answered with errors are skipped', {
             runId: run.id,
             skippedServers,
             attemptedServers: Object.keys(handshakes).length,
           });
         }
-        // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
           await closeStartupHandle(run, handle);
@@ -2621,10 +2235,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /**
-   * 续接回到原来那台、那台却接不下：与运行中失败同一个判定，那台的问题时给声明了支持的受邀者发凭证(排在启动失败
-   * 前面)。受邀者那边据此交接后作为全新任务重新打开，组换一台；不发凭证时受邀者照原来看到启动失败。
-   */
   async function offerSwitchAfterResumeFailure(run: Run, member: GroupRelayMember, error: unknown, model: string): Promise<void> {
     if ((!run.acceptsGroupSwitch && !run.pluginAccountSwitch) || run.closing) return;
     const stopped = error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError;
@@ -2633,10 +2243,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (token && !run.closing) append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: token } });
   }
 
-  /**
-   * 组为受邀者的全新任务选中了本机这一台，本机 Agent 却没能启动：与组内电脑接不下一样(同一个判定)换组里下一台，
-   * 受邀者无感。放掉本机这次尝试占的出站登记、隧道与负载后交给中转；没有下一台或不该换时返回 false，照常报错。
-   */
   async function relayAfterLocalStartFailure(run: Run, payload: RemoteAgentOpenPayload, error: unknown): Promise<boolean> {
     const relayDeps = deps.groupRelay;
     const start = run.groupFreshStart;
@@ -2679,7 +2285,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.execStartupBatches?.clear();
     await imagePreparation.get(run);
     run.tunnel = undefined;
-    // 本机这次尝试里已告诉受邀者打开的连接一并关掉(隧道关闭不会逐个回调)；中转的连接编号带尝试前缀，不会撞上。
     for (const connId of run.localWs ?? []) append(run, { t: 'ws', connId, kind: 'close' });
     run.localWs = undefined;
     const { memberKey, agentDeviceId, providerId, sameAccount } = next;
@@ -2692,16 +2297,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function pumpEvents(run: Run, handle: AgentSessionHandle): Promise<void> {
-    /** 供应商组：本机这一台上这一轮出过终态错误。 */
     let groupTurnFailed = false;
     let streamError: unknown;
     let streamFailed = false;
-    // A product turn may span several native Codex turns, each with its own usage delta.
     const pricedNativeTurns = new Set<string>();
     try {
       for await (const nativeEvent of handle.events()) {
         if (run.closing) break;
-        // Only this host can attach a shared value to a local engine event.
         let event = nativeEvent;
         if (event.type === 'done' && event.source === 'codex' && event.data && typeof event.data === 'object'
           && 'sharedTurnValue' in event.data) {
@@ -2735,8 +2337,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           });
           continue;
         }
-        // 受邀者的任务按组分到了本机这一台：本机运行中失败时同样按组的口径冷却(旧版受邀者也一样)，声明了支持的
-        // 还可以换一台(凭证排在错误前面)。
         if (run.acceptsGroupSwitch || run.groupLoad) {
           if (failure) {
             groupTurnFailed = true;
@@ -2782,7 +2382,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 }
               }
             } catch {
-              // Pricing is optional. A failed local lookup must still deliver the original terminal.
             }
           }
           append(run, { t: 'event', event: outgoing });
@@ -2793,16 +2392,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       streamFailed = true;
       streamError = error;
     }
-    // Native close can end this stream. Its caller owns teardown; the event pump
-    // must not join that finish and become part of a close -> pump -> close wait.
     if (run.closing) return;
-    // RPC 的账号故障拒绝可能先到、没有原生终态；流结束或抛错都不能抢先作废切换入口。
     await waitForAccountFailureDelivery(run).catch(error => {
       if (!streamFailed) streamError = error;
       streamFailed = true;
     });
-    // 受邀者的任务按组分到了本机这一台、一轮进行中本机的 Agent 意外结束(进程退出、事件流中断)：与组内电脑上的
-    // 任务意外结束一样可以换一台——凭证排在收尾前面，收尾按出错处理，受邀者那边才会把这一轮当作失败。
     const midTurn = run.activeTurn === true;
     if (run.acceptsGroupSwitch && !run.closing && midTurn && !groupTurnFailed && !run.accountFailure) {
       const info = streamFailed ? remoteAgentErrorInfo(streamError) : RELAY_UNAVAILABLE_ERROR;
@@ -2817,8 +2411,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
     }
-    // The iterator only owns the stream. An idle owner instance can now
-    // release its native handle through the same teardown as an explicit close.
     const closeIdle = run.trust === 'owner' && !!run.archiveMarker && await workerIsIdle(run).catch(() => false)
       && !workerHasActivity(run);
     if (run.closing) return;
@@ -2833,7 +2425,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function meterRunUsage(run: Run, model: string | undefined, event: AgentEvent): void {
     const record = run.trust === 'guest' ? deps.recordGuestUsage : deps.recordOwnerUsage;
-    // 换了账号之后迟到的这一轮不记：用量账本按账号存放，记进去会落到新账号名下。
     if ((!record && !run.turnUsage) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
     run.usageMeter ??= createGuestUsageMeter(run.kind);
     try {
@@ -2848,12 +2439,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.turnUsage(observed.map(sample => companyModelTokens(sample.model, sample)));
         }
       }
-      // Native proxy receipts already include root and child tokens. Terminal events only count turns.
       const samples = run.guestRoute?.receiptMetering ? observed.filter(sample => sample.turns > 0).map(sample => ({
         ...sample, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0,
       })) : observed;
       if (samples.length === 0) return;
-      // 转给组内电脑的记在那台名下；在本机运行的(含组里选回本机)记为本机。
       const memberKey = run.relay?.member.memberKey ?? PROVIDER_GROUP_LOCAL_MEMBER_KEY;
       record?.(run.controller, { kind: run.kind, providerId: run.providerId ?? null, memberKey, samples }, run.sessionId);
     } catch (error) {
@@ -2861,13 +2450,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  // ─── 供应商组：本机是组所在电脑，把受邀者的任务转给组内电脑 ─────────────────
-
-  /** 转给组内电脑的打开载荷：已按受邀者复核过；来源换成那台上的供应商，带防转圈标记与受邀者的 relay 键。 */
-  /**
-   * 这台自己的托管 Skill：命令名 → SKILL.md 所在目录。列不出来时当作没有。受邀者只能看到、也只能复用 Cindy 内置的
-   * (`cindy:`)：提供者装的插件不对受邀者透露、也不被受邀者点名复制进它的任务。
-   */
   async function ownManagedSkills(guest: boolean): Promise<Map<string, string>> {
     try {
       return new Map((await deps.managedSkills?.() ?? [])
@@ -2879,7 +2461,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** caps 里报的指纹。受邀者只看到 Cindy 内置的，不透露这台装了哪些插件。 */
   async function ownManagedSkillDigests(guest: boolean): Promise<Record<string, string>> {
     const digests: Record<string, string> = {};
     for (const [command, dir] of await ownManagedSkills(guest)) {
@@ -2889,11 +2470,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return digests;
   }
 
-  /**
-   * 组所在电脑中转：受邀者是按这台的 caps 决定哪些托管 Skill 只报名字的。按组内电脑的 caps 重排：它也有同样一份的
-   * 继续只报名字，没有的由这台用自己那份补上文件(指纹与受邀者的一致)；旧版组内电脑不认单独的托管额度，
-   * 文件放回 `files`，放不下的整个不带。
-   */
   async function adaptManagedSkillsForMember(
     personal: RemoteAgentWirePersonal,
     memberDigests: Readonly<Record<string, string>> | undefined,
@@ -2921,7 +2497,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const source = own.get(skill.command);
       const list = source ? await listManagedSkillFiles(source) : null;
       if (!source || !list || (await managedSkillDigest(source, list)) !== skill.digest) continue;
-      // 与正常收集同样的大小限制(指纹的清单允许更大)：放不下就整个不带，读文件之前先按大小判断。
       if (list.some((file) => file.size > REMOTE_AGENT_SYNC_FILE_BYTES)
         || list.reduce((sum, file) => sum + file.size, 0) > byteLimit) continue;
       const files: RemoteAgentWireFile[] = [];
@@ -2936,7 +2511,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const files = [...personal.files];
     const limit = memberDigests ? MAX_MANAGED_SKILL_FILES : REMOTE_AGENT_MAX_PERSONAL_FILES;
     const target = memberDigests ? managedFiles : files;
-    // 旧版组内电脑与个人配置共用额度：已有的个人文件先占。
     let bytes = memberDigests ? 0 : sizeOf(files);
     for (const skill of skills) {
       const skillFiles = filesBySkill.get(skill.dir) ?? [];
@@ -2953,10 +2527,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function relayedOpenPayload(run: Run, payload: RemoteAgentOpenPayload, member: GroupRelayMember): RemoteAgentOpenPayload {
-    // 「需要换一台」只在受邀者与本机之间：组内电脑不认识也不需要。受邀者自己填的转分享键不转发。
     const { acceptsGroupSwitch: _accepts, groupSwitchToken: _token, requireGroupSwitchToken: _required,
       reshareKey: _reshare, relayModelAccess: _modelAccess, ...rest } = payload;
-    // 分享来的组内电脑按这个人的转分享键核对其拥有者是否同意过(provider-sharing.md §4.3)。
     const reshareKey = member.sameAccount ? undefined : reshareKeyForGuest(run.controller);
     return {
       ...rest,
@@ -2969,7 +2541,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     };
   }
 
-  /** 这个受邀者任务这一轮换下来的组内电脑，记上刚出问题的这台，返回要避开的全部。 */
   function noteGroupSwitchTried(run: Run, failed: GroupRelayMember): Set<string> {
     const at = now();
     for (const [roundKey, round] of groupSwitchRounds) {
@@ -2983,10 +2554,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return new Set(round.tried);
   }
 
-  /**
-   * 受邀者任务在组内电脑(含本机这一台)上失败：按启动或运行阶段的同一判定，问题出在那台时按组的口径冷却它；受邀者声明了支持、组里还有
-   * 能接的电脑(这一轮换下来的不算)时返回一张「需要换一台」凭证，调用方把它排在那次错误前面送出。
-   */
   async function groupSwitchOfferFor(
     run: Run,
     member: GroupRelayMember,
@@ -2998,8 +2565,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const relayDeps = deps.groupRelay;
     const decision = decideProviderGroupFailure(failure, phase);
     const failureDescription = describeProviderGroupFailure(failure, decision);
-    // Only internal enums, the bracketed error code and the HTTP status. Some engines put
-    // the upstream error text into sdkError, so it stays out of this log.
     const failureDetails = {
       ...(failureDescription.action ? { action: failureDescription.action } : {}),
       ...(failureDescription.cause ? { cause: failureDescription.cause } : {}),
@@ -3019,9 +2584,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       logDecision('not-issued', 'not-group-routed');
       return null;
     }
-    // An ordinary shared provider can grow into a local account pool without becoming a
-    // computer group. Its old native sessions still need a handoff before selecting again.
-    // Reuse the guest/task switch token and round budget; never move an old native ID.
     const round = groupSwitchRounds.get(key(run.controller, run.hostSessionId));
     let unavailableReason: string | undefined;
     if (!acceptsSwitch) unavailableReason = 'not-accepted';
@@ -3055,10 +2617,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             timer = setTimeout(() => { probeTimedOut = true; resolve(false); }, 2_000);
           }),
         ]);
-      } catch { /* An optional probe cannot replace the original failure. */ }
+      } catch { }
       finally { if (timer) clearTimeout(timer); }
-      // A stopped/replaced turn cannot issue a late token or consume the new
-      // turn's local handoff. Model changes likewise invalidate the old probe.
       const routeStillAllowed = isPlugin
         ? deps.pluginEngines?.isOffered(run.providerId, run.controller, model) === true
         : deps.providerAccess?.isAllowed(run.providerId, run.controller, model, run.sessionId) === true;
@@ -3090,7 +2650,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         : decision.action === 'switch' ? 'group-declined' : 'failure-not-switchable', unavailableReason);
       return null;
     }
-    // 旧版受邀者不认识这个状态：照旧只转出原来的错误。
     if (!run.acceptsGroupSwitch) {
       logDecision('not-issued', 'not-accepted', unavailableReason);
       return null;
@@ -3117,10 +2676,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return issueGroupSwitchToken(run, exclude);
   }
 
-  /**
-   * SDK 的账号故障终态与 send() 拒绝可能按任意顺序到达。先交付凭证与唯一一次终态，再返回 RPC 失败，
-   * 控制端才能在 active turn 仍在时接管；迟到的同次终态不再触发第二次交接或续跑。
-   */
   function deliverAccountFailure(
     run: Run,
     member: GroupRelayMember,
@@ -3129,7 +2684,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     deliver?: () => void,
   ): Promise<void> {
     if (run.accountFailure) {
-      // 选下一台期间原生终态到了，优先保留它的结构化字段与事件来源。
       if (deliver) run.accountFailure.deliver = deliver;
       return run.accountFailure.delivery;
     }
@@ -3151,7 +2705,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return pending.delivery;
   }
 
-  /** 只供被动结束等待；显式关闭仍直接走 finishRun，不等待组选下一台。 */
   async function waitForAccountFailureDelivery(run: Run): Promise<void> {
     let pending = run.accountFailure;
     while (!run.closing && pending) {
@@ -3161,10 +2714,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /**
-   * 受邀者亲自接手(发消息、重试、换模型)后的这次发送：这个任务这一轮已经换下来的电脑清零(§6.1「一轮的边界」)，
-   * 之前因故换下、现在已恢复的电脑又能接手。标记只在本机读，去掉后再交给 Agent 或转给组内电脑。
-   */
   function takeGroupNewRound(run: Run, callId: string, method: RemoteAgentMethod, args: unknown[]): unknown[] {
     if (method === 'abort') {
       run.terminalOwnership?.abort();
@@ -3187,12 +2736,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return [args[0], rest, ...args.slice(2)];
   }
 
-  /** 那台上一轮的结果：正常结束则这个任务的换电脑记录重新从头算。 */
   function noteGroupSwitchTurnEnded(run: Run, failed: boolean): void {
     if (!failed && run.hostSessionId) groupSwitchRounds.delete(key(run.controller, run.hostSessionId));
   }
 
-  /** 发一张「需要换一台」凭证：只认发给的这个受邀者的这个任务，过期作废。 */
   function issueGroupSwitchTokenFor(controller: string, hostSessionId: string, exclude: ReadonlySet<string>): string {
     const at = now();
     for (const [token, entry] of groupSwitchTokens) {
@@ -3212,7 +2759,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return issueGroupSwitchTokenFor(run.controller, run.hostSessionId!, exclude);
   }
 
-  /** 受邀者交接后重新打开时带回的凭证：短期内幂等，失败重开仍避开原电脑。只认同一受邀者和任务。 */
   function takeGroupSwitchToken(controller: string, hostSessionId: string, token: string | undefined): string[] | undefined {
     if (!token) return undefined;
     const entry = groupSwitchTokens.get(token);
@@ -3222,28 +2768,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return undefined;
   }
 
-  /**
-   * 启动中转任务。全新任务在那台没接下(还没开始运行)时换组里下一台，受邀者无感；每台最多试一次，组里能接的
-   * 都试过才报错(组的电脑数不设上限)。续接只能回到原来那台。组里选回本机时改在本机运行。
-   */
   async function startRelay(
     run: Run,
     payload: RemoteAgentOpenPayload,
     first: GroupRelayMember,
-    /**
-     * `avoid`：「需要换一台」后重新打开时，这一轮已经换下来的组内电脑，启动阶段换台也不回到它们。
-     * `load`：选第一台时已经预占的负载。
-     */
     options: { fresh: boolean; avoid?: readonly string[]; load?: GroupRelayLoad },
   ): Promise<void> {
     const relayDeps = deps.groupRelay!;
     const groupProviderId = run.providerId!;
     const tried = new Set<string>(options.avoid ?? []);
     let member: GroupRelayMember | null = first;
-    /** 选这台时已经计入它的负载(没有则开始这一次尝试时再计)。 */
     let reserved: GroupRelayLoad | undefined = options.load;
     let lastError: unknown = null;
-    // 换下来的都记进 tried、不会再选到，组里选不出新的就停。
     for (let attempt = 1; member && !run.closing; attempt += 1) {
       const current: GroupRelayMember = member;
       member = null;
@@ -3261,16 +2797,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         load,
       };
       const wsOpened = new Set<string>();
-      // 「需要换一台」(§6.1 分享的人)：那台运行中失败时先问组里还有没有能接的电脑，期间那台转来的后续内容
-      // 按原顺序暂存，凭证排在错误前面送达；受邀者那边据此自动交接后重新打开。
       let held: Array<() => void> | null = null;
       const emit = (deliver: () => void) => {
         if (held) held.push(deliver);
         else deliver();
       };
-      /** 这一轮在那台出过终态错误(这一轮结束时不算「正常结束」)。 */
       let turnFailed = false;
-      /** 失败时先(异步)判定要不要发凭证，期间那台转来的内容暂存，凭证排在错误前面。 */
       const holdForGroupSwitch = (failure: RelayRunFailure, deliver: () => void): void => {
         const accountFailure = isAccountFailure(failure);
         if (accountFailure && held) {
@@ -3294,10 +2826,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             for (const fn of queue) fn();
           });
       };
-      /**
-       * 那台上的任务开始运行之后结束了：这个任务也结束。那台按闲置收回的(idleReclaimed)原样转告受邀者，
-       * 它连回时组所在电脑按会话记录回到同一台。
-       */
       const relayClosed = (reason: string, error?: RemoteAgentErrorInfo, idleReclaimed = false) => {
         const finish = () => {
           if (run.closing) return;
@@ -3314,7 +2842,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           void waitForAccountFailureDelivery(run).then(() => emit(finish), finish);
           return;
         }
-        // 一轮进行中那台的任务意外结束(离线、崩溃等)：与终态错误一样可以换一台。
         const unexpected = run.activeTurn === true
           && !INTENTIONAL_RELAY_CLOSE_REASONS.has(reason);
         if (unexpected && !held) {
@@ -3323,12 +2850,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         emit(finish);
       };
-      /**
-       * 还没报启动成功那台就结束了：同一次拉取可能同时带回启动与结束(很快结束的任务)，先记下，打开返回后再按
-       * 运行中结束处理；启动失败时由下面的 catch 处理(可能换下一台)。
-       */
       let closedEarly: { reason: string; error?: RemoteAgentErrorInfo } | null = null;
-      /** 打开已经发出(那台可能已经建了目录、启动了 Agent)。 */
       let openSent = false;
       backend.client = new RemoteAgentRunClient(randomUUID(), connection.poller, {
         onEvent: (event) => {
@@ -3369,8 +2891,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (typeof state.model === 'string') backend.model = state.model;
           if (typeof state.turnRunning === 'boolean') {
             backend.turnRunning = state.turnRunning;
-            // A resumed run may already be busy. After its first terminal, only
-            // new product activity can own a turn; late snapshots cannot rearm it.
             if (run.activeTurn === undefined && state.turnRunning) run.activeTurn = true;
             backend.load.setRunning(state.turnRunning);
           }
@@ -3385,7 +2905,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               deps.log?.warn('remote agent guest session index update failed', { error: String(error) });
             });
           }
-          // 组内电脑不能替本机发凭证。
           const { [GROUP_SWITCH_STATE_KEY]: _forged, ...forwarded } = state;
           emit(() => {
             if (!run.closing) append(run, { t: 'state', state: forwarded });
@@ -3406,8 +2925,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
           }
           const models = await deps.providerAccess.models?.(builtinKindOf(run.kind), providerId, run.controller, run.sessionId);
-          // This is the frozen runtime catalog. Temporary usage pauses are evaluated
-          // by the individual model checks, so recovery does not require a restart.
           return { type: 'callback', value: current() && models ? models : [] };
         },
         onWs: (item) => {
@@ -3426,7 +2943,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           relayClosed(reason, error, idleReclaimed);
         },
-        // 受邀者那边还有这个任务的工作(它在拉取本机时报的 hold)：接着报给组内电脑，免得那台按闲置收回。
         walkApproval: () => {
           const waiting = run.relayWalkApproval;
           if (!waiting || now() - waiting.receivedAt >= REMOTE_AGENT_READ_WAIT_MS * 3) return undefined;
@@ -3446,10 +2962,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           || (current.sameAccount ? caps.guestRelay !== true : caps.reshareConsent !== true)) {
           throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] the computer in the provider group cannot take shared tasks yet');
         }
-        // 等 caps 期间任务已经结束(撤权、受邀者关闭)：不再打开(收尾已经放掉了这次尝试的负载)。
         if (run.closing) return;
-        // 发打开之前先记下这台：它在启动 Agent 之前就会建受邀者目录与会话记录，启动失败、还没有原生会话 id
-        // 时，删除受邀者也要能请它清掉。
         if (run.hostSessionId) await recordRelayDevice(run.controller, run.hostSessionId, current.agentDeviceId);
         if (run.closing) return;
         openSent = true;
@@ -3476,8 +2989,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         lastError = error;
         run.relay = undefined;
         if (openSent && !backend.client.isClosed) {
-          // 打开的结果不明(超时、断链)时那台可能已经启动了 Agent：换下一台之前先用同一个任务 id 请它关掉；
-          // 关不到时，那台上没人拉取的任务也会在空闲超时后自行结束(删除受邀者时按上面记下的这台清理)。
           await Promise.race([
             backend.client.close('close', 'navigation').catch(() => undefined),
             new Promise<void>((resolve) => {
@@ -3488,21 +2999,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         backend.client.abandon('start-failed');
         load.release();
-        // 这次尝试里受邀者那边已经打开的连接全部关掉，下一次尝试的连接编号不同。
         for (const connId of wsOpened) append(run, { t: 'ws', connId, kind: 'close' });
         if (run.closing) break;
-        // 分享来的那台拒绝了这个人(用户没同意或刚撤回)：组所在电脑重新核对同意情况，之后不再选它。
         const reshareKey = reshareKeyForGuest(run.controller);
         if (!current.sameAccount && reshareKey && /\[REMOTE_AGENT_RESHARE_NOT_ALLOWED\]/.test(String(error))) {
           relayDeps.noteReshareDenied?.(current.agentDeviceId, reshareKey);
         }
-        // 续接只能回到原来那台：那台接不下时请受邀者交接后重新打开，由组换一台(凭证排在启动失败前面)。
         if (!options.fresh) {
           await offerSwitchAfterResumeFailure(run, current, error, backend.model ?? payload.options.model);
           break;
         }
         tried.add(current.memberKey);
-        // 与本机自己的任务同一个判定：换到哪台都一样的失败不再换，照原来的错误报给受邀者。
         if (!relayDeps.noteStartFailure(groupProviderId, current, error, backend.model ?? payload.options.model)) break;
         deps.log?.warn('remote agent: provider group computer did not take the shared task; trying the next one', {
           runId: run.id,
@@ -3519,7 +3026,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }).catch(() => null);
         if (next?.kind === 'local' && deps.isAgentAvailable(builtinKindOf(run.kind)) && !run.closing) {
           if (next.load) run.groupLoad = next.load;
-          // 本机这一台也起不来时同样换下一台(这一轮试过的不再回去)。
           run.groupFreshStart = { avoid: [...tried] };
           await startRun(run, payload);
           return;
@@ -3541,7 +3047,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     await finishRun(run, 'start-failed', 'navigation', false);
   }
 
-  /** 受邀者对中转任务的方法调用：按受邀者复核后用同一个 callId 转给组内电脑；载荷不解码、不落盘。 */
   async function relayCall(run: Run, relay: RelayBackend, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload): Promise<void> {
     let sendInvoked = false;
     try {
@@ -3564,7 +3069,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
       }
       if (method === 'setModel' || isModelSwitchProbe(method)) {
-        // 来源钉在分享的供应商上(本机按分享的那个供应商核对模型)，转给那台时换成那台上的这个供应商。
         const opts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
         if (access) {
           const resolved = await access.resolve(builtinKindOf(run.kind), typeof args[0] === 'string' ? args[0] : '',
@@ -3587,8 +3091,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (method === 'send' && run.lastSendCallId === callId && run.relay === relay) {
         const accountFailure = run.accountFailure !== undefined || isAccountSendFailure(info);
         const previous = dispatchRejected && !accountFailure && !run.closing ? run.terminalOwnership?.rejectSend(callId) : undefined;
-        // A post-invocation timeout can still have accepted work. Preserve any
-        // live turn, without rearming one already ended by a terminal or Stop.
         if (previous) {
           run.abortRequested = run.abortRequested === true || previous.aborted;
           run.activeTurn = !run.abortRequested && previous.active;
@@ -3612,7 +3114,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** 结束任务：关掉 Agent 与隧道，拒掉未完成的反向请求，写收尾事件。 */
   const runFinishes = new WeakMap<Run, Promise<void>>();
   function finishRun(
     run: Run,
@@ -3625,8 +3126,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const pending = runFinishes.get(run);
     if (pending) return pending;
     run.closing = true;
-    // Register before calling native close: it can synchronously trigger another
-    // finish entry. Every caller joins the first mode/reason and full teardown.
     const finishing = Promise.resolve().then(() => finishRunOnce(run, reason, teardown, closeHandle, skipClosedEvent, mode));
     runFinishes.set(run, finishing);
     return finishing;
@@ -3643,7 +3142,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function clearArchiveMarker(marker: string): Promise<void> {
     await fsp.rmdir(marker);
-    // Non-recursive: a concurrent admission keeps its marker and scope.
     await fsp.rmdir(path.dirname(marker)).catch(() => undefined);
   }
 
@@ -3687,7 +3185,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     await completeStandbyTurn(run, stopped).catch(error => {
       deps.log?.warn('standby completion deferred after close', { runId: run.id, error: String(error) });
     });
-    // 中转任务：结束组内电脑上的那个任务(撤权、受邀者离开、关闭都走这里)，并放掉它占的负载。
     const relay = run.relay;
     if (relay) {
       if (closeHandle && !relay.client.isClosed) {
@@ -3700,7 +3197,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       relay.load.release();
     }
     run.groupLoad?.release();
-    // Agent 已关：撤销受邀者的出站登记，之后这条任务的请求一律被本机 proxy 拒绝。
     run.guestRoute?.release();
     run.guestRoute = undefined;
     run.ownerRoute?.release();
@@ -3709,9 +3205,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation = undefined;
     await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
-    // Native image materialization must finish before the log becomes unreadable.
     await imagePreparation.get(run);
-    // 收尾事件绕过 closing 判断直接写入。
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
     run.closedAt = now();
@@ -3720,10 +3214,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function finishForHostStop(run: Run, teardown: RemoteAgentTeardownReason): Promise<void> {
-    // Do not relabel an intentional disconnect already closing in parallel.
     if (teardown === 'app-quit' && !run.closing && !busyForReclaim(run)) run.idleReclaimed = true;
-    // Old controllers silently close idle runs and keep their existing error path
-    // for busy runs; new controllers can reconnect either to the native session.
     const reason = teardown === 'app-quit'
       ? run.idleReclaimed ? 'ended' : 'provider-restarting'
       : 'controller-disconnected';
@@ -3731,10 +3222,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function disposeRun(run: Run): Promise<void> {
-    // open ACKs before native startup, which may need poll/reply. Stop first
-    // (finishRun rejects reverse requests), then drain startup's last writes.
-    // Startup never acquires the guest lock. Keep it in runs until it drains,
-    // and coalesce sweep/dispose calls instead of accumulating pending waits.
     const pending = runDisposals.get(run);
     if (pending) return pending;
     const work = (runStarts.get(run) ?? Promise.resolve()).then(() => disposeRunFiles(run));
@@ -3746,18 +3233,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   async function disposeRunFiles(run: Run): Promise<void> {
     runs.delete(key(run.controller, run.id));
     await fsp.rm(run.attachmentsDir, { recursive: true, force: true }).catch(() => undefined);
-    // 影子工作区(项目说明类文件的副本)在任务收尾后一并清理，不长期留在本机；同一任务的
-    // 新旧实例共用同一份目录，只有没有其它实例还在用时才删，避免删掉新实例正在用的目录。
     await cleanupShadow(run);
     stopSweepIfIdle();
   }
 
-  /**
-   * 影子工作区里是同步过去的项目与个人说明副本，任务收尾后没有恢复价值，留着只会把
-   * 敏感项目上下文堆到下一个任务、退出登录与换账号之后。删除与 prepareShadow 共用同一把
-   * 影子锁，且同一(控制端, 本机侧任务)还有实例在时保留：否则「扫描到没人用 → 删目录」
-   * 与「替换实例重建目录」之间存在竞态，可能删掉替换实例刚建好的目录。
-   */
   async function cleanupShadow(run: Run): Promise<void> {
     const hostSessionId = run.hostSessionId;
     if (!hostSessionId) return;
@@ -3852,7 +3331,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (typeof target !== 'function') fail('REMOTE_AGENT_UNSUPPORTED', `${method} is not supported by this agent`);
       let callArgs: unknown[] = args;
       if (run.trust === 'guest') {
-        // 受邀者：协同 / 定时任务以外的 vendorOptions 丢弃；附加 / 可写目录只能落在虚拟工作区内。
         if (method === 'setVendorOptions') callArgs = [sanitizeGuestVendorOptions(args[0])];
         if (method === 'setExtraDirs') {
           const library = confineGuestDirs([args[1]], run.virtualRoot)[0] ?? null;
@@ -3867,14 +3345,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (!relative.startsWith('..') && !path.isAbsolute(relative)) await fsp.mkdir(dir, { recursive: true });
         }));
       }
-      // 供应商授权：新一轮对话前复核(关掉后不再开始新的一轮，进行中的这一轮照常结束)；
-      // 换模型时显式换来源(含 null = 默认)要落到开放的供应商上，只换模型则沿用当前来源。
-      // 受邀者每次换模型都复核：来源钉在分享的供应商上(没带来源也显式带上)，且它要提供这个模型。
       if (method === 'send') bindCompanyUsage(run);
       let targetProviderId: string | undefined;
       let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-      // 插件引擎：来源就是引擎本身，不能换来源；关掉「允许被远程调用」或插件停用后不再开始新的一轮，也不再换模型。
       if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel')) {
         const opts = method === 'setModel' ? args[1] : undefined;
         const requested = opts && typeof opts === 'object' && !Array.isArray(opts) && 'providerId' in opts
@@ -4022,8 +3496,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         }
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
-        // 仅在带 ASYNC_QUESTION_ANSWER 标记的回答调用被底层句柄接受后才递减未答卡计数；
-        // 普通用户/定时/协同/自动续跑输入以及被拒绝后回退 send 的 steer 绝不误减。
         if (isAsyncQuestionAnswer && run.asyncQuestionsPending) {
           run.asyncQuestionsPending = Math.max(0, run.asyncQuestionsPending - 1);
         }
@@ -4088,7 +3560,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** 轮流决定 poll 从哪个任务开始取数据，避免积压多的任务一直挤占前面的额度。 */
   let pollRotation = 0;
 
   async function poll(
@@ -4096,7 +3567,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     wanted: Extract<RemoteAgentRequest, { op: 'poll' }>['runs'],
     waitMs: number,
     signal?: AbortSignal,
-    /** 控制端按回程速度要的上限（协议里已限在 POLL_MIN–POLL_MAX）；旧控制端不带，按 POLL_MAX。 */
     maxBytes: number = REMOTE_AGENT_POLL_MAX_BYTES,
   ): Promise<RemoteAgentPollResult> {
     const touch = (updateHold: boolean) => {
@@ -4105,12 +3575,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const run = runs.get(key(controller, runId));
         if (!run || !delegatedRunAllowed(run)) continue;
         run.lastReadAt = t;
-        // Only apply the snapshot when this request arrives; an older long poll returning later must
-        // not clear a newer hold received with a process startup reply.
         if (!updateHold) continue;
         if (run.relay) run.relayWalkApproval = walkApproval ? { approval: walkApproval, receivedAt: t } : undefined;
         else if (walkApproval) run.tunnel?.walkApproval?.(walkApproval);
-        // 控制端那边还有这个任务的工作在进行：按有活动算，不按闲置收回。
         if (hold) run.activeAt = run.heldAt = t;
         else run.heldAt = undefined;
       }
@@ -4133,15 +3600,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const { runId, cursor } = wanted[(start + index) % wanted.length];
         const run = runs.get(key(controller, runId));
         if (run && !delegatedRunAllowed(run)) {
-          // A sibling task may keep this guest peer authorized after this task's
-          // grant expires. Do not disguise that denial as a missing/restarted run,
-          // and never read the now-unauthorized task's buffered content.
           void finishRun(run, 'access-revoked', 'navigation');
           const data = Buffer.from(JSON.stringify({ t: 'closed', reason: 'access-revoked' }) + '\n');
           out.runs.push({ runId, cursor: cursor + data.length, data: data.toString('base64'), done: true });
           continue;
         }
-        // 不存在或游标超出已写范围(对端状态与本机不一致)：控制端按任务丢失处理。
         if (!run || !run.log.isValidCursor(cursor)) {
           out.runs.push({ runId, cursor, missing: true });
           continue;
@@ -4161,12 +3624,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
   }
 
-  /**
-   * 结束并清理受邀者在本机留下的东西：任务、影子工作区与附件、受邀者目录、本机 Agent 目录里的会话记录。
-   * wholeController = 整个控制端都清(受邀者的分享删除)；否则只清选中的作用域(组所在电脑请本机
-   * 忘掉某个受邀者，同一个控制端的其他任务不受影响)。本机是组所在电脑时，顺带请接过这个受邀者
-   * 任务的组内电脑也清掉。
-   */
   async function purgeGuests(
     runMatch: (run: Run) => boolean,
     recordMatch: (record: GuestSessionRecord) => boolean,
@@ -4197,14 +3654,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || [...runs.values()].some((run) => run.controller === controller && !!run.relayKey);
       const prefix = controllerDir(controller);
       if (!otherRelay) {
-        // No relay shares this peer's parent directories: also remove older
-        // orphan children whose run ID predated durable attachment indexing.
         directPaths.push(path.join(deps.runsRoot, 'workspaces', prefix),
           path.join(deps.runsRoot, 'attachments', prefix));
         continue;
       }
-      // A same-peer relay shares the parent directories. Delete only the
-      // direct subdirs recorded before M wrote any guest content.
       const workspaceIds = new Set([
         ...owned.map((run) => run.hostSessionId).filter((id): id is string => !!id),
         ...records.flatMap(([, record]) => [...record.hostSessionIds,
@@ -4220,7 +3673,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       directPaths.push(...[...workspaceIds].map((id) => path.join(deps.runsRoot, 'workspaces', prefix, id)),
         ...[...attachmentIds].map((id) => path.join(deps.runsRoot, 'attachments', prefix, id)));
     }
-    // 受邀者目录里是它的 Codex / Pi 会话历史；Windows 上刚退出的 Agent 可能还占着文件，重试几次。
     const targets = [
       ...[...controllers].flatMap((controller) => ['workspaces', 'attachments'].map((dir) => path.join(deps.runsRoot, dir, controllerDir(controller)))),
       ...directPaths,
@@ -4231,8 +3683,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return strict ? removal : removal.catch(() => undefined);
     }));
     if (!records.length) return;
-    // 接过这些受邀者任务的组内电脑(含启动失败、还没有原生会话 id 的)：先记成待通知再逐台通知，通知到才划掉，
-    // 当时离线的之后再试——不能因为一次没通知到就丢了「要通知哪台」。
     let forgets = false;
     for (const [, record] of records) {
       const devices = new Set([
@@ -4253,7 +3703,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         records.flatMap(([, record]) => record.nativeIds),
       );
     } catch (error) {
-      // 留着登记，下次清理重试。
       deps.log?.warn('remote agent transcript purge failed', { error: String(error) });
       if (strict) throw error;
       if (forgets) {
@@ -4264,7 +3713,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     const updates = new Map<string, GuestSessionRecord | undefined>();
     for (const [digest, record] of records) {
-      // 本机这边清完了，只留下还没通知到的组内电脑。
       if (record.forgetPending?.length) {
         updates.set(digest, {
           controller: record.controller,
@@ -4283,8 +3731,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         updates.set(digest, undefined);
       }
     }
-    // Legacy relay cleanup retains its existing best-effort publication. Strict
-    // direct/standby cleanup keeps the retryable record until the update is on disk.
     if (!strict) applyGuestIndexUpdates(map, updates);
     await persistGuestIndex(map, strict, strict ? updates : undefined);
     if (requireComplete && forgets) {
@@ -4300,10 +3746,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   let disposed = false;
   let disposal: Promise<void> | undefined;
 
-  /**
-   * 逐台请组内电脑忘掉已删除的受邀者(见 GuestSessionRecord.forgetPending)：通知到的划掉，都通知到的登记删掉；
-   * 还有没通知到的，过一阵再试。同一个受邀者作用域期间又用起来时(待通知的已并回交过任务的电脑)不再动它。
-   */
   function retryPendingForgets(): Promise<void> {
     if (forgetRetrying) {
       forgetRetryAgain = true;
@@ -4353,7 +3795,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return forgetRetrying;
   }
 
-  /** 还有没通知到的组内电脑时，过一阵再试。 */
   async function scheduleForgetRetry(): Promise<void> {
     if (disposed || forgetRetryTimer || forgetRetrying || !deps.groupRelay) return;
     const map = await loadGuestIndex();
@@ -4366,7 +3807,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     (forgetRetryTimer as { unref?: () => void }).unref?.();
   }
 
-  /** 组所在电脑请本机忘掉它替某个受邀者中转过来的任务(只清调用方自己的 relay)。 */
   function forgetRelay(controller: string, relay: string): Promise<void> {
     return purgeGuests(
       (run) => run.controller === controller && run.relayKey === relay,
@@ -4377,6 +3817,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function handle(controller: string, raw: unknown, signal?: AbortSignal): Promise<unknown> {
     const request = parseRemoteAgentRequest(raw);
+    if (request.op === 'open' && isRecoveryArchiveRunId(request.runId)) {
+      fail('REMOTE_AGENT_INVALID', 'Worker archive recovery ID cannot open a run');
+    }
     if (request.op !== 'open' || !deps.isControllerAuthorized(controller) || trustOf(controller) !== 'owner'
       || runs.has(key(controller, request.runId))) return handleRequest(controller, request, signal);
     const admission: OpenAdmission = { controller, owner: deps.captureOwner() };
@@ -4391,8 +3834,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   async function handleRequest(controller: string, request: RemoteAgentRequest,
     signal?: AbortSignal, directLocked = false, admission?: OpenAdmission): Promise<unknown> {
     if (!deps.isControllerAuthorized(controller)) fail('REMOTE_AGENT_UNAVAILABLE', 'remote control is not allowed');
-    // These route mutations serialize in the service rather than this guest
-    // queue. A later allocation must not borrow a receipt from before them.
     if (request.op === 'direct-release' || request.op === 'direct-switch' || request.op === 'standby-prepare') {
       const ownerScope = deps.directGuestExecution?.ownerScope();
       const queue = ownerScope && directGuestLocks.get(JSON.stringify([ownerScope, controller]));
@@ -4401,14 +3842,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     switch (request.op) {
       case 'worker-archive': {
         const scope = key(controller, request.sessionId);
-        const generation = workerArchiveRuns.get(scope);
-        if (!generation) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
-        const assertGeneration = () => {
-          if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)
-            || !deps.isOwnerCurrent(generation.owner) || workerArchiveRuns.get(scope) !== generation
-            || (request.runId && generation.runId !== request.runId)) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
-          }
+        const unclosed = request.acceptsArchiveReasons ? 'REMOTE_AGENT_WORKER_UNCLOSED' : 'REMOTE_AGENT_UNAVAILABLE';
+        const assertNoAdmissions = () => {
           for (const pending of admitting) {
             if (pending.controller === controller && deps.isOwnerCurrent(pending.owner)
               && (pending.sessionId === undefined || pending.sessionId === request.sessionId)) {
@@ -4416,32 +3851,110 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
           }
         };
+        const liveRuns = () => [...runs.values()].filter(run => run.controller === controller
+          && run.sessionId === request.sessionId && (run.closedAt === undefined || startingRuns.has(run)));
+        if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)) {
+          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+        }
+        assertNoAdmissions();
+        let generation = workerArchiveRuns.get(scope);
+        if (!generation) {
+          const live = liveRuns();
+          if (live.length) {
+            const run = live[0]!;
+            if (request.runId && request.runId !== run.id) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+            if (live.length !== 1 || !run.archiveMarker || run.trust !== 'owner' || run.relay || run.relayKey
+              || !deps.isOwnerCurrent(run.owner)) {
+              fail(unclosed, 'Worker provider run cannot be confirmed');
+            }
+            if (startingRuns.has(run)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
+            generation = { owner: run.owner, runId: run.id, marker: run.archiveMarker, restored: true };
+          } else {
+            if (request.runId || isRelaySessionId(request.sessionId)) {
+              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+            }
+            generation = { owner: deps.captureOwner(), runId: newRecoveryArchiveRunId(),
+              marker: archiveMarkerPath(scope), recovery: true, outcome: 'closed' };
+          }
+          registerArchiveGeneration(scope, generation);
+        }
+        const pinned = generation;
+        const assertGeneration = () => {
+          if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)
+            || !deps.isOwnerCurrent(pinned.owner) || workerArchiveRuns.get(scope) !== pinned
+            || (request.runId && pinned.runId !== request.runId)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+          }
+          assertNoAdmissions();
+          if (pinned.recovery && liveRuns().length) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+        };
         assertGeneration();
         const runId = generation.runId;
         const assertOnlyGeneration = async () => {
-          const markers = await fsp.readdir(path.dirname(generation.marker)).catch((error): string[] => {
+          const entries = await fsp.readdir(archiveScopePath(scope), { withFileTypes: true }).catch((error): import('node:fs').Dirent[] => {
             if (error.code === 'ENOENT') return [];
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           });
-          const ownMarker = path.basename(generation.marker);
-          if (markers.some(marker => marker !== ownMarker)) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Earlier Worker provider run is unconfirmed');
+          const markers: string[] = [];
+          const blockedMarkers: string[] = [];
+          const oldMarkers: string[] = [];
+          for (const entry of entries) {
+            const parts = entry.name.split('.');
+            const blocked = parts.length === 3 && parts[2] === 'blocked';
+            if (blocked) parts.pop();
+            if (!entry.isDirectory() || (parts.length !== 1 && parts.length !== 2)
+              || parts.some(part => !archiveMarkerId.test(part))) {
+              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+            }
+            if (parts.length === 2 && parts[0] === archiveEpoch) {
+              (blocked ? blockedMarkers : markers).push(entry.name);
+            } else oldMarkers.push(entry.name);
           }
-          if (generation.outcome ? markers.length !== 0 : !markers.includes(ownMarker)) {
+          if (blockedMarkers.length && (pinned.recovery || pinned.restored || pinned.outcome === 'denied'
+            || liveRuns().some(run => run.id !== pinned.runId))) {
+            fail(unclosed, 'Worker provider run cannot be confirmed');
+          }
+          const ownMarker = path.basename(pinned.marker);
+          if (markers.some(marker => marker !== ownMarker)) {
+            fail(unclosed, 'Earlier Worker provider run is unconfirmed');
+          }
+          if (pinned.outcome && markers.length !== 0) fail(unclosed, 'Worker provider stop is unconfirmed');
+          if (!pinned.outcome && !markers.includes(ownMarker)) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           }
+          assertGeneration();
+          return [...oldMarkers, ...blockedMarkers];
         };
-        await assertOnlyGeneration();
+        const clearEarlierMarkers = async (oldMarkers: readonly string[]) => {
+          if (!request.runId) return;
+          for (const marker of oldMarkers) {
+            assertGeneration();
+            await fsp.rmdir(path.join(archiveScopePath(scope), marker)).catch(error => {
+              if (error.code !== 'ENOENT') fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+            });
+            assertGeneration();
+          }
+        };
+        const oldMarkers = await assertOnlyGeneration();
         assertGeneration();
+        if (generation.recovery) {
+          await clearEarlierMarkers(oldMarkers);
+          assertGeneration();
+          return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        }
         const registered = runs.get(key(controller, runId));
         if (registered && startingRuns.has(registered)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
-        // A run that never kept a native handle has nothing left to close. A pinned confirmation is terminal:
-        // a denied open may otherwise retry the same runId after the executor has recorded the archive.
         if (generation.outcome === 'startup-ended' || generation.outcome === 'denied') {
           if (request.runId) generation.outcome = 'startup-ended';
+          await clearEarlierMarkers(oldMarkers);
+          assertGeneration();
           return { sessionId: request.sessionId, runId, startupEnded: true };
         }
-        if (generation.outcome === 'closed') return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        if (generation.outcome === 'closed') {
+          await clearEarlierMarkers(oldMarkers);
+          assertGeneration();
+          return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        }
         const run = requireRun(controller, runId);
         if (run.sessionId !== request.sessionId || run.trust !== 'owner' || run.relay || run.relayKey) {
           fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
@@ -4462,9 +3975,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         assertGeneration();
         if (workerArchiveRuns.get(scope)?.outcome !== 'closed') {
-          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+          fail(unclosed, 'Worker provider stop is unconfirmed');
         }
-        await assertOnlyGeneration();
+        await clearEarlierMarkers(await assertOnlyGeneration());
         assertGeneration();
         return { sessionId: run.sessionId, runId: run.id, runtimeClosed: true };
       }
@@ -4500,7 +4013,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if ((command.action === 'read' || command.action === 'release') && command.backup) {
           return deps.nativeHistory!(backupScope, command, workingDir, assertCurrent);
         }
-        // The controller closes the source run before requesting a snapshot. Never copy a live writer.
         for (const run of runs.values()) {
           if (run.controller === controller && run.hostSessionId === hostSessionId && run.closedAt === undefined) fail('REMOTE_AGENT_BUSY', 'close the running session before transferring its history');
         }
@@ -4516,8 +4028,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (trustOf(controller) !== 'guest' || !deps.directGuestExecution) fail('REMOTE_AGENT_INVALID', 'allocation is only for shared users');
         if (request.op === 'allocate' && !directLocked) return withDirectGuestLock(controller,
           () => handleRequest(controller, request, signal, true), { kind: 'allocate', key: JSON.stringify(request) });
-        // An existing O-hosted task stays on its legacy route, even when an old
-        // controller asks to allocate it again without a native resume ID.
         if (request.op === 'allocate' && deps.directGuestExecution.locate
           && !await deps.directGuestExecution.locate(controller, { op: 'direct-locate', sessionId: request.sessionId })) {
           const record = (await loadGuestIndex()).get(guestDigest(controller));
@@ -4620,7 +4130,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (guest && !(await guestOwnsSession(controller, request.relay, request.sourceSdkSessionId))) {
           fail('REMOTE_AGENT_INVALID', 'this conversation cannot be forked on this computer');
         }
-        // Only a recorded executor makes this a coordinator operation; local forks keep their login check.
         const member = guest && !request.relay ? await relayMemberOf(controller, request.sourceSdkSessionId) : null;
         const providerId = await deps.providerAccess?.resolve(
           request.agentKind, request.model, request.providerId, controller, request.sourceSessionId,
@@ -4651,7 +4160,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               reshareKey: reshareKeyForGuest(controller),
             }]));
           } catch (error) {
-            // 受邀者只看到中性错误；原始原因只记在本机，组拥有者排查时才有据可查。
             deps.log?.warn('remote agent: a computer in the provider group could not fork the shared task', {
               to: member.agentDeviceId,
               error: remoteAgentErrorInfo(error),
@@ -4664,12 +4172,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('REMOTE_AGENT_PEER_TOO_OLD', 'update Cindy on the computer running this task to fork it');
           }
           if (!deps.isAgentAvailable(request.agentKind)) {
-            // 经供应商组转来的受邀者看不到组内电脑，也装不了它的 Agent：回位置类错误，组所在电脑(含旧版)统一成「暂时不可用」。
             if (request.relay) fail('REMOTE_AGENT_UNAVAILABLE', 'the computer running this task is not available right now');
             fail('REMOTE_AGENT_UNSUPPORTED', 'this agent is not available on the computer running this task');
           }
           const workingDir = path.join(shadowSessionRoot(controller, hostSessionId), 'fs', 'workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p'));
-          // Idle runs may have released their shadow workspace; native history is retained.
           const native = await withShadowLock(hostSessionId, async () => {
             await fsp.mkdir(workingDir, { recursive: true });
             assertProvider();
@@ -4688,14 +4194,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               });
             } catch (error) {
               if (error instanceof Error && /^\[REMOTE_AGENT_[A-Z_]+\]/.test(error.message)) throw error;
-              // Agent 自己的分叉失败不是「电脑连不上」：给专门的码，组转发也不会把它换成「暂时不可用」。
-              // 原始报错可能带本机路径，只记本机日志。
               deps.log?.warn('remote agent: native fork failed', {
                 agentKind: request.agentKind,
                 error: remoteAgentErrorInfo(error),
               });
-              // 包在 Agent 报错里的远程 Agent 码(如 CodexForkError 的 cause)保留下来，正文换成中性说明。
-              // 新错误码只回给声明认识它的控制端(provider-groups.md §14)，旧控制端照旧收到 UNAVAILABLE。
               const nested = error instanceof Error ? remoteAgentErrorCode(error.message) : null;
               fail(nested ?? (request.acceptsForkFailed ? 'REMOTE_AGENT_FORK_FAILED' : 'REMOTE_AGENT_UNAVAILABLE'),
                 'the conversation could not be forked on the computer running this task');
@@ -4708,7 +4210,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             ...(native.usedNativeForkAnchor ? { usedNativeForkAnchor: true } : {}),
           };
         }
-        // Register children before returning so a second fork/resume and share deletion use the same ownership boundary.
         assertProvider();
         await recordGuestSession(controller, request.relay, hostSessionId, [result.newSdkSessionId], member ?? undefined,
           member ? undefined : forkWorkspaceIds);
@@ -4856,14 +4357,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true) ? { pluginEngines: true as const } : {}),
           ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
-          // 能按受邀者隔离运行(供应商级授权与出站边界都已接上)，才接受组所在电脑中转过来的受邀者任务。
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute
             ? { directGuestExecution: true, linkedShareExecutor: true as const } : {}),
           ...(deps.directGuestExecution?.admitStandby ? { directGuestStandby: true as const } : {}),
           ...(!guest && deps.groupContinuity?.() ? { groupContinuity: true as const } : {}),
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { relayModelAccess: true } : {}),
-          // 转分享的同意只对受邀者(把这里分享的供应商放进自己组的人)有意义。
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareConsent: true } : {}),
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareBatch: true } : {}),
           managedSkills: { digests: managedSkillDigests },
@@ -4872,8 +4371,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       case 'forget':
         if ('directGuest' in request) {
-          // The short-lived lease is gone after deletion. This durable record
-          // binds the guest to the authenticated O that originally delegated it.
           if (trustOf(controller) !== 'owner') fail('REMOTE_AGENT_INVALID', 'direct guest cleanup requires the owner computer');
           if (!deps.directGuestExecution?.forget) fail('REMOTE_AGENT_INVALID', 'direct guest cleanup is unavailable');
           const peer = providerShareGuestPeer(request.directGuest.shareId, request.directGuest.memberId,
@@ -4885,8 +4382,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const ownerScopeKey = deps.directGuestExecution.ownerScope();
           if (!ownerScopeKey) fail('REMOTE_AGENT_INVALID', 'direct guest account is unavailable');
           if (!record) {
-            // A provisional O route can be deleted before its grant reaches M.
-            // There is nothing to purge if M has neither a run nor a guest home.
             if ([...runs.values()].some((run) => run.controller === peer && !run.relayKey)) {
               fail('REMOTE_AGENT_INVALID', 'direct guest cleanup is missing its run index');
             }
@@ -4910,12 +4405,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             (item) => item.controller === peer && !item.relay && item.directOwnerDeviceId === controller,
             false, request.directGuest.forgetId, request.directGuest.cleanupEpoch);
         } else {
-          // Group owner only clears the relay scope it issued for this guest.
           await forgetRelay(controller, request.relay);
         }
         return {};
       case 'reshare':
-        // 转分享：受邀者的组所在电脑报上它分享的人(整体替换它上一份)，用户逐人同意。同账号电脑经组使用不需要同意。
         if (!deps.reshare || trustOf(controller) !== 'guest' || deps.reshare.canUse?.(controller) === false) {
           fail('REMOTE_AGENT_INVALID', 'reshare is only for shared users');
         }
@@ -4924,8 +4417,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const uploadKey = key(controller, request.uploadId);
         let upload = uploads.get(uploadKey);
         const chunk = Buffer.from(request.data, 'base64');
-        // 配额对每个新 chunk 都重查，不只是建 uploadId 时：否则可以先建很多 uploadId
-        // 各带一小片，再往每个里追加大段数据，绕开只在首次检查的配额、无上限占内存。
         if (!upload?.chunks[request.index] && stagedBytes(controller) + chunk.length > MAX_STAGED_BYTES_PER_CONTROLLER) {
           fail('REMOTE_AGENT_BUSY', 'too much staged data');
         }
@@ -4949,8 +4440,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return {};
         }
         const controllerTrust = trustOf(controller);
-        // 插件引擎以本机用户的身份、登录与历史运行，自带工具是否关掉只能靠插件保证：只给同账号的电脑，
-        // 受邀者(含供应商组中转来的)一律不提供。
         const pluginEngine = request.agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
         if (pluginEngine && !deps.pluginEngines) {
           discardPayload(controller, request.payload);
@@ -4966,18 +4455,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available to shared users on this computer`);
         }
         if (!directLocked && controllerTrust === 'guest' && deps.directGuestExecution) {
-          // Reserve the boundary before resolvePayload's first await. Otherwise
-          // an allocation retry can borrow a receipt from before this open.
-          // Decode independently of earlier mutations: a relay open must still
-          // progress while a direct startup/forget is draining.
           const prepared = resolvePayload(controller, request.payload).then(decodeOpenPayload);
           const opening = (async () => withDirectGuestLock(controller, async () => {
             const decoded = await prepared;
             if (!deps.isOwnerCurrent(openOwner)) fail('REMOTE_AGENT_UNAVAILABLE', 'direct guest account changed');
             return handleRequest(controller, { ...request, payload: { json: decoded } }, signal, true);
           }, undefined, prepared.then(decoded => !decoded.relay)))();
-          // A relay does not await this provisional slot. Observe failures even
-          // when it bypasses a full or retired direct queue.
           void opening.catch(() => undefined);
           try {
             const decoded = await prepared;
@@ -4992,9 +4475,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         let payload = decodeOpenPayload('json' in request.payload ? request.payload.json : await resolvePayload(controller, request.payload));
         const scope = key(controller, payload.sessionId);
         const latest = workerArchiveRuns.get(scope);
-        const marker = path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'), randomUUID());
-        // A refusal owns no process. Never replace an unresolved instance or a
-        // generation registered while this request was awaiting admission.
+        const marker = archiveMarkerPath(scope);
         const onDenied = () => {
           if (!admission || payload.relay || disposed || !deps.isOwnerCurrent(openOwner)
             || !deps.isControllerAuthorized(controller) || trustOf(controller) !== 'owner'
@@ -5005,11 +4486,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           admission.sessionId = payload.sessionId;
           if (latest?.runId === request.runId && latest.outcome !== 'denied' && deps.isOwnerCurrent(latest.owner)) return {};
         }
-        // 供应商组的组所在电脑替受邀者中转过来的任务：不论那台是不是同账号，都按受邀者隔离运行。
+        if (controllerTrust === 'owner' && payload.relay && !isRelaySessionId(payload.sessionId)) {
+          if (!deps.isOwnerCurrent(openOwner) || !deps.isControllerAuthorized(controller)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'remote control is not allowed');
+          }
+          await fsp.mkdir(`${marker}.blocked`, { recursive: true, mode: 0o700 });
+        }
         const relayKey = payload.relay;
         if (controllerTrust === 'guest' && !relayKey && deps.directGuestExecution?.prepareDelegatedOpen) {
           try { await deps.directGuestExecution.prepareDelegatedOpen(controller, payload.sessionId); }
-          catch { /* Normal O-issued grants do not require this endpoint. */ }
+          catch { }
           if (!deps.isOwnerCurrent(openOwner)) fail('REMOTE_AGENT_UNAVAILABLE', 'direct guest account changed');
         }
         const trust: RemoteAgentControllerTrust = relayKey ? 'guest' : controllerTrust;
@@ -5023,8 +4509,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (relayKey && (pluginEngine || guestUnsupported)) {
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available to shared users on this computer`);
         }
-        // 插件引擎只接同账号电脑或直连分享受邀者发来的普通任务：没有虚拟工作区(旧控制端)时它会拿到那台的真实路径，
-        // 供应商组分配仍不提供。本机应用只接受同账号与显式声明工具隔离的引擎。
         if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || !payload.options.providerId)) {
           fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines only run ordinary tasks of your own computers or direct shares');
         }
@@ -5038,38 +4522,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('REMOTE_AGENT_INVALID', 'the application must provide exactly its own MCP server');
           }
         }
-        // 转分享(provider-sharing.md §4.3)：受邀者的组替它分享的人转来的任务，只在本机用户同意过那个人时运行。
-        // 新错误码只回给带了 reshareKey 的组所在电脑；旧版本按「没开放这个供应商」处理，照常换组里下一台。
         const reshareKey = controllerTrust === 'guest' && relayKey ? payload.reshareKey : undefined;
         if (controllerTrust === 'guest' && relayKey && deps.reshare && !deps.reshare.allows(controller, reshareKey)) {
           if (reshareKey) fail('REMOTE_AGENT_RESHARE_NOT_ALLOWED', 'the owner of this computer has not agreed to this user');
           failProviderNotAllowed();
         }
         if (trust === 'guest') {
-          // 受邀者必须用虚拟工作区：本机 Agent 只看到会话目录内的路径，附加目录也映射在其中。
           if (payload.virtualWorkspace !== true) {
             fail('REMOTE_AGENT_UNSUPPORTED', 'shared users need the virtual workspace; update Cindy on the other computer');
           }
           payload = sanitizeGuestOpenPayload(payload);
-          // 只能接回自己在本机建立过的会话：会话 id 不能用来接上本机用户自己的会话。
           const resumeId = payload.options.resumeSessionId;
           if (resumeId && !(await guestOwnsSession(controller, relayKey, resumeId))) {
             fail('REMOTE_AGENT_INVALID', 'this conversation cannot be resumed on this computer');
           }
         }
-        // The host derives this scope before provider resolution: O's own login must not prevent
-        // its group from selecting M. Assigned, relayed and delegated executions keep local checks.
         const groupRouted = !pluginEngine && controllerTrust === 'guest' && !relayKey && !payload.groupAssigned
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId)
           && !!deps.groupRelay;
-        // 直连分享的插件引擎不入供应商组，但支持同来源多账号失效时受控交接重开新会话。
         const pluginGuestAccountRecovery = pluginEngine && controllerTrust === 'guest' && !relayKey
           && !payload.groupAssigned
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId);
         if (payload.requireGroupSwitchToken && (!groupRouted || payload.options.resumeSessionId)) {
           fail('REMOTE_AGENT_INVALID', 'this standby task cannot be handed off on this computer');
         }
-        // 供应商授权：来源落到本机已开放的供应商上，并以显式来源启动(核对的就是实际用的)。
         let providerId: string | undefined;
         if (pluginEngine) {
           const engineId = payload.options.providerId;
@@ -5097,14 +4573,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           providerId = resolved;
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
         }
-        // 供应商组(本机是组所在电脑)：受邀者的任务按组分给组内电脑，本机中转。被中转过来的任务(带 relay)
-        // 与已由供应商组分配的任务(防转圈)直接在本机运行。续接只能回到当初运行它的那台。
         let relayTo: GroupRelayMember | null = null;
-        /** 恢复已有受邀者会话时，目标组成员已被暂停或移出组：立即拦截并尝试自动签发换机凭证。 */
         let blockedResumeMember: GroupRelayMember | null = null;
-        /** 受邀者因「需要换一台」交接后重新打开：这一轮已经换下来的组内电脑(凭证只认这个受邀者的这个任务)。 */
         let avoid: string[] = [];
-        /** 选电脑的同一步已计入那台(或本机这一台)的负载，交给任务；任务没建起来时放掉。 */
         let reserved: GroupRelayLoad | undefined;
         if (groupRouted && deps.groupRelay && providerId) {
           const resumeId = payload.options.resumeSessionId;
@@ -5115,7 +4586,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               blockedResumeMember = targetMember;
               relayTo = null;
             } else if (!relayTo) {
-              // 在本机运行过的会话接着在本机运行：计入本机这一台的负载。
               reserved = deps.groupRelay.trackRun(providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY);
             }
           } else {
@@ -5129,9 +4599,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             avoid = switchExclusion ?? [];
             if (switchExclusion && payload.groupSwitchToken) {
-              // A valid token binds this guest and task to the move. Retire its
-              // old direct assignment before planning a new executor, so a
-              // failed open can retry with the token without reviving old M.
               const confirmed = await deps.directGuestExecution?.switched?.(controller, payload.sessionId,
                 payload.groupSwitchToken);
               if (payload.requireGroupSwitchToken && confirmed !== true) {
@@ -5157,7 +4624,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
           }
         } else if (pluginGuestAccountRecovery && !payload.options.resumeSessionId && payload.groupSwitchToken) {
-          // Consume the one-time local-account handoff token on the fresh plugin engine reopen.
           const hostSessionId = hostSessionIdFor(controller, payload.sessionId);
           const entry = groupSwitchTokens.get(payload.groupSwitchToken);
           if (entry && entry.controller === controller && entry.hostSessionId === hostSessionId) {
@@ -5176,8 +4642,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!pluginEngine && controllerTrust === 'guest' && !relayKey
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId)) {
           try {
-            // The accepted O fallback, not a possibly stale release notice,
-            // retires the direct pin. This also covers a lost release ACK.
             await deps.directGuestExecution?.acceptRelay?.(controller, payload.sessionId,
               !!payload.options.resumeSessionId);
           } catch (error) {
@@ -5185,13 +4649,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             throw error;
           }
         }
-        // 上面有等待：同一个 runId 的重发可能已经先登记了。
         if (runs.has(key(controller, request.runId))) {
           reserved?.release();
           return {};
         }
-        // Recheck after awaited provider/group work, before replacing an idle
-        // instance, and once more without awaits immediately before runs.set.
         const assertOpenAllowed = () => {
           if (disposed || !deps.isOwnerCurrent(openOwner) || !deps.isControllerAuthorized(controller) || trustOf(controller) !== controllerTrust) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'remote agent host is no longer authorized');
@@ -5207,27 +4668,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               : !deps.directGuestExecution.sessionAllowed(controller, payload.sessionId, builtinKindOf(request.agentKind)))) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
           }
-          // Admission may throw a specific pause error after the awaited group reservation.
           if (pluginEngine
             ? !providerId || !deps.pluginEngines!.isOffered(providerId, controller, payload.options.model)
             : providerId && deps.providerAccess && !deps.providerAccess.isAllowed(providerId, controller, payload.options.model, payload.sessionId)) {
             failProviderNotAllowed();
           }
         };
-        // Same-account peers may also open shared relay runs. Fence both routes
-        // before admission so cache eviction or a provider restart loses only
-        // positive receipts. The physical instance owns a unique marker.
-        const archiveMarker = controllerTrust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
+        const archiveMarker = controllerTrust === 'owner' && trust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
           ? marker
           : undefined;
         try {
-          // Authorization must succeed before retiring an old idle instance.
           assertOpenAllowed();
           await prepareRunCapacity(controller, payload, assertOpenAllowed, onDenied);
           if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }
           if (archiveMarker) {
-            // A concurrent confirmed stop can remove the empty parent between
-            // recursive mkdir's two syscalls. Retry that case before admission.
             await fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 }).catch(error => {
               if (error.code !== 'ENOENT') throw error;
               return fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 });
@@ -5238,8 +4692,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               return {};
             }
           }
-          // Nothing owns the load until runs.set. Revalidate after close, then
-          // keep the final capacity check and registration synchronous.
           assertOpenAllowed();
           assertRunCapacity(controller, onDenied);
         } catch (error) {
@@ -5253,9 +4705,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const run: Run = {
           archiveMarker,
           reportingReceipt: reporting?.receipt, authorizedUsage: reporting?.record,
-          // Routing hints prevent group loops; they are not permission to skip
-          // this executor's policy. Direct and relayed guests inherit its local
-          // group restriction even when the caller says it was already assigned.
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
           ...(groupRouted ? { groupRouted: true } : {}),
           id: request.runId,
@@ -5275,7 +4724,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           lastReadAt: now(),
           activeAt: now(),
           closing: false,
-          // runId 由控制端取，按控制端分目录：不同控制端的同名 runId 不会共用、互删附件。
           attachmentsDir: path.join(deps.runsRoot, 'attachments', controllerDir(controller), request.runId),
           pending: new Map(),
           calls: new Map(),
@@ -5307,7 +4755,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           void starting;
         } else if (relayTo) {
           const member = relayTo;
-          // 先登记再中转：中转中途失败时，分享删除也能找到并清理(含通知那台组内电脑)。
           run.hostSessionId = hostSessionIdFor(controller, payload.sessionId);
           run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
           const load = reserved;
@@ -5321,7 +4768,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           runStarts.set(run, starting);
           void starting;
         } else {
-          // 组为受邀者的全新任务选中了本机这一台：本机起不来时与组内电脑一样换下一台。
           if (groupRouted && !payload.options.resumeSessionId) run.groupFreshStart = { avoid };
           const starting = startRun(run, payload).finally(() => { startingRuns.delete(run); });
           runStarts.set(run, starting);
@@ -5352,7 +4798,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const run = requireRun(controller, request.runId);
         const pending = run.pending.get(request.requestId);
         if (!pending) {
-          // 重复 / 已取消的回包：载荷要显式丢掉，不能留在暂存区占配额到过期。
           discardPayload(controller, request.payload);
           return {};
         }
@@ -5364,17 +4809,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       case 'push': {
         const run = requireRun(controller, request.runId);
-        // The first local process may start between poll batches. Its startup reply carries the hold
-        // immediately; retries refresh the lease without delivering the frames again.
         if (request.hold) run.activeAt = run.heldAt = now();
         if (run.pushSeq.has(request.seq)) return {};
         run.pushSeq.add(request.seq);
-        // Codex 执行环境在控制端的输出与回包：控制端那边还在干活。
         run.activeAt = now();
         if (run.pushSeq.size > 1024) run.pushSeq.delete(run.pushSeq.values().next().value as number);
         const relay = run.relay;
         if (relay) {
-          // 中转任务：帧原样转给组内电脑(不拼接)，按任务串行发出以保持顺序；只认当前这次启动尝试的连接。
           const frames = request.frames.flatMap((frame) => {
             const connId = relayMemberConnId(relay.attempt, frame.connId);
             return connId ? [{ ...frame, connId }] : [];
@@ -5394,7 +4835,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               })
               .catch((error) => {
                 deps.log?.warn('remote agent relay push failed', { runId: run.id, error: String(error) });
-                // 转发不上：两边都关掉这些连接，Agent 那边按连接断开处理。
                 for (const frame of frames) append(run, { t: 'ws', connId: relayConnId(relay.attempt, frame.connId), kind: 'close' });
                 void relay.client.push(frames.map((frame) => ({ connId: frame.connId, kind: 'close' as const }))).catch(() => undefined);
               });
@@ -5405,7 +4845,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (frame.kind === 'message' && frame.data !== undefined) {
             const joined = (run.pushParts.get(frame.connId) ?? '') + frame.data;
             if (frame.more) {
-              // 单条消息拼接上限与反向请求载荷一致，防止无限累积。
               if (joined.length > REMOTE_AGENT_MAX_PAYLOAD_BYTES) {
                 run.pushParts.delete(frame.connId);
                 run.execStartupBatches?.delete(frame.connId);
@@ -5417,7 +4856,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (!run.execStartupBatches?.get(frame.connId)?.response(joined)) run.tunnel?.sendWs(frame.connId, joined);
           } else {
             run.pushParts.delete(frame.connId);
-            // closeWs removes its connection before the close event; wsClose will not run.
             run.execStartupBatches?.delete(frame.connId);
             run.tunnel?.closeWs(frame.connId);
           }
@@ -5433,12 +4871,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  // 上次运行时删除受邀者、还没通知到的组内电脑：过一阵再试。
   void scheduleForgetRetry();
 
   return {
     handle,
-    /** O alone may issue a one-use switch token after validating a direct guest assignment. */
     issueDirectGroupSwitchToken(controller: string, sessionId: string, exclude: ReadonlySet<string>, retryAccount = false): string | null {
       const peer = parseProviderSharePeer(controller);
       if (disposed || peer?.role !== 'guest' || !deps.isControllerAuthorized(controller)
@@ -5447,8 +4883,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const roundKey = key(controller, hostSessionId);
       const previous = groupSwitchRounds.get(roundKey);
       const earlier = new Set(previous && now() - previous.at <= GROUP_SWITCH_ROUND_MS ? previous.tried : []);
-      // One same-computer account handoff per recovery round. A later failure
-      // must exclude M, even if another stale account probe still looks healthy.
       if (retryAccount && [...exclude].some(member => earlier.has(member))) return null;
       const tried = new Set([...earlier, ...exclude]);
       if (tried.size > 32) return null;
@@ -5475,11 +4909,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       return null;
     },
-    /** 远程控制关闭 / 退出时结束全部任务。 */
     async abortAll(reason: RemoteAgentTeardownReason = 'navigation'): Promise<void> {
       await Promise.all([...runs.values()].map((run) => finishForHostStop(run, reason)));
     },
-    /** Old execution hosts cannot retain a newly introduced member restriction. */
     async revalidateModelAccess(): Promise<void> {
       await Promise.all([...runs.values()]
         .filter(run => (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND
@@ -5488,34 +4920,23 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             && deps.providerAccess?.restricted?.(run.providerId, run.controller, run.sessionId)))
         .map(run => finishRun(run, 'access-revoked', 'navigation')));
     },
-    /** 立即结束某个控制端的全部任务(例如分享被关闭)，不等巡检周期。 */
     async abortControllers(match: (controller: string) => boolean): Promise<void> {
       await Promise.all([...runs.values()]
         .filter((run) => match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
-    /**
-     * 转分享的同意被撤回(provider-sharing.md §4.3)：立即结束匹配控制端(受邀者的组所在电脑)替那个人转来的任务。
-     * 那个人的会话记录与目录留着，用户再同意后还能续接；受邀者删除时随它一起清理。
-     */
     async abortReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
       await Promise.all([...runs.values()]
         .filter((run) => run.reshareKey === reshareKey && match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
-    /**
-     * 受邀者的分享删除后：结束匹配控制端(同一成员的每台设备)的任务，删除它们的影子工作区与
-     * 附件，以及本机 Agent 目录里它们的会话记录。
-     */
     async purgeControllers(match: (controller: string) => boolean, requireComplete = false): Promise<void> {
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
         undefined, undefined, requireComplete);
     },
-    /** 有进行中任务的控制端(分享管理页显示「几个任务运行中」)。 */
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
     },
-    /** 当前活跃任务占用的受邀者目录名与原生会话 id，供本机 guest-homes 按天清理避开正在使用的记录。 */
     activeGuestScopes(): { guestDirs: Set<string>; nativeIds: Set<string> } {
       const guestDirs = new Set<string>();
       const nativeIds = new Set<string>();
@@ -5533,10 +4954,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return { guestDirs, nativeIds };
     },
     withGuestHomeLock,
-    /**
-     * 正在运行一轮的任务的控制端(每个任务一项)：受邀者读分享目录时据此告诉它自己在本机跑着几个(供应商组的
-     * 「N 个任务运行中」)。本机 Agent 的任务现问会话；转给组内电脑的按那台报来的状态。
-     */
     turnRunningControllers(): string[] {
       return [...runs.values()]
         .filter((run) => run.closedAt === undefined && !run.closing)
@@ -5545,10 +4962,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           : (safeCall(run.handle?.isTurnRunning?.bind(run.handle)) ?? run.turnRunning) === true))
         .map((run) => run.controller);
     },
-    /**
-     * 在本机 Agent 上正在运行一轮的任务用的本机供应商(每个任务一项)：组所在电脑据此显示组里这台在跑几个。
-     * 转给组内电脑的不算(在那台运行，由那台报)；没接供应商授权、不知道用哪个供应商的不算。
-     */
     turnRunningProviders(): string[] {
       return [...runs.values()]
         .filter((run) => run.closedAt === undefined && !run.relay && run.providerId)
@@ -5556,7 +4969,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           || (!run.closing && (safeCall(run.handle?.isTurnRunning?.bind(run.handle)) ?? run.turnRunning) === true))
         .map((run) => run.providerId!);
     },
-    /** 测试与诊断用。 */
     runCount(): number {
       return [...runs.values()].filter((run) => run.closedAt === undefined).length;
     },
@@ -5571,11 +4983,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       pendingStandbyCompletions.clear();
       if (forgetRetryTimer) clearTimeout(forgetRetryTimer);
       forgetRetryTimer = null;
-      // 退出前尽力收尾：影子工作目录含同步过去的项目与个人说明，不能留到下次启动。
       const stopping = [...runs.values()].map(run =>
         finishForHostStop(run, 'app-quit').then(() => disposeRun(run)),
       );
-      // A sweep removes its run from the map before its filesystem cleanup ends.
       disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
         await guestIndexWrite;
         if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;

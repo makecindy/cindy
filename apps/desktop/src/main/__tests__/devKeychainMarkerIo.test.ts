@@ -1,9 +1,3 @@
-/**
- * devKeychainMarkerIo 集成测试:mkdtemp 真实文件系统上验证原子认领协议
- * (review 反馈 P1:手写 crash-consistency / concurrency 协议必须有直接覆盖,
- * 防 O_EXCL 回退 / fsync 顺序 / 短写处理在后续编辑中无声回归)。
- * 决策纯逻辑(resolveDevKeychainDecision)的矩阵在 devKeychainName.test.ts。
- */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import fs from 'node:fs';
@@ -18,9 +12,6 @@ import {
 } from '../devKeychainName';
 
 
-// Windows 上创建 symlink 需要管理员或开发者模式;拿不到权限时(EPERM)按仓内
-// endpointManifestCache.test.ts 同款探测一次并降级 symlink 相关断言,其余检查照跑
-// (review 反馈第三十六轮)。
 const canSymlink = (() => {
   const probeDir = fs.mkdtempSync(join(tmpdir(), 'cindy-symlink-probe-'));
   try {
@@ -39,7 +30,6 @@ let markerPath: string;
 const makeIo = (fsOverrides?: Parameters<typeof createKeychainMarkerIo>[0]['fsOverrides']) =>
   createKeychainMarkerIo({ markerPath, profileDir, fsOverrides });
 
-/** 模拟不支持硬链接的文件系统(exFAT / 部分 SMB):link 报非 EEXIST 错。 */
 const linkUnsupported: typeof fs.linkSync = () => {
   const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
   err.code = 'EPERM';
@@ -61,7 +51,6 @@ describe('createKeychainMarkerIo', () => {
     expect(io.claimMarker('CindyDev')).toBe('claimed');
     expect(fs.readFileSync(markerPath, 'utf8')).toBe('CindyDev\n');
     expect(io.readMarker()).toEqual({ kind: 'present', value: 'CindyDev\n' });
-    // 临时文件(<marker>.<pid>-<uuid>.tmp)不残留
     expect(fs.readdirSync(profileDir)).toEqual([KEYCHAIN_IDENTITY_MARKER_FILE]);
   });
 
@@ -101,7 +90,6 @@ describe('createKeychainMarkerIo', () => {
   it('readMarker 防御:符号链接 / 超限内容 / 目录形态一律 unreadable,缺失为 absent', () => {
     const io = makeIo();
     expect(io.readMarker()).toEqual({ kind: 'absent' });
-    // 符号链接(O_NOFOLLOW 拒绝)
     if (canSymlink) {
       const realFile = join(profileDir, 'real.txt');
       fs.writeFileSync(realFile, 'CindyDev\n');
@@ -109,11 +97,9 @@ describe('createKeychainMarkerIo', () => {
       expect(io.readMarker()).toEqual({ kind: 'unreadable' });
       fs.unlinkSync(markerPath);
     }
-    // 超过 256B 上限的外来文件
     fs.writeFileSync(markerPath, `${'x'.repeat(300)}\n`);
     expect(io.readMarker()).toEqual({ kind: 'unreadable' });
     fs.unlinkSync(markerPath);
-    // 目录占位(fstat 非普通文件)
     fs.mkdirSync(markerPath);
     expect(io.readMarker()).toEqual({ kind: 'unreadable' });
   });
@@ -121,7 +107,6 @@ describe('createKeychainMarkerIo', () => {
   it('读后重校验:标记在读取期间被替换(inode 变化)→ 重试耗尽按 unreadable(#912 review)', () => {
     const io = makeIo();
     expect(io.claimMarker('CindyDev')).toBe('claimed');
-    // 注入的 statSync 每次返回不同 ino,模拟"每次读取期间都被并发替换"。
     let fakeIno = 10_000;
     const alwaysChanged = (p: string): fs.Stats => {
       const real = fs.statSync(p);
@@ -132,15 +117,12 @@ describe('createKeychainMarkerIo', () => {
     };
     const unstable = makeIo({ statSync: alwaysChanged });
     expect(unstable.readMarker()).toEqual({ kind: 'unreadable' });
-    // 路径稳定(真实 statSync)时照常 present——重校验不影响正常读取。
     expect(io.readMarker()).toEqual({ kind: 'present', value: 'CindyDev\n' });
   });
 
   it('读后重校验:同 inode 原地改写(内容变化)→ 重试耗尽按 unreadable(#912 review 34)', () => {
     const io = makeIo();
     expect(io.claimMarker('CindyDev')).toBe('claimed');
-    // 注入 readSync:每个读取 pass 返回不同内容,模拟两次读取之间被原地改写。
-    // 每 pass 两次调用(数据 + EOF);奇数 pass 给 "CindyDev\n",偶数 pass 给 "Cindy\n"。
     let call = 0;
     const flipping = ((_fd: number, buffer: NodeJS.ArrayBufferView, offset: number) => {
       const pass = Math.floor(call / 2);
@@ -153,15 +135,12 @@ describe('createKeychainMarkerIo', () => {
     }) as typeof fs.readSync;
     const unstable = makeIo({ readSync: flipping });
     expect(unstable.readMarker()).toEqual({ kind: 'unreadable' });
-    // 稳定内容照常 present(真实 readSync 两次 pass 相同)。
     expect(io.readMarker()).toEqual({ kind: 'present', value: 'CindyDev\n' });
   });
 
   it('读后重校验:路径在读取期间被换成符号链接 → 重试耗尽按 unreadable(#912 review 37)', () => {
     const io = makeIo();
     expect(io.claimMarker('CindyDev')).toBe('claimed');
-    // 注入 lstat 语义的 statSync:模拟 open 后路径项被换成符号链接——即使链接
-    // 目标内容与 fd 一致,路径项本身是链接就必须拒。
     const linkNow = (p: string): fs.Stats => {
       const real = fs.lstatSync(p);
       return Object.assign(Object.create(Object.getPrototypeOf(real) as object), real, {

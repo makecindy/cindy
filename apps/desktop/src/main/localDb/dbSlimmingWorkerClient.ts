@@ -37,7 +37,6 @@ interface DbSlimmingUtilityProcessLike {
   kill(): boolean;
 }
 
-/** The isolated process failed before acknowledging that maintenance could begin. */
 export class DbSlimmingWorkerStartupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -52,7 +51,6 @@ export class DbSlimmingCancelledError extends Error {
   }
 }
 
-/** The utility process stopped while only disposable copies had been touched. */
 export class DbSlimmingWorkerPreReplacementError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -60,7 +58,6 @@ export class DbSlimmingWorkerPreReplacementError extends Error {
   }
 }
 
-/** The caller may fail visibly, but must keep exclusive database access until exit. */
 export class DbSlimmingWorkerTerminationUnconfirmedError extends Error {
   constructor(
     readonly terminationConfirmed: Promise<void>,
@@ -71,7 +68,6 @@ export class DbSlimmingWorkerTerminationUnconfirmedError extends Error {
   }
 }
 
-/** Keeps an external exclusivity guard alive until the utility process really exits. */
 export function deferReleaseUntilDbSlimmingWorkerTermination(
   error: unknown,
   release: () => void,
@@ -81,7 +77,6 @@ export function deferReleaseUntilDbSlimmingWorkerTermination(
   return true;
 }
 
-/** Allows large databases proportionally more silent native-call time without permitting a hang forever. */
 export function dbSlimmingWorkerInactivityTimeoutMs(beforeBytes: number): number {
   const databaseBytes = Number.isFinite(beforeBytes) ? Math.max(0, beforeBytes) : 0;
   return Math.min(
@@ -141,7 +136,6 @@ function isProgressMessage(
   );
 }
 
-/** Keeps DELETE / FTS / VACUUM outside Electron Main and makes long native calls cancellable. */
 export function runDbSlimmingMaintenanceInWorker(
   options: RunDbSlimmingMaintenanceOptions,
   fork: () => DbSlimmingUtilityProcessLike = forkDbSlimmingUtilityProcess,
@@ -192,7 +186,6 @@ export function runDbSlimmingMaintenanceInWorker(
         try {
           child.kill();
         } catch {
-          // The one-shot utility process may already have exited after its result.
         }
       }
       complete();
@@ -286,7 +279,6 @@ export function runDbSlimmingMaintenanceInWorker(
         armWatchdog(inactivityTimeoutMs, 'compacting the database');
         options.onProgress?.({ phase: 'compacting', progress, cancellable: true });
       } catch {
-        // VACUUM INTO creates its output lazily; absence before the first page is normal.
       }
     }, 500);
     vacuumProgressTimer.unref?.();
@@ -341,8 +333,6 @@ export function runDbSlimmingMaintenanceInWorker(
       }
     });
     child.on('error', (...args) => {
-      // A process error does not prove the child has exited. Keep the writer
-      // lease and wait for exit (or the fail-closed termination guard).
       if (terminationRequested) return;
       requestTermination(
         new Error(`database cleanup process error: ${args.map(String).join(' ')}`),

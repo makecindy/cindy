@@ -31,7 +31,6 @@ const guideResponse = z.object({
 
 type Scope = { owner: string; catalog: object };
 
-/** One account/catalog generation. Nothing from a retired flight may enter the next one. */
 export function createRealtimeVoiceGuides(
   scope: () => Scope | undefined,
   fetch: (path: string, signal: AbortSignal) => Promise<unknown>,
@@ -66,7 +65,6 @@ export function createRealtimeVoiceGuides(
             return value;
           }
         } catch {
-          // Unavailable or unsupported guide: keep the model and use service defaults.
         }
       });
       const entry: Entry = { pending: true, flight };

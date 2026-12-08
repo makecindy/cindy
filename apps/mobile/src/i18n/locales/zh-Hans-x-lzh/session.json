@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "携言谈录续行，原差事仍存。请于新差事重遣方才之讯。",
     "requestFormatError": "应用程序所送请求格式有误，此回复未能完成。",
     "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
+    "companionModelRequired": "同伴之主机尚无可用模型。请于彼机「规制 → 模型供方 → 智能路由 → 同伴之模型」择已启之模型，再试原消息。",
     "replyFailed": "回复未竟",
     "usageLimitReached": "模型名籍，耗用已达上限",
     "showErrorDetails": "谬误详情",
@@ -1068,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "此差事之 worktree「{{name}}」已被收回（目录不存）。",
+    "textAutoRestoreFailed": "发言之时，worktree「{{name}}」未能自复：{{message}}。",
     "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",
     "restoreAction": "复 worktree",
     "applySnapshotAction": "复更改",

@@ -1,12 +1,3 @@
-/**
- * ChatGPT/Codex OAuth image channel.
- *
- * Use the Codex standalone Images API with the selected ChatGPT account.
- * No Responses host model is needed. Catalog IDs remain compatibility handles;
- * the wire image model follows the upstream Codex image-generation extension.
- * Core validates and persists the returned image bytes through the existing path.
- */
-
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
@@ -24,7 +15,6 @@ export interface CreateCodexImageChannelOptions {
   providerId?: string;
   hasOAuthLogin(): boolean;
   getAuth(): Promise<{ accessToken: string; accountId: string | null }>;
-  /** Best-effort handoff to the shared token-aware invalidation coordinator. */
   onAuthFailure?(failure: {
     status: number;
     body: string;
@@ -52,7 +42,6 @@ async function httpError(
   try {
     await onAuthFailure?.({ status: response.status, body: raw, failedAccessToken });
   } catch (err) {
-    // 失效态协调失败不能覆盖用户真正收到的上游 HTTP 错误，也不能记录 token。
     log.warn('Codex image auth invalidation failed', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -62,7 +51,6 @@ async function httpError(
     const parsed = JSON.parse(raw) as { error?: { message?: unknown } };
     if (typeof parsed.error?.message === 'string') detail = parsed.error.message.slice(0, 500);
   } catch {
-    /* keep bounded raw body */
   }
   throw new Error(`Codex 图像请求失败(HTTP ${response.status}):${detail || '未知错误'}`);
 }
@@ -88,8 +76,6 @@ export function createCodexImageChannel(opts: CreateCodexImageChannelOptions): I
     if (!params.model.startsWith(modelPrefix) || !params.model.slice(modelPrefix.length).trim()) {
       throw new Error(`Codex 图像通道不支持模型:${params.model}`);
     }
-    // 先在 token 刷新 / 本地参考图读取之前拦停，后面的二次检查继续覆盖
-    // 准备请求期间发生的模型停用。
     opts.beforeDispatch?.(params.model);
     const [auth, images] = await Promise.all([
       opts.getAuth(),
@@ -164,7 +150,6 @@ export function createCodexImageChannel(opts: CreateCodexImageChannelOptions): I
     ) {
       throw new Error('Codex 返回中没有图片,请重试或改用 OpenAI Platform API key');
     }
-    // Do not infer output dimensions or format from the request. Core sniffs the bytes.
     return { data: result.data.map((item) => ({ b64_json: item.b64_json as string })) };
   }
 

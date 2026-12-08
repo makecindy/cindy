@@ -15,7 +15,6 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
   }): Promise<string | null> => {
-    // Sharing relays have different ownership and storage. They retain the existing handoff fallback.
     if ([input.fromDevice, input.toDevice].some(device =>
       isProviderShareAgentDeviceId(device) || isProviderSharePeer(device))) return null;
     const owner = getActiveAppSession();
@@ -31,7 +30,6 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
       if (!caps.nativeHistoryTransfer) return null;
       return command => remote([{ op: 'native-history', sessionId: input.sessionId, command }]);
     };
-    // Verify the destination before creating a potentially large source snapshot.
     const target = await endpoint(input.toDevice);
     if (!target) return null;
     let unavailableSource = false;
@@ -41,8 +39,6 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
         throw error;
       });
       if (!source) return null;
-      // Only a failure of the source can select the backup. A disconnected
-      // destination or failed native restore must use the existing fallback.
       const live: NativeHistoryEndpoint = async command => {
         try { return await source(command); }
         catch (error) {

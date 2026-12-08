@@ -1,4 +1,3 @@
-// Full offline coverage check: import every command without executing it.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,8 +29,6 @@ try {
   );
   const failures = [];
   const { upstreamCatalog, excludedSites, excludedCommands } = await server.ssrLoadModule('/packages/opencli-vendor/cindy/catalog.ts');
-  // Verify even deliberately excluded sources: full import and product selection
-  // are separate contracts, and neither may silently lose a command.
   for (const entry of upstreamCatalog) {
     if (entry.site in excludedSites || excludedCommands.has(`${entry.site}/${entry.name}`))
       await server.ssrLoadModule(`/packages/opencli-vendor/clis/${entry.modulePath}`);

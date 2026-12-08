@@ -6,17 +6,13 @@ import type { LoginItemState } from '../shared/loginItem.js';
 import { linuxUserDesktopName, recognizeLinuxUserInstallationAsync } from './linuxInstallation.js';
 import { requireBoolean, throwIpcError } from './utils/ipcValidate.js';
 
-/** The installed entry Cindy registers under the XDG autostart directory. */
 export interface LinuxLauncher {
-  /** Same basename as the application's menu entry, as the XDG spec expects. */
   desktopName: string;
-  /** Stable path that survives updates, never a versioned release binary. */
   exec: string;
   name: string;
   wmClass?: string;
 }
 
-/** Promise-based file access only: these run inside settings IPC handlers. */
 export type LinuxLoginItemFileSystem = Pick<
   typeof fs.promises,
   'realpath' | 'access' | 'readFile' | 'writeFile' | 'rename' | 'rm' | 'mkdir' | 'lstat'
@@ -29,16 +25,10 @@ export interface LinuxLoginItemDependencies {
   uid?: number;
   env?: NodeJS.ProcessEnv;
   fs?: LinuxLoginItemFileSystem;
-  /** Cloud instances start Cindy from their own supervisor. */
   managedCloudInstance?: () => boolean;
 }
 
-/** Marks entries Cindy wrote, so it never edits or deletes someone else's file. */
 const MARKER = 'X-Cindy-Login-Item=true';
-/** Control characters cannot be represented in a desktop entry value. `%`
- * would need `%%`, which GLib does not unescape when it checks that the
- * program exists, so GNOME refuses the entry; register-desktop.sh rejects
- * such install prefixes for the same reason. */
 function unrepresentable(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0)!;
@@ -47,12 +37,6 @@ function unrepresentable(value: string): boolean {
   return false;
 }
 
-/**
- * Stable launchers only: the Debian package's /usr/bin symlink, or the
- * `launch` script of Cindy's marked user-directory installation. Anything
- * else (AppImage, an unpacked build, a moved binary) cannot be relaunched
- * reliably after an update and is reported as unavailable.
- */
 export async function resolveLinuxLauncher(
   execPath: string,
   home: string,
@@ -77,8 +61,6 @@ export async function resolveLinuxLauncher(
     const desktopName = linuxUserDesktopName(user.prefix);
     return { desktopName, exec: launch, name: 'Cindy (User)', wmClass: desktopName.replace(/\.desktop$/, '') };
   }
-  // electron-forge's deb maker installs /usr/lib/<package>/<Exe> and links
-  // /usr/bin/<package> to it; <package>.desktop is the menu entry.
   const directory = path.dirname(exe);
   if (path.dirname(directory) !== '/usr/lib') return null;
   const packageName = path.basename(directory);
@@ -94,21 +76,12 @@ export async function resolveLinuxLauncher(
 
 function autostartDirectory(env: NodeJS.ProcessEnv, home: string): string | null {
   const configured = env.XDG_CONFIG_HOME;
-  // The XDG spec ignores relative values.
   const base = configured && path.isAbsolute(configured) ? configured : path.join(home, '.config');
   return unrepresentable(base) ? null : path.join(base, 'autostart');
 }
 
-/** Characters the Desktop Entry spec reserves in Exec arguments. */
 const RESERVED = /[\s"'\\><~|&;$*?#()`]/;
 
-/**
- * Desktop Entry Exec encoding, both layers: reserved characters force double
- * quotes with `"` `` ` `` `$` `\` escaped, and the string value then escapes
- * every backslash. Non-ASCII paths need no escaping. Plain paths stay
- * unquoted: some Exec parsers (xdg-utils' first-word lookup, #11804) keep
- * quotes as part of the program name. Callers reject `%` (see unrepresentable).
- */
 export function desktopExecValue(argument: string): string {
   const quoted = RESERVED.test(argument)
     ? `"${argument.replace(/(["`$\\])/g, '\\$1')}"`
@@ -130,7 +103,6 @@ export function linuxAutostartEntry(launcher: LinuxLauncher): string {
   ].join('\n');
 }
 
-/** Keys of the main group only; later groups (actions) never decide startup. */
 function mainGroup(content: string): Map<string, string> {
   const values = new Map<string, string>();
   let inMain = false;
@@ -153,12 +125,6 @@ function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 }
 
-/**
- * Same contract as Windows and macOS: the desktop owns the preference, so
- * reads never write, a missing entry means off, and turning it off in the
- * desktop's own startup tool (Hidden / X-GNOME-Autostart-enabled) is honored.
- * All file access is asynchronous: these run in IPC handlers.
- */
 export function createLinuxLoginItemSettings(deps: LinuxLoginItemDependencies) {
   const fsApi = deps.fs ?? fs.promises;
   const home = deps.home ?? os.homedir();
@@ -226,8 +192,6 @@ export function createLinuxLoginItemSettings(deps: LinuxLoginItemDependencies) {
       } catch (error) {
         if (!isMissing(error)) throw error;
       }
-      // Never replace or remove a file Cindy did not write (a user's own entry,
-      // or a symlink placed there): report it instead of overwriting it.
       if (existing && !(await readOwnEntry(file))) {
         throwIpcError('PRECONDITION_FAILED', 'Another startup entry already uses this name');
       }

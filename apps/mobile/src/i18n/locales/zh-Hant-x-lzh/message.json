@@ -806,6 +806,13 @@
     "untitled": "無名之差事",
     "startedOne": "已啟差事",
     "handedToOne": "付與差事",
+    "orcaHandedTo": "已付與",
+    "orcaSeparator": "、",
+    "orcaAnd": "及",
+    "orcaUnnamed_one": "未名 Worker {{count}} 人",
+    "orcaUnnamed_other": "未名 Worker {{count}} 人",
+    "orcaMore": "凡 Worker {{count}} 人",
+    "orcaCollapse": "斂",
     "status": {
       "running": "方行",
       "needsAction": "候君示下",

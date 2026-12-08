@@ -72,9 +72,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-// 段头操作默认只在 hover/focus 时出现(用 opacity-0 + pointer-events-none 隐藏)。
-// 设置按钮在收件箱里有筛选或隐藏生效时常驻，但不带提醒点。查看「已归档」不再常驻
-// (2026-11-28 用户决定,取代 2026-10-20 的归档提醒);折叠按钮不受影响。
 function hiddenUntilHover(element: HTMLElement): boolean {
   return element.closest('.opacity-0') !== null;
 }
@@ -116,9 +113,6 @@ describe('MainListScopeHeader actions visibility', () => {
   });
 });
 
-// 依据:2026-12-06 用户定稿——默认仍是一个垂直列表;连着多台设备时段头才出现展示方式
-// 开关,手动切到「按设备查看」后段头下出现设备标签。覆盖缺口:开关何时出现、切换时
-// 设备范围停在哪、标签点击与多选、被拒/离线设备此前都没有回归。tier: unit。
 function device(deviceId: string, patch: Partial<SwitcherDevice> = {}): SwitcherDevice {
   return { deviceId, name: deviceId, status: 'connected', online: true, ...patch };
 }

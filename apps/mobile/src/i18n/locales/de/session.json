@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "Behalte deinen Chatverlauf und die ursprüngliche Sitzung. Sende deine letzte Nachricht in der neuen Sitzung erneut.",
     "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",
     "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
+    "companionModelRequired": "Auf dem Hauptcomputer dieses Freundes ist kein passendes Modell verfügbar. Wähle dort unter Einstellungen → Modellanbieter → Intelligentes Routing → Modelle für Freunde ein aktiviertes Modell und versuche es mit der ursprünglichen Nachricht erneut.",
     "replyFailed": "Antwort konnte nicht abgeschlossen werden",
     "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
     "showErrorDetails": "Fehlerdetails",
@@ -1068,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "Der Worktree „{{name}}“ dieser Sitzung wurde bereinigt (Verzeichnis fehlt).",
+    "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
     "textPendingSnapshot": "Der Worktree „{{name}}“ dieser Sitzung enthält einen noch nicht angewendeten Änderungs-Snapshot.",
     "restoreAction": "Worktree wiederherstellen",
     "applySnapshotAction": "Änderungen anwenden",

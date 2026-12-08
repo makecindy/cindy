@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 loopback HTTP + createHostIpcProxy + createHostIpcRoute +
- *   createHostIpcBindings + 真实 owner 目录文件，覆盖 Batch 5B 的 8 条通道：伙伴模型链 3 条、
- *   伙伴读状态 2 条（含 changed 推送）、IM 默认设置 3 条。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md Batch 5B；写通道受 profileHold 守卫，
- *   回填跨 await 后切号必须拒绝保存，读通道在 profileHold 下零磁盘写入；推送带 Host 权威 owner stamp。
- * - 现有覆盖缺口：ipc-route.test.mjs 只测通用准入；Batch 4A 未覆盖这些设置文件与回填语义。
- * - 最小失败输入：held 期间 model-chain set / im set / read-state update；回填失败；回填期间切号；
- *   读状态 ownerId 不匹配；边界挂起；旧版 bot-read-state.json。
- * - tier：进程内联调（真实 loopback HTTP + 真实临时目录，无外部进程、无真实 Electron/钥匙串）。
- */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -51,7 +39,6 @@ const IM_FILE = () => path.join(OWNER_ROOT(), 'im-default-settings.json');
 const READ_STATE_FILE = () => path.join(OWNER_ROOT(), 'bot-read-state.json');
 const MODEL_CHAIN_FILE = () => path.join(OWNER_ROOT(), 'bot-model-chain-settings.json');
 
-/** Every file under the profile with size/mtime/hash, to prove a read wrote nothing. */
 function treeFingerprint(root) {
   const out = [];
   const walk = (dir) => {
@@ -200,7 +187,6 @@ test('model chain, read state and IM defaults persist real owner files through t
   assert.deepEqual(defaults.customizedKeys, []);
   assert.equal(defaults.defaults.agents.codex.effort, 'high');
 
-  // A permission-only save does not need the blocking route backfill (PR #5155 P2).
   const permission = await h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' });
   assert.equal(permission.permissionMode, 'plan');
   assert.equal(permission.isCustomized, true);
@@ -208,17 +194,14 @@ test('model chain, read state and IM defaults persist real owner files through t
   assert.deepEqual(h.prepareCalls, []);
   assert.equal(readJson(IM_FILE()).global.permissionMode, 'plan');
 
-  // A route change on one channel backfills exactly that channel, then saves.
   const routePatch = { agents: { codex: { model: 'gpt-5.6-sol', providerId: null, effort: 'high' } } };
   const slack = await h.invoke('maker:im-default-settings:set', routePatch, 'slack');
   assert.equal(slack.agents.codex.model, 'gpt-5.6-sol');
   assert.deepEqual(h.prepareCalls, ['slack']);
   assert.equal(readJson(IM_FILE()).channels.slack.agents.codex.model, 'gpt-5.6-sol');
-  // Saving the same route again is not a route change; no second backfill.
   await h.invoke('maker:im-default-settings:set', routePatch, 'slack');
   assert.deepEqual(h.prepareCalls, ['slack']);
 
-  // Clearing an optional route field travels as JSON and stays inside the contract.
   const cleared = await h.invoke('maker:im-default-settings:set', { modelGroup: null }, 'slack');
   assert.equal('modelGroup' in cleared, false);
   assert.deepEqual(await h.invoke('maker:im-default-settings:reset', 'slack'), {
@@ -226,14 +209,12 @@ test('model chain, read state and IM defaults persist real owner files through t
   });
   assert.deepEqual(h.prepareCalls, ['slack', 'slack']);
 
-  // A plugin-engine slot keeps the empty effort: '' means "use the engine default".
   const pluginEngine = await h.invoke('maker:im-default-settings:set',
     { agents: { acp: { providerId: 'acp-plugin:test:claude', model: 'plugin-engine-x', effort: '' } } }, 'dingtalk');
   assert.equal(pluginEngine.agents.acp.effort, '');
   assert.equal(pluginEngine.agents.acp.model, 'plugin-engine-x');
   assert.deepEqual(h.prepareCalls, ['slack', 'slack', 'dingtalk']);
 
-  // A literal null channel means global, as on the desktop; it must not reach the store as null.
   assert.equal((await h.invoke('maker:im-default-settings:get', null)).permissionMode, 'plan');
   assert.equal((await h.invoke('maker:im-default-settings:set', { permissionMode: 'acceptEdits' }, null))
     .permissionMode, 'acceptEdits');
@@ -243,7 +224,6 @@ test('model chain, read state and IM defaults persist real owner files through t
   assert.deepEqual(await h.invoke('local-db:bots:read-state:get'), {
     ownerId: OWNER, positions: {}, acknowledgedPositions: {},
   });
-  // A window that has not caught up with the account writes nothing.
   assert.deepEqual(await h.invoke('local-db:bots:read-state:update', { ownerId: 'someone-else', mark: { 'bot-1': 5 } }),
     { ownerId: OWNER, positions: {}, acknowledgedPositions: {} });
   assert.equal(fs.existsSync(READ_STATE_FILE()), false);
@@ -262,13 +242,10 @@ test('model chain, read state and IM defaults persist real owner files through t
     acknowledgedPositions: { 'bot-1': 100 },
   });
   assert.equal(h.broadcasts.length, 2);
-  // A repeat mark, a seed of an existing key and a prune that removes nothing change no file
-  // content, so they must not wake every window.
   await h.invoke('local-db:bots:read-state:update', { ownerId: OWNER, mark: { 'bot-1': 100 } });
   await h.invoke('local-db:bots:read-state:update', { ownerId: OWNER, seed: { 'bot-1': 999 } });
   await h.invoke('local-db:bots:read-state:update', { ownerId: OWNER, prune: { botIds: ['bot-1', 'bot-2'], groupIds: [] } });
   assert.equal(h.broadcasts.length, 2);
-  // A prune that removes a companion is a real change and still reaches the windows.
   await h.invoke('local-db:bots:read-state:update', { ownerId: OWNER, prune: { botIds: ['bot-1'] } });
   assert.equal(h.broadcasts.length, 3);
   assert.deepEqual(h.broadcasts.at(-1).payload.positions, { 'bot-1': 100 });
@@ -321,8 +298,6 @@ test('a failed backfill blocks the save; a later retry saves, and a switch mid-b
   const saved = await h.invoke('maker:im-default-settings:set', routePatch, 'discord');
   assert.equal(saved.agents.codex.model, 'gpt-5.6-sol');
 
-  // The backfill runs across awaits; an account switch under it must refuse the save and surface
-  // as an owner change (the desktop proxy refreshes the owner), not as an internal failure.
   const beforeFile = IM_FILE();
   const before = readJson(beforeFile);
   h.setPrepare(async () => { configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch5b-b' }); });
@@ -331,7 +306,6 @@ test('a failed backfill blocks the save; a later retry saves, and a switch mid-b
   { code: 'OWNER_CHANGED' });
   assert.deepEqual(readJson(beforeFile), before);
   assert.equal(fs.existsSync(path.join(OWNER_ROOT(), 'im-default-settings.json')), false);
-  // The route's egress check is what the proxy maps to OWNER_CHANGED + refreshOwner.
   assert.ok(h.events.some(event => event.outcome === 'owner_scope_changed'));
   h.assertNoResultMismatch();
 });
@@ -351,11 +325,9 @@ test('the model visibility mirror filters the bot chain and IM automatic default
   clearModelVisibilityMirror();
   const h = await createHarness(t, { providers: [PROVIDER], modelVisibilityOverride: readHostModelVisibility });
   try {
-    // No window has pushed this account's preferences yet: the catalog default is used, no error.
     assert.equal((await h.invoke('local-db:bots:model-chain-settings-get')).modelChain[0].model, 'gpt-6.1-sol');
     assert.equal((await h.invoke('maker:im-default-settings:get')).agents.codex.model, 'gpt-6.1-sol');
 
-    // Once the mirror is ready, hiding the first model moves both projections to the next one.
     setModelVisibilityMirror({ 'codex:openai:gpt-6.1-sol': false, 'codex:openai:enabled-model': true });
     assert.equal((await h.invoke('local-db:bots:model-chain-settings-get')).modelChain[0].model, 'enabled-model');
     assert.equal((await h.invoke('maker:im-default-settings:get')).agents.codex.model, 'enabled-model');
@@ -401,13 +373,9 @@ test('an account switch under a desktop hold answers both GETs without writing t
     getImProjectionPorts: async () => ({ providers: await readProviders(), visibilityOverride: () => undefined }),
   });
 
-  // A reads the catalog; no gateway round runs, so nothing is priced yet.
   await readProviders();
   const before = treeFingerprint(profileDir);
 
-  // The window switches to B while a desktop owns the profile: both settings GETs still answer,
-  // the previous account's list/prices are dropped from memory, and neither the price snapshot
-  // nor the ledger-currency file may be created by a read.
   owner = { dataOwnerId: 'pricing-owner-b', generation: 2 };
   held = true;
   h.setHeld(true);
@@ -434,7 +402,6 @@ test('a queued model-chain write that crossed a whole hold cycle is refused and 
     });
     // real-wait: 等排队中的写进入 40ms 一次的文件锁重试，再模拟桌面接管
     await new Promise(resolve => setTimeout(resolve, 80));
-    // The desktop takes the profile, writes its own value, then hands it back.
     h.setHeld(true);
     h.bumpHoldGeneration();
     fs.writeFileSync(MODEL_CHAIN_FILE(), JSON.stringify({ modelChain: [external] }, null, 2), 'utf8');
@@ -460,7 +427,6 @@ test('a desktop Slack write during the blocking backfill survives the queued Dis
   const pending = h.invoke('maker:im-default-settings:set',
     { agents: { codex: { model: 'gpt-5.6-sol', providerId: null, effort: 'high' } } }, 'discord');
   await started;
-  // The desktop saves Slack while the Host waits on the backfill for Discord.
   desktopStore.writeImDefaultSettingsPatch(
     { agents: { pi: { model: 'external-pi', providerId: null, effort: 'high' } } }, 'slack',
   );
@@ -502,7 +468,6 @@ test('an unreadable read ledger refuses the update without overwriting it or bro
 test('partner routes, legacy IM patch fields, over-long prune lists and stored long models stay in contract', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
 
-  // normalizeBotModelChain accepts a bare model and a null group from older peers.
   const bare = await h.invoke('local-db:bots:model-chain-settings-set', { modelChain: [{ model: 'claude-sonnet-4-5' }] });
   assert.deepEqual(bare.modelChain[0], {
     harness: 'claude', model: 'claude-sonnet-4-5', providerId: null, effort: '', fastMode: false,
@@ -511,15 +476,12 @@ test('partner routes, legacy IM patch fields, over-long prune lists and stored l
   assert.equal(grouped.modelChain[0].model, 'model-2');
   await assert.rejects(h.invoke('local-db:bots:model-chain-settings-set', { modelChain: [] }), { code: 'INVALID_PARAMS' });
 
-  // The old flat IM patch still carries a remote agentDeviceId with the route fields.
   const legacy = await h.invoke('maker:im-default-settings:set', {
     agentKind: 'codex', agentDeviceId: 'share:alice', providerId: 'openai', model: 'gpt-6.1-sol', effort: 'high',
   }, 'telegram');
   assert.equal(legacy.agents.codex.agentDeviceId, 'share:alice');
   assert.equal(legacy.agents.codex.model, 'gpt-6.1-sol');
 
-  // Prune lists are trimmed by the ledger (first 5,000 ids, non-empty, at most 160 chars), not
-  // rejected by the schema whole.
   const ids = Array.from({ length: 5001 }, (_, index) => 'bot-' + index);
   const pruned = await h.invoke('local-db:bots:read-state:update', {
     ownerId: OWNER, prune: { botIds: [...ids, 'x'.repeat(200)] },
@@ -527,7 +489,6 @@ test('partner routes, legacy IM patch fields, over-long prune lists and stored l
   assert.equal(pruned.ownerId, OWNER);
   assert.equal(h.broadcasts.length, 0);
 
-  // A 513-character model already in the stored document reads back without a contract mismatch.
   const longModel = 'm'.repeat(513);
   fs.mkdirSync(OWNER_ROOT(), { recursive: true });
   fs.writeFileSync(IM_FILE(), JSON.stringify({
@@ -692,7 +653,6 @@ test('a seed plus a prune at the 2,000-entry bound keeps every live companion an
   const before = fs.statSync(READ_STATE_FILE(), { bigint: true });
   const bytes = fs.readFileSync(READ_STATE_FILE(), 'utf8');
 
-  // A newer seeded group would be the 2,001st entry, but the same report prunes it away again.
   const next = await h.invoke('local-db:bots:read-state:update', {
     ownerId: OWNER, seed: { 'group:gone': 99_999 }, prune: { groupIds: [] },
   });
@@ -708,14 +668,11 @@ test('a seed plus a prune at the 2,000-entry bound keeps every live companion an
 
 test('a permission-only save does not backfill after another writer changed the same channel route', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
-  // A route read caches the old Telegram default in the Host's store instance.
   assert.equal((await h.invoke('maker:im-default-settings:get', 'telegram')).agents.codex.model, '');
-  // Another instance changes the same channel's model on disk.
   const other = createImDefaultSettingsStore(() => IM_FILE());
   other.writeImDefaultSettingsPatch(
     { agents: { codex: { model: 'external-model', providerId: 'openai', effort: 'high' } } }, 'telegram',
   );
-  // The old sessions table is the trap: a wrongly triggered backfill fails the save.
   h.setPrepare(async () => { throw new Error('sessions table unreadable'); });
 
   const saved = await h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram');
@@ -736,7 +693,6 @@ test('a prune list whose 5,001st entry is null still deletes by the valid prefix
   assert.equal(Object.hasOwn(next.positions, 'old'), false);
   assert.equal(h.broadcasts.length, 2);
 
-  // The desktop core applies the same rule (first 5,000, non-strings dropped) to the same body.
   const desktopDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-read-ledger-parity-'));
   t.after(() => fs.rmSync(desktopDir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(desktopDir, 'bot-read-state.json'),

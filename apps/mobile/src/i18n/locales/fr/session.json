@@ -712,6 +712,7 @@
     "readableHistoryRecoveryDescription": "Conserve votre historique de conversation et la session d'origine. Renvoyez votre dernier message dans la nouvelle session.",
     "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
     "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+    "companionModelRequired": "Aucun modèle n’est disponible pour cet ami sur son ordinateur principal. Sur cet ordinateur, choisissez un modèle activé dans Réglages → Fournisseurs de modèles → Routage intelligent → Modèles des amis, puis réessayez d’envoyer le message initial.",
     "replyFailed": "Impossible de terminer la réponse",
     "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",
     "showErrorDetails": "Détails de l'erreur",
@@ -1077,6 +1078,7 @@
   },
   "worktreeRestore": {
     "text": "Le worktree « {{name}} » de cette session a été nettoyé (répertoire manquant).",
+    "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
     "textPendingSnapshot": "Le worktree « {{name}} » de cette session contient un instantané de modifications non appliqué.",
     "restoreAction": "Restaurer le worktree",
     "applySnapshotAction": "Appliquer les modifications",

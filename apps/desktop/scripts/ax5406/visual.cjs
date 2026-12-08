@@ -1,12 +1,9 @@
-// Real Electron layout and screenshots; synthetic props, no user profile/backend.
 const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async (win, output) => {
   const steps = [], failures = [];
   const js = code => win.webContents.executeJavaScript(code);
   const settle = async () => { await new Promise(resolve => setTimeout(resolve, 450)); };
-  // Do not mutate the target while its smooth focus navigation still owns the
-  // scroll position. Match the bounded landing check in scroll-tests.cjs.
   const focusMessage = async id => {
     await js(`window.ax5406Visual.focus(${JSON.stringify(id)})`);
     const samples = [];
@@ -133,7 +130,6 @@ module.exports = async (win, output) => {
   await js('window.ax5406Visual.append()');
   const followed = await snapshot('15-follow-new-message');
   if(followed.distance>2) failures.push('follow: new message not followed');
-  // Native selection must see all logically loaded bodies, even offscreen.
   await js(`document.querySelector('[data-scroll-container]').dispatchEvent(new KeyboardEvent('keydown',{key:'a',ctrlKey:true,bubbles:true}))`);
   const selected = await snapshot('16-keyboard-selection');
   if (selected.rows.some(row => row.placeholder)) failures.push('selection: missing loaded bodies');

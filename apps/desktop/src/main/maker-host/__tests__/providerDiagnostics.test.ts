@@ -1,22 +1,9 @@
-/**
- * provider-diagnostics（测试连接探测）+ shared/providerErrors（结构化分类器）单测。
- *
- * 覆盖：
- *   - 分类器对 status / 错误体 pattern / 网络层错误码的确定性归类（规则 9）；
- *   - buildProbeRequest 的 wire 形状（cc=/v1/messages 双鉴权头；codex=/responses Bearer），
- *     与 provider-route 的 api-key-header 分支 header 组合对齐；
- *   - runProviderProbe 注入 fetch 不联网：2xx → ok、4xx → 分类、网络错 → UPSTREAM_UNREACHABLE；
- *   - resolveSavedProbeSpec 从 active-catalog + 注入 key reader 解析（仅 user 供应商）。
- */
-
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { channel } from 'node:diagnostics_channel';
 import { app, safeStorage } from 'electron';
 import * as vertexAdapter from '@earendil-works/pi-ai/api/google-vertex';
 import * as bedrockAdapter from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 
-// Retain real adapters for existing native SDK regressions; expose configurable
-// wrappers only for the transport-conversion boundary fixtures below.
 vi.mock('@earendil-works/pi-ai/api/google-vertex', async importOriginal => ({
   ...await importOriginal<typeof import('@earendil-works/pi-ai/api/google-vertex')>(),
 }));
@@ -57,6 +44,7 @@ import {
   captureOpenAiGroupApiResponse,
   captureOpenAiGroupDirectRecovery,
   isOpenAiGroupAccountUnavailable,
+  localOpenAiKeyChecks,
   openAiGroupAccountResult,
   selectOpenAiGroupProbe,
   setOpenAiGroupAccountChangedListener,
@@ -90,8 +78,6 @@ afterEach(() => {
 });
 
 describe('classifyProviderError', () => {
-  // Unit: the API-key pool must quarantine billing refusals, while an ordinary
-  // 429 stays retryable. Existing coverage only exercises HTTP 402 and bare 429.
   it.each([
     { code: 'credit_balance_exhausted' },
     { code: 'organization_spend_limit_exceeded' },
@@ -160,8 +146,6 @@ describe('classifyProviderError', () => {
     expect(classifyProviderError({ status: 400, bodyText: 'something odd' }).code).toBe('UNKNOWN');
   });
 
-  // Regression: Azure/LiteLLM's "exceeds ... context window" was UNKNOWN here
-  // although the Agent already recognized it. Unit: real classifier, no network.
   it.each([400, 422])('%i recognizes context overflow without requiring a structured code', (status) => {
     const message = 'Your input exceeds the context window of this model.';
     for (const bodyText of [message, JSON.stringify({ error: { message } })]) {
@@ -171,8 +155,6 @@ describe('classifyProviderError', () => {
     }
   });
 
-  // #9470: unit, real classifier. Existing field-pattern coverage missed Google's
-  // quoted Unknown name rejection; raw and JSON-escaped messages reach consumers.
   it.each([400, 422])('%i recognizes explicit Unknown name payload rejections', (status) => {
     const message = 'Invalid JSON payload received. Unknown name "anthropic_version": Cannot find field. '
       + 'Unknown name "messages": Cannot find field. Unknown name "max_tokens": Cannot find field.';
@@ -183,8 +165,6 @@ describe('classifyProviderError', () => {
     }
   });
 
-  // #9470 P2: unit, real classifier; field order and JSON escaping must not
-  // turn a rejected request field into a missing model (no live gateway covered).
   it.each([400, 422])('%i ignores rejected field names when matching model errors', (status) => {
     for (const fields of [['model', 'messages'], ['anthropic_version', 'model', 'messages']]) {
       const message = 'Invalid JSON payload received. '
@@ -430,8 +410,6 @@ describe('buildProbeRequest', () => {
     expect(body.stream).toBe(true);
     expect(body.stream_options).toEqual({ include_usage: true });
     expect(body.messages).toEqual([{ role: 'user', content: 'ping' }]);
-    // 不带 tools / 强制 tool_choice —— 思考模型(DeepSeek deepseek-v4-pro)会拒强制工具,
-    // 导致可达端点被误报失败;工具能力交给真实会话验证。
     expect(body.tools).toBeUndefined();
     expect(body.tool_choice).toBeUndefined();
   });
@@ -510,9 +488,6 @@ function completedOpenAiProbe(): Response {
   return fakeResponse(200, '{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}');
 }
 
-// Unit regression: the account-group test used projected picker metadata and
-// missed the official Responses off mapping. Use real local catalog records
-// through the saved probe so the model rank and actual payload are both checked.
 it.each([
   { agent: 'codex', models: ['gpt-4.1', 'gpt-5.4-mini'], expected: 'gpt-5.4-mini', disable: true },
   { agent: 'pi', models: ['gpt-4.1', 'gpt-5.4-mini'], expected: 'gpt-5.4-mini', disable: true },
@@ -552,8 +527,6 @@ const reasoningOnlyProbeResponse = {
   },
 };
 
-// Unit using the saved account-group entry and the existing discovery transport.
-// The 21:56 incident showed the cheapest preset is not necessarily available.
 it('uses fresh official discovery for the same key and project, and probes only configured models', async () => {
   const id = 'openai-discovered-access';
   let key = 'FAKE-group-original';
@@ -597,8 +570,6 @@ it('uses fresh official discovery for the same key and project, and probes only 
   expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'GET', 'POST', 'GET']);
 });
 
-// Unit against the same provider with and without listing permissions. A
-// concrete model rejection with stale/unknown catalog evidence never blocks its key.
 it.each([403, 200])('tries a different configured model on the next click after a 404 (list status %s)', async listStatus => {
   const id = `openai-after-model-rejection-${listStatus}`;
   setCustomProviders([buildUserProvider({ id, name: 'Fixture', auth: { method: 'apiKey' }, runtimes: {
@@ -626,8 +597,6 @@ it.each([403, 200])('tries a different configured model on the next click after 
   expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'POST']);
 });
 
-// Unit with the same key installed for two runtimes, against different projects.
-// Coalescing these simultaneous tests would incorrectly report one project's result for both.
 it('separates simultaneous probes using one key with different project headers', async () => {
   const id = 'openai-same-key-two-projects';
   const runtime = (project: string) => ({
@@ -655,9 +624,6 @@ it('separates simultaneous probes using one key with different project headers',
   }
 });
 
-// Unit via the saved account-group test with injected fetch. The 21:38 gpt-5-nano
-// report was a 200 wire error with no recorded body. Existing completed-text tests
-// missed a budget-limited Responses result whose output was all reasoning.
 it('releases the tested OpenAI key after a budget-limited probe with actual output', async () => {
   const id = 'openai-group-probe';
   setCustomProviders([buildUserProvider({ id, name: 'Test OpenAI', auth: { method: 'apiKey' }, runtimes: {
@@ -689,8 +655,6 @@ it('releases the tested OpenAI key after a budget-limited probe with actual outp
   expect(usageLog.record).toHaveBeenCalledWith(expect.objectContaining({ outputTokens: 16 }), expect.anything());
 });
 
-// Unit via the production probe: HTTP success without usable generation must
-// remain distinct from a genuine request-field error and from credential errors.
 it.each([
   ['zero output tokens', 200, JSON.stringify({ ...reasoningOnlyProbeResponse, usage: { output_tokens: 0 } }), 'PROBE_NO_OUTPUT'],
   ['missing output tokens', 200, JSON.stringify({ ...reasoningOnlyProbeResponse, usage: undefined }), 'PROBE_NO_OUTPUT'],
@@ -721,8 +685,6 @@ it.each([
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
-// Unit through the production error observer's account-health entry. Older
-// successful responses must never clear a newer billing failure on one key.
 it('keeps billing holds per key and uses Retry-After only for rate limits', async () => {
   const [first, second] = ['limited-openai-one', 'limited-openai-two'];
   setCustomProviders([first!, second!].map(id => buildUserProvider({
@@ -744,6 +706,7 @@ it('keeps billing holds per key and uses Retry-After only for rate limits', asyn
   try {
     await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' }, now + 5000);
     await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' });
+    expect(localOpenAiKeyChecks().some(row => row.providerId === accountTwo)).toBe(false);
     expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(true);
     clock.mockReturnValue(now + 31 * 60_000);
     expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(false);
@@ -753,9 +716,6 @@ it('keeps billing holds per key and uses Retry-After only for rate limits', asyn
   }
 });
 
-// Unit through the real provider observer, atomic store and explicit probe.
-// The hold survives group observations and competing tests; only a verified
-// direct request started after the hold, or a test, may remove it.
 it.each(['billing', 'auth'] as const)('requires fresh direct success or an explicit test of the same credential after %s rejection', async kind => {
   const id = `accept-shared-slot-${kind}`;
   const otherId = `accept-other-key-${kind}`;
@@ -790,6 +750,17 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
     expect(isOpenAiGroupAccountUnavailable(otherId, 'codex')).toBe(false);
     expect(isOpenAiGroupAccountUnavailable(otherId, 'pi')).toBe(true);
     expect(openAiGroupAccountResult(connections[1]!)).toEqual({ checks: [{ agent: 'codex' }, { agent: 'pi', blocked: true, result: decline }] });
+    expect(localOpenAiKeyChecks()).toEqual(expect.arrayContaining([
+      { providerId: id, checks: [{ agent: 'codex', hold: decline.code }, { agent: 'pi', hold: decline.code }] },
+      { providerId: otherId, checks: [{ agent: 'codex' }, { agent: 'pi', hold: decline.code }] },
+    ]));
+    const unreadable = vi.spyOn(safeStorage, 'decryptString').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      expect(localOpenAiKeyChecks().some(row => row.providerId === id)).toBe(false);
+      expect(unavailable('pi')).toBe(true);
+    } finally {
+      unreadable.mockRestore();
+    }
     const verifyOther = vi.fn<typeof fetch>(async (_url, init) => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer FAKE-independent-pi');
       return completed();
@@ -813,8 +784,6 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
     await dispatched;
     const overlappingDirect = captureOpenAiGroupDirectRecovery(id, 'pi', model.id)!;
     await captureOpenAiGroupApiResponse(id, 'pi')!(decline);
-    // #13984 P3: the real hold writer must keep its recovery fence without
-    // invalidating every remote catalog on a repeated refusal.
     expect(accountChanged.mock.calls.filter(([providerId]) => providerId === id)).toEqual([[id]]);
     finish(completed());
     await expect(pending).resolves.toEqual(decline);
@@ -847,7 +816,6 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
 }, 10_000);
 
 describe('runProviderProbe（注入 fetch，不联网）', () => {
-  // #9470: production probe result and log must carry the classifier's code.
   it('reports an Unknown name field rejection as wire incompatible', async () => {
     const r = await runProviderProbe(
       { agent: 'claude-code', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k' },
@@ -902,7 +870,6 @@ describe('runProviderProbe（注入 fetch，不联网）', () => {
     expect(ctx).toMatchObject({ agent: 'codex', model: 'kimi-k2', upstream: 'https://opencode.example', wireProtocol: 'openai-chat', status: 400, code: 'UNKNOWN' });
     expect(typeof ctx.latencyMs).toBe('number');
     expect(String(ctx.detail)).toContain('not served by this endpoint');
-    // 路径、query 与凭证不得进入日志。
     const serialized = JSON.stringify(ctx);
     expect(serialized).not.toContain('/zen/go/v1');
     expect(serialized).not.toContain('secret-q');
@@ -1145,7 +1112,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     };
     setCustomProviders([buildUserProvider(chatConfig)]);
     setDiagnosticsKeyReader(() => 'sk-ds');
-    // resolveSavedProbeSpec 必须回带 wireProtocol，否则 buildProbeRequest 回落原生 /responses。
     expect((await resolveSavedProbeSpec('ds-chat', 'codex')).wireProtocol).toBe('openai-chat');
     let seenUrl = '';
     await testProviderConnection(
@@ -1381,10 +1347,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect((await resolveSavedProbeSpec('my-relay', 'claude-code')).modelId).toBe('glm-4.5');
   });
 
-  // 测试价值:生产入口 resolveSavedProbeSpec,可观察结果是探测请求用的 modelId。
-  // Bug #9470 / PR #9571 P1:镜像只存显式开关,关掉写 false、没拨过无条目。
-  // 原兜底只认 === true,会把显式隐藏的第一个坏模型当成探测目标。
-  // 最小失败输入:候选 [glm-5.2, glm-4.5],只把 glm-5.2 标成 false。tier: unit。
   it('显式隐藏第一个聊天模型、第二个未拨过时,探测跳过隐藏项选第二个', async () => {
     const provider = buildUserProvider(config);
     setCustomProviders([
@@ -1416,7 +1378,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect((await resolveSavedProbeSpec('my-relay', 'claude-code')).modelId).toBe('glm-4.5');
   });
 
-  // 全部显式隐藏时仍要能测连接:退回第一个可选模型,不要因为没有可见模型而抛空。
   it('全部聊天模型都被显式隐藏时,探测仍退回第一个可选模型', async () => {
     const provider = buildUserProvider(config);
     setCustomProviders([
@@ -1451,8 +1412,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect((await resolveSavedProbeSpec('my-relay', 'claude-code')).modelId).toBe('glm-5.2');
   });
 
-  // 镜像未就绪时 getModelVisibilityOverride 抛 MODEL_VISIBILITY_NOT_READY。
-  // 探测不能因此失败,必须走原来的第一个可选模型。
   it('可见性镜像未就绪时走兜底且不抛错', async () => {
     const provider = buildUserProvider(config);
     setCustomProviders([
@@ -1557,9 +1516,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect(seenAuth).toBe('sk-saved');
   });
 
-  // #8679: saved providers probe the first chat model, which the user never picks in the test button's
-  // context. A bare "upstream 5xx" made a failure on that model read like the whole provider (or the model
-  // that just answered) was broken, so the result must say which model was tested.
   it('testProviderConnection(saved) 失败时仍带回被测模型 ID', async () => {
     setCustomProviders([buildUserProvider({
       ...config,
@@ -1669,9 +1625,6 @@ it('probes Google using generateContent instead of falling through to Responses'
 
 
 describe('native SDK connection probes', () => {
-  // #11007 review regression: unlike the direct-fetch matrix, this unit test
-  // enters the real native SDK, which resolves transport failures as messages.
-  // Minimal failure is a fetch rejection with a certificate code in its cause.
   it.each(['saved', 'adhoc'] as const)('preserves certificate diagnostics when the native SDK consumes a %s rejection', async kind => {
     const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
     setCustomProviders([buildUserProvider({ id: 'native-certificate', name: 'Native certificate',
@@ -1814,11 +1767,6 @@ it('does not replace an explicit Chat probe with the preset’s Google SDK', asy
   expect(fetcher).toHaveBeenCalledOnce();
 });
 
-/** Auto-probe unit tier: real Pi serializers/parsers with injected network responses.
- * Protects one-click fallback and non-replay after ambiguous execution; legacy single-probe
- * tests above do not cover sequencing or truncated native streams. Minimal regression:
- * a valid content delta without finish must never trigger a second paid request.
- */
 describe('automatic Pi protocol connection test', () => {
   const spec = { agent: 'pi' as const, baseUrl: 'https://relay.example/v1', modelId: 'test-model',
     authMethod: 'apiKey' as const, apiKey: 'fake-test-key' };
@@ -1900,7 +1848,6 @@ describe('automatic Pi protocol connection test', () => {
       { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
       { type: 'message_stop' },
     ];
-    // Anthropic's native decoder requires event names in addition to data fields.
     const response = () => wire === 'anthropic-messages'
       ? new Response(events.map(value => 'event: ' + value.type + '\ndata: ' + JSON.stringify(value) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } }) : sse(events);
     const fetcher = vi.fn<typeof fetch>(async url => new URL(String(url)).pathname.endsWith(wire === 'openai-responses' ? '/responses' : '/v1/messages') ? response() : unsupported());
@@ -1973,7 +1920,6 @@ describe('automatic Pi protocol connection test', () => {
     expect(headers.has('x-api-key')).toBe(false);
   });
 
-  // Protect the real abort path: native SDKs may resolve an error message instead of rejecting.
   it('classifies the candidate deadline even when the native SDK consumes the abort', async () => {
     const deadline = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => ms === 8_000
@@ -2076,7 +2022,6 @@ describe('automatic Pi protocol connection test', () => {
   });
 });
 
-// #7942: 真实连接探测入口等待凭证，失败时不访问推理端点；假 reader/fetch，无外网。
 it.each(['claude-code', 'codex', 'pi'] as const)('awaits refreshed OAuth credentials for saved connection diagnostics on %s', async agent => {
   setCustomProviders([buildUserProvider({ id: 'refresh-probe', name: 'Refresh probe',
     auth: { method: 'oauth', oauth: providerPresetOAuth('moonshot-kimi-code')! },
@@ -2103,9 +2048,6 @@ it.each(['claude-code', 'codex', 'pi'] as const)('awaits refreshed OAuth credent
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-// #7942 / PR review: a catalog rebuild is not an OAuth identity change. The
-// production saved probe must still send after an unrelated connection edit,
-// while a changed destination must prevent dispatch. Unit tier, injected I/O.
 it.each([false, true])('checks connection values across catalog rebuilds (target changed=%s)', async targetChanged => {
   const oauth = { authorizeUrl: 'https://auth.example/authorize', tokenUrl: 'https://auth.example/token', clientId: 'fixture', scopes: 'openid' };
   const provider = (id: string, baseUrl: string) => buildUserProvider({ id, name: id,
@@ -2123,11 +2065,6 @@ it.each([false, true])('checks connection values across catalog rebuilds (target
   expect(fetcher).toHaveBeenCalledTimes(targetChanged ? 0 : 1);
 });
 
-/** #11007 unit regression: existing tests only covered shallow connection failures.
- * Exercise all three public settings operations with direct, nested and aggregate
- * certificate failures; assert safe diagnostics and no automatic request replay.
- * Real TLS handshake reproduction is a separate loopback experiment, not a mock claim.
- */
 describe('provider certificate diagnostics (#11007)', () => {
   const spec = { agent: 'codex' as const, baseUrl: 'https://provider.example',
     modelId: 'synthetic-model', wireProtocol: 'openai-responses' as const, apiKey: 'synthetic-key' };
@@ -2189,8 +2126,6 @@ describe('provider certificate diagnostics (#11007)', () => {
   });
 });
 
-// A Gemini SDK error message drops the original cause. Probe status must use
-// the classified error from the selected outbound transport.
 it('retains Gemini certificate errors from the per-request transport', async () => {
   const row = PROVIDER_MODEL_CATALOG.providers.google[0];
   const result = await runProviderProbe({ agent: 'codex', baseUrl: row.upstream, modelId: row.id,
@@ -2201,7 +2136,6 @@ it('retains Gemini certificate errors from the per-request transport', async () 
   expect(JSON.stringify(result)).not.toContain('private endpoint');
 });
 
-// #14326: fetch has already resolved when the Gemini SDK encounters a truncated SSE body.
 it('classifies a saved Gemini probe disconnect after the response headers arrive', async () => {
   const { createServer } = await import('node:http');
   const { once } = await import('node:events');
@@ -2232,9 +2166,6 @@ it('classifies a saved Gemini probe disconnect after the response headers arrive
   }
 });
 
-// #11007 review / unit: these SDKs reject injected fetch. Model their actual
-// Node transport diagnostics before the SDK discards cause; no sockets or cloud
-// credentials. Existing Copilot tests only cover the injected-fetch adapter.
 describe.each([
   ['google-vertex', 'google-vertex', vertexAdapter, 'undici:request:create', 'undici:request:error'],
   ['amazon-bedrock', 'bedrock-converse-stream', bedrockAdapter, 'http.client.request.start', 'http.client.request.error'],
@@ -2274,7 +2205,6 @@ describe.each([
       expect(JSON.stringify(result)).not.toContain('private SDK endpoint');
       expect(fetcher).not.toHaveBeenCalled();
       expect(sdk).toHaveBeenCalledOnce();
-      // Capture must leave pre-existing diagnostics subscribers operational.
       const late = { request: {}, error: Object.assign(new Error('late'), { code: 'INVALID_CA' }) };
       failed.publish(late);
       expect(observed.has(late)).toBe(true);
@@ -2283,8 +2213,6 @@ describe.each([
   });
 });
 
-// #11007: async request errors may arrive outside the creating async context.
-// Two simultaneous native probes must not borrow each other's safe error code.
 it('isolates concurrent SDK-owned requests and removes observers after settlement', async () => {
   const row = PROVIDER_MODEL_CATALOG.providers['google-vertex'][0];
   const upstream = row.upstream.replace('{location}', 'us-central1');
@@ -2309,7 +2237,6 @@ it('isolates concurrent SDK-owned requests and removes observers after settlemen
       api: 'google-vertex' as const, apiKey: 'fixture' };
     const first = runProviderProbe(spec), second = runProviderProbe(spec);
     expect(complete).toHaveLength(2);
-    // An unrelated request must not enter either probe, even while both await.
     const unrelated = {};
     start.publish({ request: unrelated });
     failed.publish({ request: unrelated, error: { code: 'CERT_HAS_EXPIRED' } });
@@ -2320,8 +2247,6 @@ it('isolates concurrent SDK-owned requests and removes observers after settlemen
   expect([start.hasSubscribers, failed.hasSubscribers]).toEqual(previous);
 });
 
-// #11007 review: ADC/IAM credential lookup errors belong to auth, not the
-// provider base URL. Simulate the actual SDK conversion after those events.
 describe.each([
   ['google-vertex', vertexAdapter, 'undici:request:create', 'undici:request:error'],
   ['bedrock-converse-stream', bedrockAdapter, 'http.client.request.start', 'http.client.request.error'],

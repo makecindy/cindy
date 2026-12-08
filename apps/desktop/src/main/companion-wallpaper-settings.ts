@@ -24,7 +24,6 @@ function filePath(): string {
   return path.join(app.getPath('userData'), 'companion-wallpapers.json');
 }
 
-// Shared across accounts in this Desktop profile, matching app appearance/wallpaper semantics.
 export const companionWallpaperStore = createOverrideSettingsFile<{
   entries: CompanionWallpaperMap;
 }>({
@@ -109,7 +108,6 @@ export async function clearCompanionCustomWallpaperUrl(key: string): Promise<Com
     if (!existing) return { entries };
     const { customWallpaperUrl: _removed, ...rest } = existing;
     void _removed;
-    // Removing custom media while 'custom' is active returns the buddy to follow the app wallpaper.
     const nextEntry =
       rest.wallpaperId === 'custom'
         ? null
@@ -132,11 +130,6 @@ export async function deleteCompanionWallpaperEntry(key: string): Promise<Compan
   return next.entries;
 }
 
-/**
- * Strict reference read for client-wallpaper media recycling.
- * ENOENT returns empty; an unreadable or malformed file throws so cleanup defers
- * instead of deleting a buddy's custom image or video.
- */
 export function readReferencedCompanionWallpaperUrls(): string[] {
   let exists = true;
   try {

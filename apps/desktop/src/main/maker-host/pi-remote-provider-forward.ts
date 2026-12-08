@@ -1,11 +1,5 @@
 import type { RemoteForward, RemoteForwardSpec, RemoteHost } from '@cindy/maker-remote-ssh';
 
-/**
- * Check HTTP reachability on the Pi execution host, never the controlling Desktop.
- * This is not provider authentication: a 401/404/405 still proves an HTTP listener.
- * Only the origin is probed, with no auth, curl config, proxy, redirects or response body.
- * The selected provider URL and its credentials continue through the ordinary Pi path.
- */
 export async function probePiRemoteProviderEndpoint(
   host: Pick<RemoteHost, 'exec'>,
   baseUrl: string,
@@ -17,8 +11,6 @@ export async function probePiRemoteProviderEndpoint(
       hostname === 'localhost' || hostname === '::1' ||
       /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
     )) return false;
-    // URL.origin omits userinfo, path, query and fragment. The validated loopback
-    // origin contains no shell metacharacters; quoting is still explicit.
     const origin = url.origin.replace(/'/g, "'\\''");
     const result = await host.exec(
       `curl --disable --silent --head --output /dev/null --connect-timeout 2 --max-time 3 ` +
@@ -41,11 +33,6 @@ export interface PiRemoteProviderForwardLease {
   releaseAll(): Promise<void>;
 }
 
-/**
- * Owns the remote-forward handles acquired by one Pi transport wrapper.
- * RemoteHost deduplicates the tunnel but returns one ref-counted handle per
- * call, so an old reattach wrapper cannot release its replacement's handle.
- */
 export function createPiRemoteProviderForwardLease(
   ensureRemoteForward: (spec: RemoteForwardSpec) => Promise<RemoteForward>,
 ): PiRemoteProviderForwardLease {

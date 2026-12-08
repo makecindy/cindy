@@ -14,15 +14,8 @@ import {
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { RemoteViewerConnection } from './connection.js';
 
-/** Panels one app window may show at once; a task shows one device at a time. */
 const MAX_PER_SENDER = 4;
 
-/**
- * One connection per page and device. A panel that is mounted again (the tab
- * was hidden for a while, the user reconnects) binds the same connection, so
- * giving back the previous lease always finishes before the next one starts;
- * `embedId` names the panel that currently owns it.
- */
 type Entry = {
   sender: WebContents;
   scope: string;
@@ -30,13 +23,6 @@ type Entry = {
   connection: RemoteViewerConnection;
 };
 
-/**
- * Device screens (a plugin's live screen on another computer) shown inside an
- * app window, such as a task's sidebar tab. Each mounted panel gets its own
- * connection with the same authority rules as a viewer window: Main binds the
- * target, checks every request and retires the lease when the page goes away.
- * Only device screens are served here; a whole desktop always has its own window.
- */
 export class EmbeddedLiveScreens {
   private entries = new Map<string, Entry>();
   private watched = new WeakSet<WebContents>();
@@ -85,14 +71,12 @@ export class EmbeddedLiveScreens {
       (screen.name !== undefined && (typeof screen.name !== 'string' || screen.name.length > 256))
     )
       throwIpcError('INVALID_PARAMS', 'Invalid device screen target');
-    // An id names one mounted panel; whatever it showed before ends.
     const previous = this.owned(sender, embedId);
     if (previous) this.retire(previous, false);
     const scope = `${sender.id}\0${target.deviceId}\0${screen.plugin}\0${screen.id}`;
     let entry = this.entries.get(scope);
     if (!entry) {
       const mine = [...this.entries.values()].filter((item) => item.sender === sender);
-      // Connections nobody shows any more make room first.
       for (const idle of mine
         .filter((item) => !item.embedId)
         .slice(0, Math.max(0, mine.length + 1 - MAX_PER_SENDER)))
@@ -108,7 +92,6 @@ export class EmbeddedLiveScreens {
         connection: new RemoteViewerConnection({
           owner: this.deps.owner,
           request: this.deps.request,
-          // A device screen has no clipboard of this computer to exchange.
           readClipboard: () => '',
           writeClipboard: () => {},
           focused: () => BrowserWindow.fromWebContents(sender)?.isFocused() === true,
@@ -126,7 +109,6 @@ export class EmbeddedLiveScreens {
       };
       this.entries.set(scope, (entry = created));
     }
-    // Binding retires the previous panel's lease and keeps its cleanup ahead of the next start.
     entry.connection.bind({
       deviceId: target.deviceId,
       name: target.name,
@@ -146,7 +128,6 @@ export class EmbeddedLiveScreens {
     this.watch(sender);
     return entry.connection.snapshot();
   }
-  /** A page that navigates, crashes or closes can no longer hold a lease. */
   private watch(sender: WebContents): void {
     if (this.watched.has(sender)) return;
     this.watched.add(sender);
@@ -164,7 +145,6 @@ export class EmbeddedLiveScreens {
         this.entries.delete(entry.scope);
       }
   }
-  /** Ends what the owning panel shows; the connection stays for its next panel. */
   private retire(entry: Entry, notify: boolean): void {
     const embedId = entry.embedId;
     entry.embedId = null;
@@ -179,7 +159,6 @@ export class EmbeddedLiveScreens {
     const entry = this.owned(sender, embedId);
     if (entry) this.retire(entry, false);
   }
-  /** Account change, quit, or this computer locking: every panel stops and is told. */
   endAll(): void {
     for (const entry of [...this.entries.values()]) this.retire(entry, true);
     this.entries.clear();
