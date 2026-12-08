@@ -11355,6 +11355,56 @@ it.each(['openai-chat', 'anthropic-messages'].flatMap(wireProtocol =>
   }
 });
 
+it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('session-a', 'thread-a', '');
+  host.registerComposed('session-b', 'thread-b', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  let reqId = 0;
+  const start = async (threadId: string, turnId: string | null) => {
+    const requestHeaders = { 'thread-id': threadId, 'x-codex-turn-metadata': JSON.stringify({
+      thread_id: threadId, turn_id: turnId, request_kind: 'turn',
+    }) };
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: ++reqId };
+    await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+    return proxy.responseObserver({ ...ctx, status: 200, requestHeaders, upstreamBase: 'https://example.test',
+      responseHeaders: { 'content-type': 'text/event-stream' }, requestBody: Buffer.from('{}') });
+  };
+  const failure = Buffer.from('data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}\n\n');
+  const observed = (turn: string) => host.hasCodexUpstreamServerError('session-a', 'thread-a', turn);
+  try {
+    const first = await start('thread-a', 'turn-1');
+    const other = await start('thread-b', 'turn-1');
+    first?.onData?.(failure);
+    expect(observed('turn-1')).toBe(true);
+    expect(observed('turn-2')).toBe(false);
+    expect(host.hasCodexUpstreamServerError('session-b', 'thread-a', 'turn-1')).toBe(false);
+    expect(host.hasCodexUpstreamServerError('session-b', 'thread-b', 'turn-1')).toBe(false);
+    other?.onEnd?.();
+    const now = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 60_000);
+    try { expect(observed('turn-1')).toBe(false); } finally { clock.mockRestore(); }
+    const older = await start('thread-a', 'turn-1');
+    const newer = await start('thread-a', 'turn-1');
+    newer?.onData?.(failure);
+    older?.onData?.(failure);
+    expect(observed('turn-1')).toBe(false);
+    const unknown = await start('thread-a', null);
+    unknown?.onData?.(failure);
+    expect(observed('turn-1')).toBe(false);
+    const partial = await start('thread-a', 'turn-2');
+    partial?.onData?.(failure.subarray(0, -2));
+    partial?.onEnd?.();
+    expect(observed('turn-2')).toBe(false);
+  } finally {
+    host.unregister('session-a');
+    host.unregister('session-b');
+    await host.disposeCodexProxy();
+  }
+});
+
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
   const host = await freshCodexProxyHost();
   const { extractCodexUpstreamCapacitySignal } = await import('../codex-proxy-host.js');

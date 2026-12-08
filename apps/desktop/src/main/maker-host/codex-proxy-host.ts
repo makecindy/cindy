@@ -396,6 +396,32 @@ const smartSubagentRoutesByThread = new Map<
 >();
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
+type ResponsesAttempt = { sessionId: string; turnId: string | null; pending: boolean; ambiguous: boolean; failedAt?: number };
+const responsesAttemptByThread = new Map<string, ResponsesAttempt>();
+const responsesAttemptByHeaders = new WeakMap<RequestTransformCtx['headers'], ResponsesAttempt>();
+
+function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): void {
+  const sessionId = threadToSession.get(threadId);
+  if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
+  const metadata = parseJsonObject(headerValue(headers, 'x-codex-turn-metadata'));
+  const turnId = metadata?.thread_id === threadId && metadata.request_kind === 'turn'
+    && !headerValue(headers, 'x-openai-subagent') && typeof metadata.turn_id === 'string'
+    ? metadata.turn_id : null;
+  const previous = responsesAttemptByThread.get(threadId);
+  const ambiguous = !!previous && previous.sessionId === sessionId
+    && (previous.turnId === turnId || !previous.turnId) && (previous.pending || previous.ambiguous);
+  const attempt = { sessionId, turnId, pending: true, ambiguous };
+  responsesAttemptByThread.set(threadId, attempt);
+  responsesAttemptByHeaders.set(headers, attempt);
+}
+
+function hasCodexUpstreamServerError(sessionId: string, threadId: string, turnId: string): boolean {
+  const attempt = responsesAttemptByThread.get(threadId);
+  return !!turnId && sessionToThread.get(sessionId) === threadId && attempt?.sessionId === sessionId
+    && attempt.turnId === turnId && !attempt.ambiguous && attempt.failedAt !== undefined
+    && performance.now() - attempt.failedAt <= 30_000;
+}
+
 const downshiftByThread = new Map<string, DownshiftRequest>();
 const downshiftByRequestHeaders = new WeakMap<RequestTransformCtx['headers'], DownshiftRequest>();
 const capacityRequestByThread = new Map<string, WeakRef<object>>();
@@ -2889,6 +2915,7 @@ function createCodexResponseObserver(): ResponseObserver {
       };
     };
 
+    const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
     const processSseFrame = (item: string) => {
       const evt = readSseFrame(item);
       if (!evt) return;
@@ -2931,11 +2958,18 @@ function createCodexResponseObserver(): ResponseObserver {
         ?? (type && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(type) ? type : null);
       if (terminalEvent) {
         seenTerminalEvent = true;
+        if (attempt) attempt.pending = false;
         if (terminalEvent === 'response.completed') {
           done = logProviderServiceTier(ctx, evt.data);
         } else {
           if (terminalEvent === 'response.failed' || terminalEvent === 'error') {
             const failureTags = extractSafeSseFailureTags(evt.data);
+            const failure = type === 'response.failed' && isPlainObject(evt.data.response)
+              ? evt.data.response.error : type === 'error' ? (evt.data.error ?? evt.data) : null;
+            if (attempt && !hadTrailingIncompleteFrame && ctx.status === 200 && type === terminalEvent
+              && (!evt.event || evt.event === type) && isPlainObject(failure) && failure.code === 'server_error') {
+              attempt.failedAt = performance.now();
+            }
             log.warn('codex responses SSE stream terminal failure', {
               ...buildSseDiagnosticFields(),
               terminalEvent,
@@ -2992,6 +3026,7 @@ function createCodexResponseObserver(): ResponseObserver {
     return {
       onData: ingest,
       onEnd: () => {
+        if (attempt) attempt.pending = false;
         if (done) return;
         text += utf8Decoder.end();
         if (isSse) {
@@ -3010,6 +3045,7 @@ function createCodexResponseObserver(): ResponseObserver {
         done = logProviderServiceTier(ctx, body);
       },
       onError: (err) => {
+        if (attempt) attempt.pending = false;
         if (done) return;
         log.warn('codex provider service tier observer stream error', {
           reqId: ctx.reqId,
@@ -3924,6 +3960,7 @@ async function createCodexProxyHandle(
     if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const threadId = selectedThreadIdFromHeaders(ctx.headers);
       if (threadId && threadToSession.has(threadId)) {
+        beginResponsesAttempt(threadId, ctx.headers);
         capacityRequestByThread.set(threadId, new WeakRef(ctx.headers));
         upstreamCapacityByThread.delete(threadId);
       }
@@ -4266,6 +4303,7 @@ async function createCodexProxyHandle(
             revalidateAfterFit = () => authorizeLiveHosted(liveHostedModel);
           }
         }
+        responsesAttemptByThread.delete(wsThreadId);
         downshiftByThread.delete(wsThreadId);
         capacityRequestByThread.delete(wsThreadId);
         upstreamCapacityByThread.delete(wsThreadId);
@@ -4965,6 +5003,7 @@ function clearSessionThreads(sessionId: string): string[] {
         handle.forgetWebSocketStateForThread?.(threadId);
       }
       threadToSession.delete(threadId);
+      responsesAttemptByThread.delete(threadId);
       downshiftByThread.delete(threadId);
       capacityRequestByThread.delete(threadId);
       upstreamCapacityByThread.delete(threadId);
@@ -5005,6 +5044,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThread.clear();
   sessionToThreads.clear();
   threadToSession.clear();
+  responsesAttemptByThread.clear();
   downshiftByThread.clear();
   capacityRequestByThread.clear();
   upstreamCapacityByThread.clear();
@@ -5076,5 +5116,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }
