@@ -436,7 +436,6 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       });
       const recovery = readHostCodexRecoveryRequirement(codexHome, systemAuthPath);
       const local = await readCodexLocalAuthState(codexHome);
-      if (!held && local.authenticated && local.authSource === 'oauth') await systemLogin.reconcile();
       const native = isNativeProviderAuthBound('openai') ? local : null;
       if (native?.authenticated && native.authSource === 'oauth') {
         const scoped = { ...native, credentialScope: detectHostCodexCredentialScope(codexHome, systemAuthPath) };

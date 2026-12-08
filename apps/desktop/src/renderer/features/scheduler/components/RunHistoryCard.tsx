@@ -529,6 +529,11 @@ export function RunHistoryCard({
               {t('scheduler.runs.queueWaitTimeoutRecovery', { action: t('scheduler.button.runNow') })}
             </span>
           )}
+          {skippedResultText.startsWith('[PR_HOOK_STATUS_ONLY] ') && (
+            <span className="mb-1 block font-sans">
+              {t('scheduler.runs.prHookStatusOnlyRecovery')}
+            </span>
+          )}
           {skippedResultText}
         </p>
       )}

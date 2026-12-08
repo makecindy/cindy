@@ -16,3 +16,5 @@
 **记忆索引与缓存**：Claude Code 的记忆索引快照由 `MakerMemoryManager.getPromptIndex` 生成，账号级在前、项目在后，置于逐轮用户提示词之前。作用域和索引规则见 [Cindy 记忆](../product-rules/cindy-memory.md)。
 
 **同轮插话**：共享 `Session.steer` 仅在交给原生 handle 的普通输入末尾追加固定上下文说明；提醒模型同时考虑原请求与新增内容，替换要求时以新要求为准。不改 system prompt、显示／落库原文、来源、授权或审核意图（审核使用追加前的 `AUTO_REVIEW_SOURCE_CONTENT`）；普通排队发送、原生斜杠命令、空输入和宿主内部控制信号保持原样。
+
+**普通提问入口**：2026-12 起 Claude 的 `ask_user_question_async` 在 `tools/list` 带 `_meta['anthropic/alwaysLoad']: true`（API `defer_loading: false`），本机 SDK MCP 与 SSH HTTP bridge 共用入口，首轮直接可见；其余 MCP 工具（含 `manage_user_questions`）仍按需加载。原因：2026-11-06 将 ENABLE_TOOL_SEARCH 从 auto 改为 true 后，异步提问藏在搜索后，原生同步提问仍完整可见。本机 2026-11-16 至 2026-12-05 记录同步提问 125 次、异步不到 10 次；其中 2026-11-30 至 2026-12-05 有 4 张同步卡等待超过 30 分钟、合计 16.5 小时，另有 2 张未答；同步等待还会让其他任务发来的消息排队。77% 同步卡带推荐选项，60% 属于 PR 推送、合并、草稿等行动确认。默认异步提问，只有开始工作前需要澄清用户最新请求才用同步提问；征求推送、发布等行动许可时完成独立工作后结束本轮，等待回答再执行。选择标准仅写在工具说明中，不改系统提示词，不替代工具权限弹窗或计划审批。Pi 直接注册同名工具并共用说明；Codex 保留原生提问入口。

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
   AgentStartupCleanupPendingError,
@@ -44,6 +45,7 @@ import {
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextSnapshot,
   type AcpContextWatermarkStore,
   type AcpVerificationRecovery,
   type AcpSession,
@@ -54,6 +56,21 @@ import {
 export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
 
 const ACP_PLUGIN_BINARY_PLACEHOLDER = 'plugin-provided';
+const MAX_CONTEXT_SNAPSHOTS = 512;
+
+interface RetainedContextSnapshot {
+  snapshot: AcpContextSnapshot;
+  mcpScope: string;
+}
+
+function retainContextEntry<T>(entries: Map<string, T>, key: string, entry: T): void {
+  entries.delete(key);
+  entries.set(key, entry);
+  if (entries.size > MAX_CONTEXT_SNAPSHOTS) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+}
 
 // eslint-disable-next-line no-control-regex
 const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
@@ -203,10 +220,17 @@ export class AcpAgent extends BaseAgent {
   readonly kind = 'acp' as const;
   readonly capabilities: Capabilities = NO_INIT;
   private readonly acpDeps: AcpAgentDeps;
+  private readonly contextSnapshots = new Map<string, RetainedContextSnapshot>();
+  private readonly pendingLegacyBriefings = new Map<string, symbol>();
 
   constructor(deps: AcpAgentDeps) {
     super({ ...deps, binaryPath: deps.binaryPath || ACP_PLUGIN_BINARY_PLACEHOLDER });
     this.acpDeps = deps;
+  }
+
+  override async dispose(): Promise<void> {
+    this.contextSnapshots.clear();
+    this.pendingLegacyBriefings.clear();
   }
 
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
@@ -384,27 +408,29 @@ export class AcpAgent extends BaseAgent {
     const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
+    const hostedBriefing = hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '';
+    const roleBriefing = application ? '' : opts.pluginEngineBriefing ?? '';
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+      hostedBriefing,
       companionBriefing,
       renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
-      application ? '' : opts.pluginEngineBriefing ?? '',
+      roleBriefing,
     ].filter((part) => part.trim()).join('\n\n');
-    const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
+    const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
         loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
       const body = [
-        hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+        hostedBriefing,
         companionBriefing,
         renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
       ].filter((part) => part.trim()).join('\n\n');
       return {
-        text: formatPluginEngineCompactionBriefing(body),
+        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
         skillCommandNames: freshSkillNames,
       };
     };
@@ -434,6 +460,52 @@ export class AcpAgent extends BaseAgent {
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : opts.userPrompt?.trim();
+    const contextSnapshot = !reviewMode && !application && !opts.botRuntimeProfile && opts.sessionId
+      ? (() => {
+        const sessionScope = [opts.sessionId, harnessKey, accountDir, Boolean(hosted), hosted?.guest];
+        const sessionKey = (nativeId: string) => JSON.stringify([...sessionScope, nativeId]);
+        const snapshotKey = (nativeId: string) => JSON.stringify([
+          ...sessionScope, nativeId, opts.workingDir, hosted?.workingDir,
+          memoryScopeKey, memoryEnabled, opts.makerMemoryProjectDir,
+        ]);
+        const resumeKey = opts.resumeSessionId ? snapshotKey(opts.resumeSessionId) : undefined;
+        const retained = resumeKey ? this.contextSnapshots.get(resumeKey) : undefined;
+        const legacyKey = opts.resumeSessionId ? sessionKey(opts.resumeSessionId) : undefined;
+        let pendingDelivery: symbol | undefined;
+        let mcpScope = '';
+        return {
+          read: async (acceptedMcpServers) => {
+            mcpScope = JSON.stringify([...new Set(acceptedMcpServers)].sort());
+            if (retained?.mcpScope === mcpScope) return retained.snapshot;
+            const [memory, currentCapabilities] = opts.resumeSessionId
+              ? await Promise.all([loadMemoryForBriefing(), loadCapabilitiesForBriefing()])
+              : [memoryContext, capabilities];
+            const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
+            const text = [
+              renderMemoryText(memory, acceptedMcpServers, names),
+              currentCapabilities ? renderPluginEngineCapabilityBriefing(currentCapabilities, acceptedMcpServers) : '',
+              personalSystemPrompt ?? '',
+            ].filter((part) => part.trim()).join('\n\n');
+            return { snapshotId: randomUUID(), text, skillCommandNames: names };
+          },
+          onApplied: (nativeId, snapshot) => {
+            retainContextEntry(this.contextSnapshots, snapshotKey(nativeId), { snapshot, mcpScope });
+            retainContextEntry(this.pendingLegacyBriefings, sessionKey(nativeId), Symbol());
+          },
+          legacyBriefingPending: () => {
+            if (!legacyKey) return false;
+            pendingDelivery = this.pendingLegacyBriefings.get(legacyKey);
+            if (!pendingDelivery) return false;
+            return true;
+          },
+          onLegacyBriefingSent: () => {
+            if (legacyKey && pendingDelivery && this.pendingLegacyBriefings.get(legacyKey) === pendingDelivery) {
+              this.pendingLegacyBriefings.delete(legacyKey);
+            }
+          },
+        } satisfies NonNullable<OpenAcpSessionOptions['contextSnapshot']>;
+      })()
+      : undefined;
     const open = async (): Promise<AcpSession> => {
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
@@ -478,6 +550,11 @@ export class AcpAgent extends BaseAgent {
             : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
           briefing,
+          ...(contextSnapshot ? {
+            contextSnapshot,
+            dynamicBriefing: [hostedBriefing, roleBriefing].filter((part) => part.trim()).join('\n\n'),
+            compactionDynamicBriefing: hostedBriefing,
+          } : {}),
           ...(refreshDurableBriefing ? { refreshDurableBriefing } : {}),
           ...(initialContextWatermark ? { initialContextWatermark } : {}),
           ...(watermarkStore

@@ -165,6 +165,7 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
     admit: {
       'trusted-app-renderer'() {},
       'trusted-main-shell-renderer'() { assert.fail('Memory settings must not require the main shell'); },
+      'trusted-main-window-main-frame'() { assert.fail('Memory settings must not require the main window frame'); },
     },
   });
   registerDesktopMemoryBootstrap(ipcMain, { hostClientMode: true, getMakerIfReady: () => null });

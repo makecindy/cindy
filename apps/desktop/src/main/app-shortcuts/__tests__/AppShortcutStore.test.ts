@@ -78,6 +78,35 @@ describe('AppShortcutStore', () => {
     expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toEqual({ version: 1, overrides: { 'save-file': null }, future: true });
   });
 
+  it.each([
+    { format: 'bare', file: { 'toggle-sidebar': null, future: true }, migrate: false },
+    { format: 'migrated legacy', file: { 'toggle-sidebar': null, future: true }, migrate: true },
+    { format: 'versioned', file: { version: 1, overrides: { 'toggle-sidebar': null }, future: true }, migrate: false },
+  ])('keeps an empty versioned map after clearing a $format file', async ({ file, migrate }) => {
+    const store = makeStore('darwin');
+    fs.writeFileSync(filePath(), JSON.stringify(file));
+    if (migrate) {
+      expect(await store.portableSettings().applyPatch(() => ({ 'save-file': null }))).toBe(true);
+      expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ version: 1, 'toggle-sidebar': null });
+    }
+    const before = store.inspectHost();
+    if (before.status !== 'ready') throw new Error('fixture');
+    expect(before.value.overrides).toEqual(migrate ? { 'toggle-sidebar': null, 'save-file': null } : { 'toggle-sidebar': null });
+
+    const saved = await store.commitHost({}, ['toggle-sidebar', 'save-file'], { expectedRevision: before.revision });
+
+    expect(saved.value.overrides).toEqual({});
+    const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
+    expect(onDisk).toMatchObject({ version: 1, future: true });
+    expect(onDisk.overrides).toEqual({});
+    const reopened = makeStore('darwin');
+    expect(reopened.inspectHost()).toMatchObject({ status: 'ready', value: { overrides: {} } });
+    expect(reopened.getOverrides()).toEqual({});
+    expect(reopened.getEffectiveCombos('toggle-sidebar')).toEqual([
+      expect.objectContaining({ code: 'KeyB', meta: true }),
+    ]);
+  });
+
   it('returns registry defaults when no overrides exist', () => {
     const store = makeStore('darwin');
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
