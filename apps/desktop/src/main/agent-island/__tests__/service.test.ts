@@ -8805,4 +8805,73 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['new-pinned-child']);
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
+
+  it('keeps brand-new task-created local tasks visible on the island when awaiting permission or errored under hideTaskCreated', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const readSessionSidebarFacts = vi.fn(async () => ({
+      source: 'desktop',
+      title: 'Child task',
+      pinnedAt: null,
+      hasCreatedBySession: true,
+      workingDir: '/repo',
+      projectDir: '/repo',
+      companionRole: null,
+    }));
+
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      readSessionSidebarFacts,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound: () => true,
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    service.setSidebarVisibility({
+      hiddenSessionIds: [],
+      knownSessionIds: [],
+      fallbackRules: { hideAutomations: false, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+    });
+
+    service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-err', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-done', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    handleInteractionRequestForTest(service, { sessionId: 'child-perm', agentKind: 'codex' }, {
+      requestId: 'req-perm-1',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf tmp' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-err', agentKind: 'codex' }, {
+      type: 'error',
+      source: 'codex',
+      data: { message: 'model unavailable' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-done', agentKind: 'codex' }, doneEvent());
+
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId).sort()).toEqual([
+      'child-err',
+      'child-perm',
+    ]);
+    expect(service.getTaskOverview().map((s) => s.sessionId).sort()).toEqual([
+      'child-err',
+      'child-perm',
+    ]);
+  }, 20_000);
 });

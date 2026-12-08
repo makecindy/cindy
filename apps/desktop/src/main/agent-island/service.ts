@@ -19,6 +19,8 @@ import {
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import {
+  isSessionRightStatusWaitingOrError,
+  resolveSessionRightStatus,
   type SessionActivitySnapshot,
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
@@ -1252,6 +1254,13 @@ export class AgentIslandService {
     if (inflightSilencedRunId && preDoneRunningActivity) {
       this.silencedRelayHolds.hold(hydrated.sessionId, inflightSilencedRunId, preDoneRunningActivity);
     }
+    if (isTerminalAgentErrorEvent(event)) {
+      setAgentIslandSessionSidebarHidden(
+        this.state,
+        hydrated.sessionId,
+        this.isLocalSessionSidebarHidden(hydrated.sessionId, { phase: 'error', attention: true }),
+      );
+    }
     const changed = applyAgentIslandEvent(this.state, hydrated, event, now, {
       suppressCompletionAttention,
       preserveCompletionAttention,
@@ -1462,7 +1471,7 @@ export class AgentIslandService {
     setAgentIslandSessionSidebarHidden(
       this.state,
       hydrated.sessionId,
-      this.isLocalSessionSidebarHidden(hydrated.sessionId),
+      this.isLocalSessionSidebarHidden(hydrated.sessionId, { phase: 'needs-interaction', attention: true }),
     );
     this.silencedRelayHolds.release(hydrated.sessionId);
     applyAgentIslandInteractionRequest(this.state, hydrated, request, Date.now());
@@ -1497,7 +1506,7 @@ export class AgentIslandService {
     setAgentIslandSessionSidebarHidden(
       this.state,
       hydrated.sessionId,
-      this.isLocalSessionSidebarHidden(hydrated.sessionId),
+      this.isLocalSessionSidebarHidden(hydrated.sessionId, { phase: 'needs-interaction', attention: true }),
     );
     this.silencedRelayHolds.release(hydrated.sessionId);
     applyAgentIslandInteractionRequest(
@@ -2293,18 +2302,36 @@ export class AgentIslandService {
     return Boolean(rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideTeammates));
   }
 
-  private isLocalSessionSidebarHidden(sessionId: string): boolean {
+  private isLocalSessionSidebarHidden(
+    sessionId: string,
+    activityOverride?: Pick<SessionActivitySnapshot, 'phase' | 'attention'> | null,
+  ): boolean {
     const visibility = this.sidebarVisibility;
     if (!visibility) return false;
     if (visibility.hiddenSessionIds.has(sessionId)) return true;
     if (visibility.knownSessionIds.has(sessionId)) return false;
     if (!this.hasActiveSidebarFallbackRules()) return false;
+    const activity = activityOverride !== undefined
+      ? activityOverride
+      : (readSessionActivityFlags(this.state, [sessionId]).get(sessionId) ?? null);
     const facts = this.sidebarFacts.get(sessionId);
     if (facts) {
-      return isLocalSessionHiddenByFallbackRules(facts, visibility.fallbackRules);
+      return isLocalSessionHiddenByFallbackRules(facts, visibility.fallbackRules, activity);
     }
     this.ensureSidebarFacts(sessionId);
-    if (this.sidebarFactsLoading.has(sessionId)) return true;
+    if (this.sidebarFactsLoading.has(sessionId)) {
+      const rules = visibility.fallbackRules;
+      if (
+        !rules.hideAutomations
+        && !rules.hideIm
+        && !rules.hideTeammates
+        && activity
+        && isSessionRightStatusWaitingOrError(resolveSessionRightStatus(activity))
+      ) {
+        return false;
+      }
+      return true;
+    }
     const cached = this.metadataCache.get(sessionId);
     if (!cached) return false;
     return isLocalSessionHiddenByFallbackRules(
@@ -2318,6 +2345,7 @@ export class AgentIslandService {
         companionRole: cached.companion?.groupId ? 'group' : (cached.companion ? 'canonical' : null),
       },
       visibility.fallbackRules,
+      activity,
     );
   }
 

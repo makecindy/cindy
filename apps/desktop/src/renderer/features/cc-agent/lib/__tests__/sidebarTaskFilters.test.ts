@@ -24,8 +24,10 @@ import {
   collectSidebarHiddenSessionIds,
   filterSidebarTasks,
   isSessionHiddenBySidebarRules,
+  type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
 } from '../sidebarTaskFilters';
+import { sessionRowKey } from '../../sidebar/sessionRowKey';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   return {
@@ -400,6 +402,134 @@ describe('isSessionHiddenBySidebarRules', () => {
       expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(false);
       expect(isSessionHiddenBySidebarRules(remoteFollowUp, ctx)).toBe(false);
       expect(isSessionHiddenBySidebarRules(scheduled, ctx)).toBe(true);
+    }
+  });
+
+  it('keeps task-created sessions visible when awaiting user action or errored under hideTaskCreated in tasks and inbox modes', () => {
+    const childOrigin = { kind: 'session' as const, sessionId: 'parent', title: 'Parent' };
+    const localPermission = makeSession({ id: 'child-perm', createdBySession: childOrigin });
+    const localQuestion = makeSession({ id: 'child-question', createdBySession: childOrigin });
+    const localError = makeSession({ id: 'child-error', createdBySession: childOrigin });
+    const localUrgent = makeSession({ id: 'child-urgent', createdBySession: childOrigin });
+    const localInterrupted = makeSession({
+      id: 'child-interrupted',
+      createdBySession: childOrigin,
+      activeTurnStartedAt: 5_000,
+      interruptedTurnStartedAt: 5_000,
+      lastTurnEndedAt: 4_000,
+    });
+    const localRunning = makeSession({ id: 'child-running', createdBySession: childOrigin });
+    const localDone = makeSession({ id: 'child-done', createdBySession: childOrigin });
+    const localStaleError = makeSession({ id: 'child-stale-error', createdBySession: childOrigin });
+    const localIdle = makeSession({ id: 'child-idle', createdBySession: childOrigin });
+    const remoteAwaiting = makeSession({
+      id: 'remote-child-awaiting',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteWaitingRow = makeSession({
+      id: 'remote-child-waiting-row',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteError = makeSession({
+      id: 'remote-child-error',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteDone = makeSession({
+      id: 'remote-child-done',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const autoAwaiting = makeSession({ id: 'auto-awaiting', source: 'scheduler' });
+    const imError = makeSession({ id: 'im-error', source: 'feishu' });
+
+    const remoteActivityMap = new Map([
+      ['remote-child-awaiting', { phase: 'needs-interaction' as const, interactionKind: 'permission', attention: true }],
+      ['remote-child-error', { phase: 'error' as const, attention: true }],
+      ['remote-child-done', { phase: 'completed' as const, attention: true }],
+    ]);
+    const attention: SidebarTaskAttentionSignals = {
+      attentionKinds: new Map([
+        ['child-question', 'awaiting'],
+        ['child-done', 'done'],
+        ['auto-awaiting', 'awaiting'],
+        ['im-error', 'error'],
+      ]),
+      urgentSessionIds: new Set(['child-urgent']),
+      notifications: new Set(['child-done']),
+      runningSessionIds: new Set(['child-running']),
+      localActivities: new Map([
+        ['child-perm', { phase: 'needs-interaction', interactionKind: 'permission', attention: true }],
+        ['child-error', { phase: 'error', attention: true }],
+        ['child-running', { phase: 'running', attention: false }],
+        ['child-done', { phase: 'completed', attention: true }],
+        ['child-stale-error', { phase: 'error', attention: false }],
+      ]),
+      remoteActivities: (sessionId) => remoteActivityMap.get(sessionId),
+      remoteWaitingRows: new Set([sessionRowKey(remoteWaitingRow)]),
+    };
+
+    const allSessions = [
+      localPermission,
+      localQuestion,
+      localError,
+      localUrgent,
+      localInterrupted,
+      localRunning,
+      localDone,
+      localStaleError,
+      localIdle,
+      remoteAwaiting,
+      remoteWaitingRow,
+      remoteError,
+      remoteDone,
+      autoAwaiting,
+      imError,
+    ];
+
+    const kept = filterSidebarTasks(
+      allSessions,
+      { hideAutomations: true, hideIm: true, hideTaskCreated: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+      now,
+      attention,
+    );
+    expect(kept.map((s) => s.id)).toEqual([
+      'child-perm',
+      'child-question',
+      'child-error',
+      'child-urgent',
+      'child-interrupted',
+      'remote-child-awaiting',
+      'remote-child-waiting-row',
+      'remote-child-error',
+    ]);
+
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const hidden = collectSidebarHiddenSessionIds(
+        allSessions,
+        baseContext({
+          rules: {
+            ...baseContext().rules,
+            mode,
+            hideAutomations: true,
+            hideIm: true,
+            hideTaskCreated: true,
+          },
+          attention,
+        }),
+      );
+      expect([...hidden].sort()).toEqual([
+        'auto-awaiting',
+        'child-done',
+        'child-idle',
+        'child-running',
+        'child-stale-error',
+        'im-error',
+        'remote-child-done',
+      ]);
     }
   });
 

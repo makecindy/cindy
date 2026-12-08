@@ -462,4 +462,77 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       },
     });
   });
+
+  it('does not mark awaiting or errored task-created sessions as sidebarHidden on island sync', () => {
+    const childOrigin = { kind: 'session' as const, sessionId: 'parent', title: 'Parent' };
+    const remotePerm = remoteSession('r-child-perm', 'device-a', { createdBySession: childOrigin });
+    const remoteErr = remoteSession('r-child-err', 'device-a', { createdBySession: childOrigin });
+    const remoteDone = remoteSession('r-child-done', 'device-a', { createdBySession: childOrigin });
+    const remoteRunning = remoteSession('r-child-running', 'device-a', { createdBySession: childOrigin });
+    const remoteActMap = new Map<string, RemoteSessionActivity>([
+      ['r-child-perm', { sessionId: 'r-child-perm', phase: 'needs-interaction', interactionKind: 'permission', compactDetail: 'Approve', attention: true }],
+      ['r-child-err', { sessionId: 'r-child-err', phase: 'error', compactDetail: 'Failed', attention: true }],
+      ['r-child-done', { sessionId: 'r-child-done', phase: 'completed', compactDetail: 'Done', attention: true }],
+      ['r-child-running', { sessionId: 'r-child-running', phase: 'running', compactDetail: 'Working', attention: false }],
+    ]);
+
+    const context: SidebarVisibilityContext = {
+      rules: {
+        mode: 'tasks',
+        hideAutomations: false,
+        hideIm: false,
+        hideTaskCreated: true,
+        creators: 'all',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      hiddenProjectKeys: new Set(),
+      pinnedProjectKeys: new Set(),
+      taskCreatorIndex: new Map(),
+      localPlatform: 'darwin',
+      now: 2_000,
+      attention: {
+        localActivities: new Map([
+          ['l-child-perm', { phase: 'needs-interaction', interactionKind: 'permission', attention: true }],
+          ['l-child-err', { phase: 'error', attention: true }],
+        ]),
+        remoteActivities: (id) => remoteActMap.get(id),
+      },
+    };
+
+    const isHidden = createSidebarVisibilityMatcher(context);
+    const inputs = buildAgentIslandRemoteSessionInputs(
+      [remotePerm, remoteErr, remoteDone, remoteRunning],
+      MACHINE_ALL,
+      (id) => remoteActMap.get(id),
+      [],
+      isHidden,
+    );
+    const parsed = parseAgentIslandRemoteSessions(inputs);
+    expect(parsed?.find((item) => item.sessionId === 'r-child-perm')?.sidebarHidden).toBeUndefined();
+    expect(parsed?.find((item) => item.sessionId === 'r-child-err')?.sidebarHidden).toBeUndefined();
+    expect(parsed?.find((item) => item.sessionId === 'r-child-done')?.sidebarHidden).toBe(true);
+    expect(parsed?.find((item) => item.sessionId === 'r-child-running')?.sidebarHidden).toBe(true);
+
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, parsed!, 2_000);
+    expect(buildAgentIslandDisplayState(state, 2_000).sessions.map((s) => s.sessionId).sort()).toEqual([
+      'r-child-err',
+      'r-child-perm',
+      'r-child-running',
+    ]);
+
+    const localVisibility = buildAgentIslandSidebarVisibilityInput(
+      [
+        { id: 'l-child-perm', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-done', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+      ],
+      context,
+      { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+    );
+    expect(localVisibility.hiddenSessionIds).toEqual(['l-child-done']);
+    expect(localVisibility.knownSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done']);
+  });
 });

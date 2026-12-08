@@ -26,6 +26,8 @@ import {
   subscribeSidebarFilterChanges,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { projectKeyFromPinnedEntryId } from '@/features/cc-agent/lib/pinnedSidebarOrder';
+import { useSessionAttentionKindsWithOrcaLeads } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
+import { useRemoteSidebarWaitingRows } from '@/features/cc-agent/lib/sidebarPriorityContext';
 import {
   createSidebarVisibilityMatcher,
   type SidebarVisibilityContext,
@@ -34,6 +36,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { useActionableAgentIslandActivities } from '@/state/agentIslandActivity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -209,6 +212,9 @@ export function useAgentIslandRemoteSessionsSync(): void {
   const taskCreatorIndex = useTaskCreatorIndex();
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
+  const actionableLocalActivities = useActionableAgentIslandActivities();
+  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const remoteWaitingRows = useRemoteSidebarWaitingRows();
   const [snoozeTick, setSnoozeTick] = useState(0);
 
   useEffect(() => {
@@ -250,6 +256,12 @@ export function useAgentIslandRemoteSessionsSync(): void {
       teammatesElsewhere,
       localPlatform,
       now: Date.now(),
+      attention: {
+        attentionKinds,
+        localActivities: actionableLocalActivities,
+        remoteActivities: getRemoteSessionActivity,
+        remoteWaitingRows,
+      },
     };
   }, [
     filterRevision,
@@ -261,6 +273,9 @@ export function useAgentIslandRemoteSessionsSync(): void {
     pinnedProjectKeys,
     taskCreatorIndex,
     teammatesElsewhere,
+    attentionKinds,
+    actionableLocalActivities,
+    remoteWaitingRows,
   ]);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);
