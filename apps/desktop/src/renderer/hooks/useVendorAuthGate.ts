@@ -260,13 +260,13 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const statusStale =
           statusRes.status === 'fulfilled' &&
           readProviderMetadataContinuity(statusRes.value)?.stale === true;
-        const statusOfflineOrStale =
+        const statusErrorCode = statusRes.status === 'rejected' ? extractIpcError(statusRes.reason)?.code : undefined;
+        const statusAllowsStandby =
           selectedShare &&
           (statusStale ||
-            (statusRes.status === 'rejected' &&
-              !statusUnsupported &&
-              extractIpcError(statusRes.reason)?.code !== 'REMOTE_AGENT_SHARE_UNAVAILABLE' &&
-              shareUnavailableErrorKey(statusRes.reason) !== null));
+            (!statusUnsupported && statusErrorCode !== undefined &&
+              statusErrorCode !== 'REMOTE_AGENT_SHARE_UNAVAILABLE' &&
+              (statusErrorCode === 'DEVICE_LINK_BUSY' || SHARE_UNAVAILABLE_ERROR_CODES.has(statusErrorCode))));
         const statusFailedOrStale =
           selectedShare &&
           ((statusRes.status === 'rejected' && !statusUnsupported) || statusStale);
@@ -278,7 +278,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           : null;
         const mayBeContinuitySnapshot = providersRes.status === 'fulfilled'
           && readProviderMetadataContinuity(providersRes.value) !== undefined;
-        if (!earlyDefinitiveKey && statusOfflineOrStale && (cachedSourceReady || mayBeContinuitySnapshot)) {
+        if (!earlyDefinitiveKey && statusAllowsStandby && (cachedSourceReady || mayBeContinuitySnapshot)) {
           const [liveProvidersRes] = await Promise.allSettled([
             invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])
               .catch((error: unknown) => {
@@ -299,7 +299,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           providersRes.status === 'fulfilled' &&
           readProviderMetadataContinuity(providersRes.value)?.stale === true;
         const providersFreshStandbyReady =
-          statusOfflineOrStale &&
+          statusAllowsStandby &&
           !providersFromCache &&
           providerProbe.status === 'ready' &&
           providerProbe.sourceReady &&

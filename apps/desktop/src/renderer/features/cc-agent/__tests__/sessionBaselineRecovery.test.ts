@@ -495,14 +495,21 @@ it('blocks a share with stale continuity status when the host is offline without
   }));
 });
 
-it.each([[false, true], [true, true], [false, false], [true, false]] as const)(
-  'allows sending via a live standby catalog despite owner offline (cached=%s, renderer standby=%s)', async (useCache, standbyOnline) => {
+it.each([
+  [false, true, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, true, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [false, false, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, false, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [false, true, 'DEVICE_LINK_BUSY'],
+  [true, true, 'DEVICE_LINK_BUSY'],
+] as const)(
+  'allows sending via a live standby catalog (cached=%s, renderer standby=%s, owner error=%s)', async (useCache, standbyOnline, statusCode) => {
   receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: standbyOnline, hostDeviceOnline: false, standbyOnline });
   const standbyProviders = { providers: [{ id: 'shared', name: 'Shared', connected: true,
     agents: ['pi'], routing: {}, models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
   if (useCache) cachedProviders.mockReturnValue(standbyProviders);
   const invoke = vi.fn(async (_device: string, channel: string) => {
-    if (channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+    if (channel === 'maker:agent:status') throw new Error(`[${statusCode}] owner status unavailable`);
     return standbyProviders;
   });
   vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
@@ -536,14 +543,18 @@ it.each([
   }));
 });
 
-it.each([false, true])('checks the live standby behind a recently cached owner catalog (routed=%s)', async routed => {
+it.each([
+  [false, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, 'DEVICE_LINK_DEVICE_OFFLINE'],
+  [true, 'DEVICE_LINK_BUSY'],
+] as const)('checks the live standby behind a recently cached owner catalog (routed=%s, owner error=%s)', async (routed, statusCode) => {
   const share = 'share:selected';
   const deviceId = routed ? modelCatalogKey(share, 'controlled')! : share;
   const providers = [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: {},
     models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }];
   const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
     const request = routed ? args[0] as { channel: string; args: unknown[] } : { channel, args };
-    if (request.channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+    if (request.channel === 'maker:agent:status') throw new Error(`[${statusCode}] owner status unavailable`);
     if (request.args.length === 0) return { providers, providerContinuity: { stale: false, remainingMs: 60_000 } };
     expect(request.args).toEqual([{ liveShareCatalog: true }]);
     return { providers };
@@ -588,10 +599,13 @@ it.each(['standby', 'remembered owner', 'denied'])(
   },
 );
 
-it('does not mistake a fresh-window host snapshot for an online standby catalog', async () => {
+it.each([
+  ['DEVICE_LINK_DEVICE_OFFLINE', 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'],
+  ['DEVICE_LINK_BUSY', 'logic.confirm.remoteModelUnavailableDescription'],
+] as const)('does not mistake a fresh-window host snapshot for a live standby (%s)', async (statusCode, description) => {
   receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: true, hostDeviceOnline: false, standbyOnline: true });
   const invoke = vi.fn(async (_device: string, channel: string) => {
-    if (channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+    if (channel === 'maker:agent:status') throw new Error(`[${statusCode}] owner status unavailable`);
     return { providers: [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }],
       providerContinuity: { stale: false, remainingMs: 12_000 } };
   });
@@ -601,7 +615,7 @@ it('does not mistake a fresh-window host snapshot for an online standby catalog'
   await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
     .resolves.toBe(false);
   expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    description,
   }));
 });
 
