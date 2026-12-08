@@ -36,6 +36,8 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
+import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
 import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -2110,6 +2112,47 @@ test('updateText and move modify pending queue entries', async () => {
 
   const proj2 = await h.queue.move('task-6', 'b', 2);
   assert.deepEqual(proj2.pendingQueue.map((item) => item.clientId), ['c', 'b']);
+});
+
+test('SSH text policy accepts ordinary prose and excludes session links from message content', () => {
+  assert.doesNotThrow(() => assertSshPlainContent({ text: 'Read the product guide at https://example.test/guide' }));
+  const sessionLink = 'cindy://session/example';
+  assert.throws(() => assertSshPlainContent({ text: sessionLink }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.throws(() => assertSshPlainContent({ text: 'Plain text', persistedContent: JSON.stringify({ text: sessionLink }) }),
+    { code: 'UNSUPPORTED_CAPABILITY' });
+});
+
+test('SSH text policy rejects references recognized by the queued attachment reader', () => {
+  const text = 'Draft';
+  assert.doesNotThrow(() => assertSshPlainContent({ text, persistedContent: JSON.stringify({ text, images: [], files: [] }) }));
+  const fixtures = [
+    { images: [{ url: 'fixture-image' }], files: [] },
+    { images: [], files: [{ path: 'fixture-file' }] },
+    { images: [{ url: 'fixture-image' }], files: [{ path: 'fixture-file' }] },
+  ];
+  for (const attachments of fixtures) {
+    const input = { text, persistedContent: JSON.stringify({ text, ...attachments }) };
+    assert.equal(collectQueuedAttachmentRefs(input).size, attachments.images.length + attachments.files.length);
+    assert.throws(() => assertSshPlainContent(input), { code: 'UNSUPPORTED_CAPABILITY' });
+  }
+});
+
+test('local text edits reuse the queued route without reading the session store', async t => {
+  const sessionId = 'local-text-edit';
+  let reads = 0;
+  const harness = createHarness({
+    readSession: async id => {
+      reads++;
+      return { id, status: 'active', agentKind: 'claude-code', workingDir: '/tmp', model: 'stored-model' };
+    },
+  });
+  t.after(() => harness.queue.dispose());
+  harness.queue.orcaCoordinator().setExecutionPaused(sessionId, true);
+  await harness.queue.enqueue(sessionId, { clientId: 'queued', text: 'Original draft' });
+  const readsBeforeEdit = reads;
+  const saved = await harness.queue.updateText(sessionId, 'queued', 'Edited draft', { sessionRefDevices: { example: 'desktop' } });
+  assert.equal(saved.pendingQueue[0].text, 'Edited draft');
+  assert.equal(reads, readsBeforeEdit);
 });
 
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {

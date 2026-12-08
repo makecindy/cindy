@@ -16,12 +16,12 @@ export function companionInstallationId(): string {
   return created;
 }
 
-export function companionShadowStore() {
+export function companionShadowStore(repair = true) {
   const file = () => ownerScopedUserDataPath('companion-cloud', 'shadowed.json');
   return {
     read(): string[] {
       try {
-        const value = JSON.parse(readAtomicFileSync(file()) ?? '[]');
+        const value = JSON.parse(readAtomicFileSync(file(), { repair }) ?? '[]');
         return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
       } catch { return []; }
     },
@@ -79,8 +79,10 @@ export function createCompanionCloudState(options: {
   current?: () => boolean;
   log?: CompanionLog;
   io?: CompanionCloudStateIo;
+  repairOnRead?: boolean;
 }) {
-  const io = options.io ?? defaultIo;
+  const io = options.io ?? (options.repairOnRead === false
+    ? { ...defaultIo, read: (filePath: string) => readAtomicFileSync(filePath, { repair: false }) } : defaultIo);
   let data: z.infer<typeof file> | undefined;
   const load = () => {
     if (data) return data;

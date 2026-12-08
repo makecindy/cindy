@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   reveal: vi.fn(async () => ({ success: true })),
   download: vi.fn(async () => undefined),
   saveAttachment: vi.fn(async () => undefined),
+  shouldOpenTextLightbox: vi.fn(),
   context: {
     sessionId: undefined as string | undefined,
     workingDir: '/repo',
@@ -22,13 +23,18 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.success, error: mocks.error } }));
-vi.mock('@/lib/chatAttachmentSave', () => ({
-  isSafetyDowngradedAttachment: () => true,
+vi.mock('@/lib/chatAttachmentSave', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/chatAttachmentSave')>()),
   saveChatAttachmentWithToasts: mocks.saveAttachment,
 }));
-vi.mock('@/lib/filePreview', () => ({ shouldOpenTextLightboxForOrigin: vi.fn() }));
+vi.mock('@/lib/filePreview', () => ({
+  shouldOpenTextLightboxForOrigin: mocks.shouldOpenTextLightbox,
+}));
 vi.mock('@/components/chat/ChatSessionFileContext', () => ({
   useChatSessionFile: () => mocks.context,
 }));
@@ -158,6 +164,28 @@ describe('file chip Copy Location action', () => {
     fireEvent.keyDown(row, { key, shiftKey: key === 'F10' });
     fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' });
     await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it('saves a clicked safety-downgraded attachment at its current path without opening it', async () => {
+    const file = { name: 'installer.exe', path: '/repo/evicted.bin' };
+    const resolvePath = vi.fn(async () => '/repo/restaged.bin');
+    const onOpenTextPreview = vi.fn();
+    render(<UserAttachmentChip file={file} resolvePath={resolvePath} onOpenTextPreview={onOpenTextPreview} />);
+    const attachment = screen.getByRole('button', { name: 'chat.userMessage.saveAttachmentAs' });
+    expect(attachment.querySelector('svg.lucide-download')).not.toBeNull();
+    expect(resolvePath).not.toHaveBeenCalled();
+
+    fireEvent.click(attachment);
+
+    await waitFor(() => expect(mocks.saveAttachment).toHaveBeenCalledWith(mocks.context, {
+      ...file,
+      path: '/repo/restaged.bin',
+    }));
+    expect(resolvePath).toHaveBeenCalledTimes(1);
+    expect(mocks.saveAttachment).toHaveBeenCalledTimes(1);
+    expect(mocks.shouldOpenTextLightbox).not.toHaveBeenCalled();
+    expect(onOpenTextPreview).not.toHaveBeenCalled();
+    expect(mocks.openPath).not.toHaveBeenCalled();
   });
 
   it.each(['escape', 'save'])('restores attachment focus when the save-only menu closes via %s', async (action) => {
