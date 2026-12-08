@@ -1,6 +1,7 @@
 import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 
 import {
+  UPSTREAM_SERVER_ERROR_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
@@ -422,6 +423,7 @@ export interface CodexTranslateContext {
   log: TranslatorLog;
   background?: boolean;
   approvalDenialReason?: string;
+  observedUpstreamServerError?: boolean;
   previousCompactionModelRejection?: CodexDownshiftModelRejection;
   onSamplingAttemptFailed?: () => void;
   onCapacityRetry?: (info: { errorStatus?: number; turnId?: string }) => void;
@@ -795,8 +797,15 @@ export function isCodexModelUnavailableError(
 export function classifyCodexError(
   error: CodexErrorInput | null | undefined,
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
+  observedUpstreamServerError = false,
 ): ClassifiedCodexError {
   const errorInfoTag = codexErrorInfoTag(error?.codexErrorInfo);
+  if (observedUpstreamServerError && (!errorInfoTag || errorInfoTag === 'other')
+    && !error?.additionalDetails && error?.message === 'stream disconnected before completion: The response stream failed before completion.') {
+    const message = 'The upstream model service returned a server error.';
+    const reason = UPSTREAM_SERVER_ERROR_REASON;
+    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason } };
+  }
   const accountDenial = codexAccountAccessDenial(error);
   if (accountDenial) {
     const message = JSON.stringify({ error: { code: 'ACCOUNT_SHARING_ACCESS_DENIED', message: accountDenial.message } });
@@ -904,7 +913,7 @@ export function translateErrorNotification(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection);
+  const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection, !params.willRetry && ctx.observedUpstreamServerError);
   const safeMessage = classified.message;
   const errorStatus = classified.errorStatus;
   const isCapacityError = classified.isCapacityError;

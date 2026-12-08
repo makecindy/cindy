@@ -2754,6 +2754,20 @@ describe('withReplaySourceNotes', () => {
     expect(typeof withNote).toBe('object');
   });
 
+  it('rebuilds the voice dictation input note after the client note, only for dictated rows', () => {
+    const dictated = withReplaySourceNotes('帮我查下天气', {
+      voiceDictation: true,
+      sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
+    });
+    const text = (dictated as { content: string }).content;
+    expect(text.startsWith('[客户端说明]')).toBe(true);
+    expect(text.endsWith('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+      + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+      + '不必指出转写错误，关键内容拿不准时再向用户确认。\n\n帮我查下天气')).toBe(true);
+    const typed = '手打的';
+    expect(withReplaySourceNotes(typed, { voiceDictation: 'yes' })).toBe(typed);
+  });
+
   it('rebuilds the live reply hint with the same session capability on replay', () => {
     const replayed = withReplaySourceNotes('reply body', {
       origin: { kind: 'session', senderSessionId: 'studio::source', senderSessionTitle: 'Source' },

@@ -81,8 +81,8 @@ export const appShortcutSettings = defineSettings(Object.fromEntries(
     descriptionKey: definition.descriptionKey,
     aliases: definition.id === 'region-screenshot' ? ['screen capture'] : undefined,
     sectionKey: 'settings.tabs.shortcuts',
-    isVisible: ({ platform, linuxX11 }: SettingsSearchContext) =>
-      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11),
+    isVisible: ({ platform, linuxX11, osRelease }: SettingsSearchContext) =>
+      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11, osRelease),
   }]),
 ));
 

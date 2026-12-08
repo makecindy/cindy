@@ -145,6 +145,7 @@ export interface PiSubagentTaskStatus {
   status: PiSubagentRunState;
   model?: string;
   thinking?: string;
+  observedThinking?: string;
   toolUses?: number;
   usage?: {
     input?: number;

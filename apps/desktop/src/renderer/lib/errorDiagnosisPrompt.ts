@@ -6,6 +6,7 @@ import {
   getDraft,
   plainTextToTiptapDoc,
   saveDraft,
+  clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
@@ -41,6 +42,7 @@ export function prefillErrorDiagnosisDraft(prompt: string): void {
     });
     return;
   }
+  clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
   saveDraft(NEW_MAKER_DRAFT_KEY, { text: added, attachments: [] });
   resetDraftWorkspaceTargets();
 }

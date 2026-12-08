@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isAwayGuardManualSupportedPlatform } from '../../../shared/awayGuard';
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 import { DEFAULT_MENUBAR_SETTINGS, isMenubarSupportedPlatform } from '../../../shared/menubarQuota';
 import { parseHelperMessage } from '../MacMenubarNativeHost';
 import { normalizeMenubarSettings, sanitizeMenubarSettingsPatch } from '../settingsStore';
@@ -64,13 +64,13 @@ describe('isMenubarSupportedPlatform', () => {
   });
 });
 
-describe('isAwayGuardManualSupportedPlatform', () => {
+describe('isAwayGuardSupportedPlatform', () => {
   it('requires macOS 14 (Darwin 23) or later', () => {
-    expect(isAwayGuardManualSupportedPlatform('darwin', '23.0.0')).toBe(true);
-    expect(isAwayGuardManualSupportedPlatform('darwin', '24.3.0')).toBe(true);
-    expect(isAwayGuardManualSupportedPlatform('darwin', '22.6.0')).toBe(false);
-    expect(isAwayGuardManualSupportedPlatform('win32', '10.0.26100')).toBe(false);
-    expect(isAwayGuardManualSupportedPlatform('linux', '6.8.0')).toBe(false);
-    expect(isAwayGuardManualSupportedPlatform(undefined, undefined)).toBe(false);
+    expect(isAwayGuardSupportedPlatform('darwin', '23.0.0')).toBe(true);
+    expect(isAwayGuardSupportedPlatform('darwin', '24.3.0')).toBe(true);
+    expect(isAwayGuardSupportedPlatform('darwin', '22.6.0')).toBe(false);
+    expect(isAwayGuardSupportedPlatform('win32', '10.0.26100')).toBe(false);
+    expect(isAwayGuardSupportedPlatform('linux', '6.8.0')).toBe(false);
+    expect(isAwayGuardSupportedPlatform(undefined, undefined)).toBe(false);
   });
 });

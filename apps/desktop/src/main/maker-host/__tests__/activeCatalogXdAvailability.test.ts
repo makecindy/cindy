@@ -328,15 +328,15 @@ describe('XD 网关权威模型清单重建', () => {
   });
 
   it.each([
-    ['moonshotai/kimi-k3', 'max'],
-    ['bytedance-seed/seed-2.1-pro', 'minimal'],
-    ['qwen/qwen3.8-max', 'xhigh'],
-    ['z-ai/glm-5.3-flash', 'max'],
-    ['deepseek/deepseek-v4-flash-vision-exp', 'high'],
-    ['tencent/hy4-preview', 'high'],
+    ['moonshotai/kimi-k3', 'max', 'medium'],
+    ['bytedance-seed/seed-2.1-pro', 'minimal', 'medium'],
+    ['qwen/qwen3.8-max', 'xhigh', 'medium'],
+    ['z-ai/glm-5.3-flash', 'max', 'medium'],
+    ['deepseek/deepseek-v4-flash-vision-exp', 'high', 'medium'],
+    ['tencent/hy4-preview', 'medium', 'high'],
   ] as const)(
     '常用模型 %s 的三个 Harness 继承公共默认，保留 Gateway 窗口和能力',
-    (id, oldDefault) => {
+    (id, oldDefault, catalogDefault) => {
       setActiveCatalog(BUNDLED_CATALOG);
       setXdGatewayModels([
         {
@@ -351,7 +351,7 @@ describe('XD 网关权威模型清单重建', () => {
       ]);
       for (const agent of ['claude-code', 'codex', 'pi'] as const) {
         expect(xdModels(agent)[0]).toMatchObject({
-          defaultEffort: 'medium',
+          defaultEffort: catalogDefault,
           efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
           contextWindow: 987654,
         });

@@ -6,7 +6,12 @@ import { captureReplyIdentity } from './reply-scope.js';
 
 export type HostAuxiliaryModelsAssemblyPorts = MakerAuxiliaryModelsDeps['auxiliaryModels'];
 
-export const makerAuxiliaryModelsFamily: HostFamilyAssembly = {
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts; }
+}
+
+export const makerAuxiliaryModelsFamily = {
+  ports: { auxiliaryModels: 'lazy' },
   family: 'maker-auxiliary-models',
   resultFields: MAKER_AUXILIARY_MODELS_RESULT_FIELDS,
   bind: ctx => makerAuxiliaryModelsIpcBindings({ auxiliaryModels: ctx.auxiliaryModels }),
@@ -15,4 +20,4 @@ export const makerAuxiliaryModelsFamily: HostFamilyAssembly = {
     'maker:auxiliary-model-settings:get', 'maker:auxiliary-model-settings:set', 'maker:auxiliary-model-settings:test',
   ],
   replyScope: () => captureReplyIdentity(),
-};
+} satisfies HostFamilyAssembly;

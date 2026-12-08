@@ -260,11 +260,11 @@ export async function readBoundedFileFollowLinks(
   }
 }
 
-export function readBoundedFileNoFollowSync(
+export function readBoundedFileNoFollowSyncWithStat(
   filePath: string,
   maxBytes: number,
   options?: ReadBoundedFileNoFollowSyncOptions,
-): Buffer | null {
+): BoundedFileRead | null {
   const noFollow =
     options?.noFollowFlag !== undefined ? options.noFollowFlag : (fs.constants.O_NOFOLLOW ?? null);
   const fd = fs.openSync(
@@ -305,8 +305,16 @@ export function readBoundedFileNoFollowSync(
         throw changedWhileReadingError();
       }
     }
-    return buffer.subarray(0, offset);
+    return { bytes: buffer.subarray(0, offset), stat: after, expectedSize: size };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function readBoundedFileNoFollowSync(
+  filePath: string,
+  maxBytes: number,
+  options?: ReadBoundedFileNoFollowSyncOptions,
+): Buffer | null {
+  return readBoundedFileNoFollowSyncWithStat(filePath, maxBytes, options)?.bytes ?? null;
 }

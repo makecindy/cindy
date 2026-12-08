@@ -628,7 +628,7 @@ test('the Host background invoke adapter: shared computers, account checks, the 
     deviceLinkEndpoint: () => 'https://device-link.invalid',
     groups: { listProviderGroups: () => ({}), readProviderGroup: () => null }, listBindings: () => ({}), readSubscriptionPoolUsage: async () => undefined,
   });
-  assert.equal(runtime.knowsReceivedShares, false);
+  assert.equal(runtime.receivedShareState(), 'absent');
   await runtime.directory.readDeviceCatalog('mini');
   assert.deepEqual(calls, [{ peer: 'mini', channel: 'maker:provider:list', noResultCache: false }]);
   calls.length = 0;

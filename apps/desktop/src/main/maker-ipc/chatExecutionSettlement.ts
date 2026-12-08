@@ -188,7 +188,8 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
-                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls, allowFileUploads) };
+                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls,
+                  allowFileUploads, pending.fileReply.allowLocalImageImport !== false) };
                 contentText = pending.reply.text;
                 const mergedReply = mergeChatReplyAttachments(pending.reply.attachments, pending.fileReply.attachments);
                 const remainingSlots = Math.max(0, BOT_GROUP_ATTACHMENTS_MAX - produced.length);

@@ -33,7 +33,7 @@ import { toast } from '@/lib/toast';
 import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
-import { isAwayGuardManualSupportedPlatform } from '../../../shared/awayGuard';
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 import { shouldLabelRegion } from '../../../shared/regionCode';
 import { activatePrivacyScreenFromUi } from '@/lib/activatePrivacyScreen';
 import { MobileDownloadDialog } from './MobileDownloadDialog';
@@ -398,7 +398,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     </Tip>
   );
 
-  const showPrivacyScreenAction = isAwayGuardManualSupportedPlatform(
+  const showPrivacyScreenAction = isAwayGuardSupportedPlatform(
     window.electronAPI?.platform,
     window.electronAPI?.osRelease,
   );

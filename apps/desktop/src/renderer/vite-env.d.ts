@@ -894,6 +894,7 @@ interface CCAgentPermissionRequestPayload {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: { ownerName: string; providerLabel?: string };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */
@@ -1287,6 +1288,7 @@ interface ElectronAPI {
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
+  mainConfirmation?: import('../shared/mainConfirmation').MainConfirmationApi;
   botMarket: import('../shared/botMarket').BotMarketApi;
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
@@ -1723,6 +1725,12 @@ interface ElectronAPI {
         state?: 'working' | 'done' | null;
       }) => void,
     ) => () => void;
+    /** The host's record of a click on a card changed; pending null = nothing in flight. */
+    onCardPending: (
+      callback: (payload: { callId: string; pending: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null }) => void,
+    ) => () => void;
+    /** Every click on this computer's cards the host is still tracking, keyed by callId. */
+    getCardPendingSnapshot: () => Promise<Record<string, import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView>>;
     /** 意识后台活动(card-action 干活)会话忙闲推送:0↔1 转变才推,
      *  ghostSessionActivityStore 消费(侧栏呼吸 OR 信号)。 */
     onSessionActivity: (
@@ -1737,7 +1745,8 @@ interface ElectronAPI {
      *  here from their data). Null: no card, an older host or a legacy mail card; failed: the read
      *  itself failed. */
     getRemoteCard: (deviceId: string, sessionId: string, callId: string) => Promise<{
-      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean } | null;
+      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean;
+        pending?: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null } | null;
       unsupported?: true;
       failed?: true;
     }>;
@@ -1849,6 +1858,7 @@ interface ElectronAPI {
         ghostId: string;
         ghostName: string;
         iconDataUrl?: string;
+        title?: string;
         body: string;
         confirmText: string | null;
         cancelText: string | null;
@@ -3065,6 +3075,9 @@ interface ElectronAPI {
       modelGroup?: { type: 'route'; id: string } | null;
       /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
       deviceId?: string;
+      /** 内置引擎模型所在的 Agent 设备 ID（其他设备写回「模型在别的设备上」的选择时携带）。 */
+      agentDeviceId?: string;
+      agentDeviceName?: string;
     }) => void,
   ) => () => void;
 
@@ -4515,6 +4528,33 @@ interface ElectronAPI {
     ): Promise<import('../shared/projectsRoot').CreateProjectFromTaskResult>;
   };
 
+  composerDraft?: {
+    get: (sessionKey: string) => Promise<import('@cindy/device-link').ComposerDraftGetResult>;
+    list: () => Promise<import('@cindy/device-link').ComposerDraftListResult>;
+    mutate: (
+      mutation: import('@cindy/device-link').ComposerDraftMutation,
+    ) => Promise<import('@cindy/device-link').ComposerDraftMutateResult>;
+    onChanged: (
+      callback: (
+        event: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
+  };
+
+  remoteOutbox?: {
+    list: () => Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord[]>;
+    upsert: (
+      record: import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord,
+    ) => Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord>;
+    remove: (params: {
+      sessionId: string;
+      clientId: string;
+      kind?: 'message' | 'creation';
+    }) => Promise<boolean>;
+    removeSession: (sessionId: string) => Promise<number>;
+  };
+
   cindyMediaStorage: {
     /** 本窗口草稿附件 URL 变化时上报(fire-and-forget;多窗口防误删取证)。 */
     reportDraftUrls: (urls: string[]) => void;
@@ -4752,7 +4792,7 @@ interface ElectronAPI {
   };
   subscriptionAccounts: {
     existingLogins?(request: import('../shared/subscriptionAccounts').ExistingLoginRequest): Promise<import('../shared/subscriptionAccounts').ExistingLoginResult>;
-    onChanged(cb: (event: { providerId: import('../shared/subscriptionAccounts').SubscriptionProvider; resetAccountId?: string }) => void): () => void;
+    onChanged(cb: (event: { providerId: import('../shared/subscriptionAccounts').SubscriptionProvider; resetAccountId?: string; change?: 'usage' | 'load' }) => void): () => void;
     command(command: import('../shared/subscriptionAccounts').SubscriptionAccountCommand): Promise<import('../shared/subscriptionAccounts').SubscriptionPoolView>;
     /** Validate the reply with parseSubscriptionSessionAccountView. */
     sessionAccount?(query: import('../shared/subscriptionAccounts').SubscriptionSessionAccountQuery): Promise<unknown>;
@@ -4905,7 +4945,12 @@ interface ElectronAPI {
       }) => void,
     ) => () => void;
     /** 本机远程控制开关经设置页或授权弹窗变更后推送 */
-    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean }) => void) => () => void;
+    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean; revokedControllers?: string[] }) => void) => () => void;
+    onRemoteControlConsentRequest?: (
+      cb: (request: import('../shared/deviceLinkIpc').RemoteControlConsentPrompt) => void,
+    ) => () => void;
+    onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
+    answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
     /** 本机远程终端显式开关变更后推送 */
     onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */

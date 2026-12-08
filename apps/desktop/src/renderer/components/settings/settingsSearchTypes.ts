@@ -4,6 +4,7 @@ import type { ImBotIdentity } from './imBotVisibility';
 export interface SettingsSearchContext extends ImBotIdentity {
   platform: string;
   linuxX11?: boolean;
+  osRelease?: string;
   locale?: string;
   supportsBetaUpdateChannel?: boolean;
   hostClientMode?: boolean;

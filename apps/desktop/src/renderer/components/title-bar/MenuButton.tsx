@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils';
 import { activatePrivacyScreenFromUi } from '@/lib/activatePrivacyScreen';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { createLogger } from '@/lib/logger';
-import { isAwayGuardManualSupportedPlatform } from '../../../shared/awayGuard';
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 
 const log = createLogger('MenuButton');
 import {
@@ -34,7 +34,7 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
   const settingsShortcut = useAppShortcutDisplay('open-settings');
   const commandPaletteShortcut = useAppShortcutDisplay('command-palette');
   const cheatSheetShortcut = useAppShortcutDisplay('shortcut-cheatsheet');
-  const showPrivacyScreenAction = isAwayGuardManualSupportedPlatform(
+  const showPrivacyScreenAction = isAwayGuardSupportedPlatform(
     window.electronAPI?.platform,
     window.electronAPI?.osRelease,
   );

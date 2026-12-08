@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { release as osRelease } from 'node:os';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, screen, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Notification, powerMonitor, powerSaveBlocker, screen, shell } from 'electron';
 import type { DesktopPermissionStatus } from '@cindy/device-link';
 import { MAC_ACCESSIBILITY_SETTINGS_URL } from '../computer-permission-guide/request';
 import { createLogger } from '../logger';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { confirmInWindow, isMainConfirmationHostReady } from '../mainConfirmation.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop';
 import { onQuit } from '../lifecycle';
@@ -21,6 +23,7 @@ import {
 import { watchAwayGuardInput, type AwayGuardInputMonitor } from './privacyInput';
 import { keepAwakeController } from '../device-link/power-blocker';
 import { PrivacyScreen } from './privacyScreen';
+import { installAwayGuardShortcut } from './awayGuardShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
@@ -32,6 +35,7 @@ import {
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
   isAwayGuardDelaySeconds,
+  isAwayGuardSupportedPlatform,
   type AwayGuardActivateResult,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
@@ -58,11 +62,7 @@ export interface AwayGuardServiceDeps {
 }
 
 export function supportsAwayGuard(): boolean {
-  if (process.platform === 'darwin')
-    return (
-      typeof process.getSystemVersion === 'function' &&
-      Number(process.getSystemVersion().split('.')[0]) >= 14
-    );
+  if (process.platform === 'darwin') return isAwayGuardSupportedPlatform(process.platform, osRelease());
   return (
     WINDOWS_PRIVACY_SCREEN_ENABLED &&
     process.platform === 'win32' &&
@@ -131,7 +131,7 @@ export function activateAwayGuardNow(options?: {
       await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
     }
     try {
-      await target.coverRemoteExit();
+      await target.activate();
       return { ok: true };
     } catch (error) {
       log.warn('away guard activation failed', error);
@@ -146,38 +146,68 @@ export function activateAwayGuardNow(options?: {
   return run;
 }
 
+function findNativeConfirmationWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && isMainConfirmationHostReady(focused)) return focused;
+  return BrowserWindow.getAllWindows().find((win) => isMainConfirmationHostReady(win)) ?? null;
+}
+
 async function presentNativeActivationFailure(
   reason: Extract<AwayGuardActivateResult, { ok: false }>['reason'],
 ): Promise<void> {
   if (nativeFailureDialogOpen) return;
   nativeFailureDialogOpen = true;
   try {
-    app.focus({ steal: true });
-    if (reason === 'permission') {
-      const { response } = await dialog.showMessageBox({
-        type: 'warning',
-        message: t('settings.windowBehavior.awayGuard.permissionMissing'),
-        detail: t('settings.windowBehavior.awayGuard.permission'),
-        buttons: [
-          t('regionScreenshot.permission.openSettings'),
-          t('regionScreenshot.permission.later'),
-        ],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      });
-      if (response === 0) await shell.openExternal(MAC_ACCESSIBILITY_SETTINGS_URL);
-      return;
-    }
-    await dialog.showMessageBox({
-      type: 'warning',
-      message: t(
+    const hostWindow = findNativeConfirmationWindow();
+    if (hostWindow) {
+      app.focus({ steal: true });
+      if (reason === 'permission') {
+        const confirmed = await confirmInWindow(hostWindow, {
+          title: t('settings.windowBehavior.awayGuard.permissionMissing'),
+          message: t('settings.windowBehavior.awayGuard.permissionMissing'),
+          detail: t('settings.windowBehavior.awayGuard.permission'),
+          confirmText: t('regionScreenshot.permission.openSettings'),
+          cancelText: t('regionScreenshot.permission.later'),
+          bringToFront: true,
+        });
+        if (confirmed) await shell.openExternal(MAC_ACCESSIBILITY_SETTINGS_URL);
+        return;
+      }
+      const message = t(
         reason === 'checkFailed'
           ? 'settings.windowBehavior.awayGuard.checkFailed'
           : 'settings.windowBehavior.awayGuard.previewUnavailable',
-      ),
-      noLink: true,
-    });
+      );
+      await confirmInWindow(hostWindow, {
+        title: message,
+        message,
+        confirmText: t('commonUi.confirmDialog.confirm'),
+        showCancel: false,
+        bringToFront: true,
+      });
+      return;
+    }
+    if (!Notification.isSupported()) return;
+    const notice =
+      reason === 'permission'
+        ? new Notification({
+            title: t('settings.windowBehavior.awayGuard.permissionMissing'),
+            body: t('settings.windowBehavior.awayGuard.permission'),
+          })
+        : new Notification({
+            title: t(
+              reason === 'checkFailed'
+                ? 'settings.windowBehavior.awayGuard.checkFailed'
+                : 'settings.windowBehavior.awayGuard.previewUnavailable',
+            ),
+            body: t('awayGuard.quickAction.label'),
+          });
+    if (reason === 'permission') {
+      notice.on('click', () => {
+        void shell.openExternal(MAC_ACCESSIBILITY_SETTINGS_URL);
+      });
+    }
+    showLocalDesktopNotification(notice);
   } catch (error) {
     log.warn('away guard failure dialog failed', error);
   } finally {
@@ -479,10 +509,29 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     log: (event, detail) => log.info(event, detail ?? {}),
   });
 
+  let shortcutTimer: ReturnType<typeof setTimeout> | null = null;
+  const stopShortcut = installAwayGuardShortcut(async () => {
+    if (shortcutTimer || controller?.masked || deps.screenLocked()) return;
+    await prepareAwayGuardPermission();
+    if ((await readDesktopInputPermission()) !== 'granted') {
+      deps.notifyFailure('permission');
+      return;
+    }
+    shortcutTimer = setTimeout(() => {
+      shortcutTimer = null;
+      void controller?.activate().catch((error) => {
+        log.warn('manual away cover failed', error);
+        deps.notifyFailure(awayGuardFailure(error));
+      });
+    }, AWAY_GUARD_PREVIEW_DELAY_MS);
+  });
+
   screen.on('display-added', () => void controller?.displaysChanged());
   const timer = setInterval(() => void controller?.tick(), TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
+    stopShortcut();
+    if (shortcutTimer) clearTimeout(shortcutTimer);
     clearInterval(timer);
     stopUnlockScreen();
     stopLockScreen();

@@ -114,6 +114,11 @@ export const OWNERSHIP_RULES = [
     channel: /^terminal:/,
   },
   {
+    owner: 'B',
+    reason: '文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理',
+    channel: /^maker:file-browser:(fetch-remote|cache-put|read-cached|start-watch|stop-watch)$/,
+  },
+  {
     owner: 'C', sub: 'backend',
     reason: '任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时',
     channel: /^(maker:file-browser|maker:chat-file|maker:chat-folder|maker:html-preview|maker:search:|file-browser:remote-op$)/,

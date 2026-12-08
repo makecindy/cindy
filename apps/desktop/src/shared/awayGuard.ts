@@ -26,11 +26,10 @@ export const AWAY_GUARD_ACTIVATE_DELAY_MS = AWAY_GUARD_PREVIEW_DELAY_MS;
 export type AwayGuardPreviewResult = { ok: true } | { ok: false; reason: AwayGuardFailure | 'checkFailed' };
 export type AwayGuardActivateResult = AwayGuardPreviewResult;
 
-export function isAwayGuardManualSupportedPlatform(
+export function isAwayGuardSupportedPlatform(
   platform: string | undefined,
   osRelease: string | undefined,
 ): boolean {
   if (platform !== 'darwin' || !osRelease) return false;
-  const major = Number.parseInt(osRelease.split('.')[0] ?? '', 10);
-  return Number.isFinite(major) && major >= 23;
+  return Number(osRelease.split('.')[0]) >= 23;
 }

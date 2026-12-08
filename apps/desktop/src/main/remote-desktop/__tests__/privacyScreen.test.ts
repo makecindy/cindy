@@ -2,11 +2,13 @@ import { EventEmitter } from 'node:events';
 import { release } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({
   windows: [] as any[],
+  hostWindows: [] as unknown[],
   displays: [] as any[],
   confirm: vi.fn(),
+  confirmInWindow: vi.fn(async () => false),
+  notifications: [] as Array<{ options: { title?: string; body?: string } }>,
   openExternal: vi.fn(async () => {}),
   loadFails: false,
   createFails: false,
@@ -26,6 +28,8 @@ const away = vi.hoisted(() => ({
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
 }));
+vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
@@ -40,6 +44,16 @@ vi.mock('node:child_process', () => ({
   ) => done(null, '', ''),
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../mainConfirmation.js', () => ({
+  confirmInWindow: state.confirmInWindow,
+  isMainConfirmationHostReady: (win: unknown) => state.hostWindows.includes(win),
+}));
+vi.mock('../../localDesktopNotification.js', () => ({
+  showLocalDesktopNotification: (notice: { options: { title?: string; body?: string } }) => {
+    state.notifications.push(notice);
+    return true;
+  },
+}));
 vi.mock('../inputHost', () => ({
   readDesktopInputPermission: away.permission,
   requestDesktopInputPermission: async () => {},
@@ -60,8 +74,19 @@ vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   dialog: { showMessageBox: state.confirm },
   shell: { openExternal: state.openExternal },
+  Notification: class extends EventEmitter {
+    static isSupported() { return true; }
+    options: { title?: string; body?: string };
+    constructor(options: { title?: string; body?: string }) {
+      super();
+      this.options = options;
+    }
+    show() {}
+    close() {}
+  },
   BrowserWindow: class extends EventEmitter {
     static getFocusedWindow() { return null; }
+    static getAllWindows() { return state.hostWindows; }
     getNativeWindowHandle() { return Buffer.from([this.id]); }
     id = state.windows.length + 1;
     destroyed = false;
@@ -780,23 +805,37 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     });
     expect(await preview(event)).toEqual({ ok: false, reason: 'checkFailed' });
     expect(await activate(event)).toEqual({ ok: false, reason: 'checkFailed' });
-    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.confirmInWindow).not.toHaveBeenCalled();
     expect(notifyFailure).not.toHaveBeenCalled();
+    const hostWindow = { id: 99 };
+    state.hostWindows = [hostWindow];
+    state.confirmInWindow.mockClear();
+    state.notifications = [];
     expect(await activateAwayGuardFromNativeMenu()).toEqual({ ok: false, reason: 'checkFailed' });
     expect(notifyFailure).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenLastCalledWith(
+    expect(state.confirmInWindow).toHaveBeenLastCalledWith(
+      hostWindow,
       expect.objectContaining({ message: 'settings.windowBehavior.awayGuard.checkFailed' }),
     );
     away.permission.mockResolvedValue('missing');
     expect(await preview(event)).toEqual({ ok: false, reason: 'permission' });
     expect(await activate(event)).toEqual({ ok: false, reason: 'permission' });
-    state.confirm.mockResolvedValueOnce({ response: 0 });
+    state.confirmInWindow.mockResolvedValueOnce(true);
     expect(await activateAwayGuardFromNativeMenu()).toEqual({ ok: false, reason: 'permission' });
     expect(notifyFailure).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenLastCalledWith(
+    expect(state.confirmInWindow).toHaveBeenLastCalledWith(
+      hostWindow,
       expect.objectContaining({ message: 'settings.windowBehavior.awayGuard.permissionMissing' }),
     );
     expect(state.openExternal).toHaveBeenCalledWith(MAC_ACCESSIBILITY_SETTINGS_URL);
+    state.hostWindows = [];
+    expect(await activateAwayGuardFromNativeMenu()).toEqual({ ok: false, reason: 'permission' });
+    expect(state.notifications).toHaveLength(1);
+    expect(state.notifications[0].options).toEqual({
+      title: 'settings.windowBehavior.awayGuard.permissionMissing',
+      body: 'settings.windowBehavior.awayGuard.permission',
+    });
+    state.hostWindows = [hostWindow];
     away.permission.mockResolvedValue('granted');
     const savedDisplays = state.displays;
     state.displays = [];
@@ -804,9 +843,11 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await vi.advanceTimersByTimeAsync(AWAY_GUARD_ACTIVATE_DELAY_MS);
     expect(await unavailableNative).toEqual({ ok: false, reason: 'unavailable' });
     expect(notifyFailure).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenLastCalledWith(
+    expect(state.confirmInWindow).toHaveBeenLastCalledWith(
+      hostWindow,
       expect.objectContaining({ message: 'settings.windowBehavior.awayGuard.previewUnavailable' }),
     );
+    state.hostWindows = [];
     state.displays = savedDisplays;
     enabled = false;
     const windowsBeforeActivate = state.windows.length;

@@ -9,6 +9,10 @@
 - **后端单点准入**：绝不信任前端 `hidden` 状态（`hidden` 仅控陈列、不阻准入）；用户关闭任一模型后 `defaultModelAllowed === false`，执行端必须拒绝 `model === 'default'`。
 - **身份保留与懒启动**：分隔卡/摘要/反馈/图标全程保留 ACP 身份不回落 Claude；切换至插件引擎采用发送时懒启动，发前检查须优先核对持久化路由；跨账号分享须同时满足 `remoteWorkspace && guestWorkspace`。
 
+## Cindy 会话上下文快照
+
+普通插件任务可按 [ACP 扩展](protocol-compatibility.md#cindy-会话上下文快照)协商系统附录。只移动经既有作用域与 MCP 筛选的个性化、插件/技能索引、记忆索引与规则、通用工具说明；不借系统附录授予权限。审查、应用工具限制模式和伙伴任务不启用。Cindy 只在当前运行中保留最近使用的快照，缓存命中时子进程接回用原字节，淘汰后再打开或冷恢复时重新生成；远端沿用启动选项已有的快照输入，不加跨设备传输。未匹配的宿主/插件继续旧路径，已接回快照的会话在同一运行中降级时只在下一条普通消息补一次允许的上下文。系统附录和动态说明分开：插件用 `usage_update._meta.cindy.compacted` 报压缩；新版会话只在消息里补动态说明，旧路径继续按既有规则恢复上下文。作者约定见 [内置作者手册](../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md#4644-cindy-会话上下文快照)。
+
 ## 本机企业 BYOK 模型转发
 
 `byokModelRelay` 仅申请 BYOK 安装授权；引擎须经 `PUT /harnesses` 上报 `available: true`，且生效的 `hostModelRouting.protocols` 包含 `anthropic-messages`。运行时路由整份覆盖静态声明，省略路由时使用静态声明，与普通宿主路由一致。插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。要显示企业 BYOK 模型行，生效的路由须省略 `providers` 或在名单中包含 `byok`。`["byok"]` 只配企业 BYOK，不含个人自定义供应商或 xAI；和其他条目按并集匹配。不能逐个列企业 BYOK ID，显式空数组仍会被拒绝。
