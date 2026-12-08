@@ -172,6 +172,19 @@ describe('BotAvatar rendering', () => {
     expect(botAvatarInitial('')).toBe('?');
   });
 
+  it('caps the glyph at 55% of the circular frame so descenders never clip', () => {
+    const { container } = render(
+      <BotAvatar bot={{ name: 'join', avatar: 'j', avatarColor: 'teal' }} size="sm" />,
+    );
+    const mark = container.firstElementChild as HTMLElement;
+    expect(mark.getAttribute('style')).toContain('container-type: size');
+    const glyph = mark.querySelector('span') as HTMLElement;
+    expect(glyph.className).toContain('leading-none');
+    expect(mark.textContent).toBe('j');
+    // jsdom 不认识 cqmin，font-size 内联值在真实引擎里生效，由
+    // avatar-initial-descenders 的 Electron 像素测量回归兜底。
+  });
+
   it('falls back to the initial for a sentinel this build cannot (or no longer) resolve', () => {
     for (const value of [
       'cindy://avatar/preset/unicorn',
