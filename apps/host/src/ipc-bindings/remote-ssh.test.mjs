@@ -1640,6 +1640,17 @@ test('Host explicit daemon preparation rechecks the target before delivering a p
     assert.equal(remote.starts, 1);
   });
 
+const FIXTURE_MACHINE_ID = '0123456789abcdef0123456789abcdef';
+
+async function hostMachineId() {
+  if (process.platform === 'linux') {
+    const id = (await fs.readFile('/etc/machine-id', 'utf8').catch(() => '')).trim();
+    return /^[0-9a-f]{32}$/.test(id) ? id : '';
+  }
+  const out = spawnSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf8' }).stdout ?? '';
+  return out.match(/"IOPlatformUUID" = "([0-9A-F-]{36})"/)?.[1] ?? '';
+}
+
 async function isolatedDaemonShell(t, { linux = false } = {}) {
   const bash = resolvePosixShell('bash');
   assert.ok(bash);
@@ -1656,6 +1667,8 @@ async function isolatedDaemonShell(t, { linux = false } = {}) {
     const liveProcess = path.join(root, 'proc', String(process.pid));
     for (const dir of [boot, namespace, liveProcess]) await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(boot, 'boot_id'), '25c56640-26f9-48ea-9938-4a81c946b6f6\n');
+    await fs.mkdir(path.join(root, 'etc'));
+    await fs.writeFile(path.join(root, 'etc', 'machine-id'), FIXTURE_MACHINE_ID + '\n');
     await fs.symlink('pid:[123]', path.join(namespace, 'pid'));
     const stat = '(fixture) S ' + '0 '.repeat(18) + '123';
     await fs.writeFile(path.join(liveProcess, 'stat'), process.pid + ' ' + stat + '\n');
@@ -1718,7 +1731,7 @@ esac
           proc.once('close', (exitCode, signal) => resolve({
             exitCode, signal, stdout: Buffer.concat(output).toString(), stderr: '',
           }));
-          proc.stdin.end(simulateLinux ? linuxPreamble + options.input.replaceAll('/proc/', './proc/') : options.input);
+          proc.stdin.end(simulateLinux ? linuxPreamble + options.input.replaceAll('/proc/', './proc/').replaceAll('/etc/machine-id', './etc/machine-id') : options.input);
         });
       },
     });
@@ -1774,7 +1787,7 @@ test('Host explicit daemon preparation reclaims a dead bootstrap owner before th
     const interrupted = f.start({ pause: 'bootstrap' });
     assert.equal(await interrupted.entered, 'bootstrap');
     const owner = path.join(f.install, '.codex-daemon-prepare', 'owner');
-    assert.match(await fs.readFile(owner, 'utf8'), /^\d+\n\S.*\n\S.*\n$/);
+    assert.match(await fs.readFile(owner, 'utf8'), /^\d+\n\S.*\n\S.*\n[0-9A-Fa-f-]*\n$/);
     assert.equal((await f.start().receipt).exitCode, 73);
     interrupted.kill();
     assert.equal((await interrupted.receipt).signal, 'SIGKILL');
@@ -1836,6 +1849,47 @@ test('Host explicit daemon preparation preserves a malformed start identity in i
     assert.equal((await f.start().receipt).exitCode, 0);
     assert.equal(await f.startCount(), 1);
   });
+
+for (const linux of [false, true]) {
+  test(`Host explicit daemon preparation reclaims a reservation left by an earlier boot of this computer${linux ? ' on Linux' : ''}`,
+    { timeout: 20_000, skip: linux ? !['darwin', 'linux'].includes(process.platform) : process.platform === 'win32' }, async t => {
+      const reference = await isolatedDaemonShell(t, { linux });
+      const f = await isolatedDaemonShell(t, { linux });
+      assert.equal((await reference.start().receipt).exitCode, 0);
+      const reservation = path.join('.codex-daemon-prepare', 'owner');
+      const [, start, domain, written] = (await fs.readFile(path.join(reference.install, reservation), 'utf8')).split('\n');
+      const machine = linux && process.platform === 'darwin' ? FIXTURE_MACHINE_ID : await hostMachineId();
+      assert.equal(written, machine);
+      const node = domain.slice(0, domain.indexOf(':'));
+      const rest = domain.slice(node.length + 1);
+      const boot = rest.slice(0, rest.indexOf(':'));
+      const namespace = rest.slice(boot.length + 1);
+      const earlierBoot = '00000000-0000-4000-8000-000000000000';
+      const linuxStart = start.startsWith(boot + ':');
+      const earlierStart = linuxStart ? earlierBoot + start.slice(boot.length) : start;
+      const owner = path.join(f.install, reservation);
+      await fs.mkdir(path.dirname(owner));
+      const record = (fields) => [process.pid, fields.start ?? earlierStart,
+        `${node}:${earlierBoot}:${fields.namespace ?? namespace}`, ...('machine' in fields ? [fields.machine] : [machine]), ''].join('\n');
+
+      const kept = [
+        record({ namespace: 'other-namespace' }),
+        record({ machine: 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF' }),
+        [process.pid, earlierStart, `${node}:${earlierBoot}:${namespace}`, ''].join('\n'),
+        ...(linuxStart ? [record({ start })] : []),
+      ];
+      for (const saved of kept) {
+        await fs.writeFile(owner, saved);
+        assert.equal((await f.start().receipt).exitCode, 75);
+        assert.equal(await fs.readFile(owner, 'utf8'), saved);
+      }
+      assert.equal(await f.startCount(), 0);
+
+      await fs.writeFile(owner, record({}));
+      assert.equal((await f.start().receipt).exitCode, machine ? 0 : 75);
+      assert.equal(await f.startCount(), machine ? 1 : 0);
+    });
+}
 
 for (const { tick, valid } of [
   { tick: '18446744073709551616', valid: false },

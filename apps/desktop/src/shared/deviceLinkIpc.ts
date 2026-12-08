@@ -11,6 +11,8 @@ export const DEVICE_LINK_INVOKE = {
   CLOUD_COMPUTER_LIST: 'device-link:cloud-computer-list',
   CLOUD_COMPUTER_POWER: 'device-link:cloud-computer-power',
   CLOUD_COMPUTER_RECONNECT: 'device-link:cloud-computer-reconnect',
+  CLOUD_COMPUTER_HOST_UPDATE_STATUS: 'device-link:cloud-computer-host-update-status',
+  CLOUD_COMPUTER_HOST_UPDATE: 'device-link:cloud-computer-host-update',
   LIST_DEVICES: 'device-link:list-devices',
   GET_PEER_LINKS: 'device-link:get-peer-links',
   SET_PEER_PATH_PREFERENCE: 'device-link:set-peer-path-preference',
