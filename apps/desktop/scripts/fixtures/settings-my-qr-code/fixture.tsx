@@ -2,7 +2,6 @@ import { encodeQrLoginUrl } from '@cindy/auth-client';
 import { UserProfileCard } from '../../../src/renderer/components/settings/UserProfileCard';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
-/** 示例登录码：内容不可用于登录，只用来渲染二维码。 */
 const payload = encodeQrLoginUrl('https://cindy.example/download/', {
   kind: 'handoff',
   region: 'global',
@@ -53,7 +52,6 @@ void mountPage({
       status: 'pending',
       expiresAt: new Date(Date.now() + 110_000).toISOString(),
     }),
-    // 允许 / 拒绝会改变登录态，截图场景不点。
     authQrHandoffDecide: forbid('authQrHandoffDecide'),
   }),
   render: () => (

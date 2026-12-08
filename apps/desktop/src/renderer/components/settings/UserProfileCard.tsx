@@ -46,8 +46,6 @@ export function UserProfileCard() {
   const [avatarError, setAvatarError] = useState(false);
   const [orgLogoError, setOrgLogoError] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  // 「我的二维码」复用侧栏的「远程控制 Cindy」弹窗。弹窗一挂载就会预读设备状态，
-  // 所以等指针移到按钮上或聚焦时再挂载，只是打开设置页不多读一次。
   const [qrDialogMounted, setQrDialogMounted] = useState(false);
   const [qrDialogOpen, setQrDialogOpen] = useState(false);
   const qrButtonRef = useRef<HTMLButtonElement>(null);
@@ -103,6 +101,7 @@ export function UserProfileCard() {
         </div>
         <div className="flex shrink-0 items-center">
           <Button
+            data-settings-search-action="Leave local mode and open the sign-in page"
             variant="secondary"
             size="sm"
             compact
@@ -172,6 +171,7 @@ export function UserProfileCard() {
     >
       {/* Avatar — 52×52 pill;点击与右侧铅笔一样打开编辑弹窗 */}
       <button
+        data-settings-search-action="Open the profile editor to change the name or avatar"
         type="button"
         onClick={() => setEditOpen(true)}
         aria-label={t('settings.userProfile.edit.open')}
@@ -214,6 +214,7 @@ export function UserProfileCard() {
           </p>
           {/* 编辑名字 / 头像(直写服务端,弹窗见 ProfileEditDialog) */}
           <button
+            data-settings-search-action="Open the profile editor to change the name or avatar"
             type="button"
             onClick={() => setEditOpen(true)}
             aria-label={t('settings.userProfile.edit.open')}
@@ -236,6 +237,7 @@ export function UserProfileCard() {
           ) : null}
           {/* User ID 仅作辅助核对:只显示末 4 位,点击仍复制完整值。 */}
           <button
+            data-settings-search-action="Copy the full signed-in user ID to the clipboard"
             type="button"
             onClick={() => void handleCopyUserId()}
             aria-label={t('settings.userProfile.copyUserId.action')}
@@ -285,7 +287,6 @@ export function UserProfileCard() {
       </div>
 
       {mode === 'cloud' && (
-        // 「我的二维码」是账号操作列左侧的圆形图标按钮（悬停显示名称），卡片保持两行按钮的高度。
         <Tip text={myQrCodeSetting.title} side="bottom">
           <Button
             ref={qrButtonRef}
@@ -311,6 +312,7 @@ export function UserProfileCard() {
       {mode === 'cloud' && (
         <div className="flex shrink-0 flex-col items-stretch gap-2">
           <Button
+            data-settings-search-action="Sign out of the current account"
             variant="secondary"
             size="md"
             compact
@@ -322,6 +324,7 @@ export function UserProfileCard() {
             {t('settings.logout.button')}
           </Button>
           <Button
+            data-settings-search-action="Open the page for adding another account"
             variant="secondary"
             size="md"
             compact

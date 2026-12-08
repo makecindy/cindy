@@ -35,8 +35,6 @@ export const generalSettings = defineSettings({
         : 'settings.contactChange.phone.rowHint',
     keywordKeys: ['settings.contactChange.codeLabel'],
   },
-  // 我的二维码：用户卡片右侧按钮，打开与侧栏同一个「远程控制 Cindy」弹窗，登录后其中是扫码登录码。
-  // 未登录不显示该按钮，搜索结果回落到「用户」区块。
   myQrCode: {
     id: 'general.myQrCode',
     tab: 'general',
