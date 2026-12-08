@@ -322,6 +322,10 @@ export function createTurnExecutor(deps) {
         else history.persistSessionPlanOnTerminalError(sessionId);
       }
     }
+    if (turn.dbKind === 'acp') {
+      if (event) history.persistAcpPlanTerminal(sessionId, event);
+    } else if (error) history.persistCodexPlanOnTerminalError(sessionId);
+    else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {
