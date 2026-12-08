@@ -45,6 +45,8 @@ export default {
       await delegationPlugin.and(page.locator('[aria-checked="true"]')).waitFor();
       await searchFor('plugin that does not exist');
       await page.getByText(await ui.t('bots.capabilities.empty')).waitFor();
+      await searchFor('context folder');
+      await delegationPlugin.and(page.locator('[aria-checked="true"]')).waitFor();
     }
     if (ui.case === 'core' || ui.case === 'learned') {
       const name = ui.case === 'core' ? await ui.t('bots.capabilities.core.name') : 'review-personal-memory';
