@@ -61,7 +61,7 @@ describe('sleep-aware shadow state', () => {
     expect(h.log.mock.calls.filter(([message]) => message === 'state changed')).toEqual([
       ['state changed', { from: 'awake', to: 'asleep', reason: 'suspend' }],
       ['state changed', { from: 'asleep', to: 'waking', reason: 'resume' }],
-      ['state changed', { from: 'waking', to: 'awake', reason: 'unlock' }],
+      ['state changed', { from: 'waking', to: 'awake', reason: 'unlock', sinceResumeMs: 3_000 }],
     ]);
     h.tracker.dispose();
     expect(h.events.eventNames()).toEqual([]);
@@ -99,7 +99,25 @@ describe('sleep-aware shadow state', () => {
     h.setIdle(0);
     h.advance(1_000);
     expect(h.tracker.getState()).toBe('awake');
-    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'user-input' });
+    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'user-input', idleSeconds: 0, sinceResumeMs: 6_000 });
+  });
+
+  it('records idle time and elapsed time when HID idle resets during a brief wake', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(100_000);
+    h.emit('resume');
+    h.setIdle(0);
+    h.advance(1_000);
+    expect(h.tracker.getState()).toBe('waking');
+    h.advance(1_000);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.log).toHaveBeenLastCalledWith('state changed', {
+      from: 'waking', to: 'awake', reason: 'user-input', idleSeconds: 0, sinceResumeMs: 2_000,
+    });
+    h.advance(3_000);
+    h.emit('suspend');
+    expect(h.tracker.getState()).toBe('asleep');
   });
 
   it('accepts a stable unattended wake and does not count wall clock gaps toward stability', () => {
@@ -113,7 +131,7 @@ describe('sleep-aware shadow state', () => {
     expect(h.tracker.getState()).toBe('waking');
     h.advance(SLEEP_SAMPLE_INTERVAL_MS);
     expect(h.tracker.getState()).toBe('awake');
-    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'stable' });
+    expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'waking', to: 'awake', reason: 'stable', sinceResumeMs: 150_000 });
   });
 
   it('records short wake segments without resume and falls back only after ten continuously awake minutes', () => {

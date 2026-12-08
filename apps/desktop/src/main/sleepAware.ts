@@ -52,7 +52,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
     }
   }
 
-  function transition(next: SleepState, reason: TransitionReason) {
+  function transition(next: SleepState, reason: TransitionReason, idleSeconds?: number) {
     if (state === next) return;
     const previous = state;
     closeAsleepSample();
@@ -61,7 +61,11 @@ export function createSleepAware(deps: SleepAwareDeps) {
     }
     state = next;
     continuousSince = lastSampleAt = deps.now();
-    log('state changed', { from: previous, to: next, reason });
+    log('state changed', {
+      from: previous, to: next, reason,
+      ...(previous === 'waking' && next === 'awake' ? { sinceResumeMs: Math.max(0, lastSampleAt - resumedAt) } : {}),
+      ...(reason === 'user-input' && idleSeconds !== undefined ? { idleSeconds } : {}),
+    });
     if (next === 'awake') {
       stopSampling?.();
       stopSampling = undefined;
@@ -87,7 +91,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
     let idleSeconds = Number.POSITIVE_INFINITY;
     try { idleSeconds = deps.getSystemIdleTime(); } catch {}
     if (idleSeconds >= 0 && idleSeconds * 1000 + IDLE_TIME_PRECISION_MS < now - continuousSince) {
-      transition('awake', 'user-input');
+      transition('awake', 'user-input', idleSeconds);
     } else if (now - continuousSince >= SLEEP_WAKE_STABLE_MS) {
       transition('awake', 'stable');
     }
