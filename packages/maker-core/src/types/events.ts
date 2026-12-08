@@ -104,6 +104,7 @@ export interface AgentTaskUpdateEventData {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   createdAt?: string;
   updatedAt?: string;
   receiverThreadIds?: string[];

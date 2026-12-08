@@ -21,12 +21,14 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, Effort, StartSessionOptions } from '@cindy/maker-core';
+import type { AgentEvent, AgentSessionHandle, Effort, PluginEngineBriefingSkill, StartSessionOptions } from '@cindy/maker-core';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupResourcesReleasedError,
   AgentStartupStoppedError,
   createAcpMcpResultBackfiller,
+  expandPluginEngineSkillInvocation,
+  isolatedBotProfile,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -152,6 +154,7 @@ export interface StartRemoteAgentDeps {
   collectProjectFiles(workingDir: string): Promise<RemoteAgentWireFile[]>;
   collectAncestorFiles?(workingDir: string): Promise<RemoteAgentWireAncestorFile[]>;
   collectAncestorMarkers?(workingDir: string): Promise<RemoteAgentWireAncestorMarkers>;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[], agent?: {
     managedSkillDigests?: Readonly<Record<string, string>>;
   }): Promise<{
@@ -603,6 +606,7 @@ async function prepareAndStartRemoteAgentSession(
   let lastStarted: RemoteStartedInfo | null = null;
 
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
+  let remoteSupportsHostedSkills = false;
   let managedAliasFroms = new Set<string>();
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   let active: RemoteAgentRunClient | null = null;
@@ -1214,6 +1218,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       deps.pool?.noteMaxRuns(caps.maxRuns);
       deps.pool?.noteIdleReclaimMinutes(caps.idleReclaimMinutes);
+      remoteSupportsHostedSkills = caps.pluginEngineHostedSkills === true;
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
       const reporting = caps.companyTokenReporting === true && companyExecutionReporting()?.available() === true;
@@ -1453,6 +1458,18 @@ async function prepareAndStartRemoteAgentSession(
               },
             };
           },
+          ...(!opts.reviewMode && !hostToolsOnly && !isolatedBotProfile(opts.botRuntimeProfile) && deps.listPluginEngineSkills
+            ? {
+                expandSlashInvocation: async (text: string) => {
+                  if (remoteSupportsHostedSkills) return null;
+                  return expandPluginEngineSkillInvocation(
+                    text,
+                    () => deps.listPluginEngineSkills!({ workingDir: opts.workingDir }),
+                    (message) => deps.log?.warn('remote agent: plugin-engine Skill invocation left unexpanded', { message }),
+                  );
+                },
+              }
+            : {}),
         } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         mapEvent: pluginEngine

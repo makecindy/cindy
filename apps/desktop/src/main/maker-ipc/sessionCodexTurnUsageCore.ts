@@ -706,7 +706,10 @@ export function recordSessionCodexTurnUsage(
                 : codexUsageSegments
               : [];
             const money = isByokReferencePrice
-              ? priceByokSegments(pricing, sessionProvider, pricingModel, segments)
+              ? segments.length
+                ? priceByokSegments(pricing, sessionProvider, pricingModel, segments)
+                : computePriceQuoteTurnMoney(row,
+                    getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex'))
               : computePriceQuoteTurnMoney(row, price, segments);
             if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && !isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
               recordSubscriptionCapacityTurn({
@@ -756,7 +759,10 @@ export function recordSessionCodexTurnUsage(
                 ? unrecordedSegments.filter(segment => (segment.model ?? turnModel) === row.model)
                 : unrecordedSegments;
               const money = isByokReferencePrice
-                ? priceByokSegments(pricing, sessionProvider, pricingModel, segments)
+                ? segments.length
+                  ? priceByokSegments(pricing, sessionProvider, pricingModel, segments)
+                  : computePriceQuoteTurnMoney(row,
+                      getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex'))
                 : computePriceQuoteTurnMoney(row, price, segments);
               if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
                 recordSubscriptionCapacityTurn({

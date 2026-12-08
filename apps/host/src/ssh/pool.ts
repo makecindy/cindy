@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync, statSync } from 'node:fs';
 import {
   ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
-  readSshConfigDetailed, type HostConfig, type RemoteHost,
+  readSshConfigDetailed, redactSshSensitiveText, type HostConfig, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import {
@@ -158,7 +158,10 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       if (code === 'SSH_HOST_UNVERIFIED' || code === 'SSH_HOST_KEY_MISMATCH') {
         throw createIpcError(code, code === 'SSH_HOST_UNVERIFIED' ? 'SSH host key was not confirmed' : 'SSH host key changed');
       }
-      if (isIpcError(error)) throw error;
+      if (isIpcError(error)) {
+        if (error.message.startsWith(`[${error.code}] `)) throw error;
+        throw createIpcError(error.code, redactSshSensitiveText(host.config, error.message));
+      }
       throw createIpcError('SSH_CONNECT_FAILED', 'Could not connect to the configured SSH host');
     }
   }

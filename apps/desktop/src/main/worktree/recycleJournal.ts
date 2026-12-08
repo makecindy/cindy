@@ -160,13 +160,13 @@ export async function readRecycleRecord(value: string, sessionId?: string): Prom
 export async function readRecycleRecordFrom(
   id: string,
   sessionId: string | undefined,
-  reads: { read(name: string): Promise<string>; history(): Promise<string[]> },
+  reads: { read(name: string): Promise<string>; history(current: WorktreeRecycleRecord): Promise<string[]> },
 ): Promise<WorktreeRecycleRecord | null> {
   try {
     const record = parseRecord(await reads.read(`${id}.json`), id);
     if (!sessionId || record.meta.sessionId === sessionId) return record;
     let names: string[];
-    try { names = await reads.history(); } catch (error) {
+    try { names = await reads.history(record); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }

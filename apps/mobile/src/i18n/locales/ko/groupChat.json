@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "숨긴 그룹 채팅",
+    "empty": "숨긴 그룹 채팅이 없습니다",
+    "restore": "숨기기 해제",
+    "loading": "로드 중…",
+    "conflict": "그룹의 표시 상태가 변경되었습니다. 다시 시도하세요."
+  },
   "assistant": {
     "actingFor": "{{name}} · {{person}} 대신"
   },
@@ -649,6 +656,8 @@
     "nickname": "이 그룹에서의 이름",
     "nicknameHint": "이 그룹에만 표시됩니다. 비워 두면 프로필 이름을 사용합니다.",
     "groupAvatarHint": "이 그룹에만 표시되며 계정이나 다른 그룹에는 영향을 주지 않습니다. 초기화하면 계정 아바타를 사용합니다.",
+    "changeGroupPicture": "그룹 사진 변경",
+    "resetGroupPicture": "멤버 사진 표시",
     "companionTitle": "이 그룹의 {{name}}",
     "accessQuestion": "다른 멤버가 {{name}}을(를) 어떻게 쓸 수 있나요?",
     "accessNoneTitle": "나만",
@@ -678,6 +687,7 @@
     "changeAvatar": "이 그룹 프로필 사진 변경",
     "resetAvatar": "기본 사진 사용",
     "avatarFailed": "이 그룹의 프로필 사진을 바꾸지 못했습니다. 다시 시도해 주세요.",
+    "groupPictureFailed": "그룹 사진을 변경하지 못했습니다. 다시 시도하세요.",
     "inviteLinkNote": "친구에게 링크를 보내면 확인 후 참여합니다.",
     "publicAddressHint": "이 그룹의 공개 링크입니다. 모든 멤버가 같은 링크를 공유합니다.",
     "copy": "복사",

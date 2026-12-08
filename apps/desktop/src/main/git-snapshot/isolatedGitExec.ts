@@ -98,13 +98,12 @@ function overrideValue(key: string): string {
 }
 
 function withDisabledExternalDiffHelpers(args: readonly string[]): string[] {
-  const idx = args.indexOf('diff');
-  if (idx === -1) return [...args];
+  if (args[0] !== 'diff') return [...args];
   const extra: string[] = [];
   if (!args.includes('--no-textconv')) extra.push('--no-textconv');
   if (!args.includes('--no-ext-diff')) extra.push('--no-ext-diff');
   if (extra.length === 0) return [...args];
-  return [...args.slice(0, idx + 1), ...extra, ...args.slice(idx + 1)];
+  return ['diff', ...extra, ...args.slice(1)];
 }
 
 async function discoveredDriverIsolationArgs(

@@ -8,6 +8,8 @@ import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostRe
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { learnAssembly } from './learn.js';
+import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
@@ -16,6 +18,7 @@ import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
+import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
@@ -26,6 +29,8 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   ghostsFamily,
   gitGithubFamily,
   imBindingsAssembly,
+  learnAssembly,
+  localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
@@ -34,6 +39,7 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   makerSubscriptionPoolFamily,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
+  profileFamily,
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
@@ -70,19 +76,24 @@ export function createHostReplyScopes(
 export function createHostNativeOwnerEvents(
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
 ): (event: HostAssemblyEvent) => boolean {
-  const byChannel = new Map<string, string>();
+  const byChannel = new Map<string, { family: string; stampedOnly: boolean }>();
   for (const { family, nativeOwnerPushChannels } of manifest) {
     if (nativeOwnerPushChannels === undefined) continue;
     if (!Array.isArray(nativeOwnerPushChannels) || nativeOwnerPushChannels.length === 0) {
       throw new Error(`Host IPC family ${family} declares no native owner push channel`);
     }
-    for (const channel of nativeOwnerPushChannels) {
+    for (const claim of nativeOwnerPushChannels) {
+      const channel = typeof claim === 'string' ? claim : claim.channel;
       const holder = byChannel.get(channel);
-      if (holder) throw new Error(`Host push channel ${channel} is declared native-owner twice (${holder}, ${family})`);
-      byChannel.set(channel, family);
+      if (holder) throw new Error(`Host push channel ${channel} is declared native-owner twice (${holder.family}, ${family})`);
+      byChannel.set(channel, { family, stampedOnly: typeof claim !== 'string' });
     }
   }
-  return event => event.type === 'plugin_push' && typeof event.channel === 'string' && byChannel.has(event.channel);
+  return event => {
+    if (event.type !== 'plugin_push' || typeof event.channel !== 'string') return false;
+    const claim = byChannel.get(event.channel);
+    return claim !== undefined && (!claim.stampedOnly || event.ownerStamp !== undefined);
+  };
 }
 
 export function assembleHostFamilies(
