@@ -953,9 +953,9 @@ export class RealtimeVoiceSession {
                 this.ping = setInterval(() => {
                   try {
                     this.deps.assertCurrent();
+                    this.keepMutedSocketAlive(socket);
                     socket.ping();
                     this.pong = setTimeout(() => this.fail('pong_timeout'), 10_000);
-                    this.keepMutedSocketAlive(socket);
                   } catch (error) {
                     this.failFromError('ping_failed', error);
                   }

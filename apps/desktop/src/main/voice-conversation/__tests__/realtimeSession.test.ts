@@ -124,7 +124,13 @@ async function muteKeepaliveFixture({
     terminate: vi.fn(),
     close: vi.fn(() => { socket.emit('close', 1000, Buffer.alloc(0)); }),
     send: vi.fn<(frame: string) => void>(),
-    ping: vi.fn(() => { void Promise.resolve().then(() => socket.emit('pong')); }),
+    ping: vi.fn(() => {
+      socket.bufferedAmount = 6;
+      void Promise.resolve().then(() => {
+        socket.bufferedAmount = 0;
+        socket.emit('pong');
+      });
+    }),
   });
   const emit = vi.fn();
   const session = new RealtimeVoiceSession({
