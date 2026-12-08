@@ -94,6 +94,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
         : { providers: [provider({ agents: [agent], routing: { [agent]: {} }, models: { [agent]: [] } })] },
     }));
     const read = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error("Unexpected directory retry"); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: source, name: 'Source' }] }),
@@ -128,6 +129,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
 
   it('maps real controlled-host share offline and missing-location errors accurately', async () => {
     const offlineRead = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'share:b-only', name: 'Shared' }] }),
@@ -143,6 +145,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     }));
 
     const absentRead = createControlledModelCatalogReader({
+      assertReceivedShareNotRemoved: null,
       retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [] }),

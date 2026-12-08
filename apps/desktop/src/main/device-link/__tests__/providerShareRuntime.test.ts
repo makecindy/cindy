@@ -2022,10 +2022,11 @@ describe('provider share guest routing', () => {
     try {
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
       await refreshReceivedShares('initial-grant');
-      const snapshot = (sourceKey: string, shares: typeof row[], isCurrent = () => true) =>
+      const confirmedAt = { wall: Date.now(), mono: performance.now() };
+      const snapshot = (sourceKey: string, shares: typeof row[], isCurrent = () => true, known = true) =>
         publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent,
-          receivedList: { sourceKey, previousShareIds: new Set([row.shareId]), shares,
-            confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+          receivedList: { sourceKey, previousShareIds: new Set(known ? [row.shareId] : []), shares,
+            confirmedAt, previousConfirmation: known ? confirmedAt : undefined } });
       const target = providerShareAgentDeviceId(row.shareId);
       snapshot('unrelated', []);
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
@@ -2033,6 +2034,8 @@ describe('provider share guest routing', () => {
       snapshot('original', [], () => current);
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
       current = false;
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', [], () => true, false);
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
       snapshot('original', []);
       snapshot('replacement', [{ ...row, memberId: 'new-member' }]);

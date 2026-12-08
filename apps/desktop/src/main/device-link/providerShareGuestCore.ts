@@ -103,7 +103,7 @@ interface Runtime {
   continuity: ProviderShareListContinuity;
   stopAuthority?: () => void;
   shareAuthorities: Map<string, string>;
-  removalReceipts: Map<string, { sourceKey: string; isCurrent(): boolean }>;
+  removalReceipts: Map<string, { sourceKey: string; confirmation: object; isCurrent(): boolean }>;
   retained: ReadonlySet<string>;
   blockedShareIds: Set<string>;
   retryAfterMs?: number;
@@ -249,6 +249,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function emitChanged(rt: Runtime): Promise<void> | void {
     if (!current(rt)) return;
     const received = allReceived(rt);
+    if (rt.removalReceipts.size) for (const share of cross.received()) rt.removalReceipts.delete(share.shareId);
     for (const share of received) rt.leftShareIds.delete(share.shareId);
     const permissionFingerprint = JSON.stringify(received.map(share => [share.shareId, share.memberId,
       share.providerId, share.hostDeviceId, share.status]));
@@ -742,18 +743,19 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
           let renewed: string[] = [];
           const snapshot = event.receivedList;
           const next = snapshot && new Map(snapshot.shares.map(share => [share.shareId, share]));
-          const omission = snapshot?.confirmedAt && !event.incomplete ? { sourceKey: snapshot.sourceKey, isCurrent: event.isCurrent } : null;
+          const omission = snapshot?.confirmedAt && !event.incomplete
+            ? { sourceKey: snapshot.sourceKey, confirmation: snapshot.confirmedAt, isCurrent: event.isCurrent } : null;
           for (const [id, receipt] of rt.removalReceipts) {
             if (next?.has(id) || event.unavailableAll || unavailable.has(id) || event.unavailableSources?.has(receipt.sourceKey)) {
               rt.removalReceipts.delete(id);
-            } else if (omission?.sourceKey === receipt.sourceKey) {
+            } else if (omission?.sourceKey === receipt.sourceKey && snapshot?.previousConfirmation === receipt.confirmation) {
               rt.removalReceipts.set(id, omission);
             } else if (!receipt.isCurrent() || snapshot?.sourceKey === receipt.sourceKey) {
               rt.removalReceipts.delete(id);
             }
           }
           if (snapshot && next) {
-            if (omission) for (const id of snapshot.previousShareIds) {
+            if (omission && snapshot.previousConfirmation) for (const id of snapshot.previousShareIds) {
               if (!next.has(id) && rt.shareAuthorities.get(id) === snapshot.sourceKey) rt.removalReceipts.set(id, omission);
             }
             renewed = rt.received.filter(share => {

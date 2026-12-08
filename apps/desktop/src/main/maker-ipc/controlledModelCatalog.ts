@@ -29,7 +29,7 @@ function temporarySourceFailure(code: unknown, message: unknown): IpcErrorCode |
 }
 
 export interface ControlledModelCatalogDeps {
-  assertReceivedShareNotRemoved?(shareId: string): void;
+  assertReceivedShareNotRemoved: ((shareId: string) => void) | null;
   isAccessRevokedByPeer?(deviceId: string): boolean;
   assertCaller(): void;
   captureOwner(): () => void;
