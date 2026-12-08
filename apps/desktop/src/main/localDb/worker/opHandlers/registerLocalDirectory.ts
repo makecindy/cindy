@@ -25,7 +25,9 @@ export function registerLocalDirectory(
   };
   const matches = (left: string, right: string) => key(left) === key(right);
   const transaction = db.transaction(() => {
-    const rows = db.prepare('SELECT path, directory_identity AS identity FROM recent_workdirs').all() as
+    const rows = db.prepare(
+      'SELECT path, directory_identity AS identity FROM recent_workdirs ORDER BY last_used_at DESC, rowid ASC',
+    ).all() as
       Array<{ path: string; identity: string | null }>;
     const fingerprint = (stat: BigIntStats) => [stat.dev, stat.ino, stat.birthtimeNs].join(':');
     const stat = lstat(path, { bigint: true });
@@ -34,10 +36,14 @@ export function registerLocalDirectory(
     }
     const destinations = rows.filter(row => matches(row.path, path));
     if (destinations.length) {
-      const destination = destinations[0]!;
-      db.prepare(`UPDATE recent_workdirs SET last_used_at = MAX(last_used_at, ?),
-        directory_identity = CASE WHEN directory_identity = ? THEN directory_identity END WHERE path = ?`)
-        .run(lastUsedAt, identity, destination.path);
+      const [destination, ...variants] = destinations;
+      const retainedIdentity = destinations.every(row => row.identity === identity) ? identity : null;
+      db.prepare('UPDATE recent_workdirs SET last_used_at = MAX(last_used_at, ?), directory_identity = ? WHERE path = ?')
+        .run(lastUsedAt, retainedIdentity, destination!.path);
+      if (variants.length) {
+        const remove = db.prepare('DELETE FROM recent_workdirs WHERE path = ?');
+        for (const row of variants) remove.run(row.path);
+      }
       return null;
     }
     const sources = rows.filter(row => row.identity === identity);

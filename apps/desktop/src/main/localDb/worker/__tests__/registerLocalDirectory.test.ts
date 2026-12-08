@@ -1,13 +1,17 @@
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDbClientForHandle } from '../../client/createDbClientForHandle.js';
+import { upsertRecentWorkdir } from '../../ipc/recentWorkdirsCore.js';
 import { verifyRelocatedTaskWorkdir } from '../../relocatedTaskWorkdir.js';
 import Database from 'better-sqlite3';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { registerLocalDirectory } from '../opHandlers/registerLocalDirectory.js';
 import { tx } from '../opHandlers/tx.js';
+
+vi.mock('../../../projectRelocationSettings.js', () => ({ readRelocationSettingsKeys: () => [] }));
+vi.mock('../../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'isolated' }));
 
 let root: string;
 let oldPath: string;
@@ -55,17 +59,25 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-it('reopens a renamed project after restart, retaining task, message, alias and independent execution paths', () => {
+function registerFromEntry(path: string, lastUsedAt: number) {
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  return upsertRecentWorkdir(path, lastUsedAt, process.platform, client, undefined, { originalKeys: [] });
+}
+
+it('reopens a renamed project through registration after restart, retaining task, message, alias and independent execution paths', async () => {
+  db.exec('DELETE FROM recent_workdirs');
+  expect(await registerFromEntry(oldPath, 122)).toBe(true);
   db.close();
   renameSync(oldPath, newPath);
   db = new Database(join(root, 'catalog.sqlite'));
-  expect(register(newPath)).toEqual(['history', 'worktree']);
-  expect(register(newPath)).toBeNull();
-  expect(projectFor('history')).toBe(newPath);
-  expect(projectFor('worktree')).toBe(newPath);
+  expect(await registerFromEntry(newPath, 123)).toBe(true);
+  expect(await registerFromEntry(newPath, 124)).toBe(true);
+  const registeredPath = newPath.replaceAll('\\', '/');
+  expect(projectFor('history')).toBe(registeredPath);
+  expect(projectFor('worktree')).toBe(registeredPath);
   expect(projectFor('remote')).toBe(oldPath);
-  expect(aliasPath()).toBe('local:' + newPath);
-  expect(db.prepare('SELECT path FROM recent_workdirs').pluck().all()).toEqual([newPath]);
+  expect(aliasPath()).toBe('local:' + registeredPath);
+  expect(db.prepare('SELECT path FROM recent_workdirs').pluck().all()).toEqual([registeredPath]);
   expect(db.prepare('SELECT * FROM messages').get()).toEqual({ id: 'message', session_id: 'history', content: 'original text' });
   expect(db.prepare("SELECT working_dir FROM sessions WHERE id = 'worktree'").pluck().get())
     .toBe(join(oldPath, '.cindy-worktrees', 'branch'));
@@ -156,4 +168,27 @@ it('matches Windows worktree separators independently of case folding', () => {
   expect(relocated).toEqual(['worktree']);
   expect(projectFor('worktree')).toBe(destination);
   expect(db.prepare("SELECT working_dir FROM sessions WHERE id = 'worktree'").pluck().get()).toBe(cwd);
+});
+
+it('retains the most recently used spelling and leaves ambiguous history intact when registering casing variants', async () => {
+  const path = join(root, 'École');
+  mkdirSync(path);
+  expect(await registerFromEntry(path, 100)).toBe(true);
+  const normalized = path.replaceAll('\\', '/');
+  const otherSpelling = normalized.toLowerCase();
+  db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(otherSpelling, 300);
+  db.prepare("UPDATE sessions SET project_dir = ? WHERE id = 'history'").run(normalized);
+  db.prepare("UPDATE sessions SET project_dir = ? WHERE id = 'worktree'").run(otherSpelling);
+  if (process.platform === 'win32') {
+    expect(await registerFromEntry(path, 200)).toBe(true);
+  } else {
+    const stat = lstatSync(path, { bigint: true });
+    tx(db, { name: 'recentWorkdirs.registerDirectory', args: {
+      path: normalized, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':'), lastUsedAt: 200, foldCase: true,
+    } });
+  }
+  expect(db.prepare('SELECT path, last_used_at, directory_identity FROM recent_workdirs WHERE path IN (?, ?)').all(normalized, otherSpelling))
+    .toEqual([{ path: otherSpelling, last_used_at: 300, directory_identity: null }]);
+  expect(projectFor('history')).toBe(normalized);
+  expect(projectFor('worktree')).toBe(otherSpelling);
 });
