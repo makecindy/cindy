@@ -135,6 +135,54 @@ function reconnectTone(sample: number): ArrayBuffer {
   return new Int16Array(6_400).fill(sample).buffer;
 }
 
+it.each(['waiting', 'response', 'new input', 'mute'] as const)(
+  'keeps response scheduling separate from pending audio recovery (%s)',
+  async (stage) => {
+    const call = await reconnectAudioFixture('openai-realtime');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      call.session.audio(reconnectTone(900));
+      call.send({ type: 'input_audio_buffer.speech_started', item_id: 'first-input' });
+      await call.drainEvents();
+      call.session.audio(reconnectTone(1_200));
+      call.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'first-input' });
+      call.send({ type: 'input_audio_buffer.committed', item_id: 'first-input' });
+      await call.drainEvents();
+
+      if (stage === 'waiting') {
+        expect(call.session.deliverResult('grace-test', 'A background task finished')).toBe(true);
+        await call.drainEvents();
+        expect(call.received.some(({ type }) => type === 'response.create')).toBe(false);
+      }
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      if (stage === 'waiting') {
+        await call.drainEvents();
+        expect(call.received.some(({ type }) => type === 'response.create')).toBe(true);
+      } else if (stage === 'response') {
+        call.send({ type: 'response.created', response: { id: 'first-response' } });
+      } else if (stage === 'new input') {
+        call.session.audio(reconnectTone(1_500));
+        call.send({ type: 'input_audio_buffer.speech_started', item_id: 'second-input' });
+      } else {
+        call.session.setMuted(true);
+      }
+      await call.drainEvents();
+      call.closePeer(1001);
+      const pending = await call.disconnected;
+      if (stage === 'waiting' || stage === 'new input') {
+        const isFirst = stage === 'waiting';
+        expect(pending).toMatchObject({ inputId: isFirst ? 'first-input' : 'second-input', overflowed: false });
+        expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual(isFirst ? [900, 1_200] : [1_500]);
+      } else {
+        expect(pending).toBe(null);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each(['before transcription', 'after transcription', 'after response', 'over capacity'] as const)(
   'retains a bounded Gemini audio candidate across disconnect (%s)',
   async (stage) => {

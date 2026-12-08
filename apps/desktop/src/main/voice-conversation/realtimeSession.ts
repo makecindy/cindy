@@ -709,7 +709,7 @@ export class RealtimeVoiceSession {
   private connectionOrigin = '';
   private readonly recentServerEvents: Array<{ type: string; count: number }> = [];
   private preRollAudio: ReconnectAudioBuffer = createReconnectAudioBuffer();
-  private pendingUserAudio: (ReconnectAudioBuffer & { replayed?: true }) | null = null;
+  private pendingUserAudio: ReconnectAudioBuffer | null = null;
   private disconnectedPendingAudio: ReconnectAudioBuffer | null = null;
   private replayedAudioThroughMs?: number;
   private readonly canonicalInputIds = new Map<string, string>();
@@ -856,7 +856,7 @@ export class RealtimeVoiceSession {
     if (this.stopped || !this.ready || this.muted || this.question || (buffer.requiresSpeakerGate && !this.gate)) {
       return 0;
     }
-    this.pendingUserAudio = { ...buffer, chunks: buffer.chunks.slice(), replayed: true };
+    this.pendingUserAudio = { ...buffer, chunks: buffer.chunks.slice() };
     this.replayedAudioThroughMs = this.inputAudioMs + buffer.bytes / 32;
     let replayedBytes = 0;
     for (const chunk of buffer.chunks) {
@@ -2628,7 +2628,6 @@ export class RealtimeVoiceSession {
       this.serverUserResponseTimer = undefined;
       if (!this.awaitingServerUserResponse) return;
       this.awaitingServerUserResponse = false;
-      if (!this.pendingUserAudio?.replayed) this.clearPendingUserAudio();
       this.continueResponse();
     }, SERVER_USER_RESPONSE_GRACE_MS);
   }
