@@ -20010,10 +20010,11 @@
         "expand": "Dieses Gerät ausklappen"
       },
       "deviceView": {
-        "label": "Listenansicht",
-        "list": "Eine Liste",
         "devices": "Nach Gerät",
-        "moreDevices": "Weitere Geräte"
+        "moreDevices": "Weitere Geräte",
+        "deviceBar": "Geräteleiste",
+        "barShown": "Einblenden",
+        "barHidden": "Ausblenden"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",

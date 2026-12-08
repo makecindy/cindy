@@ -19907,10 +19907,11 @@
         "expand": "展此裝置"
       },
       "deviceView": {
-        "label": "陳列之式",
-        "list": "合為一列",
         "devices": "分機而觀",
-        "moreDevices": "餘機"
+        "moreDevices": "餘機",
+        "deviceBar": "分機籤列",
+        "barShown": "顯",
+        "barHidden": "隱"
       },
       "foldAll": {
         "collapseGroups": "盡收諸組",

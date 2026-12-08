@@ -19907,10 +19907,11 @@
         "expand": "이 기기 펼치기"
       },
       "deviceView": {
-        "label": "리스트 표시 방식",
-        "list": "하나의 리스트",
         "devices": "기기별로 보기",
-        "moreDevices": "기기 더 보기"
+        "moreDevices": "기기 더 보기",
+        "deviceBar": "기기 탭 바",
+        "barShown": "표시",
+        "barHidden": "숨기기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",

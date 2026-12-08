@@ -20219,10 +20219,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Vista de la lista",
-        "list": "Una sola lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Más dispositivos"
+        "moreDevices": "Más dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Contraer todos los grupos",

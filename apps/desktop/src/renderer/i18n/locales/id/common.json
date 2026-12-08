@@ -19993,10 +19993,11 @@
         "expand": "Bentangkan perangkat ini"
       },
       "deviceView": {
-        "label": "Tampilan daftar",
-        "list": "Satu daftar",
         "devices": "Per perangkat",
-        "moreDevices": "Perangkat lainnya"
+        "moreDevices": "Perangkat lainnya",
+        "deviceBar": "Bilah perangkat",
+        "barShown": "Tampilkan",
+        "barHidden": "Sembunyikan"
       },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
