@@ -42,6 +42,11 @@ export default {
       storage: { 'sidebar.cardMode': 'card' },
       data: { showPinned: true, showActivePin: true, profiles: [], remoteBots: [], route: '/bots', sidebarWidth: 240 },
     },
+    'pinned-active-contrast-classic': {
+      about: 'Classic Dark keeps a visible outline on the selected pinned task',
+      storage: { 'sidebar.cardMode': 'card', 'theme.familyId': 'default' },
+      data: { showPinned: true, showActivePin: true, profiles: [], remoteBots: [], route: '/bots', sidebarWidth: 240 },
+    },
     'startup-read-error': {
       about: 'A failed roster read offers explicit recovery instead of an empty-roster create invitation; presentation fixture only',
       data: { profiles: [], remoteBots: [], route: '/bots', loadState: 'error' },
@@ -303,7 +308,10 @@ export default {
       assert.equal(await page.getByRole('alert').count(), 0);
       return;
     }
-    if (ui.case === 'pinned-active-contrast') {
+    if (ui.case === 'pinned-active-contrast' || ui.case === 'pinned-active-contrast-classic') {
+      if (ui.case === 'pinned-active-contrast-classic') {
+        assert.equal(await page.locator('html').getAttribute('data-theme'), 'default-dark');
+      }
       const active = page.locator('.pinned-project-card [data-sidebar-session-row][aria-current="page"]');
       const contrast = await active.evaluate(row => {
         const { backgroundColor, boxShadow } = getComputedStyle(row);
