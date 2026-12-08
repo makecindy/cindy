@@ -1417,6 +1417,7 @@ describe("durable mobile outbox ownership", () => {
     });
     expect(isDurableOutboxTimelineAnchor({})).toBe(false);
     expect(isDurableOutboxTimelineAnchor({ afterCreatedAt: 'not-a-date' })).toBe(false);
+    expect(isDurableOutboxTimelineAnchor({ firstInSession: true, afterRowid: 9 })).toBe(false);
 
     const storage = disk();
     const store = createDurableOutbox(storage);
@@ -1426,6 +1427,7 @@ describe("durable mobile outbox ownership", () => {
       timelineAnchor: {
         precedingClientIds: ['u0', 'a0'],
         afterCreatedAt: '2026-09-12T00:00:01.000Z',
+        afterRowid: 9,
       },
     };
     await store.add(anchored);

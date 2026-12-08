@@ -24,7 +24,7 @@ import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { buildMobileStreamingRenderWindow } from '@/session/messageRenderStreamingCache';
 import { computeVanishedQueueItems } from '@/session/queueSettling';
 import { appendOptimisticUserMessage, mergeAnchoredOutboxOptimisticUsers, projectOptimisticUserMessages, reconcileOptimisticUserMessages, type OptimisticUserMessage } from '@/session/optimisticUserMessages';
-import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import { captureOutboxTimelineAnchor, type DurableOutboxRecord } from '@/session/durableOutbox';
 
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_PRESENTATION: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }> = new Map();
@@ -403,11 +403,44 @@ describe('reply before user echo', () => {
     const records: DurableOutboxRecord[] = ['earlier', 'follow-up'].map((clientId, index) => ({
       version: 1, accountId: 'alice', deviceId: 'dev', createdAt: Date.parse(clock) + index, state: 'host-owned', uploads: [],
       item: buildOutboxItem({ clientId, sessionId, text: clientId, permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
-      timelineAnchor: { afterCreatedAt: index === 0 ? row('older-reply', 'assistant', 2).createdAt : reply.createdAt },
+      timelineAnchor: index === 0 ? { afterCreatedAt: row('older-reply', 'assistant', 2).createdAt }
+        : { afterCreatedAt: reply.createdAt, precedingClientIds: [reply.clientId] },
     }));
     const slots = mergeAnchoredOutboxOptimisticUsers(current, records, sessionId, NO_IDS, NO_IDS);
     expect(projectOptimisticUserMessages([reply, laterReply], slots).map((message) => message.clientId))
       .toEqual(['earlier', 'reply', 'follow-up', 'next', 'later-reply']);
+  });
+
+  it.each([true, false])('keeps a new same-millisecond reply after the dispatched send (rowid=%s)', (withRowid) => {
+    const before = { ...row('before', 'assistant', 7), rowid: 30 };
+    const reply = { ...row('reply', 'assistant', 7), rowid: 32 };
+    const captured = captureOutboxTimelineAnchor({ busy: false, observedMessages: [before] });
+    expect(captured).toEqual({ precedingClientIds: ['before'], afterCreatedAt: before.createdAt, afterRowid: 30 });
+    const anchor = withRowid ? captured : { precedingClientIds: ['before'], afterCreatedAt: before.createdAt };
+    const pending = build({ outbox: [outboxItem('sent', { deliveryAccepted: true, dispatching: true, timelineAnchor: anchor })] });
+    const source = [before, reply];
+    const optimistic = { message: row('sent', 'user', 9), ...anchor, precedingClientIds: new Set(['before']) };
+    expect(projectOptimisticUserMessages(source, [optimistic]).map(message => message.clientId))
+      .toEqual(['before', 'sent', 'reply']);
+    const children = source.flatMap(message => buildMobileMessageRenderItems([message])).filter(item => item.type === 'message');
+    expect(children).toHaveLength(2);
+    const group = { type: 'work_group' as const, key: 'work', children };
+    expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+    const [beforeItem, replyItem] = children;
+    expect(mergePendingSendItems([beforeItem, replyItem], pending, NO_IDS)).toEqual([beforeItem, pending[0], replyItem]);
+  });
+
+  it('keeps a dispatched send with no visible predecessor before the unsent tail', () => {
+    const marker = { type: 'bot_started_tasks' as const, key: 'bot-tasks', tasks: [] };
+    const pending = build({
+      outbox: [outboxItem('sent', { deliveryAccepted: true, dispatching: true, timelineAnchor: { precedingClientIds: ['evicted'] } })],
+      unsent: [{ item: queued('unsent'), generation: 'retained-generation', receivedAt: 100 }],
+    });
+    const sent = pending.find(item => item.clientId === 'sent');
+    const unsent = pending.find(item => item.clientId === 'unsent');
+    expect(sent).toBeDefined();
+    expect(unsent).toBeDefined();
+    expect(mergePendingSendItems([marker], pending, NO_IDS)).toEqual([sent, marker, unsent]);
   });
 
   it('does not let an old captured local card or streaming row pull a send past its reply', () => {

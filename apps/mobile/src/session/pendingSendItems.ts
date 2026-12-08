@@ -15,7 +15,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
-import { findOutboxHistoryInsertionIndex, isOutboxHostTimelineRow, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isOutboxHostTimelineRow, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -141,14 +141,16 @@ function timelineOrderAt(ms: number, rowid?: number): OutboxTimelineOrder {
   return Number.isFinite(ms) ? { ms, rowid } : undefined;
 }
 
-function renderGroupTimelineOrder(items: readonly MobileMessageRenderItem[]): OutboxTimelineOrder {
+function renderGroupTimelineOrder(items: Iterable<OutboxTimelineOrder>): OutboxTimelineOrder {
   let hasLive = false;
-  for (const child of items) {
-    const order = renderItemTimelineOrder(child);
+  let latest: Exclude<OutboxTimelineOrder, 'live' | undefined> | undefined;
+  for (const order of items) {
     if (order === 'live') hasLive = true;
-    else if (order) return order;
+    else if (order && (!latest || order.ms > latest.ms || (
+      order.ms === latest.ms && (order.rowid ?? Infinity) > (latest.rowid ?? Infinity)
+    ))) latest = order;
   }
-  return hasLive ? 'live' : undefined;
+  return latest ?? (hasLive ? 'live' : undefined);
 }
 
 function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineOrder {
@@ -157,17 +159,20 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
     case 'thinking':
       return readOutboxTimelineOrder(item.message.source);
     case 'tool_group':
-    case 'tool_media': {
-      const source = item.tools[0]?.source;
-      return source ? readOutboxTimelineOrder(source) : undefined;
-    }
+    case 'tool_media':
+      return renderGroupTimelineOrder(item.tools.map(({ source }) => readOutboxTimelineOrder(source)));
     case 'todo':
     case 'agent_task':
       return timelineOrderAt(Date.parse(item.createdAt ?? ''));
-    case 'work_group':
-      return (item.deferred ? timelineOrderAt(item.startedAtMs ?? NaN) : undefined) ?? renderGroupTimelineOrder(item.children);
+    case 'work_group': {
+      const orders = item.children.map(renderItemTimelineOrder);
+      if (item.deferred && item.startedAtMs !== undefined && item.durationMs !== undefined) {
+        orders.push(timelineOrderAt(item.startedAtMs + item.durationMs));
+      }
+      return renderGroupTimelineOrder(orders);
+    }
     case 'subagent_group':
-      return renderGroupTimelineOrder(item.childItems);
+      return renderGroupTimelineOrder(item.childItems.map(renderItemTimelineOrder));
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
@@ -186,17 +191,23 @@ function renderItemMatchesClientIds(
       return isOutboxHostTimelineRow(item.message.source) && (targets.has(item.message.source.clientId)
         || (item.type === 'message' && item.collapsedClientIds?.some((id) => targets.has(id)) === true));
     case 'tool_group':
-    case 'tool_media':
-      return item.tools.some((tool) => targets.has(tool.source.clientId));
+    case 'tool_media': {
+      const lastTool = item.tools.at(-1);
+      return lastTool !== undefined && targets.has(lastTool.source.clientId);
+    }
     case 'agent_task':
       return item.toolCall ? targets.has(item.toolCall.source.clientId) : false;
-    case 'work_group':
+    case 'work_group': {
+      const lastChild = item.children.at(-1);
       return targets.has(item.key)
         || (item.deferred?.key ? targets.has(item.deferred.key) : false)
-        || item.children.some((child) => renderItemMatchesClientIds(child, targets));
-    case 'subagent_group':
-      return (item.sourceClientId ? targets.has(item.sourceClientId) : false)
-        || item.childItems.some((child) => renderItemMatchesClientIds(child, targets));
+        || (lastChild !== undefined && renderItemMatchesClientIds(lastChild, targets));
+    }
+    case 'subagent_group': {
+      const lastChild = item.childItems.at(-1);
+      return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
+        : item.sourceClientId !== undefined && targets.has(item.sourceClientId);
+    }
     case 'pending_send':
       return Boolean(item.historyAnchor) && targets.has(item.clientId);
     default:
@@ -231,40 +242,18 @@ function insertAnchoredOutboxItems(
       continue;
     }
 
-    const idSet = anchor.precedingClientIds?.length ? new Set(anchor.precedingClientIds) : null;
-    const afterMs = anchor.afterCreatedAt ? Date.parse(anchor.afterCreatedAt) : NaN;
-    const hasAfterMs = Number.isFinite(afterMs);
-    let afterIndex = minCursor - 1;
-    let matchedId = false;
-    let hasComparableHostItem = false;
-    let liveTail = -1;
-    for (let index = minCursor; index < result.length; index += 1) {
-      const candidate = result[index];
-      if (idSet && renderItemMatchesClientIds(candidate, idSet)) {
-        afterIndex = index;
-        matchedId = true;
-      }
-      if (hasAfterMs) {
-        const order = renderItemTimelineOrder(candidate);
-        if (order === 'live') {
-          if (liveTail < 0) liveTail = index;
-        } else if (order) {
-          hasComparableHostItem = true;
-          if (order.ms <= afterMs) afterIndex = Math.max(afterIndex, index);
-        }
-      }
-    }
-    if (!matchedId && !hasComparableHostItem) {
-      if (liveTail < 0) continue;
-      afterIndex = liveTail - 1;
-    }
+    const idSet = new Set(anchor.precedingClientIds);
+    const tailStart = result.findLastIndex(item => item.type !== 'bot_started_tasks'
+      && !(item.type === 'pending_send' && item.unsentGeneration)) + 1;
+    const end = Math.max(minCursor, tailStart);
+    let insertAt = findOutboxTimelineInsertionIndex(result, minCursor, end, anchor,
+      renderItemTimelineOrder, item => idSet.size > 0 && renderItemMatchesClientIds(item, idSet));
     while (
-      result[afterIndex + 1]?.type === 'bot_started_tasks'
-      || isAgentSwitchRenderItem(result[afterIndex + 1])
+      insertAt < end && (result[insertAt]?.type === 'bot_started_tasks'
+        || isAgentSwitchRenderItem(result[insertAt]))
     ) {
-      afterIndex += 1;
+      insertAt += 1;
     }
-    const insertAt = Math.max(minCursor, afterIndex + 1);
     result.splice(insertAt, 0, item);
     minCursor = insertAt + 1;
   }
