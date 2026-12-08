@@ -8,7 +8,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS } from '@cindy/device-link';
 import type {
   DesktopInput,
   DesktopPermissionStatus,
@@ -344,8 +343,6 @@ export class DesktopInputHost {
     private readonly onPointer?: (points: { x: number; y: number }[]) => (() => void) | void,
   ) {}
   async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
-    const startedAt = performance.now();
-    const channelDeadline = startedAt + REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS;
     this.stop();
     const platform = this.runtime.platform ?? process.platform;
     if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux')
@@ -429,11 +426,6 @@ export class DesktopInputHost {
                 connection.close();
                 throw new Error('DESKTOP_LEASE_EXPIRED');
               }
-              if (performance.now() >= channelDeadline) {
-                connection.close();
-                failure = new Error('DESKTOP_INPUT_UNAVAILABLE');
-                break;
-              }
               this.windows = connection;
               this.displayId = displayId;
               this.heartbeat = setInterval(() => this.write([]), 2000);
@@ -444,7 +436,6 @@ export class DesktopInputHost {
               failure = error;
             }
           }
-          if (performance.now() >= channelDeadline) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
           if (secureDesktop && (await readDesktopLockState()) !== 'unlocked') {
             log.warn('Windows lock-screen input needs the system service', failure);
             throw new Error('DESKTOP_INPUT_UNAVAILABLE');
@@ -475,9 +466,7 @@ export class DesktopInputHost {
         if (this.child === child) this.onFailure();
       });
       await new Promise<void>((resolve, reject) => {
-        const readyWaitMs =
-          platform === 'win32' ? Math.max(0, channelDeadline - performance.now()) : 8_000;
-        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), readyWaitMs);
+        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
         let text = '';
         const finish = (error?: Error) => {
           clearTimeout(timer);

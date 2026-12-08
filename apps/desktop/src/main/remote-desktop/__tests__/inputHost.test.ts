@@ -248,7 +248,7 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
-  it('keeps a service input channel that arrives after a slow probe but inside the channel budget', async () => {
+  it('keeps a service input channel that arrives after a slow support probe', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const { readWindowsDesktopSupport } = await import('../windowsHost');
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
@@ -284,32 +284,6 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
-  it('closes a service input channel that arrives after the caller gave up', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    let now = 1_000;
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
-    const connection = { close: vi.fn(), pointer: vi.fn(), text: vi.fn(), key: vi.fn(), button: vi.fn(), scroll: vi.fn() };
-    vi.mocked(openWindowsDesktopConnection).mockImplementationOnce(async () => {
-      now = 9_001;
-      return connection as unknown as Awaited<ReturnType<typeof openWindowsDesktopConnection>>;
-    });
-    const spawn = vi.fn();
-    const host = new DesktopInputHost(vi.fn(), {
-      resolveBinary: async () => '/test/helper',
-      spawn,
-    });
-    try {
-      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
-      expect(connection.close).toHaveBeenCalled();
-      expect(connection.pointer).not.toHaveBeenCalled();
-      expect(spawn).not.toHaveBeenCalled();
-    } finally {
-      clock.mockRestore();
-      vi.mocked(openWindowsDesktopConnection).mockReset();
-      host.stop();
-      await host.release();
-    }
-  });
   it('does not keep retrying the service input channel past its retry window', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const { readWindowsDesktopSupport } = await import('../windowsHost');
@@ -332,31 +306,6 @@ describe('native input lifecycle', () => {
       await expect(host.start('1')).rejects.toThrow('helper unavailable');
       expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(1);
       expect(spawn).toHaveBeenCalledTimes(1);
-    } finally {
-      clock.mockRestore();
-      vi.mocked(openWindowsDesktopConnection).mockReset();
-      host.stop();
-      await host.release();
-    }
-  });
-  it('does not spawn a helper once the service attempt spent the channel budget', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    let now = 1_000;
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
-    vi.mocked(openWindowsDesktopConnection).mockImplementationOnce(async () => {
-      now = 10_000;
-      throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
-    });
-    const spawn = vi.fn();
-    const host = new DesktopInputHost(vi.fn(), {
-      resolveBinary: async () => '/test/helper',
-      spawn,
-    });
-    const before = vi.mocked(openWindowsDesktopConnection).mock.calls.length;
-    try {
-      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
-      expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(1);
-      expect(spawn).not.toHaveBeenCalled();
     } finally {
       clock.mockRestore();
       vi.mocked(openWindowsDesktopConnection).mockReset();
