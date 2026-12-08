@@ -10,6 +10,8 @@ import { SPEAKER_FILTER_NOTICE_MS } from '@cindy/voice-input-core';
 
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { createLogger } from '@/lib/logger';
+import i18n from '@/i18n';
+import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { PcmChunk } from '@/voice-input/WebMicAudioEngine';
 import type { SpeechPlayer } from './PcmSpeechPlayer';
@@ -382,6 +384,15 @@ export class VoiceConversationController {
         }
         if (event.type === 'dictation-suspended') {
           this.handleDictationSuspended(epoch, event.suspended, inputGeneration);
+          return;
+        }
+        if (event.type === 'realtime-request-rejected') {
+          toast.info(i18n.t('bots.voiceMode.errors.send'));
+          return;
+        }
+        if (event.type === 'realtime-idle-ended') {
+          toast.info(i18n.t('remoteDesktop.idleDisconnected'));
+          this.autoEnd('idle_timeout');
           return;
         }
         if (event.type === 'ended') {

@@ -7,6 +7,7 @@ import type {
 import type { SpeechPlayer } from '../PcmSpeechPlayer';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { VoiceConversationController } from '../VoiceConversationController';
+import { toast } from '@/lib/toast';
 import { VoiceCallContext } from '../../../../../../../../packages/maker-core/src/voice-call';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 
@@ -2630,5 +2631,56 @@ describe('microphone-only mute', () => {
     await f.controller.start(realtimeSelection);
     f.emit({ type: 'error', text: 'quota' });
     expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+  });
+
+  it('handles realtime-request-rejected with an info toast without ending and ends cleanly on realtime-idle-ended', async () => {
+    const f = fixture();
+    const toastInfo = vi.spyOn(toast, 'info').mockReturnValue('toast-id');
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'Cherry',
+    };
+    await f.controller.start(realtimeSelection);
+    f.emit({ type: 'realtime-request-rejected' });
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    expect(f.api.end).not.toHaveBeenCalled();
+
+    f.emit({ type: 'realtime-idle-ended' });
+    expect(toastInfo).toHaveBeenCalledTimes(2);
+    expect(f.controller.getSnapshot().phase).toBe('idle');
+    expect(f.api.end).toHaveBeenCalledWith('call-1');
+    toastInfo.mockRestore();
+  });
+
+  it('stops sending mic audio synchronously before microphone.stop and api.end on hangup', async () => {
+    const f = fixture();
+    const order: string[] = [];
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'Cherry',
+    };
+    f.microphone.stop.mockImplementation(async () => {
+      order.push('mic-stop');
+      f.microphone.onPcm16k.mock.calls[0]?.[0]({ pcm16k: new ArrayBuffer(640) });
+    });
+    f.api.end.mockImplementation(async () => {
+      order.push('api-end');
+    });
+
+    await f.controller.start(realtimeSelection);
+    f.microphone.onPcm16k.mock.calls[0][0]({ pcm16k: new ArrayBuffer(640) });
+    expect(f.api.audio).toHaveBeenCalledTimes(1);
+
+    f.controller.end();
+    f.microphone.onPcm16k.mock.calls[0][0]({ pcm16k: new ArrayBuffer(640) });
+    expect(f.api.audio).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['mic-stop', 'api-end']);
   });
 });
