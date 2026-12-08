@@ -709,7 +709,11 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  it('aborts primary reopen without sending a primary link-open when preSend is revoked during legacy probe', async () => {
+  it.each([
+    { prefersPrimary: true, hasConcurrentOpen: false },
+    { prefersPrimary: true, hasConcurrentOpen: true },
+    { prefersPrimary: false, hasConcurrentOpen: false },
+  ])('rejects a revoked legacy probe (prefersPrimary=$prefersPrimary, concurrent open=$hasConcurrentOpen)', async ({ prefersPrimary, hasConcurrentOpen }) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
       getWsUrl: () => url,
@@ -746,6 +750,9 @@ describe('RoutedDeviceLinkClient', () => {
     const legacyOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
     expect(legacyOpen).toBeDefined();
 
+    const concurrentOpening = hasConcurrentOpen ? client.openLink('mac-1', { capabilities: [] }) : undefined;
+    await vi.advanceTimersByTimeAsync(1);
+
     authorized = false;
     legacy.push({
       v: PROTOCOL_VERSION,
@@ -753,11 +760,24 @@ describe('RoutedDeviceLinkClient', () => {
       id: legacyOpen.id,
       src: 'mac-1',
       dst: 'dev-self',
-      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-v2'] },
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: prefersPrimary ? ['agent-net-v2'] : [] },
     });
     await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
 
-    expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(true);
+    expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(prefersPrimary && !hasConcurrentOpen);
+    if (concurrentOpening) {
+      const concurrentOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.id !== legacyOpen.id)!;
+      expect(concurrentOpen).toBeDefined();
+      legacy.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: concurrentOpen.id,
+        src: 'mac-1',
+        dst: 'dev-self',
+        payload: { appVersion: '1', allowlistHash: 'unit', capabilities: [] },
+      });
+      await expect(concurrentOpening).resolves.toMatchObject({ capabilities: [] });
+    }
     expect(openOnPrimary).not.toHaveBeenCalled();
     expect(primary.sent.some((frame) => frame.kind === 'link-open')).toBe(false);
     client.stop();

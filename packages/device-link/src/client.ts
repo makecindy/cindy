@@ -330,6 +330,7 @@ export interface DeviceLinkClientOptions {
   reliablePeerTransport?: () => boolean;
   peerResetReadRetry?: boolean;
   backoffOfflineLinkOpen?: boolean;
+  shouldCloseRevokedLinkAccept?(accepted: LinkAcceptPayload | undefined): boolean;
   transferCodec?: DeviceLinkTransferCodec;
   invokeMetrics?: {
     enabled(): boolean;
@@ -1735,6 +1736,10 @@ export class DeviceLinkClient {
       }
     }
     this.detachDirectPath(dst, 'link-closed');
+    this.notifyLinkClosed(dst, reason);
+  }
+
+  private notifyLinkClosed(dst: string, reason: LinkCloseReason, sendGuard?: OutboundSendGuard): void {
     if (this.status !== 'online') return;
     try {
       this.sendBestEffortRoutedEnvelope({
@@ -1742,7 +1747,7 @@ export class DeviceLinkClient {
         kind: 'link-close',
         dst,
         payload: { reason } satisfies LinkClosePayload,
-      });
+      }, undefined, sendGuard);
     } catch (err) {
       this.log.debug(`link-close notification failed for ${shortDeviceRef(dst)}`, err);
     }
@@ -3487,11 +3492,12 @@ export class DeviceLinkClient {
         if (p?.dst && env.src !== p.dst) return true;
         if (p && p.expectKind === env.kind) {
           if (env.kind === 'link-accept' && env.src) {
+            const accepted = env.payload as LinkAcceptPayload | undefined;
             try { p.preSend?.(); } catch (error) {
               this.rejectPendingPreSend(env.src, env.id!, p, error);
+              if (this.opts.shouldCloseRevokedLinkAccept?.(accepted)) this.notifyAbandonedLinkAccept(env.src);
               return true;
             }
-            const accepted = env.payload as LinkAcceptPayload | undefined;
             this.setPeerCapabilities(
               env.src,
               accepted?.capabilities,
@@ -5109,6 +5115,17 @@ export class DeviceLinkClient {
     );
     this.rejectedSignatureLogAt = now;
     this.rejectedSignatureCount = 0;
+  }
+
+  private notifyAbandonedLinkAccept(dst: string): void {
+    const isUnclaimed = () => {
+      if (this.getPeerLinkGeneration(dst) !== 0 || this.pendingInboundLinkOffers.has(dst)) return false;
+      for (const pending of this.pending.values()) {
+        if (pending.dst === dst && pending.expectKind === 'link-accept') return false;
+      }
+      return true;
+    };
+    if (isUnclaimed()) this.notifyLinkClosed(dst, 'user', { isAuthorized: isUnclaimed });
   }
 
   private rejectPendingPreSend(dst: string, id: string, pending: PendingRequest, error: unknown): void {
