@@ -240,15 +240,6 @@ describe('worktree:discard-precreated IPC handler', () => {
     ).resolves.toEqual({ discarded: true });
   });
 
-  /*
-   * Test value (engineering-conventions §3.2)
-   * - Production entry: registerPrecreatedWorktreeDiscardHandler (worktree:discard-precreated / cancel-precreated).
-   * - Bug/rule basis: remote discard refusals previously emitted an unstructured PRECONDITION_FAILED message and
-   *   omitted reclaimOrphanedRuntimeLeases on discard, causing controllers to show a misleading offline toast.
-   * - Existing coverage gap: prior handler tests only asserted code === PRECONDITION_FAILED without checking the
-   *   structured preserve-reason wire marker, lock-contention mapping, or orphan-lease reclamation flag.
-   * - Minimal failing input: preserved({ reason: 'dirty' }), cross-process lock busy error, and recoveryKey discard.
-   */
   it('encodes structured preserve reasons into PRECONDITION_FAILED, maps lock contention to in-progress, and reclaims orphaned leases', async () => {
     const harness = new IpcHarness();
     const discardByRecoveryKey = vi.fn(async () => ({

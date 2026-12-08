@@ -15,7 +15,6 @@ import {
 vi.mock('@/hooks/useDeviceProviders', () => ({
   hasDeviceProvidersInterest: () => false,
   getCachedDeviceProviders: () => null,
-  // This favorites fixture has no cached subscription catalog to refresh.
   isSubscriptionShareCatalogStale: () => false,
 }));
 vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: vi.fn(async () => {}) }));
@@ -109,7 +108,6 @@ it('does not run an earlier account retry after switching owners', async () => {
   readSnapshot = vi.fn(async () => { throw new Error('unavailable'); });
   ensureProviderShareReceivedStarted();
   await tick();
-  // Initial timestamped snapshot + the owner/favorite membership read.
   expect(readSnapshot).toHaveBeenCalledTimes(2);
   setDataOwnerGeneration('other', 2);
   setModelFavoritesOwner('other');
@@ -136,7 +134,7 @@ it('cleans favorites without opening a picker, only after Main reports a success
   ensureProviderShareReceivedStarted();
   await tick();
   expect(listModelFavorites()).toHaveLength(1);
-  push([]); // 断线时的空推送。
+  push([]);
   await tick();
   expect(listModelFavorites()).toHaveLength(1);
   snapshot = { ...snapshot, confirmedRegions: ['global'], received: [{ ...share, status: 'paused', hostOnline: false }] };
@@ -168,7 +166,6 @@ it('recovers regions hinted by the remote task device favorites, once per accoun
   expect(commands).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(commands).toHaveLength(1);
-  // 换账号后旧账号的线索作废，不能替新账号去拉对方区域。
   setDataOwnerGeneration('other', 2);
   setModelFavoritesOwner('other');
   commands = [];

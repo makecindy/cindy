@@ -1,7 +1,3 @@
-/**
- * 已降级的本机副本（docs/product-rules/cloud-companions.md §3.1）：伙伴在主力电脑上运行，这里的
- * 主任务只读；横幅提供「打开主力电脑上的伙伴」与「在这台电脑继续」。
- */
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -12,8 +8,10 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
-import { ensureBotProfilesLoaded } from './botStore';
-import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
+import { canonicalBotSession } from './botSessionOwners';
+import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
+import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
 export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
   const { t } = useTranslation();
@@ -55,9 +53,11 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
+        : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed', { name }));
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setError(t('bots.cloud.takeOverFailed', { name }));
+    } catch (error) {
+      if (isDataOwnerGenerationCurrent(owner)) setError(t(isCompanionOutcomeUnknown(error)
+        ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.takeOverFailed', { name }));
     } finally {
       setBusy(false);
     }
@@ -99,4 +99,15 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
     </section>
     </>
   );
+}
+
+export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: string }) {
+  const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  useEffect(() => { void ensureBotProfilesLoaded(true).catch(() => undefined); }, [sessionId]);
+  const bot = profiles.find(profile => canonicalBotSession(profile)?.id === sessionId
+    || profile.sessions.some(session => session.id === sessionId && session.role === 'routine'));
+  if (!bot || !companionCopyIsReadOnly(cloud, bot.id)) return null;
+  const actor = cloud.actors.find(candidate => candidate.externalId === bot.id);
+  return <CompanionShadowBanner botId={bot.id} name={actor?.name || bot.name} />;
 }

@@ -1,10 +1,3 @@
-/**
- * 回归：共享工作组时长必须与桌面 MessageStream 使用同一条“上一边界”口径。
- *
- * 一次性到达的 thinking 可能只带到达窗口内的极短 duration；若从 thinking 自身时间起表，
- * 会把用户消息到首个活动之间的真实模型等待／思考整段丢掉。Mobile 直接消费这份共享模型，
- * 因此完成态 durationMs 与流式 startedAtMs 都必须优先锚用户消息或上一句 assistant 正文。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { recordTurnModelChange, type TurnModelIdentity } from '../turnModelChange';
 
-// Unit: the user's requested change-only separator. No earlier test covered
-// actual dispatch attribution, repeated models, or an input removed by /clear.
 describe('dispatched model boundaries', () => {
   const previous: TurnModelIdentity = { agentKind: 'codex', model: 'owner-model', providerId: 'account' };
   it.each([
@@ -25,9 +23,6 @@ describe('dispatched model boundaries', () => {
       fromModel: 'owner-model', toModel: 'automation-model', modelOnly: true,
     });
   });
-  // Unit regressions #10082/#8635: actual dispatch must suppress hidden control
-  // inputs, including attachment envelopes, but retain automatic recovery model
-  // boundaries. Earlier coverage only exercised bare text. No IO or native APIs.
   it.each([true, false].flatMap(autoResume => [
     { autoResume, content: '[UI_ACTION_TRIGGER] Continue.' },
     { autoResume, content: JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.', images: [], files: [] }) },

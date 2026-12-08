@@ -1,12 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：telegram-runtime 的 hostImModelVisibilityPort（IM 运行时交给设置投影与真实默认解析
- *   的同一个可见性端口）+ defaultSessionSettings 的 resolveImAutomaticDefaults 与
- *   defaultSettingsProjectionCore 的 projectImDefaultSettingsWithPorts。
- * - 规则：设置页投影与实际建会话必须用同一份账号模型可见性；隐藏首选后两者都选下一可用模型。
- * - 覆盖缺口：Host 运行时原来给的是 () => undefined，设置页会展示被隐藏的模型。
- * - 最小失败输入：镜像隐藏 codex:openai:gpt-6.1-sol。tier：进程内联调，无网络、无 Electron 窗口。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -59,6 +50,7 @@ test('the IM runtime projects and resolves defaults with the same account visibi
     readRemoteProviderViews: async () => [],
     readRemoteProviderRoute: async () => null,
     readRemotePluginEngines: async () => [],
+    resolveDeviceName: () => null,
     readGatewayKey: () => null,
     interruptedTurnsResume: () => false,
     pendingHandoff: { peek: () => undefined, consume() {} },

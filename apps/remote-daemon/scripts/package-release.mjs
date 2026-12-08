@@ -1,16 +1,3 @@
-/**
- * Packages a self-contained, SHA-256-verified release payload of `@cindy/remote-daemon`
- * into `dist/release/<version>/` + sibling `dist/release/<version>.manifest.json`.
- *
- * On macOS (`darwin`), also builds an independent native Mach-O `CindyRemoteDaemon.app`
- * wrapper bundle with `LSUIElement=true` and `Contents/Resources/tools/remote-desktop/`
- * layout matching `DesktopNativeCaller.swift` so Screen Recording, Accessibility, and
- * `cindy-macos-remote-credentials` bind to the independent daemon's own signed identity
- * instead of `Cindy.app`.
- *
- * Usage:
- *   node scripts/package-release.mjs [--version <semver>] [--bundle-id <id>] [--sign <identity>] [--skip-native]
- */
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -161,13 +148,11 @@ if (!/^[A-Za-z0-9.-]+$/.test(bundleId)) {
 const signIdentity = parseFlag(argv, '--sign');
 const skipNative = argv.includes('--skip-native');
 
-// 1. Ensure standalone daemon.mjs bundle is fresh.
 execFileSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], {
   cwd: root,
   stdio: 'inherit',
 });
 
-// 2. Ensure native binaries are built unless explicitly skipped.
 if (!skipNative) {
   execFileSync(process.execPath, [path.join(root, 'scripts', 'build-native-media.mjs')], {
     cwd: root,
@@ -182,7 +167,6 @@ const platformSpec = {
     optional: ['cindy-macos-remote-credentials'],
   },
   win32: {
-    // Windows native capture + display enumeration are built directly into cindy-remote-media.exe.
     required: ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe'],
     optional: ['cindy-windows-desktop-host.exe'],
   },
@@ -217,7 +201,6 @@ for (const name of [...platformSpec.required, ...platformSpec.optional]) {
 
 let macBundleExecutable = null;
 if (process.platform === 'darwin') {
-  // Build independent CindyRemoteDaemon.app bundle with DesktopNativeCaller-compatible layout!
   const appDir = path.join(releaseDir, 'CindyRemoteDaemon.app');
   const contentsDir = path.join(appDir, 'Contents');
   const macOsDir = path.join(contentsDir, 'MacOS');
@@ -260,8 +243,6 @@ if (process.platform === 'darwin') {
   buildMacLauncherBinary(launcherDest);
   macBundleExecutable = path.relative(releaseDir, launcherDest);
 
-  // Mirror native helpers into Contents/Resources/tools/remote-desktop/ so
-  // DesktopNativeCaller.swift's SecCodeValidateFileResource seals them cleanly.
   for (const toolName of [...platformSpec.required, ...platformSpec.optional]) {
     const src = path.join(releaseDir, 'native', toolName);
     if (fs.existsSync(src)) {

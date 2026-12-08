@@ -1,17 +1,3 @@
-/**
- * agent-proxy-tunnel 保活器单测。
- *
- * 覆盖:
- *   - ensureTunnelUp: 独立连接 connect + 固定端口 arm (exactRemotePort) → active
- *   - 固定端口被占: 连续失败后触发残留监听清理 (protect pid 校验), 清理成功
- *     立即重试; 清理被拒继续退避
- *   - 主连接不 ready: 保活挂起 (paused), 不空转
- *   - stopTunnelForHost: 拆连接 + 状态清空
- *   - pref 目标变更: 旧连接拆除, 新连接重建
- *
- * RemoteHost 用最小 fake; prefs 经 deps.getPref 注入 (不 mock electron)。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { HostConfig } from '@cindy/maker-remote-ssh';
 
@@ -40,7 +26,7 @@ class FakeTunnelConn {
   armCalls: Array<Record<string, unknown>> = [];
   execCalls: string[] = [];
   armFailuresRemaining = 0;
-  cleanupExitCode = 10; // no-holder
+  cleanupExitCode = 10;
   disconnectCount = 0;
   constructor(public id: string) {}
   getStatus() {
@@ -102,7 +88,6 @@ function makeHarness(opts: { pref?: SshHostAgentProxyPref | null; mainReady?: bo
     pref: opts.pref === undefined ? TUNNEL_PREF : opts.pref,
     mainReady: opts.mainReady ?? true,
     mainExecResult: { stdout: '4242', stderr: '', exitCode: 0, signal: null },
-    /** 新建隧道连接时的预设钩子 (在首次 arm 前生效)。 */
     setupConn: (_conn: FakeTunnelConn) => {},
     conns,
     states,
@@ -144,9 +129,6 @@ afterEach(async () => {
 });
 
 describe('agent-proxy tunnel keeper', () => {
-  // Unit / #8403. The existing port and network failure tests expect retries.
-  // A dedicated connection that lacks a trusted fingerprint must settle its
-  // callers immediately and wait for a new ensure request before redialing.
   it('rejects trust failures promptly and retries only on a new ensure', async () => {
     vi.useFakeTimers();
     const h = makeHarness();
@@ -207,7 +189,6 @@ describe('agent-proxy tunnel keeper', () => {
     });
     expect(h.conns[0]!.armCalls).toHaveLength(0);
 
-    // 主连接恢复 → ready 钩子重新 ensure → 正常建立。
     h.mainReady = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await ensureTunnelUp(h.mainHost as any, 5_000);
@@ -217,7 +198,6 @@ describe('agent-proxy tunnel keeper', () => {
   it('retries the busy fixed port, runs stale-listener cleanup after 2 failures, then re-arms', async () => {
     vi.useFakeTimers();
     const h = makeHarness();
-    // 前两次 arm 失败 (残留监听占着固定端口); 清理脚本 exit 0 = 已 kill。
     h.setupConn = (conn) => {
       conn.armFailuresRemaining = 2;
       conn.cleanupExitCode = 0;
@@ -225,14 +205,11 @@ describe('agent-proxy tunnel keeper', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const upPromise = ensureTunnelUp(h.mainHost as any, 60_000);
     upPromise.catch(() => {});
-    // 第一次 arm 失败 (streak 1): 退避等待, 未触发清理。
     await vi.waitFor(() => {
       expect(h.conns[0]!.armCalls.length).toBe(1);
     });
     expect(h.conns[0]!.execCalls).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(3_000); // 第一档退避
-    // 第二次失败 (streak=2) → 清理触发: 先查主连接 sshd pid, 再在隧道连接
-    // 上跑清理脚本; exit 0 = 已 kill → 立即补跑 (kickPending), 第三次成功。
+    await vi.advanceTimersByTimeAsync(3_000);
     await vi.waitFor(() => {
       expect(h.conns[0]!.execCalls.length).toBeGreaterThanOrEqual(1);
     });
@@ -250,8 +227,6 @@ describe('agent-proxy tunnel keeper', () => {
   it('declined cleanup keeps waiting with backoff instead of killing anything', async () => {
     vi.useFakeTimers();
     const h = makeHarness();
-    // 持续失败 + 清理被拒 (exit 11: holder 是控制连接自身 — 比如用户把固定
-    // 端口配成了 MCP 转发口)。
     h.setupConn = (conn) => {
       conn.armFailuresRemaining = 99;
       conn.cleanupExitCode = 11;
@@ -262,7 +237,6 @@ describe('agent-proxy tunnel keeper', () => {
       expect(h.conns).toHaveLength(1);
     });
     const conn = h.conns[0]!;
-    // 走过前两次失败 (0s + 3s) 触发清理, 清理被拒 → 继续退避。
     await vi.waitFor(() => {
       expect(conn.armCalls.length).toBeGreaterThanOrEqual(1);
     });
@@ -275,7 +249,6 @@ describe('agent-proxy tunnel keeper', () => {
     });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(getTunnelKeeperState('test-host')?.phase).toBe('port-busy');
-    // 清理只试一次 (per busy-streak), 不反复 kill。
     expect(conn.execCalls).toHaveLength(1);
   });
 
@@ -286,7 +259,6 @@ describe('agent-proxy tunnel keeper', () => {
     await ensureTunnelUp(h.mainHost as any, 5_000);
     const conn = h.conns[0]!;
     const connectSpy = vi.spyOn(conn, 'connect');
-    // RemoteHost 自己的 5 次重连耗尽 → failed; keeper 接管退避重连。
     conn.emitStatus('failed', 'keepalive timeout');
     expect(getTunnelKeeperState('test-host')).toMatchObject({ phase: 'error', lastError: 'keepalive timeout' });
     await vi.advanceTimersByTimeAsync(3_000);
@@ -304,7 +276,6 @@ describe('agent-proxy tunnel keeper', () => {
     await ensureTunnelUp(h.mainHost as any, 5_000);
     h.mainReady = false;
     pauseTunnelForHost('test-host');
-    // 隧道连接仍 ready + armed: 不拆, 状态保持 active。
     expect(h.conns[0]!.disconnectCount).toBe(0);
     expect(getTunnelKeeperState('test-host')?.phase).toBe('active');
   });
@@ -320,10 +291,6 @@ describe('agent-proxy tunnel keeper', () => {
   });
 
   it('keeps serving the old tunnel when the pref changes without rebuild permission', async () => {
-    // pref 编辑后旧隧道可能还在服务存活 daemon 的流量 — 未获准迁移
-    // (allowRebuild 缺省 false) 时沿用旧隧道, 返回现役真实端口
-    // (R1 review P1: 拆/换隧道与杀 daemon 同级, 只能在 reconcile 的
-    // live-turn gate 后发生)。
     const h = makeHarness();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await ensureTunnelUp(h.mainHost as any, 5_000);
@@ -337,18 +304,14 @@ describe('agent-proxy tunnel keeper', () => {
   });
 
   it('rebuilds when the main host connection config changes with the same pref (R3 review P1)', async () => {
-    // hostname/user/port 等连接字段变更后, 旧 entry 的独立连接还连着旧
-    // 机器 — key 含连接指纹, reconcile 的 allowRebuild 迁移必须换新连接。
     const h = makeHarness();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await ensureTunnelUp(h.mainHost as any, 5_000);
     expect(h.conns).toHaveLength(1);
     h.mainHost.config = { ...HOST_CFG, hostname: '10.0.0.2' };
-    // 未获准迁移时沿用旧连接 (与 pref 变更同语义)。
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await ensureTunnelUp(h.mainHost as any, 5_000);
     expect(h.conns).toHaveLength(1);
-    // reconcile 路径 (allowRebuild) 迁移到新机器。
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ensureTunnelForHost(h.mainHost as any, { allowRebuild: true });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -392,7 +355,6 @@ describe('agent-proxy tunnel keeper', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await ensureTunnelUp(h.mainHost as any, 5_000);
     const old = h.conns[0]!;
-    // 旧连接 disconnect 拖慢 — 新隧道先 armed, 旧 teardown 后完成。
     let releaseDisconnect: (() => void) | null = null;
     old.disconnect = async () => {
       await new Promise<void>((resolve) => {
@@ -409,7 +371,6 @@ describe('agent-proxy tunnel keeper', () => {
     expect(getTunnelKeeperState('test-host')?.phase).toBe('active');
     releaseDisconnect!();
     await new Promise((r) => setTimeout(r, 20));
-    // 迟到的旧 teardown 不得把新隧道的 active 状态清成 null。
     expect(h.states[h.states.length - 1]).toMatchObject({ phase: 'active', remotePort: 45001 });
     expect(getTunnelKeeperState('test-host')?.phase).toBe('active');
   });
@@ -433,14 +394,11 @@ describe('agent-proxy tunnel keeper', () => {
   });
 
   it('late in-flight cycle of a stopped entry does not pollute the reported state', async () => {
-    // stop/rebuild 后迟到的旧 cycle 回写会把「已拆除/新 entry」的状态覆盖
-    // 成旧端口 active (R1 review P1) — setState 的 isCurrent 守卫拦截。
     const h = makeHarness();
     let releaseArm: (() => void) | null = null;
     h.setupConn = (conn) => {
       const baseArm = conn.ensureRemoteForward.bind(conn);
       conn.ensureRemoteForward = async (spec: Record<string, unknown>) => {
-        // arm 挂起, 等测试显式放行 — 模拟 stop 发生在 arm 在飞期间。
         await new Promise<void>((resolve) => {
           releaseArm = resolve;
         });
@@ -455,7 +413,6 @@ describe('agent-proxy tunnel keeper', () => {
     await stopTunnelForHost('test-host');
     expect(h.states[h.states.length - 1]).toBeNull();
     releaseArm!();
-    // 给迟到的 cycle 一点时间收尾 — 不得再推任何状态帧。
     await new Promise((r) => setTimeout(r, 20));
     expect(h.states[h.states.length - 1]).toBeNull();
     expect(getTunnelKeeperState('test-host')).toBeNull();

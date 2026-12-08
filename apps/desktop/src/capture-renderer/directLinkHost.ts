@@ -3,7 +3,6 @@ import { createAgentNetRtcHost, createDomAgentNetRtcRuntime } from '@cindy/agent
 import type { DirectLinkHostApi } from '../shared/directLink';
 import { createRtcTrafficObserver } from './rtcTraffic';
 
-/** No UI, media capture, filesystem or credentials in this data-only process. */
 export function startDirectLinkHost(api: DirectLinkHostApi) {
   const traffic = createRtcTrafficObserver(api.traffic);
   const agentNetTraffic = createRtcTrafficObserver(api.agentNetTraffic);

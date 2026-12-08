@@ -1,23 +1,22 @@
-/**
- * Host handlers for the registered desktop IPC channels
- * (`@cindy/maker-shared/host-ipc-registry`), one file per registry family.
- *
- * Family keys match HOST_IPC_FAMILIES and stay sorted; the route test checks
- * that each family binds exactly its own channels. main.ts only passes deps.
- *
- * Handlers receive `(args, ctx)` after the route validated the positional
- * arguments, verified the active owner, and (for writes) checked profile
- * writability. Long-running reads and writes may observe `ctx.signal` to stop
- * work early when the local client disconnects.
- */
-
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
+import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
+import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
+import { BOT_PROFILES_RESULT_FIELDS, botProfilesIpcBindings, type BotProfilesDeps } from './bot-profiles.js';
 import {
   BOT_IM_SETTINGS_RESULT_FIELDS,
   botImSettingsIpcBindings,
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
+import { builtinApiKeyIpcBindings, builtinApiKeyWriteBindings, type BuiltinApiKeyDeps, type BuiltinApiKeyWriteDeps } from './builtin-api-key.js';
+import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
+import {
+  MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
+  makerBotGroupOutboxIpcBindings,
+  type MakerBotGroupOutboxDeps,
+} from './maker-bot-group-outbox.js';
 import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
@@ -48,6 +47,12 @@ import {
   makerMcpIpcBindings,
   type MakerMcpDeps,
 } from './maker-mcp.js';
+import {
+  MAKER_MEMORY_RESULT_FIELDS,
+  makerMemoryIpcBindings,
+  type MakerMemoryDeps,
+} from './maker-memory.js';
+import { MAKER_MEMORY_SETTINGS_RESULT_FIELDS, makerMemorySettingsIpcBindings, type MakerMemorySettingsDeps } from './maker-memory-settings.js';
 import {
   MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   makerModelFavoritesIpcBindings,
@@ -94,6 +99,11 @@ import {
   type MakerTaskProjectionsDeps,
 } from './maker-task-projections.js';
 import {
+  MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
+  makerSubscriptionAccountsIpcBindings,
+  type MakerSubscriptionAccountsDeps,
+} from './maker-subscription-accounts.js';
+import {
   PLUGIN_MARKET_RESULT_FIELDS,
   pluginMarketIpcBindings,
   type PluginMarketIpcDeps,
@@ -104,36 +114,39 @@ import {
   type MakerUsageDeps,
 } from './maker-usage.js';
 
+import { OWNER_LOCATION_RESULT_FIELDS, ownerLocationIpcBindings, type OwnerLocationReadsDeps } from './owner-location-reads.js';
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
 
-export type { HostIpcHandlerContext };
-export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
+type HostBindingContext = HostIpcHandlerContext & {
+  readonly uiLocale?: SupportedLocale;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
+};
+export type { HostBindingContext as HostIpcHandlerContext };
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;
 
-/**
- * Every property of `T`, marked the way the registry schema marks it. Used with
- * `satisfies` on a literal table, so a property added to or removed from `T`,
- * or one that changes between optional and required, fails type checking.
- */
 export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K> ? 'optional' : 'required' };
 
-/**
- * Per channel, one table per object in the result schema, keyed by its schema
- * path (`result`, `result[]`, `result.tasks[]`). The route test requires a
- * table for every object a registered result contains and compares them with
- * the schema, so a type change in the code that produces a result fails the
- * build or the tests instead of only logging `result_mismatch` at run time.
- */
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
-export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
+  ...BOT_PROFILES_RESULT_FIELDS,
+  ...CINDY_MEDIA_RESULT_FIELDS,
+  ...CLOUD_COMPUTER_RESULT_FIELDS,
+  ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
+  ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
+  ...MAKER_MEMORY_RESULT_FIELDS,
+  ...MAKER_MEMORY_SETTINGS_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
   ...MAKER_PI_PACKAGES_RESULT_FIELDS,
@@ -144,20 +157,41 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
   ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
+  ...MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...OWNER_LOCATION_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
 };
 
+export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): HostIpcResultFields {
+  const assembled = assembledResultFields(manifest);
+  const twice = Object.keys(assembled).filter(channel => Object.prototype.hasOwnProperty.call(INLINE_HOST_IPC_RESULT_FIELDS, channel));
+  if (twice.length) throw new Error(`Host IPC result fields for ${twice.join(', ')} are declared twice (again in the assembly manifest)`);
+  return { ...INLINE_HOST_IPC_RESULT_FIELDS, ...assembled };
+}
+
+export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = hostIpcResultFields(HOST_FAMILY_ASSEMBLY);
+
 export type HostIpcBindingsDeps =
+  & BotDirectoryDeps
   & BotImSettingsDeps
+  & BotProfilesDeps
+  & BuiltinApiKeyDeps
+  & { builtinApiKeyWrites: BuiltinApiKeyWriteDeps }
+  & CindyMediaDeps
+  & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
+  & MakerBinaryVersionDeps
+  & Partial<MakerBotGroupOutboxDeps>
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
   & MakerMcpDeps
+  & MakerMemoryDeps
+  & MakerMemorySettingsDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
   & MakerPiPackagesDeps
@@ -166,21 +200,31 @@ export type HostIpcBindingsDeps =
   & MakerScheduleDeps
   & MakerSessionBackgroundTasksDeps
   & MakerTaskProjectionsDeps
+  & MakerSubscriptionAccountsDeps
   & MakerUsageDeps
+  & OwnerLocationReadsDeps
   & PluginMarketIpcDeps
   & SkillhubIpcDeps;
 
-/** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
+    'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
+    'bot-profiles': botProfilesIpcBindings(deps),
+    'builtin-api-key': { ...builtinApiKeyIpcBindings(deps), ...builtinApiKeyWriteBindings(deps.builtinApiKeyWrites) },
+    'cindy-media': cindyMediaIpcBindings(deps),
+    'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-binary-version': makerBinaryVersionIpcBindings(deps),
+    'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
+    'maker-memory': makerMemoryIpcBindings(deps),
+    'maker-memory-settings': makerMemorySettingsIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),
     'maker-pi-packages': makerPiPackagesIpcBindings(deps),
@@ -190,14 +234,15 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
+    'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings(deps),
     'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
+    'owner-location-reads': ownerLocationIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }
 
-/** Flat channel → handler table for createHostIpcRoute; a channel bound twice is a startup error. */
 export function mergeHostIpcBindings(families: Record<string, Record<string, HostIpcBinding>>): Record<string, HostIpcBinding> {
   const merged: Record<string, HostIpcBinding> = {};
   for (const [family, bindings] of Object.entries(families)) {
@@ -211,6 +256,11 @@ export function mergeHostIpcBindings(families: Record<string, Record<string, Hos
   return merged;
 }
 
-export function createHostIpcBindings(deps: HostIpcBindingsDeps): Record<string, HostIpcBinding> {
-  return mergeHostIpcBindings(createHostIpcFamilyBindings(deps));
+export function createHostIpcBindings(
+  deps: HostIpcBindingsDeps,
+  assembly: HostAssemblyContext,
+  manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
+): Record<string, HostIpcBinding> {
+  if (!assembly) throw new Error('createHostIpcBindings needs the Host assembly context');
+  return mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps)));
 }

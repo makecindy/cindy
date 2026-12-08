@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred, type WorkActor, type WorkAvailability } from '../chatWorkPolling.js';
 
-// Invariants of the public scheduler: only discovery batches, no cross-actor
-// promise barrier, stale read protection and one immediately shared gate.
 const deferred = <T>() => {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
@@ -133,7 +131,6 @@ it('bounds a broad claim wake and lets only one request through after a 429 cool
   await vi.advanceTimersByTimeAsync(1);
   expect(attempts).toHaveLength(5);
 
-  // Repeated wakes and ticks cannot send another claim while the account is testing recovery.
   f.poller.wake();
   await vi.advanceTimersByTimeAsync(3_000);
   expect(attempts).toHaveLength(5);

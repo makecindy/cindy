@@ -1,5 +1,3 @@
-/** Explicit project operations register directories. Sessions only update usage of an existing entry. */
-
 import { stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -15,38 +13,17 @@ import { emitProjectCatalogChanged } from '../../projectCatalogEvents';
 
 const log = createLogger('recentWorkdirs');
 
-/**
- * 归一化 recent_workdirs 存储形态。Windows drive / UNC 的大小写仅用于比较身份，
- * 不改写展示 casing；运行时命名事务负责合并同一比较身份的遗留变体。
- *
- * 规则(与 projectGrouping.normalizeWorkingDir 同步但**不**做 worktree-strip
- *  —— 这里要保留用户实际选过的目录原样, worktree 折叠是 sidebar 显示语义):
- *  - trim
- *  - 反斜杠 → 正斜杠 (Windows 的 E:\foo\bar 与 E:/foo/bar 当同一条)
- *  - 去除末尾 `/`,但保留单一根(`/` 或 `D:/`)
- *  - 拒绝 scheduler ephemeral worktree（当前 `/.cindy-worktrees/` 与历史
- *    `/.xdt-worktrees/` 段）—— 这些是
- *    runner 自己临时建的目录,不是用户选过的项目目录,不该出现在"最近"下拉里。
- *    防御性兜底:scheduler 走 DesktopSessionStorage.create() 直接 drizzle,
- *    不经过 sessions:create IPC,本来就不会触发 upsertRecentWorkdir;这里加
- *    一层是防止未来某个新链路误传 worktree 路径进来(也保护 0035 清理过后
- *    再次被脏数据反复污染)。
- *
- * 空 / 非字符串 / worktree 路径 → 返回 null,调用方应据此跳过 upsert。
- */
 export function normalizeRecentWorkdirPath(
   raw: string | null | undefined,
   localPlatform: NodeJS.Platform = process.platform,
 ): string | null {
-  // Kept in the public helper signature for callers/tests that inject a platform;
-  // platform now affects comparison identity only, never persisted path spelling.
   void localPlatform;
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
   let s = trimmed.replace(/\\/g, '/');
   while (s.length > 1 && s.endsWith('/')) {
-    if (/^[A-Za-z]:\/$/.test(s)) break; // 盘符根 `D:/`
+    if (/^[A-Za-z]:\/$/.test(s)) break;
     s = s.slice(0, -1);
   }
   if (getManagedWorktreeBasePath(s) != null) return null;
@@ -57,8 +34,6 @@ function isCaseInsensitiveWindowsPath(path: string, localPlatform: NodeJS.Platfo
   return localPlatform === 'win32' && (/^[A-Za-z]:\//.test(path) || path.startsWith('//'));
 }
 
-// A task may update recency only for an existing catalog entry. UPDATE also
-// prevents a concurrent project removal from being undone by a pending touch.
 export async function touchRecentWorkdir(raw: string | null | undefined, at = Date.now(),
   platform: NodeJS.Platform = process.platform, client: DbClient = getDbClient(), preSend?: () => void): Promise<boolean> {
   const dir = normalizeRecentWorkdirPath(raw, platform);
@@ -77,12 +52,6 @@ export async function touchRecentWorkdir(raw: string | null | undefined, at = Da
   }
 }
 
-/**
- * upsert: 把一个工作目录的 lastUsedAt 刷成 now (或指定 ms)。已存在则取较新时间戳;
- * 不存在则插入。fire-and-forget: 失败仅日志,不影响调用方。
- *
- * path 写入前会被 normalizeRecentWorkdirPath 处理；Windows 大小写身份由命名事务去重。
- */
 export async function upsertRecentWorkdir(
   path: string | null | undefined,
   atMs: number = Date.now(),
@@ -95,8 +64,6 @@ export async function upsertRecentWorkdir(
   try {
     const targetClient = client ?? getDbClient();
     if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
-      // Windows drive / UNC 的合并与遗留变体清理必须同成同败；命名 tx 在 worker
-      // 与 in-proc 共用一条事务实现，MAX 也避免旧调用回退较新的 lastUsedAt。
       const input = {
         path: normalized,
         lastUsedAt: atMs,
@@ -121,21 +88,12 @@ export async function upsertRecentWorkdir(
     log.warn('[localDb] upsertRecentWorkdir failed', {
       path: normalized,
       error: err instanceof Error ? err.message : String(err),
-      // drizzle 把底层错误包一层后 message 只剩 "Failed to run the query '<sql>'",
-      // 根因全在 cause 里。不带上就只能对着一条无因果的 SQL 反向猜。
       cause: err instanceof Error && err.cause instanceof Error ? err.cause.message : undefined,
     });
     return false;
   }
 }
 
-/**
- * 目录存在性探测。表内 path 已是 posix 归一形态,Node fs 在 Windows 上同样
- * 接受正斜杠;必须确认是目录 —— 路径被普通文件顶替时 access 也会成功,会让
- * 选择器把不可用条目当正常项目。stat 跟随符号链接(指向目录的 symlink 算存在);
- * 任何 fs 错误(不存在 / 无权限 / 网络盘断连)都按"不存在"处理 —— 这个字段
- * 只驱动 UI 置灰提示,fail-closed 到 false 无害。
- */
 async function dirExists(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
@@ -150,7 +108,6 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
   return isCaseInsensitiveWindowsPath(grouped, localPlatform) ? grouped.toLowerCase() : grouped;
 }
 
-/** Shared persistent project listing, including directories without tasks. */
 export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
   const db = client.drizzle;
   const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
@@ -181,9 +138,7 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
     kinds.add(session.agentKind ?? 'cc');
     knownKindsByPath.set(identity, kinds);
   }
-  // 存在性探测与条目数解耦；项目只有显式移除才会退出这份持久目录。
   const exists = await Promise.all(rows.map((r) => dirExists(r.path)));
-  // 返回 ISO 字符串避免序列化数字时区岐义 —— 跟 sessions IPC 输出风格一致。
   return rows.map((r, i) => {
     const identity = recentWorkdirProjectIdentity(r.path, process.platform);
     return {
@@ -195,10 +150,6 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
   });
 }
 
-/**
- * 路径是否原样存在于最近项目列表。用于给「添加目录」发可写授权：只认存储形态的精确匹配，
- * 不做大小写 / 软链接放宽，非存储形态的写法一律当不在列表里。
- */
 export async function hasRecentWorkdir(
   rawPath: string,
   client: DbClient = getDbClient(),
@@ -217,7 +168,6 @@ export async function hasRecentWorkdir(
   return rows.length > 0;
 }
 
-/** 可注入平台的删除核心，供跨平台 CI 明确覆盖 Windows drive / UNC identity。 */
 export async function removeRecentWorkdir(
   rawPath: string,
   localPlatform: NodeJS.Platform = process.platform,
@@ -234,8 +184,6 @@ export async function removeRecentWorkdir(
     return { deleted: result.changes > 0, normalizedPath: normalized };
   }
   const db = drizzleForWrite(client, preSend);
-  // 必须显式 .run():worker 代理的 DbClient 对隐式 await 的 DML 走 executeAll,
-  // 会丢弃 RunResult(见 drizzleProxy.test.ts),导致真删了也报 deleted:false。
   const result = (await db
     .delete(recentWorkdirs)
     .where(eq(recentWorkdirs.path, normalized))
@@ -243,7 +191,6 @@ export async function removeRecentWorkdir(
   return { deleted: (result?.changes ?? 0) > 0, normalizedPath: normalized };
 }
 
-/** Registered project paths without filesystem probes or task-history enrichment. */
 export async function listRegisteredProjectPaths(
   client: DbClient = getDbClient(),
 ): Promise<string[]> {

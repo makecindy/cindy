@@ -4,6 +4,7 @@ import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { LiziMcpProvider } from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
 import { createGhostGateway, type CindyGhostsHostDeps } from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import { createRemotePluginAgent } from '../../../desktop/src/main/mcp-integrations/remotePluginAgent.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { createMcpAppsRuntime } from '../../../desktop/src/main/mcp-apps/runtimeCore.js';
@@ -37,20 +38,15 @@ interface GatewayOptions {
   version: string;
   credentials: { encrypt(value: string): string; decrypt(value: string): string; read(key: string): string | null };
   getSession(id: string): Session | undefined;
-  /** Uses the task service's existing serial admission and lazy restoration. */
   restoreSession(id: string, assertCurrent: () => Promise<void>): Promise<Session>;
   fileConfirmation: GhostGrantConfirmBridge;
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
+  pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'allowPendingPage'>;
-  /** Coexistence plan A: true while Desktop owns this profile (prevents legacy header write-back during reads). */
   isProfileHeld?(): boolean;
-  /** Re-checked before persisting custom MCP CRUD writes. */
   assertWritable?(): void;
 }
 
-/** The same discovery, approval, tool-call and card services as Desktop. The
- * launcher owns transport and lifetime; neither models nor remote pages call
- * the runtime dispatcher directly. */
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
   const apps = createMcpAppsRuntime();
@@ -98,6 +94,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
     getGhostCardService: () => runtime.cards,
     getGhostManager: () => runtime.manager,
+    prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
+    createRemotePluginAgent,
     listInstalledGhostsAsync: runtime.list,
     getGhostPipeDispatcher: () => runtime.dispatcher,
     getGhostSetupAssessment: runtime.authorization.assess,
@@ -110,12 +108,15 @@ export function createHostPluginGateway(options: GatewayOptions) {
     resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => options.profileDir)),
     getGhostGrantConfirmBridge: () => options.fileConfirmation,
     getGhostSetupCoordinator: () => runtime.authorization.coordinator,
+    readGithubConnection: (...args) => runtime.readGithubConnection(...args),
+    startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
     requestHostPermission: options.requestHostPermission,
+    pluginDevices: options.pluginDevices,
     getLiveSessionGrantState(id, instanceId) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;
@@ -165,12 +166,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
-    /** The plugin roster section the desktop gives each engine (ghost.ts getGhostRosterPrompt).
-     * After an owner change it is empty instead of describing the previous owner's plugins. */
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
-    /** Built-in and approved plugin Skills, the desktop's listCindyManagedSkills (maker-host/managed-skills.ts). */
     managedSkills: () => runtime.listManagedSkills(),
-    /** This owner's custom MCP registry, CRUD store and token reader, shared with Desktop. */
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),

@@ -33,7 +33,6 @@ const standardUnixBinDirs = [
   join('/', 'opt', 'homebrew', 'bin'), join('/', 'usr', 'local', 'bin'), join('/', 'usr', 'bin'), join('/', 'bin'),
 ];
 
-/** Never execute workdir, profile, renderer or task-supplied commands. */
 async function installedCli(): Promise<string | undefined> {
   const home = homedir();
   const localData = process.env.LOCALAPPDATA;
@@ -45,7 +44,7 @@ async function installedCli(): Promise<string | undefined> {
     try {
       await access(executable, constants.X_OK);
       return executable;
-    } catch { /* try the next standard install location */ }
+    } catch { }
   }
   return undefined;
 }
@@ -61,7 +60,6 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
     if (session.cleanup) return session.cleanup;
     session.connected = false;
     session.abort.abort();
-    // Wait for the CLI to stop before deleting its own isolated profile.
     const cleanup = (async () => {
       await session.child?.catch(() => {});
       try {
@@ -92,22 +90,17 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
       try { process.kill(Number(pid), 0); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-          // A locked abandoned profile must not prevent other profiles from
-          // being removed or block a new, separately isolated session.
           try {
             await rm(join(tmpdir(), entry.name), { recursive: true, force: true });
-          } catch { /* leave this directory for a later startup or connect sweep */ }
+          } catch { }
         }
       }
     }
   }
 
-  // Windows session-end bypasses Electron's before-quit/disposer chain. Sweep
-  // this app instance's dead-PID profiles on every startup as a recovery path.
   const startupSweep = clearAbandonedSessions().catch(() => {});
 
   function command(session: Session, args: string[], timeout: number) {
-    // Do not inherit model keys, proxy credentials, CLI profiles, or user-specified endpoint overrides.
     const env: NodeJS.ProcessEnv = {
       BAILIAN_CONFIG_DIR: session.dir,
       PATH: process.platform === 'win32' ? process.env.SystemRoot && join(process.env.SystemRoot, 'System32') : standardUnixBinDirs.join(delimiter),
@@ -116,8 +109,6 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
     return new Promise<{ stdout: string }>((resolve, reject) => {
       const child = execFile(session.executable, args, {
         cwd: session.dir, env, timeout, maxBuffer: 32_768, signal: session.abort.signal, windowsHide: true,
-        // This process owns only the isolated CLI session. Ensure cancellation
-        // stops it even if a graceful signal would leave it running.
         killSignal: 'SIGKILL',
       }, (error, stdout) => {
         if (error) reject(error);
@@ -213,7 +204,6 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
       active = session;
       try {
         if (owner !== currentOwner()) return unavailable('no-credentials');
-        // The provider's official CLI owns the OAuth session and browser callback.
         await command(session, ['auth', 'login', '--oauth', '--console-region', 'cn-beijing'], 5 * 60_000);
         if (active !== session || owner !== currentOwner()) return unavailable('no-credentials');
         session.connected = true;

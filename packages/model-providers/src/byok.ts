@@ -7,11 +7,6 @@ export const BYOK_PROVIDERS_PATH =
   "/api/model-access/byok/providers?schemaVersion=2";
 export const BYOK_PROVIDERS_V1_PATH =
   "/api/model-access/byok/providers?schemaVersion=1";
-/**
- * Member directory versions, newest first. Servers that predate a version answer 400 and the
- * client steps down one entry (v3 → v2 → v1); see docs/dev-rules/protocol-compatibility/
- * model-access-byok-upstream-access.md.
- */
 export const BYOK_PROVIDERS_PATHS = [
   BYOK_PROVIDERS_V3_PATH,
   BYOK_PROVIDERS_PATH,
@@ -43,15 +38,9 @@ export type ByokModel = Omit<ModelAccessGatewayModel, "perAgent"> & {
   >;
 };
 
-/**
- * v3 only: the provider's upstream (e.g. an account pool) has not approved this member, so its
- * models stay visible but locked until the member applies there. Absent = no known block.
- */
 export interface ByokUpstreamAccess {
   state: "requires_application";
-  /** not_listed: never approved; revoked: approval taken back upstream. */
   reason: "not_listed" | "revoked";
-  /** https only, at most 1024 characters. */
   applyUrl?: string;
 }
 
@@ -60,7 +49,6 @@ export interface ByokProvider {
   name: string;
   connectionRevision: number;
   models: ByokModel[];
-  /** Server-sanitized SVG, supplied only by the v2 directory. */
   icon?: string;
   imageBinding?: {
     enabled: true;
@@ -93,7 +81,6 @@ export type ByokCredential =
       status: "error";
       code: "UNAVAILABLE" | "REVOKED";
     };
-/** Main-process HTTP payload. Never publish this object through IPC or a catalog. */
 export interface ByokCredentialsResponse {
   schemaVersion: 1;
   organizationId: string;
@@ -116,7 +103,6 @@ export const isByokProviderId = (value: unknown): value is string =>
 const fields = (value: Record<string, unknown>, allowed: string[]) =>
   Object.keys(value).every((key) => allowed.includes(key));
 
-/** Mirrors model-access-server `upstreamAccess` in contracts/byok.ts; keep both fixtures in step. */
 function upstreamAccess(value: unknown): value is ByokUpstreamAccess {
   if (
     !record(value) ||
@@ -173,8 +159,6 @@ export function parseByokProvidersResponse(
     ) {
       return fail("Invalid or duplicate BYOK provider");
     }
-    // Only v3 defines the field: an older body carrying it is malformed, and a malformed v3
-    // value must not be guessed into either "locked" or "open".
     if (
       Object.hasOwn(item, "upstreamAccess") &&
       (value.schemaVersion !== 3 || !upstreamAccess(item.upstreamAccess))
@@ -251,17 +235,12 @@ export function parseByokProvidersResponse(
           transports.set(agent + ":" + model.id, protocol as ByokWireProtocol);
       }
     }
-    // Reuse legacy metadata validation without changing its fixed Pi transport contract.
-    // Restore the independently validated BYOK protocol after parsing.
     const models = parseListModelsResponse({
       schemaVersion: 4,
       models: modelInputs.map((value, index) => {
         const model = value as Record<string, unknown>;
         const perAgent = record(model.perAgent) ? model.perAgent : {};
         const { nativeApi: _nativeApi, ...metadata } = model;
-        // The shared catalog contract caps ids at 256 characters. BYOK ids may contain both a
-        // provider namespace and a full upstream id, so validate that id above and use a local
-        // surrogate while reusing the shared metadata validator.
         return {
           ...metadata,
           id: `byok-model-${index}`,

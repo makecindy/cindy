@@ -11,7 +11,6 @@ const schema = z.intersection(z.object({ owner: z.object({ dataOwnerId: z.string
   z.discriminatedUnion('action', [z.object({ action: z.literal('read') }),
     z.object({ action: z.literal('write'), value: z.unknown() }), z.object({ action: z.literal('remove') })]));
 const MAX_BYTES = 8 * 1024 * 1024;
-/** Bounded, owner/endpoint-scoped snapshots behind the trusted local renderer boundary. */
 export function accessChatDisplayCache(input: unknown): unknown {
   const request = schema.parse(input);
   const active = getActiveAppSession();

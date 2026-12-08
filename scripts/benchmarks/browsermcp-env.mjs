@@ -1,13 +1,3 @@
-/**
- * Isolated BrowserMCP (https://github.com/jackwener/browsermcp) environment for the B variant of
- * scripts/eval-browser-tasks.mjs. Writes nothing outside `dir`: a temporary HOME for its host,
- * a fresh Chrome for Testing profile with the unpacked extension, and a Native Messaging manifest
- * inside that profile (Chrome reads user-level hosts relative to --user-data-dir). It never runs
- * `browsermcp setup`, which also registers itself with every running Chromium profile it finds.
- *
- *   BROWSERMCP_DIR     a built checkout (npm install builds dist/ and extension/dist/)
- *   BROWSERMCP_CHROME  a Chrome for Testing / Chromium binary that still accepts --load-extension
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -35,17 +25,14 @@ exec ${quote(process.execPath)} ${quote(entry)} host "$@"
     allowed_origins: [`chrome-extension://${EXTENSION_ID}/`],
   }));
   const extension = path.join(checkout, 'extension/dist');
-  // --use-mock-keychain: with a temporary HOME, Chrome cannot find the login keychain and asks the
-  // person at the screen to reset it.
   const chrome = spawn(chromePath, ['--headless=new', `--user-data-dir=${profile}`, '--no-first-run', '--use-mock-keychain',
     '--password-store=basic', '--no-default-browser-check', '--disable-search-engine-choice-screen',
     `--disable-extensions-except=${extension}`, `--load-extension=${extension}`, '--window-size=1280,900', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: home } });
-  const killOnExit = () => { try { chrome.kill('SIGKILL'); } catch { /* already gone */ } };
+  const killOnExit = () => { try { chrome.kill('SIGKILL'); } catch { } };
   process.once('exit', killOnExit);
   const exited = new Promise((resolve) => {
     chrome.once('exit', resolve);
-    // A failed spawn has no process to reap and emits error instead of exit.
     chrome.once('error', () => { if (!chrome.pid) resolve(); });
   });
   void exited.then(() => process.removeListener('exit', killOnExit));
@@ -70,12 +57,10 @@ exec ${quote(process.execPath)} ${quote(entry)} host "$@"
   let chromeErr = '';
   chrome.stderr.on('data', (chunk) => { chromeErr = (chromeErr + chunk).slice(-4000); });
   try {
-    // Install the error listener synchronously, before spawn can emit ENOENT/EACCES.
     await new Promise((resolve, reject) => {
       chrome.once('spawn', resolve);
       chrome.once('error', reject);
     });
-    // The host writes a discovery record once the extension has connected.
     const run = path.join(home, '.browsermcp', 'run');
     const connected = () => fs.existsSync(run) && fs.readdirSync(run).some((file) => file.endsWith('.json'));
     const deadline = Date.now() + 30_000;

@@ -12,14 +12,7 @@ import android.os.Bundle
 import android.util.SizeF
 import android.widget.RemoteViews
 
-/**
- * Home-screen widgets. Each is one bitmap drawn at the launcher cell's size ([WidgetRenderer]),
- * redrawn when the app hands over new data, when the widget is resized, and every 30 minutes so
- * reset countdowns and the "updated" age stay current.
- */
 abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidgetProvider() {
-  // Drawing is the slow part (a bitmap per size and theme), so no update runs on the receiver's thread: it
-  // goes to the one drawing thread and the broadcast stays pending until the widgets are done.
   override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
     updateAsync(context, appWidgetIds, kind, goAsync())
   }
@@ -28,10 +21,6 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
     updateAsync(context, intArrayOf(appWidgetId), kind, goAsync())
   }
 
-  /**
-   * Debug builds only: `adb shell am broadcast -a app.cindy.usagewidgets.RENDER_PREVIEWS -n <provider>` writes the
-   * widgets, drawn from sample data at every layout in both themes, to `cache/widget-previews`.
-   */
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action == ACTION_RENDER_PREVIEWS && context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
       renderPreviews(context, intent.getStringExtra("variant") ?: "multi", intent.getFloatExtra("width", 0f), intent.getFloatExtra("height", 0f))
@@ -66,11 +55,6 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
     private val redraw = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "cindy-usage-widgets").apply { isDaemon = true } }
     private val redrawQueued = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /**
-     * Redraws on a background thread, so the app's JS thread never waits for the bitmaps. One thread runs
-     * the draws in order and every draw reads the file as it is then, so a draw that started before a
-     * sign-out cannot leave old data behind: the redraw queued after the sign-out runs last.
-     */
     fun updateAllAsync(context: Context) {
       val app = context.applicationContext
       if (!redrawQueued.compareAndSet(false, true)) return
@@ -79,23 +63,19 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
         try {
           updateAll(app)
         } catch (_: Exception) {
-          // A launcher that went away mid-update; the next update draws again.
         }
       }
     }
 
-    /** Draws the given widgets of one kind on the drawing thread, then releases the broadcast, if any. */
     fun updateAsync(context: Context, appWidgetIds: IntArray, kind: WidgetKind, pending: PendingResult? = null) {
       val app = context.applicationContext
       redraw.execute {
         try {
           val manager = AppWidgetManager.getInstance(app)
           for (id in appWidgetIds) {
-            // One widget the launcher refuses must not stop the others from being drawn.
             try {
               update(app, manager, id, kind)
             } catch (_: Exception) {
-              // Drawn again at the next update.
             }
           }
         } finally {
@@ -104,16 +84,13 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       }
     }
 
-    /** Redraws every widget of both kinds, for example after the app wrote new data. */
     fun updateAll(context: Context) {
       val manager = AppWidgetManager.getInstance(context)
       for ((provider, kind) in listOf(QuotaWidgetProvider::class.java to WidgetKind.Quota, UsageWidgetProvider::class.java to WidgetKind.Usage)) {
         for (id in manager.getAppWidgetIds(ComponentName(context, provider))) {
-          // One widget the launcher refuses must not stop the others from being redrawn.
           try {
             update(context, manager, id, kind)
           } catch (_: Exception) {
-            // Drawn again at the next update.
           }
         }
       }
@@ -132,9 +109,6 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       val state = arranged?.first ?: loaded
       val pinnedCount = arranged?.second ?: 0
       val now = System.currentTimeMillis()
-      // Android 12+ lists every size the launcher may show (portrait / landscape, folded / unfolded): one
-      // drawing per size, and the launcher picks. Older systems only give a min/max range of the current
-      // orientation, so one drawing for that.
       val sizes = if (Build.VERSION.SDK_INT >= 31) {
         options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.filter { it.width > 0 && it.height > 0 }
       } else {
@@ -154,22 +128,18 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       try {
         manager.updateAppWidget(appWidgetId, views)
       } catch (_: IllegalArgumentException) {
-        // Still over the launcher's bitmap memory limit (it counts every size and both themes): one size, smaller.
         val width = sizes?.firstOrNull()?.width ?: 160f
         val height = sizes?.firstOrNull()?.height ?: 160f
         manager.updateAppWidget(appWidgetId, buildViews(context, kind, state, width, height, 4, now, pinnedCount))
       }
     }
 
-    /** One drawing at one size: both themes as bitmaps, kept under the launcher's memory budget for `sharedBy` sizes. */
     private fun buildViews(
       context: Context, kind: WidgetKind, state: WidgetState, width: Float, height: Float, sharedBy: Int, now: Long, pinnedCount: Int,
     ): RemoteViews {
       val metrics = context.resources.displayMetrics
       var density = metrics.density
-      // A remote bitmap above the launcher's memory budget is rejected (two per size are sent, one per theme).
       val budget = metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy)
-      // Below 1 px/dp when it has to be: a rejected update leaves the widget stale, a softer picture does not.
       while (width * density * height * density * 4 > budget && density > MIN_DRAW_DENSITY) density *= 0.9f
       val views = RemoteViews(context.packageName, R.layout.cindy_usage_widget)
       val description = describe(context, kind, state)

@@ -5,7 +5,6 @@ import {
   type SendScopeProbe,
 } from '../sendScopeGuard';
 
-// #10852 P1: 守卫命中的是哪一条要能反推,文案也不能在没有附件确认时提「附件确认」。
 const VALID: SendScopeProbe = {
   aborted: false,
   boundaryPending: false,
@@ -41,7 +40,6 @@ describe('send scope guard', () => {
   });
 
   it('reports the first condition that fired', () => {
-    // 取消信号最先命中:其余条件多为它的下游结果,报成别的会误导排查。
     expect(resolveSendScopeReason({
       ...VALID,
       aborted: true,
@@ -51,8 +49,6 @@ describe('send scope guard', () => {
     })).toBe('aborted');
   });
 
-  // #10906 review P1:用户看得见的文案走 i18n key(渲染层对未登记的码只能回落原文),
-  // 且没有附件确认的发送不能说「附件确认」。中止与其余作用域失效是两个 key。
   it('maps every reason to a localized message key without blaming an attachment', () => {
     const reasons = [
       'aborted', 'boundary-pending', 'owner-unset', 'owner-changed', 'generation-changed',

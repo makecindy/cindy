@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createHomeContentFilter（Mobile 首页内容筛选），断言开启
- *   hideAutomations 后同步隐藏 scheduler、历史 `[Schedule] ` 前缀以及伙伴例行任务。
- * - Bug／规则依据：修复 Mobile homeContentFilters.ts 仅判断 source === 'scheduler' 导致的过滤遗漏。
- * - 现有覆盖缺口：此前无单测覆盖 legacy [Schedule] 与伙伴例行任务在 hideAutomations 下的行为。
- * - 最小失败输入：4 条最小 RemoteSessionListItem（普通、scheduler、[Schedule] 前缀、伙伴例行）。
- * - tier：unit（纯内存）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { applyHomeContentFilters, createHomeContentFilter } from '@/session/homeContentFilters';
@@ -67,8 +57,6 @@ describe('Mobile homeContentFilters hideAutomations', () => {
     expect(kept.map((item) => item.session.id)).toEqual(['ordinary', 'bot-chat', 'partial-no-title']);
   });
 
-  // Unit: hideIm filters built-in IM, official X/Slack, IM plugin, and companion IM lanes while keeping
-  // desktop tasks, plain plugin tasks, and internal companion groups visible.
   it('hides IM tasks across all 4 origins when hideIm is enabled', () => {
     const filter = createHomeContentFilter({
       projects: 'all',
@@ -94,16 +82,17 @@ describe('Mobile homeContentFilters hideAutomations', () => {
     expect(kept.map((item) => item.session.id)).toEqual(['ordinary', 'plugin-plain', 'bot-group']);
   });
 
-  // Unit: Mobile Inbox "Pending" (applyHomeContentFilters -> buildInboxHomeSections) hides both IM tasks
-  // (WeChat plugin + iMessage companion channel) and automation-sent PR follow-up tasks (both new-host
-  // lastUserTurnFromAutomation and old-host active follow-up fallback) while keeping ordinary pending tasks visible.
-  it('hides IM tasks and automation-sent PR follow-up tasks from Inbox Pending', () => {
+  it('hides IM and scheduler tasks from Inbox Pending while keeping manual follow-up tasks visible', () => {
     const now = Date.parse('2026-12-05T12:00:00.000Z');
     const pendingTask = makeItem('ordinary-pending', {
       title: 'Ordinary pending task',
       source: 'desktop',
-      lastUserTurnFromAutomation: false,
       lastTurnEndedAt: now - 60_000,
+    });
+    const schedulerTask = makeItem('scheduled-daily', {
+      title: 'Daily digest',
+      source: 'scheduler',
+      lastTurnEndedAt: now - 55_000,
     });
     const wechatPluginIm = makeItem('wechat-plugin', {
       title: '[微信·群] 小鬼当家',
@@ -123,15 +112,9 @@ describe('Mobile homeContentFilters hideAutomations', () => {
       }),
       pendingInteractionCount: 1,
     };
-    const prNewHost = makeItem('pr-15717', {
-      title: '#15717 PR follow-up',
-      source: 'desktop',
-      lastUserTurnFromAutomation: true,
-      lastTurnEndedAt: now - 30_000,
-    });
-    const prOldHost: RemoteSessionListItem = {
-      ...makeItem('pr-1961-old-host', {
-        title: '#1961 PR follow-up (old host)',
+    const prFollowUp: RemoteSessionListItem = {
+      ...makeItem('pr-1961-follow-up', {
+        title: '#1961 PR follow-up',
         source: 'desktop',
         lastTurnEndedAt: now - 20_000,
       }),
@@ -179,7 +162,7 @@ describe('Mobile homeContentFilters hideAutomations', () => {
         pendingInteractionCount: 1,
         sessionCount: 5,
         latestActivityAt: new Date(now).toISOString(),
-        sessions: [pendingTask, imessageBotIm, prNewHost, prOldHost, humanWithPausedSchedule],
+        sessions: [pendingTask, schedulerTask, imessageBotIm, prFollowUp, humanWithPausedSchedule],
       }],
     } as unknown as MobileHomePresentation;
 
@@ -187,10 +170,10 @@ describe('Mobile homeContentFilters hideAutomations', () => {
       ...EMPTY_HOME_PRIORITY_CONTEXT,
       unreadSessionIds: new Set([
         pendingTask.session.id,
+        schedulerTask.session.id,
         wechatPluginIm.session.id,
         imessageBotIm.session.id,
-        prNewHost.session.id,
-        prOldHost.session.id,
+        prFollowUp.session.id,
         humanWithPausedSchedule.session.id,
       ]),
     };
@@ -202,8 +185,8 @@ describe('Mobile homeContentFilters hideAutomations', () => {
       'human-paused-sched',
       'imessage-bot',
       'ordinary-pending',
-      'pr-15717',
-      'pr-1961-old-host',
+      'pr-1961-follow-up',
+      'scheduled-daily',
       'wechat-plugin',
     ]);
 
@@ -219,6 +202,6 @@ describe('Mobile homeContentFilters hideAutomations', () => {
     const sections = buildInboxHomeSections(filtered, new Set(), priorityCtx, now);
     const pendingSection = sections.find((section) => section.key === 'inbox-inbox');
     const pendingIds = (pendingSection?.data ?? []).map((row) => (row.kind === 'session' ? row.item.session.id : row.key));
-    expect(pendingIds.sort()).toEqual(['human-paused-sched', 'ordinary-pending']);
+    expect(pendingIds.sort()).toEqual(['human-paused-sched', 'ordinary-pending', 'pr-1961-follow-up']);
   });
 });
