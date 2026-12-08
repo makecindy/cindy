@@ -259,6 +259,36 @@ describe('turnTopAnchor', () => {
       });
     });
 
+    it('subtracts bottomOverlayPx from readable viewport height when determining if reply fits', () => {
+      const tallWithOverlay = computePinnedScrollTop({
+        scrollHeight: 2000,
+        clientHeight: 800,
+        anchorTopInContent: 500,
+        bottomOverlayPx: 200,
+        replyHeightPx: 700,
+        allowTopAnchor: true,
+      });
+
+      expect(tallWithOverlay).toEqual({
+        scrollTop: 484,
+        anchoredAtTop: true,
+      });
+
+      const fitsInReadableArea = computePinnedScrollTop({
+        scrollHeight: 2000,
+        clientHeight: 800,
+        anchorTopInContent: 500,
+        bottomOverlayPx: 200,
+        replyHeightPx: 500,
+        allowTopAnchor: true,
+      });
+
+      expect(fitsInReadableArea).toEqual({
+        scrollTop: 1200,
+        anchoredAtTop: false,
+      });
+    });
+
     it('clamps anchorScrollTop to at least 0 when anchorTopInContent is smaller than padding', () => {
       const result = computePinnedScrollTop({
         scrollHeight: 2000,

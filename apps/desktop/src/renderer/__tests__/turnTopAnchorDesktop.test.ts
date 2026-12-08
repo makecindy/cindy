@@ -4,7 +4,10 @@ import {
   shouldResetTurnTopOverride,
   DEFAULT_TURN_TOP_PADDING_PX,
 } from '@cindy/maker-shared/turn-top-anchor';
-import { selectLatestTurnReplyKeyFromRenderItems } from '../components/chat/turnTopAnchorDesktop';
+import {
+  selectLatestTurnReplyKeyFromRenderItems,
+  selectLatestTurnReplySpanFromRenderItems,
+} from '../components/chat/turnTopAnchorDesktop';
 import type { RenderItem } from '../components/chat/messageWorkGroups';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
@@ -169,6 +172,67 @@ describe('turnTopAnchorDesktop', () => {
 
       const key = selectLatestTurnReplyKeyFromRenderItems(items);
       expect(key).toBeNull();
+    });
+  });
+
+  describe('selectLatestTurnReplySpanFromRenderItems', () => {
+    it('returns null when there are no assistant replies', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'hello' }),
+        createToolSegmentItem('tool-1'),
+      ];
+      expect(selectLatestTurnReplySpanFromRenderItems(items)).toBeNull();
+    });
+
+    it('returns span covering consecutive assistant items and stops before non-assistant items', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'hello' }),
+        createMessageItem('a1', { role: 'assistant', content: 'first paragraph' }),
+        createMessageItem('a2', { role: 'assistant', content: 'second paragraph' }),
+        {
+          type: 'turn_changes',
+          key: 'turn-changes-1',
+          changeSet: { fileCount: 1, additions: 10, deletions: 2 } as any,
+        },
+      ];
+      expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
+        startKey: 'a1',
+        endKey: 'a2',
+      });
+    });
+
+    it('verifies combined 800px span (400 + 400) top-anchors in a 600px viewport', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'hello' }),
+        createMessageItem('a1', { role: 'assistant', content: 'first paragraph' }),
+        createMessageItem('a2', { role: 'assistant', content: 'second paragraph' }),
+      ];
+      const span = selectLatestTurnReplySpanFromRenderItems(items);
+      expect(span).toEqual({ startKey: 'a1', endKey: 'a2' });
+
+      const firstHeight = 400;
+      const secondHeight = 400;
+      const combinedSpanHeight = firstHeight + secondHeight;
+      const anchorTopInContent = 500;
+
+      const singleItemPin = computePinnedScrollTop({
+        scrollHeight: 3000,
+        clientHeight: 600,
+        anchorTopInContent,
+        replyHeightPx: firstHeight,
+        allowTopAnchor: true,
+      });
+      expect(singleItemPin.anchoredAtTop).toBe(false);
+
+      const combinedSpanPin = computePinnedScrollTop({
+        scrollHeight: 3000,
+        clientHeight: 600,
+        anchorTopInContent,
+        replyHeightPx: combinedSpanHeight,
+        allowTopAnchor: true,
+      });
+      expect(combinedSpanPin.anchoredAtTop).toBe(true);
+      expect(combinedSpanPin.scrollTop).toBe(anchorTopInContent - DEFAULT_TURN_TOP_PADDING_PX);
     });
   });
 

@@ -38,3 +38,20 @@ export function selectLatestTurnReplyKeyFromRenderItems(
   });
   return findLatestTurnReplyKey(candidates);
 }
+
+export function selectLatestTurnReplySpanFromRenderItems(
+  renderItems: readonly RenderItem[],
+): { startKey: string; endKey: string } | null {
+  const startKey = selectLatestTurnReplyKeyFromRenderItems(renderItems);
+  if (!startKey) return null;
+  const startIdx = renderItems.findIndex((item) => item.key === startKey);
+  if (startIdx < 0) return null;
+  let endIdx = startIdx;
+  while (endIdx + 1 < renderItems.length && isAssistantAnswerCandidate(renderItems[endIdx + 1])) {
+    endIdx += 1;
+  }
+  return {
+    startKey: renderItems[startIdx].key,
+    endKey: renderItems[endIdx].key,
+  };
+}

@@ -75,7 +75,7 @@ import {
   computePinnedScrollTop,
   shouldResetTurnTopOverride,
 } from '@cindy/maker-shared/turn-top-anchor';
-import { selectLatestTurnReplyKeyFromRenderItems } from './turnTopAnchorDesktop';
+import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
@@ -3448,12 +3448,17 @@ export function MessageStream({
     },
     [],
   );
+  const bottomPaddingRef = useRef(bottomPadding);
+  bottomPaddingRef.current = bottomPadding;
   const allRenderItemsRef = useRef(allRenderItems);
   allRenderItemsRef.current = allRenderItems;
-  const latestTurnReplyKey = useMemo(
-    () => selectLatestTurnReplyKeyFromRenderItems(allRenderItems),
+  const latestTurnReplySpan = useMemo(
+    () => selectLatestTurnReplySpanFromRenderItems(allRenderItems),
     [allRenderItems],
   );
+  const latestTurnReplyKey = latestTurnReplySpan?.startKey ?? null;
+  const latestTurnReplySpanRef = useRef(latestTurnReplySpan);
+  latestTurnReplySpanRef.current = latestTurnReplySpan;
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
@@ -4845,21 +4850,31 @@ export function MessageStream({
     if (!el) return;
     if (scrollbarDragStartTopRef.current != null) return;
 
-    const latestReplyKey = latestTurnReplyKeyRef.current;
+    const span = latestTurnReplySpanRef.current;
+    const latestReplyKey = span?.startKey ?? latestTurnReplyKeyRef.current;
     const allowTopAnchor =
       Boolean(latestReplyKey) &&
       explicitBottomOverrideKeyRef.current !== latestReplyKey &&
       el.clientHeight > 0;
     let anchorTopInContent: number | null = null;
     let replyHeightPx: number | null = null;
-    if (allowTopAnchor && itemsRef.current) {
-      const targetEl = findRenderItemElement(itemsRef.current, latestReplyKey!);
-      if (targetEl) {
-        const targetRect = targetEl.getBoundingClientRect();
-        if (targetRect.height > 0) {
-          replyHeightPx = targetRect.height;
+    if (allowTopAnchor && itemsRef.current && span) {
+      const startEl = findRenderItemElement(itemsRef.current, span.startKey);
+      if (startEl) {
+        const startRect = startEl.getBoundingClientRect();
+        if (startRect.height > 0) {
+          const endEl =
+            span.endKey !== span.startKey
+              ? findRenderItemElement(itemsRef.current, span.endKey)
+              : null;
+          const endRect = endEl ? endEl.getBoundingClientRect() : null;
+          const spanHeight =
+            endRect && endRect.height > 0
+              ? Math.max(startRect.height, endRect.bottom - startRect.top)
+              : startRect.height;
+          replyHeightPx = spanHeight;
           anchorTopInContent =
-            targetRect.top - el.getBoundingClientRect().top + el.scrollTop;
+            startRect.top - el.getBoundingClientRect().top + el.scrollTop;
         }
       }
     }
@@ -4868,6 +4883,7 @@ export function MessageStream({
       clientHeight: el.clientHeight,
       anchorTopInContent,
       replyHeightPx,
+      bottomOverlayPx: bottomPaddingRef.current,
       allowTopAnchor,
     });
 

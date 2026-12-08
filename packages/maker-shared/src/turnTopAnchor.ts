@@ -43,6 +43,7 @@ export interface PinnedScrollTopInput {
   anchorTopInContent: number | null;
   topPaddingPx?: number;
   replyHeightPx?: number | null;
+  bottomOverlayPx?: number | null;
   allowTopAnchor?: boolean;
 }
 
@@ -66,13 +67,18 @@ export function computePinnedScrollTop(input: PinnedScrollTopInput): PinnedScrol
 
   const rawPadding = input.topPaddingPx ?? DEFAULT_TURN_TOP_PADDING_PX;
   const padding = Number.isFinite(rawPadding) ? rawPadding : DEFAULT_TURN_TOP_PADDING_PX;
+  const bottomOverlay =
+    typeof input.bottomOverlayPx === 'number' && Number.isFinite(input.bottomOverlayPx)
+      ? Math.max(0, input.bottomOverlayPx)
+      : 0;
+  const readableViewportHeight = Math.max(0, safeClientHeight - bottomOverlay);
 
   if (
     typeof input.replyHeightPx === 'number' &&
     Number.isFinite(input.replyHeightPx) &&
     input.replyHeightPx > 0
   ) {
-    if (input.replyHeightPx <= safeClientHeight - padding) {
+    if (input.replyHeightPx <= readableViewportHeight - padding) {
       return { scrollTop: maxScrollTop, anchoredAtTop: false };
     }
   }
