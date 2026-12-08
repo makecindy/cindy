@@ -10,7 +10,7 @@ import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, latestBotGroupMainReadMessage, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -1036,14 +1036,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!direct && current.kind === 'ready') {
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
-    let latest: BotGroupMessageView | undefined;
-    for (let index = readMessages.current.length - 1; index >= 0; index -= 1) {
-      const candidate = readMessages.current[index];
-      if (candidate && !candidate.runtimeFailureCode && !candidate.id.startsWith('execution-failure:')) {
-        latest = candidate;
-        break;
-      }
-    }
+    const latest = latestBotGroupMainReadMessage(readMessages.current);
     const currentError = current.kind === 'ready' && current.group.teammateActivity?.phase === 'error';
     const currentFailureAt = current.kind === 'ready' ? current.group.latestFailureAt ?? 0 : 0;
     const previous = readRequest.current;

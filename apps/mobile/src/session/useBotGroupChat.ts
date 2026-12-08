@@ -7,7 +7,8 @@ import { botGroupViewTopic, type RemoteActionInvokeResponse, type RemoteResource
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMessageView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { latestBotGroupMainReadMessage } from '@cindy/maker-shared/botGroupPresentation';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -221,15 +222,11 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       return;
     }
     const seen = new Set(messageIds);
-    const failureReadAt = state.value.group.latestFailureAt;
-    let latestSeen: BotGroupMessageView | undefined;
-    let latestMain: BotGroupMessageView | undefined;
-    for (const message of state.value.group.messages) {
-      if (message.threadRootId || message.deleted || message.runtimeFailureCode || message.id.startsWith('execution-failure:')) continue;
-      if (seen.has(message.id) && (!latestSeen || message.sequence > latestSeen.sequence)) latestSeen = message;
-      if (!latestMain || message.sequence > latestMain.sequence) latestMain = message;
-    }
-    const message = latestSeen ?? (!threadRootId && failureReadAt !== undefined ? latestMain : undefined);
+    const { messages, latestFailureAt: failureReadAt } = state.value.group;
+    const latestSeen = latestBotGroupMainReadMessage(messages, row => !row.deleted && seen.has(row.id));
+    const message = latestSeen ?? (!threadRootId && failureReadAt !== undefined
+      ? latestBotGroupMainReadMessage(messages, row => !row.deleted) ?? latestBotGroupMainReadMessage(messages)
+      : undefined);
     if (message) await act('read', { messageId: message.id, ...(failureReadAt !== undefined ? { failureReadAt } : {}) }).catch(() => undefined);
   }, [state, identity, act, threadRootId]);
   void presenceVersion;
