@@ -7,9 +7,10 @@ const LEASE_FRESH_MS = 25_000;
 const LEASE_RENEWAL_WAIT_MS = 20_000;
 const LEASE_LIFETIME_MS = 60 * 60_000;
 const SETTLED_RETENTION_MS = 10 * 60_000;
+const LEASE_RETENTION_MS = LEASE_LIFETIME_MS + SETTLED_RETENTION_MS;
 const MAX_LEASES = 1024;
 
-type LeaseState = 'active' | 'revoked' | 'settled';
+type LeaseState = 'active' | 'revoked' | 'revoked-before-open' | 'settled';
 
 interface Lease {
   openedAt: number;
@@ -27,18 +28,22 @@ export interface TaskActionLeaseRenewal {
 
 export class TaskActionLeaseBook {
   private readonly leases = new Map<string, Lease>();
+  private readonly controllerAdmissionPauses = new Map<string, number>();
+  private admissionPausedUntil = -Infinity;
 
   constructor(
     private readonly now: () => number = Date.now,
     private readonly wait: (ms: number, wake: (resolve: () => void) => () => void) => Promise<void> = waitFor,
   ) {}
 
-  open(controller: string, receiptId: string, onDrop?: () => void): 'opened' | 'duplicate' | 'full' {
+  open(controller: string, receiptId: string, onDrop?: () => void): 'opened' | 'duplicate' | 'revoked' | 'full' {
     this.purge();
     const key = leaseKey(controller, receiptId);
-    if (this.leases.has(key)) return 'duplicate';
-    if (this.leases.size >= MAX_LEASES) return 'full';
+    const existing = this.leases.get(key);
+    if (existing) return existing.state === 'revoked-before-open' ? 'revoked' : 'duplicate';
     const at = this.now();
+    if (this.leases.size >= MAX_LEASES || at < this.admissionPausedUntil
+      || at < (this.controllerAdmissionPauses.get(controller) ?? -Infinity)) return 'full';
     this.leases.set(key, { openedAt: at, renewedAt: at, state: 'active', waiters: new Set(), onDrop });
     return 'opened';
   }
@@ -70,7 +75,16 @@ export class TaskActionLeaseBook {
     for (const receiptId of input.revoke) {
       const key = leaseKey(controller, receiptId);
       const lease = this.leases.get(key);
-      if (!lease) continue;
+      if (!lease) {
+        if (this.leases.size < MAX_LEASES) {
+          this.leases.set(key, { openedAt: at, renewedAt: at, state: 'revoked-before-open', waiters: new Set() });
+        } else if (this.controllerAdmissionPauses.has(controller) || this.controllerAdmissionPauses.size < MAX_LEASES) {
+          this.controllerAdmissionPauses.set(controller, at + LEASE_RETENTION_MS);
+        } else {
+          this.admissionPausedUntil = at + LEASE_RETENTION_MS;
+        }
+        continue;
+      }
       if (lease.state === 'active') lease.state = 'revoked';
       wake(lease);
       if (lease.state === 'settled') release(lease);
@@ -113,8 +127,11 @@ export class TaskActionLeaseBook {
 
   private purge(): void {
     const at = this.now();
+    for (const [controller, expiry] of this.controllerAdmissionPauses) {
+      if (expiry <= at) this.controllerAdmissionPauses.delete(controller);
+    }
     for (const [key, lease] of this.leases) {
-      const expired = at - lease.openedAt >= LEASE_LIFETIME_MS + SETTLED_RETENTION_MS;
+      const expired = at - lease.openedAt >= LEASE_RETENTION_MS;
       const settledLongAgo = lease.state === 'settled' && at - (lease.settledAt ?? at) >= SETTLED_RETENTION_MS;
       if (expired || settledLongAgo) this.drop(key, lease);
     }

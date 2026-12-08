@@ -37,7 +37,7 @@ import type {
 
 const MAX_MESSAGE_CHARS = 200_000;
 
-function initialTaskActionReceiptRejection(error: unknown) {
+function initialTaskActionReceiptRejection(error?: unknown) {
   const message = error instanceof RemoteTaskActionSourceControlDisabled
     ? uiText('ipcError.taskActionSourceControlOff',
       'Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.')
@@ -336,15 +336,16 @@ export function createSessionHandoffHandler(deps: {
       return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Pending task action limit reached; inspect the target before retrying.' };
     const assertAccess = deps.captureAccess?.(controllerDeviceId);
     const claimUntil = Date.now() + 2 * 60 * 60_000;
-    claimed.set(claimKey, claimUntil);
     const releaseLocalClaim = () => {
       if (claimed.get(claimKey) === claimUntil) claimed.delete(claimKey);
     };
     const opened = leaseMode ? leases.open(controllerDeviceId, receiptId, releaseLocalClaim) : 'opened';
+    if (opened === 'revoked') return initialTaskActionReceiptRejection();
     if (opened === 'duplicate')
       return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Task action already claimed; inspect the target before retrying.' };
     if (opened === 'full')
       return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Pending task action limit reached; inspect the target before retrying.' };
+    claimed.set(claimKey, claimUntil);
     const taskActionDeliveryGuard = leaseMode ? leaseDeliveryGuard(leases, controllerDeviceId, receiptId, assertAccess) : Object.assign(async (explainSourceControlDisabled = false) => {
       assertAccess?.();
       if (!await deps.validate!(controllerDeviceId, { receiptId, ...actor, targetSessionId, message: body, ...(operation ? { operation } : {}) }, assertAccess, explainSourceControlDisabled))
@@ -692,17 +693,19 @@ async function handleRemoteSessionControlAction(
     };
   }
   const claimUntil = Date.now() + 2 * 60 * 60_000;
-  claimed.set(claimKey, claimUntil);
   const releaseLocalClaim = () => {
     if (claimed.get(claimKey) === claimUntil) claimed.delete(claimKey);
   };
-  if (leaseMode && leases.open(controllerDeviceId, receiptId, releaseLocalClaim) !== 'opened') {
+  const opened = leaseMode ? leases.open(controllerDeviceId, receiptId, releaseLocalClaim) : 'opened';
+  if (opened === 'revoked') return initialTaskActionReceiptRejection();
+  if (opened !== 'opened') {
     return {
       ok: false,
       errorCode: 'UNSUPPORTED_CAPABILITY',
       message: 'Task action already claimed or pending limit reached; inspect the target before retrying.',
     };
   }
+  claimed.set(claimKey, claimUntil);
   const taskActionDeliveryGuard = leaseMode ? leaseDeliveryGuard(leases, controllerDeviceId, receiptId, assertAccess) : Object.assign(async (explainSourceControlDisabled = false) => {
     assertAccess?.();
     if (!await deps.validate!(controllerDeviceId, { receiptId, ...parsed.actor, targetSessionId, message: body, operation }, assertAccess, explainSourceControlDisabled)) {

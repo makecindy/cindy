@@ -422,6 +422,10 @@ describe('maker:session:handoff (receiving computer)', () => {
     try {
       const leased = (receipt: string) => ({ ...request, taskActionReceipt: receipt, taskActionLease: 1,
         sender: { ...request.sender, replyUnavailable: true } });
+      expect(await within({ action: 'task-action-lease', renew: [], revoke: ['revoke-first'] }))
+        .toEqual({ settled: [], unknown: [] });
+      expect(await within(leased('revoke-first'))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(send).not.toHaveBeenCalled();
       expect(await within(leased('lease-1'))).toMatchObject({ ok: true, wakeKind: 'queued' });
       expect(await within(leased('lease-2'))).toMatchObject({ ok: true });
       expect(validate).not.toHaveBeenCalled();
@@ -821,6 +825,13 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         action: 'steer', sessionId: 's1', message: 'change direction',
         sender: { sessionId: 'lead-1', title: 'Main' }, taskActionReceipt: 'r-steer',
       };
+      await within({ action: 'task-action-lease', renew: [], revoke: ['revoked-steer', 'revoked-edit'] });
+      expect(await within({ ...steerReq, taskActionReceipt: 'revoked-steer', taskActionLease: 1 }))
+        .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(await within({ ...steerReq, action: 'queue-update', queuedMessageId: 'q-1',
+        taskActionReceipt: 'revoked-edit', taskActionLease: 1 })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(updateQueuedMessage).not.toHaveBeenCalled();
       expect(await within(steerReq)).toEqual({ ok: true, queuedMessageId: 'remote-task-action:r-steer' });
       expect(steerSession).toHaveBeenCalledWith(expect.objectContaining({
         targetSessionId: 's1',

@@ -44,8 +44,36 @@ describe('task action lease on the receiving computer', () => {
     const { leases } = book();
     leases.open('mac-a', 'r1');
     await expect(leases.assertCurrent('mac-b', 'r1')).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
-    expect(leases.renew('mac-b', { renew: ['r1'], revoke: ['r1'] })).toEqual({ settled: [], unknown: ['r1'] });
+    expect(leases.renew('mac-b', { renew: ['r1'], revoke: ['r1'] })).toEqual({ settled: ['r1'], unknown: [] });
     await expect(leases.assertCurrent('mac-a', 'r1')).resolves.toBeUndefined();
+  });
+
+  it('remembers a revoke before admission and does not let a renewal reopen it', async () => {
+    const { leases, advance } = book();
+    leases.renew('mac-a', { renew: [], revoke: ['early'] });
+    advance(65_000);
+    expect(leases.renew('mac-a', { renew: ['early'], revoke: [] })).toEqual({ settled: ['early'], unknown: [] });
+    expect(leases.open('mac-a', 'early')).toBe('revoked');
+    await expect(leases.assertCurrent('mac-a', 'early')).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(leases.open('mac-b', 'early')).toBe('opened');
+    advance(70 * 60_000 - 65_000);
+    expect(leases.renew('mac-a', { renew: ['early'], revoke: [] })).toEqual({ settled: [], unknown: ['early'] });
+  });
+
+  it('fails closed for new admissions if an early revoke cannot fit in the book', async () => {
+    const { leases, advance } = book();
+    expect(leases.open('mac-b', 'active')).toBe('opened');
+    expect(leases.open('mac-b', 'settled')).toBe('opened');
+    leases.settle('mac-b', 'settled');
+    for (let index = 2; index < 1024; index++) expect(leases.open('mac-a', `queued-${index}`)).toBe('opened');
+    leases.renew('mac-a', { renew: [], revoke: ['overflow'] });
+    advance(10 * 60_000);
+    leases.renew('mac-b', { renew: ['active'], revoke: [] });
+    await expect(leases.assertCurrent('mac-b', 'active')).resolves.toBeUndefined();
+    expect(leases.open('mac-a', 'overflow')).toBe('full');
+    expect(leases.open('mac-b', 'unrelated')).toBe('opened');
+    advance(60 * 60_000);
+    expect(leases.open('mac-a', 'new')).toBe('opened');
   });
 
   it('reports settled deliveries so the sender can drop its receipt, and refuses a replay until retention ends', () => {
