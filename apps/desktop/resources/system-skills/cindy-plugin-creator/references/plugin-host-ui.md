@@ -474,7 +474,18 @@ await publish();
 
 执行电脑本机的插件页面可以在对应的 `mcpApps.ui.resources[]` 声明 `"browserFeatures": ["worker", "wasm"]`。按需选择其中一项或两项。只有该页面会开启所选能力，原有联网域和工具授权继续生效。必须依赖这些能力的插件，应按首个包含该功能的实际发行版本填写 `minCindyVersion`。
 
-SDK 连接后读取 `app.getHostCapabilities()?.experimental?.['cindy/browser-features']`。只有 `worker === true` 时才依赖 Worker，只有 `wasm === true` 时才依赖 WebAssembly。手机、远程查看端和旧版本请提供降级路径。
+在 `await app.connect()` 后分别检查所需能力。即使页面能访问 `Worker` 或 `WebAssembly` 对象，宿主策略也可能禁止执行。旧客户端、手机和远程查看端缺少所需能力时，可以显示基础结果；如果这项功能离不开它们，就显示操作提示。例如，下面的计算需要同时使用后台线程和 WASM，`runCalculation()` 是页面自己的计算函数：
+
+```js
+const features = app.getHostCapabilities()?.experimental?.['cindy/browser-features'];
+if (features?.worker === true && features?.wasm === true) {
+  await runCalculation();
+} else {
+  document.querySelector('main').textContent = '请在运行此插件的电脑上升级 Cindy 后再使用此功能。';
+}
+```
+
+如果只需要其中一项，只检查对应字段。多文件页面把这段判断放在上一节的入口检测之后。
 
 **后台线程。** 把 Worker 及其依赖打成单个 JavaScript 文件，放入页面声明的 `assetRoot`。例如，用 esbuild 打包含相对导入的入口：
 
