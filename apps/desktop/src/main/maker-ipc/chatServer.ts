@@ -497,7 +497,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
   const latestFailures = new Map<string, number>();
   const readErrors = new Map<string, number>();
-  const pendingMainReads = new Map<string, number>();
+  const pendingMainReads = new Map<string, Set<{ sequence: bigint }>>();
   const isOwnFailureFor = (members: readonly Member[]) => ({ botId, requesterId, maskOwnerId }: { botId?: string; requesterId?: string; maskOwnerId?: string }) => {
     const member = botId ? members.find(m => m.id === botId && m.kind === 'bot') : undefined;
     return isOwnBotGroupFailure(
@@ -1373,7 +1373,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             for (const [roomId, reads] of readChanges) {
               const cache = history();
               const previous = cache?.committedSnapshot<Snapshot>(roomId) ?? snapshots.get(roomId)?.value;
-              if (!pendingMainReads.has(roomId) && mainChatReadAdvanced(previous?.reads, reads)) {
+              const pending = pendingMainReads.get(roomId);
+              if (mainChatReadAdvanced(previous?.reads, reads, sequence => pending ? [...pending].some(read => read.sequence === sequence) : false)) {
                 acknowledgeRoomErrors(roomId, latestFailures.get(roomId) ?? 0);
               }
               if (!await cache?.readState(roomId, reads)) cache?.invalidate(roomId, true);
@@ -2073,15 +2074,32 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     deps.onChanged?.({ groupId: roomId, change: 'messages', messages: views, historyRevision: snapshot.cacheGeneration }, scope);
   }
   async function writeReadState<T = unknown>(roomId: string, data: Record<string, unknown>): Promise<T> {
-    const value = await api<T>(`/conversations/${roomId}/read`, 'POST', data);
-    const cache = history();
     const ordinaryRead = data.following === undefined && data.muted === undefined && data.markedUnread === undefined
       && data.notificationMode === undefined;
-    const applied = ordinaryRead && await cache?.readState(roomId,
-      value && typeof value === 'object' ? { ...value, threadRootId: data.threadRootId ?? null } : value, true);
-    if (!applied) cache?.invalidate(roomId, true);
-    changed(roomId, true);
-    return value;
+    const localRead = ordinaryRead && !data.threadRootId && typeof data.readSeq === 'string' && /^\d+$/.test(data.readSeq)
+      ? { sequence: BigInt(data.readSeq) } : undefined;
+    let pending = pendingMainReads.get(roomId);
+    if (localRead) {
+      if (!pending) { pending = new Set(); pendingMainReads.set(roomId, pending); }
+      pending.add(localRead);
+    }
+    try {
+      const value = await api<T>(`/conversations/${roomId}/read`, 'POST', data);
+      const cache = history();
+      const receipt = value && typeof value === 'object' ? { ...value, threadRootId: data.threadRootId ?? null } as Record<string, unknown> : null;
+      if (localRead && receipt && typeof receipt.readSeq === 'string' && /^\d+$/.test(receipt.readSeq) && BigInt(receipt.readSeq) > localRead.sequence) {
+        receipt.readSeq = String(localRead.sequence);
+      }
+      const applied = ordinaryRead && await cache?.readState(roomId, receipt ?? value, true);
+      if (!applied) cache?.invalidate(roomId, true);
+      changed(roomId, true);
+      return value;
+    } finally {
+      if (localRead && pending) {
+        pending.delete(localRead);
+        if (pending.size === 0) pendingMainReads.delete(roomId);
+      }
+    }
   }
   async function markThreadRead(roomId: string, root: Message, newestFirst: Message[], snapshot?: Snapshot): Promise<number | undefined> {
     const reads = threadReads(snapshot ?? await recentSnapshot(roomId));
@@ -2710,15 +2728,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       if (action.type === 'read' && action.conversationKind !== 'direct') {
         const failureReadAt = Math.min(action.failureReadAt ?? 0, latestFailures.get(target) ?? 0);
-        pendingMainReads.set(target, (pendingMainReads.get(target) ?? 0) + 1);
-        try {
-          await groupManagement.manage(target, action);
-          if (acknowledgeRoomErrors(target, failureReadAt)) changed(target, true, false);
-        } finally {
-          const pending = (pendingMainReads.get(target) ?? 1) - 1;
-          if (pending > 0) pendingMainReads.set(target, pending);
-          else pendingMainReads.delete(target);
-        }
+        await groupManagement.manage(target, action);
+        if (acknowledgeRoomErrors(target, failureReadAt)) changed(target, true, false);
         return {};
       }
       await groupManagement.manage(target, action);

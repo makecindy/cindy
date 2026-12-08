@@ -12,7 +12,7 @@ import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
-import { cacheChatRoster, clearCoveredChatFailure, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, peekRemoteResourceReadSequence, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, clearCoveredChatFailure, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, peekRemoteResourceReadSequence, readCachedChatRoster, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { chatAccessLost, chatCursor, chatFailureAt, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
@@ -311,8 +311,7 @@ export function useChatServerRoster(enabled: boolean) {
         if (!partial) lastFullSync.current = { owner: api.owner, at: Date.now() };
         for (const room of rooms) known.current.ids.add(room.id);
         for (const id of api.client.personalList.ids()) known.current.ids.add(id);
-        const visible = rows.filter(row => !api.client.personalList.hidden(row.item.ref.id))
-          .map(row => clearCoveredChatFailure(row, peekRemoteResourceErrorReadAt(api.userId, '', row.item.ref.id)));
+        const visible = rows.filter(row => !api.client.personalList.hidden(row.item.ref.id));
         setState({ owner: api.owner, rooms: visible, loading: false, refreshing: false, error: partial ? 'CHAT_LIST_FAILED' : null });
         await cacheChatRoster(api.userId, api.realm, visible, known.current.ids);
       }
@@ -391,7 +390,10 @@ export function useChatServerRoster(enabled: boolean) {
     if (hidden) void hideCachedChatRooms(api.userId, api.realm, [conversationId]);
   }), [api]);
   const own = state.owner === api.owner;
-  return { items: own ? state.rooms : [], serverIds: known.current.ids, loading: api.enabled && (!own || state.loading),
+  const cacheRevision = useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
+  const items = useMemo(() => own ? state.rooms.map(row => clearCoveredChatFailure(row,
+    peekRemoteResourceErrorReadAt(api.userId, '', row.item.ref.id))) : [], [own, state.rooms, api.userId, cacheRevision]);
+  return { items, serverIds: known.current.ids, loading: api.enabled && (!own || state.loading),
     refreshing: own && state.refreshing, error: own ? state.error : null, refresh };
 }
 

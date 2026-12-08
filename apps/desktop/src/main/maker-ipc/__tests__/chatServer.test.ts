@@ -534,25 +534,27 @@ describe('Chat Server result delivery and refresh', () => {
     mainRead.read_seq = '1';
     await receiveRead('2', { readSeq: '1', threadRootId: null, following: false, muted: false });
     expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: firstFailureAt });
-    released.resolve();
-    expect((await pending).ok).toBe(true);
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: firstFailureAt });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
     expect((await read()).ok).toBe(true);
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    expect((await read(Date.parse('2026-10-03T00:00:25Z'))).ok).toBe(true);
+    mainRead.read_seq = '2';
+    await receiveRead('3', { readSeq: '2', threadRootId: null, following: false, muted: false });
+    const newerFailureAt = Date.parse('2026-10-03T00:00:25Z');
+    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: newerFailureAt });
+    released.resolve();
+    expect((await pending).ok).toBe(true);
+    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: newerFailureAt });
     const clearedAgain = await service.getGroup(roomId);
     expect(clearedAgain.ok && clearedAgain.group.teammateActivity?.phase).toBe('idle');
 
     executions.push({ ...execution, status: 'failed', updated_at: '2026-10-03T00:00:30Z' });
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
     mainRead.muted = true;
-    await receiveRead('3', { readSeq: '1', threadRootId: null, following: false, muted: true });
+    await receiveRead('4', { readSeq: '2', threadRootId: null, following: false, muted: true });
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    await receiveRead('4', { readSeq: '2', threadRootId: sourceMessageId, following: true, muted: false });
+    await receiveRead('5', { readSeq: '3', threadRootId: sourceMessageId, following: true, muted: false });
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    mainRead.read_seq = '2';
-    await receiveRead('5', { readSeq: '2', threadRootId: null, following: false, muted: true });
+    mainRead.read_seq = '3';
+    await receiveRead('6', { readSeq: '3', threadRootId: null, following: false, muted: true });
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
   });
 

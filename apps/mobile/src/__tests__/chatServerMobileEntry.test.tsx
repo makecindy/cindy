@@ -54,7 +54,7 @@ import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
-import { isRemoteResourceUnread, clearRemoteResourceCache, peekRemoteResourceErrorReadAt, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceErrorRead, peekRemoteResourceErrorReadAt, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
@@ -203,6 +203,22 @@ describe('opening a group the account already knows', () => {
     readSequence = '2';
     await event('4', { readSeq: '2', threadRootId: null, following: false, muted });
     expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(updatedAt));
+    expect(activity()).toBe('idle');
+  });
+  it('updates the mounted group roster from local reads even when its refresh fails', async () => {
+    const failureAt = '2026-10-10T00:00:00Z';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => path.endsWith('/executions')
+      ? [{ id, source_message_id: self, bot_id: id, requester_id: self, status: 'failed', updated_at: failureAt }]
+      : original(path, options));
+    await render();
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('error');
+    h.auth.apiFetch.mockRejectedValue(new Error('offline'));
+    await act(async () => { await markRemoteResourceErrorRead('owner', '', id, Date.parse(failureAt)); });
+    expect(activity()).toBe('idle');
+    await act(async () => { await roster.refresh(); });
+    expect(roster.error).toBe('CHAT_LIST_FAILED');
     expect(activity()).toBe('idle');
   });
   it('keeps a newer group failure unread when the delayed local read echoes after returning to the roster', async () => {
