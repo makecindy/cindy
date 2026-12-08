@@ -55,7 +55,7 @@ export function createPluginAssets(directory: string, root: string, entry: strin
         if (size > MAX_FILE_BYTES || size > MAX_PAGE_BYTES - used) return new Response('MCP_APP_ASSET_TOO_LARGE', { status: 413 });
         used += size;
         reserved = size;
-        const bytes = await readBoundedFileNoFollow(file, size, { containWithin: realRoot, rejectHardLinks: true, nonBlocking: true });
+        const bytes = await readBoundedFileNoFollow(file, size, { containWithin: anchor, rejectHardLinks: true, nonBlocking: true });
         await assertCurrent();
         if (!bytes || bytes.length !== size || generation !== started || request.signal.aborted) return new Response(null, { status: 404 });
         const response = new Response(new Uint8Array(bytes), {
