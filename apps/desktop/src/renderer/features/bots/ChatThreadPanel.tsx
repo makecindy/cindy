@@ -315,7 +315,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         const currentGroup = groupRef.current;
         const latestUnread = currentGroup.threads?.find(thread => thread.rootId === rootId)?.unread.latest;
         if (newest > result.readBefore && (latestUnread ?? 0) <= newest) {
-          applyOptimisticBotGroupThreadRead?.(group.id, rootId, currentGroup);
+          applyOptimisticBotGroupThreadRead?.(group.id, rootId);
         }
       }
       const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;

@@ -36,7 +36,6 @@ export function patchBotGroupDetailRead(
   groupId: string,
   patch: {
     readSeq?: string;
-    serverUnread?: { count: number; mentioned: boolean };
     clearedThreadRootId?: string;
   },
 ): () => void {
@@ -53,14 +52,6 @@ export function patchBotGroupDetailRead(
       const prevSeq = group.readSequence && /^\d+$/.test(group.readSequence) ? group.readSequence : '0';
       if (BigInt(patch.readSeq) > BigInt(prevSeq)) {
         next = { ...next, readSequence: patch.readSeq };
-      }
-    }
-    if (patch.serverUnread && next.serverUnread) {
-      if (
-        patch.serverUnread.count !== next.serverUnread.count
-        || patch.serverUnread.mentioned !== next.serverUnread.mentioned
-      ) {
-        next = { ...next, serverUnread: patch.serverUnread };
       }
     }
     if (patch.clearedThreadRootId) {

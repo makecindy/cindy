@@ -7617,6 +7617,35 @@ describe('Chat Server result delivery and refresh', () => {
       expect(writes()).toHaveLength(1);
     });
 
+    it.each([
+      { following: false, mainUnread: 5, before: 6, after: 5 },
+      { following: true, mainUnread: 5, before: 7, after: 5 },
+      { following: true, mainUnread: 99, before: 99, after: 99 },
+    ])('projects group unread from read cursors, not thread counts ($following, $mainUnread main)', async ({ following, mainUnread, before, after }) => {
+      const mainMessages = Array.from({ length: mainUnread }, (_, index) => msg(
+        `70000000-0000-4000-8000-00000009${String(index).padStart(4, '0')}`, index + 10, aliceId,
+      ));
+      const threadPage = replies.filter(reply => !reply.deleted).map(reply => reply.id === aliceReply ? { ...reply, mentions: [selfId] } : reply);
+      const messages = [...mainMessages].reverse().concat([...threadPage].reverse(), root);
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages, cursor: String(mainUnread + 9), reads: [
+          { thread_key: 'main', read_seq: '1' }, { thread_key: rootId, read_seq: '1', following },
+        ] } };
+        if (route.includes('threadRootId=')) return { body: [...threadPage].reverse() };
+        if (route.endsWith('/read') && method === 'POST') return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        return threadResponse(route, method, body);
+      });
+      const unread = async () => {
+        const result = await service.listGroups();
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.groups.find(group => group.id === roomId)?.serverUnread;
+      };
+      expect(await unread()).toEqual({ count: before, mentioned: true });
+      expect(await service.chatServer!.thread({ groupId: roomId, rootId, markRead: true })).toMatchObject({ ok: true, readBefore: 1 });
+      expect(await unread()).toEqual({ count: after, mentioned: false });
+    });
+
     it('exposes the server main readSequence on group detail when reads are present', async () => {
       fixture.handle.mockImplementation((route, method, body) => {
         if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)), cursor: '8', reads: [{ thread_key: 'main', read_seq: '2' }] } };

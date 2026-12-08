@@ -1060,7 +1060,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
       readRequest.current = latest.id;
       const optimisticSeq = latest.serverSequence ?? (Number.isSafeInteger(latest.sequence) && latest.sequence > 0 ? String(latest.sequence) : undefined);
-      const settleOptimistic = optimisticSeq ? applyOptimisticBotGroupMainRead?.(groupId, current.group, optimisticSeq) : undefined;
+      const settleOptimistic = optimisticSeq ? applyOptimisticBotGroupMainRead?.(groupId, optimisticSeq) : undefined;
       void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id, ...(latest.serverSequence ? { readSeq: latest.serverSequence } : {}), ...(direct ? { conversationKind: 'direct' as const } : {}) } })
         .then(result => {
           settleOptimistic?.(result.ok);
