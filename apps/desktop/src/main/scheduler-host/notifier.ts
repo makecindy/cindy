@@ -1,4 +1,5 @@
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { reportDiagnosticError } from '../log-upload/reportDiagnosticError.js';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
 import type { Logger } from '@cindy/maker-scheduler';
@@ -33,6 +34,18 @@ export class ScheduleNotifier implements Notifier {
   constructor(private readonly deps: ScheduleNotifierDeps, private readonly runtime: ScheduleNotifierRuntime) {}
 
   async notify(schedule: Schedule, run: ScheduleRun): Promise<void> {
+    if (run.status === 'failed') {
+      reportDiagnosticError({
+        domain: 'scheduler',
+        code: 'SCHEDULE_RUN_FAILED',
+        severity: 'warn',
+        component: 'schedule-notifier',
+        context: {
+          silentWhenIdle: schedule.silentWhenIdle === true,
+          hasSession: Boolean(run.sessionId),
+        },
+      });
+    }
     const generation = this.runtime.getMobileNotifyGeneration();
     if (schedule.silentWhenIdle && run.status === 'failed') {
       try {

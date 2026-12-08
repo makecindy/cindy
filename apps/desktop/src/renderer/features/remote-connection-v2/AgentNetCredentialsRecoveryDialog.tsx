@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { DiagnosticUploadButton } from '@/components/log-support/DiagnosticUploadButton';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { AgentNetCredentialResetOutcome } from '../../../shared/selfHostedRelay';
@@ -84,6 +85,7 @@ export function AgentNetCredentialsRecoveryDialog({
             <p>{t('settings.remoteControl.v2.unreadableCredentials.dialogOnlyEncryptedNote')}</p>
           ) : null}
           {logsFailed ? <p role="alert">{t('credentialStore.dialog.logsFailed')}</p> : null}
+          <DiagnosticUploadButton palette="confirmation" />
         </div>
       }
       confirmText={t(

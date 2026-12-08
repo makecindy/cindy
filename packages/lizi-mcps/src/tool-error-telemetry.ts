@@ -28,6 +28,23 @@ export function extractToolResultErrorCode(result: ToolResultLike): string | nul
   return null;
 }
 
+export interface ToolErrorDiagnosticEvent {
+  server: string;
+  tool: string;
+  errorCode: string | null;
+}
+
+type ToolErrorDiagnosticSink = (event: ToolErrorDiagnosticEvent) => void;
+
+let diagnosticSink: ToolErrorDiagnosticSink | null = null;
+
+export function registerToolErrorDiagnosticSink(sink: ToolErrorDiagnosticSink | null): () => void {
+  diagnosticSink = sink;
+  return () => {
+    if (diagnosticSink === sink) diagnosticSink = null;
+  };
+}
+
 export function logToolResultErrorCode(params: {
   logger: LiziMcpLogger | undefined;
   server: string;
@@ -36,13 +53,18 @@ export function logToolResultErrorCode(params: {
   sessionId?: string;
 }): void {
   const { logger, server, tool, result, sessionId } = params;
-  if (!logger) return;
   if (result.isError !== true) return;
+  const errorCode = extractToolResultErrorCode(result);
+  try {
+    diagnosticSink?.({ server, tool, errorCode });
+  } catch {
+  }
+  if (!logger) return;
   try {
     logger.warn('tool call returned errorCode', {
       server,
       tool,
-      errorCode: extractToolResultErrorCode(result),
+      errorCode,
       ...(sessionId ? { sessionId } : {}),
     });
   } catch {

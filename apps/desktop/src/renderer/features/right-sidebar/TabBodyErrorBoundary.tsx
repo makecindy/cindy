@@ -4,6 +4,7 @@ import { RotateCcw, TriangleAlert } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { createLogger } from '@/lib/logger';
+import { reportRendererUnknownError } from '@/lib/rendererErrorCapture';
 
 const log = createLogger('right-sidebar.tab-error-boundary');
 
@@ -27,6 +28,12 @@ export class TabBodyErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    reportRendererUnknownError({
+      code: 'TAB_BODY_RENDER_CRASH',
+      severity: 'error',
+      component: this.props.tabKind,
+      error,
+    });
     log.error('sidebar tab render crashed', {
       tabId: this.props.tabId,
       tabKind: this.props.tabKind,

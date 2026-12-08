@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import { createLogger } from '@/lib/logger';
+import { reportRendererUnknownError } from '@/lib/rendererErrorCapture';
 import { AppCrashScreen } from './AppCrashScreen';
 
 const log = createLogger('top-level-error-boundary');
@@ -76,6 +77,13 @@ export class TopLevelErrorBoundary extends Component<
   componentDidCatch(error: unknown, info: ErrorInfo): void {
     const { message, stack } = normalizeError(error);
     const renderEntry = getRenderEntryContext();
+    reportRendererUnknownError({
+      code: 'TOP_LEVEL_RENDER_CRASH',
+      severity: 'fatal',
+      component: renderEntry.entry,
+      error,
+      context: { windowKind: renderEntry.windowKind },
+    });
     log.error('top-level render crashed (above RouterProvider)', {
       message,
       stack,

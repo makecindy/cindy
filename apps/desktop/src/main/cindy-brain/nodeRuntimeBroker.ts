@@ -7,6 +7,7 @@ import type {
 import { parseDeviceAuthorizationUrl } from '@cindy/device-link';
 import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { reportDiagnosticError } from '../log-upload/reportDiagnosticError.js';
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 
 import { randomUUID } from 'node:crypto';
@@ -1297,6 +1298,15 @@ export class GhostNodeRuntimeBroker {
       child.hardKillTimer = null;
     }
     if (!entry.stopping) {
+      if (code !== null && code !== 0) {
+        reportDiagnosticError({
+          domain: 'plugin',
+          code: 'PLUGIN_CHILD_EXIT',
+          severity: 'warn',
+          component: 'node-runtime-broker',
+          context: { exitCode: code },
+        });
+      }
       this.replyToWorker(entry, { type: 'child-exit', childId: child.childId, code });
       this.scheduleIdleStop(entry);
     }

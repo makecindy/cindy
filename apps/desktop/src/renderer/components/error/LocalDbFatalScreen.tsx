@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { DiagnosticUploadButton } from '@/components/log-support/DiagnosticUploadButton';
 import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { localDbFatalDetailsText } from '../../../shared/localDbFatalDetails';
@@ -111,18 +112,23 @@ export function LocalDbFatalScreen({
                 </p>
               )
             )}
-            {(view === 'corrupt' || view === 'runtime-corrupt' || view === 'init-failed') && (message || code) && (
-              <Button
-                variant="secondary"
-                size="sm"
-                style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-                onClick={() => {
-                  const text = localDbFatalDetailsText({ code, message });
-                  void window.electronAPI.copyTextToClipboard({ text }).then(() => setCopyFailed(false)).catch(() => setCopyFailed(true));
-                }}
-              >
-                {t('localDbFatal.corrupt.copy')}
-              </Button>
+            {(view === 'corrupt' || view === 'runtime-corrupt' || view === 'init-failed') && (
+              <div className="flex flex-wrap items-center gap-2">
+                {(message || code) && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                    onClick={() => {
+                      const text = localDbFatalDetailsText({ code, message });
+                      void window.electronAPI.copyTextToClipboard({ text }).then(() => setCopyFailed(false)).catch(() => setCopyFailed(true));
+                    }}
+                  >
+                    {t('localDbFatal.corrupt.copy')}
+                  </Button>
+                )}
+                <DiagnosticUploadButton palette="confirmation" noDrag />
+              </div>
             )}
             {(message || code) && (
               <details className="mt-1 w-full" open={copyFailed || undefined}>

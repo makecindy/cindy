@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { DiagnosticUploadButton } from '@/components/log-support/DiagnosticUploadButton';
 
 export function CredentialStoreHelpDialog({
   open,
@@ -105,6 +106,7 @@ export function CredentialStoreHelpDialog({
           </p>
           {subagentDirFailed && <p role="alert">{t('login.subagentBoundary.openDirFailed')}</p>}
           {logsFailed && <p role="alert">{t('credentialStore.dialog.logsFailed')}</p>}
+          <DiagnosticUploadButton palette="confirmation" />
         </div>
       }
       confirmText={t('credentialStore.dialog.confirm')}

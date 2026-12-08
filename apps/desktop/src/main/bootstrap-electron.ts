@@ -664,6 +664,10 @@ import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './s
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
+import { createRendererErrorReporter } from './log-upload/rendererErrorReport';
+import { reportDiagnosticError } from './log-upload/reportDiagnosticError';
+import { RENDERER_ERROR_REPORT_CHANNEL } from '../shared/rendererErrorReport';
+import { registerToolErrorDiagnosticSink } from '@cindy/mcps';
 import {
   installPowerEventDiagnostics,
   installWindowResponsivenessDiagnostics,
@@ -5874,6 +5878,33 @@ const registerIpcHandlers = () => {
 
   ipcMain.on('get-app-display-version-info', (event) => {
     event.returnValue = getAppDisplayVersionInfo();
+  });
+
+  const rendererErrorLog = createLogger('renderer-error');
+  ipcMain.on(
+    RENDERER_ERROR_REPORT_CHANNEL,
+    createRendererErrorReporter({
+      isTrustedEvent: (event) =>
+        guardTrustedAppRendererIpcOnEvent(
+          event as Electron.IpcMainEvent,
+          RENDERER_ERROR_REPORT_CHANNEL,
+        ),
+      write: (severity, message) => {
+        if (severity === 'warn') rendererErrorLog.warn(message);
+        else if (severity === 'fatal') rendererErrorLog.fatal(message);
+        else rendererErrorLog.error(message);
+      },
+    }),
+  );
+
+  registerToolErrorDiagnosticSink(({ server, tool, errorCode }) => {
+    reportDiagnosticError({
+      domain: 'mcp',
+      code: errorCode ?? 'TOOL_ERROR',
+      severity: 'warn',
+      component: server,
+      context: { tool },
+    });
   });
 
   ipcMain.on(

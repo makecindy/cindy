@@ -1,5 +1,6 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
+import { DiagnosticUploadButton } from '@/components/log-support/DiagnosticUploadButton';
 
 import { useTranslation } from 'react-i18next';
 import { RotateCcw, House } from 'lucide-react';
@@ -55,6 +56,7 @@ export function AppCrashScreen({
               <House size={13} />
               {t('appError.backHome')}
             </Button>
+            <DiagnosticUploadButton compact />
           </>
         }
       />
