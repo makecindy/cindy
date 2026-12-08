@@ -29,10 +29,10 @@ import {
 
 afterEach(cleanup);
 
-it('opens historical Markdown as one document with reciprocal footnotes after the fence', () => {
+it.each(['same message', 'new session'])('finishes Markdown like cold history with reciprocal footnotes: %s', transition => {
   const history = 'Note[^n].\n\n> [^n]: footnote\n\n~~~js\nconst a=1;\n~~~';
   const reply = (content: string, isStreaming: boolean, currentSessionId: string) =>
-    <MarkdownRenderer workingDir="" {...{ content, isStreaming, currentSessionId }} />;
+    <MarkdownRenderer key="reply" workingDir="" {...{ content, isStreaming, currentSessionId }} />;
   const view = render(reply(history, false, 'one'));
   const check = () => {
     const section = view.container.querySelector('section[data-footnotes]')!;
@@ -46,8 +46,32 @@ it('opens historical Markdown as one document with reciprocal footnotes after th
   check();
   const long = history.replace('a=1', 'a=' + '1'.repeat(9000));
   view.rerender(reply(long, true, 'one'));
-  view.rerender(reply(long, false, 'two'));
+  view.rerender(reply(long, false, transition === 'same message' ? 'one' : 'two'));
   check();
+  const cold = render(reply(long, false, 'one'));
+  expect(view.container.querySelector('pre')!.outerHTML).toBe(cold.container.querySelector('pre')!.outerHTML);
+  expect(view.container.querySelector('section[data-footnotes]')!.outerHTML).toBe(cold.container.querySelector('section[data-footnotes]')!.outerHTML);
+});
+
+it('shows the final line from the sealing update without disturbing the selected prefix', async () => {
+  const body = 'const first = 1;\n' + ' '.repeat(9000) + 'work();';
+  const reply = (suffix: string) => <MarkdownRenderer workingDir="" content={'~~~js\n' + body + suffix} isStreaming />;
+  const view = render(reply(''));
+  const code = view.container.querySelector('pre code')!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(code.firstChild!, 0);
+  range.setEnd(code.firstChild!, 5);
+  selection.addRange(range);
+  try {
+    view.rerender(reply('\nconst FINAL_LINE = true;\n~~~'));
+    await waitFor(() => expect(code.textContent).toBe(body + '\nconst FINAL_LINE = true;\n'));
+    expect(selection.toString()).toBe('const');
+    expect(selection.getRangeAt(0)).toBe(range);
+    expect(code.querySelector('span')).toBeNull();
+  } finally {
+    selection.removeAllRanges();
+  }
 });
 
 it.each(['collapse', 'move'])('keeps an intersecting selection through seal and append until %s', async action => {

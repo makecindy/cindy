@@ -1479,6 +1479,24 @@ function FenceCode({ className, children, node: _node, ...props }: HTMLAttribute
   const plainCode = useRef<HTMLElement>(null);
   const [, retry] = useState(0);
   const held = typeof children !== 'string' && selectionIntersects(plainCode.current);
+  const plainText = typeof children === 'string' ? children : held ? nodeToText(children) : null;
+  useLayoutEffect(() => {
+    const code = plainCode.current;
+    if (!code || plainText === null) return;
+    const text = code.firstChild as Text | null;
+    if (!text) {
+      code.appendChild(code.ownerDocument.createTextNode(plainText));
+      return;
+    }
+    const previous = text.data;
+    if (plainText.startsWith(previous)) {
+      if (plainText.length > previous.length) text.appendData(plainText.slice(previous.length));
+      return;
+    }
+    let offset = 0;
+    while (offset < plainText.length && previous[offset] === plainText[offset]) offset++;
+    text.replaceData(offset, previous.length - offset, plainText.slice(offset));
+  }, [plainText]);
   useLayoutEffect(() => {
     const code = plainCode.current;
     if (!held || !code) return;
@@ -1491,7 +1509,7 @@ function FenceCode({ className, children, node: _node, ...props }: HTMLAttribute
   return (
     <code key={plain ? 'plain' : 'tokens'} ref={plain ? plainCode : undefined}
       className={cn(className, FENCED_CODE_CLASS)} {...props}>
-      {held ? plainCode.current?.textContent : children}
+      {plain ? null : children}
     </code>
   );
 }
@@ -1579,6 +1597,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const previous = lastFence.current;
   const retained = !isStreaming && !emitSourceLines && previous?.key === messageKey &&
     (previous.source === content || (previous.streaming && content.startsWith(previous.source))) &&
+    !/\[\^|\]:/.test(renderedContent.slice(0, previous.start)) &&
     standaloneFenceState(renderedContent.slice(previous.start)) ? previous : null;
   useLayoutEffect(() => {
     const live = isStreaming && !emitSourceLines && tail.content.length >= DEFER_STREAMING_CODE_LENGTH && standaloneFenceState(tail.content);
