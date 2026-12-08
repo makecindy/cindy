@@ -727,10 +727,9 @@ export function ErrorBanner({
         displayError = t('newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
-        displayError = inputNotDispatched && !isRecoverable
-          ? t('chat.errorBanner.messageNotSent')
-          : localizedReasonError ?? t(preconditionMessage === undefined
-          ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+        displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
+          ? 'chat.errorBanner.messageNotSent'
+          : preconditionMessage === undefined ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
       }
     }
     hasSpecialGuidance = false;
