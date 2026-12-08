@@ -43,7 +43,23 @@ export interface RemoteMediaDiskCache {
 const DEFAULT_MAX_BYTES = Infinity;
 const INDEX_VERSION = 1;
 const ACCESS_PERSIST_DELAY_MS = 1_000;
-const protectedFiles = new Map<string, number>();
+const protectedFiles = new Map<string, { count: number; onUnused: () => void }>();
+
+export function retainProtectedRemoteMediaFile(uri: string): (() => void) | undefined {
+  const file = protectedFiles.get(uri);
+  if (!file) return undefined;
+  file.count += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    file.count -= 1;
+    if (file.count === 0) {
+      protectedFiles.delete(uri);
+      file.onUnused();
+    }
+  };
+}
 
 interface IndexEntry {
   name: string;
@@ -138,19 +154,10 @@ export function createRemoteMediaDiskCache(
 
   function protectEntry(key: string, name: string): () => void {
     const uri = io.fileUri(name);
-    protectedFiles.set(uri, (protectedFiles.get(uri) ?? 0) + 1);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const count = protectedFiles.get(uri) ?? 0;
-      if (count <= 1) {
-        protectedFiles.delete(uri);
-        reclaimRetiredFile(key, name);
-      } else {
-        protectedFiles.set(uri, count - 1);
-      }
-    };
+    if (!protectedFiles.has(uri)) {
+      protectedFiles.set(uri, { count: 0, onUnused: () => reclaimRetiredFile(key, name) });
+    }
+    return retainProtectedRemoteMediaFile(uri)!;
   }
 
   async function commitWrittenFile(
@@ -178,10 +185,7 @@ export function createRemoteMediaDiskCache(
     }
     retiredFiles.delete(name);
     entries.set(key, { name, mimeType, size, lastUsedAt: now(), ...(version ? { version } : {}) });
-    if (prev && prev.name !== name) {
-      if (protectedFiles.has(io.fileUri(prev.name))) retiredFiles.add(prev.name);
-      else await deleteCachedFile(prev.name);
-    }
+    if (prev && prev.name !== name) await retire(prev.name);
     await evictOverBudget();
     await persistIndex().catch(() => undefined);
     return entries.get(key)?.name === name;
