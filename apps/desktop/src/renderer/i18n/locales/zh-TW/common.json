@@ -3197,8 +3197,8 @@
       },
       "social": {
         "title": "和 Cindy 聯絡",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社群",
+        "officialGroupLabel": "Cindy 回饋交流群",
+        "officialGroupDescription": "在 Cindy 內加入官方群聊",
         "xLabel": "X",
         "xDescription": "關注動態",
         "xiaohongshuLabel": "小紅書",
@@ -19343,9 +19343,9 @@
       "orcaHandedTo": "已交給",
       "orcaSeparator": "、",
       "orcaAnd": " 和 ",
-      "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
-      "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
-      "orcaMore": "等 {{count}}\u00a0位 Worker",
+      "orcaUnnamed_one": "{{count}} 位未命名 Worker",
+      "orcaUnnamed_other": "{{count}} 位未命名 Worker",
+      "orcaMore": "等 {{count}} 位 Worker",
       "orcaCollapse": "收合",
       "status": {
         "running": "執行中",
