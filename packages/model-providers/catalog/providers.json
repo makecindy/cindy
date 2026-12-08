@@ -2118,6 +2118,11 @@
           "contextWindow": 1000000,
           "maxOutputTokens": 384000,
           "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
           "api": "openai-completions",
           "route": {
             "baseUrl": "https://opencode.ai/inference/openai/v1",
@@ -2182,6 +2187,11 @@
           "contextWindow": 1000000,
           "maxOutputTokens": 131072,
           "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
           "api": "openai-completions",
           "route": {
             "baseUrl": "https://opencode.ai/inference/go/openai/v1",
@@ -2195,6 +2205,11 @@
           "contextWindow": 1000000,
           "maxOutputTokens": 262144,
           "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
           "api": "openai-completions",
           "route": {
             "baseUrl": "https://opencode.ai/inference/go/openai/v1",

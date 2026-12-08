@@ -1170,9 +1170,23 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       expect(result.providers, id).toHaveLength(1);
       const provider = result.providers[0];
       const rows = PROVIDER_MODEL_CATALOG.providers[id];
-      expect(provider.models, id).toHaveLength(rows.length);
+      const openCodeAdditions = id === 'opencode' ? [
+        ['amazon-ergo-1.0', 'openai-completions'],
+        ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
+        ['tinsel-alpha-free', 'openai-responses'],
+        ['subq-savant-1.4-free', 'openai-responses'],
+      ] : [];
+      expect(provider.models?.map(model => model.id), id).toEqual([
+        ...openCodeAdditions.map(([modelId]) => modelId),
+        ...rows.map(row => row.id),
+      ]);
+      for (const [modelId, api] of openCodeAdditions) {
+        const model = provider.models!.find(candidate => candidate.id === modelId)!;
+        expect(model.api ?? provider.api, modelId).toBe(api);
+        expect(model.baseUrl ?? provider.baseUrl, modelId).toBe('https://opencode.ai/inference/openai/v1');
+      }
       rows.forEach((row, index) => {
-        const model = provider.models![index];
+        const model = provider.models![index + openCodeAdditions.length];
         expect(model.api ?? provider.api, `${id}/${row.id}`).toBe(row.execution.pi.api);
         expect(model.baseUrl ?? provider.baseUrl).toBe(row.upstream);
         expect(model.contextWindow).toBe(row.contextWindow);
