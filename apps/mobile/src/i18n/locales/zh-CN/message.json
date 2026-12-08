@@ -806,6 +806,13 @@
     "untitled": "未命名任务",
     "startedOne": "开了任务",
     "handedToOne": "交给任务",
+    "orcaHandedTo": "已交给",
+    "orcaSeparator": "、",
+    "orcaAnd": " 和 ",
+    "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
+    "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
+    "orcaMore": "等 {{count}}\u00a0位 Worker",
+    "orcaCollapse": "收起",
     "status": {
       "running": "运行中",
       "needsAction": "待确认",
