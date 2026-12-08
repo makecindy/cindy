@@ -600,7 +600,10 @@ export function registerMessageIpc(
     }
 
     const ipcMeta = b.agentMeta ? { ...(b.agentMeta as Record<string, unknown>) } : null;
-    if (ipcMeta) delete ipcMeta.autoReviewUserText;
+    if (ipcMeta) {
+      delete ipcMeta.autoReviewUserText;
+      delete ipcMeta.botOpening;
+    }
     return createMessage(sid, {
       clientId: cid,
       role: b.role as MessageRole,

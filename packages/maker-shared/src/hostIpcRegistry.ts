@@ -1,3 +1,4 @@
+import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
@@ -62,6 +63,7 @@ export interface HostIpcHandlerContext {
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
   readonly focus?: HostIpcFocusRequest;
+  readonly assertCallerAuthorized?: () => void;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
@@ -192,6 +194,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'im-bindings': IM_BINDINGS_IPC,
+  learn: LEARN_IPC,
   'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,

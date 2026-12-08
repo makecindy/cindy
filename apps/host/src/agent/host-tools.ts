@@ -58,6 +58,7 @@ interface Options {
   getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
+  learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
@@ -258,7 +259,7 @@ export function createHostToolService(options: Options) {
       ...(options.deviceId ? { deviceId: options.deviceId } : {}),
     }),
     feishuLocalSetupSessionId: context => context?.sessionId ?? null,
-    xdtHelper: { authorizeCall, ...projectTools,
+    xdtHelper: { authorizeCall, ...projectTools, ...options.learn,
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat
         ? {

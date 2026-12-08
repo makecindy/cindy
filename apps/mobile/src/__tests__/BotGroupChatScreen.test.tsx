@@ -557,13 +557,13 @@ async function openTopicMenu(messageId: string) {
   const menu = byId(`botGroup.thread.context.${messageId}`);
   expect(menu).not.toBeNull();
 }
-async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1') {
+async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1', drawerCoveringChat = false) {
   h.chat = { pending: [],
     ...h.chat,
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
+    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
 }
 
 beforeEach(() => {
@@ -2588,6 +2588,61 @@ describe('group settings', () => {
     await click('botGroup.settingsButton');
     expect(byId('botGroup.settings')).not.toBeNull();
   }
+
+  it('acknowledges only visible failure content on the connected-computer route', async () => {
+    h.platform.OS = 'android';
+    const markFailureRead = vi.fn();
+    Object.assign(h.chat, { server: false, verified: true, markFailureRead });
+    const notices = [1, 2].map(epoch => message(`execution-failure:run:${epoch}`, epoch, {
+      kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT', failureSourceMessageId: 'source',
+    }));
+    const data = group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices });
+    await render(data, 'ready', undefined, 'mac', 'g1', true);
+    const scrollTo = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y },
+      contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      for (const [index, notice] of notices.entries()) {
+        (byId(`botGroup.row.${notice.id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 50 + index * 800, height: 60 } } });
+      }
+    });
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => scrollTo(109));
+    await render(data);
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => scrollTo(60));
+    expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId]]);
+    await act(async () => scrollTo(200));
+    await act(async () => scrollTo(60));
+    expect(markFailureRead).toHaveBeenCalledTimes(2);
+    expect(markFailureRead).toHaveBeenLastCalledWith(notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId);
+  });
+
+  it.each([
+    ['settings', 'botGroup.settingsButton', 'botGroup.settings', 'botGroup.settings.close'],
+    ['catchup', 'botGroup.mentions', 'botGroup.mention.mention', 'botGroup.mask.catchup.close'],
+    ['message-menu', 'botGroup.message.press.m2', 'botGroup.messageMenu', 'botGroup.messageMenu.backdrop'],
+  ])('acknowledges a visible failure arriving under %s only after dismissal', async (sheet, trigger, panel, close) => {
+    if (sheet === 'message-menu') h.platform.OS = 'android';
+    const markFailureRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, markFailureRead });
+    const data = group({ serverBacked: true, supportsPersonalMask: true });
+    h.chat.act.mockResolvedValue({ result: { hasMore: false, mentions: [{ messageId: 'mention', sequence: '1', text: 'Catch up' }] } });
+    await render(data);
+    if (sheet === 'message-menu') await longPress(trigger);
+    else await click(trigger);
+    const id = 'execution-failure:run:1';
+    const failure = message(id, 2, { kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT' });
+    await render({ ...data, messages: [...data.messages, failure] });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 60 } } });
+    });
+    expect(byId(panel)).not.toBeNull();
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await click(close);
+    expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt, undefined);
+  });
 
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {
     const data = group({ hasMoreBefore: true, serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true });
