@@ -14,6 +14,12 @@
 - 以 `agentKind: 'acp'` 打开，传入精确的 `options.providerId`、`virtualWorkspace: true`、`options.localApplication: { mcpName, hostToolsOnly: true, storageKey }`，以及 `mcpServers: [mcpName]`。控制端在反向 `/mcp/<mcpName>` 提供工具。按原协议生成 `storageKey`（64 位小写十六进制字符串）。宿主按控制端、应用及引擎派生历史目录。跨账号分享、组分配与中转不支持此模式。
 - 宿主对不支持的运行方式返回 `REMOTE_AGENT_UNSUPPORTED`，对额外或不匹配的 MCP 名称返回 `REMOTE_AGENT_INVALID`，对未开放的来源或模型返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`。启动确认与运行中工具越界的错误分别为 `ACP_HOST_TOOLS_ONLY_UNCONFIRMED` 和 `ACP_HOST_TOOLS_ONLY_VIOLATION`。
 
+## 同账号电脑组分配的 ACP 插件引擎任务
+
+- `maker:remote-agent:v1` 的 `caps` 追加可选能力位 `pluginEngineGroupAssigned: true`，只在同账号控制端且执行端已接入插件引擎时声明。它表示执行端接受既有 `open` 载荷中 `agentKind: 'acp'` 与 `groupAssigned: true` 的组合，并不表示任何特定引擎或模型已开放。
+- 执行端仅允许同账号直连、无 `relay`、无 `options.localApplication` 的这类任务；原有 `virtualWorkspace: true`、精确 `options.providerId`、引擎与模型远程调用授权仍需通过。跨账号分享、组中转和本机应用使用远程插件引擎仍不接受组分配。
+- 旧执行端不声明该能力且拒绝上述组合，后续支持插件引擎组分配的新发起端只能在收到真值时将这类任务分给该执行端；旧发起端不发送该组合，连接新执行端行为不变。本次只实现执行端及能力声明，不改发起端分配。Desktop 与 Node Host 复用同一 `createRemoteAgentHost`，后者接入 `pluginEngines` 时也声明此能力。本节不新增通道或跨端往返。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
@@ -53,6 +59,15 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
 - 控制端先探测能力位：旧端缺位时返回 `REMOTE_UNSUPPORTED`，不发送写入、不降级成别的操作。写入在途失败返回 `REMOTE_RESULT_UNKNOWN`，不自动重发。Desktop 与 Node Host 都接入两项能力。
+
+## 跨电脑任务动作租约（单方面发送）
+
+- 接收端在 `task-action-capability` 申报 `taskActionLease: 1`。发起端看到该位时，在 `send`、`create`、`steer`、`queue-update` 请求上带 `taskActionLease: 1`；接收端按「发起设备 + `taskActionReceipt`」在本机开租约，投递和延迟派发前只查本机租约，不再回调发起端 `validate-task-action`。缺位的旧接收端照旧反向验票，旧发起端发来的请求照旧走 `validate`。
+- 续约只走发起端到接收端方向：同一通道追加 `{ action: 'task-action-lease', renew: string[], revoke: string[] }`，每批最多 256 个、每个 1–128 字符，返回 `{ settled, unknown }`。发起端每 3 秒在本机复核授权，失效立即撤销，其余每 10 秒续约一次。接收端租约 25 秒未续约时最多再等 20 秒，仍无续约即拒绝投递；租约最长 1 小时。`settled` 表示已派发或已结束，发起端据此释放票据；只有发起端在本次续约发出前已收到原请求的成功回执，且票据未进入撤销流程时，才可根据 `unknown` 释放票据。超时等结果不明时继续保留票据并复核授权，直至终态或到期。不新增通道、relay 帧或服务端改动，接收端仍须允许同账号设备控制。
+- 发起电脑没有允许同账号设备控制，或撤销过目标电脑的控制权限时，会话发送方追加 `sender.replyUnavailable: true`，接收端写入 `origin.replyUnavailable`，提示目标任务把结果留在任务里而不是回发。旧接收端忽略该字段。目标为旧版本且本机不接受控制时，发起端在发送前返回 `UNSUPPORTED_CAPABILITY`，不发出消息。
+- `send_to_session` 结果追加可选 `reply_access`（`remote_control_off`、`controller_revoked`）、`reply_access_prompt` 和 `reply_access_note`，失败结果在 `data` 里附 `target_device_id`。桌面端据此在这条回复下提示允许；同一任务对同一目标电脑的成功发送只提示一次，未发出时每次提示。手机端忽略这些字段。
+
+- 发起端按目标电脑隔离续约请求；单台电脑迟迟不回包不影响本机复核或给其他电脑续约。已送出的续约还在等待时，可以单独发撤销。接收端也会记录先于原请求到达的撤销，避免延迟请求重新获得租约；租约簿满时暂停新租约接纳，既有租约仍可续约和撤销。租约模式下修改排队消息时，发起端显式传 `sender.replyUnavailable` 的当前布尔值；接收端据此更新消息来源。旧发起端省略该字段时保留原来源。
 
 ## 跨电脑 Agent 插件卸载
 
@@ -96,3 +111,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - Desktop 在 `maker:get-capabilities` 新增可选布尔位 `supportsOrcaWorkerDialogue: true`；只有同时明确支持 Worker 项目设置与此能力的被控端才展示「对话」选项。Node Host 不声明。现有入口范围（已有 Lead、非 SSH、非共享任务访客、非分离侧栏）不扩大。
 - `maker:worker:create` 与 `maker:session:enable-orca` 增加可选 `workerDialogue?: true`。仅真值表示要求在 Lead 所在电脑生成独立的受管对话目录（复用按会话 ID 分配目录的逻辑），拒绝与 `workingDir`、`projectPath`、`worktree` 或 `executionDeviceId` 同时出现。省略字段仍继承 Lead 实际目录及原有 workspaceKind；远程运行设备的对话逻辑不变。
 - 老被控端会静默丢弃未知字段，可能误在 Lead 的项目中创建，因此新版控制端在显式选择对话时须在提交前通过既有能力读取重新确认 `supportsOrcaWorkerDialogue === true`；读失败、缺失、为 false 或异型均拒绝本次操作，不剥字段重试、不回退。此读取与已有项目、模型组能力检查合并；默认继承不额外读取。旧桌面与手机不发送该字段，行为不变；自建中转原样透传，无新 channel 或 frame。
+
+## 卡片点击的处理中状态
+
+- 插件按钮的处理中文字、`card-action` 的 `clickId`、插件回执 `card-action-ack` 与远端 `plugin-card-pending` 读取均为可选追加，旧端按原规则短暂锁定。约定见[卡片点击的处理中状态](protocol-compatibility/plugin-card-pending.md)。
