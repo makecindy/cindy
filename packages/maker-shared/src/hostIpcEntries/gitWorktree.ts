@@ -207,7 +207,7 @@ const createdWorktreeMeta = object({ ...worktreeMeta.properties, multiboxWarning
 
 export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
-  { ...write, channel: 'worktree:create', params: [object({
+  { ...write, timeoutMs: 300_000, channel: 'worktree:create', params: [object({
     sessionId: bounded(256), baseRepo: absolutePath,
     name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
     recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
