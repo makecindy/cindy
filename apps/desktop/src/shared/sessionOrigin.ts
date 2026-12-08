@@ -8,6 +8,8 @@ export interface SessionCreatedBy {
   deviceName?: string;
   botId?: string;
   botName?: string;
+  groupId?: string;
+  groupName?: string;
   messageClientId?: string;
 }
 
@@ -27,6 +29,8 @@ export function buildSessionCreatedBy(input: {
   deviceName?: unknown;
   botId?: unknown;
   botName?: unknown;
+  groupId?: unknown;
+  groupName?: unknown;
   messageClientId?: unknown;
 }): SessionCreatedBy | null {
   const sessionId = boundedId(input.sessionId, MAX_ID);
@@ -36,6 +40,8 @@ export function buildSessionCreatedBy(input: {
   const deviceName = deviceId ? sanitizeSourceName(input.deviceName) : undefined;
   const botId = boundedId(input.botId, MAX_DEVICE_ID);
   const botName = botId ? sanitizeSourceName(input.botName) : undefined;
+  const groupId = botId ? null : boundedId(input.groupId, MAX_DEVICE_ID);
+  const groupName = groupId ? sanitizeSourceName(input.groupName) : undefined;
   const messageClientId = sanitizeSourceMessageClientId(input.messageClientId);
   return {
     kind: 'session',
@@ -45,6 +51,8 @@ export function buildSessionCreatedBy(input: {
     ...(deviceName ? { deviceName } : {}),
     ...(botId ? { botId } : {}),
     ...(botName ? { botName } : {}),
+    ...(groupId ? { groupId } : {}),
+    ...(groupName ? { groupName } : {}),
     ...(messageClientId ? { messageClientId } : {}),
   };
 }
@@ -69,6 +77,8 @@ export function parseSessionCreatedBy(raw: unknown): SessionCreatedBy | null {
     deviceName: record.deviceName,
     botId: record.botId,
     botName: record.botName,
+    groupId: record.groupId,
+    groupName: record.groupName,
     messageClientId: record.messageClientId,
   });
 }

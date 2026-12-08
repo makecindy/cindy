@@ -86,6 +86,7 @@ import {
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
+import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { explicitPorts } from './agent/explicit-ports.js';
@@ -324,9 +325,9 @@ import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
   readProfileSettings,
   writeAppearanceSettingsPatch,
-  writeAppShortcutOverrides,
   writeLayout,
 } from './profile-settings.mjs';
+import { applyAppShortcutChange } from './app-shortcuts-change.js';
 import { applySidebarSettingsChange } from './sidebar-settings-change.js';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
@@ -2371,6 +2372,14 @@ const hostScheduler = createHostScheduler({
     }
   },
   provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+    captureBotCreation: async (_sourceSessionId, botId, assertOwner) => {
+      assertOwner();
+      const root = ownerScopedUserDataPath();
+      return async (sessionId) => {
+        assertOwner();
+        await setTaskResponsibility(root, botId, sessionId, true, assertOwner, { created: true });
+      };
+    },
     captureOwner: () => {
       const owner = getCurrentDbClientSnapshot();
       const ownerScope = activeOwnerScopeKey();
@@ -2946,6 +2955,12 @@ const companionCloudReads = createHostCompanionCloudReadPort({
 });
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
+  billing: {
+    request: serverApi, token: () => currentSessionToken, membershipKind: () => accountUser?.membershipKind, now: () => Date.now(),
+    baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+    shareBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl,
+    readOwnerStamp: taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
+  },
   localDbAdmission: taskWriteAdmission,
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
@@ -3439,8 +3454,8 @@ const serverDeps = {
       eventHub.publish({ type: 'settings_changed', domain: 'sidebar', value: applied });
       return applied;
     },
-    setShortcuts: async (overrides: unknown) => {
-      const applied = writeAppShortcutOverrides(hostProfileInput(), overrides);
+    setShortcuts: async (change: unknown) => {
+      const applied = await applyAppShortcutChange(hostProfileInput(), change);
       eventHub.publish({ type: 'settings_changed', domain: 'shortcuts', value: applied });
       return applied;
     },

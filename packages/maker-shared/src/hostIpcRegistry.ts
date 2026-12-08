@@ -1,3 +1,4 @@
+import { BILLING_IPC } from './hostIpcEntries/billing.js';
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
@@ -72,7 +73,7 @@ export interface HostIpcHandlerContext {
   readonly onReplyFinished?: (release: () => void) => void;
 }
 
-export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';
+export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer' | 'trusted-main-window-main-frame';
 
 export type HostIpcSchema = (
   | {
@@ -181,6 +182,7 @@ export interface HostIpcManifest {
 }
 
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'billing': BILLING_IPC,
   'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'bot-profiles': BOT_PROFILES_IPC,

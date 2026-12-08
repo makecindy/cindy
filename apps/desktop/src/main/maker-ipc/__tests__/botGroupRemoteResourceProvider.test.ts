@@ -761,4 +761,22 @@ describe('bot group remote resources', () => {
     expect(externalItem.revision).not.toBe(internalItem.revision);
   });
 
+  it('projects assistantSessionIds onto remote group item links and updates revision', () => {
+    const withoutAssistant = botGroupRemoteItem(summary());
+    const withAssistant = botGroupRemoteItem(summary({ assistantSessionIds: ['s-group-1', 'dev-b::s-group-2'] }));
+    expect(withAssistant.links).toEqual(expect.arrayContaining([
+      { rel: 'assistant-session', target: { kind: 'session', sessionId: 's-group-1' } },
+      { rel: 'assistant-session', target: { kind: 'session', sessionId: 'dev-b::s-group-2' } },
+    ]));
+    expect(withAssistant.revision).not.toBe(withoutAssistant.revision);
+  });
+
+  it('keeps the item revision within the mobile limit for a busy group', () => {
+    const sessionIds = Array.from({ length: 200 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+    const busy = botGroupRemoteItem(summary({ assistantSessionIds: sessionIds }));
+    const changed = botGroupRemoteItem(summary({ assistantSessionIds: [...sessionIds.slice(0, 199), 'replaced'] }));
+    expect(busy.revision.length).toBeLessThanOrEqual(1_024);
+    expect(changed.revision).not.toBe(busy.revision);
+  });
+
 });

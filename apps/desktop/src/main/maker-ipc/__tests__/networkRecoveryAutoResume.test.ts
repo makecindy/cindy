@@ -303,6 +303,19 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.activeTimers()).toHaveLength(0);
   });
 
+  it('observes resume and online attempts without deferring network recovery in shadow', async () => {
+    const observeSleepDecision = vi.fn();
+    const h = createHarness({ observeSleepDecision, probeConnectivity: vi.fn(async () => true) });
+    const token = h.nextToken();
+    expect(await h.service.onRecoverableError('session', { message: 'ECONNREFUSED' }, token)).toBe(true);
+    h.service.notifyNetworkChanged('system-resume');
+    expect(observeSleepDecision).toHaveBeenCalledWith('would-defer', { source: 'system-resume', waitingCount: 1 });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(observeSleepDecision).toHaveBeenCalledWith('would-defer', { sessionId: 'session', source: 'online-attempt', attempt: 1 });
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.service.getRecoveryBudget('session')?.onlineAttempts).toBe(1);
+  });
+
   it('wakes immediately on network change or remote device online signal', async () => {
     let remoteOnline = false;
     const h = createHarness({
