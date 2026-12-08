@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION } from '@cindy/device-link';
 import { inferBotTemplatePresetId } from '../../shared/botTemplatePreset.js';
+import type { CompanionCloudActionResult } from '../../shared/companionCloud.js';
 import type { CompanionHistoryAttachment, CompanionMaterializeHost, CompanionWriteFence } from './materialize.js';
 import type { CompanionMediaUpload, CompanionMirrorAttachment } from './mirror.js';
 import { readAllRoomMessages, readRoomPage } from './room.js';
@@ -24,6 +26,28 @@ export interface CompanionMergeSummary {
   memories: number;
   skills: number;
   renamed: string[];
+}
+
+export async function flushCompanionMergeSource(input: {
+  homeDeviceId?: string | null;
+  selfDeviceId?: string;
+  flushLocal(): Promise<CompanionCloudActionResult>;
+  remote?: {
+    version(deviceId: string): Promise<number>;
+    flush(deviceId: string): Promise<CompanionCloudActionResult>;
+    failure(error: unknown): CompanionCloudActionResult;
+  };
+  assertCurrent?(): void;
+}): Promise<CompanionCloudActionResult> {
+  const { homeDeviceId: home, remote } = input;
+  if (!home) return { ok: true };
+  if (home === input.selfDeviceId) return input.flushLocal();
+  if (!remote) return { ok: true };
+  const version = await remote.version(home).catch(() => 0);
+  input.assertCurrent?.();
+  if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
+  try { return await remote.flush(home); }
+  catch (error) { return remote.failure(error); }
 }
 
 type PrefRow = { key: string; value: unknown; revision: number };
@@ -87,7 +111,8 @@ export async function mergeCompanionsInto(input: {
   roomOf: (actor: CompanionMergeActor) => Promise<string>;
   media?: { upload: CompanionMediaUpload; download: (roomId: string, mediaId: string) => Promise<CompanionHistoryAttachment> };
   importHistory: () => Promise<void>;
-  beforeRetire?: () => Promise<void>;
+  beforeRetire?: (summary: Readonly<CompanionMergeSummary>) => Promise<void>;
+  retireSource?: (source: CompanionMergeActor) => Promise<void>;
   fence: CompanionWriteFence;
   log?: CompanionLog;
 }): Promise<CompanionMergeSummary> {
@@ -164,14 +189,15 @@ export async function mergeCompanionsInto(input: {
     summary.messages += await mergeConversation({ ...input, source, keepRoom });
   }
   await input.importHistory();
-  await input.beforeRetire?.();
+  await input.beforeRetire?.(summary);
   for (const source of input.from) {
     fence.assertCurrent();
     if (await cloudMark(api, source, input.roomOf, input.store) !== seen.get(source.id)) throw new Error('COMPANION_STILL_CHANGING');
   }
   for (const source of input.from) {
     fence.assertCurrent();
-    await api(`/actors/${source.id}`, 'PATCH', { disabled: true });
+    if (input.retireSource) await input.retireSource(source);
+    else await api(`/actors/${source.id}`, 'PATCH', { disabled: true });
     summary.merged += 1;
   }
   return summary;

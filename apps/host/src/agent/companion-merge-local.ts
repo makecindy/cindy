@@ -8,16 +8,39 @@ const MAX_OPERATIONS = 128;
 const MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
 
-interface Installation {
+export interface MergeInstallation {
   actorId: string;
   installationId: string;
 }
+type Installation = MergeInstallation;
 interface Selection {
   keep: Installation & { sessionId: string };
   sources: readonly Installation[];
 }
 interface Start extends Selection {
   intentId: string;
+}
+export interface MergeCoordinationIntent extends Start {
+  homeDeviceId: string;
+  operationId?: string;
+}
+export type MergeCoordinationRequest = MergeCoordinationIntent & { operationId: string };
+export interface MergeRetirementProgress {
+  source: Installation;
+  request: 'not-dispatched' | 'accepted' | 'rejected' | 'RESULT_UNKNOWN';
+  observed: 'not-checked' | 'enabled' | 'disabled';
+  attribution: 'unproven';
+}
+export interface MergeCoordinationProgress {
+  outcome: 'RESULT_UNKNOWN' | 'stopped' | 'completed';
+  sources: MergeRetirementProgress[];
+  imported?: Omit<import('../../../desktop/src/main/companion-cloud/merge.js').CompanionMergeSummary, 'merged'>;
+}
+type CoordinationRole = 'caller' | 'executor';
+interface CoordinationRow extends OperationRow {
+  home: string;
+  role: CoordinationRole;
+  progress: string;
 }
 interface Scope {
   ownerId: string;
@@ -89,6 +112,14 @@ const SCHEMA = `
     PRIMARY KEY (sessionId, identity)
   );
 `;
+const COORDINATION_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS merge_local_coordination (
+    id TEXT PRIMARY KEY, target TEXT NOT NULL, home TEXT NOT NULL, role TEXT NOT NULL,
+    active INTEGER NOT NULL, progress TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS merge_local_active_target ON merge_local_coordination (target)
+    WHERE active = 1 AND role = 'executor';
+`;
 
 const fail = (code: string): never => { throw new Error(code); };
 function identifier(value: string): string {
@@ -103,7 +134,7 @@ function installationKey(source: Installation): string {
 }
 
 function normalize(selection: Selection) {
-  if (!selection.sources.length || selection.sources.length > 20) fail('INVALID_MERGE_SOURCES');
+  if (!Array.isArray(selection.sources) || !selection.sources.length || selection.sources.length > 20) fail('INVALID_MERGE_SOURCES');
   const keep = {
     actorId: identifier(selection.keep.actorId),
     installationId: identifier(selection.keep.installationId),
@@ -163,11 +194,13 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       || now.databaseIdentity !== databaseIdentity) return fail('MERGE_OWNER_CHANGED');
     return now;
   }
+  function checkWritable(hold: number) {
+    if (checkOwner().holdGeneration !== hold) fail('MERGE_HOLD_CHANGED');
+    ports.assertWritable();
+  }
+  const admittedHold = (admission: object) => admissions.get(admission) ?? fail('MERGE_ADMISSION_REQUIRED');
   function write<T>(hold: number, run: () => T): T {
-    const check = () => {
-      if (checkOwner().holdGeneration !== hold) fail('MERGE_HOLD_CHANGED');
-      ports.assertWritable();
-    };
+    const check = () => checkWritable(hold);
     check();
     if (database.inTransaction) fail('MERGE_NESTED_TRANSACTION');
     if (database.pragma('busy_timeout', { simple: true }) !== 0) fail('INVALID_MERGE_DATABASE_TIMEOUT');
@@ -193,6 +226,39 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
   }
   const operation = (id: string) =>
     database.prepare<[string], OperationRow>('SELECT * FROM merge_local_operations WHERE id = ?').get(id);
+  const findIntent = (intent: string) => database.prepare<[string], OperationRow>(
+    'SELECT * FROM merge_local_operations WHERE intentId = ?',
+  ).get(intent);
+  function insertOperation(id: string, intent: string, selection: string) {
+    const count = database.prepare<[], number>('SELECT count(*) FROM merge_local_operations').pluck().get() ?? 0;
+    if (count >= MAX_OPERATIONS) fail('MERGE_OPERATION_LIMIT');
+    database.prepare('INSERT INTO merge_local_operations VALUES (?, ?, ?)').run(id, intent, selection);
+  }
+  const coordination = (id: string) => database.prepare<[string], CoordinationRow>(`
+    SELECT o.*, c.home, c.role, c.progress FROM merge_local_coordination AS c
+    JOIN merge_local_operations AS o ON o.id = c.id WHERE c.id = ?
+  `).get(id);
+  function coordinationView(row: CoordinationRow) {
+    const request: MergeCoordinationRequest = {
+      ...JSON.parse(row.selection) as Selection, intentId: row.intentId, homeDeviceId: row.home, operationId: row.id,
+    };
+    const progress: MergeCoordinationProgress = JSON.parse(row.progress);
+    return { request, progress, role: row.role };
+  }
+  function coordinationClaim(start: MergeCoordinationIntent, role: CoordinationRole) {
+    const selection = normalize(start);
+    const key = JSON.stringify(selection);
+    const intent = identifier(start.intentId);
+    const home = identifier(start.homeDeviceId);
+    const inputId = start.operationId === undefined ? undefined : identifier(start.operationId);
+    const stored = findIntent(intent);
+    if (stored && (stored.selection !== key || (inputId && stored.id !== inputId))) fail('MERGE_INTENT_CONFLICT');
+    const id = stored?.id ?? inputId ?? randomUUID();
+    if (!stored && inputId && operation(inputId)) fail('MERGE_INTENT_CONFLICT');
+    const previous = coordination(id);
+    if (previous && (previous.home !== home || previous.role !== role)) fail('MERGE_INTENT_CONFLICT');
+    return { selection, key, intent, home, id, stored, previous };
+  }
   function stepRow(operationId: string, source: string, stepId: string) {
     return database.prepare<[string, string, string], ReceiptRow>(
       'SELECT input, receipt FROM merge_local_receipts WHERE operationId = ? AND source = ? AND stepId = ?',
@@ -201,7 +267,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
   function writeStep(
     step: Step, admission: object, input: string | null, apply: (target: Selection['keep'], actorId: string) => Receipt,
   ): Receipt {
-    const hold = admissions.get(admission) ?? fail('MERGE_ADMISSION_REQUIRED');
+    const hold = admittedHold(admission);
     const operationId = identifier(step.operationId);
     const source = installationKey(step.source);
     const stepId = identifier(step.stepId);
@@ -228,11 +294,16 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
     initialize() {
       write(checkOwner().holdGeneration, () => {
         const application = database.pragma('application_id', { simple: true });
-        if (application === APPLICATION_ID) return ensureOwner();
+        if (application === APPLICATION_ID) {
+          ensureOwner();
+          database.exec(COORDINATION_SCHEMA);
+          return;
+        }
         if (application !== 0 || database.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) {
           fail('INVALID_MERGE_DATABASE');
         }
         database.exec(SCHEMA);
+        database.exec(COORDINATION_SCHEMA);
         database.prepare('INSERT INTO merge_local_owner VALUES (1, ?)').run(owner);
         database.pragma(`application_id = ${APPLICATION_ID}`);
       });
@@ -243,17 +314,13 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       const intent = identifier(start.intentId);
       return write(hold, () => {
         ensureOwner();
-        const previous = database.prepare<[string], OperationRow>(
-          'SELECT * FROM merge_local_operations WHERE intentId = ?',
-        ).get(intent);
+        const previous = findIntent(intent);
         if (previous) {
           if (previous.selection !== selection) fail('MERGE_INTENT_CONFLICT');
           return previous.id;
         }
-        const count = database.prepare<[], number>('SELECT count(*) FROM merge_local_operations').pluck().get() ?? 0;
-        if (count >= MAX_OPERATIONS) fail('MERGE_OPERATION_LIMIT');
         const id = randomUUID();
-        database.prepare('INSERT INTO merge_local_operations VALUES (?, ?, ?)').run(id, intent, selection);
+        insertOperation(id, intent, selection);
         return id;
       });
     },
@@ -307,6 +374,49 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       const admission = {};
       admissions.set(admission, hold);
       return admission;
+    },
+    assertWriteAdmission(admission: object) {
+      checkWritable(admittedHold(admission));
+    },
+    findCoordination(start: MergeCoordinationIntent, role: CoordinationRole) {
+      return read(() => {
+        const { previous } = coordinationClaim(start, role);
+        return previous && coordinationView(previous);
+      });
+    },
+    readCoordination(operationId: string) {
+      return read(() => {
+        const row = coordination(identifier(operationId));
+        return row && coordinationView(row);
+      });
+    },
+    registerCoordination(start: MergeCoordinationIntent, role: CoordinationRole, admission: object) {
+      return write(admittedHold(admission), () => {
+        ensureOwner();
+        const { id, home, selection, intent, key, stored, previous } = coordinationClaim(start, role);
+        if (previous) return { created: false, ...coordinationView(previous) };
+        const target = installationKey(selection.keep);
+        if (role === 'executor' && database.prepare(
+          "SELECT 1 FROM merge_local_coordination WHERE target = ? AND active = 1 AND role = 'executor'",
+        ).get(target)) fail('MERGE_TARGET_BUSY');
+        if (!stored) insertOperation(id, intent, key);
+        const initial: MergeCoordinationProgress = {
+          outcome: 'RESULT_UNKNOWN', sources: selection.sources.map(source => ({
+            source, request: 'not-dispatched', observed: 'not-checked', attribution: 'unproven',
+          })),
+        };
+        database.prepare('INSERT INTO merge_local_coordination VALUES (?, ?, ?, ?, 1, ?)')
+          .run(id, target, home, role, JSON.stringify(initial));
+        return { created: true, ...coordinationView(coordination(id)!) };
+      });
+    },
+    saveCoordination(operationId: string, progress: MergeCoordinationProgress, admission: object) {
+      write(admittedHold(admission), () => {
+        ensureOwner();
+        const changed = database.prepare("UPDATE merge_local_coordination SET progress = ?, active = ? WHERE id = ? AND role = 'executor' AND active = 1")
+          .run(JSON.stringify(progress), progress.outcome === 'RESULT_UNKNOWN' ? 1 : 0, identifier(operationId));
+        if (!changed.changes) fail('MERGE_OPERATION_MISSING');
+      });
     },
     rememberUnknown(step: Step, admission: object) {
       return writeStep(step, admission, null, () => ({ status: 'RESULT_UNKNOWN' }));
