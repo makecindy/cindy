@@ -1,4 +1,4 @@
-import { newerGroupSummary } from './botGroupRouteDetail';
+import { newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { clearBotGroupDetails, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { useCallback, useSyncExternalStore } from 'react';
 import { seedBotGroupReadState } from './botReadState';
@@ -286,9 +286,9 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
         );
         if (concurrentDetails.size) nextGroups = nextGroups.map(group => {
           const detail = concurrentDetails.get(group.id);
-          return group.serverBacked && group.conversationKind !== 'direct' && detail && !newerGroupSummary(group, detail)
-            ? { ...detail, serverUnread: group.serverUnread, lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt }
-            : group;
+          if (!detail || !group.serverBacked || group.conversationKind === 'direct' || newerGroupSummary(group, detail)) return group;
+          if (!newerGroupSummary(detail, group)) return withBotGroupMembership(group, detail);
+          return { ...detail, serverUnread: group.serverUnread, lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt };
         });
         seedBotGroupReadState(nextGroups);
       }

@@ -13,6 +13,7 @@ const roster = ['Robin', 'Aster', 'Nova', 'Pax', 'Lin'].map((name, index) => ({
 }));
 const room: BotGroupDetail = {
   id: 'fixture-group', name: 'Project Atlas', serverBacked: true, selfActorId: 'Robin', revision: 5, members: roster,
+  supportsNotificationSettings: true, notificationMode: 'all',
   replyMode: 'all', speakingMode: 'auto', organizerBotId: null, projectDir: null, createdAt: 1, updatedAt: 1,
   lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null,
   messages: [], plans: [], round: { status: 'idle', speakers: [], canContinue: false }, hasMoreBefore: false,
@@ -40,12 +41,12 @@ function renderGroupSettingsHistory() {
   registerHost({ maker: {
     listBotGroups: async () => {
       reads += 1;
-      if (ctx.data.warm && reads === 1) return { ok: true, groups: [room] };
+      if (ctx.data.warm && reads === 1) return { ok: true, groups: [{ ...room, notificationMode: 'mentions' }] };
       await new Promise(resolve => window.addEventListener('fixture-list-response', resolve, { once: true }));
       return { ok: true, groups: [room, { ...room, id: 'other' }] };
     },
     getBotGroup: async (_id: string, options?: { cacheOnly?: boolean }) => {
-      if (options?.cacheOnly) return { ok: false, errorCode: 'GROUP_NOT_FOUND' };
+      if (options?.cacheOnly) return ctx.data.warm ? { ok: true, group: room } : { ok: false, errorCode: 'GROUP_NOT_FOUND' };
       if (ctx.data.warm) await new Promise(resolve => window.addEventListener('fixture-detail-response', resolve, { once: true }));
       return { ok: true, group: detail };
     },

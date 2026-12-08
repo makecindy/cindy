@@ -3,8 +3,7 @@ import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { Outlet, useOutletContext, useParams, useLocation, useNavigate } from 'react-router-dom';
 
-import type { BotGroupDetail } from '../../../shared/botGroupChat';
-import { BotGroupRouteDetailContext } from './botGroupRouteDetail';
+import { BotGroupRouteDetailContext, type BotGroupRouteDetail } from './botGroupRouteDetail';
 import { GroupMaskProvider } from './GroupMaskProvider';
 import { loadBotGroupSettingsDrawer, loadBotSettingsDrawer } from './botRoutePreload';
 import { BOT_GROUP_SETTINGS_PARAM } from './botGroupPresentation';
@@ -28,18 +27,19 @@ export function BotsFeatureLayout() {
   const navigate = useNavigate();
   const bots = useBotProfiles();
   const selectedGroup = useBotGroupSummary(groupId ?? null);
-  const [detail, setDetail] = useState<BotGroupDetail | null>(null);
-  const showingDetail = detail !== null && detail.id === groupId;
-  const displayedGroup = showingDetail ? detail : selectedGroup;
-  const previousGroup = useRef({ group: displayedGroup, showingDetail });
+  const [detail, setDetail] = useState<BotGroupRouteDetail | null>(null);
+  const showingDetail = detail !== null && detail.group.id === groupId;
+  const confirmed = showingDetail && detail.confirmed;
+  const displayedGroup = showingDetail ? detail.group : selectedGroup;
+  const previousGroup = useRef({ group: displayedGroup, confirmed });
   useEffect(() => {
     const previous = previousGroup.current;
-    previousGroup.current = { group: displayedGroup, showingDetail };
+    previousGroup.current = { group: displayedGroup, confirmed };
     if (displayedGroup?.archived && previous.group?.id === displayedGroup.id && !previous.group.archived
-      && (!showingDetail || previous.showingDetail)) {
+      && (!showingDetail || previous.confirmed)) {
       navigate('/bots/list', { replace: true });
     }
-  }, [displayedGroup, showingDetail, navigate]);
+  }, [displayedGroup, showingDetail, confirmed, navigate]);
   useEffect(() => {
     if (!focused || !history || deviceId || !botId || history.current.ignoredLocationKey === location.key) return;
     const bot = bots.find(candidate => candidate.id === botId);
@@ -82,7 +82,7 @@ export function BotsFeatureLayout() {
       ) : null}
       {focused && groupId && groupSettingsVisited ? (
         <Suspense fallback={null}>
-          <LazyBotGroupSettingsDrawer detail={detail} />
+          <LazyBotGroupSettingsDrawer detail={showingDetail ? detail.group : null} />
         </Suspense>
       ) : null}
     </BotGroupRouteDetailContext.Provider>

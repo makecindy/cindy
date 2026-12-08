@@ -24,6 +24,8 @@ export default {
     if (warm) {
       await page.getByTestId('bot-group-content-header').getByRole('button', { name: /Project Atlas/ }).click();
       await dialog.getByTestId('chat-group-invite').waitFor();
+      const control = dialog.getByRole('combobox', { name: await ui.t('bots.groupChat.server.settings.notifications.title') });
+      assert.ok((await control.textContent()).includes(await ui.t('bots.groupChat.server.settings.notifications.mentions')));
       await page.evaluate(() => window.dispatchEvent(new Event('fixture-detail-response')));
     }
     const notice = await ui.t(dissolved ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived');

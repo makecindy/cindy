@@ -2563,9 +2563,8 @@ describe('BotGroupChatView', () => {
       mocks.getBotGroup.mockResolvedValue({ ok: true, group: archived });
       renderView();
       await screen.findByText('bots.groupChat.server.settings.archived');
-      const { messages: _messages, ...restored } = archived;
       window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [
-        { ...restored, revision: 7, archived: false, members: archived.members.slice(0, 1) },
+        { ...archived, revision: 7, archived: false, members: archived.members.slice(0, 1), messages: [], plans: [] },
       ] }));
       await act(async () => { refreshBotGroups(); });
       await screen.findByRole('textbox');
