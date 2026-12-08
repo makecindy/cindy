@@ -119,6 +119,7 @@ import {
   diffGhostPermissionItems,
   ghostAppContextLocale,
   ghostAppContextLanguages,
+  ghostAppContextOrganization,
   ghostContentKeys,
   getApprovedGhostHostUi,
   ghostRequiresCindyAccount,
@@ -777,6 +778,23 @@ describe('ghost · 清单校验', () => {
     expect(ghostAppContextLocale('ja')).toBe('ja');
     expect(ghostAppContextLocale('ko')).toBe('ko');
     expect(ghostAppContextLocale('fr-FR')).toBe('en');
+  });
+
+  it('app-context 只在组织身份下给出组织 id，且不带其他账号字段', () => {
+    expect(ghostAppContextOrganization({
+      membershipKind: 'org', orgId: ' org-1 ', orgSlug: 'acme', orgName: 'Acme', email: 'member@example.com',
+    } as { membershipKind: string; orgId: string })).toEqual({ organization: { id: 'org-1' } });
+  });
+
+  it.each([
+    ['未登录', null],
+    ['个人身份', { membershipKind: 'personal', orgId: null }],
+    ['个人身份残留组织 id', { membershipKind: 'personal', orgId: 'org-1' }],
+    ['组织 id 为空', { membershipKind: 'org', orgId: '  ' }],
+    ['组织 id 缺失', { membershipKind: 'org', orgId: null }],
+    ['组织 id 超长', { membershipKind: 'org', orgId: 'o'.repeat(129) }],
+  ] as const)('app-context 在%s时不带 organization', (_label, user) => {
+    expect(ghostAppContextOrganization(user)).toEqual({});
   });
 
   it('locale 资源按稳定 tool name 合并;翻译可部分提供、缺译回退原文,错位仍拒', () => {

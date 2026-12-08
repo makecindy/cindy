@@ -2738,6 +2738,21 @@ export function ghostAppContextLanguages(locale: SupportedLocale) {
   return { locale: ghostAppContextLocale(locale), uiLocale: modernLocaleOf(locale) };
 }
 
+export interface GhostAppContextOrganization {
+  id: string;
+}
+
+const GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH = 128;
+
+export function ghostAppContextOrganization(
+  user: { membershipKind?: string | null; orgId?: string | null } | null | undefined,
+): { organization?: GhostAppContextOrganization } {
+  if (!user || user.membershipKind !== 'org' || typeof user.orgId !== 'string') return {};
+  const id = user.orgId.trim();
+  if (id.length === 0 || id.length > GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH) return {};
+  return { organization: { id } };
+}
+
 export function withGhostResolvedLocale(
   manifest: GhostManifest,
   locale: string | undefined | null,
@@ -6478,6 +6493,7 @@ export interface GhostAppContextResult {
     region: GhostAppRegion;
     locale: ReturnType<typeof ghostAppContextLocale>;
     uiLocale?: SupportedLocale;
+    organization?: GhostAppContextOrganization;
   };
 }
 
