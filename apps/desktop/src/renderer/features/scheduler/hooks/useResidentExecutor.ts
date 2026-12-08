@@ -154,28 +154,34 @@ export function useRemoteResidentExecutor(
     }
     const currentKey = `${deviceId}\n${scheduleId}`;
     let alive = true;
-    let generation = 0;
-    const load = () => {
-      const request = ++generation;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const arm = () => {
+      if (!alive || !enabled) return;
+      timer = setTimeout(load, POLL_MS);
+    };
+
+    function load() {
+      timer = null;
       void getScheduleOnDevice(deviceId, scheduleId).then(
         (full) => {
-          if (!alive || request !== generation) return;
+          if (!alive) return;
           const next = full ? remoteResidentStatus(full) : null;
           setSnapshot((previous) => (
             previous && previous.key === currentKey && sameStatus(previous.status, next)
               ? previous
               : { key: currentKey, status: next }
           ));
+          arm();
         },
-        () => undefined,
+        arm,
       );
-    };
+    }
+
     load();
-    if (!enabled) return () => { alive = false; };
-    const timer = setInterval(load, POLL_MS);
     return () => {
       alive = false;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [deviceId, scheduleId, enabled]);
 

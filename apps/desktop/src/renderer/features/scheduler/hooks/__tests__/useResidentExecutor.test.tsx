@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
@@ -98,5 +98,37 @@ describe('useRemoteResidentExecutor', () => {
     rerender({ deviceId: 'b' });
     expect(result.current.live).toBe(false);
     await waitFor(() => expect(result.current.status?.state).toBe('ended'));
+  });
+
+  it('applies a slow remote read instead of discarding it when the next poll is due', async () => {
+    vi.useFakeTimers();
+    let resolveGet: ((value: unknown) => void) | undefined;
+    const invoke = vi.fn(() => new Promise<unknown>((resolve) => {
+      resolveGet = resolve;
+    }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    try {
+      const { result } = renderHook(() => useRemoteResidentExecutor('studio', 'remote', true));
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveGet?.({ id: 'remote', residentExecutor: { state: 'running', startedAt: 3_000, restartCount: 2 } });
+        await Promise.resolve();
+      });
+      expect(result.current.status?.state).toBe('running');
+      expect(result.current.status?.startedAt).toBe(3_000);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
