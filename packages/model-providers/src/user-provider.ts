@@ -440,6 +440,12 @@ export function buildUserProvider(
     const interfaceRegistry = options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry;
     const openCodeInferenceBase = preset?.id === 'opencode' ? 'https://opencode.ai/inference/openai/v1'
       : preset?.id === 'opencode-go' ? 'https://opencode.ai/inference/go/openai/v1' : undefined;
+    const bundledOpenCodeRuntime = openCodeInferenceBase
+      ? BUNDLED_CATALOG.presets?.find(item => item.id === preset?.id)?.runtimes[agent]
+      : undefined;
+    const followsBundledOpenCode = bundledOpenCodeRuntime &&
+      withoutTrailingSlashes(resolvedBaseUrl) === withoutTrailingSlashes(bundledOpenCodeRuntime.baseUrl) &&
+      (rt.wireProtocol ?? defaultWireProtocol(agent)) === (bundledOpenCodeRuntime.wireProtocol ?? defaultWireProtocol(agent));
     const registrySources = [BUNDLED_CATALOG.modelRegistry, options.modelRegistry].filter(
       (source): source is ModelRegistry => source != null,
     );
@@ -467,10 +473,10 @@ export function buildUserProvider(
       const interfaceModel = rt.requestPath ? boundConfiguredModel : providerInterfaceModelRoute(
         boundConfiguredModel, agent, rt.catalogPresetId, resolvedBaseUrl, false, interfaceRegistry,
       );
-      const bundledModel = followsPreset && openCodeInferenceBase && !rt.requestPath &&
+      const bundledModel = followsPreset && followsBundledOpenCode && !rt.requestPath &&
         !interfaceModel.api && !interfaceModel.piApi && !interfaceModel.route && !interfaceModel.interfaceUnavailable &&
         (!storedModel.interfaceId || storedModel.interfaceId === 'auto')
-        ? presetRuntime.models.find(model => model.id === storedModel.id && model.route?.baseUrl === openCodeInferenceBase)
+        ? bundledOpenCodeRuntime.models.find(model => model.id === storedModel.id && model.route?.baseUrl === openCodeInferenceBase)
         : undefined;
       let routedModel = interfaceModel;
       if (bundledModel) {
@@ -478,7 +484,7 @@ export function buildUserProvider(
           .filter(route => route.providerId === rt.catalogPresetId && route.modelId === storedModel.id)
           .map(route => ({ route, retired: entry.status === 'retired' }))) ?? [];
         const registryControlsRoute = registryRoutes.length > 1 || registryRoutes.some(({ route, retired }) =>
-          retired || route.interfaces !== undefined || !route.agents.some(allowed => allowed === agent),
+          retired || route.interfaces !== undefined || (agent !== 'pi' && !route.agents.includes(agent)),
         ) || interfaceRegistry?.interfaceProfiles?.some(profile => profile.providerId === rt.catalogPresetId &&
           (profile.modelIds?.includes(storedModel.id) || (profile.retired && !profile.modelIds &&
             [...profile.inputBaseUrls, profile.baseUrl].some(url =>
@@ -492,7 +498,7 @@ export function buildUserProvider(
         routedModel, resolvedBaseUrl, rt.wireProtocol ?? defaultWireProtocol(agent),
       );
       const presetModel = followsPreset
-        ? presetRuntime.models.find((model) => model.id === m.id)
+        ? presetRuntime.models.find((model) => model.id === m.id) ?? bundledModel
         : undefined;
       const sameRoute =
         m.route?.baseUrl === presetModel?.route?.baseUrl &&

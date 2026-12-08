@@ -118,6 +118,10 @@ describe('supplemental preset candidates', () => {
     registry.models.pop();
 
     const active = { ...entry, status: 'active' as const };
+    registry.models.push(active);
+    expect(build().route).toEqual({ baseUrl, wireProtocol: candidate.route!.wireProtocol });
+    registry.models.pop();
+
     registry.models.push(active, { ...active, id: 'duplicate' });
     expect(build()).toMatchObject({ interfaceUnavailable: true });
     registry.models.splice(-2);

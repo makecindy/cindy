@@ -3701,15 +3701,21 @@ it.each([
   ['opencode', 'tinsel-alpha-free', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
   ['opencode', 'amazon-ergo-1.0', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
   ['opencode-go', 'subq-savant-1.4-free', 'openai-responses', 'https://opencode.ai/inference/go/openai/v1'],
-  ['opencode-go', 'minimax-m4', 'openai-completions', 'https://opencode.ai/inference/go/openai/v1'],
+  ['opencode-go', 'glm-5.4', 'openai-completions', 'https://opencode.ai/inference/go/openai/v1'],
 ] as const)('launches saved %s model %s on its declared endpoint', (presetId, modelId, api, baseUrl) => {
   const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
   const candidate = preset.runtimes.pi!.models.find(model => model.id === modelId)!;
   const config: Parameters<typeof buildUserProvider>[0] = JSON.parse(JSON.stringify({
     id: 'saved-opencode', name: preset.name, runtimes: { pi: presetConnectionRuntime(preset, 'pi', [candidate]) },
   }));
-  const { presets } = BUNDLED_CATALOG;
+  const olderPreset = structuredClone(preset);
+  olderPreset.runtimes.pi!.models = olderPreset.runtimes.pi!.models.filter(model => model.id !== modelId);
+  const presets = [olderPreset];
   const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+  modelRegistry.models.push({
+    id: modelId, name: candidate.name, status: 'active',
+    routes: [{ providerId: presetId, modelId, agents: ['claude-code', 'codex'] }],
+  });
   const launch = () => buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, {
     ...BUNDLED_CATALOG, modelRegistry, providers: [buildUserProvider(config, { presets, modelRegistry })],
   }).providers;
