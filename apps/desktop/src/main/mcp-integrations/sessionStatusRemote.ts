@@ -70,7 +70,10 @@ type RemoteInvokeDeps = {
     options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
 };
-type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
+type RemoteChange =
+  | { status: SessionStatusChangeItem['status']; pinnedAt?: null }
+  | { snoozedUntil: string | null }
+  | { pinnedAt: string | null };
 type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
 
 export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
@@ -78,7 +81,7 @@ export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
   return async ({ deviceId, sessionIds, status }: {
     deviceId: string; sessionIds: string[]; status: SessionStatusChangeItem['status'];
   }): Promise<Awaited<ReturnType<NonNullable<ArchiveSessionsDeps['setRemoteSessionsStatus']>>>> => {
-    const result = await patch(deviceId, sessionIds, { status });
+    const result = await patch(deviceId, sessionIds, status === 'archived' ? { status, pinnedAt: null } : { status });
     const changed = result.changed.map((item) => ({ ...item, status }));
     return result.ok ? { ok: true, changed } : { ...result, changed };
   };
@@ -150,13 +153,14 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
           },
         };
         let promoted = false;
-        if (status === 'deleted' || 'pinnedAt' in change) {
+        const pinOnly = status === undefined && 'pinnedAt' in change;
+        if (status === 'deleted' || pinOnly) {
           const snapshot = await deps.invoke(deviceId, 'local-db:sessions:get', [sessionId], options);
           assertCurrent();
           if (!snapshot.ok) return fail(index, failure(snapshot.error.code, snapshot.error.message));
           const task = snapshot.result as { id?: string; sideChatPromoted?: boolean; pinnedAt?: unknown; status?: string; summary?: unknown } | null;
           if (task?.id !== sessionId) return fail(index, { errorCode: 'NOT_FOUND', message: '目标任务不存在。' });
-          if ('pinnedAt' in change) {
+          if (pinOnly) {
             if (task.status === 'deleted') return fail(index, { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除。' });
             if (task.pinnedAt !== null && (typeof task.pinnedAt !== 'string' || !Number.isFinite(Date.parse(task.pinnedAt))))
               return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑未返回置顶状态。' });

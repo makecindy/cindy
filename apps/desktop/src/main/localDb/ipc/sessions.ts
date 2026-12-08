@@ -424,7 +424,7 @@ export async function requestSessionWorktreeRecycle(
 async function writeSessionPatch(
   db: DbClient['drizzle'],
   sessionId: string,
-  setObj: ReturnType<typeof sessionPatchToRow>,
+  setObj: Omit<ReturnType<typeof sessionPatchToRow>, 'summary'> & { summary?: string | null | SQL },
   status: unknown,
   beforeWrite?: () => void,
   inboxHandled?: string | null,
@@ -2086,6 +2086,9 @@ export async function patchSessionMetaInDb(
       if (terminal) {
         if (typeof dbClient.tx === 'function') {
           const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
+          if (patch.status === 'archived' && nonTerminalPatch.pinnedAt === null) {
+            delete nonTerminalPatch.pinnedAt;
+          }
           await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
           beforeWrite();
           deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
@@ -2100,8 +2103,15 @@ export async function patchSessionMetaInDb(
           const prepared = await prepareSharedTaskClosure(sessionId, dbClient);
           try {
             beforeWrite();
-            await writeSessionPatch(db, sessionId, options.linkedArchive
-              ? { ...setObj, sideChatClosePending: true } : setObj, patch.status);
+            const terminalSetObj = {
+              ...setObj,
+              ...(patch.status === 'archived' && {
+                pinnedAt: null,
+                summary: patch.pinnedAt === null ? null : sql`CASE WHEN ${sessions.pinnedAt} IS NOT NULL THEN NULL ELSE ${sessions.summary} END`,
+              }),
+              ...(options.linkedArchive && { sideChatClosePending: true }),
+            };
+            await writeSessionPatch(db, sessionId, terminalSetObj, patch.status);
           } catch (error) {
             await rollbackSharedTaskClosure(dbClient, prepared);
             throw error;
@@ -2170,7 +2180,14 @@ export async function patchSessionMetaInDb(
     notifyGhostSessionStatusChange(sessionId, patch.status, updated.workingDir);
     const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
       ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
-    const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+    const archivePatch = patch.status !== undefined
+      ? {
+          archivedAt: updated.archivedAt,
+          ...(patch.status === 'archived' && updated.status === 'archived'
+            ? { pinnedAt: updated.pinnedAt, summary: updated.summary }
+            : {}),
+        }
+      : {};
     const { inboxHandled, ...fieldPatch } = patch;
     const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
     const broadcastPatch =
@@ -2420,6 +2437,8 @@ export async function setSessionsStatusInDb(
       snoozedUntil: null,
       snoozedAt: null,
       archivedAt: item.archivedAt == null ? null : new Date(item.archivedAt).toISOString(),
+      ...(item.status === 'archived' ? { pinnedAt: null } : {}),
+      ...(item.unpinned ? { summary: null } : {}),
     }, ownerScope);
     scheduleWorktreeRecycleForStatusChange(item.sessionId, item.status, {
       ownerScope,

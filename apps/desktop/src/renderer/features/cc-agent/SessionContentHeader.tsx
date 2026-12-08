@@ -1,4 +1,5 @@
 import { readBindingActionState } from './lib/sessionBindingAction';
+import { toggleSessionPin } from './lib/toggleSessionPin';
 import { SessionProjectMenuButton } from './sidebar/SessionProjectMenuButton';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
@@ -274,22 +275,26 @@ export function SessionContentHeader({
       showRemoteWriteBlockedToast();
       return;
     }
-    const oldPinnedAt = session.pinnedAt;
-    const newPinnedAt = isPinned ? null : new Date().toISOString();
-    patchLocal(session.id, { pinnedAt: newPinnedAt });
-    try {
-      await sessionService.patchMeta(session.id, { pinnedAt: newPinnedAt });
-    } catch (err) {
-      log.error('[session pin]', err);
-      toast.error(t('ccAgent.sidebar.pinFailed'));
-      patchLocal(session.id, { pinnedAt: oldPinnedAt });
-    }
+    await toggleSessionPin({
+      sessionId: session.id,
+      currentlyPinned: isPinned,
+      oldPinnedAt: session.pinnedAt,
+      oldSummary: session.summary ?? null,
+      deviceLinkDeviceId: session.deviceLinkDeviceId,
+      patchLocal,
+      onError: (err) => {
+        log.error('[session pin]', err);
+        toast.error(t('ccAgent.sidebar.pinFailed'));
+      },
+    });
   }, [
     isPinned,
     patchLocal,
     remoteWritesBlocked,
+    session.deviceLinkDeviceId,
     session.id,
     session.pinnedAt,
+    session.summary,
     showRemoteWriteBlockedToast,
     t,
   ]);

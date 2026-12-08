@@ -7463,6 +7463,57 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.__hasSessionForTest(SESSION_ID)).toBe(true);
   });
 
+  it('applies metadata patches to archived remote sessions without resurrecting chat state, while blocking deleted ones', () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+      {
+        id: SESSION_ID,
+        status: 'active',
+        title: 'Pinned task',
+        pinnedAt: '2026-12-08T09:42:18.799Z',
+        summary: 'Pinned card',
+      } as Session,
+    ]);
+    onRemotePush?.({
+      deviceId: 'device-1',
+      channel: 'local-db:sessions:patched',
+      payload: {
+        sessionId: SESSION_ID,
+        patch: { status: 'archived', archivedAt: '2026-12-08T10:05:43.412Z' },
+      },
+    });
+    expect(makerChatStore.__hasSessionForTest(SESSION_ID)).toBe(false);
+    expect(remoteProjectsStore.getDeviceSessions('device-1')[0]?.pinnedAt).toBe('2026-12-08T09:42:18.799Z');
+
+    onRemotePush?.({
+      deviceId: 'device-1',
+      channel: 'local-db:sessions:patched',
+      payload: {
+        sessionId: SESSION_ID,
+        patch: { pinnedAt: null, summary: null },
+      },
+    });
+    expect(makerChatStore.__hasSessionForTest(SESSION_ID)).toBe(false);
+    expect(remoteProjectsStore.getDeviceSessions('device-1')[0]).toMatchObject({
+      status: 'archived',
+      pinnedAt: null,
+      summary: null,
+    });
+
+    onRemotePush?.({
+      deviceId: 'device-1',
+      channel: 'local-db:sessions:patched',
+      payload: { sessionId: SESSION_ID, patch: { status: 'deleted' } },
+    });
+    onRemotePush?.({
+      deviceId: 'device-1',
+      channel: 'local-db:sessions:patched',
+      payload: { sessionId: SESSION_ID, patch: { pinnedAt: '2026-12-08T11:00:00.000Z' } },
+    });
+    expect(remoteProjectsStore.getDeviceSessions('device-1')).toHaveLength(0);
+    expect(makerChatStore.__hasSessionForTest(SESSION_ID)).toBe(false);
+  });
+
   it('cancels a remote optimistic send that is still in preflight when the session is cleared', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     let resolvePreflight!: (value: boolean) => void;

@@ -1882,6 +1882,33 @@ describe('local-db:sessions:update handler wiring', () => {
     );
   });
 
+  it.each([
+    { pinnedAt: 1700000000000, summary: null },
+    { pinnedAt: null, summary: 'Task summary' },
+  ])('archives through patch-meta and preserves the summary unless the task was pinned ($pinnedAt)', async ({ pinnedAt, summary }) => {
+    h.sqlite!.prepare("UPDATE sessions SET pinned_at = ?, summary = 'Task summary' WHERE id = ?").run(pinnedAt, 'codex-local');
+
+    const updated = await invokePatchMeta('codex-local', { status: 'archived' });
+
+    expect(updated).toMatchObject({ status: 'archived', pinnedAt: null, summary });
+    const persisted = h
+      .sqlite!.prepare('SELECT status, pinned_at AS pinnedAt, summary, archived_at AS archivedAt FROM sessions WHERE id = ?')
+      .get('codex-local') as { status: string; pinnedAt: number | null; summary: string | null; archivedAt: number | null };
+    expect(persisted).toMatchObject({ status: 'archived', pinnedAt: null, summary });
+    expect(persisted.archivedAt).toBeGreaterThan(0);
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local',
+      patch: {
+        status: 'archived',
+        archivedAt: new Date(persisted.archivedAt!).toISOString(),
+        pinnedAt: null,
+        summary,
+        snoozedUntil: null,
+        snoozedAt: null,
+      },
+    });
+  });
+
   it.each([invokeUpdate, invokePatchMeta])('records inbox Done with the host clock through %o', async (invoke) => {
     h.sqlite!.prepare('UPDATE sessions SET updated_at = 1, last_activity_at = 2 WHERE id = ?').run('codex-local');
     const inboxHandled = new Date(2).toISOString();

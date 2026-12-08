@@ -318,6 +318,21 @@ function isRemoteTerminalSessionTombstoned(sessionId: string, deviceId: string):
   return tombstone !== undefined && tombstone.deviceId === deviceId;
 }
 
+function isArchivedRemoteSessionMetadataPatch(
+  sessionId: string,
+  deviceId: string,
+  patch: Record<string, unknown> | undefined,
+): boolean {
+  const tombstone = remoteTerminalSessionTombstones.get(sessionId);
+  return (
+    tombstone !== undefined &&
+    tombstone.deviceId === deviceId &&
+    tombstone.status === 'archived' &&
+    patch !== undefined &&
+    patch.status === undefined
+  );
+}
+
 function isRemoteDeletedSessionSendBlocked(sessionId: string): boolean {
   const deviceId = getStickySessionDeviceId(sessionId);
   if (!deviceId) return false;
@@ -8541,11 +8556,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         inboundSid &&
         isRemoteTerminalSessionTombstoned(inboundSid, push.deviceId)
       ) {
-        if (
-          push.channel === 'local-db:sessions:patched' &&
-          inboundPayload?.patch?.status === 'active'
-        ) {
-          requestRemoteReseed(push.deviceId);
+        if (push.channel === 'local-db:sessions:patched') {
+          if (inboundPayload?.patch?.status === 'active') {
+            requestRemoteReseed(push.deviceId);
+          } else if (isArchivedRemoteSessionMetadataPatch(inboundSid, push.deviceId, inboundPayload?.patch)) {
+            remoteProjectsStore.applyPatch(push.deviceId, inboundSid, inboundPayload!.patch!);
+          }
         }
         return;
       }

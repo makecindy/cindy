@@ -6,12 +6,12 @@ import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveSchedu
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
-import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
 import { readBindingActionState } from './sessionBindingAction';
+import { toggleSessionPin } from './toggleSessionPin';
 
 const log = createLogger('sessionHardwareTaskActions');
 
@@ -44,20 +44,19 @@ export function useSessionHardwareTaskActions({
       onRemoteWriteBlocked();
       return;
     }
-    const newPinnedAt = pinnedAt ? null : new Date().toISOString();
-    const oldSummary = session?.summary ?? null;
-    patchLocal?.(
+    await toggleSessionPin({
       sessionId,
-      pinnedAt ? { pinnedAt: null, summary: null } : { pinnedAt: newPinnedAt },
-    );
-    try {
-      await sessionService.patchMeta(sessionId, { pinnedAt: newPinnedAt });
-    } catch (err) {
-      log.error('[session pin]', err);
-      toast.error(t('ccAgent.sidebar.pinFailed'));
-      patchLocal?.(sessionId, pinnedAt ? { pinnedAt, summary: oldSummary } : { pinnedAt });
-    }
-  }, [onRemoteWriteBlocked, patchLocal, pinnedAt, remoteWritesBlocked, session, sessionId, t]);
+      currentlyPinned: pinnedAt != null,
+      oldPinnedAt: pinnedAt,
+      oldSummary: session?.summary ?? null,
+      deviceLinkDeviceId,
+      patchLocal,
+      onError: (err) => {
+        log.error('[session pin]', err);
+        toast.error(t('ccAgent.sidebar.pinFailed'));
+      },
+    });
+  }, [deviceLinkDeviceId, onRemoteWriteBlocked, patchLocal, pinnedAt, remoteWritesBlocked, session?.summary, sessionId, t]);
 
   const archive = useCallback(async () => {
     if (!sessionId) return;

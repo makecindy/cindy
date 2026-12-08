@@ -285,6 +285,7 @@ describe('setSessionsStatusInDb', () => {
             snoozedUntil: null,
             snoozedAt: null,
             archivedAt: new Date(archivedAtMs).toISOString(),
+            pinnedAt: null,
           },
         });
     } finally {
@@ -407,6 +408,35 @@ describe('setSessionsStatusInDb', () => {
       { sessionId: 's1', title: 'T1', workingDir: '/repo', status: 'active' },
       { sessionId: 's2', title: 'T2', workingDir: null, status: 'active' },
     ]);
+  });
+
+  it('broadcasts pinnedAt and summary clears when archiving sessions in batch', async () => {
+    const archivedAt = Date.UTC(2026, 11, 8, 10, 5, 43);
+    h.tx.mockResolvedValueOnce([
+      {
+        sessionId: 's1',
+        title: 'Pinned task',
+        workingDir: '/repo',
+        workspaceKind: 'project',
+        archivedAt,
+        status: 'archived',
+        unpinned: true,
+      },
+    ]);
+
+    await setSessionsStatusInDb(['s1'], 'archived');
+
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 's1',
+      patch: {
+        status: 'archived',
+        snoozedUntil: null,
+        snoozedAt: null,
+        archivedAt: new Date(archivedAt).toISOString(),
+        pinnedAt: null,
+        summary: null,
+      },
+    });
   });
 
   it('does not broadcast anything when the tx rolls back (NOT_FOUND)', async () => {

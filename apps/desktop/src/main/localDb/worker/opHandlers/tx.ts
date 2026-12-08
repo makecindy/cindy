@@ -25,7 +25,7 @@ import { isEditableVisibleUserRow, isSyntheticUserMessageContent } from '../../.
 
 import type Database from 'better-sqlite3';
 
-import type { DbTxName, SessionsSetTerminalStatusResult } from '../../client/tx/types.js';
+import type { DbTxName, SessionsSetStatusResultItem, SessionsSetTerminalStatusResult } from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir.js';
@@ -2160,16 +2160,7 @@ function sessionsRenameTitles(db: Database.Database, args: unknown): Array<{
 
 const TASK_LIST_BOT_LANE_SQL = "SELECT 1 FROM bot_session_links WHERE session_id = ? AND role IN ('routine', 'channel', 'group') LIMIT 1";
 
-function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
-  sessionId: string;
-  title: string | null;
-  workingDir: string | null;
-  workspaceKind: string | null;
-  remoteHostId: string | null;
-  source: string | null;
-  archivedAt: number | null;
-  status: 'active' | 'archived';
-}> {
+function sessionsSetStatus(db: Database.Database, args: unknown): SessionsSetStatusResultItem[] {
   const payload = asRecord(args, 'sessions.setStatus args');
   const sessionIds = expectArray(payload.sessionIds, 'sessionIds').map((id) =>
     expectString(id, 'sessionId'),
@@ -2180,29 +2171,20 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
     throw invalidArgs(`invalid status: ${status}`);
   }
   const selectSession = db.prepare(
-    'SELECT status, source, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
+    'SELECT status, source, pinned_at AS pinnedAt, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = db.prepare(
-    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    "UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, pinned_at = CASE WHEN ? = 'archived' THEN NULL ELSE pinned_at END, summary = CASE WHEN ? = 'archived' AND pinned_at IS NOT NULL THEN NULL ELSE summary END, archived_at = ?, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt",
   );
   const transaction = db.transaction(() => {
-    const applied: Array<{
-      sessionId: string;
-      title: string | null;
-      workingDir: string | null;
-      workspaceKind: string | null;
-      remoteHostId: string | null;
-      source: string | null;
-      archivedAt: number | null;
-      status: 'active' | 'archived';
-    }> = [];
+    const applied: SessionsSetStatusResultItem[] = [];
     const now = Date.now();
     for (const sessionId of sessionIds) {
       const guard = payload.projectGuard as ProjectArchiveGuard | undefined;
       if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
         sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, status === 'active' ? 'archived' : 'active',
       )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
-      const existing = selectSession.get(sessionId) as { status: string; source: string; archivedAt: number | null; sideChatClosePending: number } | undefined;
+      const existing = selectSession.get(sessionId) as { status: string; source: string; pinnedAt: number | null; archivedAt: number | null; sideChatClosePending: number } | undefined;
       if (!existing) {
         throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
       }
@@ -2230,7 +2212,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
         : existing.status === 'archived'
           ? (existing.archivedAt ?? null)
           : now;
-      const updated = updateSession.get(status, nextArchivedAt, now, sessionId) as
+      const updated = updateSession.get(status, status, status, nextArchivedAt, now, sessionId) as
         | { id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null }
         | undefined;
       if (!updated) {
@@ -2248,20 +2230,12 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
         source: updated.source,
         archivedAt: updated.archivedAt ?? null,
         status,
+        ...(status === 'archived' && existing.pinnedAt != null && { unpinned: true }),
       });
     }
     return applied;
   });
-  return transaction() as Array<{
-    sessionId: string;
-    title: string | null;
-    workingDir: string | null;
-    workspaceKind: string | null;
-    remoteHostId: string | null;
-    source: string | null;
-    archivedAt: number | null;
-    status: 'active' | 'archived';
-  }>;
+  return transaction();
 }
 
 function sessionsSetTerminalStatus(db: Database.Database, args: unknown): SessionsSetTerminalStatusResult {
@@ -2321,8 +2295,8 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
             ? (existing.archivedAt ?? null)
             : now;
     const updated = db.prepare(
-      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
-    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId) as {
+      "UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, pinned_at = CASE WHEN ? = 'archived' THEN NULL ELSE pinned_at END, summary = CASE WHEN ? = 'archived' AND pinned_at IS NOT NULL THEN NULL ELSE summary END, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt",
+    ).get(status, closeParentId === undefined ? 0 : 1, status, status, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId) as {
       id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null;
     } | undefined;
     if (!updated) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });

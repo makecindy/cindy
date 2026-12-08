@@ -1,4 +1,5 @@
 import { readBindingActionState } from './lib/sessionBindingAction';
+import { toggleSessionPin } from './lib/toggleSessionPin';
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -2835,39 +2836,27 @@ function ExpandedView({
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return false;
       }
-      if (session?.deviceLinkDeviceId) {
-        remoteProjectsStore.pinSessionOrigin(session.deviceLinkDeviceId, session.id);
-      }
       const current =
         sessionsRef.current.find((s) => s.id === sessionId) ??
         (!session?.deviceLinkDeviceId ? session : undefined);
-      const oldPinnedAt = current?.pinnedAt ?? null;
-      const oldSummary = current?.summary ?? null;
-      const newPinnedAt = currentlyPinned ? null : new Date().toISOString();
-      patchLocal(
+      return toggleSessionPin({
         sessionId,
-        currentlyPinned ? { pinnedAt: null, summary: null } : { pinnedAt: newPinnedAt },
-      );
-      if (!currentlyPinned) {
-        void filter.promotePin(sessionId).catch((err) => {
-          log.warn('failed to persist pinned session order', err);
+        currentlyPinned,
+        oldPinnedAt: current?.pinnedAt ?? null,
+        oldSummary: current?.summary ?? null,
+        deviceLinkDeviceId: session?.deviceLinkDeviceId,
+        patchLocal,
+        onPinStarted: () => {
+          void filter.promotePin(sessionId).catch((err) => {
+            log.warn('failed to persist pinned session order', err);
+            toast.error(t('ccAgent.sidebar.pinFailed'));
+          });
+        },
+        onError: (err) => {
+          log.error('[session pin]', err);
           toast.error(t('ccAgent.sidebar.pinFailed'));
-        });
-      }
-      try {
-        await sessionService.patchMeta(sessionId, { pinnedAt: newPinnedAt });
-        return true;
-      } catch (err) {
-        log.error('[session pin]', err);
-        toast.error(t('ccAgent.sidebar.pinFailed'));
-        patchLocal(
-          sessionId,
-          currentlyPinned
-            ? { pinnedAt: oldPinnedAt, summary: oldSummary }
-            : { pinnedAt: oldPinnedAt },
-        );
-        return false;
-      }
+        },
+      });
     },
   );
 
