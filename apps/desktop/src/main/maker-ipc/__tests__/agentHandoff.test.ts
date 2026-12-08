@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { createLocalImSource } from '../../../shared/imMessageSource';
 
 import {
   ACP_HANDOFF_MAX_UTF8_BYTES,
@@ -26,6 +28,139 @@ import {
 function msg(role: string, content: unknown, createdAt = 0): HandoffSourceMessage {
   return { role, content, createdAt };
 }
+
+describe('mixed-source companion replay budget', () => {
+  const options = { fromLabel: 'Pi', toLabel: 'Codex', sessionId: 'S', companion: true, targetContextWindow: 16_000 };
+  const session = (senderSessionId: string, senderSessionTitle: string) => ({ kind: 'session', senderSessionId, senderSessionTitle });
+  const report = (content: string, origin: object) => ({ role: 'user', content, agentMeta: { origin } });
+  const cancel = '取消 X，不执行；不要寄出报价单。';
+  const approve = '批准 X，去执行；现在寄出报价单。';
+  const decision = (action: string) => '关于本周交付。' + '逐项核对规格与计价依据。'.repeat(90) + action + '继续整理内部草稿。'.repeat(150);
+  const late = report('X 已就绪待确认。', session('old-b', '旧寄送检查'));
+  const history = (action: string, agentMeta: unknown = null) => [
+    report('等待批准执行 X：寄出报价单。', session('old-a', '准备报价')),
+    report('建议先做 X，再补核对。', { ...session('buddy-s', '复核建议'), senderBotName: '同伴甲', senderBotId: 'bot-a' }),
+    { role: 'user', content: decision(action), agentMeta },
+    ...Array.from({ length: 14 }, (_, index) => report('核对第' + index + '份附件。' + '仅整理版式。'.repeat(32), session('old-' + index, '附件检查'))), late,
+  ].map((row, index) => ({ ...row, createdAt: index }));
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  const rows = history(cancel);
+  const pure = Array.from({ length: 18 }, (_, index) => [msg('user', '第' + (index + 1) + '轮校订：' + '请保留这一段的单位与出处。'.repeat(12)), msg('assistant', '第' + (index + 1) + '轮已按原单位整理。')]).flat();
+  const short = [rows[0]!, rows[1]!, msg('user', cancel), rows.at(-1)!];
+
+  it('distinguishes opposite decisions and keeps surviving records in arrival order', () => {
+    const outputs = [cancel, approve].map(action => {
+      const { handoff, handoffCoverage } = buildHandoff(history(action), options);
+      expect(handoffCoverage).toBe('condensed');
+      expect(handoff).toContain('[User]\n' + decision(action));
+      expect(handoff).toContain('[User · 由任务「旧寄送检查」(session_id: old-b) 发送]\nX 已就绪待确认。');
+      const positions = history(action).map(row => handoff.indexOf(row.content.slice(0, 8))).filter(position => position >= 0);
+      expect(positions).toEqual([...positions].sort((left, right) => left - right));
+      expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+      return digest(handoff);
+    });
+    expect(outputs[0]).not.toBe(outputs[1]);
+  });
+
+  it.each([
+    ['mobile', { sourceDevice: { deviceId: 'mobile', name: 'Phone', platform: 'mobile' } }],
+    ['confirmed IM turn without a speaker field', { imSource: createLocalImSource('slack', decision(cancel)), delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'slack' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['verified relay', { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
+      request: { sessionId: 'S', clientId: 'input', plainBody: true, delegatedText: decision(cancel) } } }],
+  ])('protects the latest %s body without dropping the last report', (_, meta) => {
+    const { handoff } = buildHandoff(history(cancel, meta), options);
+    expect(handoff).toContain(decision(cancel));
+    expect(handoff).toContain('X 已就绪待确认。');
+  });
+
+  it.each([
+    ['external hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'webhook' } }],
+    ['IM guest', { imSource: createLocalImSource('slack', 'External event', {}, { sender: { isOwner: false } }) }],
+    ['IM guest with a conflicting receipt', { imSource: createLocalImSource('slack', 'External event', {}, { sender: { isOwner: false } }), delivery: 'turn', autoReviewUserText: 'External event' }],
+    ['IM speaker without a turn receipt', { imSource: createLocalImSource('slack', 'External event', {}, { sender: { isOwner: true } }) }],
+    ['channel without a receipt', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'slack' }, delivery: 'turn' }],
+    ['unknown channel with receipt-like fields', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'other' }, delivery: 'turn', autoReviewUserText: 'External event' }],
+    ['shared task visitor', { sharedTaskAuthor: { memberId: 'guest', displayName: 'Guest' } }],
+  ])('does not displace a direct decision with a later %s', (_, agentMeta) => {
+    const outputs = [cancel, approve].map(action => {
+      const timeline = history(action);
+      timeline.splice(-1, 0, { ...timeline.at(-1)!, content: 'External event', agentMeta });
+      const { handoff } = buildHandoff(timeline, options);
+      expect(handoff).toContain(decision(action));
+      expect(handoff).toContain('old-b) 发送]\nX 已就绪待确认。');
+      expect(handoff.indexOf(decision(action))).toBeLessThan(handoff.indexOf('External event'));
+      expect(handoff.indexOf('External event')).toBeLessThan(handoff.indexOf('X 已就绪待确认。'));
+      expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+      return handoff;
+    });
+    expect(outputs[0]).not.toBe(outputs[1]);
+  });
+
+  it('reserves only the confirmed IM turn, not its thread, group or reply context', () => {
+    const current = decision(cancel);
+    const background = '群内引用，与本次决定无关。'.repeat(500);
+    const imSource = { ...createLocalImSource('slack', current, { groupContext: background, replyContext: background }, { sender: { isOwner: true } }),
+      threadContext: [{ author: 'Guest', text: background }] };
+    const timeline = history(cancel, { imSource, delivery: 'turn', autoReviewUserText: current });
+    expect(buildHandoff(timeline, { ...options, targetContextWindow: 128_000 }).handoff).toContain(background);
+    const { handoff } = buildHandoff(timeline, options);
+    expect(handoff).toContain('[User · 来自 Slack]\n' + current);
+    expect(handoff).not.toContain('群内引用');
+    expect(handoff.indexOf('old-b) 发送]\nX 已就绪待确认。')).toBeGreaterThan(handoff.indexOf(current));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+    const tight = buildHandoff(timeline, { ...options, maxUtf8Bytes: 6000 }).handoff;
+    expect(Buffer.byteLength(tight)).toBeLessThanOrEqual(6000);
+    expect(tight).not.toContain(current);
+    expect(tight).toMatch(/omitted/i);
+  });
+
+  it('keeps only the verified words from a legacy relay under pressure', async () => {
+    const { captureAgentRequest } = await import('../forwardedRequest');
+    const words = '核对 X：' + '甲乙丙。'.repeat(24) + '不发送。';
+    const supplement = 'Relay notes. '.repeat(1800);
+    const { legacy } = await captureAgentRequest('S', supplement, { clientId: 'input', authoredText: words }, async () => [], true, true, 'dest');
+    expect(legacy!.message).toContain(supplement);
+    const timeline = history(cancel);
+    timeline[2] = { ...timeline[2]!, content: legacy!.message, agentMeta: { origin: session('relay', 'Relay'), autoReviewUserText: legacy!.autoReviewUserText } };
+    const { handoff } = buildHandoff(timeline, options);
+    expect(handoff).toContain('session_id: relay) 发送]\n' + JSON.stringify(words));
+    expect(handoff).not.toContain('Relay notes.');
+    expect(handoff.indexOf('X 已就绪待确认。')).toBeGreaterThan(handoff.indexOf(words));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+  });
+
+  it('keeps the newest direct input even when the last report precedes it', () => {
+    const latest = { ...rows[2]!, content: decision(approve), createdAt: 18 };
+    const { handoff } = buildHandoff([...rows, latest], options);
+    expect(handoff).toContain(decision(approve));
+    expect(handoff).toContain('old-b) 发送]\nX 已就绪待确认。');
+    expect(handoff.indexOf('X 已就绪待确认。')).toBeLessThan(handoff.indexOf(decision(approve)));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+  });
+
+  it('keeps the 8K fallback and its omission notice', () => {
+    const { handoff } = buildHandoff(rows, { ...options, targetContextWindow: 8000 });
+    expect(handoff).toMatch(/omitted/i);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(digest(handoff)).toBe('f921a5fb2c12eb1546a784b0fcc1de9c73a3c3854394be080a8d6c55d1f60d7a');
+  });
+
+  it.each([
+    ['roomy', rows, { targetContextWindow: 32_000 }, '1b6900b3083c2971c967de3d562675ac73e1141995eaa0d3e26bd13194621c04'],
+    ['short', short, {}, 'abb229615bddb271eca7f92fe8efb5ad4dc9562a98c6e0ab07c56c19cbdcc063'],
+    ['pure', pure, { targetContextWindow: 8000 }, 'a2126fb78a63144f3800018b3cb0fc982cd44aeae00860eb1d2315a4b79abfca'],
+    ['desktop', rows, { companion: false }, '4eec59c891476974e890e1d05da5ea1c9ea017a55fe28dc96bb03dff602aaf2f'],
+    ['visible', rows, { visibleProgressOnly: true }, '4ad58a11f572a49f9d00eb487481832de179fe42d9067b4a0c1848837814b1d6'],
+    ['delta', rows, { mode: 'delta' as const }, '5da8d28f072d02e7b1e54a7352ff457c43dcda8a5e030a560e762ce8dcea169d'],
+    ['reports', history(cancel, { origin: session('other', 'Report') }), {}, 'cc21f70180e27ee4b4aa6e85d8c5e72ffe53c165527adea3e116b20aaa033a64'],
+    ['unknown', history(cancel, { origin: { kind: 'unknown_future_source' } }), {}, 'f93b70b1b9ab708b76cbc6de8be09ad19641fc1059a5a7094437d5a823597789'],
+    ['malformed', history(cancel, '{bad'), {}, 'f93b70b1b9ab708b76cbc6de8be09ad19641fc1059a5a7094437d5a823597789'],
+  ] as const)('matches the pre-change %s replay byte for byte', (_, messages, overrides, baseline) => {
+    expect(digest(buildHandoff(messages, { ...options, ...overrides }).handoff)).toBe(baseline);
+  });
+});
 
 describe('visible handoff decisions and inputs', () => {
   const opts = { fromLabel: 'Claude Code', toLabel: 'Codex' };

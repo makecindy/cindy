@@ -1,4 +1,5 @@
 import { replaceInlineBase64DataUrls } from '@cindy/maker-shared';
+import { verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 import { projectPersistedAgentFacingUserText, readAgentInputReferences, visibleAgentReferenceLabel } from '@cindy/maker-shared/agent-input-projection';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { answeredAsyncQuestionRequestId, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay, isAsyncQuestionReplyClientId, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
@@ -957,6 +958,42 @@ const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 interface ReplayEntry {
   role: string;
   record?: ReplayRecord;
+  agentMeta?: unknown;
+}
+
+function replayBudgetSource({ agentMeta, record }: ReplayEntry): { text: string } | 'background' | undefined {
+  if (!record) return;
+  if (agentMeta == null) return record;
+  const meta = asRecord(parseJsonObjectString(agentMeta));
+  if (!meta) return;
+  const origin = asRecord(meta.origin);
+  if ('origin' in meta && origin?.kind !== 'session' && origin?.kind !== 'scheduler' && origin?.kind !== 'orca') return;
+  const sender = messageSourceSenderFromMeta(meta);
+  if (meta.sharedTaskAuthor) return;
+  if (meta.sourcePlugin || sender?.kind === 'plugin') return 'background';
+  const receipt = meta.autoReviewUserText;
+  if (!origin && 'imSource' in meta) {
+    const source = asRecord(meta.imSource);
+    const sender = asRecord(asRecord(source?.origin)?.sender);
+    if (!source || sender?.isOwner === false || meta.autoResume === true || meta.delivery !== 'turn'
+      || typeof receipt !== 'string' || !receipt.trim() || source.userText !== receipt) return;
+    return record.text === receipt || record.text.startsWith(receipt + '\n') ? { text: receipt } : undefined;
+  }
+  if (!origin) return meta.hookSource || asRecord(receipt) ? undefined : record;
+  const channel = asRecord(meta.hookSource)?.im;
+  if (origin.kind === 'scheduler' && typeof origin.scheduleId === 'string' && origin.scheduleId.startsWith('hook:')
+    && (channel === 'slack' || channel === 'discord' || channel === 'telegram' || channel === 'feishu')
+    && meta.delivery === 'turn' && typeof receipt === 'string' && receipt.trim()
+    && (record.text === receipt || record.text.startsWith(receipt + '\n'))) return { text: receipt };
+  if (sender?.kind === 'session' && !sender.groupRequest) {
+    const words = verifiedOwnerRequestText(receipt);
+    if (words !== undefined) {
+      if (record.text === words) return record;
+      const quote = JSON.stringify(words);
+      if (asRecord(asRecord(receipt)?.request)?.plainBody !== true && record.text.includes(quote)) return { text: quote };
+    }
+  }
+  return 'background';
 }
 
 function isTargetingClaudeCode(opts: BuildHandoffOptions): boolean {
@@ -1040,6 +1077,7 @@ function condenseReplay(
   effectiveCharScale: number,
   unitRoom: number,
   byteRoom: number,
+  prioritizeSources: boolean,
 ): string[] {
   const selected: Array<SelectedLine | undefined> = Array(entries.length).fill(undefined);
   const emptyChars = charRoom - (entries.length ? REPLAY_GAP_CHARS : 0);
@@ -1089,6 +1127,7 @@ function condenseReplay(
     return true;
   };
 
+  let scopedExcerpt: number | undefined;
   const keepExcerpt = (
     index: number,
     textLimit: number,
@@ -1096,6 +1135,7 @@ function condenseReplay(
     reserveUnits = 0,
     reserveBytes = 0,
   ): boolean => {
+    if (index === scopedExcerpt) return false;
     const record = entries[index]!.record!;
     const previous = selected[index];
     const overhead = previous === undefined ? insertionOverhead(index) : null;
@@ -1156,6 +1196,29 @@ function condenseReplay(
     remChars = emptyChars;
     remUnits = emptyUnits;
     remBytes = emptyBytes;
+    const newestFirst = [...users].reverse();
+    if (prioritizeSources) {
+      let priority: { index: number; text: string } | undefined;
+      let report: number | undefined;
+      for (const index of newestFirst) {
+        const source = replayBudgetSource(entries[index]!);
+        if (source === 'background') report ??= index;
+        else if (source) priority ??= { index, text: source.text };
+        if (!priority || report === undefined) continue;
+        const record = entries[priority.index]!.record!;
+        const scoped = priority.text !== record.text;
+        const line = replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
+        if (keepExcerpt(report, 24) && keep(priority.index, line)) {
+          if (scoped) scopedExcerpt = priority.index;
+        } else {
+          selected[report] = undefined;
+          remChars = emptyChars;
+          remUnits = emptyUnits;
+          remBytes = emptyBytes;
+        }
+        break;
+      }
+    }
     const [first] = users;
     const newest = users.at(-1);
     if (first !== undefined && newest !== undefined) {
@@ -1163,7 +1226,6 @@ function condenseReplay(
       keepExcerpt(first, edgeLimit);
       if (newest !== first) keepExcerpt(newest, edgeLimit);
     }
-    const newestFirst = [...users].reverse();
     for (const index of newestFirst) {
       if (selected[index] === undefined) keepExcerpt(index, HANDOFF_USER_EXCERPT_CHARS);
     }
@@ -1332,7 +1394,7 @@ export function buildHandoff(
     if (record) record.text = formatHistoricalImageMentions(record.text, opts);
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
       const role = message.role === 'ask_user' || message.role === 'plan_review' ? 'user' : message.role;
-      entries.push({ role, record });
+      entries.push({ role, record, agentMeta: message.agentMeta });
     }
   }
 
@@ -1483,7 +1545,8 @@ function buildHandoffJointBudget(
   const unitRoom = unitLimit - tokenUnits(condensedFrame);
   const byteRoom = byteLimit - utf8Bytes(condensedFrame);
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
-    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom)
+    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom,
+      opts.companion === true && opts.mode !== 'delta' && !opts.visibleProgressOnly)
     : [];
   const text = render(condensed, true);
   if (fitsAll(text)) {
