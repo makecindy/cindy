@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -4477,4 +4477,220 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
+});
+
+test('home devices sort online alphabetically with ordinal duplicate names and keep buddies account-wide across scopes', async t => {
+  const roster = [
+    { deviceId: 'mac-b', name: 'MacBook Pro', online: true, platform: 'darwin', remoteControlEnabled: true },
+    { deviceId: 'mac-0', name: 'MacBook Pro', online: false, platform: 'darwin', remoteControlEnabled: true },
+    { deviceId: 'beta-1', name: 'Beta Desk', online: false, platform: 'darwin', remoteControlEnabled: true },
+    { deviceId: 'alpha-1', name: 'Alpha Mini', online: true, platform: 'darwin', remoteControlEnabled: true },
+    { deviceId: 'mac-a', name: 'MacBook Pro', online: true, platform: 'darwin', remoteControlEnabled: true },
+    { deviceId: 'ios-1', name: 'MacBook Pro', online: true, platform: 'ios', remoteControlEnabled: true },
+    { deviceId: 'phone', name: 'Harmony', online: true, platform: 'harmonyos', remoteControlEnabled: false, isSelf: true },
+  ];
+  globalThis.harmonyPorts = {
+    directoryUrl: 'https://dir.test',
+    request: async () => ({ devices: roster }),
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions, formatDeviceLabel, matchingCompanions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-devices-and-buddies');
+  const app = new Workspace(() => {}, true);
+  app.id = 'phone';
+  app.locale = 'zh-CN';
+  app.session = { id: 'owner' };
+  app.access = 'tok';
+  app.expires = Date.now() + 3600000;
+  app.homePresence = new Map();
+  app.suppressedPeers = new Set();
+  app.peerRecovery = { cancel() {}, getSnapshot: () => ({ phase: 'idle' }) };
+  app.requestPeerRecovery = () => {};
+  const cachedDevices = [{ id: 'beta-1', title: 'Beta Desk', offline: true }];
+  app.cache = {
+    read: async key => (key[3] === 'devices' ? cachedDevices : undefined),
+    write: async () => {},
+    forget: async () => {},
+    draftTasks: async () => new Set(),
+  };
+  app.client = { openLink: async () => ({ capabilities: [] }), closeLink() {}, invoke: async () => ({ ok: true, result: [] }) };
+  app.companions = new Companions(app);
+  app.show({ relay: 'online' });
+  app.state.devices = cachedDevices;
+  await app.devices(false);
+  assert.deepEqual(app.state.devices.map(d => d.id), ['alpha-1', 'mac-a', 'mac-b', 'beta-1']);
+  assert.deepEqual(
+    app.state.devices.map(d => formatDeviceLabel(d, app.state.devices, 'zh-CN')),
+    ['Alpha Mini', 'MacBook Pro (2)', 'MacBook Pro (3)', 'Beta Desk'],
+  );
+
+  app.homePresenceChanged({ deviceId: 'alpha-1', online: false, remoteControlEnabled: true });
+  assert.deepEqual(app.state.devices.map(d => d.id), ['mac-a', 'mac-b', 'alpha-1', 'beta-1']);
+  app.homePresenceChanged({ deviceId: 'alpha-1', online: true, remoteControlEnabled: true });
+  assert.deepEqual(app.state.devices.map(d => d.id), ['alpha-1', 'mac-a', 'mac-b', 'beta-1']);
+
+  const peerAlpha = {
+    id: 'alpha-1', client: app.client, loaded: true, opened: true, filter: 'active', canCreateBuddy: true, canCreateGroup: false,
+    bots: { rows: [{ id: 'b-alpha', key: 'alpha-1:b-alpha', title: 'Alpha Buddy', host: 'alpha-1', unread: 1, updated: 20 }] },
+    groups: { rows: [] },
+    callReads: new Map(),
+  };
+  const peerMac = {
+    id: 'mac-a', client: app.client, loaded: true, opened: true, filter: 'active', canCreateBuddy: true, canCreateGroup: true,
+    bots: { rows: [{ id: 'b-mac', key: 'mac-a:b-mac', title: 'Mac Buddy', host: 'mac-a', unread: 0, updated: 10 }] },
+    groups: { rows: [] },
+    callReads: new Map(),
+  };
+  app.home.peers.set('alpha-1', peerAlpha);
+  app.home.peers.set('mac-a', peerMac);
+  app.companions.publish();
+  assert.deepEqual(app.state.companions.map(c => c.key), ['alpha-1:b-alpha', 'mac-a:b-mac']);
+  assert.deepEqual(app.state.creationHosts.map(h => h.id), ['alpha-1', 'mac-a']);
+
+  app.setHomeScope('mac-a');
+  assert.deepEqual(app.state.liveHosts, ['mac-a']);
+  assert.deepEqual(app.state.companions.map(c => c.key), ['alpha-1:b-alpha', 'mac-a:b-mac']);
+  assert.deepEqual(matchingCompanions(app.state.companions, '', '').map(c => c.key), ['alpha-1:b-alpha', 'mac-a:b-mac']);
+  assert.deepEqual(app.state.creationHosts.map(h => h.id), ['alpha-1', 'mac-a']);
+
+  await app.forgetHost('alpha-1');
+  assert.deepEqual(app.state.companions.map(c => c.key), ['mac-a:b-mac']);
+  assert.deepEqual(app.state.creationHosts.map(h => h.id), ['mac-a']);
+});
+
+test('task list folds repeated automation runs before project collapse while inbox keeps runs unfolded', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, groupHomeRows, inboxGroups, automationPreviewText, automationViewAllText, collapseAutomationChildren } =
+    await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-automation-fold');
+  const now = Date.parse('2026-12-06T12:00:00.000Z');
+  const oldIso = hoursAgo => new Date(now - hoursAgo * 3600000).toISOString();
+  const host = 'mini-1';
+  const makeRow = (row, signal, schedule) => ({ ...homeTask(row, signal, schedule), host });
+
+  const sentryRuns = Array.from({ length: 6 }, (_, i) => makeRow(
+    {
+      id: 'sentry-' + i,
+      title: '[Schedule] Sentry Daily',
+      source: 'scheduler',
+      status: 'active',
+      workingDir: '/work/filo',
+      updatedAt: oldIso(30 + i),
+      lastActivityAt: oldIso(30 + i),
+    },
+    undefined,
+    {
+      scheduleId: 'sch-sentry',
+      scheduleName: 'Sentry Daily',
+      scheduleStatus: 'active',
+      nextFireAt: now + 5 * 3600000,
+      unreadCount: i < 2 ? 1 : 0,
+      hasUnreadFailedRun: i === 0,
+      unreadRunIds: i < 2 ? ['run-' + i] : [],
+      running: false,
+      stopped: false,
+    },
+  ));
+  const prRuns = Array.from({ length: 2 }, (_, i) => makeRow(
+    {
+      id: 'pr-' + i,
+      title: '[Schedule] PR Check',
+      source: 'scheduler',
+      status: 'active',
+      workingDir: '/work/filo',
+      updatedAt: oldIso(40 + i),
+      lastActivityAt: oldIso(40 + i),
+    },
+    undefined,
+    {
+      scheduleId: 'sch-pr',
+      scheduleName: 'PR Check',
+      scheduleStatus: 'active',
+      nextFireAt: now + 3.5 * 3600000,
+      unreadCount: 0,
+      hasUnreadFailedRun: false,
+      unreadRunIds: [],
+      running: false,
+      stopped: false,
+    },
+  ));
+  const filoManual = makeRow({
+    id: 'filo-manual',
+    title: 'Fix login redirect',
+    status: 'active',
+    workingDir: '/work/filo',
+    updatedAt: oldIso(50),
+    lastActivityAt: oldIso(50),
+  });
+  const bigTasks = Array.from({ length: 7 }, (_, i) => makeRow({
+    id: 'big-' + i,
+    title: 'Big task ' + i,
+    status: 'active',
+    workingDir: '/work/big',
+    updatedAt: oldIso(30 + i),
+    lastActivityAt: oldIso(30 + i),
+  }));
+  const dialogueRuns = Array.from({ length: 3 }, (_, i) => makeRow(
+    {
+      id: 'digest-' + i,
+      title: '[Schedule] Daily Digest',
+      source: 'scheduler',
+      status: 'active',
+      updatedAt: oldIso(60 + i),
+      lastActivityAt: oldIso(60 + i),
+    },
+    undefined,
+    {
+      scheduleId: 'sch-digest',
+      scheduleName: 'Daily Digest',
+      scheduleStatus: 'paused',
+      unreadCount: 0,
+      hasUnreadFailedRun: false,
+      unreadRunIds: [],
+      running: false,
+      allStopped: true,
+    },
+  ));
+
+  const allRows = [...sentryRuns, ...prRuns, filoManual, ...bigTasks, ...dialogueRuns];
+  const groups = groupHomeRows(allRows, true, false, false, [host], [], true);
+
+  const filoGroup = groups.find(g => g.kind === 'project' && g.head.project === '/work/filo');
+  assert.equal(filoGroup.total, 9);
+  assert.equal(filoGroup.rows.length, 3);
+  assert.equal(filoGroup.hiddenCount, 0);
+  const sentryRow = filoGroup.rows.find(r => r.automationGroup?.title === 'Sentry Daily');
+  assert.equal(sentryRow.automationGroup.total, 6);
+  assert.equal(sentryRow.automationGroup.unreadCount, 2);
+  assert.equal(sentryRow.automationGroup.hasUnreadFailedRun, true);
+  assert.equal(sentryRow.rightStatus, 'error');
+  const prRow = filoGroup.rows.find(r => r.automationGroup?.title === 'PR Check');
+  assert.equal(prRow.automationGroup.total, 2);
+  assert.equal(prRow.rightStatus, 'time');
+
+  const bigGroup = groups.find(g => g.kind === 'project' && g.head.project === '/work/big');
+  assert.equal(bigGroup.total, 7);
+  assert.equal(bigGroup.rows.length, 5);
+  assert.equal(bigGroup.hiddenCount, 2);
+
+  const digestGroup = groups.find(g => g.kind === 'task' && g.head.automationGroup?.title === 'Daily Digest');
+  assert.equal(digestGroup.total, 3);
+  assert.equal(digestGroup.head.automationGroup.allStopped, true);
+
+  const expandedSentry = collapseAutomationChildren(sentryRow.automationGroup.items, now);
+  assert.equal(expandedSentry.rows.length, 5);
+  assert.equal(expandedSentry.hiddenCount, 1);
+  assert.equal(automationViewAllText(6, 'zh-CN'), '查看全部 6 次运行');
+
+  assert.equal(automationPreviewText(sentryRow.automationGroup, 'zh-CN', now), '2 个需关注');
+  assert.equal(automationPreviewText({ ...sentryRow.automationGroup, unreadCount: 1, waitingCount: 1 }, 'zh-CN', now), '1 个需关注 · 等待处理 1 个');
+  assert.equal(automationPreviewText({ ...prRow.automationGroup, running: true }, 'zh-CN', now), '自动化运行中');
+  assert.equal(automationPreviewText(prRow.automationGroup, 'zh-CN', now), '3 小时后运行 · 共 2 次');
+  assert.equal(automationPreviewText(digestGroup.head.automationGroup, 'zh-CN', now), '已停止 · 共 3 次');
+  assert.equal(automationPreviewText({ total: 4, unreadCount: 0, waitingCount: 0, running: false, allStopped: false }, 'zh-CN', now), '共 4 次运行');
+
+  const inbox = inboxGroups(allRows, now);
+  const inboxAllIds = inbox.flatMap(section => section.rows.map(r => r.id));
+  assert.ok(inboxAllIds.includes('sentry-0'));
+  assert.ok(inboxAllIds.includes('sentry-5'));
+  assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
 });

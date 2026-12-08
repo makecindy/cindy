@@ -6,7 +6,7 @@ import { HomeManagement, managementText } from './homeManagement';
 import { GuestTasks } from './guestTasks';
 import { SettingsService } from './settingsService';
 import { CompanionDetailsService } from './companionDetails';
-import { isMobilePlatform, serializeAtResource, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
+import { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceListItems, serializeAtResource, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
@@ -40,6 +40,8 @@ import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pe
 
 const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
+const sortHomeDevices = rows => rows.slice().sort((a, b) =>
+  (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
 
@@ -648,7 +650,7 @@ export class Workspace {
     const directoryEpoch = this.directoryEpoch || 0;
     this.cache.read(this.key('devices', '', '')).then(rows => {
       if (client !== this.client || directoryEpoch !== (this.directoryEpoch || 0) || !rows) return;
-      rows=rows.filter(row=>!isMobilePlatform(row.platform));
+      rows = sortHomeDevices(rows.filter(row => !isMobilePlatform(row.platform)));
       this.show({ devices: rows });
       if (this.taskHome && this.state.relay !== 'online' && !this.state.device && rows.length) {
         return this.cache.read(this.key('home-device', '', '')).then(id => {
@@ -769,7 +771,7 @@ export class Workspace {
       this.peerRecovery.cancel(id);
       if (this.home.peers.has(id) || id === this.state.device && this.state.linked) this.peerClosed(id, 'offline');
     }
-    if (Boolean(device.offline) !== offline) this.show({ devices: this.state.devices.map(row => row.id === id ? { ...row, offline } : row) });
+    if (Boolean(device.offline) !== offline) this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
     else this.show({ connectionSignal: true });
     if (online && !this.home.peers.get(id)?.loaded) this.requestPeerRecovery(id);
   }
@@ -828,6 +830,7 @@ export class Workspace {
     }
     const devices = this.state.devices.filter(d => d.id !== host);
     this.show({ devices });
+    this.companions?.forgetHost(host);
     await Promise.all([this.cache.forget(owner, host), this.cache.write([owner, '', '', 'devices'], devices)]);
     if (lostScope && !directoryUpdate && this.session?.id === owner && this.directoryReady) await this.home.sync();
   }
@@ -886,8 +889,20 @@ export class Workspace {
       if (!current()) return false;
     }
     const online = device => presence.get(device.deviceId) ?? device.online;
-    const listed = result.devices.filter(d => !d.isSelf && d.deviceId !== this.id && !isMobilePlatform(d.platform) && d.remoteControlEnabled && (online(d) || known.some(old => old.id === d.deviceId)))
-      .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, appVersion: d.appVersion || '', offline: !online(d) }));
+    const roster = result.devices.map(d => ({ ...d, name: d.name || '', isSelf: !!d.isSelf || d.deviceId === this.id, online: !!online(d), busy: !!d.busy, lastSeenAt: d.lastSeenAt ?? null, platform: d.platform ?? null, remoteControlEnabled: !!d.remoteControlEnabled }));
+    const computers = toDeviceListItems(roster, Date.now(), revoked);
+    const unnamed = managementText(this.locale, 'unnamed') || 'Unnamed Computer';
+    const nameSources = computers.map(item => ({ deviceId: item.device.deviceId, name: item.device.name }));
+    const listed = computers
+      .filter(({ device: d }) => d.remoteControlEnabled && (d.online || known.some(old => old.id === d.deviceId)))
+      .map(({ device: d }) => ({
+        id: d.deviceId,
+        title: d.name,
+        displayName: deviceDisplayName(d.deviceId, d.name, unnamed, nameSources),
+        platform: d.platform,
+        appVersion: d.appVersion || '',
+        offline: !d.online,
+      }));
     for (const d of known) {
       if (!listed.some(row => row.id === d.id)) {
         await this.forgetHost(d.id, true);

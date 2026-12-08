@@ -30,6 +30,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
       external: group.externalBadge },
     unread: plugins.unread, usageWaiting: devices.usageWaiting, usageUpdateDesktop: devices.usageUpdateDesktop,
     localScope: devices.usageOnlyDevice, allScope: devices.presentation.home.allComputers,
+    preview: devices.list.preview, viewAllRuns: devices.list.viewAllRuns,
     today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
 }
 const bundle = await build({
@@ -118,7 +119,7 @@ const bundle = await build({
       export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
       export { resolveHomeAvatarConnection } from './apps/mobile/src/session/homeAvatarConnection.ts';
       export const managementMessages = ${JSON.stringify(managementMessages)};
-      export { isMobilePlatform, deviceDisplayName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
+      export { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
       export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';
       export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
       export { isSyntheticTriggerText } from './packages/maker-shared/src/syntheticTrigger.ts';
@@ -147,7 +148,7 @@ const bundle = await build({
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
       export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
-      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
+      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';

@@ -48,7 +48,28 @@ export async function resolveCompanion(call, id, locale) {
 }
 
 export class Companions {
-  constructor(app) { this.app = app; this.actions = new RoomActions(this); this.actors = []; this.visibleBuddies = new Set(); this.direct = new Map(); this.openedDirectRooms = new Map(); this.groups = new ServerGroups(); this.avatars = new CompanionAvatars(app); }
+  constructor(app) { this.app = app; this.actions = new RoomActions(this); this.actors = []; this.visibleBuddies = new Set(); this.direct = new Map(); this.openedDirectRooms = new Map(); this.hosted = new Map(); this.groups = new ServerGroups(); this.avatars = new CompanionAvatars(app); }
+  forgetHost(host) {
+    if (this.hosted.delete(host)) this.publish();
+  }
+  syncHostedPeers() {
+    const allowed = new Set((this.app.state.devices || []).map(device => device.id));
+    for (const host of [...this.hosted.keys()]) {
+      if (!allowed.has(host)) this.hosted.delete(host);
+    }
+    for (const peer of this.app.home.peers.values()) {
+      const previous = this.hosted.get(peer.id);
+      this.hosted.set(peer.id, {
+        id: peer.id,
+        bots: peer.bots?.rows || previous?.bots || [],
+        groups: peer.groups?.rows || previous?.groups || [],
+        callReads: peer.callReads || previous?.callReads,
+        canCreateBuddy: peer.opened ? !!peer.canCreateBuddy : !!previous?.canCreateBuddy,
+        canCreateGroup: peer.opened ? !!peer.canCreateGroup : !!previous?.canCreateGroup,
+      });
+    }
+    return [...this.hosted.values()];
+  }
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
@@ -56,9 +77,9 @@ export class Companions {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);
-    for (const peer of this.app.home.peers.values()) {
-      const botsById = new Map((peer.bots?.rows || []).map(bot => [bot.id, bot]));
-      for (const row of peer.groups?.rows || []) {
+    for (const peer of this.syncHostedPeers()) {
+      const botsById = new Map((peer.bots || []).map(bot => [bot.id, bot]));
+      for (const row of peer.groups || []) {
         if ((!this.groups.ready && !row.localGroup) || this.groups.personal.hidden(row.id) || listedGroups.has(row.id)) continue;
         listedGroups.add(row.id);
         const faces = row.memberLinks.map(member => {
@@ -68,7 +89,7 @@ export class Companions {
         });
         rows.set(row.key, { ...row, faces });
       }
-      for (const row of peer.bots?.rows || []) {
+      for (const row of peer.bots || []) {
         const actor = homes.get(row.id);
         if (actor && actor.homeDeviceId !== row.host) continue;
         const cloudImage = publicAvatar(actor?.avatar);
@@ -209,7 +230,7 @@ export class Companions {
   async readDirectPreviews() {
     const next = new Map();
     const pending = this.actors.values();
-    const hosted = new Set([...this.app.home.peers.values()].flatMap(peer => (peer.bots?.rows || []).map(row => row.key)));
+    const hosted = new Set(this.syncHostedPeers().flatMap(peer => (peer.bots || []).map(row => row.key)));
     const worker = async () => {
       for (const actor of pending) {
         const id = this.openedDirectRooms.get(actor.id) || directRoomKey(this.groups.self, actor.id);
@@ -255,7 +276,7 @@ export class Companions {
     }
     const detail = room.hostProfile;
     if (!detail) return undefined;
-    const bots = new Map((this.app.home.peers.get(room.host)?.bots?.rows || []).map(bot => [bot.id, bot]));
+    const bots = new Map((this.app.home.peers.get(room.host)?.bots?.rows || this.hosted.get(room.host)?.bots || []).map(bot => [bot.id, bot]));
     const members = detail.members.map(member => {
       const buddy = bots.get(member.botId);
       const title = member.name;
@@ -275,8 +296,8 @@ export class Companions {
     const selected = room && rows.find(row => row.key === room.key);
     if (room && !selected &&
         !(room.moving && this.actors.some(a => a.id === room.actor && a.homeDeviceId === room.moving))) this.close();
-    const creationHosts = [...this.app.home.peers.values()].filter(p => p.opened && this.app.available(p.id) && (p.canCreateGroup || p.canCreateBuddy))
-      .map(p => ({id:p.id, bot:!!p.canCreateBuddy, group:!!p.canCreateGroup}));
+    const creationHosts = this.syncHostedPeers().filter(p => this.app.available(p.id) && (p.canCreateGroup || p.canCreateBuddy))
+      .map(p => ({ id: p.id, bot: !!p.canCreateBuddy, group: !!p.canCreateGroup }));
     this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
       cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
@@ -333,8 +354,11 @@ export class Companions {
     this.app.show({ cloudMessages: conversationRows(rows, this.app.locale, room.group && !room.thread, !room.group), cloudOlder: !!room.before });
   }
   async createOn(host, kind, name, members, portrait, requestId) {
-    const app = this.app, peer = app.home.peers.get(host);
-    if (!peer?.call || !app.available(host) || !name.trim()) throw new Error(feedbackText('action_unavailable'));
+    const app = this.app;
+    if (!app.available(host) || !name.trim()) throw new Error(feedbackText('action_unavailable'));
+    if (!app.home.peers.get(host)?.call) await app.home.load(host);
+    const peer = app.home.peers.get(host);
+    if (!peer?.call) throw new Error(feedbackText('action_unavailable'));
     let result;
     if (kind === 'bot' && peer.canCreateBuddy) {
       const client = {...descriptor(app.locale), primitives:['status','session-link','markdown','form','action','list','search']};

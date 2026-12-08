@@ -23,6 +23,12 @@ function scheduleIndex(bindings, snapshot) {
   }
   const index = buildSessionScheduleIndex([...schedules.values()], runs);
   return new Map([...index].map(([id, info]) => [id, {
+    scheduleId: info.scheduleId || '',
+    scheduleName: info.scheduleName || '',
+    scheduleStatus: info.scheduleStatus || '',
+    nextFireAt: typeof info.nextFireAt === 'number' && Number.isFinite(info.nextFireAt) ? info.nextFireAt : undefined,
+    latestRunAt: typeof info.latestRunAt === 'number' && Number.isFinite(info.latestRunAt) ? info.latestRunAt : 0,
+    unreadRunIds: Array.isArray(info.unreadRunIds) ? info.unreadRunIds : [],
     allStopped: info.allSchedulesStopped === true,
     following: info.hasActiveFollowUp === true,
     running: info.running === true,
@@ -31,9 +37,14 @@ function scheduleIndex(bindings, snapshot) {
   }]));
 }
 
-const sameScheduleInfo = (a, b) => a === b || (!!a && !!b && a.allStopped === b.allStopped &&
+const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
+  a.scheduleId === b.scheduleId && a.scheduleName === b.scheduleName &&
+  a.scheduleStatus === b.scheduleStatus && a.nextFireAt === b.nextFireAt &&
+  a.latestRunAt === b.latestRunAt && a.allStopped === b.allStopped &&
   a.following === b.following && a.running === b.running &&
-  a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun);
+  a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun &&
+  (a.unreadRunIds?.length || 0) === (b.unreadRunIds?.length || 0) &&
+  (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
 
 const isDetailOnlyRow = row => row.source === 'side-chat' || (row.source === 'bot' && !isTeammateTask(row));
 const isHiddenHomeRow = row => !row?.id || row.status === 'deleted' || !!row.hiddenAt ||
@@ -268,8 +279,8 @@ export class HomeDevices {
     if (peer.scheduleFlight) { peer.scheduleDirty = true; return; }
     peer.scheduleFlight = this.pool.run(async () => {
       guard();
-      const bindings = await optional('maker:schedule:list', [null, { sessionBindings: true }]);
-      const snapshot = await optional('maker:schedule:list-sidebar-index-runs', []);
+      const bindings = await optional('maker:schedule:list', [null, { summaryOnly: true }]);
+      const snapshot = await optional('maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
       guard();
       if (!bindings && !snapshot) return;
       const next = scheduleIndex(bindings, snapshot);
