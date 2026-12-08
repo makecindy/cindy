@@ -2620,6 +2620,216 @@ function createAcpAgent(connect: () => FakeAgent['transport'], seen: string[] = 
   });
 }
 
+describe('Cindy system context snapshot over ACP', () => {
+  const opts = {
+    workingDir: resolve('fixture-project'), model: '', providerId: 'acp-plugin:fixture:agent',
+    sessionId: 'cindy-task', userPrompt: 'personal instructions',
+  };
+  const fromCindy = (params: AcpRecord) => asRecord(asRecord(params._meta).cindy);
+  const snapshot = (params: AcpRecord) => asRecord(fromCindy(params).contextSnapshot);
+
+  function endpoint(options: { maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean } = {}) {
+    const supported = options.maxUtf8Bytes !== undefined;
+    const capabilities = {
+      mcpCapabilities: { http: options.mcpHttp ?? true },
+      sessionCapabilities: { systemPrompt: {}, ...(options.load ? {} : { resume: {} }) },
+      ...(options.load ? { loadSession: true } : {}),
+    };
+    const accept = (params: AcpRecord) => {
+      if (Buffer.byteLength(JSON.stringify(params.systemPrompt ?? '')) > 8192) {
+        throw Object.assign(new Error('legacy prompt too big'), { code: -32602 });
+      }
+      const { snapshotId } = snapshot(params);
+      return {
+        sessionId: 'sess-1',
+        ...(snapshotId ? { _meta: { cindy: { contextSnapshot: { snapshotId: options.ack ?? snapshotId } } } } : {}),
+      };
+    };
+    const agent = createFakeAgent({ handlers: {
+      initialize: (params) => ({
+        protocolVersion: 1, agentCapabilities: capabilities,
+        ...(supported && asRecord(fromCindy(params).contextSnapshot).version === 1
+          ? { _meta: { cindy: { contextSnapshot: { version: 1, maxUtf8Bytes: options.maxUtf8Bytes } } } }
+          : {}),
+      }),
+      'session/new': accept, 'session/resume': accept, 'session/load': accept,
+      'session/prompt': (params) => {
+        sentPrompts.get(agent)?.push(params.prompt);
+        return { stopReason: 'end_turn' };
+      },
+    } });
+    return agent;
+  }
+
+  const sentPrompts = new WeakMap<FakeAgent, unknown[]>();
+  function peer(options: Parameters<typeof endpoint>[0]) {
+    const agent = endpoint(options);
+    sentPrompts.set(agent, []);
+    return agent;
+  }
+
+  const paramsFor = (agent: FakeAgent, method: string) =>
+    asRecord(agent.sent.find((message) => message.method === method)?.params);
+
+  function engine(connect: () => FakeAgent, content: () => string) {
+    return new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger, clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => connect().transport },
+      getGhostRosterPrompt: () => '<ghost-roster>' + content() + '</ghost-roster>',
+      listSessionSkills: async () => [{ name: 'task-check', description: 'Current task skill', path: resolve('task-check', 'SKILL.md') }],
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: {
+          token: 'fixture',
+          servers: ['cindy', 'cindy_orca', 'orca_worker_bridge'].map((name) => ({
+            name, url: 'http://127.0.0.1:9/mcp/' + name,
+          })),
+        },
+      }),
+    });
+  }
+
+  async function sendToPeer(handle: AgentSessionHandle, agent: FakeAgent, text: string) {
+    const events = handle.events()[Symbol.asyncIterator]();
+    await handle.send({ type: 'user', content: text });
+    for (;;) {
+      const event = await events.next();
+      if (event.done || event.value.type === 'done') break;
+    }
+    return sentPrompts.get(agent)?.at(-1);
+  }
+
+  it('reuses the system text in a running Cindy, but builds it again after a cold restore', async () => {
+    let agent = peer({ maxUtf8Bytes: 32768 });
+    let roster = 'first roster';
+    const host = engine(() => agent, () => roster);
+    const first = await host.startSession(opts);
+    const firstParams = paramsFor(agent, 'session/new');
+    expect(snapshot(firstParams).text).toEqual(expect.stringContaining('first roster'));
+    expect(snapshot(firstParams).text).toMatch(/personal instructions$/);
+    expect(firstParams.systemPrompt).toBeUndefined();
+    expect(await sendToPeer(first, agent, 'first message')).toEqual([{ type: 'text', text: 'first message' }]);
+    agent.exit();
+    await first.close();
+
+    roster = 'new roster';
+    const resume = { ...opts, resumeSessionId: 'sess-1' };
+    agent = peer({ maxUtf8Bytes: 32768, load: true });
+    const loaded = await host.startSession(resume);
+    expect(snapshot(paramsFor(agent, 'session/load'))).toEqual(snapshot(firstParams));
+    await loaded.close();
+
+    agent = peer({ maxUtf8Bytes: 32768 });
+    const cold = await engine(() => agent, () => roster).startSession(resume);
+    expect(snapshot(paramsFor(agent, 'session/resume')).text).toEqual(expect.stringContaining('new roster'));
+    await cold.close();
+  });
+
+  it('keeps new sessions on snapshots at capacity, evicting the least recently reopened session', async () => {
+    let agent = peer({ maxUtf8Bytes: 32768 });
+    let roster = 'original roster';
+    const host = engine(() => agent, () => roster);
+    const openSnapshot = async (index: number, resume = false) => {
+      agent = peer({ maxUtf8Bytes: 32768 });
+      const handle = await host.startSession({
+        ...opts, sessionId: `cindy-task-${index}`, ...(resume ? { resumeSessionId: 'sess-1' } : {}),
+      });
+      const request = paramsFor(agent, resume ? 'session/resume' : 'session/new');
+      await handle.close();
+      return snapshot(request);
+    };
+
+    const oldest = await openSnapshot(0);
+    const nextOldest = await openSnapshot(1);
+    for (let index = 2; index < 512; index++) await openSnapshot(index);
+
+    roster = 'current roster';
+    expect(await openSnapshot(0, true)).toEqual(oldest);
+    const newest = await openSnapshot(512);
+    expect(newest.text).toEqual(expect.stringContaining('current roster'));
+    expect(await openSnapshot(0, true)).toEqual(oldest);
+    const rebuilt = await openSnapshot(1, true);
+    expect(rebuilt.text).toEqual(expect.stringContaining('current roster'));
+    expect(rebuilt.snapshotId).not.toBe(nextOldest.snapshotId);
+  });
+
+  it('restores message briefing once when an attached plugin stops accepting snapshots', async () => {
+    let agent = peer({ maxUtf8Bytes: 32768 });
+    const host = engine(() => agent, () => 'legacy context');
+    const first = await host.startSession(opts);
+    expect(snapshot(paramsFor(agent, 'session/new')).text).toEqual(expect.stringContaining('legacy context'));
+    await first.close();
+    const resume = { ...opts, resumeSessionId: 'sess-1' };
+    agent = peer({});
+    const legacy = await host.startSession(resume);
+    expect(paramsFor(agent, 'session/resume').systemPrompt).toBeDefined();
+    const restored = await sendToPeer(legacy, agent, 'recovered message');
+    expect(JSON.stringify(restored)).toContain('legacy context');
+    expect(await sendToPeer(legacy, agent, 'second message')).toEqual([{ type: 'text', text: 'second message' }]);
+    await legacy.close();
+    agent = peer({});
+    const again = await host.startSession(resume);
+    expect(await sendToPeer(again, agent, 'next reconnect')).toEqual([{ type: 'text', text: 'next reconnect' }]);
+    await again.close();
+  });
+
+  it.each([undefined, 128, 100_000])('keeps the legacy personal prompt separate when the peer budget is %s', async (maxUtf8Bytes) => {
+    const agent = peer({ maxUtf8Bytes });
+    const roster = '测'.repeat(maxUtf8Bytes === 128 ? 100 : 11_000);
+    const handle = await engine(() => agent, () => roster).startSession(opts);
+    const params = paramsFor(agent, 'session/new');
+    expect(fromCindy(params).contextSnapshot).toBeUndefined();
+    expect(params.systemPrompt).toEqual({ mode: 'append', content: [{ type: 'text', text: opts.userPrompt }] });
+    const prompt = await sendToPeer(handle, agent, 'message');
+    expect(JSON.stringify(prompt)).toContain(roster);
+    await handle.close();
+  });
+
+  it('does not leak the retained roster if a reconnected peer drops the plugin gateway', async () => {
+    let agent = peer({ maxUtf8Bytes: 32768 });
+    const host = engine(() => agent, () => 'workspace plugin roster');
+    const first = await host.startSession(opts);
+    expect(snapshot(paramsFor(agent, 'session/new')).text).toEqual(expect.stringContaining('workspace plugin roster'));
+    await first.close();
+
+    agent = peer({ maxUtf8Bytes: 32768, mcpHttp: false });
+    const reconnected = await host.startSession({ ...opts, resumeSessionId: 'sess-1' });
+    expect(snapshot(paramsFor(agent, 'session/resume')).text).toBeUndefined();
+    const restored = JSON.stringify(await sendToPeer(reconnected, agent, 'continue'));
+    expect(restored).not.toContain('workspace plugin roster');
+    expect(restored).toContain('task-check');
+    await reconnected.close();
+  });
+
+  it('does not send a prompt if the claimed snapshot was not acknowledged', async () => {
+    const agent = peer({ maxUtf8Bytes: 32768, ack: 'wrong-id' });
+    await expect(engine(() => agent, () => 'roster').startSession(opts)).rejects.toThrow('ACP_CONTEXT_SNAPSHOT_UNCONFIRMED');
+    expect(agent.methods()).not.toContain('session/prompt');
+  });
+
+  it('resends only dynamic context after a plugin signals compaction', async () => {
+    let roster = 'original roster';
+    const agent = peer({ maxUtf8Bytes: 32768 });
+    const handle = await engine(() => agent, () => roster).startSession({
+      ...opts, extraDirs: [resolve('extra-directory')],
+      vendorOptions: { orcaRole: 'worker' },
+      pluginEngineBriefing: 'Current Worker role.',
+    });
+    const first = await sendToPeer(handle, agent, 'first');
+    expect(JSON.stringify(first)).toContain('Current Worker role.');
+    expect(JSON.stringify(first)).toContain('extra-directory');
+    roster = 'changed roster';
+    agent.update({ sessionUpdate: 'usage_update', size: 100_000, used: 2_000, _meta: { cindy: { compacted: true } } });
+    const second = JSON.stringify(await sendToPeer(handle, agent, 'after compaction'));
+    expect(second).toContain('Current Worker role.');
+    expect(second).toContain('extra-directory');
+    expect(second).not.toContain('roster');
+    expect(second).not.toContain('task-check');
+    expect(await sendToPeer(handle, agent, 'normal')).toEqual([{ type: 'text', text: 'normal' }]);
+    await handle.close();
+  });
+});
+
 describe('AcpAgent (the acp engine)', () => {
   it('passes only the task-scoped Cindy HTTP bridge and omits external MCP credentials', () => {
     expect(acpMcpServersFromBridge({
