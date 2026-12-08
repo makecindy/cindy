@@ -12149,6 +12149,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (
           !selection && !scheduledModelOverride &&
           pendingBeforeImSync?.configStaged === true &&
+          pendingBeforeImSync.preserveScheduledBaseline !== true &&
           pendingBeforeImSync.cindyAutoRelocation === undefined &&
           !agentSwitchPending.get(sessionId)
         ) {
