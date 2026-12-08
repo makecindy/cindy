@@ -22,13 +22,13 @@ function fixture(t) {
   const homeDir = path.join(root, 'home');
   const profileDir = path.join(root, 'one');
   const other = path.join(root, 'two');
-  const stateDir = path.join(root, 'host-state');
+  const stateDir = path.join(homeDir, '.cindy', '.locks');
   for (const dir of [path.join(homeDir, '.ssh'), profileDir, other, stateDir]) fs.mkdirSync(dir, { recursive: true });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let generation = 0;
   let launchGeneration = 0;
   const options = {
-    homeDir, profileDir,
+    homeDir, profileDir, accountInfo: () => ({ homedir: homeDir }),
     captureWriteAdmission() {
       const captured = generation;
       return () => {
@@ -38,7 +38,7 @@ function fixture(t) {
     captureLaunchFence() {
       const captured = launchGeneration;
       return {
-        stateDir, profileDirs: [profileDir, other],
+        profileDirs: [profileDir, other],
         assertCurrent() {
           if (launchGeneration !== captured) throw new Error('Launch exclusion lost');
         },
@@ -81,7 +81,7 @@ test('SSH directory: default off and a clear scan cannot replace launch exclusio
     { reason: 'disabled' });
   const sshDir = path.dirname(f.files.userConfig);
   await assert.rejects(withSshDirectoryWriteLease({
-    ...f.options, captureLaunchFence: () => ({ stateDir: sshDir, profileDirs: [], assertCurrent() {} }),
+    ...f.options, accountInfo: () => ({ homedir: sshDir }),
   }, reject), { reason: 'unavailable' });
   assert.deepEqual(fs.readdirSync(sshDir), []);
   assert.deepEqual(fs.readdirSync(f.profileDir), []);
@@ -113,7 +113,7 @@ test('SSH directory: physical ancestor blocks state and profile aliases inside S
   });
   for (const dir of aliases) {
     const invalidOptions = [
-      { ...f.options, captureLaunchFence: () => ({ ...f.options.captureLaunchFence(), stateDir: dir }) },
+      { ...f.options, accountInfo: () => ({ homedir: dir }) },
       { ...f.options, profileDir: dir },
     ];
     for (const options of invalidOptions) {
@@ -173,10 +173,10 @@ test('SSH directory: incomplete ancestor or filesystem evidence is unavailable b
   const statfs = fs.statfsSync;
   const f = fixture(t);
   const ancestor = fs.realpathSync(path.dirname(f.homeDir));
-  const stateDir = fs.realpathSync(f.stateDir);
   const published = t.mock.method(fsp, 'link', () => assert.fail('Unexpected lock publication'));
   const fail = Object.assign(new Error('fixture metadata unavailable'), { code: 'EIO' });
-  const modes = ['ancestor error', 'zero inode', 'unproven cross-device'];
+  const modes = ['ancestor error', 'zero inode'];
+  if (process.platform !== 'darwin') modes.push('unproven cross-device');
   if (process.platform !== 'win32') modes.push('type error', 'unknown type');
   for (const mode of modes) {
     const identity = t.mock.method(fs, 'statSync', (file, options) => {
@@ -185,7 +185,7 @@ test('SSH directory: incomplete ancestor or filesystem evidence is unavailable b
       if (file === ancestor && options?.bigint && mode === 'zero inode') {
         return Object.assign(Object.create(value), { ino: 0n });
       }
-      if (file === stateDir && options?.bigint && mode === 'unproven cross-device') {
+      if (file === fs.realpathSync(f.stateDir) && options?.bigint && mode === 'unproven cross-device') {
         return Object.assign(Object.create(value), { dev: value.dev + 17n });
       }
       return value;
@@ -216,7 +216,6 @@ for (const platform of ['linux', 'darwin']) {
     const inodes = new Map([['/', 1n], ['/ssh', 2n], [state, 3n], ['/profile', 4n]]);
     const stat = file => ({ dev: file === state ? 2050n : 2049n, ino: inodes.get(file), isDirectory: () => true });
     t.mock.method(fs, 'statSync', stat);
-    t.mock.method(fs, 'lstatSync', stat);
     t.mock.method(fs, 'statfsSync', file => ({ type: platform === 'darwin' ? 26n : file === state ? 0x01021994n : 0xef53n }));
     t.mock.method(fs, 'readFileSync', () => '1 0 8:1 / / rw - ext4 /dev/test rw\n2 1 8:2 / /state rw - tmpfs tmpfs rw\n');
     const location = await checkSshDirectoryLocation(f.options, platform);
@@ -292,27 +291,26 @@ test('SSH directory: one asynchronous Windows volume query per operation and non
   assert.equal(query.mock.callCount(), 5);
 });
 
-test('SSH directory: profiles in the same HOME contend across processes and a released lease expires', async t => {
+test('SSH directory: one OS account serializes independent SSH homes and profiles across processes', async t => {
   const f = fixture(t);
   let expired;
   await withSshDirectoryWriteLease(f.options, async lease => {
     expired = lease;
     const sshDir = path.dirname(f.files.userConfig);
-    const { dev, ino } = fs.statSync(sshDir, { bigint: true });
     assert.deepEqual(fs.readdirSync(sshDir), []);
-    assert.deepEqual(fs.readdirSync(f.stateDir), [`ssh-directory-writer-${dev}-${ino}.lock`]);
-    const homeAlias = path.join(path.dirname(f.homeDir), 'home-alias');
-    fs.symlinkSync(f.homeDir, homeAlias, 'junction');
+    assert.deepEqual(fs.readdirSync(f.stateDir), ['ssh-directory-writer.lock']);
+    const secondHome = path.join(path.dirname(f.homeDir), 'other-home');
+    fs.mkdirSync(path.join(secondHome, '.ssh'), { recursive: true });
     const contender = await child(t, `
-      const [, moduleUrl, homeDir, profileDir, stateDir] = process.argv;
+      const [, moduleUrl, homeDir, profileDir, accountHome] = process.argv;
       const { withSshDirectoryWriteLease } = await import(moduleUrl);
       try {
         await withSshDirectoryWriteLease({
-          homeDir, profileDir, captureWriteAdmission: () => () => {},
-          captureLaunchFence: () => ({ stateDir, profileDirs: [], assertCurrent() {} }),
+          homeDir, profileDir, accountInfo: () => ({ homedir: accountHome }), captureWriteAdmission: () => () => {},
+          captureLaunchFence: () => ({ profileDirs: [], assertCurrent() {} }),
         }, async () => process.send('entered'));
       } catch (error) { process.send(error.reason); }
-    `, [new URL('./directory-write-lease.ts', import.meta.url).href, homeAlias, f.other, f.stateDir]);
+    `, [new URL('./directory-write-lease.ts', import.meta.url).href, secondHome, f.other, f.homeDir]);
     assert.equal(contender.message, 'busy');
     await contender.exited;
     lease.assertCurrent();

@@ -95,13 +95,8 @@ export async function prepareWindowsVolumeCheck(chains: DirectoryChains) {
 export function directoryChainsAreLocal(chains: DirectoryChains, platform: NodeJS.Platform): boolean {
   switch (platform) {
     case 'darwin':
-      return chains.every(chain => chain.every((dir, index) => {
-        if (!DARWIN_LOCAL_FILESYSTEMS.has(fs.statfsSync(dir.path, { bigint: true }).type)) return false;
-        const parent = chain[index + 1];
-        if (!parent || parent.dev === dir.dev) return true;
-        const mount = fs.lstatSync(dir.path, { bigint: true });
-        return mount.isDirectory() && mount.dev === dir.dev && mount.ino === dir.ino;
-      }));
+      return chains.every(chain => chain.every(dir =>
+        DARWIN_LOCAL_FILESYSTEMS.has(fs.statfsSync(dir.path, { bigint: true }).type)));
     case 'linux':
       return linuxDirectoriesAreLocal(chains.flat());
     default:

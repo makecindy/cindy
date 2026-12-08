@@ -10,6 +10,7 @@ import type { createHostSshPool } from './pool.js';
 
 export interface SshPreferencePorts extends HostSshTrustPorts {
   homeDir: string;
+  accountInfo?: Parameters<typeof withSshDirectoryWriteLease>[0]['accountInfo'];
   pool: Pick<ReturnType<typeof createHostSshPool>, 'capturePreferenceTarget'>;
   authorization(): object | null;
   captureLaunchFence: NonNullable<Parameters<typeof withSshDirectoryWriteLease>[0]['captureLaunchFence']>;

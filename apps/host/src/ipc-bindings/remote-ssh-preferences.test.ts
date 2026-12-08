@@ -52,8 +52,6 @@ async function fixture(t: TestContext) {
   const paths = sshDirectoryPaths(profileDir, homeDir);
   await fsp.mkdir(path.dirname(paths.userConfig), { recursive: true });
   await fsp.mkdir(profileDir);
-  const stateDir = path.join(root, 'host-state');
-  await fsp.mkdir(stateDir);
   let dials = 0;
   let prompts = 0;
   const endpoint = createServer(socket => { dials++; socket.destroy(); });
@@ -116,11 +114,11 @@ async function fixture(t: TestContext) {
     if (held) throw createIpcError('PRECONDITION_FAILED', 'Profile is held');
   };
   const { route, read } = createClosedSshPreferencesRoute(testAssemblyContext(), {
-    ...identityPorts, pool, homeDir, authorization: () => authorization,
+    ...identityPorts, pool, homeDir, accountInfo: () => ({ homedir: homeDir }), authorization: () => authorization,
     captureLaunchFence() {
       locationChecks++;
       const generation = launchGeneration;
-      return { stateDir, profileDirs: [], assertCurrent() {
+      return { profileDirs: [], assertCurrent() {
         if (generation !== launchGeneration) throw createIpcError('PRECONDITION_FAILED', 'SSH writer lease changed');
       } };
     },
@@ -189,7 +187,7 @@ async function fixture(t: TestContext) {
     return gate;
   };
   return {
-    paths, read, notifications, mutate, makeLatch,
+    paths, read, notifications, mutate, makeLatch, lockDir: path.join(homeDir, '.cindy', '.locks'),
     onRequestAbort(hook: () => void) { onRequestAbort = hook; },
     drain: () => Promise.allSettled(handlers),
     setReplyHook(hook: () => Promise<void>) { beforeReply = hook; },
@@ -243,10 +241,12 @@ test('SSH preferences: older writer, cold Host read, single-field edits and olde
   assert.deepEqual(await f.read('one'), { displayName: 'Old label', autoConnect: false, agentProxy: legacyProxy });
   assert.equal(f.raw(), bytes);
   assert.equal(f.locationChecks(), 1);
+  assert.equal(fs.existsSync(f.lockDir), false);
   assert.deepEqual(await f.mutate(UPDATE_SSH_PREFERENCES, { displayName: 'New label' }), {
     displayName: 'New label', autoConnect: false, agentProxy: legacyProxy,
   });
   assert.equal(f.locationChecks(), 2);
+  assert.deepEqual(await fsp.readdir(f.lockDir), []);
   assert.deepEqual(f.desktopRead().one, { displayName: 'New label', autoConnect: false, agentProxy: legacyProxy });
   assert.deepEqual(await f.mutate(SET_SSH_AUTO_CONNECT, { autoConnect: true }), { ok: true, autoConnect: true });
   const env = { enabled: true, mode: 'env', proxyUrl: 'http://127.0.0.1:8888' };

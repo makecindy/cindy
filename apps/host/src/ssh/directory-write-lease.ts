@@ -6,6 +6,7 @@ import {
   commitSshHostPrefs, sshHostPrefsPath,
 } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.js';
 import { cindyKnownHostsPath } from '../../../desktop/src/main/ssh-access/knownHostsFile.js';
+import { lockDomainKey } from '../device-link/fsDomainKey.js';
 import { createDesktopScanner, nodeProfileScanPorts } from '../agent/profile-coexistence.js';
 import { directoryChainsAreLocal, prepareWindowsVolumeCheck, type LocalDirectoryIdentity } from './directory-local-filesystem.js';
 
@@ -19,7 +20,6 @@ export function sshDirectoryPaths(profileDir: string, homeDir: string) {
 }
 
 interface LaunchFence {
-  stateDir: string;
   profileDirs: readonly string[];
   assertCurrent(): void;
 }
@@ -27,6 +27,7 @@ interface LaunchFence {
 interface TakeoverOptions {
   homeDir: string;
   profileDir: string;
+  accountInfo?: Parameters<typeof lockDomainKey>[1];
   captureWriteAdmission(): () => void;
   captureLaunchFence?: (sshDir: string) => LaunchFence | null;
 }
@@ -82,7 +83,7 @@ function locationChains(sshDir: string, profileDir: string, stateDir: string) {
 type LocationChains = ReturnType<typeof locationChains>;
 
 export async function checkSshDirectoryLocation(
-  { homeDir, profileDir, captureLaunchFence }: Pick<TakeoverOptions, 'homeDir' | 'profileDir' | 'captureLaunchFence'>,
+  { homeDir, profileDir, accountInfo, captureLaunchFence }: Pick<TakeoverOptions, 'homeDir' | 'profileDir' | 'accountInfo' | 'captureLaunchFence'>,
   platform: NodeJS.Platform = process.platform,
 ) {
   const sshPath = path.dirname(defaultSshConfigPath(homeDir));
@@ -95,7 +96,22 @@ export async function checkSshDirectoryLocation(
   const fence = captureLaunchFence?.(sshDir);
   if (!fence) throw new SshDirectoryWriteUnavailableError('disabled');
   try {
-    const capture = () => locationChains(sshPath, profileDir, fence.stateDir);
+    const domain = lockDomainKey('ssh-directory-writer', accountInfo);
+    if (domain.kind !== 'key') throw new SshDirectoryWriteUnavailableError('unavailable');
+    const lockRoot = path.dirname(domain.lockPath);
+    let stateDir = lockRoot;
+    const missing: string[] = [];
+    while (missing.length < 2) {
+      try {
+        fs.realpathSync(stateDir);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        missing.unshift(path.basename(stateDir));
+        stateDir = path.dirname(stateDir);
+      }
+    }
+    const capture = () => locationChains(sshPath, profileDir, stateDir);
     const initial = capture();
     const local = platform === 'win32' ? await prepareWindowsVolumeCheck(initial)
       : (chains: LocationChains) => directoryChainsAreLocal(chains, platform);
@@ -106,7 +122,8 @@ export async function checkSshDirectoryLocation(
       }
     };
     verify(initial);
-    const [ssh, profile, state] = initial;
+    const [ssh, profile] = initial;
+    let state = initial[2];
     const assertCurrent = () => {
       try {
         const current = capture();
@@ -119,9 +136,30 @@ export async function checkSshDirectoryLocation(
       throw new SshDirectoryWriteUnavailableError('expired');
     };
     if (platform === 'win32') assertCurrent();
-    const lock = path.join(state[0].path, `ssh-directory-writer-${ssh[0].dev}-${ssh[0].ino}.lock`);
     return { assertCurrent, withWriteLease<T>(assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>) {
-      return withVerifiedWriteLease(profileDir, fence, lock, assertCurrent, assertWritable, run);
+      while (missing.length) {
+        const name = missing[0]!;
+        assertWritable();
+        fence.assertCurrent();
+        assertCurrent();
+        const child = path.join(state[0].path, name);
+        try {
+          fs.mkdirSync(child, { mode: 0o700 });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        const nextDir = path.join(stateDir, name);
+        const current = locationChains(sshPath, profileDir, nextDir);
+        verify(current);
+        const parent = current[2][1];
+        if (current[2][0].path !== child || !parent || !sameDirectory(parent, state[0])) {
+          throw new SshDirectoryWriteUnavailableError('unavailable');
+        }
+        stateDir = nextDir;
+        state = current[2];
+        missing.shift();
+      }
+      return withVerifiedWriteLease(profileDir, fence, domain.lockPath, assertCurrent, assertWritable, run);
     } };
   } catch {
     throw new SshDirectoryWriteUnavailableError('unavailable');
