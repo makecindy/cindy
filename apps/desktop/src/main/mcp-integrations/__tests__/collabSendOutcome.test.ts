@@ -452,6 +452,16 @@ describe('collab send outcome semantics', () => {
     });
   });
 
+  it('rejects attachments to a moved local alias before forwarding any text', async () => {
+    const { helper, deliveries, send } = movedDelivery({});
+    mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
+    await expect(helper.sendToSession!({ targetSessionId: 'old-local', message: 'report',
+      dispatcherSessionId: 'caller', filePaths: ['report.txt'] }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deliveries).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('follows a moved local copy instead of delivering there', async () => {
     const { helper, deliveries, send } = movedDelivery({
       'peer::old': movedTask(getDeviceId(), 'local-copy'),
