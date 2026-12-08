@@ -629,7 +629,9 @@ const callbackNames = [
   'repinAfterViewportExpand',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'handleScroll',
+  'maybeTriggerHistoryTouch',
   'handleScrollBeginDrag', 'handleScrollEndDrag',
+  'handleHistoryTouchStart', 'handleHistoryTouchEnd',
   'handleContentSize', 'reconcileReopeningAnchor',
 ] as const;
 type CallbackName = typeof callbackNames[number];
@@ -1200,6 +1202,32 @@ function productionHarness(options: {
       ];
 
       h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('reevaluates deferred top-anchoring when a stationary touch ends', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h.nearBottomRef.current = true;
+      h.scrollMetricsRef.current.contentHeight = 800;
+      h.scrollMetricsRef.current.offsetY = 0;
+
+      const longBody = Array.from({ length: 60 }, (_, i) => `Paragraph line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Hello'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+
+      h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 200 } } as any);
+      expect(h.historyTouchStartYRef.current).toBe(200);
+
+      h.callbacks.handleContentSize(400, 2400);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+
+      h.callbacks.handleHistoryTouchEnd({ nativeEvent: { pageY: 200 } } as any);
+      expect(h.historyTouchStartYRef.current).toBeNull();
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);

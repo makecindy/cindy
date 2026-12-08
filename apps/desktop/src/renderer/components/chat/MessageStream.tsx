@@ -5682,6 +5682,14 @@ export function MessageStream({
       ) {
         bumpSendFollowCancelGeneration(sessionId);
       }
+      if (Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom) {
+        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+          turnTopAnchoredKeyRef.current = null;
+        }
+        if (typeof setIsTurnTopAnchored !== 'undefined') {
+          setIsTurnTopAnchored(false);
+        }
+      }
       if (effectiveNearBottom !== isNearBottomRef.current) {
         if (effectiveNearBottom) {
           if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
