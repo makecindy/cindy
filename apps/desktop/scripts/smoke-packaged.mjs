@@ -26,10 +26,11 @@ function parseArgs() {
   const outDir = out['out-dir'] || null;
   const appName = out['app-name'] || PACKAGED_APP_NAME;
   const pluginStorage = args.includes('--plugin-storage');
-  return { platform, arch, outDir, appName, pluginStorage };
+  const nativeAbiOut = out['native-abi-out'] ? path.resolve(out['native-abi-out']) : null;
+  return { platform, arch, outDir, appName, pluginStorage, nativeAbiOut };
 }
 
-const { platform, arch, outDir, appName, pluginStorage } = parseArgs();
+const { platform, arch, outDir, appName, pluginStorage, nativeAbiOut } = parseArgs();
 
 if (!['win32', 'darwin', 'linux'].includes(platform)) {
   console.error(`[smoke] ERROR: unsupported --platform=${platform}`);
@@ -97,6 +98,7 @@ const child = spawn(
     '--smoke-test',
     `--smoke-user=${SMOKE_USER}`,
     ...(pluginStorage ? ['--smoke-plugin-storage'] : []),
+    ...(nativeAbiOut ? ['--smoke-native-abi'] : []),
     `--user-data-dir=${tmpUserData}`,
   ],
   {
@@ -198,11 +200,20 @@ child.on('exit', (code, signal) => {
     cleanupUserData();
     process.exit(1);
   }
+  if (nativeAbiOut) {
+    if (!parsed.native_abi || typeof parsed.native_abi !== 'object') {
+      console.error('[smoke] FAIL: native_abi result missing');
+      cleanupUserData();
+      process.exit(1);
+    }
+    fs.writeFileSync(nativeAbiOut, `${JSON.stringify(parsed.native_abi, null, 2)}\n`);
+  }
 
   console.log(
     `✅ smoke test passed: schema_version=${parsed.schema_version}, ` +
       `sessions=${t.sessions}, messages=${t.messages}, migration_meta=${t.migration_meta}` +
-      (pluginStorage ? ', plugin_storage=passed' : ''),
+      (pluginStorage ? ', plugin_storage=passed' : '') +
+      (nativeAbiOut ? ', native_abi=recorded' : ''),
   );
   cleanupUserData();
   process.exit(0);

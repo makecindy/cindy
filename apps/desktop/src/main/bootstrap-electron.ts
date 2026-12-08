@@ -153,6 +153,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { textFilePreviewResult, TEXT_PREVIEW_LIMIT_MB } from './text-file-preview';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import windowStateKeeper from 'electron-window-state';
@@ -631,6 +632,7 @@ import { configureUiText } from './uiText';
 import { runPendingDbSlimmingAtStartup } from './localDb/dbSlimmingStartup';
 import { shouldShowNativeFatalDialog } from './localDb/fatalDialogPolicy';
 import { loadSqliteVec } from './localDb/sqliteVecLoader';
+import { runNativeAbiProbe } from './localDb/nativeAbiProbe';
 import { getDrizzleDir, resolveDesktopDrizzleDir } from './localDb/migrate';
 import {
   configureSqliteVecExtPath,
@@ -9898,6 +9900,7 @@ function parseSmokeArgs(): {
   enabled: boolean;
   userId: string;
   pluginStorage: boolean;
+  nativeAbi: boolean;
   resultFile: string | null;
 } {
   const resultFile = !app.isPackaged
@@ -9910,13 +9913,28 @@ function parseSmokeArgs(): {
     enabled,
     userId,
     pluginStorage: process.argv.includes('--smoke-plugin-storage') || resultFile !== null,
+    nativeAbi: process.argv.includes('--smoke-native-abi'),
     resultFile,
   };
+}
+
+async function runNativeAbiSmoke() {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-native-abi-'));
+  try {
+    return await runNativeAbiProbe({
+      require: createRequire(import.meta.url),
+      sqliteVec: resolveSqliteVecExtPath(),
+      temporary,
+    });
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
 }
 
 async function runSmokeTest(
   userId: string,
   pluginStorage: boolean,
+  nativeAbi: boolean,
   resultFile: string | null,
 ): Promise<void> {
   try {
@@ -9942,6 +9960,7 @@ async function runSmokeTest(
       db.prepare('SELECT COUNT(*) AS c FROM migration_meta').get() as { c: number }
     ).c;
     const pluginStorageResult = pluginStorage ? await runPluginStorageSmoke(userId) : undefined;
+    const nativeAbiResult = nativeAbi ? await runNativeAbiSmoke() : undefined;
     const payload = {
       ok: true,
       schema_version: schemaVersion,
@@ -9951,6 +9970,7 @@ async function runSmokeTest(
         migration_meta: metaCount,
       },
       ...(pluginStorageResult ? { plugin_storage: pluginStorageResult } : {}),
+      ...(nativeAbiResult ? { native_abi: nativeAbiResult } : {}),
     };
     const serialized = `${JSON.stringify(payload)}\n`;
     if (resultFile) fs.writeFileSync(resultFile, serialized, { mode: 0o600 });
@@ -10025,7 +10045,7 @@ app.on('ready', async () => {
 
   const smoke = parseSmokeArgs();
   if (smoke.enabled) {
-    await runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.resultFile);
+    await runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.nativeAbi, smoke.resultFile);
     return;
   }
 
