@@ -47,6 +47,10 @@ function fingerprint(root: string) {
   });
 }
 
+function checkedOutText(file: string) {
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+}
+
 async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-worktree-life-')));
@@ -695,7 +699,7 @@ for (const claimed of [true, false]) {
     const retry = await f.read('create', request);
     assert.equal(retry.ok, true, f.explain(retry));
     assert.equal(retry.meta.path, target);
-    assert.equal(fs.readFileSync(path.join(target, 'break.txt'), 'utf8'), 'fixture\n');
+    assert.equal(checkedOutText(path.join(target, 'break.txt')), 'fixture\n');
     assert.equal((await f.read('get-for-session', request.sessionId)).generation, retry.meta.generation);
   });
 }
@@ -784,7 +788,7 @@ for (const change of ['hold', 'owner'] as const) {
       assert.equal(retry.ok, true, f.explain(retry));
       assert.notEqual(retry.meta.generation, receipt.generation);
       assert.equal((await f.read('get-for-session', request.sessionId)).generation, retry.meta.generation);
-      assert.equal(fs.readFileSync(path.join(retry.meta.path, 'break.txt'), 'utf8'), 'fixture\n');
+      assert.equal(checkedOutText(path.join(retry.meta.path, 'break.txt')), 'fixture\n');
     });
   }
 }
@@ -813,7 +817,7 @@ for (const reuse of ['recreated', 'checked out elsewhere'] as const) {
       assert.equal(git('rev-parse', `refs/heads/${branch}`), tip);
       if (reuse === 'checked out elsewhere') {
         assert.equal(git('-C', elsewhere, 'symbolic-ref', 'HEAD'), `refs/heads/${branch}`);
-        assert.equal(fs.readFileSync(path.join(elsewhere, 'tracked.txt'), 'utf8'), 'fixture\n');
+        assert.equal(checkedOutText(path.join(elsewhere, 'tracked.txt')), 'fixture\n');
       }
     });
   }
