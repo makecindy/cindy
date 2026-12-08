@@ -171,6 +171,7 @@ export class DashScopeRealtimeBridge {
   private readonly syntheticPredecessors = new Map<string, string | null>();
   private lastSyntheticEventId: string | null = null;
   private lastSyntheticStart: ResponseStart | null = null;
+  private readonly retiredResponseStarts = new Set<string>();
   private pendingSessionUpdates: Array<string | null> = [];
   private lastErrorAttribution: 'response' | 'trigger' | 'other' | 'unknown' | null = null;
 
@@ -288,6 +289,15 @@ export class DashScopeRealtimeBridge {
     this.syntheticPredecessors.set(itemId, previousItemId);
   }
 
+  private retireResponseStart(start: ResponseStart): void {
+    if (!start.eventId) return;
+    if (this.retiredResponseStarts.size >= TRACKED_ITEM_LIMIT) {
+      const oldest = this.retiredResponseStarts.values().next().value;
+      if (oldest !== undefined) this.retiredResponseStarts.delete(oldest);
+    }
+    this.retiredResponseStarts.add(start.eventId);
+  }
+
   private createSyntheticTrigger(text: string, start: ResponseStart | null): WireEvent {
     const triggerId = `${SYNTHETIC_ITEM_PREFIX}${randomHex(24)}`;
     const triggerEventId = `event_${randomHex(32)}`;
@@ -351,7 +361,11 @@ export class DashScopeRealtimeBridge {
         return { hideEventId: true, attribution: 'other' };
       }
       this.responseStarts = this.responseStarts.filter((known) => known !== start);
+      this.retireResponseStart(start);
       return { hideEventId: true, attribution: 'trigger' };
+    }
+    if (typeof reference === 'string' && this.retiredResponseStarts.has(reference)) {
+      return { hideEventId: false, attribution: 'other' };
     }
     if (typeof reference === 'string') {
       const updateIdx = this.pendingSessionUpdates.findIndex((id) => id === reference);
@@ -436,14 +450,18 @@ export class DashScopeRealtimeBridge {
     if (kind === 'response.create') {
       const narration = this.pendingNarration;
       this.pendingNarration = null;
-      const { hasFreshInput, start } = this.startClientResponse(event.event_id);
+      const identified =
+        typeof event.event_id === 'string' && event.event_id
+          ? event
+          : { ...event, event_id: `event_${randomHex(32)}` };
+      const { hasFreshInput, start } = this.startClientResponse(identified.event_id);
       if (hasFreshInput) {
-        return [event];
+        return [identified];
       }
       const triggerText = narration
         ? formatDashScopeNarrationHint(narration.narration, this.narrationLanguage)
         : PROACTIVE_TRIGGER;
-      return [this.createSyntheticTrigger(triggerText, start), event];
+      return [this.createSyntheticTrigger(triggerText, start), identified];
     }
     return [event];
   }

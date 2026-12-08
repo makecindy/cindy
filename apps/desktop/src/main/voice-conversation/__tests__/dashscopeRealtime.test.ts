@@ -317,6 +317,47 @@ describe('DashScopeRealtimeBridge', () => {
     expect(triggerBridge.consumeLastErrorRejectedResponse()).toBe('unknown');
   });
 
+  it('keeps a retried response when a stale error names the rejected trigger request', () => {
+    const bridge = new DashScopeRealtimeBridge();
+    const first = bridge.prepareOutgoing({ type: 'response.create' });
+    const trigger = first[0];
+    const rejectedCreate = first[1];
+    expect(typeof rejectedCreate.event_id).toBe('string');
+    bridge.handleIncoming({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        event_id: trigger.event_id,
+        message: 'trigger rejected',
+      },
+    });
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('trigger');
+
+    const retry = bridge.prepareOutgoing({ type: 'response.create' });
+    const retriedCreate = retry[retry.length - 1];
+    expect(typeof retriedCreate.event_id).toBe('string');
+    expect(retriedCreate.event_id).not.toBe(rejectedCreate.event_id);
+    bridge.handleIncoming({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        event_id: rejectedCreate.event_id,
+        param: 'response',
+        message: 'late rejection of the abandoned request',
+      },
+    });
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('other');
+    bridge.handleIncoming({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        event_id: retriedCreate.event_id,
+        message: 'retried request rejected',
+      },
+    });
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('response');
+  });
+
   it('attributes an unaddressed error to the pending response before an unacknowledged commit', () => {
     const bridge = new DashScopeRealtimeBridge();
     bridge.prepareOutgoing({ type: 'input_audio_buffer.commit', event_id: 'commit-pending' });
