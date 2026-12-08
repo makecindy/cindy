@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, waitFor } from '@testing-library/react';
+import ReactMarkdown from 'react-markdown';
 import type { Element, Root } from 'hast';
 import type { Plugin, PluggableList } from 'unified';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
+vi.mock('react-markdown', async (importOriginal) => {
+  const original = await importOriginal<typeof import('react-markdown')>();
+  return { ...original, default: vi.fn(original.default) };
+});
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -43,11 +48,25 @@ it.each(['closure', 'stop without a closer'])('keeps code layout and restores to
   expect(code.textContent?.trimEnd()).toBe(raw + '\n~~~');
   const content = finish === 'closure' ? open + '\n~~~~~  ' : open;
   rerender(<MarkdownRenderer content={content} isStreaming={finish === 'closure'} workingDir="" />);
-  if (finish === 'closure') await waitFor(() => expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull());
+  if (finish === 'closure') {
+    await waitFor(() => expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull());
+    const token = blocks()[1].querySelector('.hljs-keyword');
+    vi.mocked(ReactMarkdown).mockClear();
+    rerender(<MarkdownRenderer content={content} workingDir="" />);
+    expect(blocks()[1].querySelector('.hljs-keyword')).toBe(token);
+    expect(vi.mocked(ReactMarkdown).mock.calls.some(([props]) => props.children?.includes(raw))).toBe(false);
+  }
   expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull();
   expect({ pre: blocks()[1].closest('pre')?.className, code: blocks()[1].className, text: blocks()[1].textContent }).toEqual(layout);
   const finished = render(<MarkdownRenderer content={content} workingDir="" />);
   expect(blocks()[1].closest('pre')?.outerHTML).toBe(finished.container.querySelectorAll('pre')[1].outerHTML);
+});
+
+it('keeps a 4 KiB open fence highlighted even after long prose', () => {
+  const body = 'const value = 1;'.padEnd(4096, ' ');
+  const content = 'intro '.repeat(1600) + '\n\n~~~js\n' + body;
+  const view = render(<MarkdownRenderer content={content} workingDir="" isStreaming />);
+  expect(view.container.querySelector('pre code .hljs-keyword')?.textContent).toBe('const');
 });
 
 it('highlights the entire unfinished fence on stop before a pending reveal frame', () => {

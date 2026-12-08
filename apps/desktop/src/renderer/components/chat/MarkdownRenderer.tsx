@@ -1464,6 +1464,34 @@ function InlineCodeWithTarget({
   );
 }
 
+const fenceComponents: Components = {
+  pre: baseComponents.pre,
+  code: ({ className, children, node: _node, ...props }) => (
+    <code key={typeof children === 'string' ? 'plain' : 'tokens'}
+      className={cn(className, 'font-mono text-[length:var(--app-code-font-size)]')} {...props}>
+      {children}
+    </code>
+  ),
+};
+
+const FenceMarkdown = memo(ReactMarkdown);
+const CLOSED_FENCE: PluggableList = [rehypeFencedCodeMarker, rehypeHighlightShared];
+const OPEN_FENCE: PluggableList = [rehypeFencedCodeMarker, rehypeHighlightStreaming];
+const REPAIRED_FENCE: PluggableList = [rehypeFencedCodeMarker, [rehypeHighlightStreaming, { syntheticCloser: true }]];
+
+function standaloneFenceState(source: string) {
+  const opening = /^(~{3,}|\x60{3,})([\w+-]+)[ \t]*\r?\n/.exec(source);
+  if (!opening || /\b(?:diff|patch|mermaid|math)\b/.test(opening[2]) || isCarouselFenceLanguage(opening[2])) return null;
+  const closing = /^ {0,3}(~{3,}|\x60{3,})[ \t]*\r?$/gm;
+  closing.lastIndex = opening[0].length;
+  for (let match; (match = closing.exec(source));) {
+    if (match[1][0] === opening[1][0] && match[1].length >= opening[1].length) {
+      return /^[ \t\r\n]*$/.test(source.slice(closing.lastIndex)) ? 'closed' : null;
+    }
+  }
+  return 'open';
+}
+
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
   preserveGroupMessageLines,
   workingDir,
@@ -1512,11 +1540,15 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     /^\n?(?:`{3,}|~{3,})$/.test(repairedContent.slice(throttledContent.length));
   const streamingChunks = useMemo(
     () =>
-      isStreaming && !emitSourceLines
+      !emitSourceLines && (isStreaming || /(?:~{3}|\x60{3})/.test(renderedContent))
         ? splitStreamingMarkdownChunks(renderedContent)
         : [{ start: 0, content: renderedContent }],
     [emitSourceLines, isStreaming, renderedContent],
   );
+  const tail = streamingChunks[streamingChunks.length - 1];
+  const fenceState = !emitSourceLines && standaloneFenceState(tail.content);
+  const prefix = fenceState ? renderedContent.slice(0, tail.start) : renderedContent;
+  const deferFence = isStreaming && tail.content.length >= DEFER_STREAMING_CODE_LENGTH;
   const [lightbox, setLightbox] = useState<{
     src: string;
     galleryTarget?: string;
@@ -1842,7 +1874,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   return (
     <div ref={markdownRootRef} className="msg-markdown select-text">
       {isStreaming ? (
-        streamingChunks.map((chunk, index) => (
+        streamingChunks.map((chunk, index) => fenceState && chunk === tail ? null : (
           <StreamingMarkdownChunk
             key={chunk.start}
             sourceKey={String(chunk.start)}
@@ -1857,7 +1889,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             wholeDocument={streamingChunks.length === 1}
           />
         ))
-      ) : (
+      ) : prefix ? (
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
@@ -1865,9 +1897,16 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           urlTransform={urlTransform}
           skipHtml
         >
-          {renderedContent}
+          {prefix}
         </ReactMarkdown>
-      )}
+      ) : null}
+      {fenceState && !isStreaming && prefix.trim() ? '\n' : null}
+      {fenceState && <FenceMarkdown
+        rehypePlugins={deferFence && syntheticCloser ? REPAIRED_FENCE
+          : deferFence && fenceState === 'open' ? OPEN_FENCE : CLOSED_FENCE}
+        components={fenceComponents}
+        skipHtml
+      >{tail.content}</FenceMarkdown>}
       {lightbox && (
         <ImageLightbox
           src={lightbox.src}
