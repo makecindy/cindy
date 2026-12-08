@@ -2282,7 +2282,7 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
       payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT,
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('durable')`);
     setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
@@ -2357,7 +2357,7 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
       payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT,
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped'), ('old-input')`);
     setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
@@ -5755,7 +5755,7 @@ for (const reason of ['end_turn', 'cancelled']) {
     if (reason === 'end_turn') assert.equal(content.terminalPlanSnapshot, true);
     else assert.equal(content.turnCompleted, false);
     const snapshot = JSON.parse(db.db.prepare("SELECT codex_plan_json FROM sessions WHERE id = ?").get(id).codex_plan_json);
-    assert.deepEqual(snapshot, { turnId: owner, plan, state: reason === 'end_turn' ? 'sealed' : 'interrupted', engine: 'acp' });
+    assert.deepEqual(snapshot, { turnId: owner, plan, state: reason === 'end_turn' ? 'sealed' : 'interrupted' });
     const note = buildPlanReconcileNote({ openSteps: ['Ship'], totalSteps: 2 });
     await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({ sessionId: id }));
     await waitFor(() => session.sent.length === 2);
@@ -8150,7 +8150,7 @@ function durableHold(t) {
   const sqlite = new Database(path.join(root, 'queue.sqlite'));
   sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT, PRIMARY KEY(session_id, client_id));
     CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT, provider_id TEXT);
+    CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
     INSERT OR IGNORE INTO sessions(id) VALUES ('held')`);
   setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
   t.after(() => { clearCurrentDbClient(); sqlite.close(); rmSync(root, { recursive: true, force: true }); });

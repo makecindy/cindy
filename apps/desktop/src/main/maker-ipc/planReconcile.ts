@@ -2,11 +2,6 @@ import {
   findLatestMessageTodoInsertion,
   type MessageRenderSourceMessageLike,
 } from '@cindy/maker-shared/message-render';
-import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
-import { isCindyTodoWriteEnabled } from '@cindy/maker-core';
-import { getDbClient } from '../localDb/client/current.js';
-import { readCodexPlanState } from '../localDb/codexPlanState.js';
-import { messages, sessions } from '../localDb/schema.js';
 
 export interface PlanReconcileCandidateRow {
   clientId: string;
@@ -96,16 +91,6 @@ export function buildPlanReconcileNote(summary: OpenPlanSummary): string {
   ].join('\n');
 }
 
-export function shouldReconcileSessionPlan(
-  agentKind: string | null | undefined,
-  todoWriteEnabled: boolean,
-): boolean {
-  if (agentKind == null) return true;
-  if (agentKind === 'codex') return true;
-  if (agentKind === 'acp') return true;
-  if (agentKind === 'pi') return todoWriteEnabled;
-  return false;
-}
 export function buildCompletedPlanGuardNote(): string {
   return [
     '[计划状态]上一轮计划已全部完成并收口。',
@@ -113,144 +98,4 @@ export function buildCompletedPlanGuardNote(): string {
     '若用户没有明确要求重做旧步骤,应说明当前没有未完成计划,并优先处理用户的新消息。',
     '== 状态说明结束,以下是用户的新消息 ==',
   ].join('\n');
-}
-
-export interface SessionPlanReconcileDecision {
-  note: string;
-  sealedTurnId?: string;
-}
-
-export function isForeignEnginePlanSnapshot(
-  snapshot: { engine?: string },
-  agentKind: string | null | undefined,
-): boolean {
-  if (typeof agentKind !== 'string' || agentKind === '') return false;
-  const engine = typeof snapshot.engine === 'string' && snapshot.engine !== '' ? snapshot.engine : null;
-  if (engine === null) return agentKind === 'pi' || agentKind === 'cc';
-  return engine !== agentKind;
-}
-
-export async function resolveSessionPlanReconcileDecision(
-  sessionId: string,
-): Promise<SessionPlanReconcileDecision | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ agentKind: sessions.agentKind })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (!shouldReconcileSessionPlan(row?.agentKind, isCindyTodoWriteEnabled())) return null;
-  const snapshot = await readCodexPlanState(sessionId);
-  if (snapshot) {
-    if (isForeignEnginePlanSnapshot(snapshot, row?.agentKind)) return null;
-    if (snapshot.state === 'sealed') {
-      if (snapshot.consumed) return null;
-      if (!snapshot.plan.every((item) => item.status === 'completed')) return null;
-      return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
-    }
-    const openSteps = snapshot.plan
-      .filter((item) => item.status !== 'completed')
-      .map((item) => item.step);
-    if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
-    return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
-  }
-  const rows = await readRecentPlanRows(sessionId, row?.agentKind);
-  const summary = summarizeOpenPlan(rows);
-  return summary ? { note: buildPlanReconcileNote(summary) } : null;
-}
-
-const PLAN_TOOL_NAMES = ['TodoWrite', 'update_plan', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'];
-
-export function planRowEngineMatchesSession(
-  messageAgentKind: string | null | undefined,
-  sessionAgentKind: string | null | undefined,
-): boolean {
-  if (typeof messageAgentKind !== 'string' || messageAgentKind === '') return true;
-  const expected = toMessageAgentKind(sessionAgentKind);
-  if (!expected) return true;
-  return messageAgentKind === expected;
-}
-
-function toMessageAgentKind(sessionAgentKind: string | null | undefined): string | null {
-  if (typeof sessionAgentKind !== 'string' || sessionAgentKind === '') return null;
-  return sessionAgentKind === 'claude-code' ? 'cc' : sessionAgentKind;
-}
-
-async function readRecentPlanRows(
-  sessionId: string,
-  sessionAgentKind: string | null | undefined,
-  pageSize = 200,
-  maxPages = 10,
-): Promise<PlanReconcileCandidateRow[]> {
-  const db = getDbClient().drizzle;
-  const expectedEngine = toMessageAgentKind(sessionAgentKind);
-  const toolName = sql<string>`json_extract(${messages.content}, '$.toolName')`;
-  const collected: Array<{
-    clientId: string;
-    role: string;
-    content: string;
-    createdAt: number;
-    agentMeta: string | null;
-    rowid: number;
-  }> = [];
-  let cursor: { createdAt: number; rowid: number } | null = null;
-  for (let page = 0; page < maxPages; page += 1) {
-    const where = and(
-      eq(messages.sessionId, sessionId),
-      or(
-        and(
-          eq(messages.role, 'tool_use'),
-          sql`${toolName} IN (${sql.join(PLAN_TOOL_NAMES.map((name) => sql`${name}`), sql`, `)})`,
-        ),
-        eq(messages.role, 'tool_result'),
-      ),
-      isNull(messages.rewindAt),
-      expectedEngine
-        ? or(isNull(messages.agentKind), eq(messages.agentKind, expectedEngine))
-        : undefined,
-      sql`${messages.createdAt} > COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions} WHERE ${sessions.id} = ${sessionId}), 0)`,
-      sql`json_valid(${messages.content})`,
-      cursor
-        ? sql`(${messages.createdAt} < ${cursor.createdAt} OR (${messages.createdAt} = ${cursor.createdAt} AND rowid < ${cursor.rowid}))`
-        : undefined,
-    );
-    const raw = await db
-      .select({
-        clientId: messages.clientId,
-        role: messages.role,
-        content: messages.content,
-        createdAt: messages.createdAt,
-        agentMeta: messages.agentMeta,
-        rowid: sql<number>`rowid`,
-      })
-      .from(messages)
-      .where(where)
-      .orderBy(desc(messages.createdAt), desc(sql`rowid`))
-      .limit(pageSize);
-    collected.push(...raw);
-    if (raw.length < pageSize) break;
-    const tail = raw[raw.length - 1];
-    cursor = { createdAt: tail.createdAt, rowid: tail.rowid };
-  }
-  return collected
-    .reverse()
-    .map((r): PlanReconcileCandidateRow | null => {
-    let content: unknown = r.content;
-    try {
-      content = JSON.parse(r.content);
-    } catch {
-    }
-    let agentMeta: Record<string, unknown> | null = null;
-    if (typeof r.agentMeta === 'string' && r.agentMeta.length > 0) {
-      try {
-        const parsed: unknown = JSON.parse(r.agentMeta);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          agentMeta = parsed as Record<string, unknown>;
-        }
-      } catch {
-      }
-    }
-    if (agentMeta?.voiceCall) return null;
-    if (agentMeta && (agentMeta.contextRebuild || agentMeta.sessionImport || agentMeta.taskMove)) return null;
-    return { clientId: r.clientId, role: r.role, content, createdAt: r.createdAt, agentMeta };
-  }).filter((row): row is PlanReconcileCandidateRow => row !== null);
 }

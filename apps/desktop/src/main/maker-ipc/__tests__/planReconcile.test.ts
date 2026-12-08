@@ -3,12 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCompletedPlanGuardNote,
   buildPlanReconcileNote,
-  shouldReconcileSessionPlan,
   summarizeOpenPlan,
-  planRowEngineMatchesSession,
   type PlanReconcileCandidateRow,
 } from '../planReconcile';
-import { shouldPersistSessionPlanSnapshot } from '../../localDb/codexPlanState.js';
 
 let seq = 0;
 function row(
@@ -45,28 +42,6 @@ describe('summarizeOpenPlan', () => {
 
     expect(summary).toEqual({
       openSteps: ['Open work', 'Future work'],
-      totalSteps: 3,
-    });
-  });
-
-  it('reconciles a pi TodoWrite plan without any snapshot pipeline', () => {
-    const summary = summarizeOpenPlan([
-      row('user', { text: '继续' }),
-      row('tool_use', {
-        toolUseId: 'call_todo_1',
-        toolName: 'TodoWrite',
-        input: {
-          todos: [
-            { content: 'Pull upstream', status: 'completed' },
-            { content: 'Rebase PRs', status: 'in_progress' },
-            { content: 'Package build', status: 'pending' },
-          ],
-        },
-      }),
-    ]);
-
-    expect(summary).toEqual({
-      openSteps: ['Rebase PRs', 'Package build'],
       totalSteps: 3,
     });
   });
@@ -222,57 +197,5 @@ describe('buildCompletedPlanGuardNote', () => {
     expect(note).toContain('不要因为用户只说“继续”');
     expect(note).toContain('没有未完成计划');
     expect(note).toContain('以下是用户的新消息');
-  });
-});
-
-describe('shouldReconcileSessionPlan', () => {
-  it('skips claude sessions that already nudge via the engine reminder', () => {
-    expect(shouldReconcileSessionPlan('claude-code', true)).toBe(false);
-    expect(shouldReconcileSessionPlan('claude-code', false)).toBe(false);
-  });
-
-  it('skips pi sessions only while the TodoWrite tool is not mounted', () => {
-    expect(shouldReconcileSessionPlan('pi', true)).toBe(true);
-    expect(shouldReconcileSessionPlan('pi', false)).toBe(false);
-  });
-
-  it('keeps codex and legacy rows reconciled', () => {
-    expect(shouldReconcileSessionPlan('codex', false)).toBe(true);
-    expect(shouldReconcileSessionPlan(null, false)).toBe(true);
-    expect(shouldReconcileSessionPlan(undefined, false)).toBe(true);
-  });
-
-  it('includes acp: its published plan must still be tidied up, fail-closed for unknown kinds', () => {
-    expect(shouldReconcileSessionPlan('acp', true)).toBe(true);
-    expect(shouldReconcileSessionPlan('acp', false)).toBe(true);
-    expect(shouldReconcileSessionPlan('some-future-engine', true)).toBe(false);
-  });
-
-  it('gates snapshot writes to engines with a snapshot consumer', () => {
-    expect(shouldPersistSessionPlanSnapshot('codex')).toBe(true);
-    expect(shouldPersistSessionPlanSnapshot('pi')).toBe(true);
-    expect(shouldPersistSessionPlanSnapshot('cc')).toBe(true);
-    expect(shouldPersistSessionPlanSnapshot('acp')).toBe(true);
-    expect(shouldPersistSessionPlanSnapshot(null)).toBe(false);
-  });
-});
-
-describe('planRowEngineMatchesSession', () => {
-  it('drops legacy claude or codex plan rows from a pi session fallback', () => {
-    expect(planRowEngineMatchesSession('cc', 'pi')).toBe(false);
-    expect(planRowEngineMatchesSession('codex', 'pi')).toBe(false);
-    expect(planRowEngineMatchesSession('acp', 'pi')).toBe(false);
-  });
-
-  it('keeps the rows the current engine wrote, and the claude-code spelling', () => {
-    expect(planRowEngineMatchesSession('pi', 'pi')).toBe(true);
-    expect(planRowEngineMatchesSession('cc', 'claude-code')).toBe(true);
-    expect(planRowEngineMatchesSession('codex', 'codex')).toBe(true);
-  });
-
-  it('keeps unstamped rows so历史会话与迁移前的行仍可见', () => {
-    expect(planRowEngineMatchesSession(null, 'pi')).toBe(true);
-    expect(planRowEngineMatchesSession(undefined, 'pi')).toBe(true);
-    expect(planRowEngineMatchesSession('cc', null)).toBe(true);
   });
 });

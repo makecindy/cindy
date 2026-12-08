@@ -106,8 +106,7 @@ import {
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
-import { resolveSessionPlanReconcileDecision } from '../../maker-ipc/planReconcile';
-import { clearSealedCodexPlanState } from '../../localDb/codexPlanState';
+import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -1966,14 +1965,13 @@ export function createTurnRunner(
             pendingHandoff,
           )
         : item.userMessage;
-      let planSealedTurnId: string | null = null;
       const planReconcileNote = await (async () => {
         try {
-          const decision = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
-            resolveSessionPlanReconcileDecision(rowId),
+          const rows = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
+            listMessagesForAgentHandoff(rowId, 1000),
           );
-          planSealedTurnId = decision?.sealedTurnId ?? null;
-          return decision?.note ?? null;
+          const summary = summarizeOpenPlan(rows);
+          return summary ? buildPlanReconcileNote(summary) : null;
         } catch {
           return null;
         }
@@ -2208,12 +2206,6 @@ export function createTurnRunner(
       }
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
-      }
-      if (planSealedTurnId && sendResult.accepted) {
-        const sealedTurnId = planSealedTurnId;
-        await enqueueDurableWrite(rowId, `plan-seal-consume:${rowId}:${sealedTurnId}`, () =>
-          clearSealedCodexPlanState(rowId, sealedTurnId),
-        ).catch(() => undefined);
       }
       const outcome = toDesktopSessionDispatchOutcome(sendResult, {
         source: `${channel}-runner`,

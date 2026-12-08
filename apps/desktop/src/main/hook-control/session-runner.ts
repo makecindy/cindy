@@ -55,8 +55,7 @@ import {
   prependHandoffToUserMessage,
   prependNoteToWireUserMessage,
 } from '../maker-ipc/agentHandoff.js';
-import { resolveSessionPlanReconcileDecision } from '../maker-ipc/planReconcile.js';
-import { clearSealedCodexPlanState } from '../localDb/codexPlanState.js';
+import { summarizeOpenPlan, buildPlanReconcileNote } from '../maker-ipc/planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import {
@@ -1932,14 +1931,13 @@ export function createMakerHookSessionRunner(
                 pendingHandoff,
               ) as UserMessage)
             : { type: 'user', content: sendContent };
-          let planSealedTurnId: string | null = null;
           const planReconcileNote = req.source?.im ? await (async () => {
             try {
-              const decision = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
-                resolveSessionPlanReconcileDecision(session.id),
+              const rows = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
+                listMessagesForAgentHandoff(session.id, 1000),
               );
-              planSealedTurnId = decision?.sealedTurnId ?? null;
-              return decision?.note ?? null;
+              const summary = summarizeOpenPlan(rows);
+              return summary ? buildPlanReconcileNote(summary) : null;
             } catch {
               return null;
             }
@@ -2000,16 +1998,6 @@ export function createMakerHookSessionRunner(
               assertAccount?.();
               refineHookTaskTitle(req, req.userText?.trim() || req.source?.userText?.trim() || '');
               await persistHookUserMessage();
-              if (planSealedTurnId) {
-                const sealedTurnId = planSealedTurnId;
-                await readImRuntimePorts()
-                  .enqueueDurableWrite(
-                    session.id,
-                    `plan-seal-consume:${session.id}:${sealedTurnId}`,
-                    () => clearSealedCodexPlanState(session.id, sealedTurnId),
-                  )
-                  .catch(() => undefined);
-              }
               await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(session, turnChangeAnchorClientId);
               turnChangeSetStarted = true;
               void ports.touchUserSendInDb(session.id).catch(() => undefined);

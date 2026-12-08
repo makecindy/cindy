@@ -59,7 +59,7 @@ function recordingMaker(f) {
 
 async function harness(t) {
   const f = await learnFixture(t);
-  f.sqlite.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, provider_id TEXT, codex_plan_json TEXT)');
+  f.sqlite.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, provider_id TEXT)');
   const maker = recordingMaker(f);
   const persisted = [];
   const queue = createInputQueue({

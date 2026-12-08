@@ -10,7 +10,6 @@ import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ip
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
-import { isSuccessfulClaudeDoneEventData } from '@cindy/maker-shared/agent-done-status';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
@@ -25,13 +24,7 @@ import { createHostContextRecovery } from './context-recovery.ts';
 import { createHostSilentStop } from './silent-stop.ts';
 import { createHostWorkingDirectory } from './working-directory.ts';
 import { clearSealedCodexPlanState, readCodexPlanState } from '../../../desktop/src/main/localDb/codexPlanState.ts';
-import {
-  buildCompletedPlanGuardNote,
-  buildPlanReconcileNote,
-  shouldReconcileSessionPlan,
-  isForeignEnginePlanSnapshot,
-} from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
-import { isCindyTodoWriteEnabled } from '../../../../packages/maker-core/src/agents/pi/cindy-plan-source.ts';
+import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
 import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
@@ -46,7 +39,6 @@ import { eq } from 'drizzle-orm';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
-
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
 import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
@@ -306,21 +298,6 @@ export function createTurnExecutor(deps) {
       } else {
         history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
-      }
-    }
-    const hostPlanEngine = turn.dbKind === 'pi' || turn.dbKind === 'cc' ? turn.dbKind : null;
-    if (error) {
-      history.persistCodexPlanOnTerminalError(sessionId);
-      if (hostPlanEngine) history.persistSessionPlanOnTerminalError(sessionId);
-    } else if (event) {
-      history.persistCodexPlanOnDone(sessionId, event.data);
-      if (turn.dbKind === 'acp') history.persistAcpPlanTerminal(sessionId, event);
-      if (hostPlanEngine && event.turnScope !== 'background' && hostPlanEngine === 'pi') {
-        history.persistSessionPlanOnDone(sessionId, event.data);
-      }
-      if (hostPlanEngine === 'cc' && event.turnScope !== 'background') {
-        if (isSuccessfulClaudeDoneEventData(event.data) && !isTerminalTurnErrorEvent(event)) history.persistSessionPlanOnTurnEnd(sessionId, true);
-        else history.persistSessionPlanOnTerminalError(sessionId);
       }
     }
     if (turn.dbKind === 'acp') {
@@ -1104,19 +1081,11 @@ export function createTurnExecutor(deps) {
     readHostDeviceIdentity: deps.readHostDeviceIdentity,
     planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
     peekPlanReconcileNote: async id => {
-      const [row] = await getDbClient()
-        .drizzle.select({ agentKind: sessions.agentKind })
-        .from(sessions)
-        .where(eq(sessions.id, id))
-        .limit(1);
-      if (!shouldReconcileSessionPlan(row?.agentKind ?? null, isCindyTodoWriteEnabled())) return null;
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
-      if (isForeignEnginePlanSnapshot(snapshot, row?.agentKind ?? null)) return null;
       if (snapshot.state === 'sealed') {
-        if (snapshot.consumed) return null;
-        if (!snapshot.plan.every(item => item.status === 'completed')) return null;
-        return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+        return snapshot.plan.every(item => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId } : null;
       }
       const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
       if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;

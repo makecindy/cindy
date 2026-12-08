@@ -18,16 +18,12 @@ import {
   flushAssistantBlock,
   flushOrphanToolResults,
   isSuccessfulCodexDoneEventData,
-  isSuccessfulClaudeDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
-  persistSessionPlanOnDone,
-  persistSessionPlanOnTurnEnd,
-  persistSessionPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
   onTurnErrorEvent,
   releaseReservedTurnErrorPersistId,
@@ -418,24 +414,6 @@ export function finishSessionTerminalEvent(
         event.data as
           { plan?: unknown; raw?: { id?: unknown; status?: unknown } } | null | undefined,
       );
-    }
-    if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type !== 'done' && isTerminalTurnErrorEvent(event)) {
-      persistSessionPlanOnTerminalError(session.id);
-    }
-    if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type === 'done') {
-      persistSessionPlanOnDone(session.id, event.data);
-    }
-    if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'claude-code' && event.type === 'done') {
-      const claudePlanDoneSuccess =
-        isSuccessfulAssistantReplyDoneData(event.data) &&
-        !isPairedFailedTurnDone &&
-        !isTerminalTurnErrorEvent(event) &&
-        isSuccessfulClaudeDoneEventData(event.data);
-      if (claudePlanDoneSuccess) {
-        persistSessionPlanOnTurnEnd(session.id, true);
-      } else {
-        persistSessionPlanOnTerminalError(session.id);
-      }
     }
     if (!isContinuationBoundary) {
       deps.markTurnEndedAfterPersistDrain(session.id, event);

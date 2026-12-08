@@ -16,7 +16,6 @@ import {
 } from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
-import { isSuccessfulClaudeDoneEventData as sharedIsSuccessfulClaudeDoneEventData } from '@cindy/maker-shared/agent-done-status';
 import type {
   assistantSamplingSettlements,
   PendingSamplingSettlement,
@@ -35,17 +34,11 @@ import type {
   patchMessageAgentMetaWithResult,
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
-import { getDbClient, onCurrentDbClientInstalled, tryGetDbClient } from './localDb/client/current.js';
+import { getDbClient } from './localDb/client/current.js';
 import {
   markCodexPlanInterrupted,
-  markSessionHasPlanSnapshot,
-  clearSessionHasPlanSnapshot,
   parseCodexPlanTerminal,
-  parseSessionPlanUpdate,
-  readCodexPlanState,
-  sessionHasPlanSnapshot,
-  shouldPersistSessionPlanSnapshot,
-  warmPlanSnapshotSet,
+  parseCodexPlanUpdate,
   writeCodexPlanTerminal,
   writeCodexPlanUpdate,
 } from './localDb/codexPlanState.js';
@@ -635,10 +628,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return status === 'completed';
   }
 
-  function isSuccessfulClaudeDoneEventData(data: unknown): boolean {
-    return sharedIsSuccessfulClaudeDoneEventData(data);
-  }
-
   function markAutoResumeOutcome(
     sessionId: string,
     clientId: string | undefined,
@@ -733,24 +722,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           deps.onPersistenceError(err);
         }
         log.warn('message persist failed', {
-          label,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-  }
-
-  function enqueueDerivedWrite(label: string, fn: (ownerScope: OwnerScope) => Promise<unknown>): void {
-    const ownerScope = captureOwnerScope();
-    writeChain = writeChain
-      .then(() => {
-        if (!isOwnerScopeCurrent(ownerScope)) {
-          log.debug('derived persist skipped after app-session boundary', { label });
-          return;
-        }
-        return fn(ownerScope);
-      })
-      .catch((err) => {
-        log.warn('derived persist failed', {
           label,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -1433,26 +1404,23 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return persistId;
     }
 
-    if (scope === 'turn') {
-      const planUpdate = parseSessionPlanUpdate(data, agentMeta);
+    if (scope === 'turn' && (acpPlan || getSessionDbAgentKind(sessionId) === 'codex')) {
+      const planUpdate = parseCodexPlanUpdate(data);
       const currentTurnAttemptToken = _turnAttemptTokenBySession.get(sessionId);
       const turnStartedAt =
         currentTurnAttemptToken !== undefined && currentTurnAttemptToken !== turnAttemptToken
           ? undefined
           : _turnStartedAtBySession.get(sessionId);
-      if (planUpdate && shouldPersistSessionPlanSnapshot(getSessionDbAgentKind(sessionId)) && !backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)) {
+      if (planUpdate && !backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)) {
         const clearBoundaryAtEnqueue = clearBoundaryBySession.get(sessionId);
-        enqueueDerivedWrite(`codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
+        enqueueWrite(`codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
           if (
             clearBoundaryBySession.get(sessionId) !== clearBoundaryAtEnqueue ||
             backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)
           ) {
             return Promise.resolve();
           }
-          markSessionHasPlanSnapshot(sessionId);
-          return writeCodexPlanUpdate(sessionId, planUpdate).then(() => {
-            if (planUpdate.plan.length === 0) clearSessionHasPlanSnapshot(sessionId);
-          });
+          return writeCodexPlanUpdate(sessionId, planUpdate);
         });
       }
     }
@@ -1552,7 +1520,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): boolean {
     const planTerminal = parseCodexPlanTerminal(data);
     if (planTerminal) {
-      enqueueDerivedWrite(`codex_plan_state_terminal:${sessionId}:${planTerminal.turnId}`, () =>
+      enqueueWrite(`codex_plan_state_terminal:${sessionId}:${planTerminal.turnId}`, () =>
         writeCodexPlanTerminal(sessionId, planTerminal),
       );
     }
@@ -1569,7 +1537,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const rows = codexPlanRowByTurnToolUseId.get(sessionId);
     if (!rows?.has(key)) return false;
     const completed = terminal.status === 'completed';
-    enqueueDerivedWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
+    enqueueWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
       writeCodexPlanTerminal(sessionId, { turnId: terminal.turnId, plan: null, state: completed ? 'sealed' : 'interrupted' }),
     );
     const persisted = persistPlanTerminalRow(sessionId, terminal.turnId, completed);
@@ -1648,52 +1616,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       stamped = true;
     }
     return stamped;
-  }
-
-  async function persistSessionPlanTerminal(
-    sessionId: string,
-    terminal: 'interrupted' | 'sealed',
-  ): Promise<boolean> {
-    const snapshot = await readCodexPlanState(sessionId);
-    if (!snapshot || snapshot.plan.length === 0) return false;
-    if (snapshot.consumed) return false;
-    if (snapshot.state === terminal) return false;
-    if (terminal === 'sealed') {
-      if (snapshot.state === 'interrupted') return false;
-      if (!snapshot.plan.every((entry) => entry.status === 'completed')) {
-        return false;
-      }
-    }
-    await writeCodexPlanUpdate(
-      sessionId,
-      { turnId: snapshot.turnId, plan: snapshot.plan },
-      terminal,
-    );
-    return true;
-  }
-
-  function persistSessionPlanOnDone(sessionId: string, data: unknown): void {
-    if (!sessionHasPlanSnapshot(sessionId)) return;
-    const payload = data as { status?: string; type?: string } | null;
-    if (payload?.type === 'pi/extension_command' || payload?.type === 'pi/managed_package_receipt') return;
-    const doneStatus = payload?.status;
-    enqueueDerivedWrite(`session_plan_terminal:${sessionId}:done`, () =>
-      persistSessionPlanTerminal(sessionId, doneStatus === 'completed' ? 'sealed' : 'interrupted'),
-    );
-  }
-
-  function persistSessionPlanOnTurnEnd(sessionId: string, success: boolean): void {
-    if (!sessionHasPlanSnapshot(sessionId)) return;
-    enqueueDerivedWrite(`session_plan_terminal:${sessionId}:done`, () =>
-      persistSessionPlanTerminal(sessionId, success ? 'sealed' : 'interrupted'),
-    );
-  }
-
-  function persistSessionPlanOnTerminalError(sessionId: string): void {
-    if (!sessionHasPlanSnapshot(sessionId)) return;
-    enqueueDerivedWrite(`session_plan_terminal:${sessionId}:error`, () =>
-      persistSessionPlanTerminal(sessionId, 'interrupted'),
-    );
   }
 
   function prepareSyntheticToolEventForBroadcast(
@@ -3247,7 +3169,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
     isSuccessfulCodexDoneEventData,
-    isSuccessfulClaudeDoneEventData,
     markAutoResumeOutcome,
     enqueueDurableWrite,
     drainPersistQueue,
@@ -3258,9 +3179,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     persistAcpPlanTerminal,
     persistCodexPlanOnDone,
     persistCodexPlanOnTerminalError,
-    persistSessionPlanOnDone,
-    persistSessionPlanOnTurnEnd,
-    persistSessionPlanOnTerminalError,
     prepareSyntheticToolEventForBroadcast,
     onThinkingEvent,
     onToolResultEvent,
@@ -3284,16 +3202,4 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clearCodexPlanRowsForSession,
     clearSessionPersistState,
   };
-}
-
-try {
-  if (tryGetDbClient() !== null) {
-    void warmPlanSnapshotSet().catch(() => undefined);
-  } else {
-    onCurrentDbClientInstalled(() => {
-      void warmPlanSnapshotSet().catch(() => undefined);
-    });
-  }
-} catch {
-  void 0;
 }

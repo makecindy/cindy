@@ -2,11 +2,7 @@ import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js'
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
-vi.mock('../localDb/client/current.js', () => ({
-  getDbClient: vi.fn(() => ({ drizzle: {} })),
-  tryGetDbClient: vi.fn(() => null),
-  onCurrentDbClientInstalled: vi.fn(() => () => undefined),
-}));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {} })) }));
 import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
 import type { Message } from '../../renderer/lib/ccAgent.types';
 const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
@@ -191,7 +187,6 @@ vi.mock('../localDb/codexPlanState.js', async (importOriginal) => ({
   markCodexPlanInterrupted: vi.fn(async () => undefined),
   writeCodexPlanTerminal: vi.fn(async () => undefined),
   writeCodexPlanUpdate: vi.fn(async () => undefined),
-  readCodexPlanState: vi.fn(async () => null),
 }));
 
 const { mockSend } = vi.hoisted(() => ({ mockSend: vi.fn() }));
@@ -222,7 +217,6 @@ import {
 import { getSubagentRunDetail } from '../localDb/subagentRuns.js';
 import {
   markCodexPlanInterrupted,
-  readCodexPlanState,
   writeCodexPlanTerminal,
   writeCodexPlanUpdate,
 } from '../localDb/codexPlanState.js';
@@ -237,9 +231,6 @@ import {
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
-  persistSessionPlanOnDone,
-  persistSessionPlanOnTerminalError,
-  persistSessionPlanOnTurnEnd,
   onToolResultEvent,
   onToolResultFullEvent,
   prepareSyntheticToolEventForBroadcast,
@@ -1012,105 +1003,6 @@ describe('update_plan tool_use persistence', () => {
     });
   });
 
-  it('persists a main-thread pi TodoWrite row into the same canonical snapshot', async () => {
-    noteSessionAgentKind(SESSION, 'pi');
-    onToolUseEvent(
-      SESSION,
-      {
-        toolUseId: 'todo-1',
-        toolName: 'TodoWrite',
-        input: {
-          todos: [
-            { content: 'Pull upstream', status: 'completed' },
-            { content: 'Package 0.1.166', status: 'in_progress' },
-          ],
-        },
-      },
-      null,
-    );
-    await flushWrites();
-
-    expect(writeCodexPlanUpdate).toHaveBeenCalledWith(SESSION, {
-      turnId: 'todo-1',
-      plan: [
-        { step: 'Pull upstream', status: 'completed' },
-        { step: 'Package 0.1.166', status: 'in_progress' },
-      ],
-    });
-  });
-
-  it('does not persist a subagent TodoWrite row into the main-task snapshot', async () => {
-    onToolUseEvent(
-      SESSION,
-      {
-        toolUseId: 'todo-subagent',
-        toolName: 'TodoWrite',
-        input: { todos: [{ content: 'Worker step', status: 'in_progress' }] },
-      },
-      { parentUuid: 'toolu_parent_assistant' },
-    );
-    await flushWrites();
-
-    expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-  });
-
-  it('persists a Claude TodoWrite row so the panel lifecycle stays live', async () => {
-    noteSessionAgentKind(SESSION, 'cc');
-    onToolUseEvent(
-      SESSION,
-      {
-        toolUseId: 'todo-cc-1',
-        toolName: 'TodoWrite',
-        input: { todos: [{ content: 'Claude step', status: 'in_progress' }] },
-      },
-      null,
-    );
-    await flushWrites();
-
-    expect(writeCodexPlanUpdate).toHaveBeenCalledWith(SESSION, {
-      turnId: 'todo-cc-1',
-      plan: [{ step: 'Claude step', status: 'in_progress' }],
-    });
-  });
-
-  it('rejects a TodoWrite row with blank content before it can replace the snapshot', async () => {
-    noteSessionAgentKind(SESSION, 'pi');
-    onToolUseEvent(
-      SESSION,
-      {
-        toolUseId: 'todo-1',
-        toolName: 'TodoWrite',
-        input: {
-          todos: [
-            { content: 'Pull upstream', status: 'completed' },
-            { content: 'Package 0.1.166', status: 'in_progress' },
-          ],
-        },
-      },
-      null,
-    );
-    await flushWrites();
-
-    onToolUseEvent(
-      SESSION,
-      {
-        toolUseId: 'todo-2',
-        toolName: 'TodoWrite',
-        input: { todos: [{ content: '   ', status: 'in_progress' }] },
-      },
-      null,
-    );
-    await flushWrites();
-
-    expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, {
-      turnId: 'todo-1',
-      plan: [
-        { step: 'Pull upstream', status: 'completed' },
-        { step: 'Package 0.1.166', status: 'in_progress' },
-      ],
-    });
-  });
-
   it('does not restore a queued plan update after /clear advances the session boundary', async () => {
     noteSessionAgentKind(SESSION, 'codex');
     onToolUseEvent(
@@ -1205,134 +1097,6 @@ describe('update_plan tool_use persistence', () => {
     } finally {
       nowSpy.mockRestore();
     }
-  });
-
-  describe('persistSessionPlan terminal transitions', () => {
-    const completedSnapshot = {
-      turnId: 'todo-1',
-      plan: [
-        { step: 'Pull upstream', status: 'completed' as const },
-        { step: 'Package 0.1.166', status: 'completed' as const },
-      ],
-      state: 'active' as const,
-    };
-
-    it('seals an all-completed pi snapshot only when the done reports success', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
-      persistSessionPlanOnDone(SESSION, { status: 'completed' });
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
-        SESSION,
-        { turnId: 'todo-1', plan: completedSnapshot.plan },
-        'sealed',
-      );
-    });
-
-    it('ignores synthetic pi extension and receipt completions', async () => {
-      persistSessionPlanOnDone(SESSION, { status: 'completed', type: 'pi/extension_command' });
-      persistSessionPlanOnDone(SESSION, { status: 'completed', type: 'pi/managed_package_receipt' });
-      await flushWrites();
-
-      expect(readCodexPlanState).not.toHaveBeenCalled();
-      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-    });
-
-    it('keeps the interrupted seal-lost reminder when a failed done arrives after a terminal error', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
-      persistSessionPlanOnDone(SESSION, { status: 'failed' });
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
-        SESSION,
-        { turnId: 'todo-1', plan: completedSnapshot.plan },
-        'interrupted',
-      );
-    });
-
-    it('marks an all-completed pi snapshot interrupted when the user cancels the turn', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
-      persistSessionPlanOnDone(SESSION, { status: 'cancelled' });
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
-        SESSION,
-        { turnId: 'todo-1', plan: completedSnapshot.plan },
-        'interrupted',
-      );
-    });
-
-    it('keeps an open pi snapshot active when the pi turn ends', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
-        turnId: 'todo-1',
-        plan: [{ step: 'Package 0.1.166', status: 'in_progress' }],
-        state: 'active',
-      });
-      persistSessionPlanOnDone(SESSION, { status: 'completed' });
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-    });
-
-    it('marks an all-completed pi snapshot interrupted on a terminal turn error', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
-      persistSessionPlanOnTerminalError(SESSION);
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
-        SESSION,
-        { turnId: 'todo-1', plan: completedSnapshot.plan },
-        'interrupted',
-      );
-    });
-
-    it('no-ops the pi terminal transition without a snapshot', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce(null);
-      persistSessionPlanOnDone(SESSION, { status: 'completed' });
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-    });
-
-    it('keeps the interrupted state when a clean-looking claude done follows a terminal error', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
-      persistSessionPlanOnTerminalError(SESSION);
-      await flushWrites();
-      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
-        SESSION,
-        { turnId: 'todo-1', plan: completedSnapshot.plan },
-        'interrupted',
-      );
-
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
-        ...completedSnapshot,
-        state: 'interrupted' as const,
-      });
-      persistSessionPlanOnTurnEnd(SESSION, true);
-      await flushWrites();
-
-      expect(writeCodexPlanUpdate).toHaveBeenCalledTimes(1);
-    });
-
-    it('skips terminal transitions for a consumed sealed snapshot', async () => {
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
-        ...completedSnapshot,
-        state: 'sealed' as const,
-        consumed: true,
-      });
-      persistSessionPlanOnTurnEnd(SESSION, true);
-      await flushWrites();
-      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-
-      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
-        ...completedSnapshot,
-        state: 'sealed' as const,
-        consumed: true,
-      });
-      persistSessionPlanOnTerminalError(SESSION);
-      await flushWrites();
-      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-    });
   });
 
   it('updates the existing tool_use row when Codex repeats update_plan with the same toolUseId', async () => {

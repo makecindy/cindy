@@ -1,6 +1,5 @@
 import { projectHandoffPreview, type HandoffCoverage } from '../../maker-ipc/agentHandoff.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
-import { rebuildSessionPlanStateFromLedger } from '../codexPlanState.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
 import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry, writeWindowMessageAgentMeta } from '../messageMutations.js';
@@ -955,16 +954,6 @@ export async function commitMessageDeletion(
   }
 
   void recomputePrRefsForSession(sessionId).catch(() => undefined);
-
-  try {
-    await rebuildSessionPlanStateFromLedger(sessionId);
-  } catch (error) {
-    log.warn('session plan snapshot rebuild failed after deletion', {
-      sessionId,
-      deletedClientIds: clientIds,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
 
   let preview: string | null = null;
   try {

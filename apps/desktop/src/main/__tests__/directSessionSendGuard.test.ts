@@ -152,7 +152,7 @@ describe('direct Session.send guard', () => {
     const violations = findDirectSendViolations(program);
 
     expect(violations).toEqual([]);
-  }, 30_000);
+  }, 15_000);
 });
 
 function findDirectSendViolations(program: ts.Program): SendViolation[] {
