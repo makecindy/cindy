@@ -2,7 +2,7 @@ import { nativeWallpaperHeader } from "./nativeWallpaperHeader";
 import { Stack } from "expo-router";
 import { useTranslation } from 'react-i18next';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import type { Edge } from "react-native-safe-area-context";
 import { Text } from "@/components/AppText";
@@ -68,6 +68,51 @@ export function SimpleStackHeader({
   const styles = useThemedStyles(makeNativeTitleStyles);
 
   const navigationSurface = useWallpaperReadingSurface(wallpaper);
+
+  const screenOptions = useMemo(
+    () => ({
+      headerShown: true,
+      headerShadowVisible: false,
+      headerBackVisible: false,
+      ...(scrollEdge
+        ? nativeWallpaperHeader(navigationSurface, mode)
+        : {
+            headerTransparent: false,
+            headerBlurEffect: undefined,
+            headerStyle: { backgroundColor: colors.surface },
+          }),
+      scrollEdgeEffects: scrollEdge
+        ? { bottom: "soft" as const, left: "hidden" as const, right: "hidden" as const, top: "soft" as const }
+        : undefined,
+      headerTintColor: colors.textPrimary,
+      headerTitle: () => (
+        <View style={styles.wrap} testID={titleTestID}>
+          <Text numberOfLines={1} style={styles.title}>
+            {title}
+          </Text>
+          {syncing !== undefined ? <QuietSyncIndicator active={syncing} /> : null}
+        </View>
+      ),
+      headerRight: right ? () => right : action
+        ? () => <MainWindowActionButton action={action} density="compact" />
+        : undefined,
+    }),
+    [
+      action,
+      colors.surface,
+      colors.textPrimary,
+      mode,
+      navigationSurface,
+      right,
+      scrollEdge,
+      styles.title,
+      styles.wrap,
+      syncing,
+      title,
+      titleTestID,
+    ],
+  );
+
   if (!usesNativeStackHeader()) {
     return (
       <ScreenHeader
@@ -85,31 +130,7 @@ export function SimpleStackHeader({
 
   return (
     <>
-    <Stack.Screen
-      options={{
-        headerShown: true,
-        headerShadowVisible: false,
-        headerBackVisible: false,
-        ...(scrollEdge ? nativeWallpaperHeader(navigationSurface, mode) : {
-          headerTransparent: false, headerBlurEffect: undefined, headerStyle: { backgroundColor: colors.surface },
-        }),
-        scrollEdgeEffects: scrollEdge
-          ? { bottom: "soft", left: "hidden", right: "hidden", top: "soft" }
-          : undefined,
-        headerTintColor: colors.textPrimary,
-        headerTitle: () => (
-          <View style={styles.wrap} testID={titleTestID}>
-            <Text numberOfLines={1} style={styles.title}>
-              {title}
-            </Text>
-            {syncing !== undefined ? <QuietSyncIndicator active={syncing} /> : null}
-          </View>
-        ),
-        headerRight: right ? () => right : action
-          ? () => <MainWindowActionButton action={action} density="compact" />
-          : undefined,
-      }}
-    />
+    <Stack.Screen options={screenOptions} />
     {rightToolbar}
     {onBack ? <Stack.Toolbar placement="left">
       <Stack.Toolbar.Button icon="chevron.backward" onPress={onBack} accessibilityLabel={t('shared.back')} />

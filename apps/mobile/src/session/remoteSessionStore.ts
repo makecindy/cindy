@@ -41,7 +41,7 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import type { MobileGoalStatusPayload } from '@cindy/maker-shared/device-link-contract';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed } from '@cindy/maker-shared/message-render';
+import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed, readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
 import {
   buildSessionMessagePreviewIndex,
   sessionRowMessagePreview,
@@ -1999,12 +1999,16 @@ function rememberLivePlanContent(
 function overlayLivePlanSnapshot(sessionId: string, message: RemoteMessage): RemoteMessage {
   if (message.role !== 'tool_use') return message;
   const sessionSnapshots = livePlanSnapshots.get(sessionId);
-  if (!sessionSnapshots) return message;
   const contentToolUseId = readString(message.content, 'toolUseId');
-  const snapshot = sessionSnapshots.get(`persist:${message.id}`)
-    ?? sessionSnapshots.get(`persist:${message.clientId}`)
-    ?? (message.toolUseId ? sessionSnapshots.get(`tool:${message.toolUseId}`) : undefined)
-    ?? (contentToolUseId ? sessionSnapshots.get(`tool:${contentToolUseId}`) : undefined);
+  const toolUseId = message.toolUseId || contentToolUseId;
+  const snapshot = sessionSnapshots?.get(`persist:${message.id}`)
+    ?? sessionSnapshots?.get(`persist:${message.clientId}`)
+    ?? (toolUseId ? sessionSnapshots?.get(`tool:${toolUseId}`) : undefined);
+  if (toolUseId?.startsWith('plan:') && isRecord(message.content) && message.content.toolName === 'update_plan' &&
+      (message.content.terminalPlanSnapshot === true || message.content.turnCompleted === false)) {
+    rememberLivePlanSnapshot(sessionId, { toolUseId, persistId: message.clientId || message.id, content: message.content });
+    return message;
+  }
   return snapshot
     ? { ...message, content: snapshot.content, toolUseId: snapshot.toolUseId }
     : message;
@@ -2016,6 +2020,7 @@ function completeLivePlanSnapshotOnDone(
   turnId: string | null,
   terminalStatus: string | null,
   cancelled: boolean,
+  preserveTerminalStamp: boolean,
 ): boolean {
   if (!turnId) return false;
   const toolUseId = `plan:${turnId}`;
@@ -2029,6 +2034,7 @@ function completeLivePlanSnapshotOnDone(
     terminalStatus,
     undefined,
     cancelled,
+    preserveTerminalStamp,
   );
   const content = completed.messages[0]?.content;
   if (!completed.changed || !isRecord(content)) return false;
@@ -2066,6 +2072,11 @@ function applyLivePlanToolUseMessage(
 
   const toolUseId = readString(data, 'toolUseId');
   if (!toolUseId) return { handled: true, changed: false };
+  const previous = livePlanSnapshots.get(sessionId)?.get(`tool:${toolUseId}`)?.content;
+  if (event.source == null && data.runtimeActivity === 'snapshot' &&
+      (previous?.terminalPlanSnapshot === true || previous?.turnCompleted === false)) {
+    return { handled: true, changed: false };
+  }
   const content = {
     toolUseId,
     toolName: 'update_plan',
@@ -3866,7 +3877,8 @@ export const remoteSessionStore = {
   ): void {
     if (!messageWriteAllowed(sessionId, options.authority)) return;
     const textFlushed = flushPendingTextDelta(sessionId);
-    const next = normalizeWindowForRetention(sessionId, normalizeMessages(list));
+    const next = normalizeWindowForRetention(sessionId, normalizeMessages(list))
+      .map(message => overlayLivePlanSnapshot(sessionId, message));
     const projectionSettled = settleInputProjectionFromMessages(sessionId, next);
     coverReplacedWindow(sessionId, next);
     if (next.length === 0) clearSessionMessageCache(sessionId);
@@ -3901,7 +3913,9 @@ export const remoteSessionStore = {
       }
     }
     const existingKeys = new Set(existing.map(messageKey));
-    const next = normalizeMessages([...list.filter((message) => !existingKeys.has(messageKey(message))), ...existing]);
+    const added = list.filter(message => !existingKeys.has(messageKey(message)))
+      .map(message => overlayLivePlanSnapshot(sessionId, message));
+    const next = normalizeMessages([...added, ...existing]);
     if (next.length === 0) {
       if (textFlushed) emit();
       return;
@@ -5158,11 +5172,12 @@ export const remoteSessionStore = {
       || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
     ) {
       let terminalPlanChanged = false;
-      if (fullMessageWriteAllowed && type === 'done' && readString(event, 'source') === 'codex') {
+      const acpPlan = readAcpPlanTerminal(event);
+      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))) {
         const data = isRecord(event.data) ? event.data : null;
         const rawTurn = isRecord(data?.raw) ? data.raw : null;
-        const turnId = readString(rawTurn, 'id');
-        const turnStatus = readString(rawTurn, 'status');
+        const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+        const turnStatus = acpPlan?.status ?? readString(rawTurn, 'status');
         const turnCancelled = data?.cancelled === true;
         const currentMessages = messages.get(sessionId) ?? [];
         const completed = applyCodexPlanSnapshotOnDone(
@@ -5172,6 +5187,7 @@ export const remoteSessionStore = {
           turnStatus,
           undefined,
           turnCancelled,
+          Boolean(acpPlan),
         );
         completeLivePlanSnapshotOnDone(
           sessionId,
@@ -5179,6 +5195,7 @@ export const remoteSessionStore = {
           turnId,
           turnStatus,
           turnCancelled,
+          Boolean(acpPlan),
         );
         terminalPlanChanged = completed.changed;
         if (completed.changed) {

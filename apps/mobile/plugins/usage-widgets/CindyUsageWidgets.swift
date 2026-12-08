@@ -22,16 +22,28 @@ struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimeline
   func timeline(for configuration: Configuration, in context: Context) async -> Timeline<UsageEntry> {
     if let id = configuration.computerID, id != ComputerEntity.autoID { WidgetStore.recordPin(id) }
     let now = Date()
-    let entries = (0..<24).map { Self.entry(configuration, at: now.addingTimeInterval(Double($0) * 15 * 60)) }
+    let resolved = Self.resolveState(configuration)
+    let entries = (0..<24).map {
+      UsageEntry(
+        date: now.addingTimeInterval(Double($0) * 15 * 60),
+        state: resolved.state,
+        pinnedCount: resolved.pinnedCount
+      )
+    }
     return Timeline(entries: entries, policy: .atEnd)
   }
 
-  private static func entry(_ configuration: Configuration, at date: Date) -> UsageEntry {
+  private static func resolveState(_ configuration: Configuration) -> (state: WidgetState, pinnedCount: Int) {
     let state = WidgetState.load(computer: configuration.computerID)
     if let arranged = state.arranged(pinned: configuration.pinnedAccounts, hidden: configuration.hiddenAccounts) {
-      return UsageEntry(date: date, state: arranged.state, pinnedCount: arranged.pinnedCount)
+      return (arranged.state, arranged.pinnedCount)
     }
-    return UsageEntry(date: date, state: state)
+    return (state, 0)
+  }
+
+  private static func entry(_ configuration: Configuration, at date: Date) -> UsageEntry {
+    let resolved = Self.resolveState(configuration)
+    return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount)
   }
 }
 

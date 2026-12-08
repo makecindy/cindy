@@ -272,18 +272,51 @@ describe('group list activity', () => {
   });
 
   it('settles a stopped plan from server records even when there is no local Session', async () => {
-    const failed = { status: 'failed', plan_id: id(40), updated_at: '2026-10-10T00:00:00Z' };
+    const failed = { status: 'failed', plan_id: id(40), requester_id: id(11), updated_at: '2026-10-10T00:00:00Z' };
     let planStatus = 'stopped';
     let executions = [failed];
     const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions
       : path.includes(`/plans?ids=${id(40)}`) || planStatus === 'waiting' ? [{ id: id(40), status: planStatus }] : []);
     const client = createChatServerClient(request);
-    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'idle' });
+    expect(await client.rosterActivity(id(1), snapshot(), id(11))).toEqual({ phase: 'idle' });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/plans?ids=${id(40)}`);
     executions = [failed, { ...failed, plan_id: id(41) }];
-    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(id(1), snapshot(), id(11))).toMatchObject({ phase: 'error', failureAt: expect.any(Number) });
     planStatus = 'waiting';
-    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
+    expect(await client.rosterActivity(id(1), snapshot(), id(11))).toEqual({ phase: 'needs-interaction' });
+  });
+
+  it('filters unrelated peer failures and clears own failure activity once read on mobile', async () => {
+    const members: ChatSnapshot['members'] = [
+      { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
+      { id: id(12), kind: 'human', name: 'Peer', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+      { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
+      { id: id(21), kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'member' },
+      { id: id(22), kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+    ];
+    const value: ChatSnapshot = { ...snapshot(), members };
+    const firstAt = '2026-10-10T00:00:10Z';
+    const secondAt = '2026-10-10T00:00:20Z';
+    let executions: Array<Record<string, unknown>> = [
+      { status: 'failed', bot_id: id(22), requester_id: id(12), updated_at: firstAt },
+      { status: 'failed', bot_id: id(20), requester_id: id(12), updated_at: firstAt },
+    ];
+    const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions : []);
+    const client = createChatServerClient(request);
+
+    expect(await client.rosterActivity(value.room.id, value, id(11))).toEqual({ phase: 'idle' });
+
+    executions = [{ status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: firstAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+    expect(await client.rosterActivity(value.room.id, value, id(11))).toEqual({ phase: 'error', failureAt: Date.parse(firstAt) });
+    expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(firstAt))).toEqual({ phase: 'idle' });
+
+    executions = [
+      ...executions,
+      { status: 'failed', bot_id: id(20), requester_id: id(11), updated_at: secondAt },
+    ];
+    expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(firstAt))).toEqual({ phase: 'error', failureAt: Date.parse(secondAt) });
+    expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(secondAt))).toEqual({ phase: 'idle' });
   });
 
   it('keeps in-progress executions idle outside the group while surfacing needs_input and tolerating an older server', async () => {
