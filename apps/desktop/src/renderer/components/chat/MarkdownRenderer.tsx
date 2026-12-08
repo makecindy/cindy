@@ -1475,41 +1475,52 @@ function selectionIntersects(code: HTMLElement | null) {
   return false;
 }
 
+function updateFenceText(code: HTMLElement, value: string) {
+  const walker = code.ownerDocument.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  let offset = 0;
+  let text = walker.nextNode() as Text | null;
+  while (text) {
+    const next = walker.nextNode() as Text | null;
+    if (value.startsWith(text.data, offset)) {
+      offset += text.length;
+      if (!next && offset < value.length) text.appendData(value.slice(offset));
+    } else {
+      let common = 0;
+      while (common < text.length && value[offset + common] === text.data[common]) common++;
+      text.replaceData(common, text.length - common, value.slice(offset + common));
+      offset = value.length;
+    }
+    text = next;
+  }
+  if (!code.firstChild) code.appendChild(code.ownerDocument.createTextNode(value));
+}
+
 function FenceCode({ className, children, node: _node, ...props }: HTMLAttributes<HTMLElement> & ExtraProps) {
-  const plainCode = useRef<HTMLElement>(null);
+  const codeRef = useRef<HTMLElement>(null);
+  const committed = useRef({ children: null as ReactNode, held: false, key: 0 });
   const [, retry] = useState(0);
-  const held = typeof children !== 'string' && selectionIntersects(plainCode.current);
-  const plainText = typeof children === 'string' ? children : held ? nodeToText(children) : null;
+  const previous = committed.current;
+  const plain = typeof children === 'string';
+  const wasPlain = typeof previous.children === 'string';
+  const held = (!plain || !wasPlain || previous.held) && selectionIntersects(codeRef.current);
+  const key = previous.key + Number(!held && (previous.held || plain !== wasPlain));
+  const rendered = held || (plain && wasPlain && key === previous.key) ? previous.children : children;
   useLayoutEffect(() => {
-    const code = plainCode.current;
-    if (!code || plainText === null) return;
-    const text = code.firstChild as Text | null;
-    if (!text) {
-      code.appendChild(code.ownerDocument.createTextNode(plainText));
-      return;
-    }
-    const previous = text.data;
-    if (plainText.startsWith(previous)) {
-      if (plainText.length > previous.length) text.appendData(plainText.slice(previous.length));
-      return;
-    }
-    let offset = 0;
-    while (offset < plainText.length && previous[offset] === plainText[offset]) offset++;
-    text.replaceData(offset, previous.length - offset, plainText.slice(offset));
-  }, [plainText]);
+    committed.current = { children: rendered, held, key };
+    if ((held || plain) && codeRef.current) updateFenceText(codeRef.current, nodeToText(children));
+  }, [children, held, key, plain, rendered]);
   useLayoutEffect(() => {
-    const code = plainCode.current;
+    const code = codeRef.current;
     if (!held || !code) return;
     const release = () => { if (!selectionIntersects(code)) retry(value => value + 1); };
     code.ownerDocument.addEventListener('selectionchange', release);
     release();
     return () => code.ownerDocument.removeEventListener('selectionchange', release);
   }, [held]);
-  const plain = held || typeof children === 'string';
   return (
-    <code key={plain ? 'plain' : 'tokens'} ref={plain ? plainCode : undefined}
+    <code key={key} ref={codeRef}
       className={cn(className, FENCED_CODE_CLASS)} {...props}>
-      {plain ? null : children}
+      {rendered}
     </code>
   );
 }
@@ -1801,11 +1812,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         const isFencedCode = node?.properties?.[FENCED_CODE_PROP] !== undefined;
         const isInline = !isFencedCode && !className;
         if (!isInline) {
-          return (
-            <code className={cn(className, FENCED_CODE_CLASS)} {...props}>
-              {children}
-            </code>
-          );
+          return <FenceCode className={className} {...props}>{children}</FenceCode>;
         }
         const text = nodeToText(children);
         const safeProps = omitMarkdownInternalProps(props as Record<string, unknown>);
@@ -1932,7 +1939,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         { start: -1, content: renderedContent.slice(0, retained.start) },
         { start: retained.start, content: renderedContent.slice(retained.start) },
       ] : streamingChunks).map((chunk, index) => {
-        const state = !emitSourceLines && chunk.content.length >= DEFER_STREAMING_CODE_LENGTH &&
+        const state = !emitSourceLines &&
           (isStreaming || retained?.start === chunk.start) && standaloneFenceState(chunk.content);
         if (state) return <FenceMarkdown key={messageKey + ':' + chunk.start}
           rehypePlugins={isStreaming && chunk === tail && syntheticCloser ? REPAIRED_FENCE

@@ -53,6 +53,40 @@ it.each(['same message', 'new session'])('finishes Markdown like cold history wi
   expect(view.container.querySelector('section[data-footnotes]')!.outerHTML).toBe(cold.container.querySelector('section[data-footnotes]')!.outerHTML);
 });
 
+it.each([
+  ['across the deferral threshold', '~~~js', 'const first = 1; //' + 'x'.repeat(8160), '.hljs-keyword'],
+  ['in a non-standalone deferred fence', 'prose\n~~~js title=example', 'const first = ' + '1'.repeat(9000), ''],
+])('preserves the original range %s through append and seal', async (_label, opening, initial, token) => {
+  const reply = (body: string) => <MarkdownRenderer workingDir="" content={opening + '\n' + body} isStreaming />;
+  const view = render(reply(initial));
+  const code = view.container.querySelector('pre code')!;
+  const selected = (token ? code.querySelector(token)! : code).firstChild!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(selected, 0);
+  range.setEnd(selected, 5);
+  selection.addRange(range);
+  const appended = initial + '\nconst appended = 2;';
+  try {
+    for (const sealed of [false, true]) {
+      const body = sealed ? appended + '\nconst final = 3;' : appended;
+      view.rerender(reply(body + (sealed ? '\n~~~\n\nafter' : '')));
+      if (sealed) await waitFor(() => expect(view.container.lastElementChild?.lastElementChild?.textContent).toBe('after'));
+      await waitFor(() => expect(code.textContent?.trimEnd()).toBe(body));
+      expect(range.startContainer).toBe(selected);
+      expect(range.collapsed).toBe(false);
+      expect(selection.getRangeAt(0)).toBe(range);
+      expect(selection.toString()).toBe('const');
+    }
+  } finally {
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+  }
+  expect(view.container.querySelectorAll('pre code .hljs-keyword')).toHaveLength(3);
+});
+
 it('shows the final line from the sealing update without disturbing the selected prefix', async () => {
   const body = 'const first = 1;\n' + ' '.repeat(9000) + 'work();';
   const reply = (suffix: string) => <MarkdownRenderer workingDir="" content={'~~~js\n' + body + suffix} isStreaming />;
