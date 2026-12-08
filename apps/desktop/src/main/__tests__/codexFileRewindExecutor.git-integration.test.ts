@@ -276,6 +276,7 @@ describe('executeCodexFileRewindPlan', () => {
       calls.push([...args]);
       if (args[0] === 'rev-parse' && args[1] === '--git-path') return { stdout: `.git/${args[2]}\n`, stderr: '' };
       if (args[0] === 'status') return { stdout: '', stderr: '' };
+      if (args[0] === 'diff-tree') return { stdout: '', stderr: '' };
       if (args[0] === 'update-ref') return { stdout: '', stderr: '' };
       if (args[0] === 'revert' && args[1] === '--no-commit' && args[2] === 'newer') {
         staged = true; return { stdout: '', stderr: '' };
@@ -309,10 +310,10 @@ describe('executeCodexFileRewindPlan', () => {
   it('aborts compensation and cleans its protect ref when the commit fails', async () => {
     const savepoint = await editedSavepoint();
     const result = await executeCodexFileRewindPlan(await plan(savepoint));
-    const failingGitExec = (args: readonly string[], cwd?: string) =>
+    const failingGitExec = (args: readonly string[], cwd?: string, opts?: Parameters<typeof gitExec>[2]) =>
       args.includes('commit')
         ? Promise.reject(new GitExecError({ args, exitCode: 1, stderr: 'commit failed', stdout: '' }))
-        : gitExec(args, cwd);
+        : gitExec(args, cwd, opts);
 
     await expect(compensateCodexFileRewindExecution(result, 'sess-1', { createRollbackId: () => 'rb-comp-fail', gitExec: failingGitExec })).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
 
@@ -322,6 +323,7 @@ describe('executeCodexFileRewindPlan', () => {
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it('isolates hostile filters and drivers during file rewind and fails closed on unsafe driver keys', async () => {
+    await commitFile('other.bin', 'tracked unrelated\n', 'add unrelated');
     const savepoint = await editedSavepoint();
     const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-filter-probe-'));
     try {
@@ -338,7 +340,7 @@ describe('executeCodexFileRewindPlan', () => {
 
       await fs.writeFile(
         await gitInternalPath('info/attributes'),
-        '*.txt filter=evil diff=evil merge=evil\n',
+        '*.bin filter=evil\n*.txt diff=evil merge=evil\n',
         'utf8',
       );
       await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath);
@@ -362,6 +364,22 @@ describe('executeCodexFileRewindPlan', () => {
       expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
       await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
 
+      const headBeforeAffectedFilter = await head();
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil diff=evil merge=evil\n',
+        'utf8',
+      );
+      await expect(
+        executeCodexFileRewindPlan(await plan(savepoint), {
+          createRollbackId: () => 'rb-rewind-filter-affected',
+        }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=evil') });
+      expect(await head()).toBe(headBeforeAffectedFilter);
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
+      expect(await refExists('refs/xdt/pre-rollback/rb-rewind-filter-affected')).toBe(false);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
       const headBeforeFailClosed = await head();
       await gitExec(['config', 'filter.evil=x.process', pwnCmd], repoPath);
       await expect(
@@ -374,6 +392,89 @@ describe('executeCodexFileRewindPlan', () => {
       expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
       expect(await refExists('refs/xdt/pre-rollback/rb-rewind-failclosed')).toBe(false);
       await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('aborts legacy file rewind before mutation when a clean stat-cached baseline only has an LFS pointer', async () => {
+    const asset = 'asset sample.bin';
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'b'.repeat(64)}\nsize 4096\n`;
+    await commitFile('.gitattributes', '*.bin -diff -text\n', 'attrs');
+    await commitFile(asset, pointer, 'lfs pointer baseline');
+    await writeFile(asset, 'edited asset bytes\n');
+    const savepoint = await snapshot();
+
+    const currentHead = await head();
+    const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+    await expect(
+      executeCodexFileRewindPlanWithThreadRollback(
+        await plan(savepoint as string),
+        'sess-1',
+        { commitThreadRollback },
+        { createRollbackId: () => 'rb-legacy-lfs' },
+      ),
+    ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('Git LFS') });
+
+    expect(await head()).toBe(currentHead);
+    expect(await fs.readFile(path.join(repoPath, asset), 'utf8')).toBe('edited asset bytes\n');
+    expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
+    expect(await refExists('refs/xdt/pre-rollback/rb-legacy-lfs')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('aborts legacy file rewind before mutation when a clean stat-cached file uses a non-LFS transforming clean/smudge filter', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-b64-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', 'filter.b64.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', 'filter.b64.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+
+      await commitFile('.gitattributes', '*.dat filter=b64\n', 'b64 attrs');
+      await commitFile('secret.dat', 'original secret payload\n', 'b64 baseline');
+      expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe(
+        `${Buffer.from('original secret payload\n').toString('base64')}\n`,
+      );
+      expect(await fs.readFile(path.join(repoPath, 'secret.dat'), 'utf8')).toBe('original secret payload\n');
+
+      await writeFile('secret.dat', 'edited secret\n');
+      const savepoint = await snapshot();
+      const currentHead = await head();
+      const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+      await expect(
+        executeCodexFileRewindPlanWithThreadRollback(
+          await plan(savepoint as string),
+          'sess-1',
+          { commitThreadRollback },
+          { createRollbackId: () => 'rb-legacy-b64' },
+        ),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=b64') });
+
+      expect(await head()).toBe(currentHead);
+      expect(await fs.readFile(path.join(repoPath, 'secret.dat'), 'utf8')).toBe('edited secret\n');
+      expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
+      expect(await refExists('refs/xdt/pre-rollback/rb-legacy-b64')).toBe(false);
+
+      const plainSavepoint = await editedSavepoint('plain edited\n');
+      const plainResult = await executeCodexFileRewindPlan(await plan(plainSavepoint), {
+        createRollbackId: () => 'rb-legacy-plain-sibling',
+      });
+      expect(plainResult?.rollbackCommit).toBeTruthy();
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('base\n');
+      expect(await fs.readFile(path.join(repoPath, 'secret.dat'), 'utf8')).toBe('edited secret\n');
     } finally {
       await fs.rm(probeDir, { recursive: true, force: true });
     }

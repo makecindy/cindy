@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
-import { GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { GitExecError } from '../worktree/gitExec';
 import { CodexFileRewindExecutionError } from './codexFileRewindExecutor';
 import type { CodexRewindPlan, CodexFileRestorePlan } from './codexFileRewindPlanner';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
@@ -18,6 +18,11 @@ import {
   type ShadowSavepointResult,
 } from './gitSnapshotService';
 import { isolatedGitExec } from './isolatedGitExec';
+import {
+  assertSafeMaterializedCheckout,
+  type SnapshotCheckoutCommitTarget,
+  type SnapshotCheckoutGitExec,
+} from './snapshotCheckoutSafety';
 import { resolveSnapshotGitPath } from './snapshotFileFilter';
 
 const log = createLogger('git-snapshot');
@@ -33,7 +38,7 @@ export interface CodexFileRestoreExecutionResult {
 }
 
 interface CodexFileRestoreExecutorDeps {
-  gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>;
+  gitExec: SnapshotCheckoutGitExec;
   createRollbackId: () => string;
   createShadowSavepoint: (
     repoPath: string,
@@ -298,47 +303,6 @@ interface WorktreeApplyResult {
   deleted: string[];
 }
 
-const GIT_LFS_POINTER_VERSIONS = [
-  'version https://git-lfs.github.com/spec/v1',
-  'version https://hawser.github.com/spec/v1',
-  'version https://git-media.io/v/2',
-];
-const GIT_LFS_POINTER_MAX_BYTES = 1024;
-const GIT_LFS_POINTER_FIELDS = /^(?:ext-[0-9]+-\S+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize [0-9]+\r?\n?$/;
-
-async function assertMaterializedRestoreBlobs(
-  repoRoot: string,
-  commit: string,
-  paths: readonly string[],
-  deps: CodexFileRestoreExecutorDeps,
-): Promise<void> {
-  for (const chunk of chunkPathspecArgs(paths.map((p) => `:(literal)${p}`))) {
-    let candidates: string;
-    try {
-      ({ stdout: candidates } = await deps.gitExec([
-        'grep', '--no-textconv', '--no-recurse-submodules', '--color=never', '-a', '-F', '-l', '-z',
-        ...GIT_LFS_POINTER_VERSIONS.flatMap((version) => ['-e', version]), commit, '--', ...chunk,
-      ], repoRoot));
-    } catch (err) {
-      if (err instanceof GitExecError && err.exitCode === 1) continue;
-      throw err;
-    }
-    for (const object of candidates.split('\0')) {
-      if (!object) continue;
-      const { stdout: size } = await deps.gitExec(['cat-file', '-s', object], repoRoot);
-      if (Number(size.trim()) > GIT_LFS_POINTER_MAX_BYTES) continue;
-      const { stdout: content } = await deps.gitExec(['cat-file', 'blob', object], repoRoot);
-      const lineEnd = content.indexOf('\n');
-      if (
-        GIT_LFS_POINTER_VERSIONS.includes(content.slice(0, lineEnd).replace(/\r$/, ''))
-        && GIT_LFS_POINTER_FIELDS.test(content.slice(lineEnd + 1))
-      ) {
-        throw fenceAbort(object.slice(commit.length + 1), '快照只包含 Git LFS 指针，缺少实际文件内容');
-      }
-    }
-  }
-}
-
 async function makeWorktreeMatchCommit(
   repoRoot: string,
   targetCommit: string,
@@ -377,10 +341,13 @@ async function makeWorktreeMatchCommit(
 
   if (toRestore.length === 0 && toDelete.length === 0) return { restored: [], deleted: [] };
 
-  await assertMaterializedRestoreBlobs(repoRoot, targetCommit, toRestore, deps);
+  const checkoutTargets: SnapshotCheckoutCommitTarget[] = [
+    { commit: targetCommit, paths: toRestore },
+  ];
   if (protection) {
-    await assertMaterializedRestoreBlobs(repoRoot, protection.preRollbackCommit, [...toRestore, ...toDelete], deps);
+    checkoutTargets.push({ commit: protection.preRollbackCommit, paths: [...toRestore, ...toDelete] });
   }
+  await assertSafeMaterializedCheckout(repoRoot, checkoutTargets, deps.gitExec);
 
   const repoReal = await fs.realpath(repoRoot);
   const affectedSet = new Set(paths);

@@ -189,6 +189,70 @@ describe('executeCodexFileRestorePlan', () => {
     REAL_GIT_TEST_TIMEOUT_MS,
   );
 
+  it('aborts file restore before mutation when a clean stat-cached file uses a non-LFS transforming clean/smudge filter', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-b64-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', 'filter.b64.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', 'filter.b64.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+
+      await writeFile('.gitattributes', '*.dat filter=b64\n');
+      await writeFile('secret.dat', 'original secret payload\n');
+      await writeFile('plain.txt', 'plain base\n');
+      await commitAll('baseline with b64 filter');
+
+      const storedBlob = await gitStdout(['show', 'HEAD:secret.dat']);
+      expect(storedBlob).toBe(`${Buffer.from('original secret payload\n').toString('base64')}\n`);
+      expect(await readFile('secret.dat')).toBe('original secret payload\n');
+      expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
+
+      const turnStart = await shadowSavepoint('turn-start');
+      await writeFile('secret.dat', 'edited secret\n');
+      await writeFile('plain.txt', 'plain edited\n');
+      const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage']);
+      const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+      await expect(executeCodexFileRestorePlanWithThreadRollback(
+        buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], currentHead),
+        SESSION,
+        { commitThreadRollback },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=b64') });
+
+      expect(await readFile('secret.dat')).toBe('edited secret\n');
+      expect(await readFile('plain.txt')).toBe('plain edited\n');
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage'])).toBe(indexBefore);
+
+      await writeFile('secret.dat', 'original secret payload\n');
+      const plainBaseline = await shadowSavepoint('turn-start');
+      await writeFile('plain.txt', 'plain turn 2\n');
+      const plainAfterEdit = await shadowSavepoint('after-edit', { baselineCommit: plainBaseline });
+      const plainResult = await executeCodexFileRestorePlan(
+        buildPlan([{ commit: plainAfterEdit, baselineCommit: plainBaseline }], await head()),
+        { createRollbackId: () => 'rb-plain-sibling' },
+      );
+      expect(plainResult?.restoredFiles).toEqual(['plain.txt']);
+      expect(await readFile('plain.txt')).toBe('plain edited\n');
+      expect(await readFile('secret.dat')).toBe('original secret payload\n');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('restores edits, deletes turn-created files, recreates missing baseline files and keeps unrelated dirty state', async () => {
     const { turnStart, afterEdit, plan } = await seedTurnFixture();
     const headBefore = await head();
@@ -491,6 +555,7 @@ describe('executeCodexFileRestorePlan', () => {
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it('isolates hostile smudge/process filters and diff drivers during file restore and compensation', async () => {
+    await writeFile('other.bin', 'tracked unrelated\n');
     const { plan } = await seedTurnFixture();
     const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-filter-probe-'));
     try {
@@ -507,7 +572,7 @@ describe('executeCodexFileRestorePlan', () => {
 
       await fs.writeFile(
         await gitInternalPath('info/attributes'),
-        '*.txt filter=evil diff=evil\n',
+        '*.bin filter=evil\n*.txt diff=evil\n',
         'utf8',
       );
       await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath);
@@ -518,11 +583,10 @@ describe('executeCodexFileRestorePlan', () => {
       await gitExec(['config', 'diff.external', pwnCmd], repoPath);
 
       await expect(
-        gitExec(['restore', `--source=${plan.baselineCommit}`, '--worktree', '--', 'app.txt'], repoPath),
+        gitExec(['restore', `--source=${plan.baselineCommit}`, '--worktree', '--', 'other.bin'], repoPath),
       ).rejects.toThrow();
       expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
       await fs.rm(pwnMarker, { force: true });
-      await writeFile('app.txt', 'edited\n');
 
       const result = await executeCodexFileRestorePlan(plan, {
         createRollbackId: () => 'rb-filter-isolated',
@@ -541,6 +605,18 @@ describe('executeCodexFileRestorePlan', () => {
       expect(await readFile('app.txt')).toBe('edited\n');
       expect(await readFile('nested/new.txt')).toBe('created\n');
       await expect(readFile('gone.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil diff=evil\n',
+        'utf8',
+      );
+      await expect(
+        executeCodexFileRestorePlan(plan, { createRollbackId: () => 'rb-filter-affected' }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=evil') });
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('nested/new.txt')).toBe('created\n');
       await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await fs.rm(probeDir, { recursive: true, force: true });
