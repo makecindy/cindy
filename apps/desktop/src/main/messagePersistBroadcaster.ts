@@ -6,7 +6,7 @@ import {
   type ProcessMediaRef,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import { findLatestCompletionWakeInCurrentRound, readTaskResultsForReply } from './botTaskReplyResults.js';
+import { findLatestCompletionWakeInCurrentRound, findLateCompletionWakes, readTaskResultsForReply } from './botTaskReplyResults.js';
 import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
 import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 
@@ -603,6 +603,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           turnCompleted: completed,
         });
         if (!patched) return false;
+        if (completed && taskResultInputIds !== undefined) {
+          const lateWakes = await findLateCompletionWakes(sessionId, clientId, taskResultInputIds).catch(() => []);
+          for (const wakeId of lateWakes) {
+            const closed = await patchMessageAgentMetaWithResult(sessionId, wakeId, {
+              botCompletionRoundEnded: true,
+            });
+            if (closed) await broadcastMessageAgentMetaUpdate(sessionId, wakeId, ownerScope);
+          }
+        }
         return broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
       },
     );

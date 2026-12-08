@@ -2,10 +2,12 @@ import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js'
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
 import { createHash } from 'node:crypto';
 const dbQuery = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => [] as { clientId: string }[]));
+const dbQueryOne = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => undefined as
+  { createdAt: number; rowid: number } | undefined));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
-vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {}, query: dbQuery })) }));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {}, query: dbQuery, queryOne: dbQueryOne })) }));
 import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
 import type { Message } from '../../renderer/lib/ccAgent.types';
 const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
@@ -28,6 +30,7 @@ vi.mock('../botTaskReplyResults.js', async (importOriginal) => {
       (sessionId: string, db: Parameters<typeof actual.findLatestCompletionWakeInCurrentRound>[1]) =>
         actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
     ),
+    findLateCompletionWakes: vi.fn(actual.findLateCompletionWakes),
   };
 });
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
@@ -4130,6 +4133,31 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
       SESSION,
       'assistant-final',
       expect.objectContaining({ ownerStamp: undefined }),
+    );
+  });
+
+  it('正文之后才到达的完成唤醒盖轮次边界印记', async () => {
+    dbQueryOne.mockResolvedValueOnce({ createdAt: 100, rowid: 5 });
+    dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:late' }]);
+    await markAssistantTurnCompleted(SESSION, 'assistant-row', undefined, ['bot-delegation-completion:late']);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:late', {
+      botCompletionRoundEnded: true,
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:late',
+      expect.objectContaining({ ownerStamp: undefined }),
+    );
+  });
+
+  it('正文之前到达的完成唤醒不盖轮次边界印记', async () => {
+    dbQueryOne.mockResolvedValueOnce({ createdAt: 100, rowid: 5 });
+    dbQuery.mockResolvedValueOnce([]);
+    await markAssistantTurnCompleted(SESSION, 'assistant-row', undefined, ['bot-delegation-completion:early']);
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:early',
+      expect.anything(),
     );
   });
 

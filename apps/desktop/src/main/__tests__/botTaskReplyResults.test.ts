@@ -6,7 +6,7 @@ const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
-import { findLatestCompletionWakeInCurrentRound, readTaskResultsForReply } from '../botTaskReplyResults';
+import { findLatestCompletionWakeInCurrentRound, findLateCompletionWakes, readTaskResultsForReply } from '../botTaskReplyResults';
 import type { DbClient } from '../localDb/client/DbClient';
 import { BOT_DELEGATION_CLIENT_ID as ids, type BotCollaborationMeta } from '../../shared/botCollaboration';
 let sqlite: Database.Database;
@@ -126,6 +126,27 @@ it.each([-1, 0])('does not mistake a delayed flush for post-input text (time off
   row('final', 'assistant', 'Buffered pre-steer answer');
   sqlite.prepare('UPDATE messages SET created_at=? WHERE client_id=?').run(inputTime + offset, 'final');
   expect(await bind()).toEqual([]);
+});
+
+it('reports the completion wake that arrived after the sealed reply', async () => {
+  receipt('early');
+  row('final', 'assistant', 'Answer to the earlier result');
+  receipt('late');
+  expect(await findLateCompletionWakes('chat', 'final',
+    [ids.completionRun('early', 1), ids.completionRun('late', 1)], db)).toEqual([ids.completionRun('late', 1)]);
+});
+
+it('keeps a wake closed by an earlier seal out of the next idle completion', async () => {
+  receipt('early');
+  row('sealed', 'assistant', 'Answer to the earlier result', { turnCompleted: true });
+  receipt('late');
+  const late = await findLateCompletionWakes('chat', 'sealed', [ids.completionRun('late', 1)], db);
+  expect(late).toEqual([ids.completionRun('late', 1)]);
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionRoundEnded: true }), ids.completionRun('late', 1));
+  receipt('new');
+  row('next', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'next', [], db)).toEqual([card('new')]);
 });
 
 it('recovers the completion input from durable rows when the teammate was idle', async () => {

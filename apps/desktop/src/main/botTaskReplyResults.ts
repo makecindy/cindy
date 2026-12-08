@@ -88,6 +88,29 @@ export async function findLatestCompletionWakeInCurrentRound(
   `, [sessionId, now, sessionId, now]);
   return rows.map(row => row.clientId);
 }
+
+export async function findLateCompletionWakes(
+  sessionId: string,
+  replyClientId: string,
+  inputClientIds: readonly string[],
+  db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
+): Promise<string[]> {
+  const consumed = [...new Set(inputClientIds)].filter(id => taskResultClientIdForInput(id) !== null);
+  if (!consumed.length) return [];
+  const reply = await db.queryOne<{ createdAt: number; rowid: number }>(`
+    SELECT created_at AS createdAt, rowid FROM messages
+    WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND rewind_at IS NULL
+  `, [sessionId, replyClientId]);
+  if (!reply) return [];
+  const rows = await db.query<{ clientId: string }>(`
+    SELECT client_id AS clientId FROM messages
+    WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
+      AND client_id IN (${consumed.map(() => '?').join(',')})
+      AND (created_at > ? OR (created_at = ? AND rowid >= ?))
+  `, [sessionId, ...consumed, reply.createdAt, reply.createdAt, reply.rowid]);
+  return rows.map(row => row.clientId);
+}
+
 export async function readTaskResultsForReply(
   sessionId: string, replyClientId: string, inputClientIds: readonly string[],
   db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
