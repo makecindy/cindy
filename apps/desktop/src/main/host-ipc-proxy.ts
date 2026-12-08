@@ -536,7 +536,9 @@ export function registerHostIpcProxies(input: {
     return document;
   }
   for (const entry of entries) {
-    if (typeof input.admit[entry.sender] !== 'function') throw new Error(`No sender admission for ${entry.sender}`);
+    if (!Object.prototype.hasOwnProperty.call(input.admit, entry.sender) || typeof input.admit[entry.sender] !== 'function') {
+      throw new Error(`No sender admission for ${entry.sender}`);
+    }
     if (entry.ipcKind === 'event' && typeof input.ipcMain.on !== 'function') {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }

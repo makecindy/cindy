@@ -19443,6 +19443,17 @@
         "needsAction": "待確認",
         "error": "出錯",
         "idle": "閒置"
+      },
+      "replyAccess": {
+        "offSent": "訊息已送出，但這台電腦沒有允許同帳號裝置控制本機，對方的回覆傳不回來。",
+        "offNotSent": "訊息沒有送出：對方電腦的版本較舊，需要這台電腦先允許同帳號裝置控制本機。",
+        "revokedSent": "訊息已送出，但你撤銷過對方電腦對本機的控制，對方的回覆傳不回來。",
+        "revokedNotSent": "訊息沒有送出：對方電腦的版本較舊，需要先恢復它對本機的控制。",
+        "allow": "允許控制本機",
+        "restore": "恢復控制",
+        "grantedSent": "已允許，對方之後的回覆可以傳回來。",
+        "grantedNotSent": "已允許，可以讓目前的任務再傳一次。",
+        "failed": "無法修改設定，請稍後再試。"
       }
     },
     "botTaskLetter": {
@@ -23585,10 +23596,10 @@
         "dirUnavailable": "{{device}} 上的目錄暫時無法存取。請檢查連線或網路磁碟後重試。Worker 沒有建立。"
       },
       "memberLabel": "成員",
-      "temporaryWorker": "臨時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用該夥伴的模型設定、記憶、技能與能力。",
       "enableBotCollabTitle": "由 {{name}} 發起協同",
-      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或臨時 Worker 加入。",
+      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "這次協同要做什麼",
       "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",

@@ -19443,6 +19443,17 @@
         "needsAction": "候君示下",
         "error": "有误",
         "idle": "闲"
+      },
+      "replyAccess": {
+        "offSent": "书已发，然此机未许同名籍设备控之，彼之回书不得返。",
+        "offNotSent": "书未发：彼机版本旧，须此机先许同名籍设备控之。",
+        "revokedSent": "书已发，然汝尝撤彼机控此机之权，彼之回书不得返。",
+        "revokedNotSent": "书未发：彼机版本旧，须先复其控此机之权。",
+        "allow": "许控此机",
+        "restore": "复其控权",
+        "grantedSent": "已许，彼后之回书可返矣。",
+        "grantedNotSent": "已许，可令此差事再发之。",
+        "failed": "设置未改，稍后再试。"
       }
     },
     "botTaskLetter": {
@@ -23585,10 +23596,10 @@
         "dirUnavailable": "{{device}} 上之目录暂不可达。请察相通或网络磁盘后再试。Worker 未立。"
       },
       "memberLabel": "与事者",
-      "temporaryWorker": "临时 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
-      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或 Worker 与事。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "此番协同所谋何事",
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
