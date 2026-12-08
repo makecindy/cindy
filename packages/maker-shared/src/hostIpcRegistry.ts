@@ -15,8 +15,9 @@ import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
-import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
+import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
+import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -192,6 +193,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'im-bindings': IM_BINDINGS_IPC,
+  'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,

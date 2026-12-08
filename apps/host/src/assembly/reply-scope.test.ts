@@ -149,6 +149,10 @@ const REQUIRED_REPLY_CHANNELS = {
     'binding:resolve-session',
     'binding:revoke',
   ],
+  'local-db-records': [
+    'local-db:messages:updateAgentMeta',
+    'local-db:recent-workdirs:remove',
+  ],
   'maker-auxiliary-models': [
     'maker:auxiliary-model-health:dismiss',
     'maker:auxiliary-model-health:get',
