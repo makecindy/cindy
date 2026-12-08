@@ -20,7 +20,9 @@ import type {
   TurnPermissionPolicy,
 } from '@cindy/maker-core';
 import { DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
+import { DeviceLinkError } from '@cindy/device-link';
 import { setMainLocale } from '../../../i18n.desktop';
+import { remoteAgentLinkError } from '../../../remote-agent/controller/runClient';
 import { desktopDiscordAdapterPorts } from '../../discord/adapter.desktop';
 import { buildDiscordAdapterCore } from '../../discord/adapterCore';
 import { createTelegramGuestTurnPermissionPolicy } from '../../telegram/permissionPolicy';
@@ -7802,8 +7804,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       });
       mocks.readRemoteProviderRoute.mockResolvedValue({ provider: { id: 'anthropic', name: 'Anthropic' } });
       try {
-      const offlineErr = new Error(
-        '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1',
+      const offlineErr = remoteAgentLinkError(
+        new DeviceLinkError('DEVICE_OFFLINE', 'target device offline'),
+        '2c64537c',
       );
       const baseOfflineRow: ImSessionRow = {
         id: 'sess-im-offline-pinned',

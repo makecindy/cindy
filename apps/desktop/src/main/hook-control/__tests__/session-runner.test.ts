@@ -13,8 +13,10 @@ import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
+import { DeviceLinkError } from '@cindy/device-link';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
+import { remoteAgentLinkError } from '../../remote-agent/controller/runClient';
 
 const h = vi.hoisted(() => {
   const calls: string[] = [];
@@ -6674,7 +6676,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
       deviceLabel: 'Cindy’s Mac mini',
     });
     fakeMaker.createSession.mockRejectedValueOnce(
-      new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1'),
+      remoteAgentLinkError(new DeviceLinkError('DEVICE_OFFLINE', 'target device offline'), '2c64537c'),
     );
 
     const runner = createMakerHookSessionRunner({ log });
@@ -6772,7 +6774,9 @@ describe('official hook external-IM cindy-ui degradation', () => {
     } as never);
     const localSession = makeManualSession('sess-offline-switch');
     fakeMaker.createSession
-      .mockRejectedValueOnce(new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline'))
+      .mockRejectedValueOnce(
+        remoteAgentLinkError(new DeviceLinkError('DEVICE_OFFLINE', 'target device offline'), 'peer-mac-mini'),
+      )
       .mockResolvedValueOnce(localSession);
 
     const runner = createMakerHookSessionRunner({ log });

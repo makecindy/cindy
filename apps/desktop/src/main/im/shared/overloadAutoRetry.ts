@@ -355,6 +355,8 @@ const PRE_DISPATCH_NON_FALLBACK_ERROR_NAMES = new Set([
 
 const PRE_DISPATCH_STARTUP_FAILURE_CODES = new Set(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']);
 
+const PRE_DISPATCH_REMOTE_OFFLINE_CODES = new Set(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE']);
+
 const PRE_DISPATCH_ACCOUNT_SWITCH_CODES = new Set([
   'SUBSCRIPTION_ACCOUNT_LIMITED',
   'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
@@ -364,11 +366,35 @@ const PRE_DISPATCH_ACCOUNT_SWITCH_CODES = new Set([
   'SUBSCRIPTION_ACCOUNTS_FULL',
 ]);
 
+function hasInFlightErrorMarker(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth += 1) {
+    if ((current as { inFlight?: unknown }).inFlight === true) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+function isPreDispatchRemoteOfflineError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; message?: unknown };
+  if (typeof rec.code !== 'string' || !PRE_DISPATCH_REMOTE_OFFLINE_CODES.has(rec.code)) return false;
+  if (hasInFlightErrorMarker(err)) return false;
+  const message = typeof rec.message === 'string' ? rec.message : '';
+  return parseAgentErrorCode(message)?.code === 'REMOTE_AGENT_OFFLINE';
+}
+
 function isLocalControlPreDispatchError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
+  if (hasInFlightErrorMarker(err)) return true;
   const rec = err as { code?: unknown; name?: unknown };
   if (typeof rec.name === 'string' && PRE_DISPATCH_NON_FALLBACK_ERROR_NAMES.has(rec.name)) return true;
-  if (typeof rec.code === 'string' && rec.code.length > 0 && !PRE_DISPATCH_STARTUP_FAILURE_CODES.has(rec.code)) {
+  if (
+    typeof rec.code === 'string' &&
+    rec.code.length > 0 &&
+    !PRE_DISPATCH_STARTUP_FAILURE_CODES.has(rec.code) &&
+    !isPreDispatchRemoteOfflineError(err)
+  ) {
     return true;
   }
   return false;

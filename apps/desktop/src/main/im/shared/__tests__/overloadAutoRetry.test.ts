@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { createIpcError } from '../../../../shared/ipc-errors';
 import { setMainLocale } from '../../../i18n.desktop';
+import { remoteAgentLinkError } from '../../../remote-agent/controller/runClient';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
   CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
@@ -633,6 +636,80 @@ describe('createChannelModelGroupOverloadFallback', () => {
       'bot-offline', 1, expect.any(Number), true, expect.any(Function),
       expect.objectContaining({ locationUnavailable: true, botOnly: true }), 'fallback', undefined,
     );
+  });
+
+  it('allows only confirmed pre-dispatch remote offline errors with .code and blocks broad/unconfirmed/control codes', () => {
+    const unsentDeviceOffline = new DeviceLinkError('DEVICE_OFFLINE', 'target device offline');
+    unsentDeviceOffline.inFlight = false;
+    const allowedErrors = [
+      remoteAgentLinkError(new DeviceLinkError('DEVICE_OFFLINE', 'target device offline'), 'peer-mac-mini'),
+      remoteAgentLinkError(unsentDeviceOffline, 'peer-mac-mini'),
+      remoteAgentLinkError({ code: 'DEVICE_LINK_DEVICE_OFFLINE', message: 'target device offline' }, 'peer-mac-mini'),
+    ];
+    for (const errorData of allowedErrors) {
+      expect(isPreDispatchFallbackCandidateError(errorData)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        errorData,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+        fromStartupFailure: true,
+      })).toMatchObject({
+        action: 'switch-model-group',
+        accountUnavailable: true,
+        locationUnavailable: true,
+        cause: 'unavailable',
+      });
+      expect(decideChannelFallbackRecovery({
+        errorData,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        fromStartupFailure: true,
+      })).toEqual({ action: 'stop' });
+    }
+
+    const blockedErrors = [
+      createIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'target device offline'),
+      remoteAgentLinkError({ code: 'IPC_ERROR', message: '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline' }, 'peer-mac-mini'),
+      remoteAgentLinkError({ code: 'IPC_ERROR', message: '[REMOTE_AGENT_SHARE_PAUSED] share paused' }, 'peer-mac-mini'),
+      remoteAgentLinkError(new DeviceLinkError('ACCESS_REVOKED', 'revoked'), 'peer-mac-mini'),
+      remoteAgentLinkError(new DeviceLinkError('REMOTE_DISABLED', 'disabled'), 'peer-mac-mini'),
+      remoteAgentLinkError(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), 'peer-mac-mini'),
+      remoteAgentLinkError({ code: 'DEVICE_UNRESPONSIVE', message: 'unresponsive' }, 'peer-mac-mini'),
+      remoteAgentLinkError({ code: 'UNKNOWN_REMOTE_CODE', message: 'unknown' }, 'peer-mac-mini'),
+      Object.assign(new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline'), { code: 'DEVICE_OFFLINE', inFlight: true }),
+      Object.assign(new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline'), {
+        code: 'DEVICE_OFFLINE',
+        cause: Object.assign(new DeviceLinkError('DEVICE_OFFLINE', 'session DEVICE_OFFLINE'), { inFlight: true }),
+      }),
+      Object.assign(new Error('LAZY_CREATE_FAILED: [REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline'), {
+        code: 'LAZY_CREATE_FAILED',
+        cause: Object.assign(new DeviceLinkError('DEVICE_OFFLINE', 'session DEVICE_OFFLINE'), { inFlight: true }),
+      }),
+      Object.assign(new Error('Device offline: emulator-5554'), { code: 'DEVICE_OFFLINE' }),
+      Object.assign(new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time'), { code: 'DEVICE_OFFLINE' }),
+      Object.assign(new Error('unconfirmed dispatch'), { code: 'TURN_DISPATCH_UNCONFIRMED', name: 'TurnDispatchUnconfirmedError' }),
+      Object.assign(new Error('pending'), { code: 'HARNESS_SWITCH_NOT_READY' }),
+    ];
+    for (const errorData of blockedErrors) {
+      expect(isPreDispatchFallbackCandidateError(errorData)).toBe(false);
+      expect(decideChannelFallbackRecovery({
+        errorData,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+        botFallback: true,
+        fromStartupFailure: true,
+      })).toEqual({ action: 'stop' });
+    }
   });
 
   it.each([
