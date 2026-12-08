@@ -639,8 +639,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Promise<void> {
     if (!sessionId || inputClientIds === undefined) return Promise.resolve();
     const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
+    const snapshotEmpty = inputClientIds.length === 0;
     return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
-      const targets = consumed.length ? consumed : await findLatestCompletionWakeInCurrentRound(sessionId, getDbClient());
+      const targets = consumed.length
+        ? consumed
+        : snapshotEmpty
+          ? await findLatestCompletionWakeInCurrentRound(sessionId, getDbClient())
+          : [];
       if (targets.length) {
         recordBotCompletionWakeSnapshot({
           sessionId,

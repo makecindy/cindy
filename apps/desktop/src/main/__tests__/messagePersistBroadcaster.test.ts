@@ -4202,6 +4202,12 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     });
   });
 
+  it('快照只有普通输入时不给别的完成唤醒盖轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, ['human']);
+    expect(dbQuery).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
   it('回退查找按当前轮收敛，当前轮没有完成唤醒就不盖印记', async () => {
     dbQuery.mockResolvedValueOnce([]);
     await markCompletionWakeRoundEnded(SESSION, []);
