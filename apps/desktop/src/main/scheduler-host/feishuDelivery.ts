@@ -87,7 +87,7 @@ export async function localFeishuDeliveryStatus(schedule: Schedule, registerRepl
     if (!channel) return unavailable;
     channel.assertCurrent();
     const grant = grantForTarget(schedule);
-    if (grant?.fingerprint !== deliveryFingerprint(schedule, channel.route, channel.bindingGeneration)) return unavailable;
+    if (grant?.fingerprint !== deliveryFingerprint(schedule, channel.route, channel.bindingGeneration)) return null;
     registerReplyCheck?.(() => {
       account.check();
       channel.assertCurrent();

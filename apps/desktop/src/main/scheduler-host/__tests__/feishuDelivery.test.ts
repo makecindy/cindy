@@ -67,7 +67,7 @@ const begin = async () => (await beginScheduledFeishuDelivery(schedule, runId, n
 
 it('reads local Feishu status without issuing a token, updating the grant or delivering', async () => {
   expect(await localFeishuDeliveryStatus({ ...schedule, targetSessionId: undefined })).toBeNull();
-  expect(await localFeishuDeliveryStatus(schedule)).toEqual({ state: 'unavailable' });
+  expect(await localFeishuDeliveryStatus(schedule)).toBeNull();
   expect(await fs.readdir(dir)).toEqual([]);
   await authorizeSavedSchedule(schedule, 'desktop');
   const file = path.join(dir, 'scheduled-feishu-grants.json');
@@ -77,7 +77,7 @@ it('reads local Feishu status without issuing a token, updating the grant or del
   expect(canReply?.()).toBe(true);
   generation++;
   expect(canReply).toThrow('CARD_ROUTE_CHANGED');
-  expect(await localFeishuDeliveryStatus(schedule)).toEqual({ state: 'unavailable' });
+  expect(await localFeishuDeliveryStatus(schedule)).toBeNull();
   expect((await fs.stat(file, { bigint: true })).ctimeNs).toBe(before.ctimeNs);
   generation--;
   await fs.unlink(file);

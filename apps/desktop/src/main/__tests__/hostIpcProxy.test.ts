@@ -587,6 +587,8 @@ describe('client-mode registration', () => {
       await expect(handler(event('trusted'), 'plan', token)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     }
     expect(fetch).not.toHaveBeenCalled();
+    await expect(handler(event('trusted'), 'plan', undefined, 'extra')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(fetch).not.toHaveBeenCalled();
     expect(JSON.stringify(logs)).not.toContain('fixture-confirmation-secret');
     host.replies.push(() => ({ status: 200, body: { ok: true, result: { state: 'unavailable' } } }));
     await expect(handler(event('trusted'), 'plan', undefined)).resolves.toEqual({ state: 'unavailable' });
