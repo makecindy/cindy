@@ -96,6 +96,16 @@ describe('listHostedPluginEngineSkills', () => {
       path.join(shadow, '.agents', 'skills', 'node_modules', 'ignored-pkg', 'SKILL.md'),
       '---\nname: ignored-pkg\n---\n',
     );
+    await mkdir(path.join(shadow, '.agents', 'skills', 'build'), { recursive: true });
+    await writeFile(
+      path.join(shadow, '.agents', 'skills', 'build', 'SKILL.md'),
+      '---\nname: build\ndescription: Repo build skill shadowed by managed.\n---\n',
+    );
+    await mkdir(path.join(shadow, '.agents', 'skills', 'cindy-plugin-build-def67890'), { recursive: true });
+    await writeFile(
+      path.join(shadow, '.agents', 'skills', 'cindy-plugin-build-def67890', 'SKILL.md'),
+      '---\nname: build\ndescription: Managed build skill.\n---\n',
+    );
     await mkdir(path.join(shadow, '.agents', 'skills', 'cindy-pr-abc12345'), { recursive: true });
     await writeFile(
       path.join(shadow, '.agents', 'skills', 'cindy-pr-abc12345', 'SKILL.md'),
@@ -134,10 +144,20 @@ describe('listHostedPluginEngineSkills', () => {
     );
 
     const skills = await listHostedPluginEngineSkills(shadow, {
-      managedSkillDirs: ['.agents/skills/cindy-pr-abc12345'],
+      managedSkillDirs: [
+        '.agents/skills/cindy-plugin-build-def67890',
+        '.agents/skills/cindy-pr-abc12345',
+      ],
     });
 
-    expect(skills.slice(0, 4)).toEqual([
+    expect(skills.slice(0, 5)).toEqual([
+      {
+        name: 'build',
+        description: 'Managed build skill.',
+        path: path.join(shadow, '.agents', 'skills', 'cindy-plugin-build-def67890', 'SKILL.md'),
+        scope: 'user',
+        managed: true,
+      },
       {
         name: 'pr',
         description: 'Carry a GitHub PR.',
@@ -164,13 +184,13 @@ describe('listHostedPluginEngineSkills', () => {
         scope: 'repo',
       },
     ]);
-    expect(skills).toHaveLength(5);
-    expect(skills[4]).toMatchObject({
+    expect(skills).toHaveLength(6);
+    expect(skills[5]).toMatchObject({
       name: 'lower-case',
       description: 'Lowercase entrypoint',
       scope: 'repo',
     });
-    expect(skills[4]!.path?.toLowerCase()).toBe(
+    expect(skills[5]!.path?.toLowerCase()).toBe(
       path.join(shadow, '.codex', 'skills', 'lower-case', 'skill.md').toLowerCase(),
     );
   });

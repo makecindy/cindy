@@ -83,8 +83,8 @@ export async function listHostedPluginEngineSkills(
   }
 
   const managedSet = new Set((options?.managedSkillDirs ?? []).map(normalizeRelativeDir).filter(Boolean));
-  const skills: PluginEngineBriefingSkill[] = [];
-  const seenNames = new Set<string>();
+  const managedSkills: PluginEngineBriefingSkill[] = [];
+  const customSkills: PluginEngineBriefingSkill[] = [];
   let scanned = 0;
 
   const pushSkill = (
@@ -99,9 +99,9 @@ export async function listHostedPluginEngineSkills(
     const managed = managedSet.has(normalizeRelativeDir(relEntryDir));
     const name = managed && fmName ? fmName : fallbackName;
     const key = name.toLowerCase();
-    if (!key || key === EXCLUDED_HOSTED_SKILL_NAME || seenNames.has(key)) return;
-    seenNames.add(key);
-    skills.push({
+    if (!key || key === EXCLUDED_HOSTED_SKILL_NAME) return;
+    const target = managed ? managedSkills : customSkills;
+    target.push({
       name,
       ...(parsed.description ? { description: parsed.description } : {}),
       path: loaded.mdPath,
@@ -175,5 +175,13 @@ export async function listHostedPluginEngineSkills(
     }
   }
 
+  const seenNames = new Set<string>();
+  const skills: PluginEngineBriefingSkill[] = [];
+  for (const skill of [...managedSkills, ...customSkills]) {
+    const key = skill.name.toLowerCase();
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
+    skills.push(skill);
+  }
   return skills;
 }
