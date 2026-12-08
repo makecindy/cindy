@@ -13422,7 +13422,8 @@
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Datei konnte nicht geöffnet werden"
+      "openFailed": "Datei konnte nicht geöffnet werden",
+      "tabTitle": "Überblick"
     },
     "remoteSettings": {
       "empty": "Hier ist noch nichts.",
@@ -14716,6 +14717,7 @@
       "unavailableHint": "Auf diesem Computer oder Ausführungsziel nicht verfügbar. Richte zuerst die Verbindung oder den Systemzugriff ein.",
       "notOnThisComputer": "Auf diesem Computer nicht verfügbar",
       "empty_toolset": "Auf diesem Ausführungsziel sind keine integrierten Tools verfügbar.",
+      "mcpLoadFailed": "Die MCP-Serverliste konnte nicht geladen werden.",
       "empty_mcp": "Es wurden keine eigenen MCP-Server hinzugefügt.",
       "empty_skill": "Keine Skills zur Auswahl verfügbar.",
       "inputHandoff": {
@@ -15295,7 +15297,8 @@
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
         "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
-        "manageByok": "Eigener API-Schlüssel"
+        "manageByok": "Eigener API-Schlüssel",
+        "repeatAfterReconnect": "Verbindung wiederhergestellt. Sag das eben Gesagte noch einmal."
       },
       "openConversation": "Gespräch öffnen",
       "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
@@ -15489,6 +15492,55 @@
       "aria": "Auswahl des Hintergrundbilds für den Freund",
       "followApp": "Wie App",
       "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Benötigt dich",
+      "inProgress": "In Arbeit",
+      "openInMain": "In Hauptansicht öffnen",
+      "prevTask": "Vorherige Aufgabe",
+      "nextTask": "Nächste Aufgabe",
+      "summaryNeedsYou_one": "{{count}} benötigt dich",
+      "summaryNeedsYou_other": "{{count}} benötigen dich",
+      "summaryInProgress_one": "{{count}} in Arbeit",
+      "summaryInProgress_other": "{{count}} in Arbeit",
+      "summaryTotal_one": "{{count}} aktuelle Aufgabe",
+      "summaryTotal_other": "{{count}} aktuelle Aufgaben",
+      "summaryIdle": "Keine aktiven Aufgaben",
+      "emptyTitle": "Noch keine Aufgaben",
+      "emptyHint": "Aufgaben dieses Partners erscheinen hier, damit du Fortschritt verfolgen oder direkt antworten kannst.",
+      "showMoreCount_one": "{{count}} weitere anzeigen",
+      "showMoreCount_other": "{{count}} weitere anzeigen",
+      "nestedCount_one": "{{count}} Aufgabe",
+      "nestedCount_other": "{{count}} Aufgaben",
+      "viewAllTasks_one": "Alle {{count}} anzeigen",
+      "viewAllTasks_other": "Alle {{count}} anzeigen",
+      "collapseNested": "Partneraufgaben einklappen",
+      "separateWindowNotice": "Öffne diese Aufgabe im Hauptfenster für Live-Fortschritt.",
+      "addAutomation": "Neu",
+      "noAutomations": "Noch keine Automatisierungen",
+      "channelsSubtitle": "Verbundene Messaging-Plattformen für {{name}}",
+      "manage": "Verwalten",
+      "channelsEmptyTitle": "Keine Messaging-Plattformen verbunden",
+      "channelsEmptyHint": "Verbinde Feishu, WeChat, Telegram oder Discord für externe Chats.",
+      "connectChannel": "Verbinden",
+      "memorySubtitle": "Gemerkte Präferenzen und Kontext von {{name}}",
+      "memorySearchPlaceholder": "Erinnerungen durchsuchen…",
+      "memoryEmptyTitle": "Noch keine Erinnerungen",
+      "memoryEmptyHint": "Regeln und Kontext aus Gesprächen erscheinen hier.",
+      "outputsEmptyTitle": "Noch keine Ausgaben",
+      "outputsEmptyHint": "Verknüpfte Pull Requests und erzeugte Dateien erscheinen hier.",
+      "viewAllShort": "Alle",
+      "prevShort": "Zurück",
+      "nextShort": "Weiter",
+      "homeChat": "Hauptchat",
+      "homeChatWithPartner": "{{name}} Hauptchat",
+      "done": "Abgeschlossen",
+      "planned": "Geplant",
+      "summaryDone_one": "{{count}} abgeschlossen",
+      "summaryDone_other": "{{count}} abgeschlossen",
+      "metaSource": "Quelle",
+      "metaWorkspace": "Arbeitsbereich",
+      "metaGoal": "Ziel"
     }
   },
   "common": {
@@ -20026,10 +20078,11 @@
         "expand": "Dieses Gerät ausklappen"
       },
       "deviceView": {
-        "label": "Listenansicht",
-        "list": "Eine Liste",
         "devices": "Nach Gerät",
-        "moreDevices": "Weitere Geräte"
+        "moreDevices": "Weitere Geräte",
+        "deviceBar": "Geräteleiste",
+        "barShown": "Einblenden",
+        "barHidden": "Ausblenden"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",

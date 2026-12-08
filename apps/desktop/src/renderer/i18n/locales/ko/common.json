@@ -13353,7 +13353,8 @@
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "파일을 열지 못했습니다"
+      "openFailed": "파일을 열지 못했습니다",
+      "tabTitle": "근황"
     },
     "remoteSettings": {
       "empty": "아직 항목이 없습니다.",
@@ -14647,6 +14648,7 @@
       "unavailableHint": "이 컴퓨터 또는 실행 환경에서 사용할 수 없습니다. 연결이나 시스템 권한을 먼저 설정하세요.",
       "notOnThisComputer": "이 컴퓨터에서는 사용할 수 없습니다",
       "empty_toolset": "이 실행 환경에 사용 가능한 내장 도구가 없습니다.",
+      "mcpLoadFailed": "MCP 서버 목록을 불러올 수 없습니다.",
       "empty_mcp": "사용자 지정 MCP 서버가 아직 추가되지 않았습니다.",
       "empty_skill": "선택할 수 있는 스킬이 없습니다.",
       "inputHandoff": {
@@ -15225,7 +15227,8 @@
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
         "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
-        "manageByok": "자체 API 키"
+        "manageByok": "자체 API 키",
+        "repeatAfterReconnect": "연결이 복구되었습니다. 방금 말씀을 이어서 보내지 못했으니 다시 말씀해 주세요."
       },
       "openConversation": "대화 열기",
       "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
@@ -15419,6 +15422,48 @@
       "aria": "동반자 배경화면 선택",
       "followApp": "앱 따르기",
       "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "확인 필요",
+      "inProgress": "진행 중",
+      "openInMain": "메인 화면에서 열기",
+      "prevTask": "이전 작업",
+      "nextTask": "다음 작업",
+      "summaryNeedsYou_other": "확인 필요 {{count}}건",
+      "summaryInProgress_other": "진행 중 {{count}}건",
+      "summaryTotal_other": "최근 작업 {{count}}건",
+      "summaryIdle": "진행 중인 작업 없음",
+      "emptyTitle": "연결된 작업이 없습니다",
+      "emptyHint": "대화에서 맡긴 작업이 여기에 모여, 채팅을 떠나지 않고 진행 상황을 보거나 답장할 수 있습니다.",
+      "showMoreCount_other": "{{count}}개 더 보기",
+      "nestedCount_other": "작업 {{count}}개",
+      "viewAllTasks_other": "전체 {{count}}개 보기",
+      "collapseNested": "작업 접기",
+      "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
+      "addAutomation": "새로 만들기",
+      "noAutomations": "연결된 자동화가 없습니다",
+      "channelsSubtitle": "{{name}}에 연결된 메시징 플랫폼",
+      "manage": "관리",
+      "channelsEmptyTitle": "연결된 메시징 플랫폼 없음",
+      "channelsEmptyHint": "Feishu, WeChat, Telegram 또는 Discord를 연결해 외부 채팅에서 협업할 수 있습니다.",
+      "connectChannel": "연결하기",
+      "memorySubtitle": "{{name}}이(가) 기억하는 선호와 맥락",
+      "memorySearchPlaceholder": "기억 검색…",
+      "memoryEmptyTitle": "저장된 기억이 없습니다",
+      "memoryEmptyHint": "대화에서 쌓인 규칙과 선호가 여기에 저장됩니다.",
+      "outputsEmptyTitle": "출력 내용이 없습니다",
+      "outputsEmptyHint": "연결된 PR과 생성된 파일이 여기에 모입니다.",
+      "viewAllShort": "전체",
+      "prevShort": "이전",
+      "nextShort": "다음",
+      "homeChat": "메인 대화",
+      "homeChatWithPartner": "{{name}} 메인 대화",
+      "done": "완료됨",
+      "planned": "예정됨",
+      "summaryDone_other": "{{count}}개 완료됨",
+      "metaSource": "출처",
+      "metaWorkspace": "작업 공간",
+      "metaGoal": "목표"
     }
   },
   "common": {
@@ -19923,10 +19968,11 @@
         "expand": "이 기기 펼치기"
       },
       "deviceView": {
-        "label": "리스트 표시 방식",
-        "list": "하나의 리스트",
         "devices": "기기별로 보기",
-        "moreDevices": "기기 더 보기"
+        "moreDevices": "기기 더 보기",
+        "deviceBar": "기기 탭 바",
+        "barShown": "표시",
+        "barHidden": "숨기기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",

@@ -761,4 +761,14 @@ describe('bot group remote resources', () => {
     expect(externalItem.revision).not.toBe(internalItem.revision);
   });
 
+  it('projects assistantSessionIds onto remote group item links and updates revision', () => {
+    const withoutAssistant = botGroupRemoteItem(summary());
+    const withAssistant = botGroupRemoteItem(summary({ assistantSessionIds: ['s-group-1', 'dev-b::s-group-2'] }));
+    expect(withAssistant.links).toEqual(expect.arrayContaining([
+      { rel: 'assistant-session', target: { kind: 'session', sessionId: 's-group-1' } },
+      { rel: 'assistant-session', target: { kind: 'session', sessionId: 'dev-b::s-group-2' } },
+    ]));
+    expect(withAssistant.revision).not.toBe(withoutAssistant.revision);
+  });
+
 });

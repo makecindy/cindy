@@ -13540,7 +13540,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Não foi possível abrir o ficheiro",
       "offlineCount_many": "{{count}} offline",
-      "doneCount_many": "{{count}} concluídos"
+      "doneCount_many": "{{count}} concluídos",
+      "tabTitle": "Resumo"
     },
     "remoteSettings": {
       "empty": "Ainda não há nada aqui.",
@@ -14851,6 +14852,7 @@
       "unavailableHint": "Indisponível neste computador ou destino de execução. Configure primeiro a ligação ou o acesso ao sistema.",
       "notOnThisComputer": "Indisponível neste computador",
       "empty_toolset": "Não há ferramentas integradas disponíveis neste destino de execução.",
+      "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Não foram adicionados servidores MCP personalizados.",
       "empty_skill": "Não há Skills disponíveis para selecionar.",
       "inputHandoff": {
@@ -15431,7 +15433,8 @@
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
         "proOptionHint": "Cerca de {{price}}/min · Nível Pro, compreensão mais forte, cobrado por uso",
         "byokHint": "Também pode utilizar a sua própria chave de API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxies compatíveis).",
-        "manageByok": "Chave API própria"
+        "manageByok": "Chave API própria",
+        "repeatAfterReconnect": "Ligação restabelecida. Repita o que acabou de dizer."
       },
       "openConversation": "Abrir conversa",
       "dragFloatingBar": "Arraste para mover, faça duplo clique para repor",
@@ -15625,6 +15628,62 @@
       "aria": "Seleção de imagem de fundo do amigo",
       "followApp": "Seguir aplicação",
       "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Precisa de si",
+      "inProgress": "Em curso",
+      "openInMain": "Abrir na vista principal",
+      "prevTask": "Tarefa anterior",
+      "nextTask": "Tarefa seguinte",
+      "summaryNeedsYou_one": "{{count}} precisa de si",
+      "summaryNeedsYou_other": "{{count}} precisam de si",
+      "summaryNeedsYou_many": "{{count}} precisam de si",
+      "summaryInProgress_one": "{{count}} em curso",
+      "summaryInProgress_other": "{{count}} em curso",
+      "summaryInProgress_many": "{{count}} em curso",
+      "summaryTotal_one": "{{count}} tarefa recente",
+      "summaryTotal_other": "{{count}} tarefas recentes",
+      "summaryTotal_many": "{{count}} tarefas recentes",
+      "summaryIdle": "Sem tarefas ativas",
+      "emptyTitle": "Ainda sem tarefas",
+      "emptyHint": "As tarefas delegadas aparecem aqui para acompanhar o progresso ou responder sem sair da conversa.",
+      "showMoreCount_one": "Mostrar mais {{count}}",
+      "showMoreCount_other": "Mostrar mais {{count}}",
+      "showMoreCount_many": "Mostrar mais {{count}}",
+      "nestedCount_one": "{{count}} tarefa",
+      "nestedCount_other": "{{count}} tarefas",
+      "nestedCount_many": "{{count}} tarefas",
+      "viewAllTasks_one": "Ver todas ({{count}})",
+      "viewAllTasks_other": "Ver todas ({{count}})",
+      "viewAllTasks_many": "Ver todas ({{count}})",
+      "collapseNested": "Recolher tarefas",
+      "separateWindowNotice": "Abra esta tarefa na janela principal para ver o progresso em direto.",
+      "addAutomation": "Nova",
+      "noAutomations": "Sem automatizações ainda",
+      "channelsSubtitle": "Plataformas de mensagens ligadas para {{name}}",
+      "manage": "Gerir",
+      "channelsEmptyTitle": "Nenhuma plataforma ligada",
+      "channelsEmptyHint": "Ligue Feishu, WeChat, Telegram ou Discord para colaborar a partir de chats externos.",
+      "connectChannel": "Ligar",
+      "memorySubtitle": "Preferências e contexto memorizados por {{name}}",
+      "memorySearchPlaceholder": "Pesquisar memória…",
+      "memoryEmptyTitle": "Sem memórias guardadas ainda",
+      "memoryEmptyHint": "Regras e preferências aprendidas nas conversas aparecem aqui.",
+      "outputsEmptyTitle": "Sem saídas ainda",
+      "outputsEmptyHint": "Pull requests e ficheiros gerados aparecem aqui.",
+      "viewAllShort": "Tudo",
+      "prevShort": "Anterior",
+      "nextShort": "Seguinte",
+      "homeChat": "Chat principal",
+      "homeChatWithPartner": "Chat principal de {{name}}",
+      "done": "Concluídas",
+      "planned": "Planeadas",
+      "summaryDone_one": "{{count}} concluída",
+      "summaryDone_other": "{{count}} concluídas",
+      "summaryDone_many": "{{count}} concluídas",
+      "metaSource": "Origem",
+      "metaWorkspace": "Espaço",
+      "metaGoal": "Objetivo"
     }
   },
   "common": {
@@ -20235,10 +20294,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Vista da lista",
-        "list": "Uma única lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Mais dispositivos"
+        "moreDevices": "Mais dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",
