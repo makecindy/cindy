@@ -11,7 +11,6 @@ export async function verifyRelocatedTaskWorkdir(
   requestedDir: string | null | undefined | typeof storedTaskWorkdir,
   client: DbClient = getDbClient(),
 ): Promise<boolean> {
-  // Windows session rows may retain native separators while the project catalog stores '/'.
   const projectPath = 'COALESCE(s.project_dir, s.working_dir)';
   const catalogPaths = process.platform === 'win32' ? `${projectPath}, replace(${projectPath}, char(92), '/')` : projectPath;
   const binding = await client.queryOne<{
@@ -66,12 +65,10 @@ export async function verifyRelocatedTaskWorkdir(
     if (error.code === 'ENOENT' && !binding.relocated) return null;
     return stop(error.code === 'ENOENT' ? '已不存在' : '无法访问');
   });
-  // A missing path alone does not establish a rename. Preserve ordinary recovery for that task.
   if (!current) return false;
   if (!current.isDirectory() || [current.dev, current.ino, current.birthtimeNs].join(':') !== expected) {
     return stop('已指向其他目录');
   }
   if (!binding.identity) await remember(expected);
-  // Only a restored assignment must bypass the usual recovery and fallback checks.
   return Boolean(binding.relocated);
 }

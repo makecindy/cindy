@@ -12,6 +12,7 @@ import {
   HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
@@ -19,6 +20,7 @@ import { upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recen
 import { writeMessageContentRow } from '../../../desktop/src/main/localDb/messageMutations.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { holdError } from '../agent/profile-hold.js';
 import { createRecentWorkdirsChangedPush } from '../agent/session-move.js';
 import type { HostAssemblyEvent } from '../assembly/context.js';
@@ -53,6 +55,9 @@ async function fixture(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-local-db-records-'));
   cleanup.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  commitVolatileAppSession('cloud', ownerId);
+  cleanup.after(() => { commitVolatileAppSession('signed-out'); });
   const layout = hostRuntimeLayout();
   const open = () => openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });

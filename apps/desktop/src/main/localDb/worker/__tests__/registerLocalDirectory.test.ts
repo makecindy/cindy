@@ -159,7 +159,6 @@ it.each([true, false])('stops at a reused root even when registration skips movi
   expect(projectFor('history')).toBe(oldPath);
   expect(aliasPath()).toBe('local:' + oldPath);
   if (priorUse) {
-    // Re-registering the replacement clears the obsolete catalog identity.
     register(oldPath);
     expect(db.prepare('SELECT directory_identity FROM recent_workdirs WHERE path = ?').pluck().get(oldPath)).toBeNull();
   }
