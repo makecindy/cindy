@@ -27,11 +27,6 @@ function mergeReadingFailures(
   return [...byKey.values()];
 }
 
-/**
- * Merges reading-window execution failures with the freshest tail snapshot.
- * Any source message present in `latestMessages` is authoritatively described by `latestFailures`,
- * so stale failures from older reading-window fetches disappear once a retry succeeds.
- */
 export function mergeBotGroupReadingFailures(
   latestMessages: readonly Pick<BotGroupMessageView, 'id'>[],
   latestFailures: readonly BotGroupExecutionFailureView[] | undefined,

@@ -50,9 +50,6 @@ describe('group failure notice', () => {
     expect(report).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: inline failure note must acknowledge each visible failure so sidebar red-dot clearing works after replacing standalone rows.
-  // Gap: prior acknowledgement tests only exercised standalone BotGroupRuntimeFailureNotice, not BotGroupInlineFailureNote.
-  // Minimal failing input: BotGroupInlineFailureNote with groupId and a valid execution failure becoming visible in a focused pane.
   it('acknowledges visible inline failure notes for sidebar red-dot clearing', async () => {
     const report = vi.mocked(acknowledgeGroupFailure).mockReset().mockResolvedValue(true);
     let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;

@@ -39,10 +39,6 @@ function describeMobileFailureSummary(
   return t(key, { name });
 }
 
-/**
- * Scheme C compact single-line failure note placed on the same footer row as the
- * thread summary beneath its source message. Tapping opens `BotGroupInlineFailureSheet`.
- */
 export function BotGroupInlineFailureNote({
   failures,
   onPress,
@@ -82,10 +78,6 @@ export function BotGroupInlineFailureNote({
   );
 }
 
-/**
- * Detail sheet opened when tapping `BotGroupInlineFailureNote`, showing full
- * actionable guidance and optional local diagnostics for each failed companion.
- */
 export function BotGroupInlineFailureSheet({
   visible,
   failures,
@@ -125,10 +117,6 @@ export function BotGroupInlineFailureSheet({
   );
 }
 
-/**
- * Bottom-right floating locate pill for pending own companion runtime failures
- * in the current group chat (main chat or thread).
- */
 export function BotGroupFailurePill({
   failures,
   onLocate,
@@ -184,10 +172,6 @@ export function BotGroupFailurePill({
   );
 }
 
-/**
- * Sheet listing multiple pending own companion failures with direct locate
- * actions and batch clear.
- */
 export function BotGroupFailureSheet({
   visible,
   failures,

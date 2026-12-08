@@ -618,11 +618,6 @@ export function projectBotGroupExecutionFailures(
   }))]);
 }
 
-/**
- * Group runtime execution failures onto their source messages for inline display (Scheme C),
- * keeping only failures relevant to this viewer (own request, own companion, or own mask)
- * and skipping deleted source messages.
- */
 export function groupOwnBotGroupMessageFailures(
   messages: readonly Pick<BotGroupMessageView, 'id' | 'deleted' | 'isSelf' | 'authorKind'>[],
   failures: readonly BotGroupExecutionFailureView[] = [],

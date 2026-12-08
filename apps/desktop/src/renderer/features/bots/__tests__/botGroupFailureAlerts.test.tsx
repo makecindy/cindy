@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit: verify Desktop in-chat failure locate state (botGroupFailureAlerts), BotGroupThreadHint
- * failure pill/popover, and BotGroupInlineFailureNote (Scheme C) inline caption + detail popover.
- * Gap: prior Desktop bot group tests only covered legacy centered failure rows and mention hints.
- * Minimal failing input: a group with pending main/thread failures located or dismissed in-chat,
- * and an inline failure note clicked to inspect diagnostics.
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { BotGroupExecutionFailureView, BotGroupFailureAlert } from '../../../../shared/botGroupChat';
@@ -91,8 +84,6 @@ describe('botGroupFailureAlerts (in-chat locate state)', () => {
     expect(getPendingInChatGroupFailures(initialGroup)).toEqual([failure]);
     pinGroupFailureBaseline(initialGroup.id, baseline);
 
-    // Later unrelated messages advance lastMessage.createdAt past the failure timestamp;
-    // the unviewed failure must remain pending until viewed, located, or dismissed.
     const afterNewMessages = {
       ...initialGroup,
       lastMessage: { authorKind: 'user' as const, authorName: 'Peer', preview: 'chatting', createdAt: 5_000 },

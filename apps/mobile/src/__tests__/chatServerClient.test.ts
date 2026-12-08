@@ -845,8 +845,6 @@ describe('direct Chat Server client', () => {
       expect.objectContaining({ sourceMessageId: transientMsgId, code: 'NETWORK_ERROR' }),
       expect.objectContaining({ sourceMessageId: offWindowThreadMsg.id, threadRootId: mainMsg.id, code: 'RUNTIME_TIMEOUT' }),
     ]);
-    // Transient lookup failure keeps threadRootId undefined rather than fabricating main-chat null;
-    // 404-deleted source is omitted completely.
     expect(view.failureAlerts?.[0]?.threadRootId).toBeUndefined();
   });
   it('falls back only for a missing endpoint on an older server', async () => {

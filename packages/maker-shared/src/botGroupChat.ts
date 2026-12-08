@@ -159,14 +159,11 @@ export interface BotGroupExecutionFailureView {
   maskOwnerId?: string;
 }
 
-/** An actionable failed execution belonging to this account (own request or own companion), for in-chat locate. */
 export interface BotGroupFailureAlert {
-  /** Stable key `${executionId}:${epoch}` for per-item viewed/dismissed tracking. */
   key: string;
   executionId: string;
   epoch: number;
   sourceMessageId: string;
-  /** Non-null when the failure occurred inside a Thread; null for main chat; undefined when not yet resolved. */
   threadRootId?: string | null;
   botId: string;
   botName: string;
@@ -972,7 +969,6 @@ export interface BotGroupSummary {
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
   teammateActivity?: { phase: string };
-  /** Active failed executions belonging to this account (own request or own companion), newest first. Absent on older hosts. */
   failureAlerts?: BotGroupFailureAlert[];
   conversationKind?: 'direct' | 'group';
   serverBacked?: boolean;

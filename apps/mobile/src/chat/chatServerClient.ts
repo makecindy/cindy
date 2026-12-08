@@ -1541,7 +1541,6 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
               sourceMessages.set(id, 'message' in result ? result.message : undefined);
             }
           } catch {
-            // Best-effort enrichment for off-window failed sources: transient failures keep threadRootId undefined.
           }
         }
         for (const execution of live) {

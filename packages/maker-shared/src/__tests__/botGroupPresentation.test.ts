@@ -1221,9 +1221,6 @@ it('evicts deleted historical thread roots from preserved older pages and live o
   expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
 });
 
-// Unit: inline failure attachment must hide peer bystanders' failures while showing own-requested and owned-bot failures.
-// Gap: projectBotGroupExecutionFailures projected every failure as a centered broadcast row regardless of viewer ownership.
-// Minimal failing input: a peer message targeting a peer bot alongside a self message and a peer message targeting an owned bot.
 it('groups only viewer-relevant runtime failures onto live source messages', () => {
   const members = [
     { botId: 'my-bot', actorId: 'my-bot', assistant: false, isOwned: true },

@@ -77,15 +77,12 @@ describe('BotGroupUnreadWindow prefetch error recovery', () => {
       next: null,
     }));
 
-    // Once m-202 is in the latest tail snapshot with empty executionFailures (retry succeeded),
-    // the stale reading failure for m-202 must disappear while m-201 (outside tail) stays.
     expect(mergeBotGroupReadingFailures(
       [{ id: 'm-202' }],
       [],
       win.getSnapshot().executionFailures,
     )).toEqual([olderFailure]);
 
-    // Deleting m-201 from the reading window prunes its cached execution failure too.
     win.patchMessages(messages => messages.filter(m => m.id !== 'm-201'));
     expect(win.getSnapshot().executionFailures).toEqual([retriedFailure]);
   });

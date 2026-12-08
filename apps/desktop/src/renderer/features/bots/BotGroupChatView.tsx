@@ -1518,7 +1518,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
       return;
     }
-    // Unknown threadRootId and not yet loaded: refresh to resolve before navigating, keeping the alert for retry.
     void loadRef.current();
   }, [group, failureBaseline, onOpenThread, realMessages, t]);
   const dismissFailures = useCallback(() => {

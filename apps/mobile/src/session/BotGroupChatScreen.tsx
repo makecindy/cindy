@@ -889,7 +889,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         return remoteResourceCache.resolveRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, group.lastMessage?.createdAt);
       }
     } catch {
-      // Partial test mocks may omit failure baseline helpers.
     }
     return group.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
       ? Math.floor(group.lastMessage.createdAt) - 1
@@ -908,7 +907,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         filtered = remoteResourceCache.filterPendingRemoteGroupFailures(user?.id ?? '', deviceId, groupId, scoped, group.lastMessage?.createdAt);
       }
     } catch {
-      // Partial test mocks may omit failure dismissal helpers.
     }
     if (localDismissedFailures.owner !== viewportOwner || !localDismissedFailures.keys.size) return filtered;
     return filtered.filter(alert => !localDismissedFailures.keys.has(alert.key));
@@ -920,7 +918,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         void remoteResourceCache.pinRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, failureBaselineAt);
       }
     } catch {
-      // Partial test mocks may omit failure baseline helpers.
     }
   }, [pendingFailures.length, user?.id, deviceId, groupId, failureBaselineAt]);
   const accountGenerationRef = useRef(accountGeneration);
@@ -965,7 +962,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         void remoteResourceCache.dismissAllRemoteGroupFailures(seen.userId, seen.deviceId, seen.groupId, list, seen.baseline);
       }
     } catch {
-      // Partial test mocks may omit failure dismissal helpers.
     }
   }, [viewportOwner]);
   const dismissFailureKeys = useCallback((keys: readonly string[]) => {
@@ -983,7 +979,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         void remoteResourceCache.dismissRemoteGroupFailureKeys(user?.id ?? '', deviceId, groupId, keys, failureBaselineAt);
       }
     } catch {
-      // Partial test mocks may omit failure dismissal helpers.
     }
   }, [viewportOwner, user?.id, deviceId, groupId, failureBaselineAt]);
   dismissFailureKeysRef.current = dismissFailureKeys;
@@ -996,8 +991,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return { owner: viewportOwner, keys: next };
     });
     try {
-      // Inside a thread, `pendingFailures` is a subset of the group's alerts; only dismiss
-      // those exact keys so the group-wide watermark never suppresses unviewed main-chat alerts.
       if (threadRootId) {
         if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
           void remoteResourceCache.dismissRemoteGroupFailureKeys(user?.id ?? '', deviceId, groupId, keys, failureBaselineAt);
@@ -1006,7 +999,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         void remoteResourceCache.dismissAllRemoteGroupFailures(user?.id ?? '', deviceId, groupId, pendingFailures, failureBaselineAt);
       }
     } catch {
-      // Partial test mocks may omit failure dismissal helpers.
     }
   }, [pendingFailures, viewportOwner, threadRootId, user?.id, deviceId, groupId, failureBaselineAt]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {

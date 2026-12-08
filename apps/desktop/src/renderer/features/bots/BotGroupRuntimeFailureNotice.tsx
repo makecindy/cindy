@@ -161,7 +161,6 @@ function FailureDiagnosticBlock({ diagnostic }: { diagnostic: BotGroupLocalFailu
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Ignore clipboard failures in restricted environments.
     }
   };
   return (
@@ -183,11 +182,6 @@ function FailureDiagnosticBlock({ diagnostic }: { diagnostic: BotGroupLocalFailu
   );
 }
 
-/**
- * Compact single-line bot-failure note attached beneath its source message (sharing the row with
- * any thread summary). Clicking opens an anchored popover with the full failure message, guidance,
- * and optional local diagnostics. Shown only to relevant viewers (requester / companion owner).
- */
 export function BotGroupInlineFailureNote({
   groupId,
   sourceCreatedAt,
@@ -241,7 +235,7 @@ export function BotGroupInlineFailureNote({
           aria-expanded={open}
           title={summaryLabel}
           className={cn(
-            'inline-flex max-w-full min-w-0 select-none items-center gap-1.5 rounded-md px-1 py-0.5 text-12 leading-4 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+            'inline-flex max-w-full min-w-0 select-none items-center gap-1.5 rounded-lg px-1 py-0.5 text-12 leading-[1.333] text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
             FOCUS,
           )}
         >
@@ -267,7 +261,7 @@ export function BotGroupInlineFailureNote({
                   <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-error)]" />
                   <span className="min-w-0 truncate">{entry.botName || t('bots.groupChat.failureHint.title')}</span>
                 </div>
-                <p className="mt-1 whitespace-pre-line break-words text-12 leading-5 text-[var(--text-secondary)]">
+                <p className="mt-1 whitespace-pre-line break-words text-12 leading-[1.667] text-[var(--text-secondary)]">
                   {full}
                 </p>
                 {entry.localDiagnostic ? <FailureDiagnosticBlock diagnostic={entry.localDiagnostic} /> : null}

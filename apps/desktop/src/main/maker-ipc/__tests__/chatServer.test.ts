@@ -450,9 +450,6 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
-  // Unit: failureAlerts must filter out peer failures, resolve threadRootId, and cache off-window source lookups (including 404 misses).
-  // Gap: existing chatServer tests checked teammateActivity error phase without verifying failureAlerts ownership or off-window source caching.
-  // Minimal failing input: peer failure alongside own off-window thread failure and a 404 missing source across two getGroup reads.
   it('builds own failureAlerts with resolved threadRootId and caches off-window source lookups across getGroup calls', async () => {
     const peerId = '10000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';
@@ -496,8 +493,6 @@ describe('Chat Server result delivery and refresh', () => {
     ]);
     expect(second.ok && second.group.failureAlerts).toEqual(first.ok ? first.group.failureAlerts : []);
 
-    // When the cached off-window source is later deleted via push, failureSourceCache must invalidate
-    // and drop the deleted source from failureAlerts instead of reusing stale deleted=false data.
     offWindowDeleted = true;
     await vi.advanceTimersByTimeAsync(2_000);
     const socket = fixture.sockets.at(-1);
@@ -513,9 +508,6 @@ describe('Chat Server result delivery and refresh', () => {
     expect(third.ok && third.group.failureAlerts).toEqual([]);
   });
 
-  // Unit: transient off-window failure source backoff must expose metadataRetryAt and RESET_REQUIRED must invalidate failureSourceCache.
-  // Gap: prior test only exercised 200/404 and message.deleted push, missing 503 retry scheduling and RESET_REQUIRED cache eviction.
-  // Minimal failing input: off-window source returns 503 then 200, followed by RESET_REQUIRED after offline deletion.
   it('surfaces metadataRetryAt on transient failure source lookup errors and invalidates failureSourceCache on RESET_REQUIRED', async () => {
     const rootMsgId = '30000000-0000-4000-8000-000000000030';
     const offWindowMsgId = '30000000-0000-4000-8000-000000000031';
@@ -555,7 +547,6 @@ describe('Chat Server result delivery and refresh', () => {
     ]);
     const fetchesBeforeReset = sourceFetches;
 
-    // Offline deletion + RESET_REQUIRED must evict failureSourceCache so the deleted alert does not linger.
     sourceMode = 'deleted';
     const socket = fixture.sockets.at(-1);
     expect(socket).toBeTruthy();

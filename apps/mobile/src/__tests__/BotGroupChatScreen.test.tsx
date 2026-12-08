@@ -6075,12 +6075,10 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
     lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy hello', createdAt: 2_000 },
   }), 'ready', undefined, '');
 
-  // Synthetic centered failure notice is stripped; peer bystander failure stays hidden.
   expect(all('botGroup.notice')).toHaveLength(0);
   expect(byId('botGroup.row.m-peer')?.querySelector('[data-testid="botGroup.inlineFailure"]')).toBeNull();
   expect(node.textContent).not.toContain('name=PeerBot');
 
-  // Scheme C: inline failure note shares the footer row with the thread summary on m-self.
   const row = byId('botGroup.row.m-self');
   const sharedRow = row?.querySelector('[data-testid="botGroup.threadFailureRow"]');
   expect(sharedRow?.querySelector('[data-testid="botGroup.thread.m-self"]')).not.toBeNull();
@@ -6088,13 +6086,11 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
   expect(inlineButton).not.toBeNull();
   expect(inlineButton?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.summary(name=Cindy)');
 
-  // Tapping the inline note opens the detail sheet with full guidance.
   await act(async () => { inlineButton!.click(); });
   const inlineSheet = byId('botGroup.inlineFailureSheet');
   expect(inlineSheet).not.toBeNull();
   expect(inlineSheet?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.advice');
 
-  // Bottom-right floating failure locate pill locates the source message and clears on tap.
   const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
   expect(pillAction?.textContent).toContain('groupChat.failureHint.one(name=Cindy)');
   await act(async () => { pillAction!.click(); });
@@ -6166,12 +6162,10 @@ it('resolves unknown threadRootId before dismissing on failure locate and keeps 
   const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
   expect(pillAction).not.toBeNull();
 
-  // First click fails transiently: pill stays visible so the user can retry.
   await act(async () => { pillAction!.click(); await Promise.resolve(); });
   expect(resolveMessage).toHaveBeenCalledTimes(1);
   expect(byId('botGroup.failureHint')).not.toBeNull();
 
-  // Second click resolves threadRootId='root-7': dismisses pill and pushes into the thread.
   await act(async () => { (byId('botGroup.failureHint.action') as HTMLButtonElement).click(); await Promise.resolve(); });
   expect(resolveMessage).toHaveBeenCalledTimes(2);
   expect(byId('botGroup.failureHint')).toBeNull();
@@ -6270,7 +6264,6 @@ it('waits until group data is ready before resolving first-sight failure baselin
 
   const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
   await act(async () => { pillAction!.click(); await Promise.resolve(); });
-  // Distant message could not be loaded: alert must stay visible instead of being eagerly dismissed.
   expect(byId('botGroup.failureHint')).not.toBeNull();
   expect(h.dismissFailureKeys).not.toHaveBeenCalled();
 });

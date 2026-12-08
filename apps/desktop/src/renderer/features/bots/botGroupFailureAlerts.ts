@@ -2,12 +2,6 @@ import { useSyncExternalStore } from 'react';
 import * as dataOwnerGeneration from '@/contexts/dataOwnerGeneration';
 import type { BotGroupFailureAlert, BotGroupSummary } from '../../../shared/botGroupChat';
 
-/**
- * Per-account persistent state for dismissed in-chat group failure locate alerts.
- * Sidebar red-dot read state is owned by Chat Server workspace `errorReadAt` (#16605);
- * this store tracks only whether a pending failure pill inside the group chat has been
- * located, viewed in the viewport/thread, or explicitly cleared.
- */
 interface GroupFailureDismissState {
   dismissedBeforeAt: number;
   dismissedKeys: string[];
@@ -55,7 +49,6 @@ function ensureExternalSync(): void {
       notify();
     });
   } catch {
-    // Partial test mocks may omit subscribeDataOwnerGeneration.
   }
   window.addEventListener('storage', (event) => {
     const owner = currentOwnerKey();
@@ -112,7 +105,6 @@ function writeStore(next: StoreState): void {
     window.localStorage.setItem(storageKey(owner), JSON.stringify(trimmed));
     unsavedOwners.delete(owner);
   } catch {
-    // Keep the newer in-memory state authoritative for this session when storage writes fail.
     unsavedOwners.add(owner);
   }
   notify();
@@ -132,17 +124,11 @@ function mutateGroup(groupId: string, updater: (current: GroupFailureDismissStat
   writeStore({ ...store, [groupId]: next });
 }
 
-/** First-sight baseline: failures older than the latest main-chat message are ignored on initial load. */
 export function groupFailureBaseline(group: Pick<BotGroupSummary, 'lastMessage'>): number {
   const lastAt = group.lastMessage?.createdAt;
   return typeof lastAt === 'number' && Number.isFinite(lastAt) && lastAt > 0 ? Math.floor(lastAt) - 1 : 0;
 }
 
-/**
- * Returns the pinned baseline for a group: persisted `dismissedBeforeAt` if present,
- * otherwise the first-observed `lastMessage.createdAt - 1` so subsequent ordinary messages
- * never push the baseline past an unviewed failure alert.
- */
 export function resolveGroupFailureBaseline(group: Pick<BotGroupSummary, 'id' | 'lastMessage'>): number {
   const persisted = readStore()[group.id];
   if (persisted) return persisted.dismissedBeforeAt;
@@ -155,7 +141,6 @@ export function resolveGroupFailureBaseline(group: Pick<BotGroupSummary, 'id' | 
   return baseline;
 }
 
-/** Persists the first-sight baseline once so an unviewed failure survives reload even as new messages arrive. */
 export function pinGroupFailureBaseline(groupId: string, baseline: number): void {
   if (!groupId) return;
   mutateGroup(groupId, (prev) => {
@@ -174,7 +159,6 @@ export function useBotGroupFailureAlertsRevision(): number {
   return useSyncExternalStore(subscribeBotGroupFailureAlerts, () => revision, () => revision);
 }
 
-/** In-chat pending own failure alerts (not yet located, viewed in viewport/thread, or dismissed). */
 export function getPendingInChatGroupFailures(
   group: Pick<BotGroupSummary, 'id' | 'failureAlerts' | 'lastMessage'>,
 ): BotGroupFailureAlert[] {
@@ -186,7 +170,6 @@ export function getPendingInChatGroupFailures(
   return alerts.filter(alert => alert.updatedAt > beforeAt && !dismissed?.has(alert.key));
 }
 
-/** Dismiss specific located or viewport-visible failure alerts immediately. */
 export function dismissGroupFailureKeys(
   groupId: string,
   alerts: readonly Pick<BotGroupFailureAlert, 'key' | 'updatedAt'>[],
@@ -206,7 +189,6 @@ export function dismissGroupFailureKeys(
   });
 }
 
-/** Dismiss all currently pending in-chat failure alerts for this group (e.g., clicking × or Clear all). */
 export function dismissAllGroupFailures(
   groupId: string,
   alerts: readonly Pick<BotGroupFailureAlert, 'key' | 'updatedAt'>[],
@@ -228,7 +210,6 @@ export function dismissAllGroupFailures(
   });
 }
 
-/** Test-only helper to reset in-memory state between cases. */
 export function resetBotGroupFailureAlertsForTest(): void {
   memoryFallback.clear();
   unsavedOwners.clear();

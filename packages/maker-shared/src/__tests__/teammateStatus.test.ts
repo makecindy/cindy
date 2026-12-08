@@ -154,9 +154,6 @@ describe('group failure relevance and read acknowledgement', () => {
     }).phase).toBe('error');
   });
 
-  // Unit: selectActiveOwnGroupFailures supersedes retried/succeeded pairs and keeps buried/thread own failures for locate.
-  // Gap: prior tests did not cover same-(source_message_id, bot_id) superseding or buried failures before lastMessageAt.
-  // Minimal failing input: a failed execution followed by a newer succeeded retry for the same (source_message_id, bot_id).
   it('supersedes retried failures and retains buried own failures sorted newest-first', () => {
     const t1 = '2026-10-29T01:00:00Z';
     const t2 = '2026-10-29T01:02:00Z';

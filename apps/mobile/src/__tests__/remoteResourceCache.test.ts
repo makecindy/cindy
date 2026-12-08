@@ -354,7 +354,6 @@ it('filters and persists dismissed in-chat group failure alerts and clears them 
   await forgetRemoteResource('alice', 'group-1');
   expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
 
-  // First-sight baseline stays pinned even as newer ordinary messages arrive (and across reload once persisted).
   const pinnedBaseline = resolveRemoteGroupFailureBaseline('alice', '', 'group-pin', 2_000);
   expect(pinnedBaseline).toBe(1_999);
   expect(filterPendingRemoteGroupFailures('alice', '', 'group-pin', alerts, 2_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);

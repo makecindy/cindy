@@ -339,7 +339,6 @@ export interface BotGroupTimelineItemProps {
   onOpenThread?: (messageId: string, focusMessageId?: string) => void;
   menuActions?: Parameters<typeof ChatMessageHoverActions>[0]['menuActions'];
   footer?: ReactNode;
-  /** Viewer-relevant runtime failures triggered by this message, rendered inline on the thread-preview row. */
   runtimeFailures?: readonly BotGroupExecutionFailureView[];
   onChanged: (messageId: string) => void;
   highlighted?: boolean;

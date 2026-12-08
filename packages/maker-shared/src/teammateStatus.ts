@@ -100,11 +100,6 @@ function buildSupersededAt(executions: readonly OwnGroupFailureExecution[]): Map
   return supersededAt;
 }
 
-/**
- * Select active failed executions belonging to this user (own request, own companion, or own mask),
- * skipping closed plans and older failures superseded by a newer retry/success for the same
- * `(source_message_id, bot_id)`. Sorted newest-first.
- */
 export function selectActiveOwnGroupFailures<T extends OwnGroupFailureExecution>(input: {
   executions: readonly T[];
   plans: readonly { id?: string; status: string; creator_id?: string }[];

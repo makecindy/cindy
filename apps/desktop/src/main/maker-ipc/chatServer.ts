@@ -248,7 +248,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let threadListRetryAt = 0;
   const incompleteDetails = new Map<string, DetailMetadata>();
   const rowMainChat = new Map<string, { historyGeneration?: string; page: Promise<Message[]> }>();
-  // Bounded per-room cache for off-window failed-execution sources (prevents repeated HTTP reads on every push).
   const failureSourceCache = new Map<string, { message: Message | undefined; missing?: true; retryAfter?: number; historyGeneration?: string }>();
   const clearRoomFailureSources = (roomId: string) => {
     const prefix = `${roomId}\0`;
@@ -2643,8 +2642,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (missingFailureSources.has(parsed.sourceMessageId)) continue;
         const source = sourceMessages.get(parsed.sourceMessageId);
         if (source?.deleted) continue;
-        // Wait until non-plan off-window sources resolve their threadRootId so the locate pill
-        // never dispatches an unknown thread reply to main-chat locateQuoted.
         if (!summaryOnly && !parsed.planId && !source) continue;
         seenKeys.add(alertKey);
         const member = s.members.find(value => value.id === parsed.botId);
