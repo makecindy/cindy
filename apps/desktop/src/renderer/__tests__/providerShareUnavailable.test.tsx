@@ -85,3 +85,22 @@ it('removes unavailable display metadata on an authoritative empty list, sign-ou
   expect(hook.result.current.received).toEqual([]);
   expect(hook.result.current.unavailableReceived).toBeUndefined();
 });
+
+it.each(['unavailable', 'expired'] as const)('clears peer-region display metadata only when its own directory confirms removal (%s)', async failure => {
+  snapshot = { ...fresh(), confirmedRegions: ['cn'], shareBudgetRegions: { s1: 'cn' },
+    regionBudget: { cn: { id: 'cn-1', order: 1, remainingMs: 100, generatedAt: Date.now() } } };
+  const hook = renderHook(() => useProviderShareReceived());
+  await act(async () => {});
+  if (failure === 'unavailable') {
+    await publish({ ...snapshot, confirmedRegions: [], unavailableShareIds: ['s1'] });
+  } else {
+    await act(async () => { await vi.advanceTimersByTimeAsync(101); });
+  }
+  expect(hook.result.current.received).toEqual([]);
+  expect(hook.result.current.unavailableReceived?.map(share => share.shareId)).toEqual(['s1']);
+  await publish({ ...fresh(2), received: [] });
+  expect(hook.result.current.unavailableReceived?.map(share => share.shareId)).toEqual(['s1']);
+  await publish({ ...fresh(3), received: [], confirmedRegions: ['cn'],
+    regionBudget: { cn: { id: 'cn-2', order: 2, remainingMs: 100, generatedAt: Date.now() } } });
+  expect(hook.result.current.unavailableReceived).toBeUndefined();
+});

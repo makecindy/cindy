@@ -43,7 +43,9 @@ function providerShareApi(): ProviderShareApi | null {
   return (window as Partial<Window>).electronAPI?.providerShare ?? null;
 }
 
-export type UnavailableReceivedShare = Pick<ProviderShareReceived, 'shareId' | 'providerLabel' | 'owner'>;
+export type UnavailableReceivedShare = Pick<ProviderShareReceived, 'shareId' | 'providerLabel' | 'owner'> & {
+  budgetRegion?: ShareRegion;
+};
 
 export interface ReceivedSnapshot {
   received: readonly ProviderShareReceived[];
@@ -95,7 +97,7 @@ function readShareBudgetRegionOverride(
 }
 
 function retentionRegionOf(
-  share: ProviderShareReceived,
+  share: Pick<ProviderShareReceived, 'shareId' | 'owner'>,
   overrides?: Readonly<Record<string, ShareRegion>>,
 ): ShareRegion {
   return readShareBudgetRegionOverride(share.shareId, overrides)
@@ -371,7 +373,9 @@ function setReceived(
 }
 
 function unavailableShare(share: UnavailableReceivedShare): UnavailableReceivedShare {
-  return { shareId: share.shareId, providerLabel: share.providerLabel, owner: share.owner };
+  const budgetRegion = share.budgetRegion ?? retentionRegionOf(share);
+  return { shareId: share.shareId, providerLabel: share.providerLabel, owner: share.owner,
+    ...(budgetRegion !== share.owner.region ? { budgetRegion } : {}) };
 }
 
 function clearReceivedIfOwnerChanged(ownerId: string | null = getDataOwnerGeneration().dataOwnerId): void {
@@ -501,13 +505,15 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
   const listedIds = new Set(snapshot.received.map(share => share.shareId));
   const previousUnavailable = ownerChanged ? [] : receivedSnapshot.unavailableReceived ?? [];
   const previousUnavailableIds = new Set(previousUnavailable.map(share => share.shareId));
-  const known = new Map([...previousUnavailable, ...(ownerChanged ? [] : previous), ...snapshot.received]
+  const known = new Map<string, UnavailableReceivedShare>([...previousUnavailable, ...(ownerChanged ? [] : previous), ...snapshot.received]
     .map(share => [share.shareId, share]));
+  const displayRegionOf = (share: UnavailableReceivedShare): ShareRegion =>
+    readShareBudgetRegionOverride(share.shareId, shareBudgetRegions) ?? share.budgetRegion ?? retentionRegionOf(share);
   const unavailableReceived = [...known.values()].filter(share => !activeIds.has(share.shareId) && (
     unavailable.has(share.shareId)
     || listedIds.has(share.shareId) && !retentionLive(incomingRegionOf(share))
-    || previousUnavailableIds.has(share.shareId) && !confirmed.has(share.owner.region)
-  )).map(unavailableShare);
+    || previousUnavailableIds.has(share.shareId) && !confirmed.has(displayRegionOf(share))
+  )).map(share => unavailableShare({ ...share, budgetRegion: displayRegionOf(share) }));
   setReceived(next, { clearEmpty: true, skipCatalogs: ownerChanged, ownerId,
     ownerGeneration: snapshot.ownerStamp.ownerGeneration, loaded: loaded || unavailableReceived.length > 0,
     unavailableReceived,
