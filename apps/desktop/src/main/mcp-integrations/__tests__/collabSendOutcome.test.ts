@@ -587,6 +587,7 @@ describe('collab send outcome semantics', () => {
   it('maps send_to_worker images to the host imagePaths field at the collab boundary', async () => {
     const sendToWorker = vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       wakeKind: 'already-active' as const,
       targetTitle: null,

@@ -83,6 +83,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
     })),
     sendToWorker: vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       wakeKind: 'already-active' as const,
       targetTitle: null,
@@ -90,6 +91,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
     })),
     interruptWorker: vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       queuedMessageId: 'queued-interrupt-1',
       stopOutcome: 'requested' as const,
@@ -351,6 +353,7 @@ describe('dynamic lizi MCP session context', () => {
     const sendToWorker = vi.fn<OrcaMcpDeps['sendToWorker']>()
       .mockResolvedValueOnce({
         ok: true,
+        workerId: 'worker-1', workerSessionId: 'worker-session-1',
         agentKind: 'codex',
         wakeKind: 'steered',
         targetTitle: null,
@@ -358,6 +361,7 @@ describe('dynamic lizi MCP session context', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
+        workerId: 'worker-1', workerSessionId: 'worker-session-1',
         agentKind: 'codex',
         wakeKind: 'queued',
         targetTitle: null,
@@ -406,7 +410,7 @@ describe('dynamic lizi MCP session context', () => {
   it('lists the Lead\'s own unread messages in a queued send_to_worker receipt', async () => {
     const deps = createOrcaDeps({
       sendToWorker: vi.fn<OrcaMcpDeps['sendToWorker']>(async () => ({
-        ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null,
+        ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1', agentKind: 'codex', wakeKind: 'queued', targetTitle: null,
         targetLastUserSendAt: null, queuedMessageId: 'queued-2',
       })),
       listWorkerQueuedMessages: vi.fn<OrcaMcpDeps['listWorkerQueuedMessages']>(async () => ({

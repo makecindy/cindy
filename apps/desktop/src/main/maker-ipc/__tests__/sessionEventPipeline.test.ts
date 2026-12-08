@@ -1478,7 +1478,7 @@ describe('production Session event pipeline', () => {
     const ctx = createPiTranslateContext(h.deps.log);
     const registry = new XdtHelperToolRegistry();
     const sendToWorker = vi.fn(async () => ({
-      ok: true as const, agentKind: 'pi' as const, wakeKind: 'already-active' as const,
+      ok: true as const, workerId: 'worker', workerSessionId: 'worker-session', agentKind: 'pi' as const, wakeKind: 'already-active' as const,
       targetTitle: null, targetLastUserSendAt: null,
     }));
     registerSendToWorkerTool(registry, {
