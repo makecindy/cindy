@@ -9002,6 +9002,10 @@
         "globalOccupied": "已为他应用程序所占，请另择组合键"
       },
       "items": {
+        "away-guard": {
+          "label": "启隐私画面",
+          "description": "三秒后蔽屏，离席亦可续作。本机有输入则锁屏。须 macOS 14 或更新版本。"
+        },
         "region-screenshot": {
           "label": "截图",
           "description": "于任一应用程序中截图，可加标注、钉于屏幕，或交 {{appName}} 处置"
@@ -13985,7 +13989,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连君之 Cindy，而后 Cindy 可代君行事（君之电脑今无在线之 Cindy）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请择本群执行之机，既择即续此事。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。"
         }
       },
       "settings": {
@@ -21314,6 +21319,9 @@
       "manualTrigger": "手触",
       "deferredBanner": "{{reason}}；自 {{since}} 起已顺延 {{count}} 次",
       "recentRuns": "近行 · {{count}}",
+      "runsBreakdown": "行 {{executed}} 次 · 略 {{skipped}} 次",
+      "totalTokensSummary": "累计 Token {{tokens}}",
+      "highRoundsNotice": "频行（{{count}} 轮）",
       "noRunsHeading": "尚无行录",
       "noRunsHint": "点「即行」，或静候下回定时而发。",
       "runsLoadFailed": "加载未成：{{error}}",
@@ -25688,6 +25696,7 @@
     "pluginRevoked": "法器已禁用或已变更，此页已失效",
     "invalidCspDomain": "此应用之内容安全策略所列网域有误，故止其预览。",
     "pluginCspRejected": "此页请求未声明之网域，已拒其加载",
+    "openOnPluginComputer": "请于运行此法器之机启此页。",
     "filesOnExecutionComputer": "卷之内容请于运行之机览之",
     "awaitingApproval": "候君确认",
     "pendingApprovals": "{{count}} 项待确",

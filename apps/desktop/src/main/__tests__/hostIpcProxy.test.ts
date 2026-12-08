@@ -154,6 +154,44 @@ describe('host IPC proxy', () => {
     }
   });
 
+  it('lets a Host worktree create run past the default deadline and still bounds it at the checkout deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, proxy } = fakeHost();
+      const entry = findHostIpcEntry('worktree:create')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      const request = { sessionId: 'session-1', baseRepo: '/repo', name: 'checkout', sourceBranch: 'main' };
+      const answer = { ok: false, error: { kind: 'lfs-error', message: 'smudge failed' } };
+      const slow = Promise.withResolvers<{ signal: AbortSignal; reply: (reply: Reply) => void }>();
+      host.replies.push(({ signal }) => new Promise<Reply>((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        slow.resolve({ signal, reply: resolve });
+      }));
+      const finished = proxy().invoke(entry, [request]);
+      const first = await slow.promise;
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(first.signal.aborted).toBe(false);
+      first.reply({ status: 200, body: { ok: true, result: answer } });
+      await expect(finished).resolves.toEqual(answer);
+
+      const stalled = Promise.withResolvers<AbortSignal>();
+      host.replies.push(({ signal }) => new Promise<Reply>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        stalled.resolve(signal);
+      }));
+      const timedOut = expect(proxy().invoke(entry, [request])).rejects.toMatchObject({ code: 'CONNECTION_TIMEOUT' });
+      const signal = await stalled.promise;
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await timedOut;
+      expect(signal.aborted).toBe(true);
+      expect(host.ipc).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards with the instance, contract and owner stamp, and restores typed Host errors', async () => {
     const { host, proxy } = fakeHost();
     const unpinned = proxy(null);

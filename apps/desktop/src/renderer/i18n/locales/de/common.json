@@ -9064,6 +9064,10 @@
         "globalOccupied": "Bereits von einer anderen App verwendet. Wähle eine andere Kombination."
       },
       "items": {
+        "away-guard": {
+          "label": "Sichtschutz öffnen",
+          "description": "Verdeckt die Bildschirme nach 3 Sekunden, damit die Arbeit während deiner Abwesenheit weitergeht. Lokale Eingaben sperren den Mac. Ab macOS 14."
+        },
         "region-screenshot": {
           "label": "Screenshot",
           "description": "Erstelle in einer beliebigen App einen Screenshot, füge Anmerkungen hinzu, hefte ihn auf dem Bildschirm an oder sende ihn an {{appName}}"
@@ -14054,7 +14058,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
         }
       },
       "settings": {
@@ -21449,6 +21454,9 @@
       "manualTrigger": "Manueller Auslöser",
       "deferredBanner": "{{reason}} · seit {{since}} {{count}}× aufgeschoben",
       "recentRuns": "LETZTE AUSFÜHRUNGEN · {{count}}",
+      "runsBreakdown": "{{executed}} ausgeführt · {{skipped}} übersprungen",
+      "totalTokensSummary": "Gesamt {{tokens}} Tokens",
+      "highRoundsNotice": "Hohe Ausführungsfrequenz ({{count}})",
       "noRunsHeading": "Noch keine Ausführungen",
       "noRunsHint": "Klicke auf „Jetzt ausführen“ oder warte auf den nächsten geplanten Zeitpunkt.",
       "runsLoadFailed": "Laden fehlgeschlagen: {{error}}",
@@ -25837,6 +25845,7 @@
     "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
     "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
+    "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
     "pendingApprovals": "{{count}} ausstehende Genehmigungen",

@@ -9159,6 +9159,10 @@
         "globalOccupied": "Déjà utilisée par une autre application. Choisissez une autre combinaison."
       },
       "items": {
+        "away-guard": {
+          "label": "Ouvrir l’écran de confidentialité",
+          "description": "Masque les écrans après 3 secondes pour poursuivre le travail en votre absence. Une saisie locale verrouille le Mac. macOS 14 ou ultérieur requis."
+        },
         "region-screenshot": {
           "label": "Capture d'écran",
           "description": "Faites une capture d'écran dans n'importe quelle application, puis annotez-la, épinglez-la à l'écran ou envoyez-la à {{appName}}"
@@ -14178,7 +14182,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement et de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connectez votre Cindy pour que Cindy puisse travailler pour vous (aucun de vos Cindy n'est en ligne pour le moment).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, choisissez un ordinateur pour ce groupe afin de poursuivre cette demande.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} ne peut pas répondre ici : son modèle actuel ne permet pas d’ouvrir le projet en lecture seule. Le propriétaire de l’ami peut, pour ce groupe, passer à un modèle Codex, Claude Code ou Pi sur son ordinateur."
         }
       },
       "settings": {
@@ -21703,6 +21708,9 @@
       "manualTrigger": "Déclenchement manuel",
       "deferredBanner": "{{reason}} · reporté {{count}} fois depuis {{since}}",
       "recentRuns": "EXÉCUTIONS RÉCENTES · {{count}}",
+      "runsBreakdown": "{{executed}} exécutées · {{skipped}} ignorées",
+      "totalTokensSummary": "Total {{tokens}} jetons",
+      "highRoundsNotice": "Fréquence d’exécution élevée ({{count}})",
       "noRunsHeading": "Aucune exécution",
       "noRunsHint": "Cliquez sur Exécuter maintenant ou attendez le prochain déclenchement planifié.",
       "runsLoadFailed": "Échec du chargement : {{error}}",
@@ -26124,6 +26132,7 @@
     "pluginRevoked": "Le plugin a été désactivé ou modifié. Cette page n'est plus disponible.",
     "invalidCspDomain": "L’aperçu a été bloqué car la politique de sécurité du contenu de l’application contient un domaine invalide.",
     "pluginCspRejected": "La page a demandé un domaine non déclaré et a été bloquée.",
+    "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
     "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
     "awaitingApproval": "En attente de votre approbation",
     "pendingApprovals": "{{count}} demandes en attente d’approbation",

@@ -9159,6 +9159,10 @@
         "globalOccupied": "Já está a ser utilizada por outra aplicação. Escolha uma combinação diferente."
       },
       "items": {
+        "away-guard": {
+          "label": "Abrir ecrã de privacidade",
+          "description": "Oculta os ecrãs após 3 segundos para continuar a trabalhar na sua ausência. A entrada local bloqueia o Mac. Requer macOS 14 ou posterior."
+        },
         "region-screenshot": {
           "label": "Captura de ecrã",
           "description": "Capturar o ecrã em qualquer aplicação e depois anotar a captura, fixá-la no ecrã ou enviá-la para {{appName}}"
@@ -14178,7 +14182,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, ligue o seu Cindy para que o Cindy possa trabalhar por si (nenhum Cindy seu está online neste momento).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar o pedido.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
         }
       },
       "settings": {
@@ -21703,6 +21708,9 @@
       "manualTrigger": "Acionamento manual",
       "deferredBanner": "{{reason}} · adiado {{count}} vez(es) desde {{since}}",
       "recentRuns": "EXECUÇÕES RECENTES · {{count}}",
+      "runsBreakdown": "{{executed}} executadas · {{skipped}} ignoradas",
+      "totalTokensSummary": "Total {{tokens}} tokens",
+      "highRoundsNotice": "Alta frequência de execução ({{count}})",
       "noRunsHeading": "Ainda sem execuções",
       "noRunsHint": "Selecione Executar agora ou aguarde a próxima execução agendada.",
       "runsLoadFailed": "Falha ao carregar: {{error}}",
@@ -26124,6 +26132,7 @@
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
     "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
+    "openOnPluginComputer": "Abra esta página no computador que está a executar este plugin.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",

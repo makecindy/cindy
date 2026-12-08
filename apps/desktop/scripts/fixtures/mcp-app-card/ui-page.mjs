@@ -31,6 +31,7 @@ export default {
   },
   cases: {
     default: { about: 'Failed App retains saved text and offers retry' },
+    'package-assets': { about: 'Remote plugin page shows the execution-computer hint and its saved summary' },
     'invalid-csp': { about: 'Preview blocked by an invalid content security policy domain' },
     offline: { about: 'A network failure offers connection diagnostics' },
     fullscreen: { about: 'macOS fullscreen host dialog clears the draggable title bar' },
@@ -61,6 +62,12 @@ export default {
       return;
     }
     assert.equal(await page.locator('iframe').count(), 0);
+    if (ui.case === 'package-assets') {
+      assert.equal(await page.getByRole('alert').innerText(), await ui.t('mcpApps.openOnPluginComputer'));
+      assert.ok(await page.getByText('Saved result:', { exact: false }).isVisible());
+      assert.equal(await page.getByRole('button', { name: await ui.t('mcpApps.retry') }).count(), 0);
+      return;
+    }
     if (ui.case === 'invalid-csp') {
       assert.equal(await page.getByRole('alert').innerText(), await ui.t('mcpApps.invalidCspDomain'));
     } else if (ui.case === 'offline') {
