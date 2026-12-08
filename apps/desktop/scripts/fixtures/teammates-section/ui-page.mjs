@@ -44,7 +44,7 @@ export default {
     },
     'pinned-active-contrast-classic': {
       about: 'Classic Dark keeps a visible outline on the selected pinned task',
-      storage: { 'sidebar.cardMode': 'card', 'theme.familyId': 'default' },
+      storage: { 'sidebar.cardMode': 'card', theme: 'dark', 'theme.familyId': 'default' },
       data: { showPinned: true, showActivePin: true, profiles: [], remoteBots: [], route: '/bots', sidebarWidth: 240 },
     },
     'startup-read-error': {
