@@ -2,6 +2,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 
+import { createAppSettingsService } from "../../../../apps/desktop/src/main/app-settings/service.js";
+import { registerMemoryRuntimeSettingsSection } from "../../../../apps/desktop/src/main/app-settings/memoryRuntimeSection.js";
+import { runtimeSettingsSections } from "../../../../apps/desktop/src/main/app-settings/runtime.js";
 import { createXdtHelperMcpServer } from "../lizi_xdtHelperMcpServer.js";
 import type { LiziMcpSessionContext } from '../types.js';
 
@@ -1555,18 +1558,27 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
 // Existing coverage had a success-shaped mock and could not detect errorPayload loss.
 // Minimal failure: maker=true and a Claude/Codex native-memory patch.
 // tier: integration (MCP wire consuming the production app-settings service envelope).
+// Bug/rule: #9007 requires the production memory settings section conflict to stay actionable.
+// Existing coverage stubbed appSettings.call and did not execute the production section registration.
+// Minimal failure: maker=true and a Claude/Codex native-memory patch; the registered service must reject it without writes.
+// tier: integration (production memory registration + runtime registry + Desktop settings service + MCP wire).
 it('preserves the production memory conflict error envelope over MCP wire', async () => {
-  const settings = vi.fn(async () => ({
-    ok: false,
-    errorCode: 'MEMORY_SETTINGS_CONFLICT',
-    message: 'Cindy 记忆开启时不能同时修改 Claude Code 或 Codex 原生记忆。请先将 maker 设为 false。',
-    result: {
-      ok: false,
-      errorCode: 'MEMORY_SETTINGS_CONFLICT',
-      conflictingFields: ['claudeCode', 'codex'],
-      requires: { maker: false },
-    },
-  }));
+  const value = { maker: true, claudeCode: false, codex: false, pi: false };
+  const updateMaker = vi.fn(async () => ({ saved: true }));
+  const updateNative = vi.fn(async () => {});
+  registerMemoryRuntimeSettingsSection({
+    maker: { makerMemory: { isEnabled: () => value.maker } },
+    readSettings: () => ({ value }),
+    readWire: () => ({ ...value }),
+    updateMaker,
+    updateNative,
+    reset: async () => ({ ...value }),
+  });
+  const section = runtimeSettingsSections().find(candidate => candidate.id === 'memory');
+  if (!section) throw new Error('production memory settings section was not registered');
+  const desktopService = createAppSettingsService([section]);
+  const settings = vi.fn(async (input: Parameters<typeof desktopService>[0]) =>
+    desktopService(input, async () => {}));
   const server = createXdtHelperMcpServer({ appSettings: { call: settings } },
     { agentKind: 'codex', workingDir: '/fixture', sessionId: 'memory-settings-owner' });
   const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -1593,8 +1605,11 @@ it('preserves the production memory conflict error envelope over MCP wire', asyn
       operation: 'update', section: 'memory',
       patch: { maker: true, claudeCode: true, codex: true },
     }));
+    expect(updateNative).not.toHaveBeenCalled();
+    expect(updateMaker).not.toHaveBeenCalled();
   } finally { await client.close(); await server.close(); }
 });
+
 
 // #9276, unit real MCP: cancellation previously stopped the caller but left Main
 // waiting for a key. Existing discovery tests never cancelled an in-flight call.
