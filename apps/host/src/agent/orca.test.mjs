@@ -53,6 +53,7 @@ import { createHostService } from '../service.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { initializeOrcaAcrossDesktopRelease } from '../test-support/orca-permission-initialization.ts';
 import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
@@ -1125,13 +1126,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
   });
 
-  await t.test('a Host that starts while the desktop holds the profile reloads the Worker permission after release', async () => {
-    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
-    runtime.input.holdForDesktop('Fixture desktop owned the profile when the Host started');
-    await runtime.orca.initialize();
-    await fs.writeFile(preferencePath, '"auto"\n');
-    assert.equal(await runtime.input.releaseDesktopHold(), true);
-    const lead = 'started-under-hold-lead';
+  const verifyHeldStartupPermission = async lead => {
     await insert(lead);
     const started = await fromAgent(runtime.mcp, lead, 'start_team', {});
     assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
@@ -1139,6 +1134,20 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, lead)).ok, true);
     await call(desktop, preferenceChannel, resetPreference);
     await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  };
+  await t.test('a Host that starts while the desktop holds the profile reloads the Worker permission after release', async () => {
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+    runtime.input.holdForDesktop('Fixture desktop owned the profile when the Host started');
+    await runtime.orca.initialize();
+    await fs.writeFile(preferencePath, '"auto"\n');
+    assert.equal(await runtime.input.releaseDesktopHold(), true);
+    await verifyHeldStartupPermission('started-under-hold-lead');
+  });
+
+  await t.test('a Worker permission read started during the desktop hold is not authorized by a concurrent release', async t => {
+    runtime.input.holdForDesktop('Fixture desktop owned the profile when the Host started');
+    await initializeOrcaAcrossDesktopRelease(t, preferencePath, runtime.orca.initialize, runtime.input.releaseDesktopHold);
+    await verifyHeldStartupPermission('started-across-hold-release-lead');
   });
 
   const tablet = await open('tablet', ['session:lead']);

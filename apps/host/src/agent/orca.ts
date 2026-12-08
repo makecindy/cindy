@@ -177,10 +177,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
   });
   let settings = DEFAULT_ORCA_COLLABORATION_SETTINGS;
   async function initialize() {
+    const heldAtStart = ports.input.isHeldForDesktop();
     const generation = ports.input.profileHoldGeneration();
     const [override, collaboration] = await Promise.all([permissions.read(), collabSettings.read()]);
-    permissionMode = resolveOrcaWorkerPermissionMode(override);
-    if (!ports.input.isHeldForDesktop() && ports.input.profileHoldGeneration() === generation) permissionGeneration = generation;
+    if (!heldAtStart && !ports.input.isHeldForDesktop() && ports.input.profileHoldGeneration() === generation) {
+      permissionMode = resolveOrcaWorkerPermissionMode(override);
+      permissionGeneration = generation;
+    }
     settings = collaboration;
     if (current()) store.setRemoteWorkerStatusProvider(remoteWorkers.workerStatusProjection);
   }
