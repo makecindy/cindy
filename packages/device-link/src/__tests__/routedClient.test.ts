@@ -710,10 +710,11 @@ describe('RoutedDeviceLinkClient', () => {
   });
 
   it.each([
-    { prefersPrimary: true, hasConcurrentOpen: false },
-    { prefersPrimary: true, hasConcurrentOpen: true },
-    { prefersPrimary: false, hasConcurrentOpen: false },
-  ])('rejects a revoked legacy probe (prefersPrimary=$prefersPrimary, concurrent open=$hasConcurrentOpen)', async ({ prefersPrimary, hasConcurrentOpen }) => {
+    { scenario: 'closes a V1 probe revoked at accept exactly once without business frames', prefersPrimary: true, concurrent: 'none' },
+    { scenario: 'keeps a concurrent V1 link open and completes its current waiter when another waiter is revoked', prefersPrimary: true, concurrent: 'pending' },
+    { scenario: 'keeps an already-ready V1 link open when a revoked probe accept arrives later', prefersPrimary: true, concurrent: 'ready' },
+    { scenario: 'sends nothing for a revoked V1 accept that would stay on legacy', prefersPrimary: false, concurrent: 'none' },
+  ] as const)('$scenario', async ({ prefersPrimary, concurrent }) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
       getWsUrl: () => url,
@@ -750,22 +751,9 @@ describe('RoutedDeviceLinkClient', () => {
     const legacyOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
     expect(legacyOpen).toBeDefined();
 
-    const concurrentOpening = hasConcurrentOpen ? client.openLink('mac-1', { capabilities: [] }) : undefined;
+    const concurrentOpening = concurrent === 'none' ? undefined : client.openLink('mac-1', { capabilities: [] });
     await vi.advanceTimersByTimeAsync(1);
-
-    authorized = false;
-    legacy.push({
-      v: PROTOCOL_VERSION,
-      kind: 'link-accept',
-      id: legacyOpen.id,
-      src: 'mac-1',
-      dst: 'dev-self',
-      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: prefersPrimary ? ['agent-net-v2'] : [] },
-    });
-    await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
-
-    expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(prefersPrimary && !hasConcurrentOpen);
-    if (concurrentOpening) {
+    const acceptConcurrent = async () => {
       const concurrentOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.id !== legacyOpen.id)!;
       expect(concurrentOpen).toBeDefined();
       legacy.push({
@@ -777,6 +765,30 @@ describe('RoutedDeviceLinkClient', () => {
         payload: { appVersion: '1', allowlistHash: 'unit', capabilities: [] },
       });
       await expect(concurrentOpening).resolves.toMatchObject({ capabilities: [] });
+    };
+    if (concurrent === 'ready') await acceptConcurrent();
+
+    authorized = false;
+    const legacySentBefore = legacy.sent.length;
+    const primarySentBefore = primary.sent.length;
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: legacyOpen.id,
+      src: 'mac-1',
+      dst: 'dev-self',
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: prefersPrimary ? ['agent-net-v2'] : [] },
+    });
+    await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(legacy.sent.slice(legacySentBefore).map(({ kind, dst }) => ({ kind, dst })))
+      .toEqual(prefersPrimary && concurrent === 'none' ? [{ kind: 'link-close', dst: 'mac-1' }] : []);
+    expect(primary.sent.slice(primarySentBefore)).toEqual([]);
+    if (concurrent === 'pending') await acceptConcurrent();
+    if (concurrentOpening) {
+      expect(legacy.sent.filter((frame) => frame.kind === 'link-close')).toEqual([]);
+      expect(client.connectionFor('mac-1').getPeerLinkGeneration('mac-1')).toBeGreaterThan(0);
     }
     expect(openOnPrimary).not.toHaveBeenCalled();
     expect(primary.sent.some((frame) => frame.kind === 'link-open')).toBe(false);
