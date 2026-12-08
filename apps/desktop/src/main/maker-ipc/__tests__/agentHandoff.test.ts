@@ -98,6 +98,26 @@ describe('mixed-source companion replay budget', () => {
     expect(outputs[0]).not.toBe(outputs[1]);
   });
 
+  it.each([
+    { window: 8000, inputChars: 400, reportChars: 300, im: false },
+    { window: 16000, inputChars: 1800, reportChars: 1000, im: true },
+  ])('keeps the CJK input and latest ASCII report within the $window window', ({ window, inputChars, reportChars, im }) => {
+    const words = '校'.repeat(inputChars);
+    const reports = Array.from({ length: 19 }, (_, index) => ({
+      ...msg('user', index + ': report ' + 'a'.repeat(reportChars), index), agentMeta: { origin: { kind: 'session', senderSessionId: 's-' + index } },
+    }));
+    const timeline = [...reports.slice(0, 2), { ...msg('user', words, 1), agentMeta: im ? {
+      imSource: createLocalImSource('slack', words, { groupContext: 'b'.repeat(1000) }), delivery: 'turn', autoReviewUserText: words,
+    } : null }, ...reports.slice(2)];
+    for (const maxUtf8Bytes of [undefined, im ? 11_000 : 6000]) {
+      const { handoff } = buildHandoff(timeline, { ...options, targetContextWindow: window, maxUtf8Bytes });
+      expect(handoff).toContain(words);
+      expect(handoff.indexOf('session_id: s-18) 发送]\n18')).toBeGreaterThan(handoff.indexOf(words));
+      expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+      if (maxUtf8Bytes !== undefined) expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    }
+  });
+
   it('reserves only the confirmed IM turn, not its thread, group or reply context', () => {
     const current = decision(cancel);
     const background = '群内引用，与本次决定无关。'.repeat(500);
