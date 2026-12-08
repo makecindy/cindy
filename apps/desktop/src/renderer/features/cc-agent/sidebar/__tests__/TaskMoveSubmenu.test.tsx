@@ -38,6 +38,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', async (importOriginal) => 
     ...actual,
     remoteProjectsStore: {
       ...actual.remoteProjectsStore,
+      captureSessionRead: () => Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
       getDeviceName: () => 'Source Mac',
       mergeDeviceSessions: h.merge,
     },

@@ -92,7 +92,10 @@ export async function openMovedTask(
   const device = devices.find((entry) => entry.deviceId === deviceId);
   if (!device?.isSelf) {
     await window.electronAPI.deviceLink.openLink(deviceId);
-    const { value: row, isCurrent: valid } = await remoteProjectsStore.readSessionDetail(deviceId, sessionId);
+    const valid = remoteProjectsStore.captureSessionRead(deviceId, sessionId);
+    const row = (await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
+      sessionId,
+    ])) as Session;
     if (!valid() || row?.id !== sessionId) throw new Error('MIGRATION_TARGET_NOT_READY');
     remoteProjectsStore.mergeDeviceSessions(deviceId, device?.name ?? deviceId, [
       valid.mergeActivity(row),

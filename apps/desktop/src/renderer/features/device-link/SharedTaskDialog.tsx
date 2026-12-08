@@ -317,8 +317,8 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (!item.local) {
       await window.electronAPI.deviceLink.openLink(item.hostDeviceId);
       if (!current()) return;
-      const { value: remoteSession, isCurrent: readIsCurrent } =
-        await remoteProjectsStore.readSessionDetail(item.hostDeviceId, item.sessionId);
+      const readIsCurrent = remoteProjectsStore.captureSessionRead(item.hostDeviceId, item.sessionId);
+      const remoteSession = await window.electronAPI.deviceLink.invoke(item.hostDeviceId, 'local-db:sessions:get', [item.sessionId]) as Session | null;
       if (!current()) return;
       if (!readIsCurrent() || remoteSession?.id !== item.sessionId) throw new Error('Remote session is unavailable');
       targetSession = remoteSession;

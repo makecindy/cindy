@@ -488,54 +488,34 @@ async function probeMissingSessionStatuses(
   const snapshots = new Map(
     remoteProjectsStore.getDeviceSessions(deviceId).map((session) => [session.id, session]),
   );
-  const read = remoteProjectsStore.beginSnoozeSnapshot(deviceId);
+  const results = await readSessionBatch(candidates, deviceId);
+  if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return;
   const terminalIds = new Set<string>();
-  try {
-    const results = await readSessionBatch(candidates, deviceId);
-    if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return;
-    for (const result of results) {
-      const current = remoteProjectsStore
-        .getDeviceSessions(deviceId)
-        .find((session) => session.id === result.sessionId);
-      const session = result.value as Partial<Session> | undefined;
-      const protectedSnooze = read.protects(result.sessionId);
-      if (protectedSnooze) {
-        const reportedStatus = session?.id === result.sessionId ? session.status : undefined;
-        if (result.errorCode === 'NOT_FOUND' || reportedStatus === 'deleted' ||
-          ((reportedStatus === 'active' || reportedStatus === 'archived') && reportedStatus !== current?.status)) {
-          read.observe(result.sessionId, 'membership-conflict');
-          continue;
-        }
-        if (session && reportedStatus !== undefined) read.observe(result.sessionId, session);
-      }
-      if (current !== snapshots.get(result.sessionId)) continue;
-      if (result.errorCode === 'NOT_FOUND') {
-        terminalIds.add(result.sessionId);
-        remoteProjectsStore.applyPatch(deviceId, result.sessionId, { status: 'deleted' });
-        removeRemoteSessionActivityEntry(result.sessionId, deviceId);
-        continue;
-      }
-      if (session?.id !== result.sessionId) continue;
-      if (session.status === 'deleted' || (status === 'active' && session.status === 'archived')) {
-        terminalIds.add(result.sessionId);
-        remoteProjectsStore.applyPatch(deviceId, result.sessionId, {
-          status: session.status,
-          updatedAt: session.updatedAt,
-        }, 'snapshot');
-        removeRemoteSessionActivityEntry(result.sessionId, deviceId);
-        continue;
-      }
-      if (session.status !== status) terminalIds.add(result.sessionId);
-      const patch = { ...session };
-      if (protectedSnooze) {
-        delete patch.status;
-        delete patch.snoozedUntil;
-        delete patch.snoozedAt;
-      }
-      remoteProjectsStore.applyPatch(deviceId, result.sessionId, patch, 'snapshot');
+  for (const result of results) {
+    const current = remoteProjectsStore
+      .getDeviceSessions(deviceId)
+      .find((session) => session.id === result.sessionId);
+    if (current !== snapshots.get(result.sessionId)) continue;
+    if (result.errorCode === 'NOT_FOUND') {
+      terminalIds.add(result.sessionId);
+      remoteProjectsStore.applyPatch(deviceId, result.sessionId, { status: 'deleted' });
+      removeRemoteSessionActivityEntry(result.sessionId, deviceId);
+      continue;
     }
-  } finally {
-    read.release();
+    if (!result.value || typeof result.value !== 'object') continue;
+    const session = result.value as Partial<Session>;
+    if (session.id !== result.sessionId) continue;
+    if (session.status === 'deleted' || (status === 'active' && session.status === 'archived')) {
+      terminalIds.add(result.sessionId);
+      remoteProjectsStore.applyPatch(deviceId, result.sessionId, {
+        status: session.status,
+        updatedAt: session.updatedAt,
+      });
+      removeRemoteSessionActivityEntry(result.sessionId, deviceId);
+      continue;
+    }
+    if (session.status !== status) terminalIds.add(result.sessionId);
+    remoteProjectsStore.applyPatch(deviceId, result.sessionId, { ...session }, 'snapshot');
   }
   const nextQueue = [
     ...queue.slice(count),
@@ -564,11 +544,10 @@ async function runRefreshRemoteDeviceSessions(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
-    let snoozeSnapshot: ReturnType<typeof remoteProjectsStore.beginSnoozeSnapshot> | undefined;
+    const receiptFence = opts.scope !== 'schedule' ? remoteProjectsStore.beginSnoozeSnapshot(deviceId) : undefined;
     try {
-      if (opts.scope !== 'schedule') {
-        snoozeSnapshot = remoteProjectsStore.beginSnoozeSnapshot(deviceId);
-        const { protects: protectsSnooze } = snoozeSnapshot;
+      if (receiptFence) {
+        const { protectedIds } = receiptFence;
         const value = await window.electronAPI.deviceLink.invoke(
           deviceId,
           'local-db:sessions:list',
@@ -585,7 +564,7 @@ async function runRefreshRemoteDeviceSessions(
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
-        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, snoozeSnapshot);
+        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, protectedIds);
         const teammateTasks = await readRemoteTeammateTasks(deviceId, status, listLimit,
           () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
@@ -593,26 +572,26 @@ async function runRefreshRemoteDeviceSessions(
         const incomingIds = new Set(sessions.map((session) => session.id));
         const missingSessions = remoteProjectsStore
           .getDeviceSessions(deviceId, status)
-          .filter((session) => !incomingIds.has(session.id));
+          .filter((session) => !incomingIds.has(session.id) && !protectedIds.has(session.id));
+        const replace = () => remoteProjectsStore.setDeviceSessions(
+          deviceId, deviceName, sessions, status, ordinary.length < listLimit, protectedIds,
+        );
         const missingCompanionIds = missingSessions
           .filter((session) => session.source === 'bot')
           .map((session) => session.id);
-        const replace = () => remoteProjectsStore.setDeviceSessions(
-          deviceId, deviceName, sessions, status, ordinary.length < listLimit, { snoozeSnapshot },
-        );
         if ((opts.snapshotMode ?? 'merge') === 'merge') {
           const missingSessionIds = missingSessions.map((session) => session.id);
           if (status === 'archived' || sessions.length < LIST_LIMIT) {
             if (status === 'active') {
               for (const session of missingSessions) {
-                if (session.source !== 'bot' && !protectsSnooze(session.id))
+                if (session.source !== 'bot')
                   removeRemoteSessionActivityEntry(session.id, deviceId);
               }
             }
             replace();
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
-            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, snoozeSnapshot);
+            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, protectedIds);
             if (status === 'active') {
               await probeMissingSessionStatuses(deviceId, epoch, missingSessionIds, status);
             }
@@ -649,7 +628,7 @@ async function runRefreshRemoteDeviceSessions(
       );
       await sleep(backoffMs(attempt));
     } finally {
-      snoozeSnapshot?.release();
+      receiptFence?.release();
     }
   }
   return 'gave-up';

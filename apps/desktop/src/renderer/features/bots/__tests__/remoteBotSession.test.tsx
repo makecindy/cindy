@@ -69,10 +69,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     getSessionDeviceId: (id: string) => h.cached && id === 'old-canonical' ? 'home' : undefined,
     mergeDeviceSessions: h.merge,
     getDeviceSessions: () => h.cached ? [{ id: 'old-canonical', source: 'bot', status: 'active' }] : [],
-    readSessionDetail: async (device: string, id: string) => ({
-      value: await window.electronAPI.deviceLink.invoke(device, 'local-db:sessions:get', [id]),
-      isCurrent: Object.assign(() => true, { mergeActivity: <T,>(detail: T) => detail }),
-    }),
+    captureSessionRead: () => Object.assign(() => true, { mergeActivity: <T,>(detail: T) => detail }),
   },
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({

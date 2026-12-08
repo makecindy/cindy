@@ -87,10 +87,8 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     pinSessionOrigin: mocks.pin,
     getDeviceName: () => 'Remote Mac',
     getDeviceSessions: () => mocks.remoteRows,
-    readSessionDetail: async (device: string, id: string) => ({
-      value: await window.electronAPI.deviceLink.invoke(device, 'local-db:sessions:get', [id]),
-      isCurrent: Object.assign(() => mocks.remoteReadCurrent, { mergeActivity: (row: unknown) => row }),
-    }),
+    captureSessionRead: () =>
+      Object.assign(() => mocks.remoteReadCurrent, { mergeActivity: (row: any) => row }),
     subscribe: (cb: any) => {
       mocks.remoteChanged = cb;
       return () => {};

@@ -7,6 +7,7 @@ import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
 import { Spinner } from '@/components/ui/spinner';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
@@ -109,12 +110,14 @@ function RemoteBotSessionGate() {
       if (existingOrigin && existingOrigin !== deviceId)
         throw new Error('Conflicting remote session owner');
       remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
-      const { value, isCurrent: isSessionReadCurrent } =
-        await remoteProjectsStore.readSessionDetail(deviceId, canonicalId);
+      const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
+      const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
+        canonicalId,
+      ]);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
       const readIsCurrent = isSessionReadCurrent();
       const currentMirror = remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === canonicalId);
-      const session = readIsCurrent ? value : currentMirror;
+      const session = readIsCurrent ? value as Session | null : currentMirror;
       if (!session || session.id !== canonicalId || session.source !== 'bot' ||
         session.status !== 'active' ||
         (!readIsCurrent && session.deviceLinkConnectionStatus !== 'connected'))

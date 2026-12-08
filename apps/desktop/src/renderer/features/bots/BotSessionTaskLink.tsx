@@ -61,8 +61,11 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
     if (existingOrigin && existingOrigin !== sourceDeviceId) return;
     if (sourceDeviceId) remoteProjectsStore.pinSessionOrigin(sourceDeviceId, targetId);
     const remoteRead = sourceDeviceId
-      ? remoteProjectsStore.readSessionDetail(sourceDeviceId, targetId)
+      ? remoteProjectsStore.captureSessionRead(sourceDeviceId, targetId)
       : null;
+    const read = sourceDeviceId
+      ? window.electronAPI.deviceLink.invoke(sourceDeviceId, 'local-db:sessions:get', [targetId])
+      : sessionService.get(targetId);
     const syncRemote = () => {
       if (alive && sourceDeviceId && isDataOwnerGenerationCurrent(owner))
         setSession(
@@ -72,24 +75,25 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
         );
     };
     const offRemote = sourceDeviceId ? remoteProjectsStore.subscribe(syncRemote) : () => {};
-    if (sourceDeviceId && remoteRead) {
-      void remoteRead.then(({ value, isCurrent }) => {
+    void read
+      .then((value) => {
         if (!alive || !isDataOwnerGenerationCurrent(owner)) return;
-        if (isCurrent() && value?.id === targetId) {
-          remoteProjectsStore.mergeDeviceSessions(
-            sourceDeviceId,
-            remoteProjectsStore.getDeviceName(sourceDeviceId) ?? sourceDeviceId,
-            [isCurrent.mergeActivity(value)],
-            value.status === 'archived' ? 'archived' : 'active',
-          );
+        if (sourceDeviceId && remoteRead) {
+          const remote = value as Session | null;
+          if (remoteRead() && remote?.id === targetId) {
+            remoteProjectsStore.mergeDeviceSessions(
+              sourceDeviceId,
+              remoteProjectsStore.getDeviceName(sourceDeviceId) ?? sourceDeviceId,
+              [remoteRead.mergeActivity(remote)],
+              remote.status === 'archived' ? 'archived' : 'active',
+            );
+          }
+          syncRemote();
+        } else {
+          setSession(value as Session);
         }
-        syncRemote();
-      }).catch(() => {});
-    } else {
-      void sessionService.get(targetId).then((value) => {
-        if (alive && isDataOwnerGenerationCurrent(owner)) setSession(value);
-      }).catch(() => {});
-    }
+      })
+      .catch(() => {});
     const offPatch = sessionsStore.subscribePatches((id, patch) => {
       if (!sourceDeviceId && id === targetId && isDataOwnerGenerationCurrent(owner))
         setSession((current) => (current ? { ...current, ...patch } : current));

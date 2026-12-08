@@ -66,7 +66,7 @@ export function useSessionSnooze(session: Session) {
       releaseReceipt = receipt?.release;
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
-      if (receipt) await receipt.apply({
+      receipt?.apply({
         snoozedUntil: updated.snoozedUntil,
         snoozedAt: updated.snoozedAt ?? null,
       });

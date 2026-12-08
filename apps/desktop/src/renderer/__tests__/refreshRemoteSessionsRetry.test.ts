@@ -68,31 +68,6 @@ it('marks periodic and archived reads as background while keeping initial reads 
   expect(invoke.mock.calls.find(([peer]) => peer === periodic)?.[3]).toEqual({ background: true });
 });
 
-it('seeds an unknown task and preserves a wake through the second list publication', async () => {
-  const device = did();
-  const row = session('new-task', {
-    snoozedUntil: '2026-08-02T01:00:00.000Z', snoozedAt: '2026-08-02T00:00:00.000Z',
-  });
-  const list = deferred<Session[]>();
-  const history = deferred<{ ok: boolean; sessions: Session[]; hasMore: boolean }>();
-  const historyStarted = deferred<void>();
-  invoke.mockReturnValueOnce(list.promise);
-  historyInvoke.mockImplementationOnce(() => {
-    historyStarted.resolve();
-    return history.promise;
-  });
-  const refresh = refreshRemoteDeviceSessions(device);
-  remoteProjectsStore.applyPatch(device, row.id, { snoozedUntil: row.snoozedUntil });
-  list.resolve([row]);
-  await historyStarted.promise;
-  expect(remoteProjectsStore.getDeviceSessions(device)[0]).toMatchObject({ id: row.id, snoozedUntil: row.snoozedUntil });
-
-  remoteProjectsStore.applyPatch(device, row.id, { snoozedUntil: null, snoozedAt: null });
-  history.resolve({ ok: true, sessions: [], hasMore: false });
-  expect(await refresh).toBe('ok');
-  expect(remoteProjectsStore.getDeviceSessions(device)[0]).toMatchObject({ snoozedUntil: null, snoozedAt: null });
-});
-
 it('stops an existing retry chain as soon as main opens the circuit', async () => {
   const device = did();
   invoke.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
@@ -218,6 +193,21 @@ describe('isTransientRemoteError', () => {
 });
 
 describe('refreshRemoteDeviceSessions retry', () => {
+  it('accepts a status change in a list after an unrelated archive push', async () => {
+    const device = did();
+    const row = session('archived-and-restored');
+    remoteProjectsStore.setDeviceSessions(device, 'Host', [row]);
+    const list = deferred<Session[]>();
+    invoke.mockReturnValueOnce(list.promise);
+    const refresh = refreshRemoteDeviceSessions(device);
+    remoteProjectsStore.applyPatch(device, row.id, { status: 'archived' });
+    expect(remoteProjectsStore.getDeviceSessions(device, 'archived')).toHaveLength(1);
+    list.resolve([row]);
+    await expect(refresh).resolves.toBe('ok');
+    expect(remoteProjectsStore.getDeviceSessions(device, 'active')).toEqual([expect.objectContaining({ id: row.id })]);
+    expect(remoteProjectsStore.getDeviceSessions(device, 'archived')).toEqual([]);
+  });
+
   it.each(['merge', 'replace'] as const)(
     '%s archived refresh reconciles companions deleted while disconnected',
     async (snapshotMode) => {
@@ -870,9 +860,7 @@ describe('refreshRemoteDeviceSessions retry', () => {
   it('周期满窗口用既有 sessions:get 有界补查并把已归档的窗口外行迁入归档桶', async () => {
     const d = did();
     const recent = Array.from({ length: 200 }, (_, index) => session(`recent-${index}`));
-    remoteProjectsStore.setDeviceSessions(d, 'Mac B', [
-      session('stale-archived', { pinnedAt: '2026-01-01T00:00:00.000Z' }),
-    ]);
+    remoteProjectsStore.setDeviceSessions(d, 'Mac B', [session('stale-archived')]);
     applyRemoteSessionActivity(d, {
       sessionId: 'stale-archived',
       phase: 'running',
@@ -892,7 +880,7 @@ describe('refreshRemoteDeviceSessions retry', () => {
       'stale-archived',
     );
     expect(remoteProjectsStore.getDeviceSessions(d, 'archived')).toEqual([
-      expect.objectContaining({ id: 'stale-archived', status: 'archived', pinnedAt: null }),
+      expect.objectContaining({ id: 'stale-archived', status: 'archived' }),
     ]);
     expect(getRemoteSessionActivity('stale-archived', d)).toBeUndefined();
   });

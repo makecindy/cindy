@@ -7,7 +7,12 @@ const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe:
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (props: { sessionIdProp: string; sessionSnapshotProp: unknown; draftKeyProp?: string; awaitingSessionCreation?: boolean; creationFailed?: boolean }) => <div data-testid="editor">{JSON.stringify(props)}</div> }));
-vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
+vi.mock('@/features/device-link/remoteProjectsStore', async (importOriginal) => {
+  const { remoteProjectsStore: store } = await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>();
+  return { remoteProjectsStore: {
+    ...store, pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host',
+  } };
+});
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useWindowVisible: () => true, useDocumentVisible: () => true }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
@@ -20,6 +25,7 @@ vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent
 vi.mock('../../lib/mergeSidebarWindowBack', () => ({ mergeSidebarWindowBack: mocks.merge }));
 vi.mock('../../store', () => ({ closeTab: mocks.closeTab }));
 import type { Session } from '@/lib/ccAgent.types';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { SideChatTabBody } from './SideChatTabBody';
 import {
   __resetPendingSideChatsForTest,
@@ -45,7 +51,10 @@ describe('side chat panel lifecycle', () => {
       localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'child', parentSessionId: 'parent', source: 'side-chat', status: 'active' }), archiveLinkedSideChat: mocks.archive }, sessionsPush: { onPatched: mocks.subscribe } },
     } });
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    remoteProjectsStore.clear();
+  });
 
   it('opens the embedded editor after reading its remote branch, preserving newer patches', async () => {
     let resolve!: (value: unknown) => void;
@@ -67,6 +76,24 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.cache).toHaveBeenCalledWith('host', 'Host', [expect.objectContaining({ id: 'child', model: 'new-model' })]);
     expect(mocks.pin).toHaveBeenCalledWith('host', 'child');
+  });
+
+  it('keeps a confirmed snooze when an older side chat detail completes', async () => {
+    const row = { id: 'child', title: 'Child', parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: true,
+      status: 'active', snoozedUntil: null, snoozedAt: null } as Session;
+    const saved = { snoozedUntil: '2026-12-08T10:00:00.000Z', snoozedAt: '2026-12-08T09:00:00.000Z' };
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [row]);
+    const read = Promise.withResolvers<Session>();
+    mocks.invoke.mockReturnValueOnce(read.promise);
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: 'host' }} ctx={ctx} active />);
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:get', ['child']);
+    const receipt = remoteProjectsStore.captureSnoozeReceipt('host', 'child');
+    receipt.apply(saved);
+    receipt.release();
+    await act(async () => read.resolve(row));
+    expect(mocks.cache).not.toHaveBeenCalled();
+    expect(remoteProjectsStore.getDeviceSessions('host')[0]).toMatchObject(saved);
+    expect(JSON.parse(screen.getByTestId('editor').textContent!)).toMatchObject({ sessionSnapshotProp: saved });
   });
 
   it('keeps the local editor mounted but suspends visible work when its tab or shell is hidden', () => {
