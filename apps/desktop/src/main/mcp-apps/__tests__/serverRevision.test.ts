@@ -43,14 +43,11 @@ describe('private MCP App server revisions', () => {
     expect(current.serverRevision(changed)).not.toBe(current.serverRevision(config));
   });
 
-  // #15725 方案 A：注册代次只活在进程内，不能进会落盘的 revision——否则升级前保存的卡片
-  // 和 generation>1 的记录重启后永远对不上。
   it('keeps the persisted revision stable across a registration generation bump', () => {
     expect(appServerRevision({ ...config, generation: 2 }, key)).toBe(appServerRevision(config, key));
     expect(host(() => key).serverRevision({ ...config, generation: 7 })).toBe(host(() => key).serverRevision(config));
   });
 
-  // 代次仍然要吊销「已打开的 View」：删除后同名重建，配置指纹一样，但 View 必须失效。
   it('revokes an open View after the registration generation changes', async () => {
     const tool = { name: 'form', description: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
     let generation = 1;
@@ -73,13 +70,10 @@ describe('private MCP App server revisions', () => {
       sendMessage: async () => {},
     });
     const document = await current.open('renderer:1', 'task', 'card', {});
-    // Same fingerprint, new registration: the open View must not keep calling it.
     generation = 2;
     await expect(current.poll('renderer:1', 'task', document.viewId, 0)).rejects.toThrow('MCP_APP_SERVER_CHANGED');
   });
 
-  // 方案 A 的兼容边界：升级前/重启后保存的卡片（revision 仍是同一份配置指纹）要能重新打开，
-  // 即使当前注册代次已经不是 1。
   it('reopens a saved card whose record predates the generation bump', async () => {
     const tool = { name: 'form', description: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
     const owner = {};
@@ -106,8 +100,6 @@ describe('private MCP App server revisions', () => {
     });
   });
 
-  // 方案 A 允许历史卡片重开，但不能复用「已删除注册」留下的上游会话：
-  // 同名重建后代次变了，卡片里记的 connectionId 属于旧配置，必须换新连接。
   it('does not reuse a connection created before a same-id recreation', async () => {
     const tool = { name: 'form', description: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
     let generation = 1;
@@ -137,7 +129,6 @@ describe('private MCP App server revisions', () => {
       authorizeTool: async () => {},
       sendMessage: async () => {},
     });
-    // The task is still alive with its generation-1 connection registered.
     generation = 2;
     const document = await current.open('renderer:1', 'task', 'card', {});
     expect(document.viewId).toEqual(expect.any(String));

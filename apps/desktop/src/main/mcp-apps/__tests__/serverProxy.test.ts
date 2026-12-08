@@ -179,9 +179,7 @@ async function fixture(
   transport: 'http' | 'sse' = 'http',
   empty = false,
   peer?: { capabilities: ClientCapabilities; configure(client: Client): void },
-  /** `custom-mcp` drives the facade through the production provider wiring (#15638). */
   facadeKind: 'direct' | 'custom-mcp' = 'direct',
-  /** 让捕获地址自带凭证（`?api_key=...`），用于覆盖「URL 里的 key 被删除/轮换」这条路径。 */
   urlQuery = '',
 ) {
   const source = empty ? emptyEndpoint : endpoint;
@@ -240,21 +238,16 @@ async function fixture(
     changeConfig: () => {
       registerAppServer(config.id, () => ({
         ...config,
-        // Custom MCP keeps its saved Authorization across an endpoint edit.
         headers: { ...(custom ? { Authorization: 'Bearer fixture-token' } : {}), 'x-test-revision': 'changed' },
       }));
     },
-    // 真正换地址：端点编辑的唯一判别输入。fixture 的 mock upstream 仍监听旧地址，
-    // 所以只有「已开着的会话继续用它捕获的连接」才能成功——revoke 或改连新地址都会失败。
     changeEndpoint: () => {
       registerAppServer(config.id, () => ({
         ...config,
         url: `${config.url}/edited-endpoint`,
-        // Custom MCP keeps its saved Authorization across an endpoint edit.
         headers: { ...(custom ? { Authorization: 'Bearer fixture-token' } : {}), 'x-test-revision': 'changed' },
       }));
     },
-    // 用户把 URL 里的 key 删掉：路径没变，凭证没了，旧会话必须吊销。
     dropUrlCredential: () => {
       registerAppServer(config.id, () => ({
         ...config,
@@ -676,11 +669,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     },
   );
 
-  // #15638 (unit): 改自定义 MCP 端点只让新会话和 Apps View 换地址；已开着的会话继续用它
-  // 创建时的快照调用工具（registry 注释承诺 existing Agent calls retain their snapshot，
-  // View 由 Host 的 revision 巡检回收）。现有 revocation 用例只覆盖插件 Apps 的立即吊销，
-  // 没有走 provider 的这条快照路径。最小失败输入：同一 id 重新注册使 revision 变化后，
-  // 旧会话 tools/call 修前抛 MCP_APP_SERVER_CHANGED。删掉配置仍然吊销。
   it('keeps a running custom MCP session on its captured endpoint after the endpoint is edited', async () => {
     const f = await fixture('http', false, undefined, 'custom-mcp');
     f.changeEndpoint();
@@ -693,8 +681,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     );
   });
 
-  // 凭证也可能就在 URL 里（自定义 MCP 常把 API key 放 query）。路径没变、key 被删掉时
-  // 旧会话不能继续带着旧 key 调远端：URL 的 userinfo/query 变化要和 header 一样吊销。
   it('revokes a custom MCP session when a credential in the URL query is removed', async () => {
     const f = await fixture('http', false, undefined, 'custom-mcp', '?api_key=old-key');
     f.dropUrlCredential();
@@ -703,8 +689,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     );
   });
 
-  // 设置页删除后会按名字复用同一个 id：删除时 registry 给该 id 的注册代次 +1，重建的配置
-  // 代次不同，旧会话必须吊销，而不是因为「同名又出现了」继续调用已删除的远端。
   it('revokes a custom MCP session when the server is deleted and recreated under the same id', async () => {
     const f = await fixture('http', false, undefined, 'custom-mcp');
     f.recreateConfig(2);
@@ -713,7 +697,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     );
   });
 
-  // 清空已保存的 token 会刷新 provider 并去掉 Authorization：旧会话不能再用捕获的凭证。
   it('revokes a custom MCP session when its saved credential is removed', async () => {
     const f = await fixture('http', false, undefined, 'custom-mcp');
     f.dropCredential();

@@ -28,12 +28,6 @@ export interface AppServerConfig {
   transport: 'http' | 'sse' | 'in-process';
   plugin?: { ghostId?: string; namespace?: string | null; instance: string; revision: string; packageSha256: string; directory: string; title: string; trust: string; installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource; domains: string[]; assertCurrent(sessionId?: string): void; createTransport(): Transport };
   headers?: Record<string, string>;
-  /**
-   * Main-only registration generation for user-authored custom MCP servers.
-   * Deleting the row and creating another one with the same id bumps it, so an
-   * already-running session can tell "endpoint edited" from "deleted and recreated".
-   * Never persisted or exposed to a View.
-   */
   generation?: number;
 }
 

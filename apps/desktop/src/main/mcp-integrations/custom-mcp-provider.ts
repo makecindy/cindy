@@ -43,7 +43,6 @@ export class CustomMcpProvider implements McpProvider {
     context: McpProviderContext,
     options?: AppServerProxyOptions,
   ) => McpServer;
-  /** Main-only 注册代次；删除后用同名重建时递增，旧会话据此吊销（见 custom-mcp-registry）。 */
   private readonly generation?: number;
 
   constructor(
@@ -83,7 +82,6 @@ export class CustomMcpProvider implements McpProvider {
 
   toClaudeSdkConfig(_context: McpProviderContext): unknown {
     if (this.appProxy) {
-      // 改端点后，已开着的会话继续用创建时的快照（#15638）；新会话由 registry 重建。
       return {
         type: 'sdk',
         name: this.name,
