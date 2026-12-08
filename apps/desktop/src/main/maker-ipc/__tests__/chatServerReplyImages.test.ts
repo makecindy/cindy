@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 const f = vi.hoisted(() => ({ realpath: vi.fn(), stat: vi.fn(), canRead: vi.fn(), resolve: vi.fn(), materialize: vi.fn(), db: {} }));
 vi.mock('node:fs/promises', () => ({ default: { stat: f.stat, realpath: f.realpath } }));
 vi.mock('../../cindy-media/taskImageDelivery.js', () => ({ materializeTaskImageTextResult: f.materialize }));
@@ -13,6 +14,9 @@ const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const other = `cindy-media://blobs/${'b'.repeat(64)}.png`;
 const rich = (...ops: Record<string, unknown>[]) => '```cindy-ui\n' + ops.map((op, i) =>
   JSON.stringify({ version: 1, seq: i + 1, op: 'create', id: `n${i}`, ...op })).join('\n') + '\n```';
+const components = (text: string) => new RichAnswerStream().update(
+  splitRichAnswer(text).find(part => part.kind === 'rich')!.source, true,
+);
 describe('generated reply image attachments', () => {
   beforeEach(() => {
     vi.resetAllMocks(); f.realpath.mockImplementation(async (source: string) => source); f.canRead.mockResolvedValue(true);
@@ -80,6 +84,35 @@ describe('generated reply image attachments', () => {
     expect(f.stat).not.toHaveBeenCalled();
   });
 
+  it('removes private component sources and keeps public images and surrounding text with uploads disabled', async () => {
+    const web = 'https://example.test/ok.png';
+    const privateSource = 'file://user:pass@localhost/image.png';
+    const source = `Before\n${rich(
+      { kind: 'image', props: { src: privateSource, alt: 'Diagram' } },
+      { op: 'patch', id: 'n0', props: { src: web } },
+      { kind: 'audio', props: { src: 'xdt-audio:///private/sample.mp3', caption: 'Recording' } },
+      { kind: 'image', props: { src: url, alt: 'Managed' } },
+    )}\nAfter`;
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], false);
+    const doc = components(result.text);
+    expect(doc.issues).toBe(0);
+    expect(doc.nodes.get('n0')?.props).toEqual({ src: web, alt: 'Diagram' });
+    expect(doc.nodes.get('n2')?.props).toEqual({ caption: 'Recording' });
+    expect(doc.nodes.get('n3')?.props).toEqual({ alt: 'Managed' });
+    expect(result.text).not.toContain(privateSource);
+    expect(result.text).toMatch(/^Before\n[\s\S]*\nAfter$/);
+    expect(result.attachments).toEqual([]);
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.canRead).not.toHaveBeenCalled();
+  });
+
+  it.each(['realpath', 'stat'] as const)('propagates transient %s errors so image delivery can retry', async operation => {
+    const error = Object.assign(new Error('temporary I/O failure'), { code: 'EIO', syscall: operation });
+    f[operation].mockRejectedValueOnce(error);
+    const source = operation === 'realpath' ? path.resolve('fixture', 'image.png') : url;
+    await expect(prepareChatReplyImages(`![image](${source})`, 'lane', vi.fn())).rejects.toBe(error);
+  });
+
   it('delivers the same managed image from Markdown, components, or both without duplication', async () => {
     const component = rich({ kind: 'image', props: { src: url, alt: 'Diagram' } });
     for (const source of [`![Diagram](${url})`, component, `${component}\n![Diagram](${url})`]) {
@@ -99,7 +132,8 @@ describe('generated reply image attachments', () => {
     );
     const result = await prepareChatReplyImages(source, 'lane', vi.fn());
     expect(result.attachments.map(image => image.url)).toEqual([url, other]);
-    expect(result.text).toBe(source);
+    expect(components(result.text).roots).toEqual(['n5', 'n0']);
+    expect(result.text).not.toContain('cindy-media://');
     expect(f.canRead.mock.calls.map(call => call[0])).toEqual(['a'.repeat(64), 'b'.repeat(64)]);
   });
   it('delivers a task-owned video once and omits it when the task loses ownership', async () => {
@@ -111,7 +145,7 @@ describe('generated reply image attachments', () => {
     f.canRead.mockResolvedValue(false);
     expect(await prepareChatReplyImages(source, 'lane', vi.fn())).toEqual({
       attachments: [],
-      text: source,
+      text: rich({ kind: 'video', props: {} }, { kind: 'video', props: {} }) + '\n',
       unavailableImages: 1,
     });
   });
@@ -132,7 +166,8 @@ describe('generated reply image attachments', () => {
     const result = await prepareChatReplyImages(component + `\n![Again](${url})`, 'lane', vi.fn());
     expect(importImage).toHaveBeenCalledExactlyOnceWith(sourcePath);
     expect(result.attachments.map(image => image.url)).toEqual([url]);
-    expect(result.text).toBe(component + '\nAgain');
+    expect(components(result.text).nodes.get('n0')?.props).toEqual({ alt: 'Diagram' });
+    expect(result.text).toMatch(/\nAgain$/);
   });
   it.each(['encoded', 'literal spaces', 'localhost'])('imports a component file URL with %s through the existing checks', async form => {
     const sourcePath = path.resolve('fixture', '图片 [copy] #1 %.png');
@@ -152,9 +187,11 @@ describe('generated reply image attachments', () => {
     'file://user:pass@localhost/image.png', 'file:relative.png',
     'file:///image.png?remoteHostId=other', 'file:///image.png#fragment',
   ])('skips an unsafe or malformed component file URL before any file access: %s', async src => {
-    const result = await prepareChatReplyImages(rich({ kind: 'image', props: { src } }), 'lane', vi.fn());
+    const result = await prepareChatReplyImages(rich({ kind: 'image', props: { src, alt: 'Diagram' } }), 'lane', vi.fn());
     expect(result.attachments).toEqual([]);
     expect(result.unavailableImages).toBe(1);
+    expect(result.text).not.toContain(src);
+    expect(components(result.text).nodes.get('n0')?.props).toEqual({ alt: 'Diagram' });
     expect(f.realpath).not.toHaveBeenCalled();
     expect(f.materialize).not.toHaveBeenCalled();
     expect(f.stat).not.toHaveBeenCalled();
@@ -178,15 +215,17 @@ describe('generated reply image attachments', () => {
   });
   it('never collects components inside code examples or a malformed document', async () => {
     const component = rich({ kind: 'image', props: { src: url } });
-    for (const source of [`\`\`\`\`md\n${component}\n\`\`\`\``, component.replace('"seq":1', '"seq":2')]) {
-      expect(await prepareChatReplyImages(source, 'lane', vi.fn())).toEqual({ text: source, attachments: [] });
-    }
+    const example = `\`\`\`\`md\n${component}\n\`\`\`\``;
+    expect(await prepareChatReplyImages(example, 'lane', vi.fn())).toEqual({ text: example, attachments: [] });
+    const malformed = await prepareChatReplyImages(component.replace('"seq":1', '"seq":2'), 'lane', vi.fn());
+    expect(malformed.attachments).toEqual([]);
+    expect(malformed.text).not.toContain(url);
     expect(f.stat).not.toHaveBeenCalled();
   });
   it.each(['foreign', 'missing', 'directory', 'empty', 'large', 'mime', 'invalid'])(
     'omits invalid component images behind existing validation: %s', async kind => {
       if (kind === 'foreign') f.canRead.mockResolvedValue(false);
-      if (kind === 'missing') f.stat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      if (kind === 'missing') f.stat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT', syscall: 'stat' }));
       if (['directory', 'empty', 'large'].includes(kind)) f.stat.mockResolvedValue({
         isFile: () => kind !== 'directory', size: kind === 'empty' ? 0 : kind === 'large' ? 100 * 1024 * 1024 + 1 : 3,
       });

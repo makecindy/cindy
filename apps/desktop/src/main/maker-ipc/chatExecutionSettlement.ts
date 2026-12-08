@@ -14,7 +14,7 @@ import {
 } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
-import { mergeChatReplyAttachments } from './chatServerReplyAttachments.js';
+import { mergeChatReplyAttachments, stripReplyComponentMediaSources } from './chatServerReplyAttachments.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
 import { localTaskImagePath, rewriteTaskImageReferences, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 
@@ -29,7 +29,7 @@ function stripFallbackLocalMedia(text: string): string {
       refs.set(ref.url, ref.url);
     }
   }
-  return rewriteTaskImageReferences(unlinked, refs, fallbackImageLabel);
+  return stripReplyComponentMediaSources(rewriteTaskImageReferences(unlinked, refs, fallbackImageLabel));
 }
 
 type SettlementPorts = Pick<ChatExecutionCorePorts, 'abortClaimedInput' | 'changed' | 'companion' | 'current' | 'disableTeammateMentions'

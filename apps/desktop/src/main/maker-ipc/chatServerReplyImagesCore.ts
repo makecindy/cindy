@@ -11,7 +11,7 @@ import { hasLocalTaskImages, localTaskImagePath, taskImageReferences, rewriteTas
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import type { getDbClient } from '../localDb/client/current.js';
 import { fileRefusedHere } from './chatServerErrors.js';
-import { isNetworkOrDevicePath, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
+import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable, stripReplyComponentMediaSources } from './chatServerReplyAttachments.js';
 
 const imageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
 const isManagedMediaUrl = (url: string) => /^(cindy-media|xdt-image):\/\//.test(url);
@@ -86,7 +86,8 @@ export function createChatReplyImagePreparer(ports: {
       for (const ref of media) {
         if (localTaskImagePath(ref.url) || isManagedMediaUrl(ref.url)) stripped.set(ref.url, ref.url);
       }
-      return { attachments: [] as ChatUploadAttachment[], text: rewriteTaskImageReferences(text, stripped, imageLabel) };
+      return { attachments: [] as ChatUploadAttachment[],
+        text: stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, imageLabel)) };
     }
     if (media.length && beforeMediaRead) {
       await beforeMediaRead();
@@ -98,7 +99,7 @@ export function createChatReplyImagePreparer(ports: {
     for (const ref of originalImages) {
       const local = localTaskImagePath(ref.url);
       if (!local || isNetworkOrDevicePath(local) || localSources.has(ref.url)) continue;
-      const real = await fs.realpath(local).catch(() => undefined);
+      const real = await fs.realpath(local).catch(missingReplyFile);
       assertCurrent();
       if (real) localSources.set(ref.url, real);
     }
@@ -179,23 +180,14 @@ export function createChatReplyImagePreparer(ports: {
         unavailableImages++;
         continue;
       }
-      let image: ReturnType<typeof ports.blobStore.resolveSafe>;
-      let stat: Awaited<ReturnType<typeof fs.stat>>;
-      try {
-        image = ports.blobStore.resolveSafe(ref.url);
-        if (source.video ? image.mimeType !== 'video/mp4' : !image.mimeType.startsWith('image/')) {
-          unavailableImages++;
-          continue;
-        }
-        stat = await fs.stat(image.absPath);
-        assertCurrent();
-      } catch (error) {
-        assertCurrent();
-        if (error instanceof Error && (error.message === 'STALE_EXECUTOR' || error.message === 'OWNER_CHANGED')) throw error;
+      const image = ports.blobStore.resolveSafe(ref.url);
+      if (source.video ? image.mimeType !== 'video/mp4' : !image.mimeType.startsWith('image/')) {
         unavailableImages++;
         continue;
       }
-      if (!stat.isFile() || stat.size <= 0 || stat.size > 100 * 1024 * 1024) {
+      const stat = await fs.stat(image.absPath).catch(missingReplyFile);
+      assertCurrent();
+      if (!stat?.isFile() || stat.size <= 0 || stat.size > 100 * 1024 * 1024) {
         unavailableImages++;
         continue;
       }
@@ -219,7 +211,7 @@ export function createChatReplyImagePreparer(ports: {
     }
     return {
       attachments,
-      text: rewriteTaskImageReferences(text, stripped, imageLabel),
+      text: stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, imageLabel)),
       ...(unavailableImages ? { unavailableImages } : {}),
     };
   };

@@ -73,6 +73,17 @@ describe('media prepare conflict recovery', () => {
     expect(t.sealed.size).toBe(0);
   });
 
+  it.each([401, 403])('omits only the attachment refused by signed storage on %s', async status => {
+    const t = uploadServer();
+    f.fetch.mockImplementation(async (url: string) => new Response(null, { status: url.endsWith('/file-0') ? status : 200 }));
+    const omitted = vi.fn();
+    const kept = { ...t.file, id: 'second-file', name: 'second.png' };
+    await expect(t.media().upload('room', 'reply', [t.file, kept], 'actor', undefined, omitted))
+      .resolves.toEqual([{ type: 'media', mediaId: 'file-1', caption: kept.name }]);
+    expect(omitted).toHaveBeenCalledOnce();
+    expect([...t.sealed]).toEqual(['file-1']);
+  });
+
   it('keeps the later signed PUT deadline when the first attachment fails without one', async () => {
     const t = uploadServer();
     const media = t.media();

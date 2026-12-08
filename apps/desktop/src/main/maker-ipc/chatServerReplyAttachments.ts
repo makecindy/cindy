@@ -1,3 +1,5 @@
+import { compactRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { fileRefusedHere } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
 export class ReplyFileUnavailable extends Error {
@@ -6,6 +8,21 @@ export class ReplyFileUnavailable extends Error {
 
 export function isNetworkOrDevicePath(value: string): boolean {
   return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(value);
+}
+
+export function missingReplyFile(error: unknown): null {
+  if (!fileRefusedHere(error)) throw error;
+  return null;
+}
+
+export function stripReplyComponentMediaSources(text: string): string {
+  return compactRichAnswer(text, ({ kind, props }) => {
+    if (kind !== 'image' && kind !== 'video' && kind !== 'audio') return props;
+    const { src, ...description } = props;
+    const url = typeof src === 'string' ? URL.parse(src) : null;
+    return url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+      ? props : description;
+  });
 }
 
 export function mergeChatReplyAttachments(images: ChatUploadAttachment[], files: ChatUploadAttachment[]): ChatUploadAttachment[] {

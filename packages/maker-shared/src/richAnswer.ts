@@ -1757,7 +1757,10 @@ export function richAnswerText(source: string): string {
   }
   return rendered.join("\n\n");
 }
-export function compactRichAnswer(source: string): string {
+export function compactRichAnswer(
+  source: string,
+  projectProps: (node: RichNode) => RichNode["props"] = (node) => node.props,
+): string {
   return splitRichAnswer(source)
     .map((part) => {
       if (part.kind === "markdown") return part.source;
@@ -1774,7 +1777,7 @@ export function compactRichAnswer(source: string): string {
             id,
             kind: node.kind,
             ...(parent ? { parent } : {}),
-            props: node.props,
+            props: projectProps(node),
           }),
         );
         node.children.forEach((child) => visit(child, id));

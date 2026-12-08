@@ -90,6 +90,22 @@ describe('group reply file delivery', () => {
     })).rejects.toBeInstanceOf(ReplyFileUnavailable);
   });
 
+  it.each(['root lookup', 'file lookup', 'descriptor check'])('preserves transient realpath errors during %s', async phase => {
+    const error = Object.assign(new Error('temporary I/O failure'), { code: 'EIO', syscall: 'realpath' });
+    const realpath = fs.realpath.bind(fs);
+    const target = phase === 'root lookup' ? work : pdf;
+    let remaining = phase === 'descriptor check' ? 2 : 1;
+    const spy = vi.spyOn(fs, 'realpath').mockImplementation(async source => {
+      if (source === target && --remaining === 0) throw error;
+      return realpath(source);
+    });
+    try {
+      const prepare = () => prepareChatReplyFiles(`[report](${pathToFileURL(pdf).href})`, 'lane', () => {});
+      const read = () => readReplyFile(pdf, work, () => {});
+      await expect(phase === 'descriptor check' ? read() : prepare()).rejects.toBe(error);
+    } finally { spy.mockRestore(); }
+  });
+
   it('omits a missing child when its parent has become an ordinary file', async () => {
     const parent = path.join(work, 'former-folder');
     await fs.mkdir(parent);

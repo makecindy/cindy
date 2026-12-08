@@ -17,7 +17,7 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { isPathWithin, localTaskImagePath, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import { fileRefusedHere } from './chatServerErrors.js';
-import { isNetworkOrDevicePath, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
+import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
@@ -174,26 +174,19 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   const within = relativeImage ? withinCanonicalRoot : isPathWithin;
   assertCurrent();
   if (!within(root, source)) throw unavailable();
-  const real = await fs.realpath(source).catch(error => {
+  const refuseRead = (error: unknown): never => {
     assertCurrent();
     if (fileRefusedHere(error)) throw unavailable();
     throw error;
-  });
+  };
+  const real = await fs.realpath(source).catch(refuseRead);
   if (!within(root, real)) throw unavailable();
-  const expected = await fs.stat(real, { bigint: true }).catch(error => {
-    assertCurrent();
-    if (fileRefusedHere(error)) throw unavailable();
-    throw error;
-  });
+  const expected = await fs.stat(real, { bigint: true }).catch(refuseRead);
   if (expected.isDirectory() || expected.nlink !== 1n || expected.size === 0n) throw unavailable();
-  const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(error => {
-    assertCurrent();
-    if (fileRefusedHere(error)) throw unavailable();
-    throw error;
-  });
+  const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(refuseRead);
   try {
     const before = await handle.stat({ bigint: true });
-    const checked = await fs.realpath(source).catch(() => '');
+    const checked = await fs.realpath(source).catch(refuseRead);
     if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > BigInt(relativeImage ? TASK_IMAGE_MAX_BYTES : MAX_BYTES)) throw unavailable();
     if (before.ino === 0n || expected.ino !== before.ino || expected.dev !== before.dev || checked !== real) throw unavailable();
     assertCurrent();
@@ -278,7 +271,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     return row;
   };
   const scope = await readSession();
-  const root = scope?.workingDir ? await fs.realpath(scope.workingDir).catch(() => null) : null;
+  const root = scope?.workingDir ? await fs.realpath(scope.workingDir).catch(missingReplyFile) : null;
   assertCurrent();
   if (!scope || !root) {
     return {
@@ -305,7 +298,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       const local = localTaskImagePath(ref.url);
       if (!local || isNetworkOrDevicePath(local) || inspected.has(ref.url)) continue;
       inspected.add(ref.url);
-      const real = await fs.realpath(local).catch(() => undefined);
+      const real = await fs.realpath(local).catch(missingReplyFile);
       assertCurrent();
       if (real && isPathWithin(root, real)) imageSources.add(real);
     }
@@ -336,7 +329,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
         omittedFiles++;
         continue;
       }
-      const resolved = await fs.realpath(source).catch(() => null);
+      const resolved = await fs.realpath(source).catch(missingReplyFile);
       assertCurrent();
       if (!resolved || !isPathWithin(root, resolved)) {
         omittedFiles++;
@@ -351,19 +344,15 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       const stat = await fs.lstat(canonicalSource, { bigint: true });
       assertCurrent();
       if (stat.isSymbolicLink()) {
-        const candidate = await fs.realpath(canonicalSource).catch(() => null);
+        const candidate = await fs.realpath(canonicalSource);
         assertCurrent();
-        if (!candidate) {
-          unavailableFiles++;
-          continue;
-        }
         if (!within(root, candidate)) {
           omittedFiles++;
           continue;
         }
-        const target = await fs.lstat(candidate, { bigint: true }).catch(() => null);
+        const target = await fs.lstat(candidate, { bigint: true });
         assertCurrent();
-        if (!target || !target.isFile() || target.nlink !== 1n || target.ino === 0n || target.size === 0n) {
+        if (!target.isFile() || target.nlink !== 1n || target.ino === 0n || target.size === 0n) {
           unavailableFiles++;
           continue;
         }
@@ -374,12 +363,8 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
           unavailableFiles++;
           continue;
         }
-        const candidate = await fs.realpath(canonicalSource).catch(() => null);
+        const candidate = await fs.realpath(canonicalSource);
         assertCurrent();
-        if (!candidate) {
-          unavailableFiles++;
-          continue;
-        }
         if (!within(root, candidate)) {
           omittedFiles++;
           continue;
@@ -416,7 +401,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       size: 0, path: null, url: null, assertCurrent,
       readBytes: async () => {
         const current = await readSession();
-        const currentRoot = current?.workingDir ? await fs.realpath(current.workingDir).catch(() => null) : null;
+        const currentRoot = current?.workingDir ? await fs.realpath(current.workingDir).catch(missingReplyFile) : null;
         assertCurrent();
         if (!current || current.workingDir !== scope.workingDir || current.clearedAt !== scope.clearedAt || currentRoot !== root) throw unavailable();
         const bytes = await readReplyFile(canonicalSource, root, assertCurrent, !!imageMime);

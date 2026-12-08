@@ -3558,6 +3558,7 @@ describe('Chat Server result delivery and refresh', () => {
     ['upload', Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open' })],
     ['upload', new ChatResponseError('UPLOAD_QUOTA', 413)],
     ['upload', Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 400 })],
+    ['upload', Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 403 })],
     ['upload', Object.assign(new TypeError('invalid URL'), { code: 'ERR_INVALID_URL' })],
   ] as const)('delivers completed text when a permanent image refusal occurs at %s: %s', async (phase, error) => {
     replyImages.mockResolvedValue({ text: 'image', attachments: [replyImage] });
@@ -3567,6 +3568,20 @@ describe('Chat Server result delivery and refresh', () => {
     expect(failures()).toHaveLength(0); expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content[0].text).not.toContain('cindy-media://');
     await vi.advanceTimersByTimeAsync(16000); expect(deliveries()).toHaveLength(1); expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('strips private component sources even when file preparation falls back to the original reply', async () => {
+    replyFiles.prepare.mockRejectedValueOnce(new Error('ATTACHMENT_UNAVAILABLE'));
+    const resultText = 'Report ready\n```cindy-ui\n'
+      + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'image', kind: 'image',
+        props: { src: 'file://user:pass@localhost/image.png', alt: 'Diagram' } }) + '\n```';
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    expect(deliveries()).toHaveLength(1);
+    const text = deliveries()[0][2].content[0].text;
+    expect(text).toContain('Report ready');
+    expect(text).toContain('Diagram');
+    expect(text).not.toContain('file:');
   });
 
   it.each([undefined, 30_000, 120_000])('waits for PUT 429 cooldown %s before retrying the same reply', async delay => {

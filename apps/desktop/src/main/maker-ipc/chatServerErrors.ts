@@ -36,7 +36,7 @@ export function isPermanentAttachmentUploadError(error: unknown): boolean {
     return !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED', 'OPERATION_CONFLICT'].includes(code);
   }
   return code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
-    && status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+    && status >= 400 && status < 500 && ![408, 429].includes(status);
 }
 
 export function chatErrorDiagnostic(error: unknown): { code: string; status?: number } {
