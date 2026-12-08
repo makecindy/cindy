@@ -443,6 +443,40 @@ describe('reply before user echo', () => {
     expect(mergePendingSendItems([marker], pending, NO_IDS)).toEqual([sent, marker, unsent]);
   });
 
+  it('retains the last host rowid when a deferred work summary ends in the same millisecond', () => {
+    const reply = { ...row('reply', 'assistant', 7), rowid: 32 };
+    const children = buildMobileMessageRenderItems([reply]).filter(item => item.type === 'message');
+    expect(children).toHaveLength(1);
+    const group = {
+      type: 'work_group' as const, key: 'work', children,
+      startedAtMs: Date.parse(reply.createdAt) - 1000, durationMs: 1000,
+      deferred: { expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn() },
+    };
+    const pending = build({ outbox: [outboxItem('sent', {
+      deliveryAccepted: true, dispatching: true,
+      historyAnchor: { createdAt: reply.createdAt, rowid: 31 },
+    })] });
+    expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+  });
+
+  it.each([false, true])('keeps consecutive sends above local cards after the host boundary is consumed (live=%s)', (withLive) => {
+    const previous = { ...row('previous', 'assistant', 7), rowid: 30 };
+    const card = row('mobile-system-help', 'system', 9);
+    const live = { ...row('live', 'assistant', 10), agentMeta: { isStreaming: true } };
+    const source = [previous, card, ...(withLive ? [live] : [])];
+    const timelineAnchor = { precedingClientIds: [previous.clientId], afterCreatedAt: previous.createdAt, afterRowid: 30 };
+    const slots = ['first', 'second'].map(clientId => ({
+      message: row(clientId, 'user', 8), ...timelineAnchor, precedingClientIds: new Set(timelineAnchor.precedingClientIds),
+    }));
+    expect(projectOptimisticUserMessages(source, slots).map(message => message.clientId))
+      .toEqual(['previous', 'first', 'second', card.clientId, ...(withLive ? [live.clientId] : [])]);
+    const rendered = source.flatMap(message => buildMobileMessageRenderItems([message], { isSessionStreaming: withLive }));
+    const pending = build({ outbox: slots.map(({ message }) => outboxItem(message.clientId, {
+      deliveryAccepted: true, dispatching: true, timelineAnchor,
+    })) });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS)).toEqual([rendered[0], ...pending, ...rendered.slice(1)]);
+  });
+
   it('does not let an old captured local card or streaming row pull a send past its reply', () => {
     const previous = row('previous', 'assistant', 1);
     const reply = row('reply', 'assistant', 3);

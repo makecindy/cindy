@@ -15,7 +15,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
-import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isOutboxHostTimelineRow, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isLaterOutboxHostOrder, isOutboxHostTimelineRow, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -146,9 +146,7 @@ function renderGroupTimelineOrder(items: Iterable<OutboxTimelineOrder>): OutboxT
   let latest: Exclude<OutboxTimelineOrder, 'live' | undefined> | undefined;
   for (const order of items) {
     if (order === 'live') hasLive = true;
-    else if (order && (!latest || order.ms > latest.ms || (
-      order.ms === latest.ms && (order.rowid ?? Infinity) > (latest.rowid ?? Infinity)
-    ))) latest = order;
+    else if (order && isLaterOutboxHostOrder(order, latest)) latest = order;
   }
   return latest ?? (hasLive ? 'live' : undefined);
 }
@@ -199,9 +197,8 @@ function renderItemMatchesClientIds(
       return item.toolCall ? targets.has(item.toolCall.source.clientId) : false;
     case 'work_group': {
       const lastChild = item.children.at(-1);
-      return targets.has(item.key)
-        || (item.deferred?.key ? targets.has(item.deferred.key) : false)
-        || (lastChild !== undefined && renderItemMatchesClientIds(lastChild, targets));
+      return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
+        : targets.has(item.key) || (item.deferred?.key !== undefined && targets.has(item.deferred.key));
     }
     case 'subagent_group': {
       const lastChild = item.childItems.at(-1);

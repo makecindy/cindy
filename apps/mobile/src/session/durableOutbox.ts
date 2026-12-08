@@ -106,7 +106,16 @@ export function isOutboxHostTimelineRow(row: OutboxTimelineRow): boolean {
   return !isOutboxLocalTimelineRow(row) && !isOutboxStreamingTimelineRow(row);
 }
 
-export type OutboxTimelineOrder = { ms: number; rowid?: number } | 'live' | undefined;
+type OutboxHostTimelineOrder = { ms: number; rowid?: number };
+export type OutboxTimelineOrder = OutboxHostTimelineOrder | 'live' | undefined;
+
+export function isLaterOutboxHostOrder(
+  candidate: OutboxHostTimelineOrder,
+  current: OutboxHostTimelineOrder | undefined,
+): boolean {
+  return !current || candidate.ms > current.ms || (candidate.ms === current.ms
+    && candidate.rowid !== undefined && (current.rowid === undefined || candidate.rowid > current.rowid));
+}
 
 export function findOutboxTimelineInsertionIndex<Row>(
   rows: readonly Row[],
@@ -119,8 +128,9 @@ export function findOutboxTimelineInsertionIndex<Row>(
   const afterMs = Date.parse(anchor.afterCreatedAt ?? '');
   let insertion = start;
   let hasEvidence = false;
-  let liveTail = end;
-  for (let index = start; index < end; index++) {
+  let lastHostEnd = start;
+  let liveTail: number | undefined;
+  for (let index = 0; index < end; index++) {
     const row = rows[index];
     const order = readOrder(row);
     const comparable = order !== undefined && order !== 'live' && Number.isFinite(afterMs);
@@ -133,11 +143,14 @@ export function findOutboxTimelineInsertionIndex<Row>(
       && order.rowid <= anchor.afterRowid
     ));
     const matched = !afterBoundary && matchesPredecessor(row);
-    if (matched || beforeBoundary) insertion = index + 1;
+    if (index >= start) {
+      if (matched || beforeBoundary) insertion = index + 1;
+      if (order === 'live') liveTail ??= index;
+      else if (order) lastHostEnd = index + 1;
+    }
     if (matched || comparable) hasEvidence = true;
-    if (order === 'live') liveTail = Math.min(liveTail, index);
   }
-  return hasEvidence ? insertion : liveTail;
+  return hasEvidence ? insertion : liveTail ?? lastHostEnd;
 }
 
 export function readOutboxTimelineOrder(row: OutboxTimelineRow & Pick<RemoteMessage, 'createdAt' | 'rowid'>): OutboxTimelineOrder {
@@ -153,18 +166,20 @@ export function findOutboxHistoryInsertionIndex<Row>(
 ): number {
   const anchorMs = Date.parse(anchor.createdAt);
   if (!Number.isFinite(anchorMs)) return rows.length;
-  let liveTail = rows.length;
+  let lastHostEnd = start;
+  let liveTail: number | undefined;
   for (let index = start; index < rows.length; index++) {
     const order = readOrder(rows[index]);
-    if (order === 'live') liveTail = Math.min(liveTail, index);
+    if (order === 'live') liveTail ??= index;
     else if (order) {
       if (order.ms > anchorMs || (order.ms === anchorMs && order.rowid !== undefined && order.rowid > anchor.rowid)) {
         return index;
       }
-      liveTail = rows.length;
+      lastHostEnd = index + 1;
+      liveTail = undefined;
     }
   }
-  return liveTail;
+  return liveTail ?? lastHostEnd;
 }
 
 export function captureOutboxTimelineAnchor(input: {
@@ -180,17 +195,15 @@ export function captureOutboxTimelineAnchor(input: {
     seenIds.add(id);
     precedingClientIds.push(id);
   };
-  let maxHostMs = Number.NEGATIVE_INFINITY;
+  let latestOrder: OutboxHostTimelineOrder | undefined;
   let afterCreatedAt: string | undefined;
-  let afterRowid: number | undefined;
   const considerHostTime = (iso: string | undefined, rowid?: number, msOverride?: number) => {
     const ms = msOverride ?? (iso ? Date.parse(iso) : NaN);
-    if (!Number.isFinite(ms) || ms < maxHostMs) return;
-    const validRowid = rowid !== undefined && Number.isFinite(rowid) ? rowid : undefined;
-    if (ms === maxHostMs && (validRowid === undefined || (afterRowid !== undefined && validRowid <= afterRowid))) return;
-    maxHostMs = ms;
+    if (!Number.isFinite(ms)) return;
+    const order = { ms, rowid: rowid !== undefined && Number.isFinite(rowid) ? rowid : undefined };
+    if (!isLaterOutboxHostOrder(order, latestOrder)) return;
+    latestOrder = order;
     afterCreatedAt = iso ?? new Date(ms).toISOString();
-    afterRowid = validRowid;
   };
   const considerRow = (row: (typeof input.observedMessages)[number]) => {
     if (!isOutboxHostTimelineRow(row)) return;
@@ -226,7 +239,7 @@ export function captureOutboxTimelineAnchor(input: {
       ? { precedingClientIds: precedingClientIds.slice(-MAX_TIMELINE_ANCHOR_CLIENT_IDS) }
       : {}),
     ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
-    ...(afterRowid !== undefined ? { afterRowid } : {}),
+    ...(latestOrder?.rowid !== undefined ? { afterRowid: latestOrder.rowid } : {}),
   };
 }
 
