@@ -65,7 +65,10 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
   invalidatePluginSync?: (deviceId: string) => void;
   cancelPendingPowerActions?: (filter?: { controllerDeviceId?: string }) => void;
   onRemoteTerminalEnabledChanged?: (remoteTerminalEnabled: boolean) => void;
-  broadcastControlEnabledChanged?: (remoteControlEnabled: boolean) => void;
+  broadcastControlEnabledChanged?: (
+    remoteControlEnabled: boolean,
+    revokedControllers: string[],
+  ) => void;
   onTaskActivityShareChanged?: () => void;
   formatDeviceRef?: (deviceId: string) => string;
   log?: { info: (msg: string) => void; warn: (msg: string) => void };
@@ -117,11 +120,29 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
 
   function poll(
     prefetchedSettings?: ReturnType<ExternalSettingsPollerDeps<never>['readDeviceLinkSettings']>,
+    publishLocalControlAccess = false,
   ): void {
     const client = deps.getClient();
-    if (!client || !deps.isOwner()) return;
+    const isOwner = Boolean(client && deps.isOwner());
+    if (!isOwner && !publishLocalControlAccess) return;
     const prev = appliedSnapshot;
     const current = captureSnapshot(prefetchedSettings ?? deps.readDeviceLinkSettings());
+    const newlyRevoked = prev
+      ? current.revokedControllers.filter((id) => !prev.revokedControllers.includes(id))
+      : [];
+    const restored = prev
+      ? prev.revokedControllers.filter((id) => !current.revokedControllers.includes(id))
+      : [];
+    if (
+      publishLocalControlAccess ||
+      (prev &&
+        (prev.remoteControlEnabled !== current.remoteControlEnabled ||
+          newlyRevoked.length > 0 ||
+          restored.length > 0))
+    ) {
+      deps.broadcastControlEnabledChanged?.(current.remoteControlEnabled, current.revokedControllers);
+    }
+    if (!client || !isOwner) return;
     appliedSnapshot = current;
 
     deps.syncRemoteControlAccessGeneration();
@@ -135,7 +156,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     }
 
     if (prev.remoteControlEnabled !== current.remoteControlEnabled) {
-      deps.broadcastControlEnabledChanged?.(current.remoteControlEnabled);
       client.sendPresence({
         remoteControlEnabled: current.remoteControlEnabled,
         ...(prev.remoteDesktopEnabled !== current.remoteDesktopEnabled
@@ -181,9 +201,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       );
     }
 
-    const newlyRevoked = current.revokedControllers.filter(
-      (id) => !prev.revokedControllers.includes(id),
-    );
     for (const deviceId of newlyRevoked) {
       deps.cancelPendingPowerActions?.({ controllerDeviceId: deviceId });
       deps.invalidatePluginSync?.(deviceId);
@@ -254,9 +271,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       deps.reconcileConsentAuth?.();
     }
 
-    const restored = prev.revokedControllers.filter(
-      (id) => !current.revokedControllers.includes(id),
-    );
     if (restored.length > 0 || droppedStaleRestoredCount > 0) {
       for (const deviceId of restored) deps.noteControllerAccessAllowed(deviceId);
       client.sendPresence({ remoteControlEnabled: current.remoteControlEnabled });

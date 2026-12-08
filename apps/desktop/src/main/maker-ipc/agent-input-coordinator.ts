@@ -267,6 +267,8 @@ export interface AgentInputSendOpts {
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: AgentInputQueuedMessage['sourceDevice'];
+  voiceDictation?: true;
+  onVoiceDictationNoteApplied?: () => void;
   sourceOrigin?: AgentInputQueuedMessage['origin'];
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
@@ -285,6 +287,7 @@ export interface AgentInputSendOpts {
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     silentInput?: true;
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
+    voiceDictation?: true;
     clientId: string;
     content: string;
     agentFacingWireContent?: unknown;
@@ -1216,6 +1219,7 @@ export class AgentInputCoordinator {
   private readonly states = new Map<string, SessionInputState>();
   private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
   private readonly botCapabilityRefreshWaits = new WeakMap<AgentInputQueuedMessage, {
@@ -2828,6 +2832,10 @@ export class AgentInputCoordinator {
         ...(item.fromMobileClient ? { fromMobileClient: true } : {}),
         ...(item.uiLanguage ? { uiLanguage: item.uiLanguage } : {}),
         ...(item.classicalStyle ? { classicalStyle: item.classicalStyle } : {}),
+        ...(item.voiceDictation === true ? {
+          voiceDictation: true as const,
+          onVoiceDictationNoteApplied: () => { this.voiceDictationNoteAppliedItems.add(item); },
+        } : {}),
         ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.origin ? { sourceOrigin: item.origin } : {}),
@@ -6131,6 +6139,7 @@ export class AgentInputCoordinator {
           ...(item.botTaskCoordination ? { botTaskCoordination: item.botTaskCoordination } : {}),
           ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
           ...(item.silent ? { silentInput: true as const } : {}),
+          ...(item.voiceDictation === true ? { voiceDictation: true as const } : {}),
           ...(item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
           clientId: item.clientId,
           content: item.persistedContent,
@@ -9556,6 +9565,9 @@ export class AgentInputCoordinator {
           agentMeta: {
             uuid: active.messageUuid,
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
+            ...(item.voiceDictation === true && this.voiceDictationNoteAppliedItems.has(item)
+              ? { voiceDictation: true }
+              : {}),
             ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
             ...(item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
             ...(item.autoReviewUserText !== undefined ? { autoReviewUserText: item.autoReviewUserText } : {}),

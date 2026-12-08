@@ -989,16 +989,19 @@ export class DeviceLinkClient {
     if (!options?.keepPrimary) this.restartConnection(reason);
   }
 
-  suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
+  suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
   }
 
-  suspendForSystemSleep(reason = 'system-suspend'): void {
+  suspendForSystemSleep(reason = 'system-suspend', onHoldExpired?: () => void): void {
     if (this.stopped) return;
     this.clearSystemSuspendHold();
     this.systemSuspendHoldTimer = setTimeout(() => {
       this.systemSuspendHoldTimer = null;
       if (this.stopped) return;
+      try {
+        onHoldExpired?.();
+      } catch {}
       this.log.info('system suspend hold expired without resume; reconnecting');
       this.connectNow('system-suspend-expired');
     }, SYSTEM_SUSPEND_RECONNECT_HOLD_MS);

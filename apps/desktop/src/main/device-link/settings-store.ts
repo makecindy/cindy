@@ -8,6 +8,7 @@ import { createLogger } from '../logger';
 import { isPreservingUnreadableSettingsFilesByDefault } from '../maker-host/override-settings-file.js';
 
 import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsObject, validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
+import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
 export interface DeviceLinkSettings {
   agentNetEnabled?: boolean;
@@ -92,7 +93,7 @@ const DEFAULTS: DeviceLinkSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(getUserDataDir(), 'device-link-settings.json');
+  return path.join(getUserDataDir(), DEVICE_LINK_SETTINGS_FILE);
 }
 
 function normalize(raw: unknown): DeviceLinkSettings {

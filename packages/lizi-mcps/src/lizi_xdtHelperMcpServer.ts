@@ -976,7 +976,11 @@ export function createXdtHelperMcpServer(
       const definition = questions.get(name);
       if (!definition || (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
         : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '')))) return [];
-      return [directListing(name, definition.description, definition.inputShape)];
+      return [{
+        ...directListing(name, definition.description, definition.inputShape),
+        ...(name === 'ask_user_question_async' && context.agentKind === 'claude-code'
+          ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
+      }];
     });
   };
 

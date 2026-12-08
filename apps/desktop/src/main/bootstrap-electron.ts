@@ -669,6 +669,7 @@ import {
   installWindowResponsivenessDiagnostics,
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
+import { installSleepAware } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -9974,6 +9975,21 @@ app.on('ready', async () => {
     await runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.resultFile);
     return;
   }
+
+  const sleepAwareLog = createLogger('sleep-aware');
+  const stopSleepAware = installSleepAware({
+    platform: process.platform,
+    subscribe: (event, listener) => onPowerMonitorEvent(event, listener),
+    now: Date.now,
+    getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+    startSampling(listener, intervalMs) {
+      const timer = setInterval(listener, intervalMs);
+      timer.unref();
+      return () => clearInterval(timer);
+    },
+    log: (message, fields) => sleepAwareLog.info(message, fields),
+  });
+  onQuit('sleep-aware', stopSleepAware, 'sync');
 
   configureRsbBrowserWebAuthn();
 

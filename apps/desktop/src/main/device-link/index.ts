@@ -1,3 +1,4 @@
+import { observeSleepDecision } from '../sleepAware.js';
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
 import { cancelRemoteControlConsentPrompts, promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
@@ -766,8 +767,11 @@ const externalSettingsPoller = createExternalSettingsPoller({
       getDesktopRemoteTerminalService(false)?.closeAll('disabled');
     }
   },
-  broadcastControlEnabledChanged: (remoteControlEnabled) =>
-    broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled }),
+  broadcastControlEnabledChanged: (remoteControlEnabled, revokedControllers) =>
+    broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, {
+      remoteControlEnabled,
+      revokedControllers,
+    }),
   onTaskActivityShareChanged: () => taskActivityShareChanged?.(),
   formatDeviceRef: shortDeviceRef,
   log,
@@ -2767,7 +2771,7 @@ export function handleDeviceLinkSystemSuspend(): void {
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system suspend: closing device-link connection until resume');
-  client.suspendConnectionsForSystemSleep('system-suspend');
+  client.suspendConnectionsForSystemSleep('system-suspend', () => observeSleepDecision('would-keep-holding'));
 }
 
 export function getDeviceLinkConnectionIssue(): RendererConnectionIssue | null {
@@ -2844,8 +2848,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
     remoteControlConsent.reconcileAuth();
     if (client) dropAllControllers(client, 'toggle-off');
   }
-  pollExternalSettingsChange();
-  broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled: readDeviceLinkSettings().remoteControlEnabled });
+  pollExternalSettingsChange(undefined, true);
   taskActivityShareChanged?.();
   log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
   if (enabled) noteLocalNetworkControlEnabled();
@@ -2936,7 +2939,7 @@ export async function revokeController(deviceId: string): Promise<void> {
     handleControllerOffline(deviceId);
     remoteControlConsent.peerRevoked(deviceId);
     purgeRevokedController(deviceId);
-    pollExternalSettingsChange();
+    pollExternalSettingsChange(undefined, true);
     log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
   } finally {
     releaseRevocation();
@@ -2953,7 +2956,7 @@ export async function restoreController(deviceId: string): Promise<void> {
   noteControllerAccessAllowed(deviceId);
   sshAccessTarget?.peerOnline(deviceId);
   client?.sendPresence({ remoteControlEnabled });
-  pollExternalSettingsChange();
+  pollExternalSettingsChange(undefined, true);
   log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
 }
 
@@ -2982,8 +2985,9 @@ function refreshAppliedSettingsSnapshot(): void {
 
 function pollExternalSettingsChange(
   prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
+  publishLocalControlAccess = false,
 ): void {
-  externalSettingsPoller.poll(prefetchedSettings);
+  externalSettingsPoller.poll(prefetchedSettings, publishLocalControlAccess);
 }
 
 function pollExternalKeepAwakeChange(
