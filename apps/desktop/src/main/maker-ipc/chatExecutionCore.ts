@@ -74,7 +74,7 @@ export interface ChatExecutionCorePorts {
   readonly directRoomClaims: boolean;
   readonly personalMask: boolean;
   readonly personalMaskTools: boolean;
-  readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'>;
+  readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'> & Partial<Pick<CompanionCloudRuntime, 'isLocalOnly'>>;
   mayRunClaimedActor?(actor: Actor): boolean;
   abortClaimedInput?: (sessionId: string, inputClientId: string) => Promise<void>;
   readonly deliverToCanonical?: DeliverToCanonical;
@@ -161,7 +161,7 @@ export interface ChatExecutionRun {
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
-  settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[] }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
+  settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[]; unavailableImages?: number }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
   delivery?: Promise<void>;
   plan?: ServerPlan;
   workspace?: { projectDir?: string | null; workDir: string; branch: string | null; ownerSessionId: string | null };
@@ -292,7 +292,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
 
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
     && !(ports.companionHome && a.homeDeviceId !== ports.selfDeviceId)
-    && !(ports.companionHome && (ports.companion?.isShadowed(a.externalId) || !ports.companion?.installConfirmed(a.externalId)));
+    && !(ports.companionHome && (ports.companion?.isShadowed(a.externalId) || !ports.companion?.installConfirmed(a.externalId)))
+    && !ports.companion?.isLocalOnly?.(a.externalId);
 
   async function updateExecution(run: Running, action: string, extra: Record<string, unknown> = {}) {
     const send = (withExecutor: boolean) => api(`/conversations/${run.execution.conversation_id}/${run.execution.mask_owner_id ? 'mask/' : ''}executions/${run.execution.id}`, 'POST', {

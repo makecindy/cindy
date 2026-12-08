@@ -32,7 +32,7 @@ export interface SchedulerQueuedPromptRequest {
   inheritTargetPlanMode?: boolean;
   text: string;
   persistedContent: string;
-  origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
+  origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string; replyRequest?: { sessionId: string; clientId: string } };
   signal?: AbortSignal;
   onPreparing?: () => Promise<void>;
   onPreparationFailed?: (error: unknown) => void;

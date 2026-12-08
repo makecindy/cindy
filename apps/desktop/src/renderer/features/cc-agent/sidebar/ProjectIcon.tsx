@@ -4,8 +4,8 @@ import {
   type AutomaticProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { useEffect, useState } from 'react';
-import { Folder } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import { Folder, Icon as LucideNodeIcon, type IconNode } from 'lucide-react';
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import {
   parseProjectSymbol,
@@ -15,12 +15,16 @@ import {
   isProjectImage,
   isProjectImageDraft,
   PROJECT_ICON_IMAGE_CHANNEL,
+  isProjectIconGradient,
+  projectIconGradientStopCount,
+  PROJECT_ICON_SOFT_COLORS,
   PROJECT_ICON_UPLOAD_LIMIT,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { projectSymbolDrawing, projectSymbolPaintNode } from '@cindy/maker-shared/project-symbol-icons';
 import { projectSymbolIcon } from './projectSymbolIcons';
 import type { CachedAutomaticProjectIcon } from '../../../../shared/deviceLinkIpc';
 
@@ -66,6 +70,7 @@ export function ProjectIcon({
   deviceId?: string | null;
   size?: number;
 }) {
+  const gradientId = `project-icon-${useId().replace(/:/g, '')}`;
   const owner = getDataOwnerGeneration();
   const imageIdentity = JSON.stringify([
     owner,
@@ -154,6 +159,28 @@ export function ProjectIcon({
   if (value?.startsWith('symbol:')) {
     const symbol = parseProjectSymbol(value);
     const Icon = symbol ? projectSymbolIcon(symbol.name, symbol.color) : Folder;
+    if (symbol && isProjectIconGradient(symbol.color)) {
+      const count = projectIconGradientStopCount(symbol.color);
+      const paint = `url(#${gradientId})`;
+      const drawing = projectSymbolDrawing(symbol.name, symbol.color);
+      return (
+        <LucideNodeIcon
+          iconNode={projectSymbolPaintNode(drawing.node, paint) as unknown as IconNode}
+          size={size}
+          strokeWidth={1.6}
+          color={paint}
+          fill={drawing.filled ? paint : 'none'}
+        >
+          <defs>
+            <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="3" y1="3" x2="21" y2="21">
+              {Array.from({ length: count }, (_, index) => (
+                <stop key={index} offset={`${Math.round(index / (count - 1) * 100)}%`} stopColor={`var(--project-icon-${symbol.color}-${index})`} />
+              ))}
+            </linearGradient>
+          </defs>
+        </LucideNodeIcon>
+      );
+    }
     if (symbol?.color === 'white')
       return (
         <span
@@ -169,7 +196,7 @@ export function ProjectIcon({
         strokeWidth={1.6}
         style={
           symbol && symbol.color !== 'default'
-            ? { color: `var(--task-tag-${symbol.color})` }
+            ? { color: PROJECT_ICON_SOFT_COLORS.some((item) => item === symbol.color) ? `var(--project-icon-soft-${symbol.color})` : `var(--task-tag-${symbol.color})` }
             : { color: 'var(--text-primary)' }
         }
       />
@@ -194,7 +221,7 @@ export function ProjectIcon({
             ? 'var(--task-tag-white-check)'
             : letters.color === 'default'
               ? 'var(--text-primary)'
-              : `color-mix(in srgb, var(--task-tag-${letters.color}) 80%, var(--project-contrast))`,
+              : `color-mix(in srgb, var(--${PROJECT_ICON_SOFT_COLORS.some((item) => item === letters.color) ? 'project-icon-soft' : 'task-tag'}-${letters.color}) 80%, var(--project-contrast))`,
         }}
         aria-hidden
       >

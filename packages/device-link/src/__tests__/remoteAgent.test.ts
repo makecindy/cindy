@@ -140,6 +140,17 @@ describe('remote agent channel', () => {
     expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(false);
   });
 
+  it('carries the Worker archive reason opt-in only as an explicit true', () => {
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const stop = { ...probe, runId: otherId };
+    expect(parseRemoteAgentRequest(probe)).toEqual(probe);
+    expect(parseRemoteAgentRequest({ ...probe, acceptsArchiveReasons: true })).toEqual({ ...probe, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: true })).toEqual({ ...stop, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: 'yes' })).toEqual(stop);
+    expect(() => parseRemoteAgentRequest({ ...probe, sessionId: '../other', acceptsArchiveReasons: true })).toThrow('REMOTE_AGENT_INVALID');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_WORKER_UNCLOSED] kept')).toBe('REMOTE_AGENT_WORKER_UNCLOSED');
+  });
+
   it('validates native fork boundaries and never retries a fork as a read', () => {
     const request = { op: 'fork', sourceSessionId: 'g123', newSessionId: otherId,
       agentKind: 'pi', sourceSdkSessionId: '/guest/pi-sessions/source.jsonl', model: 'model' };

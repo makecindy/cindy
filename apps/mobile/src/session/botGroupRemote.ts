@@ -431,6 +431,8 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     serverBacked,
     ...(record.supportsGroupExecution === false ? { supportsGroupExecution: false } : {}),
     ...(typeof record.readSequence === 'string' && /^\d{1,30}$/.test(record.readSequence) ? { readSequence: record.readSequence } : {}),
+    ...(typeof record.latestFailureAt === 'number' && Number.isSafeInteger(record.latestFailureAt) && record.latestFailureAt > 0
+      ? { latestFailureAt: record.latestFailureAt } : {}),
     singleSpeaker: record.singleSpeaker === true,
     independentReplies: record.independentReplies === true,
     canStopAll: false, supportsOwnedStop: record.supportsOwnedStop === true,
