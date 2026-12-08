@@ -54,7 +54,6 @@ function applyChange(payload: BotGroupChangedPayload) {
       const ceiling = group.pageNewestSequence ?? group.messages.at(-1)?.sequence ?? 0;
       const messages = mergeBotGroupMessages(group.messages, delta);
       const added = messages.filter(item => item.sequence > ceiling);
-      // An isolated delta proves no coverage of the gap before it. Reopen from main in that case.
       if (added.some((item, index) => item.sequence !== ceiling + index + 1)) {
         entries.delete(key);
       } else {
@@ -64,8 +63,6 @@ function applyChange(payload: BotGroupChangedPayload) {
           pageNewestSequence: added.at(-1)?.sequence ?? group.pageNewestSequence };
       }
     } else {
-      // An unversioned notification may represent removal or a narrower history.
-      // Discard in-flight previews as well, including in windows with no mounted group.
       entries.delete(key);
     }
   }
@@ -77,7 +74,6 @@ function entryFor(owner: DataOwnerGeneration, groupId: string, direct: boolean) 
   entries.delete(key);
   entries.set(key, entry);
   if (entries.size > 24) entries.delete(entries.keys().next().value!);
-  // Keep observing revocations after leaving the room, including in secondary windows.
   stopOwner ??= subscribeDataOwnerGeneration(clearBotGroupDetails);
   stopListening ??= window.electronAPI?.maker?.onBotGroupChanged?.((payload, stamp) => {
     if (isDataOwnerPushCurrent(stamp)) applyChange(payload);
@@ -95,7 +91,6 @@ export function cachedBotGroupDetail(groupId: string, direct: boolean) {
   return entry.group;
 }
 
-/** The returned writer belongs to this read. Revocation/eviction invalidates its entry identity. */
 export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: string, direct: boolean) {
   const entry = entryFor(owner, groupId, direct);
   const key = cacheKey(owner, groupId, direct);
@@ -108,7 +103,6 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
         entries.delete(otherKey);
       }
     }
-    // A resolved alias cannot safely match a canonical room revocation before its first reply.
     if (group.id === groupId) {
       entry.group = group;
       entry.cacheMissAt = undefined;

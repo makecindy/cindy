@@ -1,13 +1,3 @@
-/**
- * Where 分工 steps run and which files a step produced
- * (docs/product-rules/bot-group-chat.md §7.4–7.5).
- *
- * - No selected project: a regular dialogue workspace for this plan.
- * - A git project: one worktree per plan, from the same preparation as other Cindy
- *   worktree tasks (`.cindy-worktrees/<name>`, branch `cindy/<name>`).
- * - Any other folder: used directly.
- */
-
 import { lstat, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -20,16 +10,13 @@ export type PreparedWorkDir =
 export interface BotGroupWorkDirDeps {
   ownerRoot: () => string;
   defaultFolder?: (groupId: string) => Promise<string>;
-  /** Whether an existing directory is inside a git repository. */
   detectRepo: (dir: string) => Promise<{ gitInstalled: boolean; isGitRepo: boolean }>;
-  /** Creates the plan's worktree and returns the Session id it is registered for. */
   prepareWorktree: (projectDir: string) => Promise<
     { ok: true; sessionId: string; workingDir: string; branch: string } | { ok: false; message: string }
   >;
   git: (args: readonly string[], cwd: string) => Promise<string>;
   trashItem: (fullPath: string) => Promise<void>;
   isDirectory?: (dir: string) => Promise<boolean>;
-  /** Whether `dir` or an ancestor holds a `.git` entry (independent of the git binary). */
   hasGitMarker?: (dir: string) => Promise<boolean>;
 }
 
@@ -40,7 +27,6 @@ async function hasGitAncestor(dir: string): Promise<boolean> {
       await lstat(path.join(current, '.git'));
       return true;
     } catch {
-      // keep walking up
     }
     const parent = path.dirname(current);
     if (parent === current) return false;
@@ -60,15 +46,12 @@ export function botGroupFolderPath(ownerRoot: string, groupId: string): string {
   return path.join(ownerRoot, 'bot-groups', groupId, 'files');
 }
 
-/** Files a phone attached to the group's messages; trashed with the group like `files`. */
 export function botGroupAttachmentsPath(ownerRoot: string, groupId: string): string {
   return path.join(ownerRoot, 'bot-groups', groupId, 'attachments');
 }
 
-/** Signature per relative path (POSIX separators): mtime + size; git trees also keep HEAD. */
 export type WorkDirSnapshot = Map<string, string>;
 
-/** Snapshot key for a git tree's HEAD commit; never a real path (NUL is not allowed in one). */
 const HEAD_KEY = '\0HEAD';
 
 const SNAPSHOT_MAX_FILES = 5_000;
@@ -88,7 +71,6 @@ async function signature(fullPath: string): Promise<string | null> {
   }
 }
 
-/** Parse `git status --porcelain=v1 -z` into paths (rename targets included). */
 export function parsePorcelainPaths(output: string): string[] {
   const parts = output.split('\0');
   const paths: string[] = [];
@@ -99,7 +81,6 @@ export function parsePorcelainPaths(output: string): string[] {
     const file = entry.slice(3);
     if (status.includes('D')) continue;
     paths.push(file);
-    // Renames and copies are followed by their source path.
     if (status.includes('R') || status.includes('C')) index += 1;
   }
   return paths;
@@ -116,7 +97,6 @@ export function createBotGroupWorkDir(deps: BotGroupWorkDirDeps) {
       return { ok: true, workDir, branch: null, ownerSessionId: null };
     }
     if (!(await isDirectory(input.projectDir))) return { ok: false, message: '项目文件夹不存在' };
-    // A git project must never be edited in place; when its state is unknown, fail closed.
     let repo: { gitInstalled: boolean; isGitRepo: boolean };
     try {
       repo = await deps.detectRepo(input.projectDir);
@@ -168,11 +148,6 @@ export function createBotGroupWorkDir(deps: BotGroupWorkDirDeps) {
     return snapshot;
   };
 
-  /**
-   * Git trees list only changed and untracked files (earlier steps' uncommitted work
-   * included, so the signature comparison is what isolates this step); other folders
-   * are walked with a bounded budget.
-   */
   const snapshot = async (workDir: string): Promise<WorkDirSnapshot> => {
     if (await isGitWorkTree(workDir)) {
       try {
@@ -192,10 +167,6 @@ export function createBotGroupWorkDir(deps: BotGroupWorkDirDeps) {
     return walk(workDir);
   };
 
-  /**
-   * Files created or modified since `before`, newest first, at most BOT_GROUP_STEP_FILES_MAX.
-   * A step may commit its work on the plan branch, so files in new commits count too.
-   */
   const changedFiles = async (workDir: string, before: WorkDirSnapshot): Promise<string[]> => {
     const after = await snapshot(workDir);
     const changed = new Map<string, number>();

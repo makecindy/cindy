@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "質問ナビゲーション",
+    "current": "閲覧中",
+    "loadEarlier": "以前の質問を読み込む",
+    "loading": "読み込み中…",
+    "count_one": "{{count}} 件",
+    "count_other": "{{count}} 件",
+    "attachments_one": "添付 {{count}} 件",
+    "attachments_other": "添付 {{count}} 件",
+    "all": "すべて",
+    "mine": "自分",
+    "showAll": "すべての質問を表示",
+    "onlyMine": "自分の質問だけ表示"
+  },
   "githubPrs": {
     "status": {
       "open": "オープン",
@@ -331,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "このタスクは {{name}} で続いています。ここは読み取り専用です。",
+    "taskMoving": "{{name}} に移動中…移動が終わるまで新しいメッセージは受け付けません。",
     "thinking": "考えています…",
     "replyStreaming": "生成中…",
     "tokenCount": "{{tokens}} tok",
@@ -359,6 +375,8 @@
     "createFailedNotice": "セッションの作成に失敗しました：{{message}}",
     "backToEdit": "編集に戻る",
     "retry": "再試行",
+    "changeModel": "モデルを変更",
+    "useProjectFolder": "プロジェクトフォルダを使用",
     "firstMessageNotSent": "最初のメッセージは送信されませんでした。内容は入力欄に復元されました。",
     "attachmentsNotCarriedBack": "{{count}} 件の添付は復元できませんでした。もう一度追加してください。",
     "pendingAttachmentsNotCarriedBack": "選択中またはアップロード中の添付は復元できませんでした。もう一度追加してください。",
@@ -689,6 +707,7 @@
     "readableHistoryRecoveryDescription": "チャット履歴を引き継ぎ、元のセッションも残します。新しいセッションで直前のメッセージを再送してください。",
     "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
     "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+    "companionModelRequired": "仲間のメインコンピューターに利用できるモデルがありません。そのコンピューターの「設定 → モデルプロバイダー → スマートルーティング → 仲間のモデル」で有効なモデルを選び、元のメッセージをもう一度送信してください。",
     "replyFailed": "返信を完了できませんでした",
     "usageLimitReached": "モデルのアカウントは利用上限に達しました",
     "showErrorDetails": "エラーの詳細",
@@ -1050,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+    "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
     "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
     "restoreAction": "worktree を復元",
     "applySnapshotAction": "変更を適用",

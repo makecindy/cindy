@@ -1,8 +1,3 @@
-/**
- * 选一个供应商来分享(「我分享的供应商」里某台电脑的「分享其他供应商」)；选到已经分享过的，进的是它的同一页。
- * 只列那台电脑上现在就能分享的：已连接，并且在那台电脑上打开了「允许被远程调用」
- * (provider-sharing.md §3 的逐级开启；开关只能在那台电脑上改)。目录沿用模型选择器的按电脑缓存。
- */
 import { ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
@@ -39,7 +34,6 @@ function ProviderSharePickContent({ deviceId, deviceName }: { deviceId: string; 
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  // 页面开着就算「正在看目录」：那台电脑短暂离线又回来时，过期的目录会重新读，不会一直转圈。
   const catalog = useDeviceProviders(deviceId, useIsFocused());
   const providers = catalog.ready ? shareableProviders(catalog.providers) : [];
 

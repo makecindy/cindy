@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import type { ModelGroupSelection } from '../../../../shared/modelGroups';
 import * as Dialog from '@radix-ui/react-dialog';
-import { CalendarClock, FolderOpen, Info, Maximize2, Minimize2, Play, Sparkles, X } from 'lucide-react';
+import { CalendarClock, ChevronDown, FolderOpen, Info, Maximize2, Minimize2, Play, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -40,6 +40,16 @@ import {
 import type { UtilityTextAttemptReason, UtilityTextFailure } from '../../../../shared/utilityTextResult';
 import { useFeishuBot } from '@/hooks/useFeishuBot';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
+import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
+import type { SelectableDevice } from '@/hooks/useControllableDevices';
+import { DeviceSwitcherPill } from '@/components/new-chat/DeviceSwitcherPill';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
+import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import {
+  getWebhookReceiverOnDevice,
+  upsertProjectAutomationOnDevice,
+} from '../lib/schedulerTransport';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
 import type { Schedule, CreateScheduleInput, ScheduleTemplate, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { applyTemplateParams } from '@cindy/maker-scheduler/template-engine';
@@ -77,7 +87,12 @@ import {
 } from '../lib/scheduleFormLogic';
 import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
-import { requestPluginEnginesRefresh, useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  requestPluginEnginesRefresh,
+  useDevicesPluginEngines,
+  usePluginEngines,
+  useRemotePluginEngines,
+} from '@/hooks/usePluginEngines';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
@@ -108,7 +123,6 @@ import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
-/** 可直接运行的最小协议示例，帮助用户理解 stdout 的 JSONL 约束。 */
 const SCRIPT_PROTOCOL_PYTHON_EXAMPLE = `import json
 
 print(json.dumps({
@@ -117,7 +131,6 @@ print(json.dumps({
     "resultText": "done"
 }))`;
 
-/** i18n suffix for every credential-safe utility candidate diagnostic. */
 const UTILITY_ATTEMPT_REASON_KEY: Record<UtilityTextAttemptReason, string> = {
   unsupported_transport: 'unsupportedTransport',
   agent_unavailable: 'agentUnavailable',
@@ -132,10 +145,6 @@ const UTILITY_ATTEMPT_REASON_KEY: Record<UtilityTextAttemptReason, string> = {
   request_failed: 'requestFailed',
 };
 
-/**
- * 前置检查相关 IPC 失败的 toast:先走 extractIpcError 剥掉 `[CODE]` 编码前缀
- * (规则 13:renderer 消费 IPC 错误统一解码,不给用户看协议内码),非 IPC 错误原样展示。
- */
 function showHookErrorToast(err: unknown, t: (key: string) => string): void {
   const ipc = extractIpcError(err);
   const message = ipc?.message?.trim()
@@ -150,31 +159,34 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initial: Schedule | null;
-  /** 从外部推荐卡片进入新建弹窗时，直接把对应模板应用到表单。 */
+  targetDeviceId?: string | null;
+  targetDeviceName?: string | null;
+  selectableDevices?: readonly SelectableDevice[];
+  lockTargetDevice?: boolean;
+  onTargetDeviceChange?: (deviceId: string | null) => void;
   initialTemplate?: ScheduleTemplate | null;
-  /** 外部快捷入口的新建表单覆写；只负责预填，仍须用户主动提交。 */
   initialValues?: Partial<ScheduleFormState> | null;
-  onSubmit: (input: CreateScheduleInput | UpdateScheduleInput, isEdit: boolean) => Promise<void>;
-  /** 项目分组里"+"按钮的便捷入口：仅预填 workingDir，等同于普通新建（用户级 schedule，
-   *  不写 schedules.json，可继续选模板、改项目）。 */
+  onSubmit: (
+    input: CreateScheduleInput | UpdateScheduleInput,
+    isEdit: boolean,
+    targetDeviceId?: string | null,
+  ) => Promise<void>;
   initialWorkingDir?: string | null;
-  /** 编辑 project schedule 时为 true，保存走 schedules.json upsert。 */
   editProjectSchedule?: boolean;
-  /**
-   * 本次新建面板是由哪个插件请求打开的（agent 槽 schedule 加档）。非空时在标题下
-   * 显示来源标注，让用户看清是谁请求建这条任务 —— 预填内容来自插件，用户必须知道
-   * 自己在替谁保存。仅展示，不影响提交内容。
-   */
   requestedByGhostName?: string | null;
 }
 
-/** Inline field labels share one column so every control in the form lines up. */
 const FIELD_LABEL = 'w-[4.5rem] shrink-0 text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]';
 
 export function ScheduleFormDialog({
   open,
   onOpenChange,
   initial,
+  targetDeviceId = null,
+  targetDeviceName = null,
+  selectableDevices = [],
+  lockTargetDevice = false,
+  onTargetDeviceChange,
   initialTemplate = null,
   initialValues = null,
   onSubmit,
@@ -183,59 +195,78 @@ export function ScheduleFormDialog({
   requestedByGhostName = null,
 }: Props) {
   const { t, i18n } = useTranslation();
+  const [activeTargetDeviceId, setActiveTargetDeviceId] = useState<string | null>(
+    targetDeviceId ?? null,
+  );
+  const [deviceSwitcherOpen, setDeviceSwitcherOpen] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setActiveTargetDeviceId(targetDeviceId ?? null);
+      setDeviceSwitcherOpen(false);
+    }
+  }, [open, targetDeviceId, initial?.id]);
+  const isRemoteHost = Boolean(activeTargetDeviceId);
+  const activeRemoteDeviceMeta = useMemo(
+    () =>
+      activeTargetDeviceId
+        ? selectableDevices.find((d) => d.deviceId === activeTargetDeviceId) ?? null
+        : null,
+    [activeTargetDeviceId, selectableDevices],
+  );
+  const activeTargetDeviceName = activeTargetDeviceId
+    ? (activeRemoteDeviceMeta?.name ?? targetDeviceName ?? activeTargetDeviceId)
+    : null;
+  const isTargetHostOffline = Boolean(
+    activeTargetDeviceId && activeRemoteDeviceMeta && !activeRemoteDeviceMeta.online,
+  );
   const formApi = useScheduleForm(initial);
-  // 能否接收 Webhook 由任务所在电脑决定：没有 Cindy 账号时不显示开关。
   const [webhookReceiverReady, setWebhookReceiverReady] = useState(false);
   useEffect(() => {
+    if (!open || isTargetHostOffline) {
+      setWebhookReceiverReady(false);
+      return;
+    }
     let current = true;
-    window.electronAPI.maker.schedule.webhookReceiver().then(
+    getWebhookReceiverOnDevice(activeTargetDeviceId).then(
       (receiver) => { if (current) setWebhookReceiverReady(receiver === 'cloud' || receiver === 'local'); },
       () => { if (current) setWebhookReceiverReady(false); },
     );
     return () => { current = false; };
-  }, []);
-  // 插件事件只在本机交接，不需要账号；未登录时「事件」优先提供插件事件，否则提供指定 PR。
-  const pluginEventCandidates = usePluginEventSources();
-  const pluginEventsAvailable = (pluginEventCandidates?.length ?? 0) > 0;
-  // The official GitLab plugin can be GitLab's connection: it polls with its own account, no Webhook address needed.
-  const gitlabPluginCandidate = pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null;
+  }, [activeTargetDeviceId, isTargetHostOffline, open]);
+  const pluginEventCandidates = usePluginEventSources(!isRemoteHost);
+  const pluginEventsAvailable = !isRemoteHost && (pluginEventCandidates?.length ?? 0) > 0;
+  const gitlabPluginCandidate = !isRemoteHost
+    ? (pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null)
+    : null;
   const { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate } = formApi;
-  // "运行会话"三态(fresh / persistent / bound)与心跳形态派生值。
-  // hasRealBinding = targetSessionId 为真实会话 id(B 已绑 / C 已选 / MCP 手绑),
-  // 此时目录 / worktree / fastMode 由绑定会话决定,表单隐藏对应字段。
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
     () => (isBound ? [form.targetSessionId] : []),
     [isBound, form.targetSessionId],
   );
-  const boundSessionReferences = useSessionReferences(boundSessionIds);
+  const boundSessionReferences = useSessionReferences(boundSessionIds, activeTargetDeviceId);
   const boundSessionReference = isBound
     ? boundSessionReferences.get(form.targetSessionId)
     : undefined;
-  // An explicit automation selection wins; legacy locations only seed fresh runs.
   const boundAgentDeviceId = boundSessionReference?.agentDeviceId ?? null;
   const selectedAgentDeviceId = form.modelAgentDeviceId !== undefined
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
-  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(selectedAgentDeviceId);
+  const catalogDeviceId = isRemoteHost ? activeTargetDeviceId : selectedAgentDeviceId;
+  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(catalogDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
-  const caps = useAgentCapabilities(form.agentKind, selectedAgentDeviceId ?? undefined);
+  const caps = useAgentCapabilities(form.agentKind, catalogDeviceId ?? undefined);
   const localProviders = useProviders();
-  const deviceProviders = useDeviceProviders(selectedAgentDeviceId ?? undefined);
-  const { providers, loading: providersLoading } = selectedAgentDeviceId ? deviceProviders : localProviders;
-  // Old peers explicitly lacking provider:list still expose their model capabilities.
-  // An ordinary lookup error or an empty modern catalog must not take this fallback.
-  const legacyRemoteCatalog = !!selectedAgentDeviceId && deviceProviders.unsupported;
-  // Do not calibrate saved choices against a provisional local or loading snapshot.
+  const deviceProviders = useDeviceProviders(catalogDeviceId ?? undefined);
+  const { providers, loading: providersLoading } = catalogDeviceId ? deviceProviders : localProviders;
+  const legacyRemoteCatalog = !!catalogDeviceId && deviceProviders.unsupported;
   const modelCatalogReady = (!isBound || form.modelAgentDeviceId !== undefined || !!boundSessionReference) && !caps.loading && !providersLoading;
   const hideWorkspaceFields = runMode === 'bound' || isBound;
-  // 长提示词在弹窗里只显示三行,展开后在面板内铺满编辑;收起后回到原来的卡片布局。
   const [promptExpanded, setPromptExpanded] = useState(false);
   const promptExpandButtonRef = useRef<HTMLButtonElement>(null);
   const promptWasExpanded = useRef(false);
   useEffect(() => {
-    // 展开时被遮住的内容是 inert 的,撤掉之后才聚得进去:收起后把焦点还给入口按钮。
     if (promptWasExpanded.current && !promptExpanded) promptExpandButtonRef.current?.focus();
     promptWasExpanded.current = promptExpanded;
   }, [promptExpanded]);
@@ -245,8 +276,6 @@ export function ScheduleFormDialog({
   const preserveTriggerScrollPosition = () => {
     const viewport = formScrollRef.current;
     const content = formContentRef.current;
-    // Removing the Webhook fields must not clamp scrollTop and pull the control
-    // away from the pointer. Reserve only the currently visible scroll extent.
     if (viewport && content && viewport.scrollTop > 0) {
       content.style.minHeight = `${viewport.scrollTop + viewport.clientHeight}px`;
     }
@@ -256,14 +285,11 @@ export function ScheduleFormDialog({
     const viewport = formScrollRef.current;
     const content = formContentRef.current;
     if (!viewport || !content?.style.minHeight) return;
-    // Returning upwards releases the space without moving the visible content.
     content.style.minHeight = viewport.scrollTop > 0
       ? `${Math.min(parseFloat(content.style.minHeight), viewport.scrollTop + viewport.clientHeight)}px`
       : '';
   };
   useEffect(() => {
-    // 关闭时也清掉展开态:否则下次打开会直接停在展开层,焦点也会落到入口按钮上。
-    // promptWasExpanded 一起清:此路径不经用户收起,焦点不应再被还给入口按钮。
     promptWasExpanded.current = false;
     setPromptExpanded(false);
   }, [open, initial?.id]);
@@ -281,27 +307,21 @@ export function ScheduleFormDialog({
     const code = parseAgentErrorCode(message)?.code;
     if (code && i18n.exists(`chat.remoteError.${code}`)) {
       setSubmitError(message);
-      // Save may be below the notice in a scrolled form. The shared alert toast
-      // stays visible above the dialog and announces the localized failure.
       toast.error(t(`chat.remoteError.${code}`));
     } else toast.error(message);
   };
   const [mode, setMode] = useState<'gallery' | 'form'>('form');
-  // 前置检查「测试运行」状态:结果只在弹窗内展示,不落任何记录。
   const [hookTesting, setHookTesting] = useState(false);
   const [hookTestResult, setHookTestResult] = useState<Awaited<
     ReturnType<typeof window.electronAPI.maker.schedule.testPreRunHook>
   > | null>(null);
-  // 前置检查「AI 生成」内联面板:用户描述需求 → 生成脚本落盘 → 命令自动回填。
   const [hookGenOpen, setHookGenOpen] = useState(false);
   const [hookGenDesc, setHookGenDesc] = useState('');
   const [hookGenerating, setHookGenerating] = useState(false);
   const [hookGenPath, setHookGenPath] = useState<string | null>(null);
   const [hookGenFailure, setHookGenFailure] = useState<UtilityTextFailure | null>(null);
-  // 命令输入框的拖拽悬停态(高亮提示可放置)。
   const [hookDragOver, setHookDragOver] = useState(false);
 
-  /** 选中/拖入脚本文件 → 按扩展名+平台生成调用命令并回填(纯代码映射,见 scheduleFormLogic)。 */
   const applyHookScriptFile = useCallback(
     (filePath: string) => {
       if (!filePath.trim()) return;
@@ -316,7 +336,6 @@ export function ScheduleFormDialog({
     [form.workingDir, setField],
   );
 
-  /** 「浏览」按钮:系统文件选择器选脚本。 */
   const browseHookScript = useCallback(async () => {
     try {
       const result = await window.electronAPI.dialog.showOpenFile({
@@ -335,12 +354,9 @@ export function ScheduleFormDialog({
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [promptDirty, setPromptDirty] = useState(false);
   const isEdit = !!initial;
-  // 仅编辑已存在的 project schedule 时才进入"项目自动化"模式（写 schedules.json + 锁项目 + 隐藏模板）；
-  // 普通新建（包括项目分组"+"带 workingDir 预填）一律走用户级路径，UI 与顶部"新建自动化"对齐。
   const isProjectAutomationMode = editProjectSchedule;
   const projectWorkingDir = editProjectSchedule ? (initial?.workingDir ?? null) : null;
   const isTemplateMode = mode === 'gallery' || !!selectedTemplate;
-  // script/agent 双执行模式的唯一判别常量——所有条件渲染共用,避免散拷漂移
   const isScriptMode = (form.executionMode ?? 'agent') === 'script';
   const promptVoice = useFieldVoiceInput({
     draftKey: `schedule-prompt:${open}:${initial?.id ?? 'new'}:${isScriptMode}`,
@@ -362,29 +378,33 @@ export function ScheduleFormDialog({
     active: open && hookGenOpen,
     disabled: hookGenerating,
   });
-  // 插件引擎(docs/plans/acp-plugin-bridge.md)支持本机与同账号其他电脑及分享开放的插件引擎，
-  // 可用于新建任务、持续会话、绑定非 SSH 任务、伙伴例行任务与项目自动化；仅脚本执行不可用。
   const pluginEnginesAllowed = !isScriptMode;
-  const pluginEngineList = usePluginEngines(pluginEnginesAllowed || !!form.pluginEngine);
+  const pluginEngineList = usePluginEngines(!isRemoteHost && (pluginEnginesAllowed || !!form.pluginEngine));
+  const remoteHostPluginActive = open && isRemoteHost && !isTargetHostOffline && (pluginEnginesAllowed || !!form.pluginEngine);
+  const remoteHostPluginCatalogue = useRemotePluginEngines(
+    isRemoteHost && !isTargetHostOffline ? (activeTargetDeviceId ?? undefined) : undefined,
+    remoteHostPluginActive ? 'once' : false,
+    remoteHostPluginActive,
+  );
+  const hostPluginEngineList = isRemoteHost
+    ? (remoteHostPluginCatalogue.engines ?? [])
+    : pluginEngineList;
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
   const pluginRouteDevices = useModelRouteDevices({
     controlledDeviceId: null,
     leadAgentDeviceId: pluginEngineChoice?.deviceId ?? selectedAgentDeviceId,
   });
-  // 收到的插件引擎分享不在 pluginRouteDevices 里(那里只有内置供应商的分享)，与新建任务一样单独并入；
-  // 内置供应商的分享提供不了插件引擎，不作为来源读取。
   const rememberedPluginEngineDeviceId = pluginEngineChoice?.deviceId ?? null;
   const {
     pluginEngineDevices: sharedPluginEngineDevices,
     nameFor: providerShareDeviceName,
-  } = useProviderShareAgentDevices(pluginEnginesAllowed ? [rememberedPluginEngineDeviceId] : []);
+  } = useProviderShareAgentDevices(pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
   const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
-    if (!open || !pluginEnginesAllowed || form.primaryHostKey) return [];
+    if (!open || !pluginEnginesAllowed || form.primaryHostKey || isRemoteHost) return [];
     const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
       .filter(({ deviceId }) => !isProviderShareAgentDeviceId(deviceId))
       .map(({ deviceId, name }) => ({ deviceId, name }));
     for (const { deviceId, name } of sharedPluginEngineDevices) sources.push({ deviceId, name: name || null });
-    // 已选的分享已暂停或已不在时仍保留一行，让用户看得到、换得走。
     if (isProviderShareAgentDeviceId(rememberedPluginEngineDeviceId)
       && !sources.some(({ deviceId }) => deviceId === rememberedPluginEngineDeviceId)) {
       sources.push({ deviceId: rememberedPluginEngineDeviceId!, name: providerShareDeviceName(rememberedPluginEngineDeviceId) });
@@ -394,6 +414,7 @@ export function ScheduleFormDialog({
     open,
     pluginEnginesAllowed,
     form.primaryHostKey,
+    isRemoteHost,
     pluginRouteDevices.devices,
     sharedPluginEngineDevices,
     rememberedPluginEngineDeviceId,
@@ -414,27 +435,35 @@ export function ScheduleFormDialog({
   }, [open, activeRemotePluginDeviceListed, activeRemotePluginDeviceId, readRemotePluginCatalogues]);
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
+    if (isRemoteHost) return hostPluginEngineList;
     const remote = remotePluginEngineChoices(
       remotePluginSources,
       remotePluginCatalogues,
       deviceDisplayName,
-      pluginEngineList,
+      hostPluginEngineList,
       remoteDisable,
     );
-    return remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
-  }, [pluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
+    return remote.length ? [...hostPluginEngineList, ...remote] : hostPluginEngineList;
+  }, [isRemoteHost, hostPluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = pluginEngineList.length > 0;
   const readPluginEngineCatalogues = useCallback(() => {
+    if (isRemoteHost) {
+      remoteHostPluginCatalogue.refresh();
+      return;
+    }
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readRemotePluginCatalogues();
-  }, [readRemotePluginCatalogues]);
-  // 远程电脑列表尚未读回(null)时不误报不可用，保存时由主进程实时准入裁决。
+  }, [isRemoteHost, remoteHostPluginCatalogue, readRemotePluginCatalogues]);
+  const hostPluginCatalogueUnknown = isRemoteHost
+    && !activeRemotePluginDeviceId
+    && (remoteHostPluginCatalogue.engines === null || !remoteHostPluginCatalogue.settled);
   const remotePluginCatalogueUnknown = !!activeRemotePluginDeviceId
     && (remotePluginCatalogues.get(activeRemotePluginDeviceId) ?? null) === null;
   const pluginEngineUnavailable = !!pluginEngineChoice
+    && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginDeviceIds.length > 0 || !!pluginEngineChoice)
       ? {
@@ -463,7 +492,6 @@ export function ScheduleFormDialog({
       selectPluginEngine,
     ],
   );
-  // 模型组(model-groups.md §6.3)：新建任务时按模式选来源。脚本不跑 Agent，不提供；记住的模式后来被删掉时按没选处理。
   const modelGroupsAllowed = !isScriptMode;
   const navigateToModelGroups = useNavigate();
   const { config: modelGroupsConfig } = useModelGroups(modelGroupsAllowed);
@@ -476,26 +504,19 @@ export function ScheduleFormDialog({
             ? { type: 'route' as const, id: scheduleModelGroupId }
             : null,
           onSelect: (selection: ModelGroupSelection) => selectModelGroup(selection.id),
-          // 合并整个供应商的路由像一个供应商列出来：选其中的模型后补记这条路由，每次运行由它决定用哪个成员。
-          // 表单是函数式更新，与紧挨着的选模型在同一次点击里合并。
           onAttach: (selection: ModelGroupSelection) => selectModelGroup(selection.id),
           onManage: () => navigateToModelGroups('/settings?tab=model-groups'),
         }
       : undefined,
     [modelGroupsAllowed, modelGroupsConfig, scheduleModelGroupId, selectModelGroup, navigateToModelGroups],
   );
-  // 项目自动化的配置文件不保存插件前置检查(插件装在各自的电脑上),只提供脚本。
   const usePluginSource = form.preRunSource === 'plugin' && !isProjectAutomationMode;
   const setPreRunPluginId = useCallback((pluginId: string) => setField('preRunPluginId', pluginId), [setField]);
   const submitLabel = isEdit
     ? t('scheduler.editor.promptDialog.save')
     : t('scheduler.editor.promptDialog.create');
-  // UI 三选一；manual 仅表示不启用定时，已有组合配置在未切换触发方式时原样保留。
-  // A single PR is one of the event sources (2026-11-24); its storage stays the separate prTrigger field.
   const triggerMode = form.prEnabled || form.webhookEnabled ? 'webhook' : form.manual ? 'manually' : 'automatic';
   const eventMode = triggerMode === 'webhook';
-  // 指定对象：GitHub PR / Issue 与 GitLab MR / Issue。PR、MR 存为 prTrigger（按链接区分平台）；GitHub Issue
-  // 存为带编号的 GitHub App 来源，GitLab Issue 存为带项目与编号的 GitLab 地址；*-item 表示尚未识别。
   const prIsGitlab = !!form.prEnabled && !!form.prUrl && !isGithubPrTriggerUrl(form.prUrl);
   const githubItemScope = (!!form.prEnabled && !prIsGitlab) || form.webhookPreset === 'github-item'
     || (form.webhookPreset === 'github-app' && form.githubItemNumber !== undefined);
@@ -527,7 +548,6 @@ export function ScheduleFormDialog({
     leaveItemScope();
     setField('webhookPreset', 'gitlab-item');
   };
-  // Address-based senders still need an account; a saved one stays hidden (and preserved) while signed out.
   const webhookSettingsVisible = !isProjectAutomationMode && form.webhookEnabled
     && (webhookReceiverReady || form.webhookPreset === 'plugin' || form.webhookPreset === 'gitlab-plugin' || form.webhookPreset === 'gitlab-mr-poll');
 
@@ -571,7 +591,6 @@ export function ScheduleFormDialog({
   ]);
 
   const teammateModelReadFailedText = t('scheduler.editor.reviewModelReadFailed');
-  // Read the durable opt-in, never infer it from an empty model or a matching snapshot.
   useEffect(() => {
     if (!open || !maybeTeammateSchedule || !projectWorkingDir) return;
     let current = true;
@@ -599,7 +618,6 @@ export function ScheduleFormDialog({
     return () => { current = false; };
   }, [open, maybeTeammateSchedule, projectWorkingDir, initial, initialId, initial?.projectConfigId, setField]);
 
-  /** 前置检查「AI 生成」:描述 → utility model 生成脚本落盘 → 命令回填输入框。 */
   const runHookGenerate = useCallback(async () => {
     if (hookGenerating || hookGenSubmittingRef.current) return;
     let nextDesc = hookGenDesc;
@@ -618,8 +636,6 @@ export function ScheduleFormDialog({
     const description = nextDesc.trim();
     if (!description) return;
     const hasSessionTarget = hasRealBinding(form);
-    // 脚本在本机生成。Agent 在另一台电脑时它的模型与来源只在那台可用,改用本机的
-    // 辅助模型兜底链,不把那台的来源 id 当成本机来源。
     const remoteAgentLocation = selectedAgentDeviceId;
     const resolveBoundSessionRoute = !remoteAgentLocation && needsBoundSessionGenerationRouteResolution(form);
     const inheritsBoundSessionModel = usesBoundSessionGenerationModel(form);
@@ -645,16 +661,10 @@ export function ScheduleFormDialog({
         description,
         scheduleName: form.name.trim() || undefined,
         providerId: providerId ?? undefined,
-        // Remote selections use the existing local utility-model fallback above.
         modelAgentDeviceId: remoteAgentLocation ? undefined : form.modelAgentDeviceId,
-        // bound 任务的缺省模型/来源维度由 main 按绑定会话补齐；provider/model 的显式
-        // 覆盖仍原样透传。persistent 任务即使已回写 targetSessionId，也按任务级选择生成。
         agentKind: remoteAgentLocation || (resolveBoundSessionRoute && form.modelAgentDeviceId !== '')
           ? undefined : form.agentKind,
         model: inheritsBoundSessionModel || remoteAgentLocation ? undefined : form.model.trim() || undefined,
-        // 绑定会话任务:workingDir 不发(表单残留值可能是改绑前的过期项目目录,
-        // 显式值会压过会话解析),真实 cwd 由 main 按会话 meta.workDir 解析 ——
-        // 落盘目录/自测环境与生产运行一致
         workingDir: hasSessionTarget ? undefined : form.workingDir.trim() || undefined,
         targetSessionId: hasSessionTarget ? form.targetSessionId.trim() : undefined,
         resolveBoundSessionRoute: resolveBoundSessionRoute ? true : undefined,
@@ -665,7 +675,6 @@ export function ScheduleFormDialog({
         return;
       }
       setField('preRunHookCommand', result.command);
-      // 落盘即自测(installHookScript):直接回显自测结果,无需用户再点「测试」
       setHookTestResult(result.test);
       setHookGenPath(result.filePath);
       setHookGenOpen(false);
@@ -697,7 +706,6 @@ export function ScheduleFormDialog({
     t,
   ]);
 
-  /** 前置检查「测试运行」:立即执行一次脚本并就地回显 exit code / 输出 / 耗时。 */
   const runHookTest = useCallback(async () => {
     const command = form.preRunHookCommand.trim();
     if (!command || hookTesting) return;
@@ -706,11 +714,7 @@ export function ScheduleFormDialog({
     try {
       const result = await window.electronAPI.maker.schedule.testPreRunHook({
         command,
-        // 定时触发路径未配置 timeoutMs = 不限时;但交互式测试必须有界,否则
-        // 脚本卡死会让 hookTesting 永远不复位、按钮卡死 —— 未配置兜 30s,
-        // 显式值也钳到 5min 诊断上限(MCP 可设小时级超时,不能让按钮锁那么久)。
         timeoutMs: Math.min(parsePreRunHookTimeoutMs(form.preRunHookTimeoutSec) ?? 30_000, 300_000),
-        // 同 AI 生成:绑定态不发 workingDir(残留值可能过期),交给 main 按会话目录解析
         workingDir: hasRealBinding(form) ? undefined : form.workingDir.trim() || undefined,
         targetSessionId: hasRealBinding(form) ? form.targetSessionId.trim() : undefined,
         scheduleName: form.name.trim() || undefined,
@@ -735,10 +739,6 @@ export function ScheduleFormDialog({
     }
     applyTemplateAgentFields(template, localProviders.providers);
     if (template.useWorktree !== undefined) setField('useWorktree', template.useWorktree);
-    // useWorktree 只在 project workspace 且无会话绑定时会被 buildScheduleInput 保留；
-    // 模板要求 worktree 时把表单切到 project 模式并清掉绑定会话（绑定与 worktree
-    // 互斥，语义同 setDestination('worktree')），否则保存会被静默打回 false，与
-    // 卡片上的「隔离工作区」承诺不符（workingDir 为空时 validate 会要求选目录）。
     if (template.useWorktree) {
       setField('workspaceKind', 'project');
       setField('targetSessionId', '');
@@ -759,7 +759,6 @@ export function ScheduleFormDialog({
     setMode('form');
   }, [setField, applyTemplateAgentFields, localProviders.providers]);
 
-  // Must run after the open/reset effect above so template fields override fresh defaults.
   const appliedInitialTemplate = useRef<string | null>(null);
   const initialTemplatePending = !!initialTemplate && appliedInitialTemplate.current !== initialTemplate.id;
   useEffect(() => {
@@ -767,7 +766,6 @@ export function ScheduleFormDialog({
       appliedInitialTemplate.current = null;
       return;
     }
-    // Catalog refreshes may change the callback, but must not replace a user's draft.
     if (appliedInitialTemplate.current === initialTemplate.id) return;
     appliedInitialTemplate.current = initialTemplate.id;
     applyTemplateToForm(initialTemplate);
@@ -781,16 +779,59 @@ export function ScheduleFormDialog({
         applyTemplateParams(selectedTemplate.prompt ?? '', paramValues, selectedTemplate.parameters),
       );
     } catch {
-      // Required params are surfaced on submit; while editing, keep the template prompt visible.
     }
   }, [selectedTemplate, paramValues, promptDirty, setField]);
 
   const feishuBotReady = useFeishuBot().status === 'connected';
   const wecomGroupSettings = useWecomGroupNotificationSettings();
   const wecomGroupReady = wecomGroupSettings.configured && wecomGroupSettings.enabled;
+  const [cindyGroups, setCindyGroups] = useState<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>([]);
+  const [groupPickerOpen, setGroupPickerOpen] = useState(false);
+  const [groupSenderPickerOpen, setGroupSenderPickerOpen] = useState(false);
+  useEffect(() => {
+    if (!open || isProjectAutomationMode || form.executionMode === 'script') return;
+    let cancelled = false;
+    void window.electronAPI?.maker?.schedule?.groupDeliveryTargets?.()
+      .then(targets => { if (!cancelled) setCindyGroups(targets); })
+      .catch(() => { if (!cancelled) setCindyGroups([]); });
+    return () => {
+      cancelled = true;
+      setCindyGroups([]);
+    };
+  }, [open, isProjectAutomationMode, form.executionMode]);
+  const selectedCindyGroup = useMemo(
+    () => (form.groupDelivery ? cindyGroups.find((g) => g.id === form.groupDelivery?.groupId) ?? null : null),
+    [cindyGroups, form.groupDelivery],
+  );
+  const selectedCindyGroupSenderLabel = useMemo(() => {
+    const gd = form.groupDelivery;
+    if (!gd) return '';
+    if (gd.sender === 'assistant') return t('scheduler.editor.fields.groupSenderAssistant');
+    const matched = selectedCindyGroup?.eligibleBuddies.find((b) => b.botId === gd.botId);
+    return matched?.name ?? gd.botId ?? t('scheduler.editor.fields.groupSenderAssistant');
+  }, [form.groupDelivery, selectedCindyGroup, t]);
   const navigate = useNavigate();
   const openReferencedSession = useCallback(
     async (sessionId: string) => {
+      if (activeTargetDeviceId) {
+        if (isTargetHostOffline) {
+          toast.info(t('scheduler.devicePicker.offlineActionHint'));
+          return;
+        }
+        try {
+          const remoteSession = await confirmSessionOrigin(
+            sessionId,
+            activeTargetDeviceId,
+            () => true,
+          );
+          const route = await resolveSessionRoute(sessionId, remoteSession, { remote: true });
+          onOpenChange(false);
+          navigate(route);
+        } catch {
+          toast.error(t('scheduler.runs.sessionUnavailable'));
+        }
+        return;
+      }
       try {
         const [reference] = await sessionService.resolveReferences([sessionId]);
         if (reference?.state !== 'available') {
@@ -803,11 +844,10 @@ export function ScheduleFormDialog({
         toast.error(t('scheduler.runs.sessionUnavailable'));
       }
     },
-    [navigate, onOpenChange, t],
+    [activeTargetDeviceId, isTargetHostOffline, navigate, onOpenChange, t],
   );
   const goConfigFeishuBot = () => {
     onOpenChange(false);
-    // 飞书机器人在「IM 机器人」页的「个人」分栏,缺省 imGroup 会落到默认的 Cindy 栏
     navigate('/settings?tab=im-bot&imGroup=personal');
   };
   const goConfigWecomGroup = () => {
@@ -816,6 +856,58 @@ export function ScheduleFormDialog({
   };
 
   const projectOptions = useProjectPickerOptions();
+  const remoteProjects = useDeviceLinkProjects(
+    activeTargetDeviceId,
+    activeTargetDeviceName,
+    open && isRemoteHost && !isTargetHostOffline,
+  );
+  const effectiveProjectOptions = isRemoteHost ? remoteProjects.projects : projectOptions;
+  const remoteProjectScope = useMemo(
+    () =>
+      activeTargetDeviceId
+        ? {
+            deviceId: activeTargetDeviceId,
+            deviceName: activeTargetDeviceName ?? activeTargetDeviceId,
+            status:
+              remoteProjects.status === 'idle' ? ('loading' as const) : remoteProjects.status,
+            error: remoteProjects.error,
+            retry: remoteProjects.retry,
+          }
+        : undefined,
+    [
+      activeTargetDeviceId,
+      activeTargetDeviceName,
+      remoteProjects.error,
+      remoteProjects.retry,
+      remoteProjects.status,
+    ],
+  );
+
+  const handleSwitchTargetDevice = useCallback(
+    (nextDeviceId: string | null) => {
+      if (nextDeviceId === activeTargetDeviceId) return;
+      setActiveTargetDeviceId(nextDeviceId);
+      onTargetDeviceChange?.(nextDeviceId);
+      setField('workingDir', '');
+      setField('useWorktree', false);
+      setField('targetSessionId', '');
+      setField('model', '');
+      setField('providerId', '');
+      setField('effort', '');
+      setField('modelAgentKind', undefined);
+      setField('agentDeviceId', '');
+      setField('modelAgentDeviceId', undefined);
+      setField('modelGroup', undefined);
+      setField('preRunPluginId', '');
+      if (nextDeviceId && (form.webhookPreset === 'plugin' || form.webhookPreset === 'gitlab-plugin')) {
+        setField('webhookEnabled', false);
+      }
+      setHookGenOpen(false);
+      setHookTestResult(null);
+      setSubmitError(null);
+    },
+    [activeTargetDeviceId, form.webhookPreset, onTargetDeviceChange, setField],
+  );
 
   const currentModel = useMemo(() => {
     const list = caps.capabilities?.availableModels ?? [];
@@ -832,12 +924,10 @@ export function ScheduleFormDialog({
     });
   }, [currentModel, form.agentKind, form.model, form.providerId, providers]);
 
-  // Only implicit local defaults may fall back. Subscribe to every eligible
-  // Agent's capabilities so a rejected preferred route can advance without
-  // switching the form back and forth just to discover the next Agent's models.
   const resolvesImplicitDefault = open && !isEdit && !editProjectSchedule && !isScriptMode
     && !form.modelAgentKind && !initialTemplatePending && !selectedTemplate?.model?.trim()
-    && !initialValues?.model && !form.targetSessionId.trim() && !selectedAgentDeviceId;
+    && !initialValues?.model && !form.targetSessionId.trim() && !selectedAgentDeviceId
+    && !isTargetHostOffline;
   const requiredDefaultAgent = initialValues?.agentKind
     ?? (selectedTemplate?.providerId?.trim() ? selectedTemplate.agentKind : undefined);
   const preferredDefaultAgent = selectedTemplate?.agentKind ?? form.agentKind;
@@ -845,30 +935,32 @@ export function ScheduleFormDialog({
     : [preferredDefaultAgent, ...(['claude-code', 'codex', 'pi'] as const).filter((agent) => agent !== preferredDefaultAgent)])
     .filter((agent) => !agentsLoaded || availableVendors.has(agent === 'claude-code' ? 'cc' : agent)),
   [requiredDefaultAgent, preferredDefaultAgent, agentsLoaded, availableVendors]);
-  const claudeDefaultCaps = useAgentCapabilities(resolvesImplicitDefault && form.agentKind !== 'claude-code'
-    && defaultAgents.includes('claude-code') ? 'claude-code' : null);
-  const codexDefaultCaps = useAgentCapabilities(resolvesImplicitDefault && form.agentKind !== 'codex'
-    && defaultAgents.includes('codex') ? 'codex' : null);
-  const piDefaultCaps = useAgentCapabilities(resolvesImplicitDefault && form.agentKind !== 'pi'
-    && defaultAgents.includes('pi') ? 'pi' : null);
+  const claudeDefaultCaps = useAgentCapabilities(
+    resolvesImplicitDefault && form.agentKind !== 'claude-code'
+      && defaultAgents.includes('claude-code') ? 'claude-code' : null,
+    catalogDeviceId ?? undefined,
+  );
+  const codexDefaultCaps = useAgentCapabilities(
+    resolvesImplicitDefault && form.agentKind !== 'codex'
+      && defaultAgents.includes('codex') ? 'codex' : null,
+    catalogDeviceId ?? undefined,
+  );
+  const piDefaultCaps = useAgentCapabilities(
+    resolvesImplicitDefault && form.agentKind !== 'pi'
+      && defaultAgents.includes('pi') ? 'pi' : null,
+    catalogDeviceId ?? undefined,
+  );
   const defaultCapabilitiesLoading = resolvesImplicitDefault && (caps.loading
     || claudeDefaultCaps.loading || codexDefaultCaps.loading || piDefaultCaps.loading);
 
   useEffect(() => {
     if (!resolvesImplicitDefault || defaultCapabilitiesLoading || providersLoading || (!agentsLoaded && agentsLoading)) return;
-    // A model-less, source-less template supplies a preferred Agent, not a route.
-    // Keep an explicit source/Agent constraint, but let generic templates work
-    // when their preferred Agent has no models visible in the picker.
     const requiredProvider = selectedTemplate?.providerId ?? initialValues?.providerId;
     void modelVisibilityVersion;
     for (const agent of defaultAgents) {
-      // A failed roster lookup is unknown, not proof that every runtime is absent.
-      // Keep catalog validation and let the host enforce runtime availability.
       const capability = agent === form.agentKind ? caps.capabilities
         : agent === 'claude-code' ? claudeDefaultCaps.capabilities
           : agent === 'codex' ? codexDefaultCaps.capabilities : piDefaultCaps.capabilities;
-      // Filter before resolving history AND recommendation fallback; rejecting
-      // only the first result would strand a usable second model in the catalog.
       const candidates = providers.map((provider) => ({ ...provider,
         models: { ...provider.models, [agent]: (provider.models[agent] ?? []).filter((model) =>
           !isExplicitScheduleModelUnavailable(model.id, capability?.availableModels)) },
@@ -880,8 +972,6 @@ export function ScheduleFormDialog({
       if (form.providerId !== (route.providerId ?? '')) setField('providerId', route.providerId ?? '');
       return;
     }
-    // No usable combination: leave the picker empty rather than retaining a
-    // misleading historic value. Submission asks the user to select one.
     if (form.model) setField('model', '');
     if (form.providerId !== (requiredProvider ?? '')) setField('providerId', requiredProvider ?? '');
     if (form.effort) setField('effort', '');
@@ -890,8 +980,6 @@ export function ScheduleFormDialog({
     caps.capabilities, claudeDefaultCaps.capabilities, codexDefaultCaps.capabilities, piDefaultCaps.capabilities,
     form.agentKind, form.model, form.providerId, form.effort, setField]);
 
-  // 选着插件引擎时内置模型字段只是切回内置时的初值，不参与可用性判断(插件引擎另判，见下)。
-  // 选着还在的模式时同理：新建任务由模式选来源，存下的具体模型只在模式被删后才用。
   const modelUnavailable = !isScriptMode && !pluginEngineChoice && !scheduleModelGroups?.active && modelCatalogReady && (
     (!!form.model.trim() && (
       (agentsLoaded && !availableVendors.has(form.agentKind === 'claude-code' ? 'cc' : form.agentKind))
@@ -900,7 +988,6 @@ export function ScheduleFormDialog({
     )) || (!isEdit && !isBound && !agentsLoading && !form.model.trim())
   );
 
-  // Keep a bound model paired with its execution computer when switching run modes.
   useEffect(() => {
     if (!isBound || !boundSessionReference || !form.model.trim() || form.modelAgentDeviceId !== undefined) return;
     const location = boundSessionReference.agentDeviceId ?? '';
@@ -919,17 +1006,12 @@ export function ScheduleFormDialog({
     }
   }, [isEdit, editProjectSchedule, providers, form.providerId, form.model, form.agentKind, modelCatalogReady, form.modelAgentKind, currentModelEfforts, form.effort, setField]);
 
-  // Fast 模式门控：agent 级 hasFastMode × 该 (生效来源, 模型) 的 supportsFastMode（per-provider，
-  // 唯一真相）。生效来源按 form.providerId 解析（空则该模型的默认来源）。Claude 当前 hasFastMode
-  // 虽为 true，但只有模型本身支持 fast 才显示。
   const showFastModeToggle = Boolean(
     caps.capabilities?.hasFastMode &&
       currentModel &&
       sessionModelSupportsFastMode(providers, form.providerId ?? null, currentModel.id, form.agentKind),
   );
 
-  // 切到 Claude / 不支持 fast 的模型时，清掉表单里残留的 fast 态，
-  // 杜绝脏值经 toInput 流向 createSession（与上面 effort 失配自动清除同思路）。
   useEffect(() => {
     if (!isEdit && !editProjectSchedule && modelCatalogReady && !form.modelAgentKind && providers.length > 0 && form.fastMode && !showFastModeToggle) {
       setField('fastMode', false);
@@ -984,10 +1066,14 @@ export function ScheduleFormDialog({
       toast.warning(t('scheduler.editor.validation.modelUnavailable', { model: effectiveForm.model }));
       return;
     }
-    // 选的插件引擎已停用、卸载或报告不可用：不保存，也不悄悄换成内置模型。
     if (pluginEngineUnavailable) {
       submittingRef.current = false;
       toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
+      return;
+    }
+    if (isTargetHostOffline) {
+      submittingRef.current = false;
+      toast.info(t('scheduler.devicePicker.offlineActionHint'));
       return;
     }
     if (isProjectAutomationMode && projectWorkingDir) {
@@ -995,12 +1081,10 @@ export function ScheduleFormDialog({
       const config = formToProjectConfig(effectiveForm, id);
       setSubmitting(true);
       try {
-        await window.electronAPI.maker.projectAutomation.upsertSchedule({
+        await upsertProjectAutomationOnDevice(activeTargetDeviceId, {
           workingDir: projectWorkingDir,
           config,
         });
-        // 项目自动化保存反馈由 ProjectAutomationNotifyBridge 监听 reconciled 事件统一弹出
-        // （文案含项目名 + 增删改数量），此处不要再弹通用 toast，否则保存一次会出现两条提示。
         onOpenChange(false);
       } catch (e) {
         showSubmitError(e);
@@ -1011,6 +1095,14 @@ export function ScheduleFormDialog({
       return;
     }
     let input = toInput(promptOverride);
+    const originalDelivery = initial?.groupDelivery;
+    const delivery = input.groupDelivery;
+    if (initial && delivery?.groupId === originalDelivery?.groupId
+      && delivery?.sender === originalDelivery?.sender && delivery?.botId === originalDelivery?.botId
+      && delivery?.threadRootId === originalDelivery?.threadRootId) {
+      const { groupDelivery: _unchanged, ...withoutDelivery } = input;
+      input = withoutDelivery;
+    }
     if (selectedTemplate && !promptDirty && !voiceChangedPrompt) {
       const missingLabel = missingRequiredTemplateParamLabel(selectedTemplate, paramValues);
       if (missingLabel) {
@@ -1031,8 +1123,12 @@ export function ScheduleFormDialog({
     }
     setSubmitting(true);
     try {
-      await onSubmit(input, isEdit);
-      if (!isEdit) rememberScheduleFormPrefs(effectiveForm);
+      if (activeTargetDeviceId) {
+        await onSubmit(input, isEdit, activeTargetDeviceId);
+      } else {
+        await onSubmit(input, isEdit);
+      }
+      if (!isEdit && !isRemoteHost) rememberScheduleFormPrefs(effectiveForm);
       onOpenChange(false);
     } catch (e) {
       showSubmitError(e);
@@ -1042,7 +1138,6 @@ export function ScheduleFormDialog({
     }
   };
 
-  // 紧凑卡片与展开层共用同一个输入框定义:值、占位符、字号与主题都只有一处。
   const promptField = (className: string, autoFocus?: boolean) => (
     <textarea
       ref={promptInputRef}
@@ -1091,7 +1186,6 @@ export function ScheduleFormDialog({
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          {/* 展开编辑时这些内容被盖在下面:inert 让 Tab 与读屏都停在展开层里。 */}
           <header
             inert={promptExpanded || undefined}
             className="flex min-h-[72px] shrink-0 items-center gap-4 pt-4 pr-4 pb-3.5 pl-6"
@@ -1154,13 +1248,24 @@ export function ScheduleFormDialog({
               inert={promptExpanded || undefined}
               className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] px-6 pt-[18px] pb-5"
             >
-              <TemplateGallery onSelect={applyTemplateToForm} selectedId={selectedTemplate?.id} />
+              <TemplateGallery
+                onSelect={applyTemplateToForm}
+                selectedId={selectedTemplate?.id}
+                deviceId={activeTargetDeviceId}
+              />
             </div>
           ) : (
             <div ref={formScrollRef} onScroll={releaseUnusedScrollSpace}
               inert={promptExpanded || undefined}
               className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
               <div ref={formContentRef} className="flex flex-col gap-3 px-6 py-3">
+                {isTargetHostOffline && activeTargetDeviceName && (
+                  <ErrorNotice
+                    message={t('scheduler.editor.deviceOfflineWarning', {
+                      device: activeTargetDeviceName,
+                    })}
+                  />
+                )}
                 {modelUnavailable && (
                   <ErrorNotice
                     message={t('scheduler.editor.validation.modelUnavailable', {
@@ -1176,6 +1281,45 @@ export function ScheduleFormDialog({
                   />
                 )}
                   <div data-schedule-form-fields className="flex flex-col gap-4">
+                    {(selectableDevices.length > 0 || isRemoteHost) && (
+                      <div className="flex items-center gap-2.5">
+                        <span className={FIELD_LABEL}>
+                          {t('scheduler.editor.fields.device')}
+                        </span>
+                        {!isEdit && !lockTargetDevice && !isProjectAutomationMode && selectableDevices.length > 0 ? (
+                          <DeviceSwitcherPill
+                            devices={selectableDevices}
+                            value={activeTargetDeviceId}
+                            onChange={(nextId) => handleSwitchTargetDevice(nextId)}
+                            open={deviceSwitcherOpen}
+                            onOpenChange={setDeviceSwitcherOpen}
+                            disabled={submitBusy}
+                          />
+                        ) : (
+                          <span
+                            className={cn(
+                              'inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-[var(--border-default)]',
+                              'bg-[var(--surface-chip)] px-3 text-xs font-medium text-[var(--text-primary)]',
+                            )}
+                          >
+                            <DeviceIcon
+                              deviceId={activeTargetDeviceId}
+                              platform={activeRemoteDeviceMeta?.platform ?? null}
+                              name={activeTargetDeviceName}
+                              size={13}
+                            />
+                            <span className="truncate">
+                              {activeTargetDeviceName ?? t('scheduler.devicePicker.thisComputer')}
+                            </span>
+                            {isTargetHostOffline && (
+                              <span className="shrink-0 text-11 font-normal text-[var(--text-tertiary)]">
+                                {t('scheduler.devicePicker.offline')}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-col gap-2">
                       <label className="text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
                         {t('scheduler.editor.fields.title')}
@@ -1207,7 +1351,6 @@ export function ScheduleFormDialog({
                       aria-label={t('scheduler.editor.layout.content')}
                       className="flex shrink-0 flex-col gap-3"
                     >
-                      {/* Project configuration currently supports Agent execution only. */}
                       {!isProjectAutomationMode && (
                         <div className="flex items-center gap-2.5">
                           <span className={FIELD_LABEL}>
@@ -1246,15 +1389,10 @@ export function ScheduleFormDialog({
                           </div>
                           <div className="flex h-[144px] flex-col overflow-hidden rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]">
                             <div className="min-h-0 flex-1 p-4">
-                              {/* 展开时只保留展开层里那一个输入框:两个同名 textarea 会让 Tab
-                                  闯进被遮住的那个,读屏也会重复播报。 */}
                               {!promptExpanded && promptField('overflow-y-auto')}
                             </div>
                             <div className="flex min-h-[44px] shrink-0 items-center gap-0 border-t border-[var(--settings-input-border)] px-2.5 py-2">
                               <div className="flex min-w-0 flex-1 items-center gap-0">
-                                {/* heartbeat 形态(hideWorkspaceFields)下目录 / worktree / fastMode
-                        由绑定会话决定,runner 忽略 schedule 上的值 —— 直接隐藏,不渲染
-                        一排改了也无效的控件。B 态未绑定时仍显示(首次 fire 要用)。 */}
                                 {!hideWorkspaceFields && (
                                   <ProjectChip
                                     value={form.workingDir}
@@ -1264,8 +1402,10 @@ export function ScheduleFormDialog({
                                       setField('workspaceKind', v);
                                       if (v === 'dialogue') setField('useWorktree', false);
                                     }}
-                                    projectOptions={projectOptions}
-                                    disabled={isProjectAutomationMode}
+                                    projectOptions={effectiveProjectOptions}
+                                    deviceScope={remoteProjectScope}
+                                    onRemoveRemoteProject={isRemoteHost ? remoteProjects.removeProject : undefined}
+                                    disabled={isProjectAutomationMode || isTargetHostOffline}
                                     onChangeDestination={setDestination}
                                   />
                                 )}
@@ -1281,7 +1421,7 @@ export function ScheduleFormDialog({
                                 )}
                                 <div className="min-w-0 flex-1" />
                                 <ModelEffortChip
-                                  disabled={maybeTeammateSchedule && !teammateModelReady}
+                                  disabled={(maybeTeammateSchedule && !teammateModelReady) || isTargetHostOffline}
                                   followModel={isTeammateSchedule ? {
                                     active: form.followTeammateModel === true && !form.model.trim(),
                                     label: t('scheduler.chips.model.followTeammate'),
@@ -1290,7 +1430,8 @@ export function ScheduleFormDialog({
                                       setField('followTeammateModel', true);
                                     },
                                   } : undefined}
-                                  hostOnly={!!form.primaryHostKey}
+                                  hostOnly={isRemoteHost || !!form.primaryHostKey}
+                                  hostDeviceId={activeTargetDeviceId}
                                   onSelect={({
                                     engine,
                                     modelId,
@@ -1305,7 +1446,7 @@ export function ScheduleFormDialog({
                                       providerId,
                                       effort: (effort ?? '') as typeof form.effort,
                                       fastMode: fast,
-                                      modelAgentDeviceId: agentDevice?.deviceId ?? '',
+                                      modelAgentDeviceId: isRemoteHost ? '' : (agentDevice?.deviceId ?? ''),
                                     })
                                   }
                                   onFollowSession={() =>
@@ -1319,7 +1460,7 @@ export function ScheduleFormDialog({
                                     )
                                   }
                                   agentKind={form.agentKind}
-                                  agentDeviceId={selectedAgentDeviceId ?? undefined}
+                                  agentDeviceId={isRemoteHost ? undefined : (selectedAgentDeviceId ?? undefined)}
                                   modelValue={form.model}
                                   onChangeModel={(v) => { setField('model', v); setField('followTeammateModel', false); setField('modelGroup', undefined); }}
                                   effortValue={form.effort}
@@ -1333,7 +1474,6 @@ export function ScheduleFormDialog({
                                   fastMode={form.fastMode}
                                   onChangeFast={(v) => {
                                     setField('fastMode', v);
-                                    // Fast-only edits also make legacy model selections explicit.
                                     if (form.model.trim())
                                       setField('modelAgentKind', form.agentKind);
                                   }}
@@ -1350,6 +1490,22 @@ export function ScheduleFormDialog({
                           <FieldVoiceInputNotice
                             {...promptVoice.noticeProps}
                           />
+                          {isRemoteHost && !hideWorkspaceFields && form.workspaceKind === 'project' && !isProjectAutomationMode && (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={form.workingDir}
+                                onChange={(e) => setField('workingDir', e.target.value)}
+                                placeholder={t('scheduler.editor.remoteWorkingDirPlaceholder')}
+                                spellCheck={false}
+                                className={cn(
+                                  'h-9 min-w-0 flex-1 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3',
+                                  'font-mono text-xs text-[var(--settings-input-text)] placeholder-[var(--settings-input-placeholder)] outline-none',
+                                  'focus:border-[var(--confirm-btn-secondary-border)]',
+                                )}
+                              />
+                            </div>
+                          )}
                           {isBound && (form.model.trim() !== '' || !!pluginEngineChoice) && (
                             <p className="px-1 text-11 leading-[1.4] text-[var(--cmd-palette-item-meta)]">
                               {t('scheduler.editor.runSession.switchModelHint')}
@@ -1399,10 +1555,22 @@ export function ScheduleFormDialog({
                               onChange={(value) => setField('workingDir', value)}
                               onChangeWorkspaceKind={() => undefined}
                               projectOptions={projectOptions}
-                              disabled={isProjectAutomationMode}
+                              deviceScope={remoteProjectScope}
+                              onRemoveRemoteProject={isRemoteHost ? remoteProjects.removeProject : undefined}
+                              disabled={isProjectAutomationMode || isTargetHostOffline}
                               onChangeDestination={() => undefined}
                             />
                           </div>
+                          {isRemoteHost && !isProjectAutomationMode && (
+                            <input
+                              type="text"
+                              value={form.workingDir}
+                              onChange={(e) => setField('workingDir', e.target.value)}
+                              placeholder={t('scheduler.editor.remoteWorkingDirPlaceholder')}
+                              spellCheck={false}
+                              className="h-9 rounded-xl border border-[var(--settings-input-border)] bg-transparent px-3 font-mono text-xs text-[var(--settings-input-text)] placeholder-[var(--settings-input-placeholder)] outline-none"
+                            />
+                          )}
                           <label className="text-xs text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
                             {t('scheduler.editor.script.timeout')}
                           </label>
@@ -1420,6 +1588,7 @@ export function ScheduleFormDialog({
                           <ScriptCapabilityMultiSelect
                             value={form.scriptCapabilities ?? []}
                             onChange={(next) => setField('scriptCapabilities', next)}
+                            deviceId={activeTargetDeviceId}
                           />
                         </div>
                       )}
@@ -1432,11 +1601,6 @@ export function ScheduleFormDialog({
                       {!isScriptMode && (
                         <div className="flex flex-col gap-2.5">
                           <div className="flex flex-wrap items-center gap-2.5">
-                            {/* "运行会话"三态:合并了旧 persistentSession 开关与手绑会话两个概念。
-                  fresh = 每次新建;persistent = 持续会话(首次 fire 创建后续绑,归档后恢复原任务);
-                  bound = 绑定已有会话(picker 选,归档后恢复，删除/丢失时自动 pause)。
-                  project 自动化模式只显 fresh/persistent —— schedules.json 没有
-                  targetSessionId 通道,bound 在该模式无法落库。 */}
                             <SegmentedControl
                               aria-label={t('scheduler.editor.runSession.label')}
                               value={runMode}
@@ -1453,20 +1617,15 @@ export function ScheduleFormDialog({
                               }))}
                             />
                           </div>
-                          {/* bound 态:单行会话选择器(换选即换绑,选择器旁带"打开会话")。
-                不再叠加绑定卡片 —— 标题在 select 里已可见,单独的"解除绑定"
-                也多余(换选 / 切三态即可,且切换非破坏性)。 */}
                           {runMode === 'bound' && (
                             <ThreadPickerInline
                               value={form.targetSessionId}
                               onSelect={selectBoundSession}
                               onOpen={(id) => void openReferencedSession(id)}
                               reference={boundSessionReference}
+                              deviceId={activeTargetDeviceId}
                             />
                           )}
-                          {/* persistent 已绑(runner 回写):无选择器,用卡片展示绑定信息。
-                project 模式不传 onUnbind —— schedules.json 无 targetSessionId
-                通道,解绑保存无法落库,按钮只会制造静默失败。 */}
                           {runMode === 'persistent' && isBound && (
                             <BoundSessionCard
                               sessionId={form.targetSessionId}
@@ -1498,12 +1657,10 @@ export function ScheduleFormDialog({
                             if (mode === triggerMode) return;
                             preserveTriggerScrollPosition();
                             if (mode === 'webhook' && !webhookReceiverReady && !pluginEventsAvailable) {
-                              // Without an account or event plugins, a specific GitHub PR is the source this computer can use.
                               enterGithubItemPending();
                             } else {
                               if (form.prEnabled) setField('prEnabled', false);
                               setField('webhookEnabled', mode === 'webhook');
-                              // Without an account, address-based senders cannot receive here.
                               if (mode === 'webhook' && !webhookReceiverReady && form.webhookPreset !== 'plugin') {
                                 setField('webhookPreset', 'plugin');
                               }
@@ -1514,11 +1671,9 @@ export function ScheduleFormDialog({
                           options={[
                             { value: 'automatic', label: t('scheduler.editor.trigger.timed') },
                             { value: 'manually', label: t('scheduler.editor.fields.manually') },
-                            // A single PR needs no account, so the event trigger is always available.
                             ...(!isProjectAutomationMode || eventMode ? [{ value: 'webhook', label: t('scheduler.editor.trigger.event') }] : []),
                           ]}
                         />
-                        {/* 自动模式:cron chip + 一次(recurring 反向)。手动模式:两者全部隐藏——cron 占位值仍在 form 里,提交合法。 */}
                         {triggerMode === 'automatic' && (
                           <>
                             <ScheduleChip
@@ -1602,7 +1757,6 @@ export function ScheduleFormDialog({
                           </Popover>
                         )}
                       </div>
-                      {/* 项目配置不保存接收地址；未登录时保留已配置的触发方式。 */}
                       {webhookSettingsVisible && webhookReceiverReady && form.webhookPreset !== 'github-app' && form.webhookPreset !== 'plugin'
                         && form.webhookPreset !== 'gitlab-plugin' && form.webhookPreset !== 'gitlab-mr-poll'
                         && (!itemScope || (gitlabItemScope && !gitlabMrItem && form.gitlabItemNumber !== undefined))
@@ -1648,7 +1802,6 @@ export function ScheduleFormDialog({
                                 }
                                 return;
                               }
-                              // A GitLab issue keeps its project and number while switching how it is received.
                               if (gitlabItemScope && form.gitlabItemNumber !== undefined) chooseWebhookPreset(value);
                               else {
                                 leaveItemScope();
@@ -1662,7 +1815,6 @@ export function ScheduleFormDialog({
                             onRepositoriesChange={(value) => setField('webhookRepositories', value)}
                             onEventsChange={(value) => setField('webhookEvents', value)}
                             onPresetChange={(value) => {
-                              // A specific item is resolved by its item fields; every other sender is a webhookTrigger.
                               if (value === 'github-item') {
                                 if (!githubItemScope) enterGithubItemPending();
                                 return;
@@ -1672,7 +1824,6 @@ export function ScheduleFormDialog({
                                 return;
                               }
                               leaveItemScope();
-                              // 切到自定义时，用当前预设的格式作为起点，避免从空白开始写。
                               if (value === 'custom' && !form.webhookFormat?.trim()) {
                                 const current = form.webhookPreset ?? DEFAULT_SCHEDULE_WEBHOOK_PRESET;
                                 const format = resolveScheduleWebhookFormat(
@@ -1718,7 +1869,6 @@ export function ScheduleFormDialog({
                                   setField('gitlabItemHost', item.host);
                                   setField('gitlabItemKind', item.kind);
                                   if (item.kind === 'mr') {
-                                    // MRs prefer the GitLab plugin when installed; saved prTriggers and explicit poll selection stay on state reads.
                                     const usePlugin = !!gitlabPluginCandidate && !prIsGitlab && form.webhookPreset !== 'gitlab-mr-poll';
                                     if (usePlugin) {
                                       if (form.prEnabled) setField('prEnabled', false);
@@ -1733,7 +1883,6 @@ export function ScheduleFormDialog({
                                       setField('prUrl', gitlabItemUrl({ ...item, host: item.host }));
                                       setField('gitlabItemNumber', item.number);
                                       setField('webhookPreset', 'gitlab-mr-poll');
-                                      // GitLab has no push: state changes are found by the timed check, so turn it on.
                                       if (form.manual) {
                                         setField('manual', false);
                                         setField('recurring', true);
@@ -1745,7 +1894,6 @@ export function ScheduleFormDialog({
                                   }
                                   if (form.prEnabled) setField('prEnabled', false);
                                   setField('webhookEnabled', true);
-                                  // Issues prefer the GitLab plugin (no Webhook setup) when it is installed.
                                   const keep = form.webhookPreset === 'gitlab' || form.webhookPreset === 'gitlab-token'
                                     || form.webhookPreset === 'gitlab-plugin' ? form.webhookPreset : null;
                                   chooseWebhookPreset(keep ?? (gitlabPluginCandidate ? 'gitlab-plugin' : 'gitlab'));
@@ -1798,7 +1946,6 @@ export function ScheduleFormDialog({
                             )}
                           />
                       )}
-                      {/* 2026-11-24：所有事件来源都可以同时定时检查，用来兜底离线或漏掉的事件。 */}
                       {eventMode && (
                         <div className="flex flex-wrap items-center gap-2.5">
                           <label className="flex min-h-[34px] items-center gap-2 text-13 text-[var(--text-primary)]">
@@ -1819,9 +1966,6 @@ export function ScheduleFormDialog({
                             {t('scheduler.editor.preRunHook.label')}
                           </span>
                           <div className="min-w-0 flex-1">
-                      {/* 前置检查(Pre-run Hook):触发时先执行脚本,exit 0 放行 / exit 2 跳过本轮
-                (不启动 agent、零 token);报错 / 超时会阻止本轮并记录失败。
-                仅 agent 模式展示——script 模式任务本体就是脚本,再叠一层脚本闸门是套娃。 */}
                       {!isScriptMode && (
                         <div className="flex flex-col gap-2">
                           <div className="flex flex-wrap items-center gap-2.5">
@@ -1901,16 +2045,17 @@ export function ScheduleFormDialog({
                                   value={form.preRunHookCommand}
                                   onChange={(e) => {
                                     setHookTestResult(null);
-                                    // 手动改写命令后"脚本已生成:<path>"标签不再对应当前命令,一并清掉
                                     setHookGenPath(null);
                                     setField('preRunHookCommand', e.target.value);
                                   }}
                                   onDragOver={(e) => {
+                                    if (isRemoteHost) return;
                                     e.preventDefault();
                                     setHookDragOver(true);
                                   }}
                                   onDragLeave={() => setHookDragOver(false)}
                                   onDrop={(e) => {
+                                    if (isRemoteHost) return;
                                     e.preventDefault();
                                     setHookDragOver(false);
                                     const file = e.dataTransfer.files[0];
@@ -1932,24 +2077,32 @@ export function ScheduleFormDialog({
                                       : 'border-[var(--settings-input-border)]',
                                   )}
                                 />
-                                <button
-                                  type="button"
-                                  onClick={() => void browseHookScript()}
-                                  title={t('scheduler.editor.preRunHook.browse')}
-                                  aria-label={t('scheduler.editor.preRunHook.browse')}
-                                  className={cn(
-                                    'inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-input-border)]',
-                                    'text-[var(--settings-btn-secondary-text)] transition-colors',
-                                    'hover:bg-[var(--surface-hover)] focus:outline-none',
-                                  )}
-                                >
-                                  <FolderOpen size={14} aria-hidden />
-                                </button>
+                                {!isRemoteHost && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void browseHookScript()}
+                                    title={t('scheduler.editor.preRunHook.browse')}
+                                    aria-label={t('scheduler.editor.preRunHook.browse')}
+                                    className={cn(
+                                      'inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-input-border)]',
+                                      'text-[var(--settings-btn-secondary-text)] transition-colors',
+                                      'hover:bg-[var(--surface-hover)] focus:outline-none',
+                                    )}
+                                  >
+                                    <FolderOpen size={14} aria-hidden />
+                                  </button>
+                                )}
                                 <Button
                                   variant={hookGenOpen ? 'primary' : 'secondary'}
                                   size="lg"
                                   compact
                                   type="button"
+                                  disabled={isRemoteHost}
+                                  title={
+                                    isRemoteHost
+                                      ? t('scheduler.editor.preRunHook.remoteTestDisabled')
+                                      : undefined
+                                  }
                                   onClick={() => {
                                     setHookGenOpen((v) => !v);
                                     setHookGenPath(null);
@@ -1968,14 +2121,23 @@ export function ScheduleFormDialog({
                                   loading={hookTesting}
                                   type="button"
                                   onClick={() => void runHookTest()}
-                                  disabled={hookTesting || !form.preRunHookCommand.trim()}
+                                  disabled={isRemoteHost || hookTesting || !form.preRunHookCommand.trim()}
+                                  title={
+                                    isRemoteHost
+                                      ? t('scheduler.editor.preRunHook.remoteTestDisabled')
+                                      : undefined
+                                  }
                                   className="shrink-0"
                                 >
                                   <Play size={12} aria-hidden />
                                   {t('scheduler.editor.preRunHook.test')}
                                 </Button>
                               </div>
-                              {/* AI 生成内联面板:描述想要的检查条件 → 生成脚本落盘 → 命令回填 */}
+                              {isRemoteHost && (
+                                <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">
+                                  {t('scheduler.editor.preRunHook.remoteTestDisabled')}
+                                </p>
+                              )}
                               {hookGenOpen && (
                                 <div className="flex flex-col gap-2 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3">
                                   <textarea
@@ -2214,7 +2376,159 @@ export function ScheduleFormDialog({
                             {t('scheduler.editor.fields.configWecomGroup')}
                           </button>
                         )}
+                        {!isProjectAutomationMode && (cindyGroups.length > 0 || form.groupDelivery) && (
+                          <label
+                            className={cn(
+                              'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
+                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                              'transition-colors hover:bg-[var(--surface-hover)]',
+                            )}
+                          >
+                            <Checkbox
+                              checked={Boolean(form.groupDelivery)}
+                              onChange={() => {
+                                if (form.groupDelivery) {
+                                  setField('groupDelivery', null);
+                                  return;
+                                }
+                                const first = cindyGroups[0];
+                                if (!first) return;
+                                const defaultBot = !first.assistantEnabled ? first.eligibleBuddies[0] : undefined;
+                                setField(
+                                  'groupDelivery',
+                                  defaultBot
+                                    ? { groupId: first.id, groupName: first.name, sender: 'bot', botId: defaultBot.botId }
+                                    : { groupId: first.id, groupName: first.name, sender: 'assistant' },
+                                );
+                              }}
+                            />
+                            {t('scheduler.editor.fields.finishSendToGroup')}
+                          </label>
+                        )}
                       </div>
+                      {!isProjectAutomationMode && form.groupDelivery && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <Popover open={groupPickerOpen} onOpenChange={setGroupPickerOpen}>
+                            <PopoverTrigger asChild>
+                              <button
+                                type="button"
+                                className={cn(
+                                  'inline-flex h-[32px] max-w-[240px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
+                                  'text-13 leading-none text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <span className="truncate">
+                                  {selectedCindyGroup?.name ?? form.groupDelivery.groupName ?? t('scheduler.editor.fields.groupPickerPlaceholder')}
+                                </span>
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                              </button>
+                            </PopoverTrigger>
+                            <PopoverContent align="start" sideOffset={6} className="w-[260px] p-1">
+                              <div className="max-h-[220px] overflow-y-auto">
+                                {cindyGroups.map((group) => (
+                                  <button
+                                    key={group.id}
+                                    type="button"
+                                    onClick={() => {
+                                      const keepBot =
+                                        form.groupDelivery?.sender === 'bot' &&
+                                        form.groupDelivery.botId &&
+                                        group.eligibleBuddies.some((b) => b.botId === form.groupDelivery?.botId)
+                                          ? form.groupDelivery.botId
+                                          : undefined;
+                                      const fallbackBot = !group.assistantEnabled ? group.eligibleBuddies[0]?.botId : undefined;
+                                      const nextBotId = keepBot ?? fallbackBot;
+                                      setField(
+                                        'groupDelivery',
+                                        nextBotId
+                                          ? { groupId: group.id, groupName: group.name, sender: 'bot', botId: nextBotId }
+                                          : { groupId: group.id, groupName: group.name, sender: 'assistant' },
+                                      );
+                                      setGroupPickerOpen(false);
+                                    }}
+                                    className={cn(
+                                      'flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors',
+                                      'hover:bg-[var(--surface-hover)]',
+                                      form.groupDelivery?.groupId === group.id
+                                        ? 'font-medium text-[var(--text-primary)]'
+                                        : 'text-[var(--text-secondary)]',
+                                    )}
+                                  >
+                                    <span className="truncate">{group.name}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+                          <Popover open={groupSenderPickerOpen} onOpenChange={setGroupSenderPickerOpen}>
+                            <PopoverTrigger asChild>
+                              <button
+                                type="button"
+                                disabled={!selectedCindyGroup}
+                                className={cn(
+                                  'inline-flex h-[32px] max-w-[200px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
+                                  'text-13 leading-none text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <span className="truncate">{selectedCindyGroupSenderLabel}</span>
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                              </button>
+                            </PopoverTrigger>
+                            <PopoverContent align="start" sideOffset={6} className="w-[220px] p-1">
+                              <div className="max-h-[200px] overflow-y-auto">
+                                {selectedCindyGroup?.assistantEnabled === true && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!form.groupDelivery) return;
+                                      setField('groupDelivery', {
+                                        groupId: form.groupDelivery.groupId,
+                                        ...(form.groupDelivery.threadRootId ? { threadRootId: form.groupDelivery.threadRootId } : {}),
+                                        ...(form.groupDelivery.groupName ? { groupName: form.groupDelivery.groupName } : {}),
+                                        sender: 'assistant',
+                                      });
+                                      setGroupSenderPickerOpen(false);
+                                    }}
+                                    className={cn(
+                                      'flex w-full items-center rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors hover:bg-[var(--surface-hover)]',
+                                      form.groupDelivery.sender === 'assistant'
+                                        ? 'font-medium text-[var(--text-primary)]'
+                                        : 'text-[var(--text-secondary)]',
+                                    )}
+                                  >
+                                    {t('scheduler.editor.fields.groupSenderAssistant')}
+                                  </button>
+                                )}
+                                {(selectedCindyGroup?.eligibleBuddies ?? []).map((bot) => (
+                                  <button
+                                    key={bot.botId}
+                                    type="button"
+                                    onClick={() => {
+                                      if (!form.groupDelivery) return;
+                                      setField('groupDelivery', {
+                                        groupId: form.groupDelivery.groupId,
+                                        ...(form.groupDelivery.threadRootId ? { threadRootId: form.groupDelivery.threadRootId } : {}),
+                                        ...(form.groupDelivery.groupName ? { groupName: form.groupDelivery.groupName } : {}),
+                                        sender: 'bot',
+                                        botId: bot.botId,
+                                      });
+                                      setGroupSenderPickerOpen(false);
+                                    }}
+                                    className={cn(
+                                      'flex w-full items-center rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors hover:bg-[var(--surface-hover)]',
+                                      form.groupDelivery?.sender === 'bot' && form.groupDelivery?.botId === bot.botId
+                                        ? 'font-medium text-[var(--text-primary)]'
+                                        : 'text-[var(--text-secondary)]',
+                                    )}
+                                  >
+                                    <span className="truncate">{bot.name}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+                        </div>
+                      )}
                           </div>
                         </div>
                         <p className="pl-[calc(4.5rem+0.625rem)] text-xs leading-[1.45] text-[var(--text-secondary)]">
@@ -2242,7 +2556,7 @@ export function ScheduleFormDialog({
                     : t('scheduler.editor.promptDialog.createAria')
                 }
                 onClick={() => void handleSubmit()}
-                disabled={submitBusy || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
+                disabled={submitBusy || isTargetHostOffline || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
                 className="min-w-[68px] shrink-0"
               >
                 {submitLabel}
@@ -2265,8 +2579,6 @@ export function ScheduleFormDialog({
                 </Button>
               </header>
               <div className="min-h-0 flex-1 px-6 pb-6">
-                {/* 这一层的边框就是输入框自己的框:多行输入一律 8px(DESIGN §5),
-                    不随铺满面板升成 12px 容器档。紧凑卡片的 12px 属于装着输入框与工具条的外框。 */}
                 <div className="flex h-full flex-col overflow-hidden rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]">
                   <div className="min-h-0 flex-1 p-4">
                     {promptField('overflow-y-auto', true)}

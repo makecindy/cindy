@@ -16,15 +16,6 @@ import {
 
 const log = createLogger('region-screenshot:compose');
 
-/**
- * 截图交给主窗口: 新任务 (问 Cindy / 翻译 / 解释 / 提取文字), 或添加到输入框。
- *
- * main 只做两件事: 把图按粘贴图片同一条草稿入仓链路写入媒体仓 (blob + 账本行,
- * 不挂引用, 用户发送时随消息挂引用), 然后唤醒主窗口。草稿写入、提示词与是否
- * 自动发送都由主窗口 renderer 决定 (见 renderer/features/region-screenshot)。
- * 只保留最新一条待处理请求; 主窗口还没加载好时由它挂载后自己来取。
- */
-
 let pending: RegionScreenshotComposeRequest | null = null;
 let pendingExpiresAt = 0;
 let pendingOwnerScope: string | null = null;
@@ -79,10 +70,6 @@ function isMainWindowEvent(event: IpcMainInvokeEvent): boolean {
   );
 }
 
-/**
- * @param start 从输入框发起截图; 已在截图中或当前平台不支持时返回 false。
- *   只接受主窗口顶层 frame 与合法的目标输入框。
- */
 export function registerScreenshotComposeIpc(
   start: (target: RegionScreenshotComposeTarget) => boolean,
 ): void {

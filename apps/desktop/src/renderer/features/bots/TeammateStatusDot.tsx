@@ -31,12 +31,10 @@ export function TeammateStatusDot({ status, mentioned = false, inline = false, g
   </span>;
 }
 
-/** Place in the subtitle flex row (or its grid cell) to align with text without changing row geometry. */
 export function TeammateRowStatus({ status, groupUnread, mentioned = false, inline = false }: {
   status: TeammateStatus; groupUnread?: number; mentioned?: boolean; inline?: boolean;
 }) {
   const { t } = useTranslation();
-  // Running is shown in the subtitle; group unread counts remain independent.
   if (status === 'idle' || (status === 'running' && !groupUnread)) return null;
   const messageState = status === 'done' || status === 'unread';
   const blueCount = messageState && mentioned;

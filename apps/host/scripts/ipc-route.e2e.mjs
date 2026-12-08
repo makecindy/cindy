@@ -1,11 +1,3 @@
-/**
- * Real-process acceptance for the generic IPC route; separate from the unit suite.
- * Never uses a real profile. The isolated profile has no account, so every call
- * stops at the owner gate: this checks the production assembly (manifest from
- * main.ts, route mounted behind the gate, path and header encoding over real
- * HTTP) and that a pinned window proxy never moves to a replacement Host. The
- * signed-in path is covered in-process by src/ipc-route.test.mjs.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -16,7 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
@@ -24,7 +16,6 @@ import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-ipc-e2e-'));
 const appDir = fileURLToPath(new URL('..', import.meta.url));
 const releaseDir = process.env.CINDY_TEST_HOST_RELEASE;
-// One port for both processes, so the replacement answers at the window's address.
 const port = await new Promise((resolve, reject) => {
   const probe = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
     const { port: free } = probe.address();
@@ -42,9 +33,6 @@ await fs.mkdir(appDataDir);
 for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 
-// Two sequential cold `tsx src/main.ts serve` launches routinely take 42-56 s on
-// hosted macOS/Windows runners (each launch ~22-30 s); keep the whole-script hang
-// limit above twice the slowest observed run, matching lifecycle.e2e.mjs.
 const IPC_ROUTE_TIMEOUT_MS = 150_000;
 const timings = new Map();
 let stageStarted;
@@ -108,21 +96,19 @@ try {
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers }, body: 'null' })
     .then(async response => ({ status: response.status, body: await response.json() }));
 
-  // The production assembly offers exactly the registry the window was built with.
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
-    protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId,
+    protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
     entries: HOST_IPC_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH), { status: 428, body: { error: 'host_instance_required' } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': 'host-old' }),
     { status: 409, body: { error: 'host_instance_changed' } });
 
-  // The window proxy over real HTTP: negotiates once, encodes the channel into
-  // the path, and reaches the route behind the owner gate (no account here).
   const sent = [];
   const logs = [];
   const recording = (url, init) => {
-    sent.push({ path: new URL(url).pathname, instance: init.headers['x-cindy-host-instance'] });
+    sent.push({ path: new URL(url).pathname, instance: init.headers['x-cindy-host-instance'],
+      contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
@@ -130,10 +116,48 @@ try {
   for (const entry of HOST_IPC_ENTRIES) {
     await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
   }
-  assert.deepEqual(sent.map(request => request.path), [HOST_IPC_MANIFEST_PATH, ...HOST_IPC_ENTRIES.map(entry => hostIpcPath(entry.channel))]);
+  const upgradedScheduleChannels = new Set([
+    'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
+    'maker:schedule:list-runs', 'maker:schedule:update',
+  ]);
+  const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
+  assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
+    { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
+    ...HOST_IPC_ENTRIES.map(entry => {
+      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
+    }),
+  ]);
   assert.ok(sent.every(request => request.instance === endpoint.instanceId));
 
-  // Replace the Host at the same address: the pinned proxy refuses the new instance.
+  sent.length = 0;
+  const legacyScheduleProxy = createHostIpcProxy({
+    baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, readOwner: signedOut,
+    applyAuthState: () => undefined,
+    fetch: async (url, init) => {
+      const response = await recording(url, init);
+      if (new URL(url).pathname !== HOST_IPC_MANIFEST_PATH || !response.ok) return response;
+      const manifest = await response.json();
+      return Response.json({
+        ...manifest,
+        entries: manifest.entries.filter(entry => !upgradedScheduleChannels.has(entry.channel.replace(/:v2$/, ''))
+          || !entry.channel.endsWith(':v2')),
+      });
+    },
+  });
+  for (const channel of upgradedScheduleChannels) {
+    await assert.rejects(legacyScheduleProxy.invoke(registry.get(channel), ['e2e-session']), {
+      code: 'PRECONDITION_FAILED',
+    }, channel);
+  }
+  assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
+    { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
+    ...[...upgradedScheduleChannels].map(channel => ({
+      path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)),
+    })),
+  ]);
+  assert.ok(sent.every(request => request.instance === endpoint.instanceId));
+
   await stop(first);
   beginStage('replacement');
   const replacement = launch();
@@ -147,7 +171,6 @@ try {
   assert.ok(sent.every(request => request.instance !== next.instanceId), 'a pinned proxy never stamps the replacement instance');
   assert.ok(sent.some(request => request.path === '/control/attachment'));
 
-  // An unpinned proxy learns the instance but never forwards to a Host that is not ready.
   sent.length = 0;
   const unpinned = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, fetch: recording, readOwner: signedOut,
     applyAuthState: () => undefined });

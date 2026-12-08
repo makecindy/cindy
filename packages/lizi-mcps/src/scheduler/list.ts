@@ -1,11 +1,3 @@
-/**
- * scheduler/list.ts — schedule_list tool
- *
- * 本机结果透传 Scheduler.list(filter?) 返回值，与 maker.schedule.list() IPC 同形（plan
- * §C.6 硬规则：禁止 snake/camel 二次转换或裁字段，MCP / GUI 必须看到同一份数据）。
- * 其它电脑的结果来自对方的同一 IPC，按电脑分组。
- */
-
 import { z } from 'zod';
 
 import { SCHEDULE_STATUS } from './_enums.js';
@@ -13,7 +5,6 @@ import { readDeviceShape, readOnDevices } from './_devices.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
-/** Case-insensitive substring match over the fields a user would recognize a schedule by. */
 export function filterSchedulesByText(rows: unknown, query: string | undefined): unknown {
   const needle = query?.trim().toLowerCase();
   if (!needle || !Array.isArray(rows)) return rows;
@@ -86,11 +77,11 @@ const COMPACT_SCHEDULE_KEYS = [
   'lastFiredAt',
   'lastRunStatus',
   'silentWhenIdle',
+  'groupDelivery',
   'notify',
   'expireAt',
 ] as const;
 
-/** 显式 compact=true 时的轻量摘要投影：省略大段 prompt / preRunHook / scriptConfig 正文，避免列表超 50KB 溢出。 */
 export function compactSchedules(rows: unknown): unknown {
   if (!Array.isArray(rows)) return rows;
   return rows.map((row) => {
@@ -157,7 +148,6 @@ export function registerScheduleListTool(
             return compact ? compactSchedules(filtered) : filtered;
           },
         },
-        // 本机结果自带范围,避免把「本机没有」读成「哪台电脑都没有」。
         deps.remote ? { note: '仅本机；其它电脑用 device="all"。' } : {},
       ),
   });

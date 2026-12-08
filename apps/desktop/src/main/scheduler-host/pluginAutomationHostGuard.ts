@@ -26,8 +26,6 @@ function standaloneHostCheck(diagnosis: PluginAutomationHostCheck): PreRunHookRu
 export async function skipPrimaryHostRun(ctx: FireContext, resultText: string, sessionId = '',
   diagnosis: PluginAutomationHostCheck = { reason: 'HOST_EXECUTION_TARGET_INVALID' },
 ) {
-  // An interrupted run already owns its session and cost history. Reject before enqueue
-  // so the scheduler restores that same interrupted record for a later Continue.
   if (ctx.resumeSessionId) throw new Error(resultText);
   await ctx.onPreRunHookCompleted?.(standaloneHostCheck(diagnosis));
   return { skipped: true, sessionId, resultText };
@@ -54,7 +52,6 @@ async function runOnPrimary(runner: ScheduleRunner, schedule: Schedule, ctx: Fir
   let renewTimer: ReturnType<typeof setTimeout> | undefined;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let finished = false;
-  // Count from before the request, leaving a margin before the server releases a disconnected host.
   async function extend(action: 'acquire' | 'renew') {
     const started = Date.now();
     const startedMono = performance.now();
@@ -115,7 +112,6 @@ async function runOnPrimary(runner: ScheduleRunner, schedule: Schedule, ctx: Fir
     clearTimeout(renewTimer);
     clearTimeout(expiryTimer);
     stop.abort();
-    // Failure leaves a bounded lease. Another account or an old caller cannot release a newer run.
     await account.run('release', runId).catch(() => {});
   }
 }

@@ -4,7 +4,6 @@ export interface HomePluginRecommendationSource {
   ghostId: string;
   name: string;
   enabled: boolean;
-  /** undefined = legacy plugin; [] = author explicitly withdrew all tasks. */
   items?: GhostRecommendation[];
 }
 

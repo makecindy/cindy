@@ -89,7 +89,6 @@ export function createCompanyTokenReporting(
   let requests = new AbortController();
   let uploads = new AbortController();
   const request = (id: Identity, route: string, method?: string, body?: object) => {
-    // Finish an in-flight withdrawal before sending a subsequent enable for the same member.
     const signal = route.endsWith('/participation')
       ? requests.signal
       : AbortSignal.any([requests.signal, uploads.signal]);
@@ -106,7 +105,6 @@ export function createCompanyTokenReporting(
     queue.clear();
     rmSync(delegatedDir, { recursive: true, force: true });
   };
-  // This local preference also suppresses reporting while a disconnected opt-out is waiting to sync.
   const optOutFile = (owner: string) =>
     path.join(dir, 'company-token-opt-out-' + createHash('sha256').update(owner).digest('hex'));
   let policy: Policy | null = null;
@@ -116,7 +114,6 @@ export function createCompanyTokenReporting(
   let syncing = false;
   let rerun = false;
   let disposed = false;
-  // Re-read on policy or preference changes; model turns only consult this in-memory decision.
   let localPreference: boolean | null = null;
   const visible = () => {
     if (localPreference !== true || !policy || Date.now() >= policy.until) return null;
@@ -155,7 +152,6 @@ export function createCompanyTokenReporting(
         liveReceipts.clear();
         nextRefreshAt = Date.now() + RETRY_INTERVAL_MS;
       }
-      // An existing withdrawal is explicit and owner-bound, even if the preference becomes unreadable.
       if (localPreference !== true && !localOff) {
         if (localPreference === false) purge();
         return;
@@ -176,12 +172,9 @@ export function createCompanyTokenReporting(
       if (!rule) {
         policy = null;
         purge();
-        // An enable for this login cannot enroll the member into a future company policy.
         rmSync(onFile, { force: true });
         return;
       }
-      // Apply withdrawals before re-enrollment, including after a lost response or restart.
-      // Only an explicit action on the unified switch may undo a previous member opt-out.
       if (localOff || localOn) {
         policy = null;
         purge();
@@ -270,7 +263,6 @@ export function createCompanyTokenReporting(
     } catch (error) {
       if (version === invalidation) {
         if (!policyLoaded || error instanceof CompanyAuthorizationError) policy = null;
-        // Temporary failures must not postpone policy discovery or a durable withdrawal for 12 hours.
         if (!(error instanceof CompanyAuthorizationError)) nextRefreshAt = Date.now() + RETRY_INTERVAL_MS;
       }
     } finally {
@@ -306,7 +298,6 @@ export function createCompanyTokenReporting(
             rows,
           );
         } catch {
-          /* Model execution is independent of the reporting store. */
         }
       }
     };
@@ -401,7 +392,6 @@ export function createCompanyTokenReporting(
             mkdirSync(delegatedDir, { recursive: true, mode: 0o700 });
             delegated(data.receipt).add(scope, rows);
           } catch {
-            /* A recording failure must never interrupt a remote run. */
           }
         },
       };
@@ -449,7 +439,6 @@ export function createCompanyTokenReporting(
         writeFileSync(offFile + '.enable', '', { mode: 0o600 });
       }
     }
-    // Serialize preference requests; uploads use a separately cancellable signal.
     void refresh();
   });
   return {

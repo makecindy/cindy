@@ -34,7 +34,6 @@ import {
 
 describe('annotationBaseRect(contain 布局)', () => {
   it('横图:宽占满,垂直居中', () => {
-    // 容器 400x800,图 2000x1000 → fit 比例 0.2 → 400x200,top=(800-200)/2
     expect(annotationBaseRect(400, 800, 2000, 1000)).toEqual({
       left: 0,
       top: 300,
@@ -69,7 +68,6 @@ describe('annotationDisplayRect(transform 后的显示矩形)', () => {
     const rect = annotationDisplayRect(base, 400, 800, 40, -30, 2);
     expect(rect.width).toBe(800);
     expect(rect.height).toBe(400);
-    // 中心 = (200+40, 400-30) → left = 240-400, top = 370-200
     expect(rect.left).toBe(-160);
     expect(rect.top).toBe(170);
   });
@@ -127,7 +125,6 @@ describe('annotationMinPointDistanceForRect(屏幕像素阈值)', () => {
   it('按显示矩形长边把 1.5 屏幕像素换算成归一化距离', () => {
     expect(annotationMinPointDistanceForRect({ width: 400, height: 300 }))
       .toBeCloseTo(ANNOTATION_MIN_POINT_SCREEN_PX / 400);
-    // 放大 4 倍时阈值随之变细,保住放大作画的精度。
     expect(annotationMinPointDistanceForRect({ width: 1600, height: 1200 })!)
       .toBeLessThan(MIN_POINT_DISTANCE_RATIO);
   });
@@ -147,7 +144,6 @@ describe('shouldDiscardInterruptedStroke(捏合起手误触)', () => {
     expect(shouldDiscardInterruptedStroke(false, 0)).toBe(true);
     expect(shouldDiscardInterruptedStroke(false, ANNOTATION_MULTI_TOUCH_DISCARD_SCREEN_PX - 0.1)).toBe(true);
     expect(shouldDiscardInterruptedStroke(false, ANNOTATION_MULTI_TOUCH_DISCARD_SCREEN_PX)).toBe(false);
-    // 单指点按 / 正常结束的笔画永远保留。
     expect(shouldDiscardInterruptedStroke(true, 0)).toBe(false);
   });
 });
@@ -176,7 +172,6 @@ describe('planAnnotationBurnSource(烧录前预处理)', () => {
       compress: 1,
       strokeSpace: { width: 4032, height: 3024 },
     });
-    // 超过 4096 的图,笔迹空间与既有 WebView 安全钳一致。
     expect(planAnnotationBurnSource({ mimeType: 'image/jpeg', platformOS: 'ios', naturalWidth: 6000, naturalHeight: 8000 })?.strokeSpace)
       .toEqual(annotationBurnCanvasSize(6000, 8000));
     expect(annotationBurnCanvasSize(6000, 8000)).toEqual({ width: 3072, height: 4096 });
@@ -194,10 +189,8 @@ describe('planAnnotationBurnSource(烧录前预处理)', () => {
       .toEqual({ resize: null, format: 'jpeg', compress: 0.92, strokeSpace: null });
     expect(planAnnotationBurnSource({ mimeType: 'image/avif', platformOS: 'android' }))
       .toEqual({ resize: null, format: 'png', compress: 1, strokeSpace: null });
-    // 转码 + 预缩同时发生时仍是 JPEG。
     expect(planAnnotationBurnSource({ mimeType: 'image/heif', platformOS: 'android', naturalWidth: 4032, naturalHeight: 3024 }))
       .toMatchObject({ resize: { width: 2048 }, format: 'jpeg', compress: 0.92, strokeSpace: { width: 4032, height: 3024 } });
-    // iOS 大 HEIC 只预缩,保持无损 PNG(与既有非 JPEG 源的输出格式一致)。
     expect(planAnnotationBurnSource({ mimeType: 'image/heic', platformOS: 'ios', naturalWidth: 4032, naturalHeight: 3024 }))
       .toMatchObject({ format: 'png', compress: 1 });
     expect(planAnnotationBurnSource({ mimeType: 'image/heic', platformOS: 'ios', naturalWidth: 800, naturalHeight: 600 })).toBeNull();
@@ -213,8 +206,8 @@ describe('planAnnotationBurnSource(烧录前预处理)', () => {
     const plan = planAnnotationBurnSource({ mimeType: 'image/jpeg', platformOS: 'ios', naturalWidth: 4032, naturalHeight: 3024 })!;
     const hint = { width: 4032, height: 3024 };
     expect(isAnnotationBurnSourceResultUsable(plan, { width: 2048, height: 1536 }, hint)).toBe(true);
-    expect(isAnnotationBurnSourceResultUsable(plan, { width: 2048, height: 2731 }, hint)).toBe(false); // 方向对不上
-    expect(isAnnotationBurnSourceResultUsable(plan, { width: 4032, height: 3024 }, hint)).toBe(false); // 没缩
+    expect(isAnnotationBurnSourceResultUsable(plan, { width: 2048, height: 2731 }, hint)).toBe(false);
+    expect(isAnnotationBurnSourceResultUsable(plan, { width: 4032, height: 3024 }, hint)).toBe(false);
     expect(isAnnotationBurnSourceResultUsable(plan, { width: 0, height: 0 }, hint)).toBe(false);
     const transcode = planAnnotationBurnSource({ mimeType: 'image/heic', platformOS: 'android' })!;
     expect(isAnnotationBurnSourceResultUsable(transcode, { width: 800, height: 600 }, {})).toBe(true);
@@ -248,7 +241,6 @@ describe('烧录 WebView 协议', () => {
     expect(html).toContain('cindyDrawAnnotationStrokes(ctx, request.strokes');
     expect(html).not.toContain('function strokeWidthFor');
     expect(html).not.toContain('function drawPass(ctx, strokes');
-    // 编码策略只在 mobileImagePreprocess 维护一份,WebView 不做任何上传定稿。
     expect(html).not.toContain('finalize');
   });
 
@@ -258,7 +250,6 @@ describe('烧录 WebView 协议', () => {
     expect(html).toContain(ANNOTATION_OUTLINE_COLOR);
     expect(html).toContain(String(ANNOTATION_MAX_BURN_DIMENSION));
     expect(html).toContain('window.__xdtBurnIn');
-    // 回包协议字段
     expect(html).toContain('ready: true');
   });
 
@@ -287,7 +278,6 @@ describe('烧录 WebView 协议', () => {
     }))).toEqual({ id: 'burn-2', ok: true, base64: 'eHl6', mimeType: 'image/jpeg', width: 10, height: 20 });
     expect(parseAnnotationBurnInMessage(JSON.stringify({ id: 'burn-3', ok: false, error: 'x' })))
       .toEqual({ id: 'burn-3', ok: false, error: 'x' });
-    // 非本协议消息(第三方注入 / 乱码)一律 null
     expect(parseAnnotationBurnInMessage('not-json')).toBeNull();
     expect(parseAnnotationBurnInMessage(JSON.stringify({ foo: 1 }))).toBeNull();
     expect(parseAnnotationBurnInMessage(JSON.stringify({ id: 'x', ok: true }))).toBeNull();
@@ -303,14 +293,14 @@ describe('sniffImageMimeFromBase64(字节魔数,与桌面 sniffImageMime 同口�
     expect(sniffImageMimeFromBase64(b64([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])))
       .toBe('image/jpeg');
     expect(sniffImageMimeFromBase64(b64([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0, 0, 0, 0, 0])))
-      .toBe('image/gif'); // GIF89a
+      .toBe('image/gif');
     expect(sniffImageMimeFromBase64(b64([
       0x52, 0x49, 0x46, 0x46, 0x11, 0x22, 0x33, 0x44, 0x57, 0x45, 0x42, 0x50,
-    ]))).toBe('image/webp'); // RIFF....WEBP
+    ]))).toBe('image/webp');
   });
 
   it('识别不出返回 null(bmp / 文本 / 空串)', () => {
-    expect(sniffImageMimeFromBase64(b64([0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0]))).toBeNull(); // BM
+    expect(sniffImageMimeFromBase64(b64([0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0]))).toBeNull();
     expect(sniffImageMimeFromBase64(Buffer.from('hello world!').toString('base64'))).toBeNull();
     expect(sniffImageMimeFromBase64('')).toBeNull();
   });
@@ -375,7 +365,6 @@ describe('烧录 WebView 脚本(fake DOM 执行)', () => {
   ): FakeRun {
     const run: FakeRun = { posts: [], ops: [], dataUrlCalls: [] };
     const html = buildAnnotationBurnInHtml();
-    // 只从本模块生成的固定 HTML 里取内联脚本(测试夹具,不是 HTML 过滤)。
     const scripts: string[] = [];
     for (let from = html.indexOf('<script>'); from >= 0; from = html.indexOf('<script>', from)) {
       const end = html.indexOf('</script>', from);
@@ -439,7 +428,6 @@ describe('烧录 WebView 脚本(fake DOM 执行)', () => {
     const logicalWidth = annotationStrokeWidth(4032, 3024);
     expect(widths).toEqual([Math.round(logicalWidth * 1.8), logicalWidth]);
     expect(run.ops.find((op) => op[0] === 'moveTo')).toEqual(['moveTo', 0.1 * 4032, 0.1 * 3024]);
-    // 不传 strokeSpace:直接在 canvas 尺寸重放(与既有行为一致)。
     const plain = runBurn({ id: 'b6', base64: 'x', mimeType: 'image/png', strokes }, { width: 800, height: 600 }, () => 1);
     expect(plain.ops.some((op) => op[0] === 'scale')).toBe(false);
     expect(plain.ops.filter((op) => op[0] === 'set:lineWidth').map((op) => op[1]))

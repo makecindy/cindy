@@ -1,7 +1,3 @@
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. Owner notifications also execute their real callback
-// to protect initialization before the first message without loading Electron.
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -64,9 +60,6 @@ describe('legacy Ghost recovery acknowledgement orchestration', () => {
     expect(acknowledgementBlock).toContain('await acknowledgeRecoveredLegacyGhosts(');
   });
 
-  // Guard: run the production synchronous owner notification. The cache unit
-  // explicitly warms first; it cannot catch a first message published while
-  // background provisioning still waits. Pending boundaries must not read data.
   it('warms task preferences before publishing a stable owner without awaiting provisioning', () => {
     const start = source.indexOf('    onAuthStateChange(() => {');
     const end = source.indexOf('\n    });', start);

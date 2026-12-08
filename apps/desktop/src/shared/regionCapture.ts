@@ -57,19 +57,10 @@ type Viewport = { width: number; height: number };
 
 const wholeDisplay = (viewport: Viewport): RegionRect => ({ x: 0, y: 0, width: viewport.width, height: viewport.height });
 
-/**
- * Controls stay on the capture display and outside its pixels, even while dragged.
- * `area` is the display's chrome area (no menu bar, camera housing or Dock); the
- * whole display is used only when the selection leaves no room inside it.
- */
 export function recordingControlsBounds(selection: RegionRect, viewport: Viewport, expanded: boolean, point?: RegionPoint, area: RegionRect = wholeDisplay(viewport)): RegionRect | null {
   return controlsWithin(selection, area, expanded, point) ?? controlsWithin(selection, wholeDisplay(viewport), expanded, point);
 }
 
-/**
- * Which way the recording controls' tooltips open: always away from the selection, so a hover
- * label never lands inside the pixels being recorded (the controls sit only 8px outside it).
- */
 export function recordingControlsTipSide(controls: RegionRect, selection: RegionRect): 'top' | 'bottom' | 'left' | 'right' {
   if (controls.y >= selection.y + selection.height) return 'bottom';
   if (controls.y + controls.height <= selection.y) return 'top';
@@ -95,10 +86,6 @@ function controlsWithin(selection: RegionRect, area: RegionRect, expanded: boole
   return candidates[0] ?? null;
 }
 
-/**
- * The preview/actions belong to the selection and never cover source pixels.
- * They prefer the chrome `area` and fall back to the whole display.
- */
 export function scrollCaptureLayout(selection: RegionRect, viewport: Viewport, area: RegionRect = wholeDisplay(viewport)): ScrollCaptureLayout | null {
   return scrollLayoutWithin(selection, viewport, area, true) ?? scrollLayoutWithin(selection, viewport, wholeDisplay(viewport), false);
 }
@@ -123,11 +110,9 @@ function scrollLayoutWithin(selection: RegionRect, viewport: Viewport, area: Reg
   auto.x = Math.max(areaLeft + 8, Math.min(auto.x, actions.x - auto.width - gap));
   if (sideX !== null) {
     const anchor = Math.min(areaBottom - 8, bottom);
-    // A selection ending inside the menu bar leaves no usable preview in the chrome area.
     if (preferred && anchor - areaTop - 8 < 48) return null;
     return { viewport, auto, actions, preview: { x: sideX, y: areaTop + 8, width, height: anchor - areaTop - 8 } };
   }
-  // Wide selections place the thumbnail above/below, still on this display.
   const available = below ? areaBottom - bottom - 56 : selection.y - areaTop - 56;
   const previewHeight = Math.min(220, available);
   if (previewHeight < 48) return null;
@@ -135,13 +120,11 @@ function scrollLayoutWithin(selection: RegionRect, viewport: Viewport, area: Reg
   return { viewport, auto, actions, preview };
 }
 
-/** Shared by native hit-testing and the bottom-anchored preview. */
 export function scrollPreviewBounds(layout: ScrollCaptureLayout, visibleHeight: number): RegionRect {
   const height = Math.max(1, Math.min(layout.preview.height, visibleHeight));
   return { ...layout.preview, y: layout.preview.y + layout.preview.height - height, height };
 }
 
-/** Only fixed-format clip bytes cross the export bridge; paths never do. */
 export function validRecordingBytes(raw: unknown, format: unknown): raw is Uint8Array {
   if (!(raw instanceof Uint8Array) || raw.length < 16 || raw.length > MAX_RECORDING_BYTES) return false;
   if (format === 'gif') return String.fromCharCode(...raw.subarray(0, 6)) === 'GIF89a' && raw[raw.length - 1] === 0x3b;

@@ -42,9 +42,6 @@ function message(id: string, sessionId: string): RemoteMessage {
   };
 }
 
-// Unit, PR #6863 r4353650385: existing removal coverage retained messages but
-// lost the raw metadata read by useRemoteSessionDetail. A preview must hide only
-// the visible/Home projections, retaining title, status and messages for details.
 it('keeps detail metadata and messages while an archive preview hides only the list row', () => {
   remoteSessionStore.clear();
   const row = session('s1');
@@ -90,9 +87,6 @@ it('finishing an older archive preview keeps a newer preview hidden and cannot r
   remoteSessionStore.clear();
 });
 
-// Unit: side-chat details are omitted by the Host list. A list refresh must
-// retain opened details without leaking them into Home, and deletion must still
-// remove them. Existing tests only cover ordinary listed task reconciliation.
 it.each(['side-chat', 'bot'] as const)('retains hidden %s details across list refresh without changing composer availability', source => {
   remoteSessionStore.clear();
   try {
@@ -120,8 +114,6 @@ it.each(['deleted', 'archived'] as const)('retains hidden side-chat details acro
   const child = session('side', { source: 'side-chat', parentSessionId: 'main' });
   remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
   remoteSessionStore.upsertDeviceSession('dev-1', 'Computer', child);
-  // Black-box regression (2026-10-20): removing the row did not close its sheet.
-  // This lifecycle signal must follow removal, and must not fire on reconnect.
   const removed = vi.fn(() => remoteSessionStore.getSessions().map(row => row.id));
   const off = remoteSessionStore.onSessionRemoved(removed);
   try {
@@ -141,8 +133,6 @@ it.each(['deleted', 'archived'] as const)('retains hidden side-chat details acro
   } finally { off(); remoteSessionStore.clear(); }
 });
 
-// Unit, #6529: reopening an archived side chat restores a detail omitted by
-// sessions:list. Active-only refresh coverage missed this archive → reopen path.
 it('keeps reopened archived side-chat details through list refresh until deletion', () => {
   remoteSessionStore.clear();
   const parent = session('main');
@@ -256,10 +246,6 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
   };
 }
 
-// Android stall regression (Lycidas 2026-11: ~35 sessions:activity pushes per 30 s, each
-// notifying every store subscriber). Entry: applyRemotePush. A burst of running steps must
-// notify once within the window; a push that needs the user must notify at once.
-// Minimal failure: three running steps -> three notifications. Tier: unit, fake timers.
 it('coalesces running step pushes and still notifies interaction phases immediately', () => {
   vi.useFakeTimers();
   try {
@@ -306,6 +292,31 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  it('hides soft-deleted blank companion sessions across live patch and fresh reload while retaining archived history', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Windows', [
+      session('blank-bot', { source: 'bot', status: 'active' }),
+      session('used-bot', { source: 'bot', status: 'active' }),
+      session('ordinary', { source: 'desktop', status: 'active' }),
+    ]);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['ordinary']);
+
+    remoteSessionStore.applySessionPatch('dev-1', 'blank-bot', { status: 'deleted', source: 'bot' });
+    remoteSessionStore.applySessionPatch('dev-1', 'used-bot', { status: 'archived', source: 'desktop' });
+    expect(remoteSessionStore.getSessions().some(row => row.id === 'blank-bot')).toBe(false);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['ordinary']);
+
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Windows', [
+      session('ordinary', { source: 'desktop', status: 'active' }),
+      session('used-bot', { source: 'desktop', status: 'archived' }),
+    ]);
+    expect(remoteSessionStore.getHomeSessions().map(row => ({ id: row.id, status: row.status, source: row.source }))).toEqual([
+      { id: 'ordinary', status: 'active', source: 'desktop' },
+      { id: 'used-bot', status: 'archived', source: 'desktop' },
+    ]);
+    expect(remoteSessionStore.getSessions().some(row => row.id === 'blank-bot')).toBe(false);
+  });
+
   it.each(['superseded', 'resolved', 'session_closed'])('releases an edited async question on %s', (reason) => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const item: PendingInteraction = { request: { kind: 'ask_user_question', requestId: 'q1', delivery: 'async', questions: [{ question: 'Q?' }] } };
@@ -317,7 +328,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(0);
   });
 
-  // Regression: editing a second async question must not drop the first one's unsent supplement when it is withdrawn.
   it('keeps every edited async question when an earlier one is withdrawn', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const ask = (requestId: string): PendingInteraction => ({ persistId: `p-${requestId}`,
@@ -497,7 +507,6 @@ describe('remoteSessionStore', () => {
       revision: 2,
     });
 
-    // 同值 push 仍可能晚于在途 pull，revision 必须推进让旧响应失去写权。
     remoteSessionStore.applyRemotePush('dev-1', 'maker:new-maker-draft:changed', {
       claudeCode: { worktreeEnabled: false },
     });
@@ -561,7 +570,6 @@ describe('remoteSessionStore', () => {
       revision: 1,
     });
 
-    // 同一分支的较新 host snapshot 仍要推进 revision，给在途 pull / apply 回包做 fence。
     remoteSessionStore.applyRemotePush(
       'dev-1',
       'maker:new-maker-worktree-branch:changed',
@@ -570,7 +578,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getNewMakerWorktreeBranchPreference('dev-1', '/repo/a')?.revision)
       .toBe(2);
 
-    // 更旧 revision 以及同 revision 的冲突值都无权覆盖已接受的宿主快照。
     remoteSessionStore.applyRemotePush(
       'dev-1',
       'maker:new-maker-worktree-branch:changed',
@@ -645,7 +652,6 @@ describe('remoteSessionStore', () => {
   it('mirrors structured session money and legacy USD usage pushes', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
 
-    // 被控端裸 UPDATE 不发 sessions:patched,这两条(sessions topic)是唯一更新通道。
     remoteSessionStore.applyRemotePush('dev-1', 'usage:session-spend-changed', {
       sessionId: 's1',
       totalCostUsd: 1.23,
@@ -676,7 +682,6 @@ describe('remoteSessionStore', () => {
       },
     });
 
-    // 跨设备 payload 防御:NaN / 负数不入镜像。
     remoteSessionStore.applyRemotePush('dev-1', 'usage:session-spend-changed', {
       sessionId: 's1',
       totalCostUsd: Number.NaN,
@@ -705,8 +710,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getHomeSessions()).toBe(before);
     expect(remoteSessionStore.getHomeSessions()[0]).toBe(beforeRow);
 
-    // A later ordinary recompute must still reuse the projection because usage
-    // fields are intentionally absent from Home.
     remoteSessionStore.setDeviceIdentity([{ deviceId: 'dev-1', name: 'Mac' }]);
     expect(remoteSessionStore.getHomeSessions()).toBe(before);
     expect(remoteSessionStore.getHomeSessions()[0]).toBe(beforeRow);
@@ -757,7 +760,6 @@ describe('remoteSessionStore', () => {
       expect(renamed[0]).toMatchObject({ id: 's1', title: 'Renamed' });
       expect(renamed[0]).not.toHaveProperty('totalTokenUsage');
 
-      // Context usage patches update detail sessions without rebuilding Home.
       remoteSessionStore.applySessionPatch('dev-1', 's1', { contextTokens: 1200, contextWindow: 200_000 });
       expect(remoteSessionStore.getHomeSessions()).toBe(renamed);
       expect(remoteSessionStore.getSessions()[0]).toMatchObject({ contextTokens: 1200, contextWindow: 200_000 });
@@ -1049,9 +1051,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessageVersion()).toBeGreaterThan(versionAfterCreate);
   });
 
-  // #8005, unit: import timestamps can be later than the live copy. The
-  // deletion push must remove that displayed copy without removing live text.
-  // Existing draft/round deletion cases did not cover this import ordering.
   it('removes a reconciled Codex import copy from the displayed remote history', () => {
     const importedId = 'codex-import:thread:1';
     remoteSessionStore.setMessages('s1', [{
@@ -1136,6 +1135,44 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
   });
 
+  it('keeps old streaming flags out of the composer across reopen, pagination and foreground recovery', () => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 's1';
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session(sessionId)]);
+      const historyRow = { ...message('saved', sessionId), agentMeta: { isStreaming: true } };
+      const first = remoteSessionStore.enterSessionMessageDetail(sessionId);
+      remoteSessionStore.setMessages(sessionId, [historyRow]);
+      remoteSessionStore.leaveSessionMessageDetail(sessionId, 'session-switch', first);
+      const reopened = remoteSessionStore.enterSessionMessageDetail(sessionId);
+      const streaming = () => remoteSessionStore.isCurrentReplyStreaming(sessionId);
+      expect(streaming()).toBe(false);
+      const earlier = Array.from({ length: 2000 }, (_, i) => ({
+        ...message(`old-${i}`, sessionId), createdAt: new Date(i).toISOString(),
+      }));
+      expect(remoteSessionStore.mergeEarlierMessages(sessionId, earlier, { before: 'saved' })).toBe(true);
+      expect(streaming()).toBe(false);
+
+      pushMakerText(sessionId, 'live', 'Writing', false);
+      vi.runOnlyPendingTimers();
+      expect(streaming()).toBe(true);
+      expect(remoteSessionStore.isCurrentReplyStreaming('other')).toBe(false);
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId, event: { type: 'done', data: {} } });
+      expect(streaming()).toBe(false);
+
+      pushMakerText(sessionId, 'next', 'Second reply', false);
+      vi.runOnlyPendingTimers();
+      expect(streaming()).toBe(true);
+      remoteSessionStore.leaveSessionMessageDetail(sessionId, 'app-background', reopened);
+      remoteSessionStore.enterSessionMessageDetail(sessionId);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', { format: 'active-sessions-v2', sessions: [] });
+      expect(streaming()).toBe(false);
+    } finally {
+      remoteSessionStore.clear();
+      vi.useRealTimers();
+    }
+  });
+
   it('repairs a missing streaming prefix on reopen and keeps subsequent deltas exactly once', () => {
     vi.useFakeTimers();
     try {
@@ -1175,7 +1212,6 @@ describe('remoteSessionStore', () => {
       } else {
         remoteSessionStore.setLatestMessageWindow('s1', [older]);
       }
-      // An equal DB replay must not retire B before the full correction either.
       remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', {
         sessionId: 's1', message: older,
       });
@@ -1318,9 +1354,6 @@ describe('remoteSessionStore', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // PR #6532: a legacy delta may omit persistId while still carrying the Codex
-  // item identity. Its final must merge the temporary bubble without another delta.
-  // Unit: applyRemotePush -> observable row count, authoritative content and tail.
   it.each(['Sure, checked', 'Corrected'])('migrates a short unpersisted stream on its own identified final (%s)', (finalText) => {
     vi.useFakeTimers();
     try {
@@ -1440,7 +1473,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(1);
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(false);
     expect(remoteSessionStore.hasPendingRefresh('s1')).toBe(true);
-    // An older in-flight history response commits after the dirty notification.
     remoteSessionStore.markSessionMessagesSynced('s1', meta);
     expect(remoteSessionStore.consumePendingRefresh('s1')).toBe(true);
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(false);
@@ -1667,7 +1699,6 @@ describe('remoteSessionStore', () => {
         new Date('2026-01-02T00:00:00.000Z'),
       );
 
-      // The first non-tail delta builds the identity index. Its replacement inherits that index.
       pushMakerText('s1', 'live-before-system-card', ' second', false);
       vi.runOnlyPendingTimers();
       const findIndexSpy = vi.spyOn(Array.prototype, 'findIndex');
@@ -2183,7 +2214,6 @@ describe('remoteSessionStore', () => {
     }
   });
 
-  // Diagnostic consent is nonblocking; the previous test only covered an empty snapshot.
   it.each([[[]], [[pending('phone_diagnostics', 'diag')]]])('does not finalize streaming for a nonblocking snapshot %j', (items) => {
     vi.useFakeTimers();
     try {
@@ -2299,9 +2329,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('stamps the turn plan as failed on a codex terminal error, through live-plan overlays', () => {
-    // 没有 done 的 codex 终态 error:这一轮的计划行等不到章。手机端要自己补失败
-    // 印记,否则全勾完的失败计划按旧数据兜底退场;而印记只写内存行、不写 live
-    // 缓存时,overlay 会用旧缓存把 main 随后广播的落库印记盖回去(review P1)。
     const planRow = {
       ...message('plan-row-1', 's1'),
       role: 'tool_use' as const,
@@ -2313,7 +2340,6 @@ describe('remoteSessionStore', () => {
       },
     };
     remoteSessionStore.setMessages('s1', [planRow]);
-    // 先按真实链路让 live 缓存记住这一行(update_plan 推送)。
     remoteSessionStore.applyMakerEvent('s1', {
       type: 'tool_use',
       data: {
@@ -2336,8 +2362,6 @@ describe('remoteSessionStore', () => {
       },
     });
 
-    // main 落库前的行重新到达(无印记):overlay 用 live 缓存覆盖 content,
-    // 缓存已带印记 → 不回退成"已完成的旧计划"。
     remoteSessionStore.mergeMessages('s1', [planRow]);
     expect(remoteSessionStore.getMessages('s1')[0]).toMatchObject({
       content: { turnCompleted: false },
@@ -2503,8 +2527,6 @@ describe('remoteSessionStore', () => {
       },
     });
 
-    // 成功收尾封的是生命周期,不改步骤事实:agent 报告什么就显示什么,
-    // 晚到的 DB 行也不能把 live 快照拉回更旧的内容。
     expect(remoteSessionStore.getMessages('s1')[0].content).toMatchObject({
       input: {
         plan: [
@@ -2553,7 +2575,6 @@ describe('remoteSessionStore', () => {
 
     remoteSessionStore.setLatestMessageWindow('s1', [stalePlanRow]);
 
-    // 步骤保持 agent 实际报告的状态,不因成功收尾被改写成 completed。
     expect(remoteSessionStore.getMessages('s1')[0].content).toMatchObject({
       input: { plan: [{ step: 'Inspect', status: 'in_progress' }] },
     });
@@ -2618,7 +2639,6 @@ describe('remoteSessionStore', () => {
     });
     const versionBeforeReplay = remoteSessionStore.getMessageVersion();
 
-    // 相同数据换 key 顺序，仍应映射到同一个 canonical fallback identity。
     remoteSessionStore.applyMakerEvent('s1', {
       type: 'compact_boundary',
       data: { durationMs: 50, postTokens: 20, preTokens: 100, trigger: 'auto' },
@@ -2753,8 +2773,6 @@ describe('remoteSessionStore', () => {
     const offFirst = remoteSessionStore.subscribeSessionMessagePreview('s1', first);
     const offSecond = remoteSessionStore.subscribeSessionMessagePreview('s2', second);
     try {
-      // The history-view route commits fresh metadata but keeps persisted
-      // history outside this legacy mirror. Returning home must use that metadata.
       remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', {
         ...meta, preview: 'new reply', updatedAt: '2026-01-01T00:00:02.000Z', _count: { messages: 2 },
       });
@@ -2784,7 +2802,6 @@ describe('remoteSessionStore', () => {
       expect(changed).toHaveBeenCalledTimes(1);
       remoteSessionStore.applySessionPatch('dev-1', 's1', { preview: 'edited reply' });
       expect(remoteSessionStore.getSessionListMessagePreview('s1')).toBe('edited reply');
-      // Preview selection must not make the history-loading gate more eager.
       expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(true);
       remoteSessionStore.applySessionPatch('dev-1', 's1', { _count: { messages: 2 }, preview: 'next reply' });
       expect(remoteSessionStore.getSessionListMessagePreview('s1')).toBe('next reply');
@@ -2833,8 +2850,6 @@ describe('remoteSessionStore', () => {
       pushMakerText('s1', 'live-tail', 'partial reply', finalReceived);
       vi.runOnlyPendingTimers();
       expect(remoteSessionStore.getSessionListMessagePreview('s1')).toBe('partial reply');
-      // No final/status push while suspended. The existing foreground loadHome
-      // refreshes sessions; it does not download all message mirrors.
       remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [{
         ...meta, preview: 'completed reply', updatedAt: '2026-01-01T00:00:04.000Z', _count: { messages: 2 },
       }]);
@@ -3021,11 +3036,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('丢弃无法确认相接的更早缓存段：本页上沿之外服务端还有历史时（#1222）', () => {
-    // 「有交集」不等于「连续」:交集只说明两段有共同的行,不排除更早那一段与本页之间还隔着
-    // 服务端仍有、本地从未加载的行。断连期间漏收几十上百条 push 时就是这样,而漏收的量不大时
-    // 两侧时间差很小 —— 时间阈值的空洞检测发现不了,窗口会静默留下孤岛。
-    // moreBeyondWindow(本页满页 / 被裁行)为真时,更早的缓存段一律丢弃,窗口保持连续区间。
-    // 用冷开缓存入口种入:它刻意不登记「已验证连续」,正是"来源不明"的那类段。
     remoteSessionStore.hydrateMessagesIfEmpty('s1', [
       messageAt('cached-old', 's1', '2026-01-01T00:00:01.000Z'),
       messageAt('latest-1', 's1', '2026-01-01T10:00:01.000Z'),
@@ -3052,9 +3062,7 @@ describe('remoteSessionStore', () => {
       messageAt('gap-3', 's1', '2026-01-01T09:00:05.000Z'),
       messageAt('gap-4', 's1', '2026-01-01T09:00:06.000Z'),
     ];
-    // 本页最旧行晚于已验证上界:直接提交会丢掉 old-*,所以需要先补读。
     expect(remoteSessionStore.latestMessageWindowNeedsBridge('s1', latestPage, true)).toBe(true);
-    // 本页不满页(历史到头)、或已验证区间不存在时,补读不改变结果。
     expect(remoteSessionStore.latestMessageWindowNeedsBridge('s1', latestPage, false)).toBe(false);
     expect(remoteSessionStore.latestMessageWindowNeedsBridge('s2', latestPage, true)).toBe(false);
 
@@ -3083,7 +3091,6 @@ describe('remoteSessionStore', () => {
       messageAt('old-1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('old-2', 's1', '2026-01-01T09:00:02.000Z'),
     ]);
-    // 订阅内的 push 把上界推过了一条被漏推的 gap-3。
     remoteSessionStore.appendMessage('s1', messageAt('live-4', 's1', '2026-01-01T09:00:04.000Z'));
     remoteSessionStore.applyRemotePush('dev-1', SESSION_SYNC_CHANNEL, { sessionId: 's1', resyncRequired: true });
 
@@ -3091,7 +3098,6 @@ describe('remoteSessionStore', () => {
       messageAt('live-4', 's1', '2026-01-01T09:00:04.000Z'),
       messageAt('new-5', 's1', '2026-01-01T09:00:05.000Z'),
     ];
-    // 上界已不可信:即使最新页与 live-4 有交集,也要补读到区间下界。
     expect(remoteSessionStore.latestMessageWindowNeedsBridge('s1', latestPage, true)).toBe(true);
     const bridged = [
       messageAt('old-1', 's1', '2026-01-01T09:00:01.000Z'),
@@ -3140,7 +3146,6 @@ describe('remoteSessionStore', () => {
     ], { before: old.id })).toBe(false);
     expect(remoteSessionStore.mergeEarlierMessages('s1', [], { before: old.id })).toBe(false);
     expect(remoteSessionStore.getMessages('s1').map(row => row.id)).toEqual(['new-anchor']);
-    // Paging again from the surviving anchor fills the actual gap and may extend coverage.
     expect(remoteSessionStore.mergeEarlierMessages('s1', [old], { before: latest.id })).toBe(true);
     remoteSessionStore.setLatestMessageWindow('s1', [latest], { moreBeyondWindow: true });
     expect(remoteSessionStore.getMessages('s1').map(row => row.id)).toEqual(['old-anchor', 'new-anchor']);
@@ -3172,9 +3177,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('用户「加载更早」翻出来的历史在满页重连时保留（已验证连续）', () => {
-    // 回归(#1210 review):只凭"最新页满页"就清空更早的行,会把用户一路翻出来的历史与滚动锚点
-    // 一起丢掉,而且补齐也不会拉回(裁完窗口里已没有内部跳变可发现)。「加载更早」是沿 before 从
-    // 窗口最旧端连续取的,登记进已验证连续区间后必须保住。
     remoteSessionStore.setMessages('s1', [
       messageAt('latest-1', 's1', '2026-01-01T10:00:01.000Z'),
     ]);
@@ -3183,7 +3185,6 @@ describe('remoteSessionStore', () => {
       messageAt('earlier-2', 's1', '2026-01-01T09:30:01.000Z'),
     ]);
 
-    // 断连重连:最新快照恰好满页 → moreBeyondWindow=true,但这些行在已验证区间内。
     remoteSessionStore.setLatestMessageWindow('s1', [
       messageAt('latest-1', 's1', '2026-01-01T10:00:01.000Z'),
       messageAt('latest-2', 's1', '2026-01-01T10:00:02.000Z'),
@@ -3198,10 +3199,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('断流后先到的一条 push 不能让旧段继续被连续性结论背书（#1210 review）', () => {
-    // 只记「下界」时,它断言的是"从下界到**窗口最新端**连续"——而窗口最新端会被断流期间漏收的行
-    // 悄悄作废:旧窗 09:00 那两行,掉线期间服务端产出一大段(本端全漏),重连后先到一条尾部 push,
-    // 于是"有交集"仅靠这条 push 成立,旧下界却还在背书,窗口重新变成孤岛(而这些行若在半小时内
-    // 产生,自动探测也发现不了)。上界显式记下来后,"接不上"就是一次比较。
     remoteSessionStore.setMessages('s1', [
       messageAt('old-1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('old-2', 's1', '2026-01-01T09:00:02.000Z'),
@@ -3221,9 +3218,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('订阅未断时实时 push 推进上界，涨过一页后满页刷新仍保留更早的已验证历史', () => {
-    // 上一条的反面:订阅已 ACK、又没断流时,推送是顺序且完整的,窗口从下界一直连续到最新那条
-    // push。这时最新页只回尾段(会话已涨过一页)不代表更早的行来源不明——收紧过头会在活跃会话里
-    // 反复清空历史。
     remoteSessionStore.noteLiveStreamAcked('s1');
     remoteSessionStore.setMessages('s1', [
       messageAt('a1', 's1', '2026-01-01T09:00:01.000Z'),
@@ -3249,7 +3243,6 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.noteLiveStreamAcked('s1');
     remoteSessionStore.noteLiveStreamAcked('s2');
     remoteSessionStore.setMessages('s1', [messageAt('a1', 's1', '2026-01-01T09:00:01.000Z')]);
-    // 另一个会话的订阅被释放,不能顺带作废 s1 的上界。
     remoteSessionStore.noteLiveStreamInterrupted('s2');
     remoteSessionStore.appendMessage('s1', messageAt('live-1', 's1', '2026-01-01T09:30:00.000Z'));
 
@@ -3261,9 +3254,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('最新页与缓存逐行相同时也登记连续性（#1210 review）', () => {
-    // 冷开缓存恰好等于服务端最新页是常态。相等早退发生在记账之前时,这次权威响应白来:之后
-    // 会话靠 push 涨过一页、再遇一次满页重连刷新,这些**已被权威页确认过**的行会被当成来源不明
-    // 全部丢弃,用户当前历史与滚动位置随之消失。
     remoteSessionStore.noteLiveStreamAcked('s1');
     remoteSessionStore.hydrateMessagesIfEmpty('s1', [
       messageAt('c1', 's1', '2026-01-01T09:00:01.000Z'),
@@ -3283,7 +3273,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('整窗替换与缓存逐行相同时也登记连续性', () => {
-    // setMessages 的相等早退同理:两条路径的记账必须一致,否则走哪条入口决定历史保不保得住。
     remoteSessionStore.noteLiveStreamAcked('s1');
     remoteSessionStore.hydrateMessagesIfEmpty('s1', [
       messageAt('c1', 's1', '2026-01-01T09:00:01.000Z'),
@@ -3303,15 +3292,10 @@ describe('remoteSessionStore', () => {
   });
 
   it('订阅 ACK 之前落库的权威页，尾部不算可信（#1210 review）', () => {
-    // 屏幕侧的 openAndSubscribe / startFocusedTopicSubscription 都是 `void subscribe(...)`,不等
-    // ACK 就拉页(订阅只管之后的推送,不该挡数据读),所以"页比订阅先到"是常态。这个空窗里被控端
-    // 写下的行既不在这一页、也不会被推过来;若这时仍把尾部标成可信,之后一条 push 就会把上界抬过
-    // 那几行,而等尾部涨过一页后最新页已不含它们,事实自检也发现不了 —— 孤岛就此固化下来。
     remoteSessionStore.setMessages('s1', [
       messageAt('a1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('a2', 's1', '2026-01-01T09:00:02.000Z'),
     ]);
-    // 空窗里服务端写了 m81/m82(本端全没收到);订阅生效后才收到更新的这一条。
     remoteSessionStore.noteLiveStreamAcked('s1');
     remoteSessionStore.appendMessage('s1', messageAt('live-1', 's1', '2026-01-01T09:30:00.000Z'));
 
@@ -3319,7 +3303,6 @@ describe('remoteSessionStore', () => {
       messageAt('live-1', 's1', '2026-01-01T09:30:00.000Z'),
     ], { moreBeyondWindow: true });
 
-    // 上界仍是 09:00:02,接不上 09:30 的页 → a1/a2 丢弃,窗口保持连续。
     expect(remoteSessionStore.getMessages('s1').map((item) => item.id)).toEqual(['live-1']);
   });
 
@@ -3327,16 +3310,12 @@ describe('remoteSessionStore', () => {
     ['socket 掉线（不带 sessionId）', undefined],
     ['退后台释放 / 离开会话（按 sessionId）', 's1'],
   ])('断流时 ACK 记录一并作废：%s', (_label, interruptedSessionId) => {
-    // 断流清掉信任位只管**既有**区间;若 ACK 记录还留着,断线后才落库的在途页(请求在断线前发出、
-    // 响应迟到)会重新把尾部标成可信,重连后先到的 push 又把上界抬过漏收的行 —— 绕一圈回到同一个
-    // 孤岛。生效与失效必须成对。
     remoteSessionStore.noteLiveStreamAcked('s1');
     remoteSessionStore.setMessages('s1', [
       messageAt('a1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('a2', 's1', '2026-01-01T09:00:02.000Z'),
     ]);
     remoteSessionStore.noteLiveStreamInterrupted(interruptedSessionId);
-    // 断线后才落库的在途页(内容与窗口相同,走相等早退,但记账照做)。
     remoteSessionStore.setMessages('s1', [
       messageAt('a1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('a2', 's1', '2026-01-01T09:00:02.000Z'),
@@ -3351,8 +3330,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('最新页在已验证区间内带来窗口没有的行时，旧结论作废', () => {
-    // 覆盖区间是对服务端事实的断言,可以被更新的权威页推翻(桌面侧改写历史、迟到落库)。
-    // 区间内出现窗口没有的行 → 断言本来就是假的,当次按"未知"处置,不能继续背书更早的段。
     remoteSessionStore.setMessages('s1', [
       messageAt('a1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('a3', 's1', '2026-01-01T09:00:03.000Z'),
@@ -3368,16 +3345,11 @@ describe('remoteSessionStore', () => {
   });
 
   it('断流后到达的 push 不推进上界（本页被裁到只剩那条 push 时，信任位是唯一守卫）', () => {
-    // 上界只有在"实时推送链路自它建立以来没断过"时才能被 push 续推:断流期间漏收的行与新到的
-    // push 之间可能隔着任意多行,续推等于凭空声明覆盖了它们。
-    // 这里刻意把最新页裁到只剩那条 push(device-link payload 超限时的常态,moreBeyondWindow 仍为
-    // 真):本页没带来任何"区间内缺失"的行,事实自检无从发现 —— 信任位是这一档唯一的守卫。
     remoteSessionStore.setMessages('s1', [
       messageAt('a1', 's1', '2026-01-01T09:00:01.000Z'),
       messageAt('a2', 's1', '2026-01-01T09:00:02.000Z'),
     ]);
     remoteSessionStore.noteLiveStreamInterrupted('s1');
-    // 断线期间服务端还产出了 09:10 / 09:20 等行,本端全漏;重连后先到的是更新的这一条。
     remoteSessionStore.appendMessage('s1', messageAt('resumed', 's1', '2026-01-01T09:30:00.000Z'));
 
     remoteSessionStore.setLatestMessageWindow('s1', [
@@ -3388,14 +3360,12 @@ describe('remoteSessionStore', () => {
   });
 
   it('rewind / clear 之后连续性结论失效，来源不明的旧段照旧丢弃', () => {
-    // 连续性是对"窗口"的结论:rewind 可能删掉中间的行,不能让旧结论继续背书。
     remoteSessionStore.setMessages('s1', [
       messageAt('latest-1', 's1', '2026-01-01T10:00:01.000Z'),
     ]);
     remoteSessionStore.mergeEarlierMessages('s1', [
       messageAt('earlier-1', 's1', '2026-01-01T09:00:01.000Z'),
     ]);
-    // 被控端删除某行 → 窗口连续性结论重置。
     remoteSessionStore.removeMessages('s1', ['latest-1']);
 
     remoteSessionStore.setLatestMessageWindow('s1', [
@@ -3410,7 +3380,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('丢弃更早缓存段时仍保留比本页更新的实时 push 行与本地系统卡', () => {
-    // 收紧的只是"更早那一段"这一条判据:尾部的 live push 与没有服务端对应行的本地卡不受影响。
     remoteSessionStore.hydrateMessagesIfEmpty('s1', [
       messageAt('cached-old', 's1', '2026-01-01T00:00:01.000Z'),
       messageAt('latest-1', 's1', '2026-01-01T10:00:01.000Z'),
@@ -3432,7 +3401,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('preserves loaded older pages when the refreshed latest page overlaps the current window', () => {
-    // 未给 moreBeyondWindow(或为 false)= 本页已到会话起点,不存在中间缺口,旧段可信照旧保留。
     remoteSessionStore.setMessages('s1', [
       messageAt('older-1', 's1', '2026-01-01T00:00:01.000Z'),
       messageAt('latest-1', 's1', '2026-01-01T10:00:01.000Z'),
@@ -3454,9 +3422,6 @@ describe('remoteSessionStore', () => {
   });
 
   it('keeps in-window complete rows when a payload-limited latest sync sends truncated rows', () => {
-    // 会话重开路径走 setLatestMessageWindow:实时 push 已拿到完整内容的行,
-    // 不能被帧超限刷新(agentMeta.remoteContentTruncated)的占位串覆盖——
-    // 窗口内重叠行必须进入截断保护的比较基准(existingByKey)。
     const full = {
       ...messageAt('m1', 's1', '2026-01-01T10:00:01.000Z'),
       content: '完整的长内容',
@@ -3543,7 +3508,6 @@ describe('remoteSessionStore', () => {
     });
     expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'error', attention: true });
 
-    // 旧主机没有活动字段，运行标记本身不足以判定旧错误已读。
     remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ sessionId: 's1', isTurnRunning: true }]);
     expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'error', attention: true });
 
@@ -3597,8 +3561,6 @@ describe('remoteSessionStore', () => {
       pushMakerText('s1', undefined, 'still generating', false);
       vi.runOnlyPendingTimers();
 
-      // This response may have started before the turn and completed after the
-      // live push. Absence must not finalize the current streaming row.
       remoteSessionStore.setActiveSessionSnapshots('dev-1', []);
 
       expect(remoteSessionStore.isSessionRunning('s1')).toBe(true);
@@ -3611,8 +3573,6 @@ describe('remoteSessionStore', () => {
     }
   });
 
-  // Unit regression: after re-link, the physical shard can remain old while
-  // authoritative snapshots arrive from its canonical host. Preserve both paths.
   it.each(['dev-1', 'new-dev-1'])('clears absent runtime state from complete snapshots on %s', (host) => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     if (host !== 'dev-1') remoteSessionStore.setDeviceIdentity([{ deviceId: host, name: 'Mac' }]);
@@ -3625,7 +3585,6 @@ describe('remoteSessionStore', () => {
     });
     remoteSessionStore.setSessionRunning('s1', true);
 
-    // A legacy host also returns an empty array, without claiming completeness.
     remoteSessionStore.setActiveSessionSnapshots(host, []);
     expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'error', attention: true });
     expect(remoteSessionStore.isSessionRunning('s1')).toBe(true);
@@ -3685,8 +3644,6 @@ describe('remoteSessionStore', () => {
     });
   });
 
-  // Unit, model-groups §4.6: the device-link event can lack a legacy marker and
-  // counter. Check the composer label, final failure, late delivery and a new turn.
   it('shows an unclassified model retry until the turn ends', () => {
     const send = (type: string, data: Record<string, unknown>) => remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1', event: { type, data },
@@ -3723,15 +3680,12 @@ describe('remoteSessionStore', () => {
   });
 
   it('projects the overload auto-retry marker as an overload attempt', () => {
-    // Unit: a live capacity retry without a counter still needs a busy label;
-    // displaying a made-up attempt would misstate the engine's retry budget.
     remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1',
       event: { type: 'error', data: { reason: 'upstream-overload', message: 'Selected model is at capacity.', willRetry: true } },
     });
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'overload' });
 
-    // #15777. A new host can send the retry count separately from the message.
     for (const [reason, kind] of [['upstream-overload', 'overload'], ['terminal-rate-limit-retry', 'rate-limit']]) {
       remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
         sessionId: 's1', event: { type: 'error', data: {
@@ -3741,9 +3695,6 @@ describe('remoteSessionStore', () => {
       expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind, attempt: 1, maxAttempts: 3 });
     }
 
-    // 上游过载退避与传输层重连共用同一个 attempt 字段, 但必须能分辨: 不认
-    // `(auto-retry N/M)` 的话, 整个退避窗口(最长约 30s)手机端只显示笼统的「思考中」
-    // (review #844 codex P1)。
     remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1',
       event: {
@@ -3763,7 +3714,6 @@ describe('remoteSessionStore', () => {
       kind: 'overload',
     });
 
-    // Claude 侧的 529 走同一后缀。
     remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1',
       event: {
@@ -3781,7 +3731,6 @@ describe('remoteSessionStore', () => {
       kind: 'overload',
     });
 
-    // 重连仍是老形状(不带 kind), 既有投影与用例不受影响。
     remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1',
       event: { type: 'error', data: { message: 'Reconnecting... 1/5', willRetry: true } },
@@ -3994,14 +3943,11 @@ describe('remoteSessionStore', () => {
 
     remoteSessionStore.markDevicesOffline(deviceIds);
 
-    // 整波只 notify 一轮;逐台 markDeviceOffline 会 notify N 轮,叠加 schedule
-    // store 的逐台失效后在设备多时击穿 React 嵌套上限(2026-09-10)。
     expect(notify).toHaveBeenCalledTimes(1);
     for (const id of deviceIds) {
       expect(remoteSessionStore.isSessionMakerTurnRunning(`s-${id}`)).toBe(false);
     }
 
-    // 清理已生效:同批重复离线无变化、静默。
     remoteSessionStore.markDevicesOffline(deviceIds);
     expect(notify).toHaveBeenCalledTimes(1);
     unsubscribe();
@@ -4055,7 +4001,6 @@ describe('remoteSessionStore', () => {
     pushMakerStatus('s1', { isRunning: true, status: 'Generating...', tokenSpeed });
     pushMakerStatus('s1', { isRunning: true, status: 'Running tool' });
     expect(remoteSessionStore.getSessionRunStatus('s1').tokenSpeed).toEqual(tokenSpeed);
-    // The host withdrew the speed (suspended mid-generation): the stale reading goes too.
     pushMakerStatus('s1', { isRunning: true, generationReliable: false });
     expect(remoteSessionStore.getSessionRunStatus('s1').tokenSpeed).toBeUndefined();
     pushMakerStatus('s1', { isRunning: false });
@@ -4067,19 +4012,16 @@ describe('remoteSessionStore', () => {
   });
 
   it('clears leftover task updates on a real turn start, scoped to that session', () => {
-    // Turn 1 on s1 spawns a sub-agent, then the turn ends — the live update lingers.
     pushMakerStatus('s1', { isRunning: true });
     pushMakerTaskUpdate('s1', 'task-old');
     pushMakerTaskUpdate('s2', 'task-other-session');
     pushMakerStatus('s1', { isRunning: false });
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(1);
 
-    // A NEW turn on s1 must not resurface turn-1's sub-agent cards; s2 is untouched.
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
     expect(remoteSessionStore.getSessionTaskUpdates('s2').size).toBe(1);
 
-    // Updates pushed within the new turn are kept across same-turn status refreshes.
     pushMakerTaskUpdate('s1', 'task-new');
     pushMakerStatus('s1', { isRunning: true, status: 'Thinking', tokenUsage: 100 });
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(1);
@@ -4092,31 +4034,21 @@ describe('remoteSessionStore', () => {
   });
 
   it('sweeps everything on a side-task start too, recalling the worker on its next update', () => {
-    // Leftovers from a finished turn: a claude sub-agent, a completed codex worker, and the
-    // still-running collab worker (the side task's own subject).
     pushMakerStatus('s1', { isRunning: true });
     pushMakerTaskUpdate('s1', 'claude-leftover', { source: 'claude-code' });
     pushMakerTaskUpdate('s1', 'codex-done-leftover', { source: 'codex', status: 'completed' });
     pushMakerTaskUpdate('s1', 'collab-worker', { source: 'codex' });
     pushMakerStatus('s1', { isRunning: false });
 
-    // A side-task start flips the maker turn boundary true, which OPENS the orphan render
-    // gate — so it must sweep like a real turn start (skipTurnReset is no exemption), or
-    // the leftovers would replay immediately. Pre-existing entries all leave the visible
-    // map (the running worker is parked, not dropped).
     pushMakerStatus('s1', { isRunning: true, skipTurnReset: true });
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
 
-    // The live side-task worker pushes its next update — post-boundary evidence — and is
-    // recalled; the stale leftovers stay gone.
     pushMakerTaskUpdate('s1', 'collab-worker', { source: 'codex' });
     const visible = remoteSessionStore.getSessionTaskUpdates('s1');
     expect([...new Set([...visible.values()].map((u) => u.taskId))]).toEqual(['collab-worker']);
   });
 
   it('emits when the maker turn boundary changes even if the broad run status did not', () => {
-    // The activity stream opened the broad running flag first (the boundary stays closed —
-    // idle-recovery paths may close it but only maker status can open it).
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's1',
       phase: 'running',
@@ -4125,8 +4057,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.isSessionRunning('s1')).toBe(true);
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
 
-    // The maker status then arrives with nothing new for the broad status object — only
-    // the turn boundary flips. Subscribers (the orphan render gate) must still be notified.
     const before = remoteSessionStore.getStoreVersion();
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
@@ -4134,23 +4064,15 @@ describe('remoteSessionStore', () => {
   });
 
   it('parks a running codex worker at turn start and recalls it with merged history on its next update', () => {
-    // A collab worker lives in its own codex session across turns; its updates land in the
-    // MAIN session's map. A stale "missed terminal, stays running" leftover is indistinguishable
-    // from an alive-but-quiet worker, so NO pre-existing entry may render in the new turn —
-    // only post-boundary updates count as evidence of life (park, don't drop).
     pushMakerStatus('s1', { isRunning: true });
     pushMakerTaskUpdate('s1', 'claude-subagent', { source: 'claude-code' });
     pushMakerTaskUpdate('s1', 'codex-worker', { source: 'codex', description: 'original prompt' });
     pushMakerTaskUpdate('s1', 'codex-worker-done', { source: 'codex', status: 'completed' });
     pushMakerStatus('s1', { isRunning: false });
 
-    // New turn: nothing pre-existing is visible — the exact card the user reported can no
-    // longer replay, no matter how fresh the stale entry looks.
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
 
-    // The worker's next update recalls the parked entry and merges its history: the new
-    // update carries no description, yet the original prompt survives.
     pushMakerTaskUpdate('s1', 'codex-worker', { source: 'codex' });
     const visible = remoteSessionStore.getSessionTaskUpdates('s1');
     const recalled = [...visible.values()].find((u) => u.taskId === 'codex-worker');
@@ -4159,24 +4081,18 @@ describe('remoteSessionStore', () => {
   });
 
   it('still clears stale updates when activity pushes marked the session running first', () => {
-    // Leftover from a finished turn.
     pushMakerStatus('s1', { isRunning: true });
     pushMakerTaskUpdate('s1', 'task-old');
     pushMakerStatus('s1', { isRunning: false });
 
-    // Reconnect/foreground path: the lightweight activity push (or active-session snapshot)
-    // flips the broad running flag before any maker status event arrives.
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's1',
       phase: 'running',
       compactDetail: '…',
     });
     expect(remoteSessionStore.isSessionRunning('s1')).toBe(true);
-    // The orphan-render gate must stay closed until the maker turn boundary confirms.
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
 
-    // First maker status still detects the turn start (its own boundary, not the broad
-    // flag) and sweeps the stale entries before the orphan gate opens.
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
@@ -4187,14 +4103,11 @@ describe('remoteSessionStore', () => {
     pushMakerTaskUpdate('s1', 'codex-worker', { source: 'codex', description: 'original prompt' });
     pushMakerStatus('s1', { isRunning: false });
 
-    // Boundary 1: parked (invisible). Boundary 2: still no post-boundary update → dropped.
     pushMakerStatus('s1', { isRunning: true });
     pushMakerStatus('s1', { isRunning: false });
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
 
-    // If the task somehow pushes again after being dropped, it rebuilds as a fresh entry
-    // (self-healing; the parked history is gone, so no merged description).
     pushMakerTaskUpdate('s1', 'codex-worker', { source: 'codex' });
     const rebuilt = [...remoteSessionStore.getSessionTaskUpdates('s1').values()].find((u) => u.taskId === 'codex-worker');
     expect(rebuilt).toBeDefined();
@@ -4202,11 +4115,9 @@ describe('remoteSessionStore', () => {
   });
 
   it('closes the maker turn gate from authoritative idle recovery paths', () => {
-    // Boundary stuck true: the terminal maker event was missed while backgrounded.
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
 
-    // (a) completed/error activity push closes the gate.
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's1',
       phase: 'completed',
@@ -4214,14 +4125,12 @@ describe('remoteSessionStore', () => {
     });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
 
-    // (b) an active-session snapshot without the session closes the gate too.
     remoteSessionStore.setDeviceSessions('dev-1', 'MacBook', [session('s1')]);
     pushMakerStatus('s1', { isRunning: true });
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
     remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ sessionId: 's1', isTurnRunning: false }]);
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
 
-    // Neither idle path may OPEN the gate — that stays maker-status-only.
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's1',
       phase: 'running',
@@ -4242,8 +4151,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
   });
 
-  // Unit, #8147 r4427259022: soft offline must retain the known failure ID;
-  // reconnect restores the projection but does not replay the terminal event.
   it('keeps terminal prediction eligibility and identity through acknowledgement and reconnect until the next run', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     pushMakerStatus('s1', { isRunning: true });
@@ -4399,8 +4306,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessions()[0].title).toBe('New');
   });
 
-  // A disabled provider explicitly sends idle over the existing list patch.
-  // Keep the last preview and overwrite a cached running phase (unit receiver).
   it('applies serialized plugin shutdown activity to the cached session', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       session('s1', { source: 'plugin-page', pluginPageActivityPhase: 'running', preview: 'Last activity' }),
@@ -4476,7 +4381,6 @@ describe('remoteSessionStore', () => {
       goal,
     });
     expect(remoteSessionStore.getGoalStatus('s1')).toEqual(goal);
-    // 未拉取过的会话是 undefined(unknown),不能压平成 null——见 getGoalStatus 注释。
     expect(remoteSessionStore.getGoalStatus('other')).toBeUndefined();
 
     remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
@@ -4515,8 +4419,6 @@ describe('remoteSessionStore', () => {
     expect(reseed).toHaveBeenCalledTimes(1);
   });
 
-  // Unit regression: unopened side chats are absent from the ordinary mirror.
-  // Existing reseed coverage handled creation only, leaving their count stale.
   it.each(['deleted', 'archived'] as const)('invalidates device lists on an unseen child becoming %s', status => {
     for (const withShard of [false, true]) {
       remoteSessionStore.clear();
@@ -4548,7 +4450,6 @@ describe('remoteSessionStore', () => {
     expect(home).toHaveBeenCalledTimes(1);
     expect(detail).toHaveBeenCalledTimes(1);
 
-    // Detail screen unmounts; Home must keep reseeding (regression: a shared Map dropped it).
     unregisterHome();
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:created', { sessionId: 's3' });
     expect(home).toHaveBeenCalledTimes(1);
@@ -4565,14 +4466,12 @@ describe('remoteSessionStore', () => {
 
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:session:error-persisted', { sessionId: 's1' });
 
-    // 消息保留(避免空白帧),sync marker 失效,待刷新标记置 true。
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(1);
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', { _count: { messages: 1 }, updatedAt: '2026-01-01T00:00:00.000Z' })).toBe(false);
     expect(remoteSessionStore.hasPendingRefresh('s1')).toBe(true);
   });
 
   it('clears messages and sync marker, then marks pendingRefresh when error arrives before initial cache', () => {
-    // 未缓存但页面可能正在首次 listMessages：仍需 pendingRefresh 触发下一轮拉取，避免 in-flight 旧响应盖住新 error。
     expect(remoteSessionStore.getMessages('s2')).toHaveLength(0);
 
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:session:error-persisted', { sessionId: 's2' });
@@ -4588,7 +4487,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.hasPendingRefresh('s1')).toBe(true);
     expect(remoteSessionStore.consumePendingRefresh('s1')).toBe(true);
     expect(remoteSessionStore.hasPendingRefresh('s1')).toBe(false);
-    // 二次消费返回 false。
     expect(remoteSessionStore.consumePendingRefresh('s1')).toBe(false);
   });
 
@@ -4698,9 +4596,6 @@ describe('remoteSessionStore', () => {
     });
   });
 
-  // 无当前 segment 金额、只有整轮累计 + token 明细 = 桌面自动续跑的无价收尾轮。
-  // 累计金额必须一起落进 agentMeta,否则操作行会用 token 顶掉这一轮已经花掉的钱
-  // (不变量正本见 apps/desktop/src/shared/turnCostPayload.ts)。
   it('keeps the user-round total from usage-only turn cost pushes', () => {
     remoteSessionStore.setMessages('s1', [message('m1', 's1')]);
 
@@ -4725,7 +4620,6 @@ describe('remoteSessionStore', () => {
       userTurnCostIsEstimate: true,
       turnUsageDetails: { totalTokens: 2_100_000 },
     });
-    // 当前 segment 没有报价 → 不写任何 segment 金额字段(不记账)。
     expect(meta?.turnCost).toBeUndefined();
     expect(meta?.turnCostUsd).toBeUndefined();
   });
@@ -4743,7 +4637,6 @@ describe('remoteSessionStore', () => {
       modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
     });
 
-    // 不带 providerName 的旧端/通用 push 照旧写入，不补空字段。
     remoteSessionStore.setMessages('s3', [message('m3', 's3')]);
     remoteSessionStore.applyRemotePush('dev-1', 'usage:message-model-mismatch', {
       sessionId: 's3',
@@ -4755,7 +4648,6 @@ describe('remoteSessionStore', () => {
       actual: 'claude-opus-4-8',
     });
 
-    // 字段不全的 push 一律忽略,不写入半截标记。
     remoteSessionStore.setMessages('s2', [message('m2', 's2')]);
     remoteSessionStore.applyRemotePush('dev-1', 'usage:message-model-mismatch', {
       sessionId: 's2',
@@ -4909,7 +4801,6 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getGoalStatus('s1')).toBeUndefined();
     expect(remoteSessionStore.getMessages('s2')).toHaveLength(1);
 
-    // 重复离线通知幂等,不会清掉保留的 last-known 内容。
     remoteSessionStore.markDeviceOffline('dev-1');
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(2);
   });
@@ -5021,8 +4912,6 @@ describe('remoteSessionStore', () => {
       vi.setSystemTime(new Date('2026-01-01T00:10:00.000Z'));
       pushMakerText('s1', 'previous-live-assistant', 'Previous reply', true);
 
-      // No session list row exists yet, so the offline transition must use the
-      // maker event's transport device rather than sessionDeviceIndex.
       remoteSessionStore.markDeviceOffline('dev-1');
       remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', session('s1', {
         userSendAt: '2026-01-01T00:00:02.000Z',
@@ -5844,10 +5733,8 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.setDeviceSessions('stale-mac', 'Lizi Mac', [session('s-stale')]);
 
     const byId = new Map(remoteSessionStore.getSessions().map((s) => [s.id, s]));
-    // 展示维度:两条都认领到 current-mac(详情页按 canonicalDeviceId 过滤时同时可见)。
     expect(byId.get('s-current')?.canonicalDeviceId).toBe('current-mac');
     expect(byId.get('s-stale')?.canonicalDeviceId).toBe('current-mac');
-    // 路由维度:deviceLinkDeviceId 保持物理 shard id,sessionDeviceIndex 指向物理 shard(patch 不丢)。
     expect(byId.get('s-stale')?.deviceLinkDeviceId).toBe('stale-mac');
     expect(remoteSessionStore.getSessionDeviceId('s-stale')).toBe('stale-mac');
   });
@@ -5883,13 +5770,12 @@ describe('remoteSessionStore', () => {
 
   it('dedupes the same session id across stale/current shards, keeping the current shard copy', () => {
     remoteSessionStore.setDeviceIdentity([{ deviceId: 'current-mac', name: 'Lizi Mac' }]);
-    // 同一 session id 同时出现在 stale 与 current 两个 shard(re-link 后旧 shard 残留)。
     remoteSessionStore.setDeviceSessions('stale-mac', 'Lizi Mac', [session('dup')]);
     remoteSessionStore.setDeviceSessions('current-mac', 'Lizi Mac', [session('dup')]);
 
     const rows = remoteSessionStore.getSessions().filter((s) => s.id === 'dup');
-    expect(rows).toHaveLength(1); // 去重,不重复渲染
-    expect(rows[0]?.deviceLinkDeviceId).toBe('current-mac'); // 保留 current shard 的真身
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.deviceLinkDeviceId).toBe('current-mac');
     expect(remoteSessionStore.getSessionDeviceId('dup')).toBe('current-mac');
   });
 
@@ -5916,7 +5802,6 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.setDeviceSessions('stale-2', 'MacBook Pro', [session('b')]);
 
     const byId = new Map(remoteSessionStore.getSessions().map((s) => [s.id, s.canonicalDeviceId]));
-    // stale 侧同名歧义 → 不认领,保留各自物理 id,不并到 current-mbp。
     expect(byId.get('a')).toBe('stale-1');
     expect(byId.get('b')).toBe('stale-2');
   });
@@ -5924,7 +5809,6 @@ describe('remoteSessionStore', () => {
   it('ignores placeholder device names when claiming stale shards', () => {
     remoteSessionStore.setDeviceIdentity([{ deviceId: 'current-x', name: 'unknown' }]);
     remoteSessionStore.setDeviceSessions('stale-x', 'unknown', [session('p')]);
-    // placeholder 名(unknown)不参与认领,stale-x 保留物理 id。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 'p')?.canonicalDeviceId).toBe('stale-x');
   });
 });
@@ -5957,7 +5841,6 @@ describe('setDeviceSessions 对在途乐观创建行(pendingLocalCreation)的保
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-old')]);
     remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', session('s-new', { pendingLocalCreation: true }));
 
-    // 首页 in-flight 的 sessions:list 响应此刻返回(发出时被控端还没建这个任务)。
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-old')]);
     const rows = remoteSessionStore.getSessions();
     expect(rows.map((s) => s.id)).toContain('s-new');
@@ -5979,7 +5862,6 @@ describe('setDeviceSessions 对在途乐观创建行(pendingLocalCreation)的保
     remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', session('s-new', { pendingLocalCreation: true }));
     remoteSessionStore.applySessionPatch('dev-1', 's-new', { pendingLocalCreation: false });
 
-    // 不含该 id 的列表到达:行不再受保护(正常对账,如会话被其它控制端删除)。
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-old')]);
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s-old']);
   });
@@ -5992,14 +5874,12 @@ describe('setDeviceSessions 在途元数据写保护(sessionPendingWrites)', () 
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1', { title: '旧名' })]);
     const release = sessionPendingWrites.track('s1', ['title']);
     remoteSessionStore.applySessionPatch('dev-1', 's1', { title: '新名' });
-    // 重连全量拉到旧快照:title 仍是旧名,但 updatedAt 已推进
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       session('s1', { title: '旧名', updatedAt: '2026-01-02T00:00:00.000Z' }),
     ]);
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's1');
     expect(row?.title).toBe('新名');
     expect(row?.updatedAt).toBe('2026-01-02T00:00:00.000Z');
-    // overlay 藏掉了与本地不同的权威快照值 → 留差异痕,由写的结局 consume 触发 reseed
     expect(sessionPendingWrites.consumeMaskedPush('s1', ['title'])).toBe(true);
     release();
   });
@@ -6009,24 +5889,19 @@ describe('setDeviceSessions 在途元数据写保护(sessionPendingWrites)', () 
     const release = sessionPendingWrites.track('s1', ['status']);
     remoteSessionStore.applySessionPatch('dev-1', 's1', { status: 'deleted' });
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s2']);
-    // 重连全量拉到旧快照(被控端还没处理删除,s1 仍在):不得复活
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s2']);
-    // 写 settle 后,后续快照按正常语义对账(若被控端确认删除,新快照不含 s1)
     release();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s2')]);
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s2']);
   });
 
   it('restore 在途把行加回列表:旧快照缺失该行时不抹掉,写 settle 后恢复正常对账(review P2)', () => {
-    // 归档会话 s1 不在活跃列表;详情页 restore:乐观 status=active 把行加回
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s2')]);
     remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', session('s1', { status: 'active' }));
     const release = sessionPendingWrites.track('s1', ['status']);
-    // 重连全量拉到旧快照(被控端未处理 restore,s1 仍归档不在列表):不得抹掉乐观行
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s2')]);
     expect(remoteSessionStore.getSessions().map((s) => s.id).sort()).toEqual(['s1', 's2']);
-    // 写 settle 后正常对账:后续快照不含 s1(如 restore 失败回滚)则移除
     release();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s2')]);
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s2']);
@@ -6046,10 +5921,8 @@ describe('upsertDeviceSession 在途元数据写保护(sessionPendingWrites)', (
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
     const release = sessionPendingWrites.track('s1', ['status']);
     remoteSessionStore.applySessionPatch('dev-1', 's1', { status: 'archived' });
-    // 会话页 getSession 慢回包:被控端还没处理归档,带回旧 status
     remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', session('s1', { status: 'active' }));
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s2']);
-    // 失败回滚先 release 再整行插回:不被自己的在途登记挡掉
     release();
     remoteSessionStore.upsertDeviceSession('dev-1', 'Mac', session('s1'));
     expect(remoteSessionStore.getSessions().map((s) => s.id).sort()).toEqual(['s1', 's2']);
@@ -6086,9 +5959,7 @@ describe('resolveSessionWriteDevices', () => {
     remoteSessionStore.setDeviceSessions('dev-old', 'Mac', [session('s1')]);
     const row = { ...remoteSessionStore.getSessions().find((s) => s.id === 's1')!, canonicalDeviceId: 'dev-new' };
     expect(resolveSessionWriteDevices('s1', row)).toEqual({ rpcDeviceId: 'dev-new', shardId: 'dev-old' });
-    // 会话页:出网沿用路由设备,shard 仍是物理 shard(不是路由 id)
     expect(resolveSessionWriteDevices('s1', row, 'dev-route')).toEqual({ rpcDeviceId: 'dev-route', shardId: 'dev-old' });
-    // 调用方没有会话对象时按 store 索引解析
     expect(resolveSessionWriteDevices('s1', null, 'dev-route')).toEqual({ rpcDeviceId: 'dev-route', shardId: 'dev-old' });
     expect(resolveSessionWriteDevices('missing', null)).toBeNull();
     expect(resolveSessionWriteDevices('missing', null, 'dev-route')).toEqual({ rpcDeviceId: 'dev-route', shardId: 'dev-route' });
@@ -6127,8 +5998,6 @@ describe('引用调和(2026-07-18 首页重渲染风暴修复)', () => {
   });
 
   it('设备身份归一化下,与会话内容无关的重算保留 mergedSessions 数组引用', () => {
-    // 归一化分支每轮都会 {...session, canonicalDeviceId} 重铸对象,调和必须能吸收它,
-    // 否则 useSyncExternalStore 快照逐 emit 换新引用,消费屏全量重渲染(风暴根因)。
     remoteSessionStore.setDeviceIdentity([{ deviceId: 'dev-1', name: 'Mac' }]);
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
     const before = remoteSessionStore.getSessions();
@@ -6149,12 +6018,6 @@ describe('引用调和(2026-07-18 首页重渲染风暴修复)', () => {
   });
 
   it('风暴不变量:消息/运行态/活动高频 churn + 内容等价重算下,会话列表快照引用零漂移', () => {
-    // 桌面端流式输出 = appendMessage / status / activity 事件以每秒多条的频率灌入,
-    // 其间还夹杂设备表更新等触发 recomputeSessions 的内容等价重算(归一化分支每轮
-    // 都会重铸对象,必须被引用调和吸收)。这些都不改变会话列表内容,getSessions()
-    // 快照必须保持同一引用——它是 useRemoteSessions 消费屏(首页/设备详情)不被
-    // 无关 emit 惊动的结构保证,重构后回归验证的核心断言(2026-07-18 风暴修复;
-    // 每轮 setDeviceIdentity 在修复前的 store 上会真实打红本用例)。
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
     const snapshot = remoteSessionStore.getSessions();
     for (let i = 0; i < 50; i += 1) {
@@ -6174,8 +6037,6 @@ describe('引用调和(2026-07-18 首页重渲染风暴修复)', () => {
         phase: 'running',
         compactDetail: `step ${i}`,
       });
-      // 每轮设备表变化(无关设备增补)强制走一次 recomputeSessions:会话内容等价,
-      // 归一化重铸的对象必须被调和吸收,快照引用不许漂移。
       remoteSessionStore.setDeviceIdentity([
         { deviceId: 'dev-1', name: 'Mac' },
         { deviceId: `ghost-${i}`, name: `G${i}` },
@@ -6189,13 +6050,11 @@ describe('maker:event 微批拆包(CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1)',
   it('批内事件按序走与逐帧完全相同的路径:流式增量拼接结果一致', () => {
     vi.useFakeTimers();
     try {
-      // 逐帧基线
       pushMakerText('s-single', 'p-1', 'hello', false);
       pushMakerText('s-single', 'p-1', ' world', false);
       vi.runOnlyPendingTimers();
       const single = remoteSessionStore.getMessages('s-single');
 
-      // 同样两条事件,这次由被控端合并成一帧微批下发
       remoteSessionStore.applyRemotePush('dev-1', MAKER_EVENT_BATCH_CHANNEL, {
         sessionId: 's-batch',
         events: [
@@ -6208,7 +6067,6 @@ describe('maker:event 微批拆包(CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1)',
 
       expect(batched).toHaveLength(1);
       expect(batched[0]).toMatchObject({ id: 'p-1', role: 'assistant', content: 'hello world' });
-      // 与逐帧结果逐字段一致(仅 sessionId 不同)
       expect(batched[0]!.content).toBe(single[0]!.content);
     } finally {
       vi.useRealTimers();
@@ -6218,7 +6076,6 @@ describe('maker:event 微批拆包(CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1)',
   it('形状不符的批帧整体忽略;批内单条坏事件只跳过该条', () => {
     vi.useFakeTimers();
     try {
-      // 缺 events / events 为空 / 非数组:整帧忽略,不抛
       for (const bad of [
         { sessionId: 's-bad' },
         { sessionId: 's-bad', events: [] },
@@ -6233,7 +6090,6 @@ describe('maker:event 微批拆包(CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1)',
       vi.runOnlyPendingTimers();
       expect(remoteSessionStore.getMessages('s-bad')).toHaveLength(0);
 
-      // 批内混入坏条目:好的照常生效
       remoteSessionStore.applyRemotePush('dev-1', MAKER_EVENT_BATCH_CHANNEL, {
         sessionId: 's-mixed',
         events: [
@@ -6250,8 +6106,6 @@ describe('maker:event 微批拆包(CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1)',
   });
 
   it('批内 sessionId 与顶层不一致的条目被丢弃:不绕过 topic 隔离', () => {
-    // topic 路由只按**顶层** sessionId,批内混入其它会话的事件会把本端未订阅的
-    // 会话数据投进来(坏帧/恶意帧场景)。fail-closed 跳过该条,不整批丢。
     vi.useFakeTimers();
     try {
       remoteSessionStore.applyRemotePush('dev-1', MAKER_EVENT_BATCH_CHANNEL, {
@@ -6452,7 +6306,6 @@ describe('任务消息内存治理', () => {
         'late-subscription-push',
         's1-m-1',
       ]);
-      // 上面的 push 是在新代际可见期间到达，应该保留；旧代际排队的 delta 不得出现。
       expect(remoteSessionStore.getMessages('s1').some((row) => row.id === 'stream-1')).toBe(false);
 
       remoteSessionStore.leaveSessionMessageDetail('s1', 'detail-blur', nextAuthority);
@@ -6560,7 +6413,6 @@ describe('任务消息内存治理', () => {
   });
 
   it('regular 全局 LRU 不淘汰当前详情，且总量压回约 800 条', () => {
-    // 后台任务各自封顶一页(80)，要 11 个以上后台任务才会触发全局淘汰。
     const sessions = Array.from({ length: 13 }, (_, index) => session(`s${index}`));
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', sessions);
     remoteSessionStore.enterSessionMessageDetail('s0');
@@ -6604,8 +6456,6 @@ describe('任务消息内存治理', () => {
     const currentAuthority = remoteSessionStore.enterSessionMessageDetail('s1');
     remoteSessionStore.setMessages('s1', [message('current', 's1')], { authority: currentAuthority });
 
-    // 同一字符串引用复用四次,避免测试本身额外分配 72 MiB;逻辑 payload 序列化后
-    // 仍会产生四份内容。旧 depth=3 截断会在 chunks 外层直接按 64 bytes 低估。
     const chunk = 'x'.repeat(9 * 1024 * 1024);
     const deepPayload = {
       level1: {
@@ -6733,10 +6583,6 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
   it('设备时钟落后会话已知最新行时,新建的 live 行不再被排到该行之前(跨时钟域错位的修复现场)', () => {
     vi.useFakeTimers();
     try {
-      // 会话里已有一条 createdAt 更新的行(可能是刚持久化的用户消息,也可能是更早一次
-      // 已经落定的 live 行),随后设备本地时钟给出的「现在」比它更旧 —— 这正是本 bug 的
-      // 跨时钟域场景(不论具体是设备落后还是设备超前,症状同源:新行的设备戳不保证
-      // ≥ 会话已知最新行,可能被排到它前面,`getMessages` 尾部就不是最新内容)。
       remoteSessionStore.setLatestMessageWindow('s1', [
         messageAt('user-sent', 's1', '2026-01-01T00:10:00.000Z'),
       ]);
@@ -6744,9 +6590,6 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
       pushMakerText('s1', 'live-assistant', 'streaming reply', true);
 
       const rows = remoteSessionStore.getMessages('s1');
-      // 钳制后,新 live 行的 createdAt 被拉到「已知最新行」自身(打平),稳定排序下
-      // 仍落在其后 —— 不再被排到 user-sent 前面(修复前会因为设备戳更早而插到它前面,
-      // 尾部就会显示旧内容而不是刚发生的这条)。
       expect(rows.map((item) => item.clientId)).toEqual(['user-sent', 'live-assistant']);
       expect(rows.find((item) => item.clientId === 'live-assistant')?.createdAt)
         .toBe('2026-01-01T00:10:00.000Z');
@@ -6952,12 +6795,9 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
   it('发送前发起的旧消息窗口迟到时不消费 live 行待重锚身份', () => {
     vi.useFakeTimers();
     try {
-      // 此时发送前的 history 请求已经发出,但本地窗口尚未拿到任何主机时间水位。
       vi.setSystemTime(new Date('2026-01-01T00:10:00.000Z'));
       pushMakerText('s1', 'live-assistant', 'Current reply', true);
 
-      // 这份窗口在发送前已经开始读取,返回时不含本轮 user 行。它可以临时把 live
-      // 行拉回主机时间域,但不能消费待重锚身份；否则后续权威 user push 无法恢复顺序。
       remoteSessionStore.setLatestMessageWindow('s1', [
         messageAt('previous-assistant', 's1', '2026-01-01T00:00:00.000Z'),
       ]);
@@ -7642,8 +7482,6 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
       ]);
       vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
       pushMakerText('s1', 'live-assistant', 'partial ', false);
-      // 非 final 的增量先进 pendingTextDeltaBatches,由防抖定时器统一落定
-      // (见 remoteSessionStore.ts scheduleTextDeltaFlush/flushPendingTextDeltas)。
       vi.runOnlyPendingTimers();
       const firstStamp = remoteSessionStore.getMessages('s1')
         .find((item) => item.clientId === 'live-assistant')?.createdAt;
@@ -7654,8 +7492,6 @@ describe('device-clock live row clamp (applyRemoteTextEvent createdAt, cross-clo
       vi.runOnlyPendingTimers();
       const secondStamp = remoteSessionStore.getMessages('s1')
         .find((item) => item.clientId === 'live-assistant')?.createdAt;
-      // 已存在行的 createdAt 保持不变(见 remoteSessionStore.ts applyRemoteTextEvent
-      // 对应分支的注释),不会因为设备时间继续前进而被重新戳一次。
       expect(secondStamp).toBe(firstStamp);
     } finally {
       vi.useRealTimers();
@@ -7726,7 +7562,6 @@ describe('list message reuse', () => {
     expect(remoteSessionStore.getMessages('s1').map(row => [row.id, row.content])).toEqual([
       ['older', 'hello'], ['prefetched', 'hello'],
     ]);
-    // Only a list-only mirror merges; a loaded window keeps the existing "if empty" rule.
     remoteSessionStore.hydrateMessagesIfEmpty('s1', [at('ignored', '2026-01-01T00:00:00.000Z')]);
     expect(remoteSessionStore.getMessages('s1').map(row => row.id)).toEqual(['older', 'prefetched']);
   });

@@ -84,7 +84,6 @@ describe('source revision snapshot', () => {
     outputs['rev-parse --verify refs/cindy-make/personal-upstream^{commit}'] = remoteMain;
     outputs['merge-base ' + remoteMain + ' ' + personal] = remoteMain;
     await expect(read()).resolves.toMatchObject({ baseCommit: remoteMain });
-    // Verified against the tip; the fallback derivation is not consulted.
     expect(
       vi
         .mocked(runSourceGit)
@@ -93,7 +92,6 @@ describe('source revision snapshot', () => {
   });
 
   it('ignores a recorded upstream that is not the personal tip’s base', async () => {
-    // An interrupted move left "old tip + new base": the wrong base is never used.
     outputs['rev-parse --verify refs/cindy-make/personal-upstream^{commit}'] = remoteMain;
     outputs['merge-base ' + remoteMain + ' ' + personal] = baseline;
     await expect(read()).resolves.toMatchObject({ baseCommit: baseline });

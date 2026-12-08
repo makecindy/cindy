@@ -89,7 +89,6 @@ it.each([
     const pastes = h.request.mock.calls.filter(
       ([m]) => m.op === "clipboardContent" && m.action === "paste",
     ).length;
-    // A completed transfer restores deduplication, including its delayed echoes.
     h.local.version++;
     h.remote.version++;
     await h.engine.tick();
@@ -137,7 +136,6 @@ it.each(["local", "remote"] as const)(
         ([m]) => m.op === "clipboardContent" && m.action === "paste",
       ),
     ).toBe(false);
-    // Another empty version alongside a real copy is still not a conflict.
     h[side].version++;
     const other = side === "local" ? "remote" : "local";
     h[other].version++;
@@ -186,14 +184,14 @@ it.each([
       await h.engine.tick();
       expect(transfers()).toBe(0);
     }
-    h[source].version++; // Explicitly recopy exactly its previous content.
+    h[source].version++;
     await h.engine.tick();
     expect(h[destination].error).toBe("");
     expect(h[destination].json).toBe(h[source].json);
     expect(transfers()).toBe(1);
     await h.engine.tick();
     h[source].version++;
-    h[destination].version++; // Identical rewrites after restoration are deduped.
+    h[destination].version++;
     await h.engine.tick();
     expect(transfers()).toBe(1);
   },
@@ -263,8 +261,7 @@ it.each([
     await h.engine.tick();
     expect(h.trace).not.toHaveBeenCalled();
     expect(h.read).toHaveBeenCalledTimes(reads);
-    expect(h.request).toHaveBeenCalledTimes(requests + 1); // Version only.
-    // The next supported copy still reaches the cleared peer.
+    expect(h.request).toHaveBeenCalledTimes(requests + 1);
     h[other].version++;
     h[other].error = "";
     h[other].json = '{"text":"next copy"}';

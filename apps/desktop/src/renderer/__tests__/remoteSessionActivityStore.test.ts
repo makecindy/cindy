@@ -1,12 +1,3 @@
-/**
- * remoteSessionActivityStore.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖:控制端 device-link 远程会话活动镜像的保留语义(与手机端
- * remoteSessionStore.applySessionActivity 对齐)——
- *   running / needs-interaction 写入;completed / error 未读(attention=true)保留;
- *   已读收尾包删除;设备级清扫与全清。
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -45,7 +36,6 @@ describe('remoteSessionActivityStore', () => {
       interactionKind: 'ask_user_question',
     });
 
-    // 完成未读:保留(右槽绿点)
     applyRemoteSessionActivity('dev-1', {
       sessionId: 's1',
       phase: 'completed',
@@ -57,7 +47,6 @@ describe('remoteSessionActivityStore', () => {
       attention: true,
     });
 
-    // 出错未读:保留(右槽红点)
     applyRemoteSessionActivity('dev-1', {
       sessionId: 's1',
       phase: 'error',
@@ -69,7 +58,6 @@ describe('remoteSessionActivityStore', () => {
       attention: true,
     });
 
-    // 已读收尾包(attention=false 终态)→ 删除,行回落时间
     applyRemoteSessionActivity('dev-1', {
       sessionId: 's1',
       phase: 'completed',

@@ -1,25 +1,3 @@
-/**
- * cindy_schedulerMcpServer smoke test.
- *
- * 用 MCP SDK 真实 Client + InMemoryTransport pair（@modelcontextprotocol/sdk
- * 提供的 in-process transport）连真 `createSchedulerMcpServer`，端到端验证：
- *
- *   - list_tools 入口：无参数 → 返回 categories；传 category='scheduler' → 11 个 tool
- *   - call_tool 入口：透传到 SchedulerToolRegistry；正确分发 handler
- *   - 真 Scheduler（InMemoryStorage + mock runner）的 create / list / get /
- *     run_now / list_runs 行为透传给 MCP 调用方时形态正确
- *   - MCP 错误码翻译契约：
- *       * UNKNOWN_TOOL — 调不存在的 tool
- *       * INVALID_ARGS — zod schema 校验失败（带 schema 自纠 payload）
- *       * NOT_FOUND    — Scheduler 抛 'schedule {id} not found'
- *       * SCHEDULER_NOT_READY — getScheduler() 抛 'scheduler not started'
- *
- * 不 cover 的边界（仍需在 desktop 端到端验证）：
- *   - cc / codex agent 把 cindy_scheduler provider 拼进 mcpServers config 的 spawn 链
- *   - 真 LLM 模型在对话里能 discovery 并调用这些 tool
- *   - GUI 列表 onEvent 推送实时刷新
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -46,8 +24,6 @@ import { registerScheduleUpdateTool } from '../scheduler/update.js';
 import { registerScheduleSetPreRunHookTool } from '../scheduler/setPreRunHook.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { HostToolRuntime } from '../host-tool-runtime.js';
-
-// ── In-memory ScheduleStorage / Runner / Clock (same shape as Phase 1 tests) ──
 
 class InMemoryStorage implements ScheduleStorage {
   schedules = new Map<string, Schedule>();
@@ -115,7 +91,6 @@ class InMemoryStorage implements ScheduleStorage {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
       (r.status === 'running' || r.status === 'interrupted'));
   }
-  // 与真实现相同的 CAS 语义:active 且 nextFireAt 精确匹配才认领(置空),否则 null。
   async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
     if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
@@ -125,7 +100,7 @@ class InMemoryStorage implements ScheduleStorage {
 }
 
 class FakeClock {
-  current = Date.UTC(2026, 0, 1, 0, 0, 30); // 2026-01-01 00:00:30 UTC
+  current = Date.UTC(2026, 0, 1, 0, 0, 30);
   now(): number {
     return this.current;
   }
@@ -153,8 +128,6 @@ const baseCreate: CreateScheduleInput = {
   notify: { desktop: true, feishu: false },
 };
 
-// ── Test harness: real MCP server + real Client over in-memory transport ────
-
 interface Harness {
   client: Client;
   hostTools: HostToolRuntime;
@@ -169,6 +142,8 @@ async function makeHarness(opts?: {
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
   listModels?: SchedulerMcpDeps['listModels'];
+  captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
+  resolveCallerCompanionBotId?: SchedulerMcpDeps['resolveCallerCompanionBotId'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -178,16 +153,16 @@ async function makeHarness(opts?: {
     runner: noopRunner,
     clock,
     generateId: makeIdGen(),
-    tickIntervalMs: 60_000_000, // effectively disabled
+    tickIntervalMs: 60_000_000,
   });
-  // Don't start() — tests don't need the tick loop, and `start()` would try
-  // to compute nextFireAt for any pre-existing actives (none here).
 
   const server = createSchedulerMcpServer({
     getSessionProject: opts?.getSessionProject,
     provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
     listModels: opts?.listModels,
+    captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
+    resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -216,7 +191,6 @@ async function makeHarness(opts?: {
   };
 }
 
-// Helpers to extract the JSON envelope our handlers wrap responses with.
 type ToolResultEnvelope =
   | { ok: true; data: unknown }
   | { ok: false; code: string; message: string };
@@ -233,8 +207,6 @@ function parseToolResult(result: { content: unknown[]; isError?: boolean }): {
   };
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 describe('cindy_scheduler MCP server (in-process smoke)', () => {
   let h: Harness;
 
@@ -242,9 +214,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     h = await makeHarness();
   });
 
-  // Unit, parity #18: the plugin entry must manage the real Scheduler without a
-  // Session. Existing MCP tests cover task calls, not the in-process plugin caller.
-  // Minimal input: explicit schedule fields and a plugin context with no sessionId.
   it('manages a schedule through the shared Host handlers without a current task', async () => {
     await h.cleanup();
     h = await makeHarness({ context: { agentKind: 'codex', workingDir: '', hostCaller: {
@@ -275,8 +244,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Unit integration: account management must be discoverable and reachable through
-  // the public MCP dispatcher, including an endpoint belonging to an offline device.
   it('discovers account Webhook management and dispatches validated list/release/restore calls', async () => {
     await h.cleanup();
     const service = { list: vi.fn(async () => ({ used: 1, limit: 10, endpoints: [{ id: 'whk_old', deviceId: 'offline' }] })),
@@ -297,8 +264,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Integration: schema parsing used to strip the Agent location. Follow the real
-  // MCP dispatcher through create/update and verify the saved route and null clear.
   it('persists shared model selections and clears their location through MCP', async () => {
     try {
       const route = { modelAgentKind: 'codex', modelAgentDeviceId: 'shared:owner',
@@ -325,12 +290,9 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       categories: { name: string; tool_count: number; description: string }[];
     };
     expect(payload.ok).toBe(true);
-    // 类目概览要在第一步就写明用途与作用范围(本机 / 可跨电脑)。
     expect(payload.categories).toEqual([
       { name: 'scheduler', tool_count: 11, description: expect.stringMatching(/各自的电脑.*schedule_create.*只在本机/) },
     ]);
-    // Agent/user parity: the first discovery result must expose remote trigger
-    // configuration while keeping secret/URL operations out of Agent tools.
     expect(payload.categories[0].description).toMatch(/Webhook[^。；]*触发配置[^。；]*可指定电脑/);
     expect(payload.categories[0].description).toMatch(/密钥.*更换地址.*用户.*详情/);
     await h.cleanup();
@@ -346,7 +308,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Unit: schema lookup is read-only even for destructive scheduler operations.
   it.each(['schedule_create', 'schedule_update'])('describes %s including manual without changing a schedule', async (name) => {
     try {
       const result = await h.client.callTool({ name: 'list_tools', arguments: { name } });
@@ -419,7 +380,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
   });
 
   it('call_tool(schedule_create) creates a schedule and call_tool(schedule_list) returns it (same payload as scheduler.list)', async () => {
-    // schedule_create
     const created = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_create', args: baseCreate as unknown as Record<string, unknown> },
@@ -437,7 +397,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(createdData.notify).toEqual({ desktop: true, feishu: false });
     expect(typeof createdData.nextFireAt).toBe('number');
 
-    // schedule_list — verify the same payload shape as scheduler.list().
     const listed = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_list', args: {} },
@@ -450,7 +409,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(fromMcp).toHaveLength(1);
     expect(fromMcp[0]).toEqual(createdData);
 
-    // schedule_list(compact: true, targetSessionId) omits bulky prompt while preserving key fields.
     const compactRes = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -479,7 +437,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
-  // Unit: follow-up tasks run in a sibling checkout; keep the host-attested project across scheduler storage.
   it('saves the creating task project independently of the requested checkout', async () => {
     await h.cleanup();
     const getSessionProject = vi.fn(async () => ({ projectDir: '/projects/app', remoteHostId: null }));
@@ -516,9 +473,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
-  // #10791, unit: the real MCP gateway used to reject manual before reaching
-  // Scheduler. Cover persisted trigger state and nextFireAt for both execution
-  // modes; the existing create/update tests only exercise timed schedules.
   it.each([
     { executionMode: 'agent' as const, intervalMs: undefined },
     { executionMode: 'script' as const, intervalMs: 600_000 },
@@ -572,8 +526,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     );
     try {
       const input = { ...baseCreate, recurring: false, webhookTrigger: { events: ['issues.opened'] } };
-      // Preserve the existing engine rejection (currently classified INTERNAL);
-      // the important boundary is no write, with the specific recurring reason.
       const rejection = { ok: false, code: 'INTERNAL', message: 'webhook trigger requires a recurring schedule' };
       expect((await call('schedule_create', { ...input, manual: false })).envelope)
         .toMatchObject(rejection);
@@ -653,7 +605,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
   });
 
   it('call_tool(schedule_create) with intervalMs rejects invalid cronExpr (INVALID_PARAMS)', async () => {
-    // intervalMs 模式下引擎不解析 cronExpr,工具层必须补回校验,否则非法 cron 静默落库。
     const created = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -726,7 +677,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
   });
 
   it('call_tool(schedule_run_now) returns runId, does not change nextFireAt, and list_runs sees the run', async () => {
-    // arrange: create
     const created = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_create', args: baseCreate as unknown as Record<string, unknown> },
@@ -736,7 +686,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     ).envelope as { ok: true; data: Schedule }).data;
     const before = createdData.nextFireAt;
 
-    // act: run_now
     const runResult = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_run_now', args: { id: createdData.id } },
@@ -747,11 +696,9 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(typeof runEnv.data.runId).toBe('string');
     expect(runEnv.data.runId).toBeTruthy();
 
-    // assert: nextFireAt unchanged
     const after = await h.scheduler.get(createdData.id);
     expect(after?.nextFireAt).toBe(before);
 
-    // assert: list_runs sees a success run
     const runs = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_list_runs', args: { scheduleId: createdData.id } },
@@ -785,8 +732,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
-  // Unit, #15688: exercise repeated name-only calls through the actual MCP
-  // envelope. The existing validation test only covers explicit arguments.
   it('explains omitted args once per session and preserves no-argument reads', async () => {
     let sessionId = 'synthetic-A';
     const other = await makeHarness({ context: {
@@ -838,7 +783,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
   it('call_tool(schedule_create, missing required field) returns INVALID_ARGS with schema', async () => {
     const result = await h.client.callTool({
       name: 'call_tool',
-      arguments: { name: 'schedule_create', args: { name: 'x' } /* missing prompt/cron/etc */ },
+      arguments: { name: 'schedule_create', args: { name: 'x' } },
     });
     const first = (result.content as Array<{ type: string; text: string }>)[0];
     const payload = JSON.parse(first.text) as {
@@ -867,14 +812,11 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
   });
 
   it('call_tool(schedule_get, non-existent id) returns ok:true data:null (Scheduler.get is null-safe)', async () => {
-    // schedule_get returns null when not found per Scheduler API; we透传 null.
-    // (compare: schedule_run_now / schedule_pause / etc throw 'not found'.)
     const result = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_get', args: { id: 'does-not-exist' } },
     });
     const env = parseToolResult(result as { content: unknown[]; isError?: boolean }).envelope;
-    // 本机读取自带范围：data:null 只说明本机没有。
     expect(env).toEqual({ ok: true, data: null, scope: 'local' });
     await h.cleanup();
   });
@@ -902,8 +844,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(env.message).toMatch(/not found/i);
     await h.cleanup();
   });
-
-  // ── script 模式(仅运行脚本,executionMode='script')────────────────────────
 
   const scriptCreate = {
     name: 'script-task',
@@ -938,9 +878,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
-  // Unit / #10840 parity: the real MCP create/update schemas must accept the
-  // same grants as the UI. Existing script cases only used the older grants;
-  // settings.read + usage.read previously failed before reaching Scheduler.
   it.each(['schedule_create', 'schedule_update'] as const)('%s persists the shared host-read capabilities', async tool => {
     try {
       const scriptConfig = { command: 'node read.mjs', capabilities: ['settings.read', 'usage.read'] };
@@ -1010,7 +947,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       created as { content: unknown[]; isError?: boolean },
     ).envelope as { ok: true; data: Schedule }).data;
 
-    // agent → script(patch 同时带 scriptConfig)
     const toScript = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -1027,7 +963,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect((scriptEnv.data as Schedule).executionMode).toBe('script');
     expect((scriptEnv.data as Schedule).scriptConfig?.command).toBe('node run.mjs');
 
-    // script 状态下清空 scriptConfig(不切回 agent)→ 引擎合并态校验拦下
     const badClear = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -1040,7 +975,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     if (badEnv.ok) throw new Error('unreachable');
     expect(badEnv.message).toMatch(/script execution/i);
 
-    // script → agent(同时清 scriptConfig)
     const toAgent = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -1056,8 +990,42 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
+  it('unbinds a plugin schedule following its target and dispatches a fresh default route', async () => {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+      const { envelope } = parseToolResult(result as { content: unknown[] });
+      if (!envelope.ok) throw new Error(envelope.message);
+      return envelope.data as Schedule;
+    };
+    const fire = vi.spyOn(noopRunner, 'fire');
+    try {
+      const { id } = await call('schedule_create', {
+        ...baseCreate, manual: true, name: '解绑边界验证', prompt: '回复 OK', agentKind: 'acp',
+        modelAgentKind: 'acp', providerId: 'acp-plugin:_ns__local__e2e-engine-fixture:e2e-ready', model: 'e2e-fast',
+      });
+      await call('schedule_update', { id, targetSessionId: 'buddy' });
+      const bound = await call('schedule_get', { id });
+      expect(bound.targetSessionId).toBe('buddy');
+      expect(bound.modelAgentKind).toBeUndefined();
+      await call('schedule_update', { id, targetSessionId: null });
+      const fresh = await call('schedule_get', { id });
+      expect(fresh.agentKind).toBe('claude-code');
+      for (const key of ['targetSessionId', 'modelAgentKind', 'model', 'providerId'] as const) {
+        expect(fresh[key]).toBeUndefined();
+      }
+      await call('schedule_run_now', { id });
+      expect(fire).toHaveBeenCalledOnce();
+      expect(fire.mock.calls[0][0]).toMatchObject({
+        id, agentKind: 'claude-code', targetSessionId: undefined, modelAgentKind: undefined,
+        model: undefined, providerId: undefined,
+      });
+    } finally {
+      fire.mockRestore();
+      await h.cleanup();
+    }
+  });
+
   it('call_tool(schedule_update, targetSessionId=null) preserves a binding when switching to script, and explicitly unbinds with null', async () => {
-    // Omitted target preserves the lifecycle owner; explicit null clears it.
     const created = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -1070,7 +1038,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect((createdEnv.data as Schedule).targetSessionId).toBe('sess-bound-1');
     const id = (createdEnv.data as Schedule).id;
 
-    // 切到 script 保留生命周期绑定；只有显式 null 才解绑。
     const stillBound = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -1085,7 +1052,6 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     const stillBoundEnv = parseToolResult(stillBound as { content: unknown[]; isError?: boolean }).envelope;
     expect(stillBoundEnv).toMatchObject({ ok: true, data: { executionMode: 'script', targetSessionId: 'sess-bound-1' } });
 
-    // targetSessionId: null 解绑 + 切 script,一个 patch 完成
     const unboundToScript = await h.client.callTool({
       name: 'call_tool',
       arguments: {
@@ -1123,11 +1089,6 @@ describe('cindy_scheduler MCP server — SCHEDULER_NOT_READY', () => {
   });
 });
 
-// ── schedule_silence_current_run: 按 session 自动定位 runId 的分支逻辑 ──────────
-//
-// 直接在 SchedulerToolRegistry 上注册该工具(fake scheduler + 可配 getSessionContext),
-// 调 registry.call 验证四条分支,无需起 MCP transport / 真 fire。
-
 describe('schedule_silence_current_run — runId resolution branches', () => {
   interface FakeScheduler {
     resolveInflightRunForSession: (sessionId: string) => string | undefined;
@@ -1161,7 +1122,6 @@ describe('schedule_silence_current_run — runId resolution branches', () => {
     };
     registerScheduleSilenceCurrentRunTool(
       registry,
-      // deps：只需 getScheduler 返回 fake
       { getScheduler: () => fake as never },
       () => sessionCtx,
     );
@@ -1182,7 +1142,6 @@ describe('schedule_silence_current_run — runId resolution branches', () => {
       sessionId: 'sess-1',
       inflightRunForSession: 'run-owned',
     });
-    // 即便 agent 错传了别的 runId,也只命中按 session 解析出的本轮 run
     const env = await callSilence(registry, { runId: 'run-someone-else' });
     expect(env.ok).toBe(true);
     expect(env.data).toMatchObject({ silenced: true, runId: 'run-owned' });
@@ -1197,7 +1156,7 @@ describe('schedule_silence_current_run — runId resolution branches', () => {
     const env = await callSilence(registry, { runId: 'run-x' });
     expect(env.ok).toBe(false);
     expect(env.code).toBe('NOT_FOUND');
-    expect(fake.silencedArg).toBeUndefined(); // 未尝试静默任何 run
+    expect(fake.silencedArg).toBeUndefined();
   });
 
   it('session map 丢失 + host-owned runId 存在 → 静默权威 run', async () => {
@@ -1464,14 +1423,12 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
         }),
       );
 
-      // 1. 传 expectedRunId: A(已过期) → NOT_FOUND，B 保持静默，无 notified 事件
       const strictExpired = await callNotify(registry, { expectedRunId: 'run-A-expired' });
       expect(strictExpired.ok).toBe(false);
       expect(strictExpired.code).toBe('NOT_FOUND');
       expect(scheduler.isRunSilenced(runBId)).toBe(true);
       expect(events).toEqual([]);
 
-      // 2. 严格模式匹配活跃轮次 B → 首次解除 B 静默并发出 1 次 notified 事件
       vendorRunId = runBId;
       const strictOk = await callNotify(registry, { expectedRunId: runBId });
       expect(strictOk.ok).toBe(true);
@@ -1479,13 +1436,11 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
       expect(scheduler.isRunSilenced(runBId)).toBe(false);
       expect(events).toEqual([{ type: 'notified', runId: runBId }]);
 
-      // 3. 同一活跃轮次 B 重复调用 expectedRunId: B → 返回同一成功回执，不重复发 notified 事件
       const repeat = await callNotify(registry, { expectedRunId: runBId });
       expect(repeat.ok).toBe(true);
       expect(repeat.data).toMatchObject({ notified: true, runId: runBId });
       expect(events).toEqual([{ type: 'notified', runId: runBId }]);
 
-      // 4. 不传 expectedRunId 时，即使宿主仍指向过期 A 也能保持原有回退到 B
       vendorRunId = 'run-A-expired';
       const fallback = await callNotify(registry, {});
       expect(fallback.ok).toBe(true);
@@ -1500,8 +1455,6 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     }
   });
 });
-
-// ── schedule_create / schedule_update: Webhook 触发需要 Cindy 账号 ───────────────
 
 describe('Webhook 触发需要可用的接收方', () => {
   const baseArgs = {
@@ -1539,7 +1492,6 @@ describe('Webhook 触发需要可用的接收方', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  // 规则：docs/product-rules/plugin-event-triggers.md。插件事件只在本机交接，不需要账号或接收服务。
   it('插件事件来源在未登录时也能开启，并原样交给引擎', async () => {
     const source = { preset: 'plugin', sources: [{ plugin: 'public/chat', events: ['message.received'],
       filters: [{ field: 'fromSelf', operator: 'not-equals', value: 'true' }] }] };
@@ -1557,7 +1509,6 @@ describe('Webhook 触发需要可用的接收方', () => {
     expect((await callCreate('signed-out', {})).env.ok).toBe(true);
   });
 
-  // 规则：docs/product-rules/schedule-webhook-trigger.md。Agent 能选发送方，但密钥不经过模型。
   it('发送方交给引擎校验；参数里夹带密钥会被拒绝', async () => {
     const source = { preset: 'stripe', signed: false };
     const { create, env } = await callCreate('cloud', { webhookTrigger: { source } });
@@ -1570,10 +1521,8 @@ describe('Webhook 触发需要可用的接收方', () => {
   });
 });
 
-// ── schedule_create: bindToCurrentSession 按 ctx 自动绑定 targetSessionId ───────
-
 describe('schedule_create — bindToCurrentSession', () => {
-  function setup(sessionId?: string) {
+  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
     const created: { input?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       create: (input: { targetSessionId?: string }) => {
@@ -1589,7 +1538,7 @@ describe('schedule_create — bindToCurrentSession', () => {
     };
     registerScheduleCreateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never },
+      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
       () => sessionCtx,
     );
     return { created, registry };
@@ -1617,10 +1566,21 @@ describe('schedule_create — bindToCurrentSession', () => {
     const { created, registry } = setup('sess-current');
     const env = await callCreate(registry, {
       bindToCurrentSession: true,
-      targetSessionId: 'sess-WRONG-stale', // 模拟 agent 复用了过期 id
+      targetSessionId: 'sess-WRONG-stale',
     });
     expect(env.ok).toBe(true);
     expect(created.input?.targetSessionId).toBe('sess-current');
+  });
+
+  it('requires host provenance admission for the current task without stamping another task', async () => {
+    const gate = vi.fn(async () => { throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'); });
+    const { created, registry } = setup('sess-current', gate);
+    expect((await callCreate(registry, { bindToCurrentSession: true })).ok).toBe(false);
+    expect(created.input).toBeUndefined();
+    expect(gate).toHaveBeenCalledWith('sess-current', expect.any(Function));
+    gate.mockClear();
+    expect((await callCreate(registry, { targetSessionId: 'another-task' })).ok).toBe(true);
+    expect(gate).not.toHaveBeenCalled();
   });
 
   it('bindToCurrentSession=true + 无 ctx sessionId → INVALID_PARAMS,不创建', async () => {
@@ -1649,8 +1609,6 @@ describe('schedule_create — bindToCurrentSession', () => {
   });
 });
 
-// ── schedule_update: intervalMs / preRunHook.timeoutMs 的真 partial 边界翻译 ─────
-
 describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
   function setup(existing: Partial<Schedule> = {}) {
     const updated: { id?: string; patch?: Record<string, unknown> } = {};
@@ -1668,7 +1626,6 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
     const registry = new SchedulerToolRegistry();
     registerScheduleUpdateTool(registry, {
       getScheduler: () => fakeScheduler as never,
-      // 身份 stabilizer:hook 用例只验证 timeoutMs 的 partial 语义,不测路径固化
       hookScript: { stabilizeCommand: async ({ command }: { command: string }) => command },
     } as never);
     return { updated, registry };
@@ -1695,8 +1652,6 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
   });
 
   it('model / providerId / effort / workingDir: null → 带 key 的 undefined(显式清空路由)', async () => {
-    // 此前四个字段 schema 只收 string,agent 想把伙伴接管期钉上的 Codex 路由清掉
-    // 只能拿到 INVALID_ARGS,陈旧 model 永远摘不下来。
     const { updated, registry } = setup({
       agentKind: 'codex',
       model: 'gpt-6-astra',
@@ -1720,7 +1675,6 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
   });
 
   it('workingDir: null 且任务仍开 useWorktree → 拒绝;同时关 useWorktree → 清目录并回到 dialogue', async () => {
-    // worktree 需要 workingDir 作为基仓,只清目录会留下一条每次 fire 都失败的任务(codex review)
     const { updated, registry } = setup({ workingDir: '/repo', useWorktree: true });
     const rejected = await callUpdate(registry, { workingDir: null });
     expect(rejected.ok).toBe(false);
@@ -1733,7 +1687,6 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
     expect(updated.patch?.useWorktree).toBe(false);
     expect(updated.patch?.workspaceKind).toBe('dialogue');
 
-    // 任务本来没开 worktree → 直接清
     const plain = setup({ workingDir: '/repo', useWorktree: false });
     const env = await callUpdate(plain.registry, { workingDir: null });
     expect(env.ok).toBe(true);
@@ -1772,8 +1725,6 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
   });
 
   it('interval 任务只 patch cronExpr 也校验表达式,无效 cron 不被静默写入', async () => {
-    // 真 partial 保留原 interval → 引擎按 now + intervalMs 重排、不解析 cron;
-    // 工具层必须无条件校验显式提供的 cronExpr,否则坏表达式潜伏到切回 cron 才爆。
     const { updated, registry } = setup({ intervalMs: 600_000 });
     const env = await callUpdate(registry, { cronExpr: 'not-a-cron' });
     expect(env.ok).toBe(false);
@@ -1784,8 +1735,6 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
   });
 
   it('preRunHook.timeoutMs 带 key 的 undefined → 视作缺省沿用现有超时,不是清除', async () => {
-    // JSON 表达不出这个形态,但进程内调用能;只有 null 才是清除
-    // (copilot review 指出带 key undefined 曾漏进清空分支)。
     const { updated, registry } = setup({
       preRunHook: { command: 'node /abs/old.mjs', timeoutMs: 180_000 },
     });
@@ -1797,10 +1746,8 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
   });
 });
 
-// ── schedule_update: bindToCurrentSession 同 create 语义 ────────────────────────
-
 describe('schedule_update — bindToCurrentSession', () => {
-  function setup(sessionId?: string) {
+  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
     const updated: { id?: string; patch?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       update: (id: string, patch: { targetSessionId?: string }) => {
@@ -1821,7 +1768,7 @@ describe('schedule_update — bindToCurrentSession', () => {
     };
     registerScheduleUpdateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never },
+      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
       () => sessionCtx,
     );
     return { updated, registry };
@@ -1836,7 +1783,7 @@ describe('schedule_update — bindToCurrentSession', () => {
     const { updated, registry } = setup('sess-current');
     const env = await callUpdate(registry, {
       bindToCurrentSession: true,
-      targetSessionId: '6fb7-stale', // 复刻用户场景:传了过期 id
+      targetSessionId: '6fb7-stale',
     });
     expect(env.ok).toBe(true);
     expect(updated.id).toBe('sch-1');
@@ -1849,6 +1796,14 @@ describe('schedule_update — bindToCurrentSession', () => {
     expect(env.ok).toBe(false);
     expect(env.code).toBe('INVALID_PARAMS');
     expect(updated.patch).toBeUndefined();
+  });
+
+  it('leaves the schedule unchanged when host provenance admission fails', async () => {
+    const gate = vi.fn(async () => { throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'); });
+    const { updated, registry } = setup('sess-current', gate);
+    expect((await callUpdate(registry, { bindToCurrentSession: true })).ok).toBe(false);
+    expect(updated.patch).toBeUndefined();
+    expect(gate).toHaveBeenCalledWith('sess-current', expect.any(Function));
   });
 });
 
@@ -1954,8 +1909,6 @@ describe('schedule_update — pre-run hook 路径稳定化', () => {
   });
 });
 
-// ── 网关 strict:未知字段必须报错,不能静默丢弃 ────────────────────────────────
-
 describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
   it('传未知字段 → INVALID_ARGS(而非 ok:true 静默忽略)', async () => {
     const registry = new SchedulerToolRegistry();
@@ -1964,10 +1917,9 @@ describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
       { getScheduler: () => ({ update: () => ({ id: 'x' }) }) as never },
       () => ({ agentKind: 'claude-code', workingDir: '/x', sessionId: 's' }),
     );
-    // 拼错 / 不支持的字段:旧行为会被剥掉并 ok:true,strict 后必须报错
     const res = await registry.call('schedule_update', {
       id: 'sch-1',
-      bindToCurrentSesion: true, // 故意拼错(少一个 s)
+      bindToCurrentSesion: true,
     });
     const env = JSON.parse((res.content[0] as { text: string }).text) as {
       ok: boolean;
@@ -1977,13 +1929,6 @@ describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
     expect(env.errorCode).toBe('INVALID_ARGS');
   });
 });
-
-// ── schedule_delete / schedule_pause: caller-ownership 豁免透传 ────────────────
-//
-// agent 在任务 run 内 delete/pause 自己所属的 schedule 时,MCP 层应把按调用方
-// session 解析出的 in-flight runId 作为 exemptRunId 传给 engine(否则 engine 会
-// abort 发起方自己这轮 run —— 自杀式竞态,真实事故:PR 心跳 merge 后删除自己)。
-// fake scheduler 记录收到的 opts,验证四条分支的透传形态。
 
 describe('schedule_delete / schedule_pause — caller-run exemption passthrough', () => {
   interface CapturedCall {
@@ -2077,8 +2022,6 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
     expect(captured.pause).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-owned' } });
   });
 
-  // 回归(飞书/GitHub 跟进卡收尾自杀):插件经 host.call 代调 schedule_delete / schedule_pause
-  // 时 sessionId 恒为 undefined,须按宿主验身的在途插件工具调用 session 反查豁免 run。
   it.each(['schedule_delete', 'schedule_pause'] as const)(
     '%s:插件调用 + 单条在途工具调用 session 有 in-flight run → 透传 exemptRunId',
     async (tool) => {
@@ -2119,11 +2062,6 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
     expect(captured.delete).toEqual({ id: 'sch-1', opts: undefined });
   });
 });
-
-// ── schedule_set_pre_run_hook: 前置检查脚本统一安装通道 ─────────────────────────
-//
-// fake scheduler + fake hookScript service,验证:上下文继承(scheduleId → 目录/
-// 名称/现有命令)、挂载、缺参校验、host 未注入服务时不注册。
 
 describe('schedule_set_pre_run_hook — 统一安装通道', () => {
   interface InstallCall {
@@ -2253,11 +2191,6 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     expect((data.test as Record<string, unknown>).decision).toBe('skip');
   });
 
-  // PR #6832: the real tool must select the local utility route for remote bound
-  // tasks. Existing tests only inherited cwd, without remote-only model/provider.
-  // Minimal input: targetSessionId + remote provider, no schedule.agentDeviceId.
-  // Tier: unit; fake installer captures its public route and attachment result.
-  // Windows standalone: 0.85s for the file's 70 tests.
   it.each([true, false])('uses the bound task location for hook generation (remote=%s)', async (remote) => {
     const { registry, installCalls, updates } = setup({
       scheduleRow: { id: 'sch-1', targetSessionId: 'bound', providerId: 'selected-provider',
@@ -2351,12 +2284,6 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
   });
 });
 
-// 测试价值：
-// - 防退化点：同一会话绑定多条不同 PR 调度易造成队列串行阻塞。
-// - 触发条件：schedule_create 与 schedule_update 在本机及远端同会话已有不同 PR 调度时触发 multiPrSessionWarning，非 PR 调度或无冲突时保持原回包结构且不额外发远端 list RPC。
-// - 生产入口与可观察结果：真实 registerScheduleCreateTool / registerScheduleUpdateTool + 内存 SchedulerToolRegistry。
-// - 依赖策略：纯内存 fake scheduler 与 fake remote，无网络、无真实时钟等待。
-// - 对应规则或根因：单会话多 PR 绑定非破坏性告警。
 describe('multi-PR single-session advisory', () => {
   it('attaches non-breaking multiPrSessionWarning on schedule_create/update when another active PR schedule shares targetSessionId', async () => {
     const existing: Schedule[] = [
@@ -2425,7 +2352,6 @@ describe('multi-PR single-session advisory', () => {
       return JSON.parse((res.content[0] as { text: string }).text);
     };
 
-    // Different PR URL on same targetSessionId -> returns warning without blocking creation.
     const warned = await callTool('schedule_create', {
       name: 'PR #102',
       prompt: 'follow 102',
@@ -2443,7 +2369,6 @@ describe('multi-PR single-session advisory', () => {
       siblingSchedules: [{ id: 'sch-existing', name: 'PR #101', prUrls: ['https://github.com/makecindy/cindy/pull/101'] }],
     });
 
-    // Separate session -> no warning attached (exact backward-compatible shape).
     const clean = await callTool('schedule_create', {
       name: 'PR #103',
       prompt: 'follow 103',
@@ -2458,7 +2383,6 @@ describe('multi-PR single-session advisory', () => {
     expect(clean.ok).toBe(true);
     expect(clean.data.multiPrSessionWarning).toBeUndefined();
 
-    // Repointing an existing PR #202 schedule onto sess-shared via schedule_update also warns.
     const updatedWarn = await callTool('schedule_update', {
       id: 'sch-202',
       targetSessionId: 'sess-shared',
@@ -2542,7 +2466,6 @@ describe('multi-PR single-session advisory', () => {
       return JSON.parse((res.content[0] as { text: string }).text);
     };
 
-    // Remote create targeting same session with a different PR -> warns with qualified session id.
     const remoteCreateWarn = await callTool('schedule_create', {
       device: 'mac-b',
       name: 'PR #302',
@@ -2562,7 +2485,6 @@ describe('multi-PR single-session advisory', () => {
       siblingSchedules: [{ id: 'remote-pr-1', name: 'PR #301', prUrls: ['https://github.com/makecindy/cindy/pull/301'] }],
     });
 
-    // Remote update repointing PR #303 onto same session -> warns.
     const remoteUpdateWarn = await callTool('schedule_update', {
       device: 'mac-b',
       id: 'remote-pr-3',
@@ -2571,7 +2493,6 @@ describe('multi-PR single-session advisory', () => {
     expect(remoteUpdateWarn.ok).toBe(true);
     expect(remoteUpdateWarn.data.multiPrSessionWarning?.siblingSchedules[0]?.id).toBe('remote-pr-1');
 
-    // Non-PR remote create does not trigger an extra remote list RPC.
     remoteInvokes.length = 0;
     const nonPr = await callTool('schedule_create', {
       device: 'mac-b',
@@ -2588,7 +2509,6 @@ describe('multi-PR single-session advisory', () => {
     expect(nonPr.data.multiPrSessionWarning).toBeUndefined();
     expect(remoteInvokes.map((c) => c.op)).toEqual(['create']);
 
-    // Best-effort remote list failure must not fail the already-succeeded write.
     listShouldFail = true;
     const listFailed = await callTool('schedule_create', {
       device: 'mac-b',
@@ -2607,9 +2527,6 @@ describe('multi-PR single-session advisory', () => {
   });
 });
 
-// 依据：绑定任务因目标会话长时忙碌连续顺延时，schedule_get 需暴露运行期 deferral 状态供 Agent 与插件诊断；
-// 既有 schedule_get 用例只覆盖静态字段与 webhookStatus；
-// 最小失败输入：getRuntimeSnapshot() 返回含当前 id 的 deferredSchedules 时附带 deferral，未顺延时省略。tier: unit。
 describe('schedule_get deferral visibility', () => {
   it('includes live deferral metadata when the schedule is consecutively deferred and omits it otherwise', async () => {
     const h = await makeHarness();
@@ -2667,9 +2584,6 @@ describe('schedule_get deferral visibility', () => {
   });
 });
 
-// 依据：schedule_create({ dedicatedSession }) 原子新建专属会话并绑定调度，消除插件/多 PR 场景依赖 Agent 读 todo 调 send_to_session 的脆弱链路；
-// 既有覆盖缺口：此前无 dedicatedSession 参数、来源会话防越权校验、缺失回调返回 UNSUPPORTED_CAPABILITY、以及 create 失败自动回滚的验证；
-// 最小失败输入：1) 插件传 sourceSessionId 原子建任务绑定并调用 commit；2) Agent 传其他 sourceSessionId 拒掉；3) scheduler.create 抛错时调用 rollback 且不调用 commit；4) 未注入 provisionDedicatedSession 返回 UNSUPPORTED_CAPABILITY；5) 与 targetSessionId / bindToCurrentSession / persistentSession / script 互斥。tier: unit。
 describe('schedule_create dedicatedSession atomic provisioning', () => {
   it('provisions a dedicated session for a plugin caller, binds targetSessionId, strips workingDir, and commits', async () => {
     const commit = vi.fn();
@@ -2724,8 +2638,6 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     }
   });
 
-  // 回归依据：schedule_create({ dedicatedSession, modelGroup }) 此前未把 modelGroup 及兜底路由上下文交给
-  // provisionDedicatedSession，导致新建的独立任务既不走模型路由也不绑定 modelGroup。tier: unit。
   it('forwards modelGroup and fallback modelRoute context to provisionDedicatedSession', async () => {
     const commit = vi.fn();
     const provisionDedicatedSession = vi.fn().mockResolvedValue({
@@ -2911,7 +2823,6 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     }
   });
 
-  // 2026-12-02 回归：schedule_list_models 必须把 customRoutes 与 selectionGuidance 排在普通具体模型之前，并单独返回 mergedProviderRoutes。
   it('surfaces customRoutes before concrete models in schedule_list_models', async () => {
     const h = await makeHarness({
       listModels: async () => ({
@@ -2963,9 +2874,6 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     }
   });
 
-  // 依据：Zod v4 标了 sideEffects:false，Vite/Rollup 打包可能裁掉顶层 config(en())，导致所有 strictObject 未知字段报错退化为 "Invalid input"；
-  // 既有覆盖缺口：此前单测运行在未打包 Node 环境，localeError 恒存在，未验证 localeError 缺失时工具注册表是否自愈；
-  // 最小失败输入：清空 z.config().localeError 后调用 schedule_list 传入未知字段 unknownField → 返回的 validation_errors[0].message 仍包含 Unrecognized key 与 unknownField。tier: unit。
   it('restores Zod default English locale when globalConfig.localeError was stripped by a bundler', async () => {
     const h = await makeHarness();
     const prevLocaleError = z.config().localeError;
@@ -2990,4 +2898,122 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       await h.cleanup();
     }
   });
+
+  it('defaults companion schedule_create groupDelivery to caller bot, authorizes owner plan, and clears on update', async () => {
+    const grant = vi.fn(async () => undefined);
+    const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
+    const groupUuid = '20000000-0000-4000-8000-000000000100';
+    const h = await makeHarness({
+      context: { sessionId: 'companion-dm-1' },
+      captureCindyGroupDeliveryOwner,
+      resolveCallerCompanionBotId: async () => 'bot-helper-1',
+    });
+    try {
+      const createdRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            ...baseCreate,
+            name: 'Release Announcement',
+            prompt: 'Post release notes',
+            groupDelivery: {
+              groupId: groupUuid,
+              groupName: 'Release Group',
+            },
+          },
+        },
+      });
+      const created = parseToolResult(createdRes as { content: unknown[]; isError?: boolean });
+      expect(created.isError).toBe(false);
+      expect(created.envelope).toMatchObject({
+        ok: true,
+        data: {
+          groupDelivery: {
+            groupId: groupUuid,
+            sender: 'bot',
+            botId: 'bot-helper-1',
+            groupName: 'Release Group',
+          },
+        },
+      });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(grant).toHaveBeenCalledTimes(1);
+
+      const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
+      const editRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, name: 'Renamed', prompt: 'Post something else' },
+        },
+      });
+      expect(parseToolResult(editRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(1);
+      const redeliverRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, groupDelivery: { groupId: groupUuid } },
+        },
+      });
+      expect(parseToolResult(redeliverRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(2);
+
+      const boundRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_create', args: { ...baseCreate, targetSessionId: 'group-lane-session' } },
+      });
+      const bound = parseToolResult(boundRes as { content: unknown[]; isError?: boolean });
+      const boundPlan = ((bound.envelope as { ok: true; data: { id: string; groupDelivery?: unknown } }).data);
+      expect(boundPlan.groupDelivery).toBeUndefined();
+      grant.mockClear();
+      captureCindyGroupDeliveryOwner.mockClear();
+      const rescheduleRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_update', args: { id: boundPlan.id, name: 'Renamed bound', cronExpr: '0 10 * * *' } },
+      });
+      expect(parseToolResult(rescheduleRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(captureCindyGroupDeliveryOwner).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
+      const clearedRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: {
+            id: scheduleId,
+            groupDelivery: null,
+          },
+        },
+      });
+      const cleared = parseToolResult(clearedRes as { content: unknown[]; isError?: boolean });
+      expect(cleared.isError).toBe(false);
+      expect((cleared.envelope as { ok: true; data: { groupDelivery?: unknown } }).data.groupDelivery).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+  it('resolves group delivery defaults and forwards clears across computers', async () => {
+    const invoke = vi.fn(async (_deviceId: string, _op: string, _args: unknown[]) =>
+      ({ ok: true as const, data: { id: 'remote-plan' } }));
+    const registry = new SchedulerToolRegistry();
+    const deps = {
+      getScheduler: () => { throw new Error('must use the remote scheduler'); },
+      resolveCallerCompanionBotId: async () => 'my-bot',
+      remote: { invoke, listDevices: async () => [] },
+    };
+    const context = () => ({ sessionId: 'companion-dm' });
+    registerScheduleCreateTool(registry, deps, context);
+    registerScheduleUpdateTool(registry, deps, context);
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const device = 'mac-b';
+    const groupDelivery = { groupId, sender: 'bot', botId: 'my-bot' };
+    await registry.call('schedule_create', { ...baseCreate, device, groupDelivery: { groupId } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'create', [expect.objectContaining({ groupDelivery })]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: { groupId, sender: 'bot' } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery }]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: null });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
+  });
+
 });

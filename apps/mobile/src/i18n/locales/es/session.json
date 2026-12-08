@@ -1,4 +1,20 @@
 {
+  "questions": {
+    "title": "Navegación de preguntas",
+    "current": "Actual",
+    "loadEarlier": "Cargar preguntas anteriores",
+    "loading": "Cargando…",
+    "count_one": "{{count}} pregunta",
+    "count_other": "{{count}} preguntas",
+    "attachments_one": "{{count}} archivo adjunto",
+    "attachments_other": "{{count}} archivos adjuntos",
+    "count_many": "{{count}} preguntas",
+    "attachments_many": "{{count}} archivos adjuntos",
+    "all": "Todas",
+    "mine": "Mías",
+    "showAll": "Mostrar todas las preguntas",
+    "onlyMine": "Mostrar solo mis preguntas"
+  },
   "githubPrs": {
     "status": {
       "open": "Abierto",
@@ -359,6 +375,8 @@
     "createFailedNotice": "Error al crear la sesión: {{message}}",
     "backToEdit": "Volver a editar",
     "retry": "Reintentar",
+    "changeModel": "Cambiar modelo",
+    "useProjectFolder": "Usar carpeta del proyecto",
     "firstMessageNotSent": "El primer mensaje no fue enviado; su contenido ha sido restaurado en el cuadro de entrada.",
     "attachmentsNotCarriedBack": "No se pudieron recuperar {{count}} archivos adjuntos; vuelve a agregarlos.",
     "pendingAttachmentsNotCarriedBack": "No se pudieron recuperar los archivos adjuntos que aún se estaban seleccionando o cargando. Vuelve a agregarlos.",
@@ -437,7 +455,9 @@
       "preparing": "Preparando…",
       "failed": "Error al cambiar",
       "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."
-    }
+    },
+    "taskMoved": "Esta tarea ahora continúa en {{name}}. Esta copia es de solo lectura.",
+    "taskMoving": "Moviendo a {{name}}… No acepta mensajes nuevos hasta que termine el traslado."
   },
   "shareImage": {
     "title": "Compartir conversación",
@@ -692,6 +712,7 @@
     "readableHistoryRecoveryDescription": "Conserva tu historial de conversación y la sesión original. Reenvía tu último mensaje en la nueva sesión.",
     "requestFormatError": "La aplicación envió una solicitud no válida, por lo que no se pudo completar esta respuesta.",
     "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+    "companionModelRequired": "No hay un modelo disponible para este amigo en su ordenador principal. Allí, elige un modelo habilitado en Ajustes → Proveedores de modelos → Enrutamiento inteligente → Modelos de amigos y vuelve a intentar enviar el mensaje original.",
     "replyFailed": "No se pudo completar la respuesta",
     "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
     "showErrorDetails": "Detalles del error",
@@ -1057,6 +1078,7 @@
   },
   "worktreeRestore": {
     "text": "Se eliminó el worktree «{{name}}» de esta sesión (falta el directorio).",
+    "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
     "textPendingSnapshot": "El worktree «{{name}}» de esta sesión tiene una instantánea de cambios sin aplicar.",
     "restoreAction": "Restaurar worktree",
     "applySnapshotAction": "Aplicar cambios",

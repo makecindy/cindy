@@ -27,9 +27,6 @@ function Harness({
   </>;
 }
 
-// Unit regression for PR #8019 / discussion_r4420676333: render the real
-// picker with one merged project and a registry entry under its other spelling.
-// Prior picker coverage only tests focus/busy locks with no projects/installs.
 it.each([
   { platform: 'win32', installed: true },
   { platform: 'linux', installed: false },
@@ -57,9 +54,6 @@ it.each([
   }
 });
 
-// Unit regression: a POSIX registry stores path.posix.normalize, which turns a
-// leading // into one slash. The real picker must classify that key as the
-// project install and leave the global row installable.
 it('classifies a POSIX double-slash project install by its registry key', async () => {
   projectMocks.projects = [{ projectRoot: '//home/me/repo', displayName: 'repo' }];
   window.electronAPI = {
@@ -110,9 +104,6 @@ it('does not dismiss or repeat installation while the selected operation is pend
 
 it('consumes Escape so an underlying window-level handler cannot close the host surface', async () => {
   window.electronAPI = { skillhub: { registry: { getByName: vi.fn().mockResolvedValue({ success: false }) } } } as never;
-  // SkillhubMarketDetailView keeps a window-level Escape listener mounted
-  // while the picker is stacked on top; the picker must consume the key
-  // itself instead of letting it reach the host surface.
   const underlying = vi.fn();
   window.addEventListener('keydown', underlying);
   try {
@@ -144,38 +135,33 @@ it('keeps consuming Escape while installing, so the underlying close lock cannot
 });
 
 it('holds the busy lock across the other-directory flow, from selection to install completion', async () => {
-  let resolvePick: (value: { success: boolean; path?: string }) => void = () => {};
-  const showOpenDirectory = vi.fn(
-    () => new Promise<{ success: boolean; path?: string }>((resolve) => { resolvePick = resolve; }),
+  type Selection = Awaited<ReturnType<typeof window.electronAPI.skillhub.pickDestination>>;
+  let resolvePick: (value: Selection) => void = () => {};
+  const pickDestination = vi.fn(
+    () => new Promise<Selection>((resolve) => { resolvePick = resolve; }),
   );
   window.electronAPI = {
-    skillhub: { registry: { getByName: vi.fn().mockResolvedValue({ success: false }) } },
-    dialog: { showOpenDirectory },
+    skillhub: { pickDestination, registry: { getByName: vi.fn().mockResolvedValue({ success: false }) } },
   } as never;
   const onInstallComplete = vi.fn();
   const run = vi.fn().mockResolvedValue({ success: true, absolutePath: '/tmp/skills/.agents/skills/demo' });
   render(<Harness runAction={run} onInstallComplete={onInstallComplete} />);
   await userEvent.click(screen.getByText('Open picker'));
   const other = screen.getByRole('button', { name: 'skillhub.installPicker.otherDirectory' });
-  // Rapid double click: the lock is taken before the native dialog opens, so
-  // only one selection request can ever start.
   fireEvent.click(other);fireEvent.click(other);
-  expect(showOpenDirectory).toHaveBeenCalledOnce();
+  expect(pickDestination).toHaveBeenCalledExactlyOnceWith('demo');
   expect((screen.getByRole('button', { name: 'skillhub.detail.cancel' }) as HTMLButtonElement).disabled).toBe(true);
-  // Cancelling the native dialog releases the lock; the picker stays open.
-  resolvePick({ success: false });
+  resolvePick({ success: true, canceled: true });
   await waitFor(() => expect((screen.getByRole('button', { name: 'skillhub.detail.cancel' }) as HTMLButtonElement).disabled).toBe(false));
   expect(screen.getByRole('dialog')).not.toBeNull();
-  // A second round picks a directory and installs exactly once.
   fireEvent.click(other);
-  resolvePick({ success: true, path: '/tmp/skills' });
+  resolvePick({ success: true, installPath: '/tmp/skills/.agents/skills/demo', destinationGrantToken: 'fixture-destination' });
   await waitFor(() => expect(onInstallComplete).toHaveBeenCalledOnce());
   expect(run).toHaveBeenCalledOnce();
-  expect(run).toHaveBeenCalledWith({ name: 'demo', installPath: '/tmp/skills/.agents/skills/demo', catalogScope: undefined });
+  expect(run).toHaveBeenCalledWith({ name: 'demo', installPath: '/tmp/skills/.agents/skills/demo',
+    destinationGrantToken: 'fixture-destination', catalogScope: undefined });
 });
 
-// Shared download progress (verified-downloads.md 「下载进度与界面」): a local install shows
-// the standard meter, ignores other skills' events and moves to verifying without a frozen bar.
 it('shows the shared download meter for this skill while installing', async () => {
   let push: (event: Record<string, unknown>) => void = () => {};
   window.electronAPI = {

@@ -13,7 +13,7 @@ import { AUTH_REGION } from '@/config/env';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { publishMobileAgentNetPushScope } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -107,7 +107,7 @@ export async function refreshMobileAgentNetNotificationPreferences(): Promise<vo
   }
 }
 export function mobileAgentNetNotificationScope(): string | null {
-  try { if (active) { assertCurrent(active); return active.scope; } } catch { /* Old owner/route. */ }
+  try { if (active) { assertCurrent(active); return active.scope; } } catch { }
   return null;
 }
 export function updateMobileAgentNetNotificationTrust(
@@ -116,6 +116,7 @@ export function updateMobileAgentNetNotificationTrust(
   guard();
   if (!agentNetNative?.beginNotificationScope || !agentNetNative.configureNotifications) return;
   const trust = buildTrustSnapshot(identity, devices, expiresAt);
+  let directoryRefresh = false;
   if (!active || active.guard !== guard) {
     clearMobileAgentNetNotifications();
     const owner = getMobileAuthOwner(), api = identity.api;
@@ -128,11 +129,10 @@ export function updateMobileAgentNetNotificationTrust(
     };
     publishMobileAgentNetPushScope();
   } else {
+    directoryRefresh = true;
     active.identity = identity;
     active.devices = devices;
     active.expiresAt = expiresAt;
-    // Only invalidate in-flight trust writes when the verified peer set, keys, or deadline actually changed.
-    // Routine identical directory refreshes must not abort concurrent push registration with AGENT_NET_PUSH_STATE_CHANGED.
     if (active.trustSnapshot !== trust.serialized) {
       active.trustSnapshot = trust.serialized;
       active.revision++;
@@ -140,12 +140,25 @@ export function updateMobileAgentNetNotificationTrust(
   }
   const value = active;
   void (async () => {
-    const { readPushEnabled, shouldDeferAutomaticPushRegistration, noteAutomaticPushRegistrationFailure } = await import('@/notifications/pushNotifications');
+    const {
+      hasConfirmedPushRegistration,
+      isPushRegistrationInFlight,
+      noteAutomaticPushRegistrationFailure,
+      readPushEnabled,
+      shouldDeferAutomaticPushRegistration,
+    } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
     await persist(value);
-    // No permission prompt on reconnect. The Settings workflow owns first-time permission.
-    if (registeringFor === value || value.registered || shouldDeferAutomaticPushRegistration()) return;
+    assertCurrent(value);
+    if (shouldDeferAutomaticPushRegistration()) return;
+    if (hasMobileAgentNetPushReconciler()) {
+      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())) {
+        requestMobileAgentNetPushRecovery();
+      }
+      return;
+    }
+    if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -156,8 +169,7 @@ export function updateMobileAgentNetNotificationTrust(
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
       if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
     } catch (error) {
-      // An old account's late response must not cool down the replacement owner.
-      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { /* Superseded owner. */ }
+      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { }
       throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);
@@ -179,8 +191,6 @@ async function persist(value: Active): Promise<void> {
     && Date.now() - previous.at < 60 * 60_000) return;
   const key = await value.identity.signer.command<{ secret: string; encryptionKey: string }>({ op: 'notificationKey' });
   guard();
-  // Local trust format 3 requires native per-sender expiry support. An older
-  // binary rejects it instead of trusting an expired peer until the global bound.
   await agentNetNative.configureNotifications(ticket, JSON.stringify({ version: 3,
     networkId: value.identity.api.certificate.networkId, deviceId: value.identity.api.identity.deviceId,
     scope: value.scope, expiresAt, peers, peerExpiresAt, secret: key.secret, preview, onlyEncrypted }));

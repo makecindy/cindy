@@ -8,7 +8,6 @@ import { extractIpcError } from '../../utils/ipcError';
 import { RemoteDesktopPermissions } from './RemoteDesktopPermissions';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-/** The failed setup step the helper reported, such as `service-create 5`. */
 const SETUP_DETAIL = /^[a-z-]+(?:\/[a-z-]+)? -?\d+$/;
 
 export function RemoteDesktopSetting() {

@@ -1,9 +1,6 @@
 import { request } from 'node:http';
 import { cloudManagementExecution } from './managementCalls.js';
 
-/** Redirect only the presentation of a cloud-initiated login. Native flows keep
- * their browser, callback listener, state/PKCE checks and credential writer.
- */
 export async function openManagementAuthorization(
   url: string,
   nativeOpen: (url: string) => Promise<void>,
@@ -47,12 +44,8 @@ export async function openManagementAuthorization(
     )
       throw new Error('MANAGEMENT_AUTH_CALLBACK_INVALID');
     used = true;
-    // The destination comes from this specific native login, never from web input.
     let target = new URL(callback.href);
     target.search = incoming.search;
-    // Codex completes login only after its callback redirects to /success.
-    // Follow that local completion inside the cloud host: Location may contain
-    // credentials, so neither it nor the response body may cross the bridge.
     const visited = new Set([target.href]);
     for (let redirects = 0; ; redirects++) {
       execution.assertCurrent();
@@ -96,8 +89,6 @@ export async function openManagementAuthorization(
       } catch {
         throw new Error('MANAGEMENT_AUTH_CALLBACK_REJECTED');
       }
-      // Pin every hop to the original listener. Never fetch an external URL,
-      // another loopback port, or replay the one-time authorization callback.
       if (
         next.origin !== callback.origin ||
         next.username ||
@@ -129,7 +120,6 @@ export function presentManagementDeviceCode(value: {
   });
 }
 
-/** Cancellation closes only the resources captured by this login invocation. */
 export function attachManagementAuthorization(cancel: () => void): void {
   cloudManagementExecution()?.onCancel(cancel);
 }

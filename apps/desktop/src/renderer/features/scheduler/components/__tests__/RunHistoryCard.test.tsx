@@ -23,8 +23,6 @@ vi.mock('../../hooks/useSessionReferences', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: [] }),
 }));
-// Webhook account management imports the owner context; run-history fixtures
-// keep that boundary isolated just like the session and attention stores.
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
 }));
@@ -56,8 +54,6 @@ function renderRun(run: ScheduleRun, sessionReference?: SessionReference) {
   );
 }
 
-// Unit regression: persisted host diagnoses must distinguish refusals even when
-// resultText is identical; the old card hid them with the absent script output.
 describe('RunHistoryCard automation host refusals', () => {
   it.each([
     ['HOST_NOT_SELECTED', 'notSelected', null], ['HOST_MISMATCH', 'mismatch', 'Selected computer'],
@@ -98,7 +94,6 @@ describe('RunHistoryPane diagnosis ownership', () => {
         firedAt: 1, finishedAt: 2, readAt: 2, errorMsg: 'failure from A',
       }];
       const { rerender } = render(pane(schedule('schedule-a', 'target-a')));
-      // useRuns keeps A's rows visible while B's request is pending.
       rerender(pane(schedule('schedule-b', 'target-b')));
       fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
       fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
@@ -151,7 +146,6 @@ describe('RunHistoryCard 会话引用状态', () => {
 });
 
 describe('RunHistoryCard plugin engine refusals', () => {
-  // Issue 13572: feed the current Runner's persisted error output into the real card.
   const prefix = 'Scheduled tasks is not available for tasks running on a plugin engine';
   const failedRun: ScheduleRun = {
     id: 'plugin-refusal', scheduleId: 'schedule-1', firedAt: 1, finishedAt: 2, status: 'failed',
@@ -188,8 +182,6 @@ describe('RunHistoryCard plugin engine refusals', () => {
 });
 
 describe('RunHistoryCard 前置检查结果', () => {
-  // Issue 8351: unit/DOM, real history card. A passed hook must not hide a later
-  // undispatched skip; the previous tests only covered hook-driven skips.
   it('shows queue-timeout recovery even when the pre-run hook passed', () => {
     const resultText = '[QUEUE_WAIT_TIMEOUT] Prompt not dispatched within 30min. Use Run now after the session is idle.';
     renderRun({ id: 'queue-timeout', scheduleId: 'schedule-1', sessionId: 'busy-task',
@@ -203,8 +195,6 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.text')).toBeNull();
   });
 
-  // A failed model selection is persisted in errorMsg, not an agent message.
-  // Verify this separate consumer also hides technical text behind details.
   it.each(['', 'scheduled task auto-resume failed: '])('shows switch guidance with expandable diagnostics in failed run history (%s)', (prefix) => {
     renderRun({ id: 'run-selection', scheduleId: 'schedule-1', firedAt: 1,
       finishedAt: 2, status: 'failed', readAt: 2,
@@ -214,7 +204,6 @@ describe('RunHistoryCard 前置检查结果', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText(/Scheduled model test/)).toBeTruthy();
   });
-  // Issue 12714, unit: the runner stores English diagnostics; the card must show translated recovery first.
   it('localizes one-time rebuild recovery and preserves the stored diagnostics', () => {
     const errorMsg = 'schedule model switch requires rebuilding the session before dispatch (model "test"). The prompt was not sent. Use Run now to retry the automation.';
     renderRun({ id: 'rebuild', scheduleId: 'one-time', firedAt: 1, finishedAt: 2,
@@ -288,6 +277,34 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.getByText('captured stdout')).toBeTruthy();
     expect(screen.getByText('captured stderr')).toBeTruthy();
     expect(screen.getByText(/scheduler\.runs\.preRun\.truncated/)).toBeTruthy();
+  });
+
+  it('跳过结果默认折叠且隐藏零开销提示', () => {
+    const { container } = renderRun({
+      id: 'run-skipped',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 213,
+      status: 'skipped',
+      readAt: 213,
+      costAttribution: 'zero',
+      costUsd: 0,
+      preRunHookResult: {
+        status: 'skipped',
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 209,
+        stdout: 'CINDY_PRECHECK_OK',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+      },
+    });
+
+    expect(container.querySelector('details')?.open).toBe(false);
+    expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
   });
 });
 

@@ -67,8 +67,6 @@ function setup(
 }
 
 describe('orca remote worker host', () => {
-  // Unit: discovery stays on the Worker host with the same caller boundary as
-  // open. The old coverage only exercised the local-model creation path.
   it('serves Agent locations only to an authorized device caller', async () => {
     const { deps } = setup();
     deps.readModels = vi.fn(async input => ({ agentDeviceId: input.agentDeviceId ?? null,
@@ -81,7 +79,6 @@ describe('orca remote worker host', () => {
     expect(deps.readModels).toHaveBeenCalledTimes(1);
   });
 
-  // #13225: the same opener must preserve ACP rather than identify the Worker as built-in.
   it.each([['codex', 'openai'], ['acp', 'acp-plugin:example:engine']] as const)(
     'persists the %s model route with the Worker’s directory before bootstrap', async (agentKind, providerId) => {
     const row = { id: 'w_remote_1', agentKind, model: 'remote-only', agentDeviceId: 'provider-pc',
@@ -101,8 +98,18 @@ describe('orca remote worker host', () => {
     expect(insertSession).toHaveBeenCalledWith(row);
     expect(bootstrapSession).toHaveBeenCalledWith(row, expect.any(Function));
   });
-  // Unit: an account switch during remote catalog admission cannot create a
-  // task in the next owner's database. Older coverage had no asynchronous route.
+  it('returns the model computer refusal to the Lead before opening the remote Worker', async () => {
+    const openSession = vi.fn();
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession, insertSession: vi.fn(), bootstrapSession: vi.fn(), broadcastSessionCreated: vi.fn(),
+      resolveAgentSelection: async () => { throw Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }); },
+    });
+    await expect(opener({ ...request, agentKind: 'codex', permissionMode: 'auto', agentDeviceId: 'provider-pc' },
+      { leadDeviceId: 'lead-pc', leadDeviceName: 'Lead', leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'test' }))
+      .rejects.toThrow('[DEVICE_LINK_ACCESS_REVOKED]');
+    expect(openSession).not.toHaveBeenCalled();
+  });
+
   it('rejects an owner switch while resolving the model computer', async () => {
     const openSession = vi.fn();
     let current = true;
@@ -130,7 +137,7 @@ describe('orca remote worker host', () => {
   });
 
   it('reports its protocol version', () => {
-    expect(setup().host.caps()).toEqual({ version: ORCA_REMOTE_WORKER_VERSION, workerBridge: true });
+    expect(setup().host.caps()).toEqual({ version: ORCA_REMOTE_WORKER_VERSION, workerBridge: true, archiveReasons: true });
   });
 
   it('opens a worker task stamped with the server-verified caller, ignoring payload claims', async () => {
@@ -212,6 +219,13 @@ describe('orca remote worker host', () => {
     expect(deps.openSession).toHaveBeenCalledTimes(1);
   });
 
+  it('does not acknowledge a retry when a persisted companion binding is absent', async () => {
+    const { host, deps } = setup();
+    await host.open({ ...request, botId: 'buddy' });
+    await expect(host.open({ ...request, botId: 'buddy' })).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(deps.openSession).toHaveBeenCalledOnce();
+  });
+
   it.each(['archived', 'deleted'] as const)('does not reopen a %s task after rebuilding the host', async status => {
     const { host, deps, sessions } = setup();
     await host.open(request);
@@ -277,7 +291,6 @@ describe('orca remote worker host', () => {
     await expect(host.archive(raw)).rejects.toThrow('process still running');
     expect(sessions.get(request.sessionId)?.orcaRemoteLead?.releasedAt).toBeUndefined();
     await expect(host.archive(raw)).resolves.toEqual({ runtimeClosed: true });
-    // Lose this acknowledgement and recreate the host after a user resumes the ordinary task.
     const closeLaterSession = vi.fn();
     const restarted = createOrcaRemoteWorkerHost({ ...deps, liveAgentDeviceId: () => 'later-agent-pc', closeRuntime: closeLaterSession });
     await expect(restarted.archive(raw)).resolves.toEqual({ runtimeClosed: true });
@@ -300,10 +313,121 @@ describe('orca remote worker host', () => {
     expect(deps.closeRuntime).not.toHaveBeenCalled();
     expect(deps.writeRemoteLead).not.toHaveBeenCalled();
     expect(sessions.get(request.sessionId)?.orcaRemoteLead).toEqual(row.orcaRemoteLead);
-    // The live local handle is authoritative even if the stored selection still points elsewhere.
     deps.liveAgentDeviceId = () => null;
     await expect(host.archive(raw)).resolves.toEqual({ runtimeClosed: true });
     expect(deps.closeRuntime).toHaveBeenCalledWith(request.sessionId);
+  });
+
+  it.each(['B', null])('requires the retired provider receipt before releasing a Worker on %s', async device => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    const row = sessions.get(request.sessionId)!;
+    row.agentDeviceId = device;
+    row.orcaRemoteLead!.previousProviderDevices = ['A'];
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    deps.closeRuntime = vi.fn(async () => {});
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => ({
+      sessionId, runId: 'new', ...(runId ? { runtimeClosed: true } : {}),
+    }));
+    const old = vi.fn(async (_device: string, sessionId: string) => ({ sessionId, runId: 'old', runtimeClosed: false }));
+    deps.previousProviderReceipt = old;
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/先前供应电脑/);
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    old.mockRejectedValueOnce(new Error('offline'));
+    await expect(host.archive(pinned)).rejects.toThrow('offline');
+    old.mockResolvedValueOnce({ sessionId: request.sessionId, runId: 'old', runtimeClosed: true });
+    await expect(host.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+    expect(old).toHaveBeenCalledWith('A', request.sessionId);
+    expect(deps.closeRuntime).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('rejects an old confirmation but lets a fresh archive select the replacement run (lost stop reply=%s)', async lostReply => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    let generation = 'first';
+    let offline = false;
+    const stopped: string[] = [];
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (offline && !lostReply) throw new Error('offline');
+      if (runId && runId !== generation) throw new Error('stale run');
+      if (runId) stopped.push(runId);
+      if (offline) throw new Error('offline');
+      return { sessionId, runId: generation, ...(runId ? { runtimeClosed: true } : {}) };
+    });
+    const prepare = { sessionId: request.sessionId, prepare: true };
+    const old = await host.archive(prepare);
+    offline = true;
+    await expect(host.archive(old)).rejects.toThrow('offline');
+    offline = false;
+    generation = 'second';
+    const restarted = createOrcaRemoteWorkerHost(deps);
+    await expect(restarted.archive(old)).rejects.toThrow('stale run');
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    const fresh = await restarted.archive(prepare);
+    expect(fresh).toMatchObject({ target: { deviceId: 'dev-xdpc', runId: 'second' } });
+    await expect(restarted.archive(fresh)).resolves.toEqual({ runtimeClosed: true });
+    await expect(restarted.archive(old)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'second');
+    expect(stopped).toEqual(lostReply ? ['first', 'second'] : ['second']);
+  });
+
+  it.each([
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/],
+    ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy/],
+    ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑尚未确认.*Worker 已保留。若供应电脑上的 Cindy 不是最新版本/],
+    ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑/],
+    ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动/],
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例/],
+  ])('keeps the Worker and explains %s from the %s provider', async (code, which, explanation) => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const refusal = new Error(`[${code}] provider reply`);
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (which === 'current' && runId) throw refusal;
+      return { sessionId, runId: 'run-1', ...(runId ? { runtimeClosed: true } : {}) };
+    });
+    if (which === 'previous') {
+      sessions.get(request.sessionId)!.orcaRemoteLead!.previousProviderDevices = ['A'];
+      deps.previousProviderReceipt = vi.fn(async () => { throw refusal; });
+    }
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(explanation);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
+  it('archives a Worker whose current provider run ended at startup', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn(async (_device, sessionId) => ({ sessionId, runId: 'failed', startupEnded: true }));
+    const prepared = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(prepared)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.providerArchive).toHaveBeenLastCalledWith('dev-xdpc', request.sessionId, 'failed');
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'failed');
+  });
+
+  it('explicitly archives the selected local runtime even with an active turn, and rejects replacement instances', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    const running = { instanceId: 'first', isTurnRunning: () => true };
+    deps.liveAgentDeviceId = () => null;
+    deps.localRuntimeInstanceId = () => running.instanceId;
+    deps.closeRuntime = vi.fn(async () => { expect(running.isTurnRunning()).toBe(true); });
+    const prepare = { sessionId: request.sessionId, prepare: true };
+    const old = await host.archive(prepare);
+    running.instanceId = 'replacement';
+    await expect(host.archive(old)).rejects.toThrow(/WORKER_STATE_CHANGED/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    await expect(host.archive(await host.archive(prepare))).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId);
   });
 
   it('marks release once and keeps the task', async () => {
@@ -352,5 +476,111 @@ describe('orca remote worker host', () => {
     ).resolves.toMatchObject({
       sessionId: 'w_remote_1',
     });
+  });
+
+  it('advertises companionWorker cap and binds a local companion on remote Worker open', async () => {
+    const events: string[] = [];
+    const resolveBotWorkerSpec = vi.fn(async (botId: string) => ({
+      ok: true as const,
+      botId,
+      displayName: 'Win 测试搭子',
+      avatar: '🧪',
+      avatarColor: '#3b82f6',
+      agent: 'codex' as const,
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+      effort: 'high',
+      fast: false,
+    }));
+    const linkBotToCollabSession = vi.fn(async () => {
+      events.push('link');
+      return true;
+    });
+    const unlinkBotCollabSession = vi.fn(async () => {
+      events.push('unlink');
+    });
+    const notifyBotJoinedCollab = vi.fn(async () => {
+      events.push('notify');
+    });
+    const openSession = vi.fn(async (input: { id?: string; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
+      const row = {
+        id: input.id ?? 'w_remote_bot_1',
+        workingDir: String(input.body.workingDir ?? '/win/work'),
+        model: String(input.body.model ?? 'gpt-6.2-sol'),
+        agentKind: String(input.body.agentKind ?? 'codex'),
+        effort: String(input.body.effort ?? 'high'),
+        fastMode: Boolean(input.body.fastMode),
+        providerId: input.body.providerId ?? null,
+        agentDeviceId: input.body.agentDeviceId ?? null,
+      };
+      await persist(row, () => {});
+      return { row };
+    });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession: openSession as never,
+      insertSession: vi.fn(async () => { events.push('insert'); }),
+      bootstrapSession: vi.fn(async () => { events.push('bootstrap'); }),
+      broadcastSessionCreated: vi.fn(),
+      resolveBotWorkerSpec,
+      linkBotToCollabSession,
+      unlinkBotCollabSession,
+      notifyBotJoinedCollab,
+    });
+    const host = createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: 'dev-mac', controllerName: 'Mac Studio' }),
+      supportsCompanionWorker: true,
+      readSession: vi.fn(async () => null),
+      openSession: opener,
+      writeRemoteLead: vi.fn(async () => {}),
+      withSessionLock: async (_id, task) => task(),
+      now: () => 2_000,
+    });
+
+    expect(host.caps()).toMatchObject({ version: ORCA_REMOTE_WORKER_VERSION, companionWorker: true });
+
+    const opened = await host.open({
+      ...request,
+      sessionId: 'w_remote_bot_1',
+      botId: 'bot_win_qa',
+      useCompanionModelDefaults: true,
+    });
+    expect(resolveBotWorkerSpec).toHaveBeenCalledWith('bot_win_qa');
+    expect(events).toEqual(['insert', 'link', 'bootstrap', 'notify']);
+    expect(opened).toMatchObject({
+      sessionId: 'w_remote_bot_1',
+      agentKind: 'codex',
+      model: 'gpt-6.2-sol',
+      companion: { id: 'bot_win_qa', name: 'Win 测试搭子', avatar: '🧪', avatarColor: '#3b82f6' },
+    });
+    expect(notifyBotJoinedCollab).toHaveBeenCalledWith({
+      botId: 'bot_win_qa',
+      leadSessionId: 'lead-1',
+      leadTitle: '整理产品访谈报告',
+      workerSessionId: 'w_remote_bot_1',
+    });
+  });
+
+  it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {
+    const unlinkBotCollabSession = vi.fn(async () => {});
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession: (async (input: { id?: string; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
+        const row = { id: input.id ?? 'w_fail', workingDir: '/tmp', model: 'm', agentKind: 'cc' };
+        await persist(row, () => {});
+        return { row };
+      }) as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => { throw new Error('bootstrap boom'); }),
+      broadcastSessionCreated: vi.fn(),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({ ok: true as const, botId, displayName: 'Win 搭子' })),
+      linkBotToCollabSession: vi.fn(async () => true),
+      unlinkBotCollabSession,
+    });
+    await expect(
+      opener(
+        { ...request, sessionId: 'w_fail', agentKind: 'claude-code', permissionMode: 'auto', botId: 'bot_win_1' },
+        { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-1', leadTitle: 'T', workerLabel: 'w' },
+      ),
+    ).rejects.toThrow('bootstrap boom');
+    expect(unlinkBotCollabSession).toHaveBeenCalledWith('w_fail');
   });
 });

@@ -3,7 +3,6 @@ import { vi } from 'vitest';
 import { createWorkingDirectoryRecovery } from '../../workingDirectoryRecovery';
 import { createWorkingDirectoryPreflight, type WorkingDirectoryPreflightDeps } from '../../workingDirectoryPreflight';
 
-/** Real preflight and recovery with in-memory filesystem and main-process adapters. */
 export function createPreflightHarness() {
   const dir = path.resolve('/project');
   const directoryStat = { isDirectory: () => true, dev: 7 };
