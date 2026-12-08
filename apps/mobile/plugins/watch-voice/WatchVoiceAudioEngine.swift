@@ -154,6 +154,7 @@ final class WatchVoiceAudioEngine {
     activePlaybackFormat = playbackFormat
     engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
 
+    inputNode.removeTap(onBus: 0)
     inputNode.installTap(onBus: 0, bufferSize: 1_024, format: hwFormat) { [weak self] buffer, _ in
       self?.handleCapturedBuffer(buffer)
     }

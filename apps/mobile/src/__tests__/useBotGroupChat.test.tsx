@@ -227,18 +227,43 @@ it('treats a computer known to be offline as unavailable for actions and disting
   expect(result.hostOffline).toBe(false);
 });
 
-it('forwards only the measured message to a read-capable host without a re-read loop', async () => {
+it.each([undefined, 200])('forwards the measured message and observed failure time %s without a re-read loop', async latestFailureAt => {
   const row = (id: string, sequence: number) => ({ id, sequence, kind: 'message', authorKind: 'user', isSelf: false, authorBotId: 'mimi',
     authorName: '咪咪', content: id, mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: sequence });
-  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true, messages: [row('seen', 1), row('newer-unseen', 2)] };
+  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true,
+    ...(latestFailureAt !== undefined ? { latestFailureAt } : {}), messages: [row('seen', 1), row('newer-unseen', 2)] };
   h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
     ? { ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] } : { effects: [] });
   await render();
   expect(result.state).toMatchObject({ kind: 'ready', group: { messages: [expect.objectContaining({ isSelf: false }), expect.objectContaining({ isSelf: false })] } });
   await act(async () => { await result.markRead!(['seen']); });
   const request = h.link.invoke.mock.calls.find(call => call[1] === 'maker:remote-resources:invoke')!;
-  expect(request[2][0]).toMatchObject({ actionId: 'read', input: { messageId: 'seen' } });
+  expect(request[2][0].actionId).toBe('read');
+  expect(request[2][0].input).toEqual({ messageId: 'seen', ...(latestFailureAt !== undefined ? { failureReadAt: latestFailureAt } : {}) });
   expect(reads()).toHaveLength(1);
+});
+
+it.each([
+  { targets: [], deletedPrompt: false, anchor: 'prompt' },
+  { targets: ['deleted'], deletedPrompt: false, anchor: 'prompt' },
+  { targets: ['execution-failure:e1:1', 'reply', 'deleted'], deletedPrompt: false, anchor: 'prompt' },
+  { targets: ['execution-failure:e1:1', 'reply', 'deleted'], deletedPrompt: true, anchor: 'deleted' },
+])('acknowledges a remote failure with $anchor when supplied targets are $targets', async ({ targets, deletedPrompt, anchor }) => {
+  const own = { id: 'prompt', sequence: 1, kind: 'message', authorKind: 'user', isSelf: true,
+    authorName: 'Me', content: 'check', mentions: { all: false, botIds: [] }, files: [], attachments: [], createdAt: 100 };
+  const failure = { ...own, id: 'execution-failure:e1:1', sequence: 2, kind: 'notice', authorKind: 'system', runtimeFailureCode: 'AUTH_REQUIRED' };
+  const deleted = { ...own, id: 'deleted', sequence: 3, deleted: true, isSelf: false };
+  const reply = { ...own, id: 'reply', sequence: 4, threadRootId: own.id, isSelf: false };
+  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true, latestFailureAt: 200,
+    messages: [{ ...own, deleted: deletedPrompt }, failure, deleted, reply] };
+  h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
+    ? { ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] } : { effects: [] });
+  await render();
+  expect(result.state).toMatchObject({ kind: 'ready', group: { latestFailureAt: 200,
+    messages: [{ id: 'prompt' }, { id: failure.id }, { id: deleted.id, deleted: true }, { id: reply.id, threadRootId: own.id }] } });
+  await act(async () => { await result.markRead!(targets); });
+  const request = h.link.invoke.mock.calls.find(call => call[1] === 'maker:remote-resources:invoke')!;
+  expect(request[2][0]).toMatchObject({ actionId: 'read', input: { messageId: anchor, failureReadAt: 200 } });
 });
 
 async function pushRecovery() {

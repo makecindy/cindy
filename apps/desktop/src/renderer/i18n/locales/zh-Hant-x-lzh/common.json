@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "並行終端數已滿。請關閉其一，再試。",
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
     "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請察網路而後再試。",
@@ -12520,6 +12521,7 @@
       "processExited": "處理程序已退（退出碼 {{code}}）",
       "processKilled": "處理程序已止（訊號 {{signal}}）",
       "restart": "復啟",
+      "capacityReached": "運行之終端已達其限。關閉一運行之終端，而後再試。",
       "shellNotFound": "未得可用之 shell：{{detail}}",
       "spawnFailed": "終端不能啟：{{detail}}",
       "restoreFailed": "終端所出未能復。",

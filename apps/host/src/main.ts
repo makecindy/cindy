@@ -2930,6 +2930,7 @@ const companionCloudReads = createHostCompanionCloudReadPort({
 });
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
+  localDbAdmission: taskWriteAdmission,
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
   learn: {

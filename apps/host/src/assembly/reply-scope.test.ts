@@ -154,6 +154,10 @@ const REQUIRED_REPLY_CHANNELS = {
     'learn:list-runs',
     'learn:start',
   ],
+  'local-db-records': [
+    'local-db:messages:updateAgentMeta',
+    'local-db:recent-workdirs:remove',
+  ],
   'maker-auxiliary-models': [
     'maker:auxiliary-model-health:dismiss',
     'maker:auxiliary-model-health:get',
