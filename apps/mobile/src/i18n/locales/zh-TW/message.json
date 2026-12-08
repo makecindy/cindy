@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "朗讀",
+    "stopReadAloud": "停止朗讀",
+    "readAloudFailed": "朗讀失敗",
     "title": "語音通話",
     "saved": "記錄已儲存",
     "you": "你",
@@ -120,7 +123,8 @@
       "modeSpeech": "語音合成",
       "modeSpeechShort": "沿用任務對話模型與 TTS 朗讀",
       "restoreFollowGlobal": "恢復跟隨全域",
-      "companionOverrideFootnote": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於全域語音設定中管理。"
+      "companionOverrideFootnote": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於全域語音設定中管理。",
+      "estimatedPerMinute": "約 {{price}} / 分鐘，按實際用量計費"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "開啟前，手機會先請遠端裝置上傳這個媒體。",
     "controlDelete": "刪除訊息",
     "controlEdit": "編輯",
+    "editQueuedBatchFollower": "這條和前面的訊息在同一輪裡送出，請回退這一輪後重新傳送",
     "controlRewind": "回到此處",
     "controlFork": "從這裡開啟新任務",
     "markdownDocAriaLabel": "訊息正文",
@@ -326,6 +331,9 @@
     "groupSentNamed": "從群聊「{{name}}」傳送",
     "groupSent": "從群聊傳送",
     "sourceGroupId": "群聊 ID：{{id}}",
+    "groupRequestSent": "來自群「{{group}}」· {{name}}",
+    "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的話題裡傳送",
+    "groupViewChat": "檢視群聊",
     "selectText": "選取文字",
     "you": "你",
     "recentActivity": "最近活動"
@@ -376,6 +384,8 @@
     "clearError": "清除錯誤",
     "usageLimitAutoContinueAt": "將於 {{time}} 自動繼續",
     "usageLimitAutoContinueCancel": "取消自動繼續",
+    "networkRecoveryAutoContinue": "網路恢復後自動繼續",
+    "networkRecoveryRemoteDeviceAutoContinue": "裝置重新連上後自動繼續",
     "noRetryContent": "沒有可重新傳送的內容，請清除錯誤後重新輸入。",
     "piImageInputUnsupported": "目前的 Pi 模型未啟用圖片輸入。請切換到支援圖片的模型；如果這是自訂模型，請在供應商設定中開啟「支援圖片輸入」，然後建立新的 Pi 任務。",
     "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
@@ -423,6 +433,11 @@
     "waitingMessage": "等待傳送的訊息：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已從 {{from}} 移到 {{to}}",
+      "modelChanged": "這裡沒有 {{from}}，改用 {{to}} 繼續",
+      "anotherComputer": "另一台電腦"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} 為這個任務選了 {{model}}",
       "kept": {
@@ -453,6 +468,7 @@
       "failed": "重新連線未成功",
       "neutral": "重新連線",
       "usageReset": "用量已恢復，已自動繼續",
+      "networkRecovered": "網路已恢復，已自動繼續",
       "pending": "重新連線中…",
       "continuingWithProgress": "正在自動繼續（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "重新連線中 {{attempt}}/{{total}}…",
@@ -489,7 +505,8 @@
     "learnFailed": "技能學習未能啟動",
     "learnBusyBody": "已有一個學習任務在執行中，等它完成後再試。",
     "learnFailedBody": "啟動失敗：{{detail}}",
-    "unknownError": "未知錯誤"
+    "unknownError": "未知錯誤",
+    "goalNetworkResumed": "網路已恢復，繼續推進目標"
   },
   "queuePresentation": {
     "panel": {

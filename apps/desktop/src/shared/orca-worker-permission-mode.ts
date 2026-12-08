@@ -14,3 +14,19 @@ export function resolveOrcaWorkerPermissionMode(
 ): OrcaWorkerPermissionMode {
   return isOrcaWorkerPermissionMode(value) ? value : DEFAULT_ORCA_WORKER_PERMISSION_MODE;
 }
+
+export function isFullAccessLeadPermissionMode(
+  leadPermissionMode: unknown,
+): boolean {
+  return leadPermissionMode === 'bypassPermissions';
+}
+
+export function resolveDefaultOrcaWorkerPermissionMode(
+  savedMode: unknown,
+  leadPermissionMode?: unknown,
+): OrcaWorkerPermissionMode {
+  if (isFullAccessLeadPermissionMode(leadPermissionMode)) {
+    return 'bypassPermissions';
+  }
+  return resolveOrcaWorkerPermissionMode(savedMode);
+}

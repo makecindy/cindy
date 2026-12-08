@@ -1,78 +1,31 @@
-/**
- * 远程 Agent(同账号)：任务、项目文件与命令留在控制端(用户操作的电脑)，Agent 进程跑在
- * 被控端(提供 Agent 登录、订阅与供应商的电脑)。被控端用它自己的程序、登录与供应商配置
- * 启动 Agent；读写文件、执行命令与 Cindy 工具经本通道回到控制端执行。
- *
- * 通信方向始终由控制端发起，被控端从不反过来控制控制端：
- *  - `open / call / reply / push / close`：控制端 → 被控端的指令与回复；
- *  - `poll`：控制端按游标拉取被控端的事件字节流(每行一个 JSON，见 RemoteAgentStreamItem)。
- *    同一台被控端上的全部任务共用一个 poll(一次带上各任务的游标)，任务再多也只占一个在途请求。
- *    Agent 事件、方法调用结果、被控端需要控制端处理的反向请求(权限确认、MCP 与执行器 HTTP、
- *    Codex exec-server WebSocket 帧)都在这条流里，读多快才发多快，不主动推送到共享 relay；
- *  - 大内容(带图片的消息、文件内容回复)先分段 `upload` 暂存，再由 open / call / reply 引用。
- *
- * 幂等：poll 按游标幂等，peer reset 后可重读；open 按 runId、call 按 callId、reply 按 requestId、
- * push 按 seq 去重。除 read 外都不自动重试(结果不明时由上层按自身语义处理)。
- */
 export const REMOTE_AGENT_CHANNEL = 'maker:remote-agent:v1';
 export const REMOTE_AGENT_VERSION = 1;
 
 export const REMOTE_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
 export type RemoteAgentKind = (typeof REMOTE_AGENT_KINDS)[number];
-/**
- * A plugin-provided engine of the computer that runs the agent (`open.payload.options.providerId`
- * names it as `acp-plugin:<plugin>:<engine>`). Only `open` accepts it, and only from a computer
- * of the same account talking to a host that declared `caps.pluginEngines`: group routing, shared
- * users, fork and standby stay on the built-in kinds. A host that does not know the kind rejects
- * the request as invalid; it never falls back to a built-in engine.
- */
 export const REMOTE_AGENT_PLUGIN_ENGINE_KIND = 'acp';
 export const REMOTE_AGENT_ENGINE_KINDS = [...REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND] as const;
 export type RemoteAgentEngineKind = (typeof REMOTE_AGENT_ENGINE_KINDS)[number];
 
-/** 每段上传的原始字节(gzip 之后)。base64 后约 683KB，远低于单条逻辑消息 4MB 上限。 */
 export const REMOTE_AGENT_UPLOAD_CHUNK_BYTES = 512 * 1024;
-/** gzip 后单个暂存载荷上限。 */
 export const REMOTE_AGENT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 export const REMOTE_AGENT_MAX_UPLOAD_CHUNKS =
   REMOTE_AGENT_MAX_PAYLOAD_BYTES / REMOTE_AGENT_UPLOAD_CHUNK_BYTES;
-/** 内联载荷(JSON 序列化后)上限；更大的走 upload。 */
 export const REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS = 1024 * 1024;
-/** 单个任务一次 poll 最多返回的事件流字节。 */
 export const REMOTE_AGENT_READ_MAX_BYTES = 512 * 1024;
-/** 一次 poll 所有任务合计最多返回的字节(base64 后仍远低于单条逻辑消息 4MB)。 */
 export const REMOTE_AGENT_POLL_MAX_BYTES = 1536 * 1024;
-/**
- * poll 可选 `maxBytes`（2026-11-19）：控制端按实测的回程速度要求这次最多回多少，被控端在
- * [REMOTE_AGENT_POLL_MIN_BYTES, REMOTE_AGENT_POLL_MAX_BYTES] 里取。慢线路上一次回 1.5MB 在请求时限内传不完，
- * 超时后按同一游标重拉同样大小，会一直卡住。旧被控端忽略这个字段，照旧按上限回。
- */
 export const REMOTE_AGENT_POLL_MIN_BYTES = 64 * 1024;
-/**
- * 远程任务的上传块（op: 'upload'，2026-11-19）：只是按 (uploadId, index) 暂存字节，引用它们的 open／reply／call 等全部回执后才发，
- * 块和其他调用之间不需要先后。Agent-Net 会话据此把它们放后台通道，停止等交互请求不排在在途的块后面（会话的跨通道顺序只等普通通道上
- * 更早的请求）。Device Link 不看这个：它的后台优先级在检查中转连通时会直接拒收，块会失败。
- */
 export function isRemoteAgentUploadChunk(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { op?: unknown } | null | undefined : undefined;
   return payload.channel === REMOTE_AGENT_CHANNEL && request?.op === 'upload';
 }
-/** 没有新数据时被控端最多挂起 poll 的时长；远低于通道超时，留出回程余量。 */
 export const REMOTE_AGENT_READ_WAIT_MS = 10_000;
-/** 一次 poll 最多带的任务数。 */
 export const REMOTE_AGENT_MAX_POLL_RUNS = 64;
 export const REMOTE_AGENT_INVOKE_TIMEOUT_MS = 30_000;
-/** 同一控制端在一台被控端上同时运行的远程 Agent 任务上限。 */
 export const REMOTE_AGENT_MAX_RUNS_PER_CONTROLLER = 16;
-/** 被控端设置的闲置收回时长上限(分钟，`caps.idleReclaimMinutes`)。 */
 export const REMOTE_AGENT_IDLE_RECLAIM_MAX_MINUTES = 1440;
-/** 一次 push 最多携带的 WebSocket 帧数。 */
 export const REMOTE_AGENT_MAX_PUSH_FRAMES = 64;
 
-/**
- * 控制端可以调用的 Agent 会话方法(白名单)。与 maker-core AgentSessionHandle 同名；
- * 不在表里的方法被控端一律拒绝。
- */
 export const REMOTE_AGENT_METHODS = [
   'send',
   'steer',
@@ -95,7 +48,6 @@ export const REMOTE_AGENT_METHODS = [
   'getContextUsage',
   'getCodexContextWindowInfo',
   'useCindyAutoReviewFallback',
-  // 回到某条消息：对话在 Agent 那边截断(文件在控制端按保存点回退)。
   'previewRewindFiles',
   'commitRewindFiles',
 ] as const;
@@ -110,17 +62,13 @@ export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_EXPIRED',
   'REMOTE_AGENT_ACCOUNT_CHANGED',
   'REMOTE_AGENT_UNAVAILABLE',
-  // 那台电脑没有对这个供应商打开「允许被远程调用」(或已关闭)。
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
-  // 供应商组转来的受邀者任务：这台电脑的主人没有同意这个受邀者经组使用(只回给打开时带了 reshareKey 的组所在电脑)。
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
-  // 那台电脑上的 Agent 分叉原生历史失败(电脑本身在线)。只回给分叉请求带了 acceptsForkFailed 的控制端，
-  // 旧控制端照旧收到 REMOTE_AGENT_UNAVAILABLE。
   'REMOTE_AGENT_FORK_FAILED',
+  'REMOTE_AGENT_WORKER_UNCLOSED',
 ] as const;
 export type RemoteAgentErrorCode = (typeof REMOTE_AGENT_ERROR_CODES)[number];
 
-/** 内联 JSON 或引用已上传的 gzip(JSON) 分段。 */
 export type RemoteAgentPayload =
   | { json: unknown }
   | { uploadId: string; chunks: number; bytes: number };
@@ -128,21 +76,17 @@ export type RemoteAgentPayload =
 export interface RemoteAgentErrorInfo {
   code: string;
   message: string;
-  /** 原错误类名(仅用于控制端还原 maker-core 的特定错误类型)。 */
   name?: string;
 }
 
-/** 被控端请控制端处理的反向请求。 */
 export type RemoteAgentReverseRequest =
   | { type: 'model-access'; model?: string }
   | { type: 'interaction'; request: unknown }
   | {
       type: 'http';
-      /** 被控端隧道上的路由(如 `/exec/read`、`/mcp/cindy_memory`)。 */
       method: string;
       path: string;
       headers: Array<[string, string]>;
-      /** base64 请求体。 */
       body?: string;
     }
   | { type: 'callback'; name: RemoteAgentCallbackName; args: unknown[] };
@@ -154,17 +98,12 @@ export const REMOTE_AGENT_CALLBACKS = [
 ] as const;
 export type RemoteAgentCallbackName = (typeof REMOTE_AGENT_CALLBACKS)[number];
 
-/** 控制端对反向请求的回复。 */
 export type RemoteAgentReply =
   | { type: 'interaction'; result: unknown }
   | { type: 'http'; status: number; headers: Array<[string, string]>; body?: string }
   | { type: 'callback'; value?: unknown }
   | { type: 'error'; error: RemoteAgentErrorInfo };
 
-/**
- * 控制端发给被控端 WebSocket 连接的帧(Codex exec-server 隧道)。单帧过大的消息拆成多段，
- * 除最后一段外都带 `more: true`，被控端拼好后再作为一条 WebSocket 消息发出。
- */
 export interface RemoteAgentPushFrame {
   connId: string;
   kind: 'message' | 'close';
@@ -172,11 +111,9 @@ export interface RemoteAgentPushFrame {
   more?: true;
 }
 
-/** 一次 push 里所有帧数据的总长度上限(远低于单条逻辑消息 4MB)。 */
 export const REMOTE_AGENT_MAX_PUSH_CHARS = 3 * 1024 * 1024;
 export const REMOTE_AGENT_MAX_DIRECT_STATUS_BATCH = 64;
 
-/** A controller-side user prompt for an outstanding exec-server fs/walk. */
 export interface RemoteAgentWalkApproval {
   connId: string;
   requestId: number | string;
@@ -186,35 +123,24 @@ export type RemoteAgentRequest =
   | { op: 'caps' }
   | { op: 'company-reporting-challenge'; runId: string }
   | { op: 'company-reporting-grant'; runId: string; grant: string }
-  /** Same-account native history transfer. The host validates commands before accessing storage. */
+  | { op: 'worker-archive'; sessionId: string; runId?: string; acceptsArchiveReasons?: true }
   | { op: 'native-history'; sessionId: string; command: unknown }
-  /** G→O: durable task location only; every use still needs a fresh allocation. */
   | { op: 'direct-locate'; sessionId: string }
-  /** A shared guest asks the group owner to choose a same-account executor for a short-lived direct route. */
   | { op: 'allocate'; agentKind: RemoteAgentKind; model: string; sessionId: string;
-      /** Renewal and model changes must stay on the executor holding this task. */
       preferredExecutorDeviceId?: string; prepareStandby?: true; linkedShareExecutor?: true }
-  /** Prepare one spare executor without starting or assigning a real task. */
   | { op: 'standby-prepare'; agentKind: RemoteAgentKind; model: string; sessionId: string; excludeExecutorDeviceId?: string; linkedShareExecutor?: true }
-  /** Content-free running state for the group's load balancer; expires if reports stop. */
   | { op: 'direct-status'; sessionId: string; running: boolean; generation?: string }
   | { op: 'direct-status-batch'; statuses: Array<{ sessionId: string; running: boolean; generation: string }> }
-  /** A guest reuses a prepared Agent Net executor, bounded by the original owner's permit. */
   | { op: 'standby-admit'; sourceSessionId: string; sessionId: string; admissionId: string; agentKind: RemoteAgentKind; model: string }
-  /** G releases only the exact allocation whose direct open failed; a later generation is untouched. */
   | { op: 'direct-release'; sessionId: string; generation: string }
-  /** A direct guest asks O for its one-use group failover token after a machine-scoped failure. */
   | { op: 'direct-switch'; sessionId: string; generation?: string }
-  /** Executor reports content-free metering to the group owner with an idempotency key. */
   | { op: 'direct-usage'; shareId: string; memberId: string; guestDeviceId: string;
       sessionId: string; generation: string; usageId: string; agentKind: RemoteAgentKind; samples: RemoteAgentUsageSample[] }
-  /** Authenticated same-account group owner installs or removes a guest grant on the executor. */
   | { op: 'delegate'; action: 'grant' | 'revoke' | 'disarm-standby'; shareId: string; memberId: string; guestDeviceId: string;
       providerId: string; model: string; sessionId: string; generation?: string; cleanupEpoch?: number;
       linkedShareAgentNet?: true;
       standby?: { agentKind: RemoteAgentKind; limit: number | null; only?: true };
       fastPolicy?: Pick<RemoteAgentFastPolicy, 'group' | 'revision' | 'allowFast'> }
-  /** Authenticated group owner updates only its own task speed constraints, never model grants. */
   | ({ op: 'fast-policy' } & RemoteAgentFastPolicy)
   | ({ op: 'fork' } & RemoteAgentForkRequest)
   | { op: 'shared-image'; action: 'start'; requestId: string; providerId: string; model: string;
@@ -223,69 +149,39 @@ export type RemoteAgentRequest =
       relay?: string; reshareKey?: string }
   | { op: 'shared-image'; action: 'read'; requestId: string; offset: number }
   | { op: 'shared-image'; action: 'release'; requestId: string }
-  /** Native image recovery is scoped to the caller's task; never accepts file paths. */
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
   | { op: 'upload'; uploadId: string; index: number; data: string }
   | { op: 'open'; runId: string; agentKind: RemoteAgentEngineKind; payload: RemoteAgentPayload }
   | { op: 'call'; runId: string; callId: string; method: RemoteAgentMethod; payload: RemoteAgentPayload }
-  /**
-   * waitMs：没有新数据时最多挂起多久(缺省 READ_WAIT_MS)。控制端在已有一个长等待在途时，
-   * 可以再发一个 waitMs=0 的短 poll 立刻取新任务或刚触发的数据；两个 poll 返回的数据可能重叠，
-   * 控制端按 from 去重。
-   * hold：控制端这边还有这个任务的工作在进行、被控端看不到(如 Codex 经执行环境在控制端起的后台进程)，
-   * 被控端按有活动处理，不按闲置收回。旧被控端忽略。
-   */
   | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true; walkApproval?: RemoteAgentWalkApproval }>; waitMs?: number; maxBytes?: number }
   | { op: 'reply'; runId: string; requestId: string; payload: RemoteAgentPayload }
-  /** hold: local work has started; protect it with the startup reply before the next poll batch. */
   | { op: 'push'; runId: string; seq: number; frames: RemoteAgentPushFrame[]; hold?: true }
   | { op: 'close'; runId: string; mode: 'close' | 'detach'; reason: RemoteAgentTeardownReason }
-  /**
-   * 供应商组(组所在电脑 → 组内电脑)：组所在电脑删掉某个受邀者后，请组内电脑清掉替这个受邀者
-   * 运行过的任务留下的会话记录与目录。relay 是组所在电脑为受邀者取的不透明键(打开任务时随载荷带过来)，
-   * 只作用于调用方自己的 relay。旧版组内电脑回 REMOTE_AGENT_INVALID(它从没接过被中转的任务)。
-   */
   | { op: 'forget'; relay: string }
-  /** O asks M to purge a direct G→M guest only when M has persisted O's verified delegation. */
   | { op: 'forget'; directGuest: { shareId: string; memberId: string; guestDeviceId: string;
       forgetId: string; cleanupEpoch: number } }
-  /**
-   * 供应商组转分享(组所在电脑 → 分享来的组内电脑，调用方是那台的受邀者)：组所在电脑把自己分享的人
-   * 经组使用这台电脑的请求整体报上来(整体替换调用方上一份)，那台的主人逐人同意。回包是每一项此刻的结果
-   * ({@link RemoteAgentReshareResult})。只发给 caps 声明了 reshareConsent 的电脑；支持大名单的电脑另声明
-   * reshareBatch，分片在最后一片到达前不会替换审批名单。
-   */
   | { op: 'reshare'; entries: RemoteAgentReshareEntry[]; batch?: RemoteAgentReshareBatch };
 
 export interface RemoteAgentFastPolicy {
   group: string;
   revision: number;
   allowFast: boolean;
-  /** Registration precedes opening the task; omitted for a group policy update. */
   binding?: { sessionId: string; controllerDeviceId?: string; relay?: string;
-    /** Owner-approved direct guest task. The executor verifies its delegation before binding. */
     providerShareGuest?: { shareId: string; memberId: string; guestDeviceId: string } };
 }
 
-/** 供应商组为受邀者取的不透明键(组所在电脑按受邀者派生，不含身份信息)；「需要换一台」凭证同一格式。 */
 export const REMOTE_AGENT_RELAY_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
-/** 转分享批次 id 与 relay 一样是不透明的短键，不携带账号或成员身份。 */
 export const REMOTE_AGENT_RESHARE_BATCH_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
-/**
- * 转分享请求里的一个人：组所在电脑分享的人(按账号，不分设备)。key 是组所在电脑按(分享, 成员)派生的不透明键，
- * 打开中转任务时随载荷带上(reshareKey)；昵称与头像由组所在电脑转述，只用来让那台的主人认出是谁。
- */
 export interface RemoteAgentReshareEntry {
   key: string;
   name: string;
   avatar?: string;
 }
 
-/** 大名单转分享的片段信息；每个片段仍受 REMOTE_AGENT_MAX_RESHARE_ENTRIES 限制。 */
 export interface RemoteAgentReshareBatch {
   id: string;
   index: number;
@@ -297,26 +193,18 @@ export const REMOTE_AGENT_RESHARE_STATES: readonly RemoteAgentReshareState[] = [
 
 export interface RemoteAgentReshareResult {
   entries: Array<{ key: string; state: RemoteAgentReshareState }>;
-  /** 分块请求的回执；complete=false 时接收端尚未替换审批记录。 */
   batch?: RemoteAgentReshareBatch & { complete: boolean };
 }
 
-/** 一次转分享请求最多带几个人(远高于实际分享人数，只用来挡异常请求)。 */
 export const REMOTE_AGENT_MAX_RESHARE_ENTRIES = 256;
 const RESHARE_NAME_MAX = 128;
 const RESHARE_AVATAR_MAX = 2048;
 
-/**
- * 供应商组「需要换一台」：组所在电脑在中转任务的事件流里发出的状态键，值是一次性凭证。只发给打开任务时
- * 声明了 acceptsGroupSwitch 的控制端，排在那次错误前面；控制端取走凭证、不并入任务状态。
- */
 export const REMOTE_AGENT_GROUP_SWITCH_STATE_KEY = 'providerGroupSwitch';
 
-/** 与 maker-core AgentSessionTeardownReason 同值。 */
 export const REMOTE_AGENT_TEARDOWN_REASONS = ['navigation', 'account-boundary', 'app-quit'] as const;
 export type RemoteAgentTeardownReason = (typeof REMOTE_AGENT_TEARDOWN_REASONS)[number];
 
-/** Native fork control plane. Paths and guest storage are resolved by the host, never the caller. */
 export interface RemoteAgentForkRequest {
   sourceSessionId: string;
   newSessionId: string;
@@ -330,7 +218,6 @@ export interface RemoteAgentForkRequest {
   forkAtTimestampMs?: number;
   relay?: string;
   reshareKey?: string;
-  /** 控制端认识 REMOTE_AGENT_FORK_FAILED。组所在电脑转发时原样带上受邀者的声明；旧被控端忽略。 */
   acceptsForkFailed?: true;
 }
 
@@ -344,63 +231,34 @@ export interface RemoteAgentForkResult {
 export interface RemoteAgentCaps {
   runtimeSelectionReceipt?: true;
   companyTokenReporting?: true;
-  /** Preserves external-application tools and runtime storage across every relay. */
   localApplication?: boolean;
   nativeHistoryTransfer?: boolean;
   nativeHistoryBackup?: boolean;
-  /** Executor accepts bounded same-account group-owner delegation for a shared guest. */
   directGuestExecution?: boolean;
   directGuestStandby?: true;
-  /** Executor verifies Agent-Net executor grants for migrated V1 shares without pinning V2 routes. */
   linkedShareExecutor?: true;
-  /** Same-account M supports an explicit bounded group routing context. */
   groupContinuity?: true;
   subscriptionFastPolicy?: true;
-  /** Bounded speed-policy caching; delegated grants can carry the authenticated O policy. */
   subscriptionFastPolicyCache?: true;
   nativeFork?: boolean;
   imageRecovery?: boolean;
   imageRecoveryRelay?: boolean;
   sharedImageGeneration?: boolean;
-  /** The image executor recognizes the built-in OpenAI subscription identity. */
   sharedBuiltinOpenAiImage?: true;
-  /**
-   * This computer can run its plugin-provided engines for a task of another computer of the
-   * same account (`open` with the plugin engine kind). Never declared to shared users.
-   */
   pluginEngines?: true;
+  pluginEngineLocalApplication?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
-  /** Live anonymous admission hint for this authenticated controller, not a reservation. */
   runCapacityAvailable?: boolean;
   uploadChunkBytes: number;
   maxPayloadBytes: number;
-  /** 是否支持 opaque 虚拟工作区；不支持时控制端必须拒绝启动以免泄露真实路径。 */
   virtualWorkspace?: boolean;
-  /**
-   * 供应商组：能接受同账号组所在电脑中转过来的受邀者任务(打开时带 relay 键就按受邀者隔离运行)。
-   * 不声明的电脑，组所在电脑不给它分受邀者的任务(否则受邀者会拿到主人级权限)。
-   */
   guestRelay?: boolean;
-  /** Group relays can query the original member's live model grants before dispatch. */
   relayModelAccess?: boolean;
-  /**
-   * 供应商组转分享：受邀者(组所在电脑)可以报上它分享的人、由这台的主人逐人同意(op `reshare`)，组转来的受邀者任务
-   * 只在同意过的人上运行。不声明的电脑给不出同意，组所在电脑不把受邀者的任务分给它。
-   */
   reshareConsent?: boolean;
-  /** 是否支持带 batch 的转分享请求；未声明时只能使用单片旧协议。 */
   reshareBatch?: boolean;
-  /**
-   * 这台电脑的主人设置的闲置收回时长(分钟，0 = 不收回)：任务不忙且闲置满这么久，这台就结束它的 Agent 进程
-   * (事件流 `closed` 带 `idleReclaimed`)。旧版电脑不声明，也不收回。
-   */
   idleReclaimMinutes?: number;
-  /**
-   * 这台能用任务所在电脑带来的 Cindy 托管 Skill：声明即支持单独的托管 Skill 额度与复用。`digests` 是这台自己的
-   * 托管 Skill(命令名 → 内容指纹)，指纹相同的任务所在电脑只报名字，这台复制自己那份。受邀者只看到 Cindy 内置的。
-   */
   managedSkills?: { digests: Record<string, string> };
 }
 
@@ -421,22 +279,16 @@ function parseManagedSkillCaps(value: unknown): { managedSkills?: { digests: Rec
 }
 
 export interface RemoteAgentReadResult {
-  /** 本次数据的起始偏移(缺省等于请求的游标)。并发 poll 时可能晚于请求的游标。 */
   from?: number;
-  /** 本次返回数据之后的游标(事件流字节偏移)。 */
   cursor: number;
-  /** base64 的事件流字节(NDJSON，可能在行中间截断，控制端按行拼接)。 */
   data?: string;
-  /** 流已结束且全部读完。 */
   done?: true;
 }
 
-/** poll 的结果：只列出有新数据、已结束或已不存在的任务。 */
 export interface RemoteAgentPollResult {
   runs: Array<RemoteAgentReadResult & { runId: string; missing?: true }>;
 }
 
-/** 事件流里的一行。 */
 export type RemoteAgentStreamItem =
   | { t: 'started'; handle: Record<string, unknown> }
   | { t: 'start-failed'; error: RemoteAgentErrorInfo }
@@ -445,14 +297,8 @@ export type RemoteAgentStreamItem =
   | { t: 'result'; callId: string; ok: true; value?: unknown }
   | { t: 'result'; callId: string; ok: false; error: RemoteAgentErrorInfo }
   | { t: 'request'; requestId: string; request: RemoteAgentReverseRequest }
-  /** 被控端放弃了一个尚未回包的反向请求(如 Agent 取消了工具调用)，控制端应中止对应执行。 */
   | { t: 'cancel'; requestId: string }
   | { t: 'ws'; connId: string; kind: 'open' | 'message' | 'close'; path?: string; data?: string }
-  /**
-   * idleReclaimed：被控端按主人设置的时长收回了这个闲置任务(reason 写 `ended`)。新控制端只断开对方的 Agent
-   * 进程、保留本机部分，下次要它干活时带原来的会话 id 连回；旧控制端不认识这个字段，按 `ended` 静默收起，
-   * 下次发消息时重建任务并接回原来的对话。
-   */
   | { t: 'closed'; reason: string; error?: RemoteAgentErrorInfo; idleReclaimed?: true };
 
 const ID = /^[0-9a-f-]{36}$/;
@@ -506,7 +352,6 @@ function count(value: unknown, max: number): number {
 function reshareBatch(value: unknown): RemoteAgentReshareBatch {
   const v = record(value);
   if (typeof v.id !== 'string' || !REMOTE_AGENT_RESHARE_BATCH_ID_PATTERN.test(v.id)) invalid();
-  // 片数不是产品人数上限；实际接收端按字节预算限制暂存内容。
   const batchCount = count(v.count, Number.MAX_SAFE_INTEGER);
   if (batchCount < 1) invalid();
   const index = count(v.index, batchCount - 1);
@@ -537,7 +382,6 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
 function payload(value: unknown): RemoteAgentPayload {
   const v = record(value);
   if ('json' in v) {
-    // 内联载荷的大小由序列化后的长度约束；控制端发送前同样检查。
     let size: number;
     try {
       size = JSON.stringify(v.json)?.length ?? 0;
@@ -574,12 +418,17 @@ function pushFrames(value: unknown): RemoteAgentPushFrame[] {
   });
 }
 
-/** 被控端解析控制端请求；不合法一律抛 `REMOTE_AGENT_INVALID`。 */
 export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
   const v = record(value);
   switch (v.op) {
     case 'caps':
       return { op: 'caps' };
+    case 'worker-archive': {
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      const reasons = v.acceptsArchiveReasons === true ? { acceptsArchiveReasons: true as const } : {};
+      if (v.runId === undefined) return { op: 'worker-archive', sessionId: v.sessionId, ...reasons };
+      return { op: 'worker-archive', sessionId: v.sessionId, runId: id(v.runId), ...reasons };
+    }
     case 'native-history': {
       if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
       return { op: 'native-history', sessionId: v.sessionId as string, command: record(v.command) };
@@ -779,7 +628,6 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       return result;
     }
     case 'images': {
-      // Same task-id contract as the open payload, including non-UUID internal tasks.
       const sessionId = v.sessionId;
       if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) invalid();
       if (v.relay !== undefined && (typeof v.relay !== 'string' || !REMOTE_AGENT_RELAY_KEY_PATTERN.test(v.relay))) invalid();
@@ -836,7 +684,6 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         op: 'poll',
         runs,
         ...(v.waitMs !== undefined ? { waitMs: count(v.waitMs, REMOTE_AGENT_READ_WAIT_MS) } : {}),
-        // 超出范围的按范围取，不拒绝整个 poll：拒绝会让任务拉不到事件。
         ...(v.maxBytes !== undefined ? {
           maxBytes: Math.min(REMOTE_AGENT_POLL_MAX_BYTES, Math.max(REMOTE_AGENT_POLL_MIN_BYTES, count(v.maxBytes, Number.MAX_SAFE_INTEGER))),
         } : {}),
@@ -893,7 +740,6 @@ function reshareEntry(value: unknown): RemoteAgentReshareEntry {
   return { key: v.key, name, ...(avatar ? { avatar } : {}) };
 }
 
-/** 头像只收 https 地址；其他写法丢掉(不让整条请求失败)。 */
 function reshareAvatar(value: unknown): string | null {
   if (typeof value !== 'string' || !value || value.length > RESHARE_AVATAR_MAX) return null;
   try {
@@ -903,7 +749,6 @@ function reshareAvatar(value: unknown): string | null {
   }
 }
 
-/** 组所在电脑读 `reshare` 的回包：不认识的状态、不在请求里的键丢掉。 */
 export function parseRemoteAgentReshareResult(value: unknown, keys?: ReadonlySet<string>): RemoteAgentReshareResult {
   const v = record(value);
   if (!Array.isArray(v.entries) || v.entries.length > REMOTE_AGENT_MAX_RESHARE_ENTRIES) invalid();
@@ -924,17 +769,12 @@ export function parseRemoteAgentReshareResult(value: unknown, keys?: ReadonlySet
   };
 }
 
-/** poll 按游标幂等：peer reset 后可以重读，其余 op 不可重试。 */
 export function isRemoteAgentReadInvoke(channel: string, args: unknown[] | undefined): boolean {
   if (channel !== REMOTE_AGENT_CHANNEL) return false;
   const request = args?.[0];
   return !!request && typeof request === 'object' && (request as { op?: unknown }).op === 'poll';
 }
 
-/**
- * 远程 Agent poll 是长轮询：没有新数据时被控端会刻意挂起至多 waitMs。返回这次调用
- * 预期的挂起上限(非 poll 为 0)，只供诊断把它从「慢」的判定里扣除，不改超时与重试。
- */
 export function remoteAgentInvokeHoldMs(channel: string, args: unknown[] | undefined): number {
   if (!isRemoteAgentReadInvoke(channel, args)) return 0;
   const waitMs = (args![0] as { waitMs?: unknown }).waitMs;
@@ -944,9 +784,6 @@ export function remoteAgentInvokeHoldMs(channel: string, args: unknown[] | undef
     : 0;
 }
 
-// ─── 控制端解析被控端回包(对端可能是不同版本，按最小合同防御)───────────────
-
-/** 控制端接受的单次 read 数据上限：高于本版本的 READ_MAX_BYTES，给新版被控端留余量。 */
 const READ_RESULT_ACCEPT_BYTES = 2 * 1024 * 1024;
 
 export function parseRemoteAgentForkResult(value: unknown): RemoteAgentForkResult {
@@ -994,6 +831,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
+    ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),
@@ -1002,7 +840,6 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.relayModelAccess === true ? { relayModelAccess: true } : {}),
     ...(v.reshareConsent === true ? { reshareConsent: true } : {}),
     ...(v.reshareBatch === true ? { reshareBatch: true } : {}),
-    // 可选能力：不合法时当作没声明，不让整个 caps 作废。
     ...(Number.isSafeInteger(v.idleReclaimMinutes) && (v.idleReclaimMinutes as number) >= 0
       && (v.idleReclaimMinutes as number) <= REMOTE_AGENT_IDLE_RECLAIM_MAX_MINUTES
       ? { idleReclaimMinutes: v.idleReclaimMinutes as number } : {}),
@@ -1094,10 +931,6 @@ function reverseRequest(value: unknown): RemoteAgentReverseRequest {
   }
 }
 
-/**
- * 控制端解析事件流的一行。不认识的行类型返回 null(新版被控端可能新增类型，旧控制端跳过)，
- * 已知类型但字段不合法时抛 `REMOTE_AGENT_INVALID`。
- */
 export function parseRemoteAgentStreamItem(line: string): RemoteAgentStreamItem | null {
   let parsed: unknown;
   try {
@@ -1146,7 +979,6 @@ export function parseRemoteAgentStreamItem(line: string): RemoteAgentStreamItem 
   }
 }
 
-/** 被控端校验控制端对反向请求的回复。 */
 export function parseRemoteAgentReply(value: unknown): RemoteAgentReply {
   const v = record(value);
   switch (v.type) {
@@ -1171,7 +1003,6 @@ export function parseRemoteAgentReply(value: unknown): RemoteAgentReply {
   }
 }
 
-/** 从 `[CODE] message` 形式的 IPC 错误里取出远程 Agent 错误码。 */
 export function remoteAgentErrorCode(message: string | undefined): RemoteAgentErrorCode | null {
   const code = /\[(REMOTE_AGENT_[A-Z_]+)\]/.exec(message ?? '')?.[1];
   return code && (REMOTE_AGENT_ERROR_CODES as readonly string[]).includes(code)

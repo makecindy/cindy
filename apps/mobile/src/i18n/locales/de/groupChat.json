@@ -61,7 +61,9 @@
     "all": "Alle",
     "allHint": "Nur Personen",
     "label": "Freund erwähnen",
-    "avatarHint": "Erwähnt diesen Freund am Ende des Entwurfs.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Namen kopieren",
+    "avatarHint": "Öffnet das Mitgliedermenü. Gedrückt halten, um das Mitglied zu erwähnen.",
     "allBots": "Alle Freunde",
     "groupBuddyTag": "Gruppenfreund",
     "allBotsHint": "Nur Freunde"
@@ -489,6 +491,9 @@
     "hintMany_one": "Neue Antworten in {{count}} Thread",
     "hintMany_other": "Neue Antworten in {{count}} Threads",
     "syncingHistory": "Ältere Threads werden geladen…",
+    "loadMore": "Mehr Threads laden",
+    "loadingMore": "Weitere Threads werden geladen…",
+    "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
     "rootKind": {
       "task": "Aufgabe",
       "image": "Bild",

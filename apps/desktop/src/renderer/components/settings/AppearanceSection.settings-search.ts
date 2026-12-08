@@ -2,7 +2,6 @@ import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { APP_ICONS, SELECTABLE_WALLPAPER_IDS } from '../../../shared/appearanceSettings';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by the Appearance tab (AppearanceSection + StreamFadeSection). */
 export const UI_FONT_PRESETS = [
   {
     id: 'default',
@@ -88,6 +87,48 @@ export const appearanceSettings = defineSettings({
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  playlist: {
+    id: 'appearance.playlist',
+    tab: 'appearance',
+    targetId: 'settings-appearance-wallpaper-title',
+    fallbackTargetId: 'settings-search-target-appearance-wallpaper',
+    titleKey: 'settings.appearance.wallpaper.playlist.title',
+    sectionKey: 'settings.appearance.wallpaper.title',
+    keywordKeys: ['settings.appearance.wallpaper.playlist.import', 'settings.appearance.wallpaper.playlist.add', 'settings.appearance.wallpaper.playlist.remove'],
+  },
+  playlistOrder: {
+    id: 'appearance.playlistOrder',
+    tab: 'appearance',
+    targetId: 'settings-appearance-wallpaper-order',
+    fallbackTargetId: 'settings-appearance-wallpaper-title',
+    titleKey: 'settings.appearance.wallpaper.playlist.order',
+    sectionKey: 'settings.appearance.wallpaper.title',
+    options: [
+      { value: 'sequence', labelKey: 'settings.appearance.wallpaper.playlist.sequence' },
+      { value: 'random', labelKey: 'settings.appearance.wallpaper.playlist.random' },
+    ],
+  },
+  playlistTrigger: {
+    id: 'appearance.playlistTrigger',
+    tab: 'appearance',
+    targetId: 'settings-appearance-wallpaper-trigger',
+    fallbackTargetId: 'settings-appearance-wallpaper-title',
+    titleKey: 'settings.appearance.wallpaper.playlist.trigger',
+    sectionKey: 'settings.appearance.wallpaper.title',
+    options: [
+      { value: 'manual', labelKey: 'settings.appearance.wallpaper.playlist.manual' },
+      { value: 'interval', labelKey: 'settings.appearance.wallpaper.playlist.interval' },
+      { value: 'startup', labelKey: 'settings.appearance.wallpaper.playlist.startup' },
+    ],
+  },
+  playlistMinutes: {
+    id: 'appearance.playlistMinutes',
+    tab: 'appearance',
+    targetId: 'settings-appearance-wallpaper-minutes',
+    fallbackTargetId: 'settings-appearance-wallpaper-title',
+    titleKey: 'settings.appearance.wallpaper.playlist.minutes',
+    sectionKey: 'settings.appearance.wallpaper.title',
+  },
   wallpaperCustomChoose: {
     id: 'settings.appearance.wallpaper.customChoose',
     fallbackTargetId: 'settings-search-target-appearance-wallpaper',
@@ -103,6 +144,7 @@ export const appearanceSettings = defineSettings({
       'settings.appearance.wallpaper.blurHint',
       'settings.appearance.wallpaper.desktopVisibilityLabel',
       'settings.appearance.wallpaper.desktopVisibilityHint',
+      'settings.appearance.wallpaper.desktopVisibilityHintWindows',
       'settings.appearance.wallpaper.desktopBlurLabel',
       'settings.appearance.wallpaper.desktopBlurHint',
       'settings.appearance.wallpaper.desktopBlurSwitchHint',
@@ -135,7 +177,6 @@ export const appearanceSettings = defineSettings({
     sectionKey: 'settings.appearance.themeLabel',
     descriptionKey: 'settings.appearance.appIcon.description',
     options: APP_ICONS.map((value) => ({ value, labelKey: `settings.appearance.appIcon.options.${value}` })),
-    // Only macOS can swap the Dock icon at runtime (see main/app-icon.ts).
     isVisible: ({ platform }) => platform === 'darwin',
   },
   themeLabel: {
@@ -290,18 +331,20 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.streamFade.runningIndicator.label',
     sectionKey: 'settings.sections.streamFade',
     descriptionKey: 'settings.streamFade.runningIndicator.hint',
-    // 颜色控件(色块 + 取色器)随样式切换显示,名称与预设名并入这一项的搜索词。
     keywordKeys: [
       'settings.streamFade.sparkleColor.label',
       'settings.streamFade.orbColor.label',
+      'settings.streamFade.matrixColor.label',
       ...['orange', 'crimson', 'ocean', 'aurora', 'violet', 'silver'].map((id) => `settings.streamFade.sparkleColor.presets.${id}`),
       ...['crimson', 'aurora', 'ocean', 'sunset', 'mint', 'silver'].map((id) => `settings.streamFade.orbColor.presets.${id}`),
+      ...['orange', 'green', 'crimson', 'ocean', 'violet', 'silver'].map((id) => `settings.streamFade.matrixColor.presets.${id}`),
       'settings.streamFade.colorPicker.custom',
     ],
-    aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '运行动画', '思考动画'],
+    aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'dot matrix', 'led', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '点阵', '点阵颜色', '运行动画', '思考动画'],
     options: [
       { value: 'sparkle', labelKey: 'settings.streamFade.runningIndicator.options.sparkle' },
       { value: 'orb', labelKey: 'settings.streamFade.runningIndicator.options.orb' },
+      { value: 'matrix', labelKey: 'settings.streamFade.runningIndicator.options.matrix' },
       { value: 'cat', labelKey: 'settings.streamFade.runningIndicator.options.cat' },
     ],
   },

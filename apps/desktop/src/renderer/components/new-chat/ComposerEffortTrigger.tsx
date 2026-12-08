@@ -36,8 +36,8 @@ export interface ComposerEffortShortcut {
   recommended: Effort | null;
   recommendedLabel?: string;
   unselectedLabel?: string | null;
+  canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
-  /** 按钮上展示的短档名(如「中」「高」);缺省回落 labelOf。 */
   compactLabelOf?: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   speed: EffortQuickMenuSpeed | null;
@@ -61,14 +61,6 @@ interface ScrubGesture {
   cleanup: (() => void) | null;
 }
 
-/**
- * 输入框右下角模型胶囊右侧的思考强度快捷按钮。
- *
- * 支持两种交互并存:
- *   1. 短按:打开/收起「推理强度拉杆 + 速度档」小浮层。
- *   2. 长按(或按下后直接横拖) → 左右拖动 → 松手即提交目标档位并收起浮层;
- *      拖动中自动弹出浮层并同步驱动内部滑杆连续预览,Esc / 失焦取消不提交。
- */
 export function ComposerEffortTrigger({
   shortcut,
   ariaLabel,
@@ -256,7 +248,9 @@ export function ComposerEffortTrigger({
         endGesture();
 
         if (moved) {
-          if (targetEffort && targetEffort !== shownEffort) commitEffort(targetEffort);
+          if (targetEffort && (targetEffort !== shownEffort || shortcutRef.current.canCommitCurrent)) {
+            commitEffort(targetEffort);
+          }
           setPopoverOpen(false);
         }
       };
@@ -367,7 +361,6 @@ export function ComposerEffortTrigger({
           )}
         </button>
       </PopoverTrigger>
-      {/* 与模型面板行尾的强度标同一份内容:拉杆 + 速度档;短按调完留着,长按左右拖松手即落值收起。 */}
       <PopoverContent
         side={popoverSide}
         align="end"
@@ -387,6 +380,7 @@ export function ComposerEffortTrigger({
           recommended={shortcut.recommended}
           recommendedLabel={shortcut.recommendedLabel}
           unselectedLabel={shortcut.unselectedLabel ?? null}
+          canCommitCurrent={shortcut.canCommitCurrent}
           labelOf={shortcut.labelOf}
           onEffortChange={shortcut.onEffortChange}
           speed={shortcut.speed}

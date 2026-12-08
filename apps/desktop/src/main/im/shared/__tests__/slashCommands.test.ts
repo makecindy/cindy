@@ -174,7 +174,6 @@ function makeHarness(
 }
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -190,6 +189,32 @@ describe('IM slash commands', () => {
       }),
     });
     mocks.executeDetach.mockResolvedValue({ wasAttached: false, targetSessionId: null });
+  });
+
+  it.each(['/model', '/permission'])('targets the topic task for %s and returns its card in that topic', async (command) => {
+    const { handlers, turnRunner } = makeHarness();
+    await handlers.handleSlashCommand(command, { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(turnRunner.resolveRouteTarget).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(mocks.sendInteractiveCard).toHaveBeenCalledWith('owner', expect.anything(), { threadTs: 'topic' });
+  });
+
+  it('rotates and resets only the originating topic for /new', async () => {
+    const rotateCompanionLane = vi.fn(async () => 'unbound' as const);
+    const turnRunner = makeTurnRunner({ rotateCompanionLane });
+    const { handlers, repo } = makeHarness({ turnRunner });
+    await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(rotateCompanionLane).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(repo.prepareNewSession).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(repo.findActiveSession).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', ui.slash.new, { threadTs: 'topic' });
+  });
+
+  it('stops only the originating topic for /stop', async () => {
+    const stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
+    const { handlers } = makeHarness({ turnRunner: makeTurnRunner({ stopActiveTurn }) });
+    await handlers.handleSlashCommand('/stop', { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(stopActiveTurn).toHaveBeenCalledWith({ botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', ui.agent.stopDone(0), { threadTs: 'topic' });
   });
 
   it('does not create or reset a session when /new defaults are unauthenticated', async () => {
@@ -258,7 +283,6 @@ describe('IM slash commands', () => {
 
     expect(handled).toBe(true);
     expect(withMarkdown).toHaveBeenCalledTimes(1);
-    // patch 抛错不吞回复 — 回落正常发送。
     expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.help);
   });
 
@@ -455,9 +479,6 @@ describe('IM slash commands', () => {
     expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.agent.apiKeyMissing);
   });
 
-  // Review on #12820: a plugin-engine task whose engine runs on another computer of the same account
-  // lists that computer's offered models, never this computer's (which may not have the plugin, or have
-  // a namesake with other settings). Minimal input: row agentKind 'acp' with agentDeviceId.
   it('lists a remote plugin engine’s models from the computer it runs on', async () => {
     const engine = { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro' }] };
     mocks.readRemotePluginEngines.mockResolvedValueOnce([engine]);
@@ -531,8 +552,6 @@ describe('IM slash commands', () => {
       expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.companionDmNew);
     });
 
-    // An unresolvable companion (paused, no model) used to fall through to the channel's own
-    // `/new`, creating a task under another identity. It must answer with the notice instead.
     it('/new answers with the companion notice and creates nothing when the bot is unavailable', async () => {
       const repo = makeRepo();
       const turnRunner = makeTurnRunner({
@@ -587,8 +606,6 @@ describe('IM slash commands', () => {
   });
 
   it('/exitctr 隐藏别名与 /exctr 同路径 — 归一化后仍走 executeDetach', async () => {
-    // 守住注册表 alias 归一化链: 老 switch 的 `case '/exitctr':` label 已删,
-    // 等价性依赖 parsePersonalBotCommand 把别名归一到 /exctr — 这里做 dispatch 级兜底。
     const { executeDetach } = await import('../../binding');
     vi.mocked(executeDetach).mockResolvedValue({ wasAttached: true } as never);
     const { handlers } = makeHarness();
@@ -654,10 +671,7 @@ describe('IM slash commands', () => {
     expect(mocks.sendMarkdownText.mock.calls[3]?.[1]).toContain('/permission auto');
   });
 
-  // 回归(PR #6289 review): 拦截之前要求文案包定义了 companionManagedCommand, 企业微信 / Discord 没定义,
-  // 伙伴连接上主人的 /permission 会直接改伙伴主任务的权限模式。
   it.each([
-    // 文案按发送时的界面语言现取，期望值也在用例内（zh-CN 生效后）再取。
     ['WeCom pack', wecomUi, () => wecomUi.slash.companionManagedCommand],
     ['a pack without the hint', { ...wecomUi, slash: { ...wecomUi.slash, companionManagedCommand: undefined } }, () => companionManagedCommandFallback()],
   ])('intercepts /permission on a WeCom companion lane (%s)', async (_label, packUi, expectedText) => {
@@ -771,17 +785,13 @@ describe('IM slash commands', () => {
 
   describe('/settings', () => {
     it('Telegram: 按官方 bot 的同一结构给出五项配置', async () => {
-      // 官方 bot 的 /settings 是服务端渲染的固定五行(项目 / Agent / 模型 /
-      // 强度 / 权限)。个人侧照同一结构给, 两个 bot 的用户看到的是同一份东西。
-      // 固件的托管目录恰好等于 defaultRow.workingDir, 这里换一个真项目目录,
-      // 才验得到「显示目录名」这条路径。
       const repo = makeRepo({
         peekSession: vi.fn(async () => ({ ...defaultRow, workingDir: 'D:\\work\\XDMaker' })),
       });
       const { handlers } = makeHarness({ repo, adapterOverrides: { ui: telegramUi } });
       expect(await handlers.handleSlashCommand('/settings', SLASH_CTX)).toBe(true);
       const [, text] = mocks.sendMarkdownText.mock.calls.at(-1)!;
-      expect(text).toContain('项目：XDMaker'); // 目录名, 不是绝对路径
+      expect(text).toContain('项目：XDMaker');
       expect(text).toContain('Agent：claude-code');
       expect(text).toContain('模型：claude-opus-4-8');
       expect(text).toContain('推理强度：xhigh');
@@ -789,7 +799,7 @@ describe('IM slash commands', () => {
     });
 
     it('没有该文案的渠道回未知命令 —— 不硬造一个配置概念', async () => {
-      const { handlers } = makeHarness(); // 飞书 ui 没有 settings 文案
+      const { handlers } = makeHarness();
       expect(await handlers.handleSlashCommand('/settings', SLASH_CTX)).toBe(true);
       const [, text] = mocks.sendMarkdownText.mock.calls.at(-1)!;
       expect(text).toContain('/settings');
@@ -797,9 +807,6 @@ describe('IM slash commands', () => {
     });
 
     it('只读: 不建会话、不复活软删行', async () => {
-      // resolveRouteTarget 没有现成会话时会建一条, 其内部的 findActiveSession
-      // 还会把软删行翻回 active 并广播 —— 问一句「我现在什么配置」不该有这些
-      // 副作用。
       const repo = makeRepo();
       const turnRunner = makeTurnRunner();
       const { handlers } = makeHarness({ repo, turnRunner, adapterOverrides: { ui: telegramUi } });
@@ -812,8 +819,6 @@ describe('IM slash commands', () => {
     });
 
     it('连接交给伙伴后报伙伴那条任务实际在用的模型, 不报渠道自己的默认值', async () => {
-      // 渠道自己的确定性会话行(或 IM 新会话默认)可能写着 Opus, 但这条连接上消息
-      // 实际跑在伙伴主任务里(这里是 Codex)。/settings 报前者会让用户以为配置错了。
       const repo = makeRepo({ peekSession: vi.fn(async () => ({ ...defaultRow })) });
       const turnRunner = makeTurnRunner({
         companionBotIdFor: vi.fn(() => 'bot-mimi'),
@@ -861,10 +866,6 @@ describe('IM slash commands', () => {
     });
 
     it('无会话时的默认值走建会话那条解析, 不读静态 adapter.config', async () => {
-      // 用户在设置页把新会话默认值改成别的 agent/模型后, adapter.config 还是
-      // 出厂那份 —— 照它报就等于告诉用户一个他下一条消息根本得不到的配置, 甚至
-      // 可能是已下架的模型。prepareNewSession 走的正是建会话那条默认值解析
-      // (readImDefaultSettings + 供应商目录 reconcile), 且只算不写库。
       const prepared: ImSessionRow = {
         ...defaultRow,
         agentKind: 'codex',
@@ -888,8 +889,6 @@ describe('IM slash commands', () => {
     });
 
     it('/ctr 接管中: 报的是被接管那条会话, 不是接管前的配置', async () => {
-      // 接管期间下一条消息、/model、/permission 走的都是 binding 命中的 desktop
-      // 会话。总览无条件读 Telegram 自己那行, 就会和同一屏里的其它命令打架。
       const { bindingStore } = await import('../../binding');
       (bindingStore.get as ReturnType<typeof vi.fn>).mockReturnValueOnce('attached-session');
       const attached: ImSessionRow = {
@@ -911,9 +910,6 @@ describe('IM slash commands', () => {
     });
 
     it('POSIX 根目录的项目仍显示成项目, 不被改判成「对话」', async () => {
-      // '/' 按分隔符切完一段不剩。取不到末段就回落到「对话」的话, 一个货真价实
-      // 的项目会被报成对话 —— listProjectsForControl 并不排除根目录, 它在选择器
-      // 里就显示成 '/'。
       const repo = makeRepo({
         peekSession: vi.fn(async () => ({
           ...defaultRow,
@@ -929,9 +925,6 @@ describe('IM slash commands', () => {
     });
 
     it('Windows 盘符根目录显示成 C:/, 不缩成 C:', async () => {
-      // 切完只剩 `C:` —— 它在 Windows 里指「该盘的当前目录」, 不是根目录, 拿它
-      // 当项目名会指向另一个地方。远程控制下一条 Windows 会话完全可能由 macOS
-      // 上的主进程渲染, 所以这条不能靠 path.win32 或运行平台兜。
       const repo = makeRepo({
         peekSession: vi.fn(async () => ({
           ...defaultRow,
@@ -961,8 +954,6 @@ describe('IM slash commands', () => {
     });
 
     it('接管的是 desktop 对话会话 → 显示「对话」, 不把内部 UUID 当项目名', async () => {
-      // workspaceKind 与路径在 schema 里是解耦的: 一条 dialogue 会话的目录既不是
-      // 项目、也不等于本渠道的托管目录(末段常是内部 UUID), 只比对路径判不出来。
       const { bindingStore } = await import('../../binding');
       (bindingStore.get as ReturnType<typeof vi.fn>).mockReturnValueOnce('attached-dialogue');
       const repo = makeRepo({
@@ -996,7 +987,6 @@ describe('IM slash commands', () => {
     });
 
     it('目录是渠道托管目录时显示「对话」, 不露内部路径名', async () => {
-      // ensureWorkingDir 造的是 `telegram-<botId>` 这种内部目录, 它不是项目名。
       const repo = makeRepo({
         peekSession: vi.fn(async () => ({ ...defaultRow, workingDir: 'F:\\XDMaker' })),
       });

@@ -67,9 +67,36 @@ describe('planMobileImageUploadPreprocess', () => {
 
   it('尺寸超限但体积小的 jpeg 仍缩尺寸', () => {
     const plan = planMobileImageUploadPreprocess({
-      mimeType: 'image/jpeg', size: SMALL, width: LONG + 1000, height: 1000,
+      mimeType: 'image/jpeg', size: SMALL, width: LONG + 1000, height: 2000,
     });
     expect(plan?.resize).toEqual({ width: LONG });
+  });
+
+  it('超长截图(如 1080×20000)保留短边可读性,不压到 2048 导致宽仅 ~100px', () => {
+    const pngPlan = planMobileImageUploadPreprocess({
+      mimeType: 'image/png', size: BIG, width: 1080, height: 20000,
+    });
+    expect(pngPlan).toEqual({ resize: { height: 14815 }, format: 'png', compress: 1 });
+
+    const jpgPlan = planMobileImageUploadPreprocess({
+      mimeType: 'image/jpeg', size: BIG, width: 1080, height: 20000,
+    });
+    expect(jpgPlan).toEqual({
+      resize: { height: 14815 },
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    });
+
+    expect(planMobileImageUploadPreprocess({
+      mimeType: 'image/png', size: BIG, width: 720, height: 12000,
+    })).toBeNull();
+    expect(planMobileImageUploadPreprocess({
+      mimeType: 'image/jpeg', size: BIG, width: 720, height: 12000,
+    })).toEqual({
+      resize: null,
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    });
   });
 
   it('png 只在超尺寸时处理并保持 png(不毁透明)', () => {
@@ -83,7 +110,6 @@ describe('planMobileImageUploadPreprocess', () => {
   });
 
   it('webp 与 png 同待遇:只在超尺寸时缩边并输出 png,绝不进 JPEG 分支拍平透明', () => {
-    // 大体积但不超尺寸:不重编码(JPEG 会把透明 webp 的 alpha 拍平成黑/白底)。
     expect(planMobileImageUploadPreprocess({
       mimeType: 'image/webp', size: BIG, width: 2000, height: 1500,
     })).toBeNull();

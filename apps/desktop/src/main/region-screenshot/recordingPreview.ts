@@ -13,7 +13,6 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidat
 
 const log = createLogger('region-screenshot:preview');
 
-/** Only finished clip bytes enter this window; it has no screen or keyboard access. */
 export class RecordingPreview {
   private window: BrowserWindow | null = null;
   private ready = false;
@@ -44,8 +43,6 @@ export class RecordingPreview {
       isOpenSender: (sender) => sender === this.window?.webContents,
       resolveNativeTitle: () => t('regionScreenshot.live.preview'),
       onBeforeShow: () => {
-        // Capture panels leave the captured app active. Activate only when the
-        // requested preview is presented, then let the controller focus its window.
         if (process.platform === 'darwin') app.focus({ steal: true });
       },
       onCloseRequested: () => this.close(),
@@ -54,8 +51,6 @@ export class RecordingPreview {
     this.unsubscribeOwner = onAppSessionInvalidated(() => {
       this.document = null;
       this.ownerScope = null;
-      // Destroy the renderer too: an old clip must not remain playable after logout.
-      // Do not wait for an outstanding save dialog or clipboard operation.
       if (this.window && !this.window.isDestroyed()) this.window.destroy();
     });
   }

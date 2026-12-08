@@ -70,11 +70,7 @@ const SHARE_CHARACTER_SIZE = 22;
 const SHARE_LOGO_HEIGHT = 18;
 const SHARE_LOCKUP_GAP = 6;
 const SHARE_EXPORT_TIMEOUT_MS = 20_000;
-// Leave time within the existing export deadline for fallback layout + capture.
 const SHARE_DECODE_TIMEOUT_MS = 15_000;
-// Export-card geometry: a 1px code/table border in the SVG coordinate system,
-// not a Lucide icon stroke (whose thinnest token is intentionally 1.75). Message
-// bubbles use the chat's hairline instead.
 const SHARE_BUBBLE_STROKE_WIDTH = 1;
 
 export const ConversationShareSvg = forwardRef<
@@ -154,7 +150,6 @@ export const ConversationShareSvg = forwardRef<
       }),
     [allShareableIds, colors, captureMessages, width],
   );
-  // Removing a failed URI must not remount already decoded SVG occurrences.
   const { keyedImages, keyedAvatars } = useMemo(() => {
     const occurrences = new Map<string, number>();
     const nextImages = layout.images.map((image) => {
@@ -196,7 +191,6 @@ export const ConversationShareSvg = forwardRef<
     [layout],
   );
   const logoAsset = colors.dark ? shareLogoDarkAsset : shareLogoLightAsset;
-  // The screen keys this component by prepared snapshot + theme.
   const exportJob = useRef<{
     promise: Promise<string>;
     cancel(): void;
@@ -320,16 +314,10 @@ export const ConversationShareSvg = forwardRef<
               fadeDuration={0}
               style={styles.decodeProbe}
               onLoad={() => {
-                // Bundled bitmaps are held by this mounted view.
-                // Release Android may resolve them to resource names, which the
-                // URI-only queryCache API cannot look up as native res:/ IDs.
                 if (bundled) {
                   keys.forEach(assetGate.markReady);
                   return;
                 }
-                // Android SVG cache hits do not emit onLoad. This mounted Image
-                // holds the same unresized Fresco bitmap; encoded/disk cache alone
-                // is insufficient, including when Fresco refuses a large bitmap.
                 const uri = NativeImage.resolveAssetSource(source)?.uri;
                 const cached = uri ? NativeImage.queryCache?.([uri]) : undefined;
                 if (!uri || !cached) {
@@ -463,8 +451,6 @@ export const ConversationShareSvg = forwardRef<
         ) : null}
       </Svg>
       {readyAssets ? (
-        // A newly mounted native layout event is the commit barrier: capture
-        // must see the fallback SVG, even when its outer size did not change.
         <View
           collapsable={false}
           onLayout={() => exportJob.current?.capture(renderSize.sourceTooLarge)}
@@ -594,8 +580,6 @@ function SvgBubbleView({
               key={`line-${lineIndex}`}
               x={block.x}
             >
-              {/* Lines are already laid out: preserve code indentation and the
-                  spaces at styled-run boundaries in native SVG text. */}
               {line ? line.replace(/ /g, "\u00a0") : " "}
             </TSpan>
           ))}
@@ -615,8 +599,6 @@ const styles = StyleSheet.create({
   },
 });
 
-// A nested Svg creates a native root/viewport and can clip the rest of a long export.
-// Keep every shape in the single capture root; map the component viewBox with groups.
 function ShareVectorView({
   item,
   clipId,

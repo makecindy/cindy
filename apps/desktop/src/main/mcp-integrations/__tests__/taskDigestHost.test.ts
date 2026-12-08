@@ -1,9 +1,3 @@
-/**
- * #10466: exercise the real host -> digest path with synthetic DB/runtime boundaries.
- * Existing assembly tests inject finished errors and miss the retired watcher source.
- * Minimal input: an error activity plus HTTP 502/403; unit tier, no account or network.
- * A separate file isolates host module mocks from the dependency-only assembly suite.
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ rows: [] as unknown[], stored: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
@@ -46,9 +40,6 @@ function setup(phase = 'error', errorStatus: number | null = 502) {
 }
 beforeEach(() => { state.rows = [{ ...row }]; state.stored.mockReset().mockResolvedValue(null); });
 
-// #13146, unit: the tool JSON must preserve a plugin engine from host data,
-// including the task row when no built-in profile exists. Failed ACP tasks must
-// skip built-in suggestions. The existing host tests only exercised Pi rows.
 describe('desktop task digest route identity', () => {
   it.each([
     { variant: 'no profile', harness: 'acp', phase: 'running' },
@@ -126,8 +117,6 @@ describe('desktop task digest route identity', () => {
     expect(suggestRoute).not.toHaveBeenCalled();
   });
 
-  // Unit: remote maker:list-active summary rows carrying activity timestamps populate elapsed_minutes
-  // and idle_minutes on get_task_digest; older peers omitting them still yield null.
   it('computes elapsed_minutes and idle_minutes from remote active-session summary timestamps', async () => {
     const { host, deps } = setup('running');
     const now = 1_800_000_000_000;
@@ -168,8 +157,6 @@ describe('desktop task digest route identity', () => {
 });
 
 describe('desktop task digest error sources', () => {
-  // #13394, unit: previous tests supplied a final phase, hiding the conflict
-  // between an unclosed durable turn and the next turn executing a tool.
   it('reports a restarted turn during tool execution without an island snapshot', async () => {
     const { host, deps, read } = setup();
     const snapshot = createSessionActivityReader({
@@ -204,8 +191,6 @@ describe('desktop task digest error sources', () => {
     state.stored.mockResolvedValue({ message: 'old failure', createdAt: 99 });
     expect(await read({ sessionId: 'task' })).toMatchObject({ ok: true, digest: { error: null } });
   });
-  // #8100, unit: an immediate error tail can have an earlier timestamp than the turn
-  // marker. The normal chronological fallback never exercised this cold digest path.
   it.each([
     { case: 'matching persisted terminal', source: 'persisted', terminalAt: 99, endedAt: 101, safety: true, error: 'provider-safety-refusal' },
     { case: 'live activity', source: 'live', terminalAt: 99, endedAt: 101, safety: true, error: null },
@@ -251,7 +236,6 @@ describe('desktop task digest error sources', () => {
     state.stored.mockRejectedValue(new Error('db unavailable'));
     expect(await read({ sessionId: 'task' })).toMatchObject({ ok: true, digest: { phase: 'errored', error: null } });
   });
-  // #10930 review: the path redactor's 120-character IPC limit hid later causes.
   it.each(['runtime', 'stored', 'remote'].flatMap(source => [false, true].map(splitFields => [source, splitFields] as const)))('preserves a later failure cause within the digest budget from %s (split-fields=%s)', async (source, splitFields) => {
     const { read, host } = setup('error', null);
     const detail = `${'request context '.repeat(10)}HTTP 403 quota denied /Users/test/private.txt ${'tail '.repeat(80)}`;
@@ -299,9 +283,6 @@ describe('desktop task digest error sources', () => {
 });
 
 
-// #10900, unit: desktop enqueue and explicit Stop IPC handlers feed the real
-// coordinator and registered digest tool. Queue-only tests cannot catch a
-// lost pause bit in the read-only JSON for a stopped task with one queued input.
 it('reports the pause of a stopped ordinary task in its registered digest', async () => {
   const sessionId = 'ordinary-task';
   const callerId = 'same-account-observer';
@@ -351,8 +332,6 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
     console.info('digest evidence', { phase: result.phase, queuedCount: result.queued_count,
       canonicalQueuePaused: projection.queuePaused, digestQueuePaused: result.queue_paused });
     expect(result).toMatchObject({ ok: true, phase, queued_count: queuedCount });
-    // Reading the second snapshot advances its wire sequence once. The digest
-    // between the two reads must leave every queue field and the clock alone.
     expect(coordinator.getProjection(sessionId)).toEqual({
       ...projection,
       queueSnapshot: { ...projection.queueSnapshot, sequence: projection.queueSnapshot!.sequence + 1 },
@@ -380,24 +359,21 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   const stopped = await readDigestWithProjection('finished', 1, true);
   coordinator.resume(sessionId);
   const resumed = await readDigestWithProjection('finished', 1, false);
+  coordinator.setExecutionPaused(sessionId, true);
+  const executionPaused = await readDigestWithProjection('finished', 1, false);
+  coordinator.setExecutionPaused(sessionId, false);
+  const executionResumed = await readDigestWithProjection('finished', 1, false);
   await stop(sessionId);
   const empty = await readDigestWithProjection('finished', 0, false);
-  expect({ duringTurn, stopped, resumed, empty }).toEqual({
-    duringTurn: false, stopped: true, resumed: false, empty: false,
+  expect({ duringTurn, stopped, resumed, executionPaused, executionResumed, empty }).toEqual({
+    duringTurn: false, stopped: true, resumed: false, executionPaused: true, executionResumed: false, empty: false,
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：createDesktopTaskDigestDeps 的跨电脑读路径通过既有 local-db:sessions:get 与
-//   maker:input:get-projection 回填 runtime_generation、queued_count 与 queue_paused；队列投影失败时不拖垮摘要。
-// - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑任务摘要闭环 set_session_runtime）。
-// - 现有覆盖缺口：既有测试仅验证本机 queue_paused 与远端 route，未覆盖远端 runtime_generation 与队列投影容错。
-// - 最小失败输入：远端返回轻量 queuedCount=2 + queuePaused=true，旧端返回完整 pendingQueue，以及投影失败回退 null。
-// - tier：unit（内存 mock，无网络与数据库）。
 it('populates remote runtime_generation, queued_count, and queue_paused via existing read channels with graceful fallback', async () => {
   const { host, read } = setup();
   let projectionFails = false;
-  let legacyProjection = false;
+  let projectionMode: 'summary' | 'legacyPaused' | 'legacyExecutionPaused' = 'summary';
   vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => {
     if (channel === 'local-db:sessions:get') {
       return { ok: true, result: { ...row, runtimeGeneration: 6 } };
@@ -407,9 +383,20 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
     }
     if (channel === 'maker:input:get-projection') {
       if (projectionFails) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'old host' } };
-      return { ok: true, result: legacyProjection
-        ? { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true }
-        : { queuedCount: 2, queuePaused: true } };
+      if (projectionMode === 'legacyPaused') {
+        return { ok: true, result: { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true } };
+      }
+      if (projectionMode === 'legacyExecutionPaused') {
+        return {
+          ok: true,
+          result: {
+            pendingQueue: [{ clientId: 'a' }],
+            queuePaused: false,
+            queueInteractionLocks: ['execution-pause'],
+          },
+        };
+      }
+      return { ok: true, result: { queuedCount: 2, queuePaused: true } };
     }
     return { ok: true, result: [] };
   });
@@ -427,9 +414,14 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
     'studio', 'maker:input:get-projection', ['r-1', { summary: true }],
   ]);
 
-  legacyProjection = true;
+  projectionMode = 'legacyPaused';
   expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
     ok: true, digest: { queued_count: 2, queue_paused: true },
+  });
+
+  projectionMode = 'legacyExecutionPaused';
+  expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
+    ok: true, digest: { queued_count: 1, queue_paused: true },
   });
 
   projectionFails = true;
@@ -445,10 +437,6 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
   if (fallback.ok) expect(fallback.digest).not.toHaveProperty('queue_paused');
 });
 
-// Value: local and remote host paths project provider_device_id, privacy-safe device name,
-// and last_route_change without issuing any extra remote RPC beyond existing read channels.
-// Gap: existing host digest tests mocked minimal profiles without agentDeviceId or route attribution.
-// Minimal input: local runtime with routeSource/lastRouteChange + remote sessions:get with runtimeLastRouteChange; tier: unit.
 it('projects provider device and last_route_change in host digest without extra remote RPCs', async () => {
   const { host, read } = setup('completed', null);
   const routeChange = {
@@ -483,7 +471,6 @@ it('projects provider device and last_route_change in host digest without extra 
     },
   });
 
-  // Remote path reads runtimeLastRouteChange from existing local-db:sessions:get with zero extra channels.
   host.listDevices = async () => [
     { deviceId: 'laptop', deviceName: 'MacBook', online: true, local: false, available: true },
     { deviceId: 'studio-2', deviceName: 'Mac Studio', online: true, local: false, available: true },
@@ -510,9 +497,6 @@ it('projects provider device and last_route_change in host digest without extra 
   expect(remoteChannels).not.toContain(DL_HISTORY_MESSAGES_CHANNEL);
 });
 
-// Unit, host -> digest: a persisted switch remains readable while current, then
-// /clear's in-memory boundary must hide it even if the DB row is still stale.
-// A runtime null must also suppress the facts fallback when no boundary exists.
 it('hides persisted route attribution after a clear boundary before the database update lands', async () => {
   const { noteSessionClearBoundary } = await import('../../messagePersistBroadcaster.desktop.js');
   const { host, read } = setup('completed', null);
@@ -539,9 +523,6 @@ it('hides persisted route attribution after a clear boundary before the database
   expect((explicitlyCleared as { digest?: Record<string, unknown> }).digest).not.toHaveProperty('last_route_change');
 });
 
-// P1-1 unit: local and remote get_task_digest must surface phase='provisioning' during
-// background worktree creation and phase='errored' with redacted error + no model route
-// suggestion when worktree provisioning fails.
 describe('desktop task digest worktree provisioning visibility', () => {
   it('reports local provisioning phase and failed provisioning error without suggesting a model switch', async () => {
     const { host, deps, read } = setup('completed', null);

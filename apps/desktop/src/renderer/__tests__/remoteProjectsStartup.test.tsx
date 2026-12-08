@@ -72,10 +72,6 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'electronAPI');
 });
 
-// #7437 / unit: real startup hook + redirect + mirror. Earlier tests seeded
-// bootstrap before mount, missing local-B arriving before cache/device discovery.
-// Deferred IPC replies verify the visible route without network or real waits.
-// Standalone on Windows: 5.01s wall / 3.38s Vitest / 62ms tests (21 cases, one worker).
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -131,15 +127,6 @@ it('preserves only the authenticated direct mirror across relay loss and disconn
   expect(remoteProjectsStore.getDeviceSessions('M')[0].deviceLinkConnectionStatus).toBe('disconnected');
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：useDeviceLinkRemoteProjects 的 reseed(listDevices)；
- *   stale 目录缺席的设备仍保留本地会话分片，不被当作权威删除。
- * - Bug/规则依据：目录快照是有界回退，不授予“设备已移除”的结论（provider-groups / remote-and-mobile）。
- * - 现有覆盖缺口：既有用例只覆盖 listDevices 失败时保留缓存，未覆盖成功返回 stale 快照但设备缺席。
- * - 最小失败输入：fresh [M] 后 listDevices 返回 { devices: [], stale: true }，store 还有 other 分片。
- * - tier：unit（jsdom）。
- */
 it('keeps a cached shard when a stale directory omits its device', async () => {
   vi.useFakeTimers();
   const cache = deferred<Awaited<ReturnType<typeof state.readCache>>>();
@@ -179,9 +166,6 @@ it('keeps a cached shard when a stale directory omits its device', async () => {
   expect(vi.mocked(clearCachedDevice)).not.toHaveBeenCalledWith('other');
 });
 
-// PR #8182: the primary synchronizer owns same-account mirrors. A healthy
-// shared task has its own poller/connection and must retain its writable row
-// and lifecycle when only the selected primary relay is unavailable.
 it.each(['initial', 'connecting', 'stopped'] as const)('preserves shared-task mirrors when the primary relay is %s', async (transition) => {
   const { cache, link, directory, status } = setupStartup();
   renderHook(() => useDeviceLinkRemoteProjects());
@@ -252,10 +236,8 @@ it.each(['empty', 'failed'] as const)('ends the initial wait when discovery is %
   expect(state.navigate).not.toHaveBeenCalled();
   await act(async () => {
     if (outcome === 'failed') {
-      // The real cache client resolves [] on failure (best-effort contract).
       cache.resolve([]);
       link.reject(new Error('state unavailable'));
-      // listDevices is invoked after getState settles; reject once subscribed.
       await Promise.resolve();
       await Promise.resolve();
       directory.reject(new Error('directory unavailable'));
@@ -282,9 +264,6 @@ it('releases the initial wait when Device Link stops, ignoring late completion',
   expect(state.navigate).toHaveBeenCalledTimes(1);
 });
 
-// PR #7453 / unit: the real directory IPC has no default network timeout.
-// Earlier failure cases rejected; an unresolved read must also release routing
-// without clearing other peers or navigating again when the late cache arrives.
 it.each(['cache', 'state', 'directory'] as const)('bounds initial discovery when %s never settles', async (pending) => {
   const { cache, link, directory } = setupStartup();
   await act(async () => {
@@ -353,9 +332,6 @@ it('restores a known local task while remote initialization is still pending', a
   expect(state.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/local-B', { replace: true });
 });
 
-// PR #7453: clear() leaves discovery settled after unmount/logout. With no local
-// rows, the child used to navigate synchronously before the parent's effect reset
-// discovery; local-B in earlier cases accidentally added an await to the fallback.
 it('waits for remote discovery after remount when the local task list is empty', async () => {
   const previous = setupStartup();
   state.localSessions = [];
@@ -425,10 +401,6 @@ it.each(['deleted', 'refused'] as const)('handles confirmed deletion before the 
   unmount();
 });
 
-// #9360 review: an authoritative denial must not survive a genuine reconnect.
-// The stale flag made the first post-reconnect read look denied, so a transient
-// failure there suppressed the bounded retry for good (an always-online peer never
-// emits another status event, so the directory stayed unavailable).
 it('retries the directory after a reconnect when the first read fails transiently', async () => {
   vi.useFakeTimers();
   let onStatus!: (payload: { status: string }) => void;
@@ -454,15 +426,11 @@ it('retries the directory after a reconnect when the first read fails transientl
     useDeviceLinkRemoteProjects();
   });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  // The server authoritatively invalidated the directory.
   await act(async () => { onInvalidated(); });
-  // An ordinary relay reconnect: connecting, then online.
   await act(async () => { onStatus({ status: 'connecting' }); });
   await act(async () => { onStatus({ status: 'online' }); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const afterReconnect = listDevices.mock.calls.length;
-  // The read after the reconnect failed transiently: the bounded retry must still
-  // be scheduled (5s base), otherwise the directory stays unavailable for good.
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(listDevices.mock.calls.length).toBeGreaterThan(afterReconnect);
   unmount();
@@ -504,9 +472,6 @@ it('ignores a directory snapshot started before confirmed deletion', async () =>
   unmount();
 });
 
-// Test value: real synchronizer hook must publish rename snapshots across bootstrap/push/recovery.
-// Existing bootstrap cases only covered task rows. One peer plus a renamed host snapshot reproduces
-// the missing-project-name synchronization; revoked peers must disappear. Unit/jsdom, fake timers.
 it('refreshes project names on bootstrap, invalidation and reconnect and clears revoked mirrors', async () => {
   setDataOwnerGeneration('owner', 1);
   vi.useFakeTimers();

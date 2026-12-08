@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createGithubStar } from '../githubStar';
 
-// Unit: fixed-repository read/write and account fence. No previous Star endpoint existed.
-// Minimum inputs: 204/404, missing credentials, rejected request, owner switch during token read.
 describe('Cindy GitHub Star', () => {
   function setup(status = 204) {
     const fetch = vi.fn<typeof globalThis.fetch>(async (url) => url === 'https://api.github.com/user'

@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by AwayFromComputerSection (docs/product-rules/privacy-screen.md). */
 export const awayFromComputerSettings = defineSettings({
   devicesKeepAwake: {
     id: 'settings.devices.keepAwake',
@@ -11,6 +10,17 @@ export const awayFromComputerSettings = defineSettings({
     sectionKey: 'settings.awayFromComputer.title',
     descriptionKey: 'settings.devices.keepAwakeHint',
     aliases: ['休眠', '睡眠', 'sleep'],
+    isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
+  },
+  devicesRemotePowerControl: {
+    id: 'settings.devices.remotePowerControl',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-search-settings-devices-remotePowerControl',
+    titleKey: 'settings.devices.remotePowerControl',
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.devices.remotePowerControlHint',
+    aliases: ['远程休眠', '远程重启', '电源', 'wol', 'wake', 'sleep', 'power'],
     isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
   },
   awayGuard: {

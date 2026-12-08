@@ -9,7 +9,6 @@ import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { UI_MOCK_BIDI_TASK, UI_MOCK_BIDI_TEXT, UI_MOCK_BIDI_MARKDOWN } from '../../../../../packages/maker-shared/src/uiMockBidi';
 
-// Teammate reports reach the card as Markdown, like assistant output.
 const ORCA_MARKDOWN = [
   '## 汇报',
   '',
@@ -77,18 +76,7 @@ function HookContextFixture() {
 }
 
 function LongInlineCodeFixture() {
-  // #11312: a single unbroken inline-code token (long path / long identifier)
-  // must wrap inside the bubble instead of widening the bubble past its
-  // max width. Mirrors the issue screenshot, where one long `*.tsx` name pushed
-  // the whole paragraph outside the bubble edge.
   const longToken = 'src/renderer/features/workflow/components/JudgeAttributeFieldWithVeryLongName.tsx';
-  // #11631: ten independent inline-code fragments in one message. The report
-  // is about a *run* of fragments, not one long token, so the run has to be
-  // laid out too. Two shapes:
-  //  - every name fits on one line, the run breaks between fragments;
-  //  - one name is longer than a narrow message column, so the run can only
-  //    break *inside* a fragment — the shape the report shows, where the cut
-  //    landed in the middle of an identifier.
   const serviceNames = [
     'order-sync',
     'inventory-ledger',
@@ -112,11 +100,6 @@ function LongInlineCodeFixture() {
     `这一段里有一个名字比消息列还长：${[...serviceNames.slice(0, 5), longServiceName].map((name) => `\`${name}\``).join('、')}。`,
   ].join('\n');
   return <main className="p-4" data-ui-page-subject>
-    {/* #11631 review: render through the real AssistantMessage, which defaults
-        allowPrivilegedLinks=true — plain inline code then goes through
-        InlineCodeWithTarget, the branch assistant replies actually use. Calling
-        MarkdownRenderer with allowPrivilegedLinks={false} exercised the other
-        <code> branch, so the real one could lose the wrap class unnoticed. */}
     <section data-testid="long-inline"><AssistantMessage
       pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
       content={content} workingDir="" currentSessionId="fixture-bidi"

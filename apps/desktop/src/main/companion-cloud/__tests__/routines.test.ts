@@ -19,8 +19,6 @@ const row = (id: string, input: Record<string, unknown> = {}, originDeviceId: st
 
 beforeEach(() => { h.existing.clear(); h.prepare.mockClear(); h.write.mockClear(); });
 
-// Teammate V2 (2026-11-08): routines uploaded by a computer still on V1 become the teammate's
-// project automations on arrival, once per routine id, with the old arrival rules.
 it('turns arriving V1 routines into project automations once, pausing a check command from another computer', async () => {
   const assertCurrent = vi.fn();
   h.existing.add('kept');
@@ -39,7 +37,6 @@ it('turns arriving V1 routines into project automations once, pausing a check co
   ]);
   expect(h.write.mock.calls[0]![1]).toMatchObject({ botId: 'bot', name: 'local-check', enabled: true });
 
-  // Nothing applicable: the teammate is not touched.
   await applyCompanionRoutines({ botId: 'bot', ownerRoot: '/account', selfDeviceId: 'desktop', assertCurrent, rows: [row('builtin-follow-up-bot')] });
   expect(h.prepare).toHaveBeenCalledOnce();
 });

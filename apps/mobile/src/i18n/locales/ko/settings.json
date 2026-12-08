@@ -73,6 +73,8 @@
       "saveFailed": "배경화면 설정을 저장하지 못했습니다.",
       "static": "정적",
       "dynamic": "동적",
+      "visibilityLabel": "배경화면 표시 강도",
+      "blurLabel": "배경화면 흐림",
       "motionLabel": "표시 방식",
       "options": {
         "none": "없음",
@@ -206,7 +208,8 @@
     "currentLabel": "현재 버전",
     "pairedDesktopLabel": "연결된 데스크톱 버전",
     "tryBetaHint": "미리보기 버전을 사용해 보려면 공식 웹사이트로 이동 ›",
-    "tryBetaHintAccessibility": "브라우저에서 공식 다운로드 페이지를 열어 미리보기 버전 확인"
+    "tryBetaHintAccessibility": "브라우저에서 공식 다운로드 페이지를 열어 미리보기 버전 확인",
+    "releaseNotesAction": "업데이트 내역"
   },
   "betaChannel": {
     "title": "베타 채널",
@@ -235,7 +238,12 @@
     "actionReplyPlaceholder": "답장 입력",
     "actionNotDelivered": "컴퓨터에 전달되지 않았습니다. Cindy를 열어 처리해 주세요.",
     "actionReplyNotDelivered": "답장이 전송되지 않았습니다. Cindy를 열어 다시 보내 주세요: {{text}}",
-    "actionRequestEnded": "이 요청은 이미 처리되었거나 만료되었습니다."
+    "actionRequestEnded": "이 요청은 이미 처리되었거나 만료되었습니다.",
+    "liveActivity": "실시간 현황",
+    "liveActivityHint": "진행 중인 작업을 잠금 화면과 Dynamic Island에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
+    "liveActivitySystemOff": "iOS 설정에서 {{appName}}의 실시간 현황이 꺼져 있습니다. 표시하려면 설정에서 켜 주세요.",
+    "liveActivityOpenSystem": "설정 열기",
+    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다."
   },
   "about": {
     "sectionTitle": "이 휴대폰 정보",
@@ -594,7 +602,12 @@
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
     "chooseExistingFolder": "기존 폴더 선택",
-    "changeMainDirectory": "변경"
+    "changeMainDirectory": "변경",
+    "muteNotifications": "알림 끄기",
+    "unmuteNotifications": "알림 켜기",
+    "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
+    "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+    "mutedBadge": "알림 꺼짐"
   },
   "navigation": {
     "unavailable": "대상 컴퓨터의 설정을 열 수 없습니다. 온라인 상태이고 원격 제어가 허용되어 있는지 확인하세요. 이전 버전이라면 Cindy를 업데이트하세요."
@@ -636,6 +649,21 @@
     "configureRealtimeFallback": "보조 실시간 음성 설정",
     "restoreDefaults": "기본 음성 설정 복원",
     "sharedSectionTitle": "공유 인식 기능",
-    "sharedSectionHint": "개인 음성 사전과 성문 필터는 음성 대화와 음성 입력 모두에 적용됩니다."
+    "sharedSectionHint": "개인 음성 사전과 성문 필터는 음성 대화와 음성 입력 모두에 적용됩니다.",
+    "realtimeTierStandard": "기본값(표준)",
+    "realtimeTierPro": "고품질(Pro)",
+    "realtimeTierCustom": "사용자 지정",
+    "realtimeTierCustomHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택",
+    "realtimeTierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
+    "realtimeCustomModelTitle": "사용자 지정 실시간 음성 모델"
+  },
+  "connection": {
+    "title": "연결"
+  },
+  "aboutCindy": {
+    "title": "{{appName}} 정보"
+  },
+  "sharing": {
+    "title": "공유 및 기프트 카드"
   }
 }

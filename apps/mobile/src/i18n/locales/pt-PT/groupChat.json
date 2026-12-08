@@ -63,7 +63,9 @@
     "all": "Todos",
     "allHint": "Apenas pessoas",
     "label": "Mencionar um amigo",
-    "avatarHint": "Menciona este amigo no fim do rascunho.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copiar nome",
+    "avatarHint": "Abre o menu do membro. Mantenha premido para o mencionar.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
     "allBotsHint": "Apenas amigos"
@@ -499,6 +501,9 @@
     "hintMany_many": "Novas respostas em {{count}} tópicos",
     "hintMany_other": "Novas respostas em {{count}} tópicos",
     "syncingHistory": "A carregar tópicos anteriores…",
+    "loadMore": "Carregar mais tópicos",
+    "loadingMore": "A carregar mais tópicos…",
+    "loadFailed": "Falha ao carregar, tentar novamente",
     "rootKind": {
       "task": "Tarefa",
       "image": "Imagem",

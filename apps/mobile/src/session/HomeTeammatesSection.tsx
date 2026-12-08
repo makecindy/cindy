@@ -1,18 +1,9 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
-/**
- * 任务首页顶部的「伙伴」段（对照桌面 TeammatesSection.tsx 与 2026-10-24 手机「A+B 合一」定稿）：
- * 展开 = 伙伴行（CompanionListRow，默认 3 位，多了「显示全部」）；
- * 收起默认显示原有头像条；用户关闭「收起时显示头像」后只保留段头。两个选择分别按账号记住。
- * 伙伴与群聊按最近活动混排；不跟随顶栏的电脑范围筛选（与桌面一致）。手机没有单独的伙伴首页，
- * 搜索时本段只列出名字匹配的伙伴与群聊。只在首页（有共享伙伴名册）出现；没有伙伴也没有能新建的
- * 电脑时保留紧凑的邀请入口。
- * Android 把首页列表挂到根节点渲染（ResidentHomeList），所以名册与路由的导航上下文要在路由里取，
- * 再由本段重新提供。
- */
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
@@ -49,15 +40,12 @@ import { useTeammateNavigation } from './useTeammateNavigation';
 import { getHomeViewSession, useRetainedHomeState } from './homeViewSession';
 import type { HomeTeammatesViewMode } from './homeViewPreferenceStore';
 
-/** Desktop previews five in a 260px sidebar; three keeps the first screen of tasks on a phone. */
 export const HOME_TEAMMATE_PREVIEW_LIMIT = 3;
-/** A smaller portrait inside a full touch target, with room for the corner dot. */
 const STRIP_AVATAR_SIZE = TEAMMATE_AVATAR.strip;
 const STRIP_CELL_WIDTH = TEAMMATE_AVATAR.stripTarget;
 const SHOW_ALL_ROW_HEIGHT = 48;
 const ADD_ROW_HEIGHT = 64;
 
-/** Read at the route: the list may be drawn above the route (Android's resident home list). */
 export function useHomeTeammatesSectionContext() {
   const navigation = useContext(NavigationContext);
   const route = useContext(NavigationRouteContext);
@@ -67,21 +55,15 @@ export function useHomeTeammatesSectionContext() {
 
 export function HomeTeammatesSection({ context, active, refreshKey, visible, query, viewMode = 'list', onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push, swipeRegistry, runDisclosure, prepareDisclosure }: {
   context: ReturnType<typeof useHomeTeammatesSectionContext>;
-  /** The home is the screen in front. */
   active: boolean;
-  /** Changes on each manual home refresh; the section then re-reads its cloud companions. */
   refreshKey: number;
-  /** Hidden while filtering or browsing archived tasks; the hooks stay mounted. */
   visible: boolean;
-  /** The home search text: lists every matching teammate, expanded, without create entries. */
   query: string;
-  /** Full-width hairline under the section, unless the next block draws its own top line. */
   showFooter: boolean;
   viewMode?: HomeTeammatesViewMode;
   onChangeViewMode?(mode: HomeTeammatesViewMode): void;
   showCollapsedAvatars: boolean;
   onChangeShowCollapsedAvatars?(value: boolean): void;
-  /** Embedded lists close their modal drawer before dispatching the route. */
   push?: ReturnType<typeof useGuardedPush>;
   swipeRegistry?: SwipeRowRegistry;
   runDisclosure(apply: () => void): void;
@@ -116,7 +98,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  // One row per companion (cloud-companions.md).
   const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
     [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
@@ -138,12 +119,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     items, isOnline: roster.isOnline, connectionState: roster.connectionState, quietPresence, onSelect: openTeammate, activities,
     groups: showGroups ? { items: groups.items, isOnline: groups.isOnline, onSelect: openGroup } : undefined,
   });
-  // The store answer is the account's choice; the local copy flips inside the disclosure window
-  // and never carries over to another account.
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
   const owner = navigation.owner;
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;
-  // Search results are always rows; the stored fold and display mode return when search clears.
   const effectiveViewMode: HomeTeammatesViewMode = search ? 'list' : viewMode;
   const collapsed = stored && !search;
   const collapsedAvatars = effectiveViewMode === 'list' && collapsed && showCollapsedAvatars;
@@ -152,7 +130,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
   const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
-  // Any avatar can scroll out of view, so the header summarizes the entire strip.
   const summaryOnHeader = collapsed || showStrip;
   const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
   const { unread, waiting, errorLabel } = useAttentionSummary(visible ? summaryEntries : null, activities, roster.isOnline, groups.isOnline);
@@ -172,15 +149,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const { user } = useAuth();
   const canInvite = !!user;
   const showCreate = (canCreate || canInvite) && !search;
-  // One controller for every trigger placement: the first teammate arriving while its form closes
-  // swaps the empty row for the rows, and must not take the form or its receipt with it.
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
     onInvite: canInvite ? () => { Keyboard.dismiss(); openManualChatInvite(); } : undefined,
     onCreated: (host, ref) => { void navigation.openCreatedTeammate(host, ref); },
     onGroupCreated: (host, groupId) => push(botGroupRoute(host, groupId)) });
-  // Keep cached rows during recovery. A lasting failure is surfaced inside the header's
-  // options sheet (retry action) without inserting a notice row or adding permanent header chrome.
   const error = groups.error ?? roster.error ?? cloud.error;
   const errorKey = error === 'CHAT_ENDPOINT_UNAVAILABLE' ? 'groupChat.server.endpointUnavailable'
     : error === 'CHAT_LIST_FAILED' ? 'groupChat.server.loadFailed'
@@ -214,8 +187,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const selectViewMode = useCallback((mode: HomeTeammatesViewMode) => {
     if (!onChangeViewMode) return;
     if (mode === 'icons' && stored && showCollapsedAvatars) {
-      // Previously viewing the collapsed avatar strip: promote to expanded avatar
-      // mode so switching to Avatars does not collapse the strip out of view.
       runDisclosure(() => { setLocal({ owner, collapsed: false }); });
       void setTeammatesCollapsed(false);
     }
@@ -331,7 +302,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     viewMode,
   ]);
   const hasOptions = !search && optionSections.length > 0;
-  // The invitation trigger is independent of device/roster loading; no empty body is reserved.
   const shown = visible && (search ? entries.length > 0 : canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
   const title = t('devices.companions.title');
   const create = (trigger: (press: () => void, label: string) => ReactElement) => showCreate
@@ -347,7 +317,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       actionTestID="home.teammatesSettings"
     >
       <View style={styles.header}>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed, disabled: !!search }} disabled={!!search}
+        <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: !collapsed, disabled: !!search }} disabled={!!search}
           accessibilityActions={hasOptions ? [{ name: 'options', label: t('session.row.moreOptions') }] : undefined}
           onAccessibilityAction={hasOptions ? (event) => {
             if (event.nativeEvent.actionName === 'options') openOptions();
@@ -357,21 +327,21 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
-          style={({ pressed }) => [list.projectRow, styles.headerToggle, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesHeader">
+          rowStyle={[list.projectRow, styles.headerToggle]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
           {collapsed
             ? <ChevronRight color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />}
           <Text style={list.projectTitle} numberOfLines={1}>{title}</Text>
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
           {summaryOnHeader && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
-        </Pressable>
+        </HomeReadingRow>
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? null : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={press}
-      style={({ pressed }) => [styles.addRow, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesAdd">
+    {headerOnly ? null : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+      rowStyle={styles.addRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesAdd">
       <View style={[styles.addCircle, styles.addCircleRow]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
       <Text style={styles.addText} numberOfLines={1}>{t('devices.companions.createTeammate')}</Text>
-    </Pressable>)}</DisclosureItem> : null)
+    </HomeReadingRow>)}</DisclosureItem> : null)
       : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
@@ -379,29 +349,29 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             connected={entry.kind === 'bot' ? (roster.connectionState ? roster.connectionState(entry.row.host) : roster.isOnline(entry.row.host)) : null}
             quiet={entry.kind === 'bot' && quietPresence(entry.row)}
             onPress={() => entry.kind === 'group' ? openGroup(entry.row) : openTeammate(entry.row)} />)}
-          {create((press, label) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={press}
-            style={({ pressed }) => [styles.cell, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesStripCreate">
+          {create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+            rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesStripCreate">
             <View style={[styles.addCircle, styles.addCircleStrip]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
             <View style={styles.cellNameSpace} />
-          </Pressable>)}
+          </HomeReadingRow>)}
         </ScrollView>
       </DisclosureItem>
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
         {hasMore && showAll ? <DisclosureItem exit>{extra.map(entry => renderRow(entry, false))}</DisclosureItem> : null}
-        {hasMore ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }}
+        {hasMore ? <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: showAll }}
           accessibilityLabel={showAll ? t('devices.companions.section.showLess') : [
             t('devices.companions.section.showAllA11y', { count: entries.length }), attentionLabel,
           ].filter(Boolean).join(', ')}
           onPress={() => runDisclosure(() => setShowAll(value => !value))} onPressIn={prepareDisclosure}
-          style={({ pressed }) => [styles.moreRow, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesShowAll">
+          rowStyle={styles.moreRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesShowAll">
           <Text style={styles.moreText} numberOfLines={1}>{t(showAll ? 'devices.companions.section.showLess' : 'devices.companions.section.showAll')}</Text>
           {showAll ? null : <Text style={styles.moreCount} numberOfLines={1}>{entries.length}</Text>}
           {!showAll && attentionLabel ? <View style={attentionStyle} testID="home.teammatesMoreAttention" /> : null}
           {showAll
             ? <ChevronUp color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
-        </Pressable> : null}
+        </HomeReadingRow> : null}
       </DisclosureItem>}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
@@ -425,7 +395,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   );
 }
 
-/** Summarize unfinished attention and unread without changing read receipts. */
 function useAttentionSummary(
   entries: readonly TeammateListEntry[] | null,
   activities: ReadonlyMap<string, string>,
@@ -485,8 +454,6 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
-  // Observe this companion's receipt, not the cache's global revision. Other
-  // rosters and read acknowledgements need not rerender every strip avatar.
   const readUnread = useCallback(() => isRemoteResourceUnread(user?.id ?? '', deviceId, botId, lastReplyAt),
     [user?.id, deviceId, botId, lastReplyAt]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
@@ -497,9 +464,9 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const dimmed = connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <Pressable accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false }}
+  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
-    onPress={onPress} style={({ pressed }) => [styles.cell, pressed && mobileInteractionStyles.pressed]}
+    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
@@ -508,7 +475,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
       <TeammateStatusDot status={status} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
-  </Pressable>;
+  </HomeReadingRow>;
 });
 
 function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellProps) {
@@ -530,9 +497,9 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
   const status = resolveTeammateStatus({ online, unread, working, activities: [activity] });
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <Pressable accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online }}
+  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
-    onPress={onPress} style={({ pressed }) => [styles.cell, pressed && mobileInteractionStyles.pressed]}
+    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
@@ -545,7 +512,7 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
       <TeammateStatusDot status={status} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
-  </Pressable>;
+  </HomeReadingRow>;
 }
 
 function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteResourceHostTarget[]): boolean {
@@ -570,8 +537,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   addCircleStrip: { width: STRIP_AVATAR_SIZE, height: STRIP_AVATAR_SIZE },
   addCircleRow: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: ADD_ROW_HEIGHT, paddingLeft: spacing.lg, paddingRight: spacing.lg },
-  addText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.regular },
-  // Text column of the rows above (16 inset + 44 avatar + 12 gap).
+  addText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.regular },
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: SHOW_ALL_ROW_HEIGHT,
     paddingLeft: spacing.lg + COMPANION_ROW_AVATAR_SIZE + spacing.md, paddingRight: spacing.lg },
   moreText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },

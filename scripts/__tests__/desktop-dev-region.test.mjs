@@ -217,7 +217,6 @@ test("remote dev replaces inherited manifests for every selected region", () => 
       assert.equal(env.CINDY_AUTH_REGION, region);
       assert.equal(env.VITE_CINDY_AUTH_REGION, region);
       assert.equal(env.XDT_ENDPOINT_MANIFEST_FILE, manifest);
-      // The downstream dev wrapper parses the environment again without CLI flags.
       applyDesktopDevStartupConfig({ argv: [], env });
       assert.equal(env.XDT_ENDPOINT_MANIFEST_FILE, manifest);
     }
@@ -258,8 +257,6 @@ test("remote CDN startup removes inherited files and remains CDN through the chi
   }
 });
 
-// A temporary edit to config/endpoint.json restored after launch would make the next
-// restart lose CIS and hide both cloud settings entries for an admitted account.
 test("explicit private endpoint files survive the child wrapper without trusting inherited overrides", () => {
   const manifest = "/private/cloud test/endpoint.json";
   for (const argv of [["--endpoints-file", manifest], [`--endpoints-file=${manifest}`]]) {
@@ -274,7 +271,6 @@ test("explicit private endpoint files survive the child wrapper without trusting
     assert.equal(child.status, 0, child.stderr);
     assert.deepEqual(JSON.parse(child.stdout), { file: manifest, region: "cn" });
     assert.deepEqual(stripDesktopDevRegionArgs(["start", ...argv]), ["start"]);
-    // A future invocation without the explicit option still rejects stale env.
     assert.equal(resolveDesktopDevStartupConfig({ argv: [], env }).endpointManifestFile, "config/endpoint.json");
   }
 });
@@ -289,4 +285,19 @@ test("explicit endpoint option rejects missing, duplicate and conflicting choice
   }
   assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a"], env: { XDT_ENDPOINTS_CDN: "1" } }), /cannot be combined/);
   assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a"], env: {}, mode: "local" }), /only supports remote/);
+});
+
+test("direct desktop launchers strip the inherited dev terminal guard before spawning Forge", () => {
+  for (const mode of ["local", "remote"]) {
+    const wrapper = fileURLToPath(new URL("../../apps/desktop/scripts/dev-" + mode + "-env.mjs", import.meta.url));
+    const child = spawnSync(process.execPath, [wrapper, process.execPath, "-e",
+      "process.stdout.write(process.env.CINDY_DEV_TERMINAL_SPAWNED ?? 'unset')",
+    ], { encoding: "utf8", env: {
+      ...process.env,
+      CINDY_DEV_TERMINAL_SPAWNED: "1",
+      XDT_ENDPOINT_MANIFEST_FILE: "config/endpoint.json",
+    } });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout, "unset", mode);
+  }
 });

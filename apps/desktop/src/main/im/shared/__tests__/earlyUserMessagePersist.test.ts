@@ -1,19 +1,3 @@
-/**
- * 入站用户消息「提前落库」的路由契约。
- *
- * 背景: 渠道用户消息平时是在 provider 受理那一刻才写进 messages 表, 于是桌面端
- * 那条会话里要等 turn 真正派发才看得到这句话。带 prepareAgentTurnText 的渠道
- * (飞书/钉钉/telegram 群) 在派发之前还要拼群上下文 —— 回翻群历史 + 轻量模型扫描,
- * 2026-08-14 实测新话题首句 61.7s、话题内消息 15.3s(小模型超时后再换备选)。
- * 那段时间桌面端一片空白, 看着像消息丢了。
- *
- * 因此 messageHandler 在拼装**之前**先落一条, 并把结果透传给 runAgentTurn。
- * 这里锁住四条:
- *   1. 顺序: 提前落库排在 prepareAgentTurnText 之前(否则等于没提前);
- *   2. 落库用渠道原文, 不是拼了群上下文前缀的 agentText;
- *   3. 落不成(忙 / 新会话 / 抛错) ⇒ 照常跑 turn, 不带该字段, 完全退回原行为;
- *   4. 没有 prepareAgentTurnText 的渠道根本不走这条路(它们本就立刻派发)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelIM, IMMessageEvent } from '@cindy/im';
@@ -153,7 +137,6 @@ beforeEach(() => {
 });
 
 describe('messageHandler early user-message persist', () => {
-  // #10002: context fallback must not give a revoked input a fresh grant; ordinary history failures still degrade.
   it.each([false, true])('only falls back from history failure while the ingress grant remains current (revoked=%s)', async revoked => {
     const scope = vi.fn(() => undefined);
     const h = wire({ withPrepare: true, channel: 'discord', channelToolScopeFor: scope });
@@ -190,8 +173,6 @@ describe('messageHandler early user-message persist', () => {
     await expect(args.beforeProviderStart!()).rejects.toThrow('DISCORD_AUTHORIZATION_CHANGED');
   });
 
-  // Tier 1, #9250: durable inbound GUIDs must not enter the volatile sendQueue.
-  // Existing early-persist cases cover only internal dispatch, not a busy external caller.
   it('defers durable inputs on a busy runner and waits for persistence on accepted dispatch', async () => {
     const h = wire({ withPrepare: false, channel: 'imessage' });
     const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
@@ -211,7 +192,6 @@ describe('messageHandler early user-message persist', () => {
     expect(delivery.accept).not.toHaveBeenCalled();
     expect(h.sendText).toHaveBeenCalledOnce();
   });
-  // Tier 1, #9250: external busy retries must not create another persisted user ID.
   it('skips non-idempotent early persistence for durable context retries', async () => {
     const h = wire({ withPrepare: true, channel: 'imessage' });
     const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
@@ -224,7 +204,6 @@ describe('messageHandler early user-message persist', () => {
     expect(delivery.defer).toHaveBeenCalledTimes(2);
   });
 
-  // Tier 1, #9250: external rejection previously acknowledged silently.
   it.each(['missing_auth', 'companion_unavailable', 'SEND_FAILED'])('reports %s before accepting a durable input', async reason => {
     const h = wire({ withPrepare: false, channel: 'imessage' });
     const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
@@ -242,7 +221,6 @@ describe('messageHandler early user-message persist', () => {
     expect(delivery.defer).toHaveBeenCalledOnce();
   });
 
-  // Tier 1, #9250: /stop and !stop must also withdraw the external transport queue.
   it.each(['/stop', '!stop'])('cancels durable pending inputs on %s', async text => {
     const h = wire({ withPrepare: false, channel: 'imessage' });
     const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn(), cancelPending: vi.fn(() => 2) };
@@ -252,7 +230,6 @@ describe('messageHandler early user-message persist', () => {
     expect(h.sendMarkdownText).toHaveBeenCalledWith(expect.anything(), slackUi.agent.stopDone(2), expect.anything());
   });
 
-  // Regression: local-history channels previously passed no image read lease to the provider.
   it.each([
     {
       channel: 'wecom',
@@ -345,7 +322,6 @@ describe('messageHandler early user-message persist', () => {
       userId: 'g/oc_chat/omt_topic',
       text: '总结上面',
     });
-    // 前缀只进模型消息。
     expect(turnArgs(h.runAgentTurn).agentText).toContain('group_chat_context');
     expect(turnArgs(h.runAgentTurn).text).toBe('总结上面');
     expect(turnArgs(h.runAgentTurn).contextSnapshot).toEqual({
@@ -402,10 +378,6 @@ it('does not persist a notification reply into the default IM session before dis
   expect(h.persistEarly).not.toHaveBeenCalled();
 });
 
-/**
- * 全响应(ambient)前置判定: 判成 skip 的消息不留任何痕迹 —— 排在 ack 与提前落库之前,
- * 不拼上下文、不起轮次; 判不出来 / 抛错照常走; 被召唤的消息从不经过判定。
- */
 describe('messageHandler ambient gate', () => {
   it('drops a judged-skip ambient message before ack, early persist and context assembly', async () => {
     const ambientTurnGate = vi.fn(async () => 'skip' as const);
@@ -419,7 +391,6 @@ describe('messageHandler ambient gate', () => {
     expect(h.runAgentTurn).not.toHaveBeenCalled();
   });
 
-  // Tier 1, #9250: mention-only filtering must run before unsupported-only and mixed notices.
   it.each(['', 'background text'])('silences uninvoked unsupported attachments with text=%s', async text => {
     const gate = vi.fn(async () => 'skip' as const);
     const h = wire({ withPrepare: true, ambientTurnGate: gate, channel: 'imessage' });
@@ -449,4 +420,14 @@ describe('messageHandler ambient gate', () => {
     await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalledTimes(1));
     expect(ambientTurnGate).not.toHaveBeenCalled();
   });
+});
+
+it('preserves an unlinked private topic through early persistence and dispatch', async () => {
+  const h = wire({ withPrepare: true });
+  const scopeKey = 'feishu-topic:om_root:omt_topic:oc_chat';
+  h.deliver(makeEvent({ senderId: 'ou_owner', scopeKey,
+    replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic', parentMessageId: 'om_parent' } }));
+  await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalled());
+  expect(h.persistEarly).toHaveBeenCalledWith(expect.objectContaining({ userId: 'ou_owner', scopeKey }));
+  expect(turnArgs(h.runAgentTurn)).toMatchObject({ userId: 'ou_owner', scopeKey });
 });

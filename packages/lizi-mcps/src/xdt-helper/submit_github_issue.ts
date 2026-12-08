@@ -1,36 +1,15 @@
-/**
- * submit_github_issue —— 把 agent 整理好的用户反馈提交为 Cindy 官方仓库的 GitHub issue。
- *
- * 流程上的确定性约束全部由 host 侧代码保证(规则 9):
- *  - 工具被调用后 host 会在 App 内弹出系统确认卡片,用户可编辑/确认/取消,
- *    确认是通往提交的唯一路径(handler 在 main 进程挂起等待)。
- *  - agent 初稿进入确认卡前会做高置信度隐私脱敏;确认卡仍展示最终公开内容,
- *    用户编辑后的内容视为用户明确确认。
- *  - host 在确认前确定并展示真实提交身份；确认后失败也不会静默切换身份。
- *  - 环境信息由 host 自动附加为「提交时的任务环境」,agent 无法也无需填写快照字段。
- *    自动附加的 Harness / Model ID 是当前任务快照,不一定是故障环境;OS 来自提交客户端本机。agent 按反馈本身判断是否在正文补充用户说明的实际故障环境,不要默认把自动附加的当成出问题的那个,也不要复制快照。
- *    版本区域(CN / Dev;默认 global 不标注)是构建期身份,agent 更猜不到。
- *    本工具不上传图片;agent 不得声称截图已附在 GitHub issue。
- *  - 成功返回 issue 链接及开源协作提示,让 agent 可以继续帮助用户从源码参与修复。
- * 本文件只承载工具 schema + 描述(对 LLM 的流程指引)和 host 回调的 payload 整形。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/** host 确认 + 提交成功后的返回。 */
 export interface SubmitGithubIssueHostOk {
   ok: true;
   issueNumber: number;
   issueUrl: string;
-  /** 用户在确认卡片里最终确认的标题(可能与 agent 传入的不同)。 */
   finalTitle: string;
-  /** 用户在确认卡片里改过 title/body/type 时为 true。 */
   editedByUser: boolean;
-  /** agent 初稿进入确认卡前是否命中过常见敏感信息并被自动替换。 */
   privacyRedacted?: boolean;
 }
 
@@ -58,7 +37,6 @@ export interface SubmitGithubIssueDeps {
     agentKind: 'claude-code' | 'codex' | 'pi';
     workingDir: string;
   };
-  /** host 回调:弹确认卡片 → 用户确认后提交到 server。 */
   submit: (req: {
     sessionId: string;
     agentKind: 'claude-code' | 'codex' | 'pi';

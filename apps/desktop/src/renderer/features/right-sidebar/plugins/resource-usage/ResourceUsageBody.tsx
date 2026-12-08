@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button';
-/** 「资源用量」：单层紧凑进程表，数据与终止授权均由 main 提供。 */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
@@ -88,13 +87,9 @@ function entryName(entry: ProcessUsageEntry, t: TFunction): string {
 
 function entryDetails(entry: ProcessUsageEntry, t: TFunction): string | null {
   if (entry.kind.startsWith('agent-')) {
-    // 单根进程是常态，不重复陈述“1 个进程”；只有实际出现子进程时才提示
-    // 进程树规模。CPU / 内存始终是完整树汇总，与此展示取舍无关。
     const processCount = entry.processCount > 1
       ? t('rightSidebar.resourceUsage.processCount', { count: entry.processCount })
       : null;
-    // 归属任务标题（main 采样时解析）与角色/树规模并列；多任务并行时用户
-    // 靠它区分同名的 Pi / Claude Code 行。
     const parts = [
       entry.sessionLabel
         ? t('rightSidebar.resourceUsage.sessionDetail', { title: entry.sessionLabel })
@@ -445,9 +440,6 @@ export function ResourceUsageBody({
 }) {
   const { t } = useTranslation();
 
-  // processMonitor only samples this Desktop instance. device-link tasks run on
-  // another device, while undefined means ownership is still resolving; both
-  // must fail closed instead of briefly exposing this device's processes.
   const isLocalSession = ctx.remoteHostId === null && ctx.deviceLinkDeviceId === null;
   if (!isLocalSession) {
     return (

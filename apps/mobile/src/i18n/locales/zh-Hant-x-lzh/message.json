@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "誦",
+    "stopReadAloud": "止朗讀",
+    "readAloudFailed": "朗讀未成",
     "title": "聲通",
     "saved": "錄已存",
     "you": "君",
@@ -120,7 +123,8 @@
       "modeSpeech": "語音合成",
       "modeSpeechShort": "承本事模型配 TTS 朗讀",
       "restoreFollowGlobal": "復歸隨全域",
-      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。"
+      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。",
+      "estimatedPerMinute": "約 {{price}} / 分，按實用計費"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "啟之前，手機將先請遠端裝置上呈此媒體。",
     "controlDelete": "刪訊",
     "controlEdit": "修",
+    "editQueuedBatchFollower": "此訊與前諸訊同輪發出，請退此輪而重發。",
     "controlRewind": "歸於此",
     "controlFork": "自此新開差事",
     "markdownDocAriaLabel": "訊之正文",
@@ -326,6 +331,9 @@
     "groupSentNamed": "遣自群議「{{name}}」",
     "groupSent": "遣自群議",
     "sourceGroupId": "群議 ID：{{id}}",
+    "groupRequestSent": "自群「{{group}}」· {{name}}",
+    "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
+    "groupViewChat": "觀群議",
     "selectText": "選文字",
     "you": "君",
     "recentActivity": "近事"
@@ -376,6 +384,8 @@
     "clearError": "清謬",
     "usageLimitAutoContinueAt": "將於 {{time}} 自續",
     "usageLimitAutoContinueCancel": "罷自續",
+    "networkRecoveryAutoContinue": "待網路復通後自續",
+    "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
     "noRetryContent": "無可重遣之內容，請清謬誤後重書。",
     "piImageInputUnsupported": "今 Pi 模型未啟圖之輸入。請轉至支圖之模型；若為自定模型，請於供方規制中啟“支援圖輸入”，然後新開 Pi 差事。",
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
@@ -423,6 +433,11 @@
     "waitingMessage": "待遣之訊：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已自 {{from}} 移至 {{to}}",
+      "modelChanged": "此處無 {{from}}，改以 {{to}} 續之",
+      "anotherComputer": "他機"
+    },
     "contextRebuild": {
       "labelOverflow": "已整上下文而續",
       "labelTimeout": "前輪無應，已整而續",
@@ -445,6 +460,7 @@
       "failed": "復連未成",
       "neutral": "復連",
       "usageReset": "耗用已復，已自續",
+      "networkRecovered": "網路已復，已自續",
       "pending": "方復連…",
       "continuingWithProgress": "自動續行中（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "方復連 {{attempt}}/{{total}}…",
@@ -489,7 +505,8 @@
         "failed": "{{plugin}} 未及回應，此差事用 {{model}}",
         "unavailable-route": "{{plugin}} 所擇之模型今不可用，此差事用 {{model}}"
       }
-    }
+    },
+    "goalNetworkResumed": "網路已復，續推目標"
   },
   "queuePresentation": {
     "panel": {

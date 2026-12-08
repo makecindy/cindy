@@ -73,6 +73,8 @@
       "saveFailed": "Não foi possível salvar a configuração do papel de parede.",
       "static": "Estático",
       "dynamic": "Dinâmico",
+      "visibilityLabel": "Visibilidade do papel de parede",
+      "blurLabel": "Desfoque do papel de parede",
       "motionLabel": "Exibição",
       "options": {
         "none": "Nenhum",
@@ -206,7 +208,8 @@
     "currentLabel": "Versão atual",
     "pairedDesktopLabel": "Versão do computador pareado",
     "tryBetaHint": "Quer testar versões prévias? Veja no site oficial ›",
-    "tryBetaHintAccessibility": "Abrir a página oficial de download no navegador para versões prévias"
+    "tryBetaHintAccessibility": "Abrir a página oficial de download no navegador para versões prévias",
+    "releaseNotesAction": "Notas da versão"
   },
   "betaChannel": {
     "title": "Canal beta",
@@ -235,7 +238,12 @@
     "actionReplyPlaceholder": "Digite uma resposta",
     "actionNotDelivered": "Isso não chegou ao seu computador. Abra o Cindy para responder.",
     "actionReplyNotDelivered": "Sua resposta não foi enviada. Abra o Cindy para enviá-la novamente: {{text}}",
-    "actionRequestEnded": "Esta solicitação já foi respondida ou expirou."
+    "actionRequestEnded": "Esta solicitação já foi respondida ou expirou.",
+    "liveActivity": "Atividades ao Vivo",
+    "liveActivityHint": "Mostra tarefas em andamento na Tela Bloqueada e na Dynamic Island. É separado das notificações; desativar um não afeta o outro.",
+    "liveActivitySystemOff": "As Atividades ao Vivo do {{appName}} estão desativadas nos Ajustes do iOS. Ative-as lá para ver as tarefas.",
+    "liveActivityOpenSystem": "Abrir Ajustes",
+    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la."
   },
   "about": {
     "sectionTitle": "Sobre este celular",
@@ -594,7 +602,12 @@
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Digite um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "unmuteNotifications": "Permitir notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por padrão: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam alertando normalmente.",
+    "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
+    "mutedBadge": "Silenciado"
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as configurações do computador de destino. Verifique se está online e permite controle remoto; atualize o Cindy se estiver em uma versão antiga."
@@ -636,6 +649,21 @@
     "configureRealtimeFallback": "Configurar voz em tempo real de reserva",
     "restoreDefaults": "Restaurar configurações de voz padrão",
     "sharedSectionTitle": "Reconhecimento compartilhado",
-    "sharedSectionHint": "Dicionário pessoal e filtro vocal valem tanto para chamadas quanto para ditado."
+    "sharedSectionHint": "Dicionário pessoal e filtro vocal valem tanto para chamadas quanto para ditado.",
+    "realtimeTierStandard": "Padrão",
+    "realtimeTierPro": "Alta qualidade (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível",
+    "realtimeTierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz em tempo real personalizado"
+  },
+  "connection": {
+    "title": "Conexão"
+  },
+  "aboutCindy": {
+    "title": "Sobre o {{appName}}"
+  },
+  "sharing": {
+    "title": "Compartilhamento e vales-presente"
   }
 }

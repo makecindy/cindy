@@ -1,10 +1,13 @@
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import type { InvokeResultPayload } from '@cindy/device-link';
 import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_SETTINGS_SET_CHANNEL,
+  hostSupportsProjectIcon,
   parseHostProjectAliasesSnapshot,
   resolveProjectDirectories,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
   projectAliasComparisonKey,
   parseProjectSymbol,
   parseProjectLetters,
@@ -50,11 +53,9 @@ export interface ProjectToolPorts {
     args: unknown[],
     options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
-  /** Desktop broadcasts and Node Host events wrap the same local operations. */
   local?: Partial<typeof defaultLocal>;
 }
 
-/** One project tool implementation for Desktop and Node Host; no Electron dependency. */
 export function createProjectToolCallbacks(
   deps: ProjectToolPorts,
 ): Pick<XdtHelperMcpDeps, 'createProject' | 'projectManagement'> {
@@ -119,6 +120,12 @@ export function createProjectToolCallbacks(
               ok: false as const,
               errorCode: 'UNSUPPORTED_CAPABILITY',
               message: 'Update the selected computer to create this project.',
+            };
+          if (!hostSupportsProjectIcon(params.icon, snapshot.settingsVersion))
+            return {
+              ok: false as const,
+              errorCode: 'UNSUPPORTED_CAPABILITY',
+              message: 'Update the selected computer to use this icon.',
             };
           const result = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
@@ -204,6 +211,9 @@ export function createProjectToolCallbacks(
               icon: resolveProjectIcon(snapshot, projectKey),
               directories: resolveProjectDirectories(snapshot, projectKey) ?? [],
               directories_supported: (snapshot.settingsVersion ?? 0) >= 6,
+              ...((snapshot.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED && {
+                notifications_muted: resolveProjectNotificationsMuted(snapshot, projectKey),
+              }),
             },
           };
         });
@@ -298,12 +308,27 @@ export function createProjectToolCallbacks(
                 errorCode: 'UNSUPPORTED_CAPABILITY',
                 message: 'Update the target computer to configure project directories.',
               };
+            if (
+              request.field === 'notificationsMuted' &&
+              (snapshot.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED
+            )
+              return {
+                ok: false as const,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Update the target computer to configure project notification muting.',
+              };
             const requestedIcon =
               request.field === 'icon'
                 ? request.value
                 : request.field === 'profile' && request.value && typeof request.value === 'object'
                   ? request.value.icon
                   : null;
+            if (!hostSupportsProjectIcon(requestedIcon, snapshot.settingsVersion))
+              return {
+                ok: false as const,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Update the target computer to use this icon.',
+              };
             const symbol =
               typeof requestedIcon === 'string' ? parseProjectSymbol(requestedIcon) : null;
             if (symbol && symbol.color !== 'default' && (snapshot.settingsVersion ?? 0) < 3)

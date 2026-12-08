@@ -62,7 +62,6 @@ it('durably revokes only create ownership while retaining plans, run results and
     expect(JSON.parse((await restarted.get('broken'))!.payload)).toEqual({ownershipRevoked:true});
     expect(await restarted.get('run')).toMatchObject({payload:'{"status":"completed"}',revision:0});
     expect(await restarted.get('other')).toMatchObject({payload:'{}',revision:0});
-    // Replay suppression uses the retained task partition even after a revoke or namespace move.
     const key = 'remote-follow-up:fixture';
     expect(await restarted.findRemoteFollowUp('task', key)).toEqual({ id: 'linked-run', pluginId: 'p' });
     expect(await restarted.findRemoteFollowUp('task', 'remote-follow-up:chosen-by-plugin')).toBeUndefined();
@@ -72,9 +71,6 @@ it('durably revokes only create ownership while retaining plans, run results and
   } finally { sqlite.close(); }
 });
 
-// User decision 2026-11-18: a looser IM-conversation permission the user allowed in Cindy must not
-// survive an uninstall/reinstall. The revoke query above only covered task ownership. Minimal input:
-// one grant per plugin, uninstall one plugin, then use its grant. Tier: unit with in-memory SQLite.
 it('uninstall revokes IM permission grants in SQLite so they can no longer loosen a conversation', async () => {
   const sqlite=new Database(':memory:');
   try {
@@ -121,9 +117,6 @@ it('pages by creation time and ID without losing later records with smaller UUID
   } finally { sqlite.close(); }
 });
 
-// Production receipt store: indexed per-key SQLite writes must preserve cancellation
-// across restarts/late ACKs. Existing owned-task tests do not cover target reservations.
-// Minimal input: reserve one key, cancel, accept late, then reopen the store (unit, :memory:).
 it.each([undefined, { version: 1 as const, task: 'Make a report' }])('retains target cancellation and request identities without replacing unrelated receipts (%j)', async delegation => {
   const sqlite = new Database(':memory:');
   try {
@@ -147,14 +140,12 @@ it.each([undefined, { version: 1 as const, task: 'Make a report' }])('retains ta
     expect(await restarted.get('p', 'key')).toEqual({ ...receipt, status: 'cancelled' });
     expect(await restarted.getById(other.id)).toMatchObject({ ...other, status: 'accepted', delivery: 'queue' });
     expect(sqlite.prepare('SELECT * FROM plugin_task_requests WHERE id = ?').get(other.id)).toEqual(before);
-    // Exact original input + task association survives restart; a later turn cannot replace it.
     const terminal = { instanceId: 'native', generation: 3, outcome: 'completed' as const, outputMessageId: 'reply' };
     await restarted.settle(receipt.id, 'other-task', terminal);
     expect((await restarted.get('p','key'))?.terminal).toBeUndefined();
     await restarted.settle(receipt.id, 'task', terminal);
     await restarted.settle(receipt.id, 'task', { ...terminal, generation:4, outcome:'failed' });
     expect((await createPluginTargetStore(db, () => {}).get('p','key'))?.terminal).toEqual(terminal);
-    // Cancel-before-send stays cancelled, and repeated cancellation retains the original identity.
     const cancelled = await restarted.cancel('p', 'early');
     expect(await restarted.cancel('p', 'early')).toEqual(cancelled);
     expect(await restarted.reserve({ ...receipt, id: 'plugin-target:late', requestKey: 'early' })).toBe(false);
@@ -169,13 +160,9 @@ it('rejects a target-store write against a stale account snapshot before mutatio
     await expect(store.cancel('p', 'key')).rejects.toThrow('Owner changed');
     await expect(store.reserve({ id: 'id', pluginId: 'p', requestKey: 'key', hash: 'hash', status: 'pending' }))
       .rejects.toThrow('Owner changed');
-    // There is deliberately no table: a SQL operation would fail with a different error.
   } finally { sqlite.close(); }
 });
 
-// Unit, real in-memory receipt SQL + production Auto resolver. Prior tests only
-// covered created plugin tasks; a bot target had no scoped review intent.
-// Minimal input: one currently accepted plugin-target receipt and canonical bot.
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';

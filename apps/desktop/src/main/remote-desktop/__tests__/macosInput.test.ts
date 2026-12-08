@@ -78,8 +78,6 @@ it.skipIf(process.platform !== 'darwin')(
         expect(result.stderr).toBe('');
       }
 
-      // Exercise the real audit-token/SecCode APIs with a harmless probe. It
-      // contains only authentication, never AX reads, input or permission UI.
       const prefix = (await readFile(callerPath, 'utf8')).replace(
         '"DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE"',
         JSON.stringify(Buffer.from(process.execPath).toString('base64')),
@@ -109,8 +107,6 @@ print("authenticated")
       for (const stream of [0, 1, 2]) {
         const stdio: ('pipe' | 'ignore')[] = ['pipe', 'pipe', 'pipe'];
         stdio[stream] = 'ignore';
-        // Keep the other socket peers open, as Main does; a closed stdin would
-        // otherwise mask failures specific to stdout/stderr authentication.
         const status = await new Promise<number | null>((resolve, reject) => {
           const child = spawn(probe, [], { stdio, timeout: 5000 });
           child.stdout?.resume();
@@ -125,8 +121,6 @@ print("authenticated")
       }).catch((error: { code: number }) => error);
       expect(pipe).toMatchObject({ code: 77 });
 
-      // Ad-hoc fixture exercises resource sealing only; it is deliberately
-      // insufficient to pass production's Apple/team identity requirement.
       const bundle = path.join(directory, 'Fixture.app');
       const contents = path.join(bundle, 'Contents');
       const tools = path.join(contents, 'Resources/tools/remote-desktop');
@@ -153,10 +147,6 @@ print("authenticated")
   260_000,
 );
 
-// Regression after #9396: image-only handoffs must not require an unlocked
-// desktop. Existing Vision tests bypassed the CLI admission that rejected them.
-// Guard/native tier: compile the real authenticated entrypoint, replacing only
-// OS lock/AX availability, without locking the user's Mac or posting input.
 it.skipIf(process.platform !== 'darwin')('decodes supplied QR images while locked but refuses window access', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-handoff-qr-'));
   try {
@@ -175,8 +165,6 @@ func AXIsProcessTrusted() -> Bool { true }
 ${source}
 `);
     await exec('swiftc', ['-D', 'DESKTOP_INPUT_DEVELOPMENT', main, '-o', binary], { timeout: 120_000 });
-    // Generate a non-secret fixture with the system QR encoder, separately from
-    // the decoder under test. No live screen, account or stored credential.
     const generator = path.join(directory, 'fixture.swift');
     await writeFile(generator, `import AppKit
 let filter = CIFilter(name: "CIQRCodeGenerator")!
@@ -198,7 +186,6 @@ FileHandle.standardOutput.write(bitmap.representation(using: .png, properties: [
           resolve(JSON.parse(output));
         } catch (error) { reject(error); }
       });
-      // Authentication checks all pipe peers; keep stdin open until exit.
       child.stdin.write(payload);
     });
     const result = await invoke(['--handoff-qr'], Buffer.concat([Buffer.from(`${png.length}\n`), png]));

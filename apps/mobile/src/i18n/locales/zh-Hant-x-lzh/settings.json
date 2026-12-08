@@ -73,6 +73,8 @@
       "saveFailed": "桌布之設未能存妥。",
       "static": "靜",
       "dynamic": "動",
+      "visibilityLabel": "桌布顯度",
+      "blurLabel": "桌布朦朧",
       "motionLabel": "展示之式",
       "options": {
         "none": "無",
@@ -206,7 +208,8 @@
     "currentLabel": "當前版本",
     "pairedDesktopLabel": "所配桌面版",
     "tryBetaHint": "欲先嘗新本？請往官網觀之 ›",
-    "tryBetaHintAccessibility": "於瀏覽器啟官網下載頁以觀先行之本"
+    "tryBetaHintAccessibility": "於瀏覽器啟官網下載頁以觀先行之本",
+    "releaseNotesAction": "更新志"
   },
   "betaChannel": {
     "title": "Beta 試行之途",
@@ -235,7 +238,12 @@
     "actionReplyPlaceholder": "書覆",
     "actionNotDelivered": "未達電腦，請啟 Cindy 處之。",
     "actionReplyNotDelivered": "覆未發出，請啟 Cindy 再發：{{text}}",
-    "actionRequestEnded": "此請已決，或已逾期。"
+    "actionRequestEnded": "此請已決，或已逾期。",
+    "liveActivity": "動態島與即時動態",
+    "liveActivityHint": "於鎖屏及動態島示方行之差事。與訊告分設，兩不相涉。",
+    "liveActivitySystemOff": "iOS 設定已闔 {{appName}} 之「即時動態」，須於系統設定啟之，方得顯示。",
+    "liveActivityOpenSystem": "啟系統設定",
+    "liveActivitySaveFailed": "此番已生效，然未能存之。"
   },
   "about": {
     "sectionTitle": "關於此手機",
@@ -594,7 +602,12 @@
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",
     "chooseExistingFolder": "選擇現有資料夾",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "訊免擾",
+    "unmuteNotifications": "許訊告",
+    "muteNotificationsHint": "此業下諸差事悉默：常成不報、不點綠標、不入待理；遇錯或待君裁奪則仍告之。",
+    "muteFailed": "改此業免擾未成，請重試。",
+    "mutedBadge": "已免擾"
   },
   "navigation": {
     "unavailable": "未能開啟彼機設定。請驗其在線且已允遠控；版本舊則先更新 Cindy。"
@@ -636,6 +649,21 @@
     "configureRealtimeFallback": "設備用即時語音模型與音色",
     "restoreDefaults": "復歸常例語音之設",
     "sharedSectionTitle": "共參辨識",
-    "sharedSectionHint": "私家語音詞典與聲紋濾別並行於語音對談與語音輸入。"
+    "sharedSectionHint": "私家語音詞典與聲紋濾別並行於語音對談與語音輸入。",
+    "realtimeTierStandard": "預設（標準檔）",
+    "realtimeTierPro": "高質（Pro 檔）",
+    "realtimeTierCustom": "自定",
+    "realtimeTierCustomHint": "擇 Cindy AI 或自設之相容即時語音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+    "realtimeCustomModelTitle": "自定即時語音模型"
+  },
+  "connection": {
+    "title": "連線"
+  },
+  "aboutCindy": {
+    "title": "關於 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享與禮卡"
   }
 }

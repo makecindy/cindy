@@ -1,29 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { promises as fs } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileHostKeyStore, hostKeyFingerprint, RemoteHost } from '@cindy/maker-remote-ssh';
+import { hostKeyFingerprint, RemoteHost } from '@cindy/maker-remote-ssh';
+import { createProfileHostKeyStore } from '../profileHostKeyStore.js';
 import { disposeAllTunnels, ensureTunnelUp } from '../agent-proxy-tunnel';
-/**
- * agent-proxy 策略层单测 (固定端口 + 双模式版)。
- *
- * 覆盖:
- *   - buildAgentProxyEnv / buildAgentProxyEnvUppercase / buildAgentProxyMarkerContent
- *     的内容契约 (env 键集、URL 透传、NO_PROXY)
- *   - reconcileCodexAgentProxyEnv 的对账状态机:
- *     marker 一致 → 零副作用; 漂移 → 重写 + pkill; 关闭 → 删除 + pkill;
- *     live turn → 推迟 (不写不杀); env 模式 marker 用用户 URL
- *   - applyAgentProxyForHost 的失败上报与 per-host 串行化
- *   - prefs store 的双模式 round-trip 与旧数据迁移
- *
- * prefs store 依赖 electron app.getPath, 用 vi.mock 替换; RemoteHost 用
- * 最小 fake (exec 脚本断言)。代建隧道的保活器在 agent-proxy-tunnel.test.ts
- * 单独测 — 本文件不 initAgentProxy, keeper 未装配时相关入口是 no-op。
- */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// #8403: use the real tunnel connection/verifier; isolate only transport/auth.
 vi.mock('ssh2', async original => ({ ...await original<typeof import('ssh2')>(),
   Client: class extends EventEmitter {
     connect(config: { hostVerifier(key: Buffer, verify: (valid: boolean) => void): void }) {
@@ -41,33 +26,9 @@ vi.mock('../../../../../../packages/maker-remote-ssh/src/credentials.js', async 
   resolveAuth: vi.fn(async () => ({ label: 'synthetic-agent' })),
 }));
 
-// ── electron mock: prefs store 落盘到内存 Map ────────────────────────────────
-let prefsFileContent: string | null = null;
-vi.mock('electron', () => ({
-  app: {
-    getPath: () => '/tmp/cindy-test-userdata',
-  },
-}));
-
-// fs sync API 被 prefs store 直接用; 用内存实现替身。
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      existsSync: () => prefsFileContent != null,
-      readFileSync: () => prefsFileContent ?? '',
-      writeFileSync: (_p: string, content: string) => {
-        prefsFileContent = content;
-      },
-      renameSync: () => {},
-      unlinkSync: () => {
-        prefsFileContent = null;
-      },
-    },
-  };
-});
+let prefsDir: string;
+const prefsFile = () => path.join(prefsDir, 'ssh-host-prefs.json');
+vi.mock('electron', () => ({ app: { getPath: () => prefsDir } }));
 
 import {
   applyAgentProxyForHost,
@@ -87,6 +48,7 @@ import {
 } from '../agent-proxy';
 import {
   getSshHostAgentProxy,
+  LEGACY_AGENT_PROXY_REMOTE_PORT,
   getSshHostAutoConnect,
   getSshHostDisplayName,
   setSshHostAgentProxy,
@@ -100,7 +62,6 @@ interface ExecCall {
   input?: string;
 }
 
-/** 最小 RemoteHost fake: 记录 exec, cat/rm marker + pkill 走脚本内容断言。 */
 function makeFakeHost(opts: { marker?: string | null } = {}) {
   const state = {
     marker: opts.marker ?? null,
@@ -157,12 +118,13 @@ const ENV_PREF: SshHostAgentProxyPref = {
   proxyUrl: 'http://127.0.0.1:7890',
 };
 
-beforeEach(() => {
-  prefsFileContent = null;
-  // prefs cache / tunnel state 都是模块级 — 显式清空, 防跨用例串味。
-  setSshHostAgentProxy('test-host', null);
+beforeEach(async () => {
+  prefsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pref-test-'));
   clearAgentProxyTunnelState('test-host');
   setAgentProxyLiveTurnChecker(() => false);
+});
+afterEach(async () => {
+  await fs.rm(prefsDir, { recursive: true, force: true });
 });
 
 describe('resolveAgentProxyUrl', () => {
@@ -173,11 +135,114 @@ describe('resolveAgentProxyUrl', () => {
 });
 
 describe('SSH host display name preference', () => {
-  it('round-trips independently from connection fields and falls back to alias', () => {
+  it('reads a linked preference file and writes through only when ownership can be verified', async ({ skip }) => {
+    const directory = path.join(prefsDir, 'dotfiles');
+    const linked = path.join(directory, 'ssh.json');
+    await fs.mkdir(directory);
+    const bytes = JSON.stringify({ 'test-host': { displayName: 'Previous Desktop', autoConnect: true, agentProxy: TUNNEL_PREF } });
+    await fs.writeFile(linked, bytes);
+    try {
+      await fs.symlink(path.relative(prefsDir, linked), prefsFile(), 'file');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && !process.env.CI && (code === 'EPERM' || code === 'EACCES')) {
+        skip();
+        return;
+      }
+      throw error;
+    }
+    expect(getSshHostDisplayName('test-host')).toBe('Previous Desktop');
+    expect(getSshHostAutoConnect('test-host')).toBe(true);
+    expect(getSshHostAgentProxy('test-host')).toEqual(TUNNEL_PREF);
+    expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
+    setSshHostDisplayName('test-host', 'Current Desktop');
+    const canVerifyOwner = process.geteuid !== undefined;
+    expect((await fs.lstat(prefsFile())).isSymbolicLink()).toBe(canVerifyOwner);
+    if (!canVerifyOwner) expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
+    expect(JSON.parse(await fs.readFile(prefsFile(), 'utf8'))['test-host']).toMatchObject({
+      displayName: 'Current Desktop', autoConnect: true, agentProxy: TUNNEL_PREF,
+    });
+    expect(await fs.readdir(directory)).toEqual(['ssh.json']);
+  });
+
+  for (const { layout, skip, metadata } of [
+    { layout: 'with ACL and xattr', skip: process.platform !== 'darwin', metadata: true },
+    { layout: 'in a read-only directory', skip: process.platform === 'win32' || process.geteuid?.() === 0, metadata: false },
+  ]) {
+    it.skipIf(skip)(`saves a linked preference file ${layout} without modifying its external target`, async () => {
+      const external = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-external-prefs-'));
+      const target = path.join(external, 'ssh.json');
+      const bytes = JSON.stringify({
+        'test-host': { displayName: 'Previous Desktop', autoConnect: true, agentProxy: TUNNEL_PREF },
+        other: { autoConnect: true },
+      });
+      const acl = () => execFileSync('/bin/ls', ['-lde', target], { encoding: 'utf8' })
+        .split('\n').slice(1).filter(Boolean);
+      const xattr = () => execFileSync('/usr/bin/xattr', ['-p', 'com.cindy.fixture', target], { encoding: 'utf8' });
+      try {
+        await fs.writeFile(target, bytes, { mode: 0o640 });
+        await fs.symlink(path.relative(prefsDir, target), prefsFile());
+        if (metadata) {
+          execFileSync('/usr/bin/xattr', ['-w', 'com.cindy.fixture', 'fixture', target]);
+          execFileSync('/bin/chmod', ['+a', 'everyone deny writeattr', target]);
+          expect(acl()).toEqual([expect.stringContaining('everyone deny writeattr')]);
+        } else {
+          await fs.chmod(external, 0o555);
+        }
+        const before = await fs.stat(target, { bigint: true });
+        const originalAcl = metadata ? acl() : [];
+        expect(getSshHostDisplayName('test-host')).toBe('Previous Desktop');
+        setSshHostDisplayName('test-host', 'Current Desktop');
+        if (metadata) {
+          expect(acl()).toEqual(originalAcl);
+          expect(xattr()).toBe('fixture\n');
+        }
+        expect(await fs.readFile(target, 'utf8')).toBe(bytes);
+        expect(await fs.stat(target, { bigint: true })).toMatchObject({
+          dev: before.dev, ino: before.ino, gid: before.gid, mode: before.mode,
+        });
+        expect(await fs.readdir(external)).toEqual(['ssh.json']);
+        expect((await fs.lstat(prefsFile())).isSymbolicLink()).toBe(false);
+        expect(JSON.parse(await fs.readFile(prefsFile(), 'utf8'))).toEqual({
+          'test-host': { displayName: 'Current Desktop', autoConnect: true, agentProxy: TUNNEL_PREF },
+          other: { autoConnect: true },
+        });
+      } finally {
+        await fs.chmod(external, 0o700);
+        await fs.rm(external, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it('reports a busy replace once and retains the concurrent Desktop edit', async () => {
+    const original = { 'test-host': { displayName: 'Previous Desktop', autoConnect: true } };
+    await fs.writeFile(prefsFile(), JSON.stringify(original));
+    const target = fsSync.realpathSync(prefsFile());
+    const concurrent = { ...original, other: { displayName: 'Other Desktop edit', autoConnect: true } };
+    const rename = fsSync.renameSync;
+    let attempts = 0;
+    const injected = vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (to === target && ++attempts === 1) {
+        fsSync.writeFileSync(target, JSON.stringify(concurrent));
+        throw Object.assign(new Error('fixture busy'), { code: 'EBUSY' });
+      }
+      rename(from, to);
+    });
+    try {
+      expect(() => setSshHostDisplayName('test-host', 'Discarded edit')).toThrow(expect.objectContaining({ code: 'EBUSY' }));
+      expect(attempts).toBe(1);
+      expect(JSON.parse(await fs.readFile(target, 'utf8'))).toEqual(concurrent);
+      expect(await fs.readdir(prefsDir)).toEqual(['ssh-host-prefs.json']);
+    } finally {
+      injected.mockRestore();
+    }
+  });
+
+  it('round-trips independently from connection fields and falls back to alias', async () => {
     expect(getSshHostDisplayName('test-host')).toBe('test-host');
     setSshHostDisplayName('test-host', 'Build box');
     expect(getSshHostDisplayName('test-host')).toBe('Build box');
-    expect(JSON.parse(prefsFileContent ?? '{}')['test-host']).toMatchObject({
+    expect(JSON.parse(await fs.readFile(prefsFile(), 'utf8'))['test-host']).toMatchObject({
       displayName: 'Build box',
     });
   });
@@ -233,7 +298,6 @@ describe('getRemoteAgentProxyEnv', () => {
   });
 
   it('tunnel mode rejects when the keeper is not armed (fail-closed, no silent direct)', async () => {
-    // 本测试文件不 initAgentProxy — keeper 未装配, ensureTunnelUp 立即拒绝。
     setSshHostAgentProxy('test-host', TUNNEL_PREF);
     const { host } = makeFakeHost();
     await expect(getRemoteAgentProxyEnv(host)).rejects.toThrow();
@@ -269,8 +333,6 @@ describe('reconcileCodexAgentProxyEnv', () => {
   });
 
   it('defers (no write, no kill) when a live turn is running on the host', async () => {
-    // 漂移生效要重启 daemon → 会断 live turn: 必须推迟, 漂移持久,
-    // turn-done / 下次 session start 补刀。
     setSshHostAgentProxy('test-host', TUNNEL_PREF);
     setAgentProxyLiveTurnChecker((hostId) => hostId === 'test-host');
     const { host, state } = makeFakeHost({ marker: null });
@@ -279,7 +341,6 @@ describe('reconcileCodexAgentProxyEnv', () => {
     expect(state.marker).toBeNull();
     expect(state.pkillCount).toBe(0);
 
-    // turn 结束后同一调用点重试 → 正常收敛。
     setAgentProxyLiveTurnChecker(() => false);
     const retry = await reconcileCodexAgentProxyEnv(host);
     expect(retry).toEqual({ markerChanged: true, daemonRestarted: true });
@@ -363,10 +424,8 @@ describe('reconcileCodexAgentProxyEnv', () => {
 
     const first = await reconcileCodexAgentProxyEnv(host);
     expect(first).toEqual({ markerChanged: true, daemonRestarted: false });
-    // marker 已回滚到原值 (与存活 daemon 的 env 一致)。
     expect(state.marker).toBe(staleMarker);
 
-    // 下次 reconcile 仍 drift → 重写 + 重试 kill (自愈); pkill 恢复后清干净。
     pkillShouldFail = false;
     const second = await reconcileCodexAgentProxyEnv(host);
     expect(second).toEqual({ markerChanged: true, daemonRestarted: true });
@@ -376,8 +435,6 @@ describe('reconcileCodexAgentProxyEnv', () => {
   });
 
   it('reconnect does not create drift: marker content is static per pref (fixed port)', async () => {
-    // 旧方案的回归靶: 动态端口重连重绑 → marker 漂移 → pkill 正在跑的
-    // daemon。固定端口下同一 pref 的 desired 恒定, 重复 reconcile 恒 fast path。
     setSshHostAgentProxy('test-host', TUNNEL_PREF);
     const { host, state } = makeFakeHost({ marker: null });
     await reconcileCodexAgentProxyEnv(host);
@@ -422,8 +479,6 @@ describe('killRemoteCodexDaemon', () => {
 
 describe('applyAgentProxyForHost', () => {
   it('env mode: reconcile succeeds and records applied evidence (phase=active)', async () => {
-    // UI 只在确有应用证据时显示「已注入」(R1 review P2) — apply 成功落
-    // phase='active', 未应用/推迟中无状态则渲染等待态。
     setSshHostAgentProxy('test-host', ENV_PREF);
     const { host, state } = makeFakeHost({ marker: null });
     await applyAgentProxyForHost(host);
@@ -459,7 +514,6 @@ describe('applyAgentProxyForHost', () => {
     await applyAgentProxyForHost(host);
     expect(state.marker).toBeNull();
     expect(state.pkillCount).toBe(0);
-    // defer 不是失败 — 不落 error 状态。
     expect(getAgentProxyTunnelState('test-host')?.lastError).toBeUndefined();
   });
 
@@ -551,7 +605,6 @@ describe('ssh-host-prefs-store agentProxy', () => {
     expect(() =>
       setSshHostAgentProxy('h1', { ...TUNNEL_PREF, localHost: `12'7.0.0.1` }),
     ).toThrow(/invalid agentProxy/);
-    // env 模式: 非法 URL / 带引号 / 不支持的 scheme 都拒。
     expect(() =>
       setSshHostAgentProxy('h1', { ...ENV_PREF, proxyUrl: 'not a url' }),
     ).toThrow(/invalid agentProxy/);
@@ -617,8 +670,6 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
   }
 
   it('local target 变更 (remotePort 不变) 经 reconcile 迁移隧道, 不重启 daemon', async () => {
-    // marker 只编码远端端口 — 该场景 marker 无漂移, 旧实现会永远沿用旧隧道
-    // (R2 review P1)。
     setSshHostAgentProxy('test-host', TUNNEL_PREF);
     const desired = buildAgentProxyMarkerContent('http://127.0.0.1:17893').trim();
     const { host, state } = makeFakeHost({ marker: desired });
@@ -629,7 +680,6 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
 
     setSshHostAgentProxy('test-host', { ...TUNNEL_PREF, localPort: 1080 });
     const result = await reconcileCodexAgentProxyEnv(host);
-    // tunnel-only 迁移: 不写 marker、不杀 daemon。
     expect(result).toEqual({ markerChanged: false, daemonRestarted: false });
     expect(state.pkillCount).toBe(0);
     expect(conns).toHaveLength(2);
@@ -650,7 +700,6 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
     setAgentProxyLiveTurnChecker(() => true);
     const deferred = await reconcileCodexAgentProxyEnv(host);
     expect(deferred).toMatchObject({ deferredForLiveTurn: true });
-    // 隧道原样不动, pending 记账等 turn-done 补刀。
     expect(conns).toHaveLength(1);
     expect(conns[0]!.disconnectCount).toBe(0);
     expect(hasPendingAgentProxyReconcile('test-host')).toBe(true);
@@ -669,7 +718,6 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
     await reconcileCodexAgentProxyEnv(host);
     expect(conns).toHaveLength(1);
 
-    // 远端端口迁移 17893 → 18000, 但 marker 写失败。
     setSshHostAgentProxy('test-host', { ...TUNNEL_PREF, remotePort: 18000 });
     const baseExec = host.exec.bind(host);
     host.exec = async (cmd: string, execOpts?: { input?: string }) => {
@@ -679,7 +727,6 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
       return baseExec(cmd, execOpts);
     };
     await expect(reconcileCodexAgentProxyEnv(host)).rejects.toThrow(/write agent-proxy marker failed/);
-    // 旧隧道未被拆 (R2 review P1), 失败已记 pending (R2 review P2)。
     expect(conns).toHaveLength(1);
     expect(conns[0]!.disconnectCount).toBe(0);
     expect(hasPendingAgentProxyReconcile('test-host')).toBe(true);
@@ -708,7 +755,6 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
     };
     const result = await reconcileCodexAgentProxyEnv(host);
     expect(result).toEqual({ markerChanged: true, daemonRestarted: false });
-    // marker 已回滚, 存活 daemon 仍指旧端口 — 旧隧道保留兜底。
     expect(state.marker).toBe(desired);
     expect(conns).toHaveLength(1);
     expect(conns[0]!.disconnectCount).toBe(0);
@@ -751,30 +797,24 @@ describe('reconcile × tunnel keeper 集成 (事务边界, R2 review P1/P3)', ()
 
 describe('ssh-host-prefs-store legacy migration', () => {
   it('migrates a pre-mode pref ({enabled,localHost,localPort}) to tunnel mode with the legacy fixed port', async () => {
-    // 旧 PR #715 数据形态直接落盘 → 重新加载模块 (绕过内存 cache) 读回。
-    prefsFileContent = JSON.stringify({
+    await fs.writeFile(prefsFile(), JSON.stringify({
       'legacy-host': {
         autoConnect: true,
         agentProxy: { enabled: true, localHost: '127.0.0.1', localPort: 7890 },
       },
-    });
-    vi.resetModules();
-    const fresh = await import('../ssh-host-prefs-store');
-    expect(fresh.getSshHostAgentProxy('legacy-host')).toEqual({
+    }));
+    expect(getSshHostAgentProxy('legacy-host')).toEqual({
       enabled: true,
       mode: 'tunnel',
       localHost: '127.0.0.1',
       localPort: 7890,
-      remotePort: fresh.LEGACY_AGENT_PROXY_REMOTE_PORT,
+      remotePort: LEGACY_AGENT_PROXY_REMOTE_PORT,
     });
-    expect(fresh.getSshHostAutoConnect('legacy-host')).toBe(true);
+    expect(getSshHostAutoConnect('legacy-host')).toBe(true);
   });
 
   it('rejects hand-edited invalid agentProxy values instead of silently resurrecting them', async () => {
-    // 用户手编 prefs 写了非法值 (端口 0 / 带引号 host): 迁移时被丢弃为
-    // 「未配置」而不是恢复成可用 pref (review: 迁移边界 — 否则功能看似
-    // 开着实际已静默失效, 连警告都没有)。
-    prefsFileContent = JSON.stringify({
+    await fs.writeFile(prefsFile(), JSON.stringify({
       'bad-port-host': {
         autoConnect: true,
         agentProxy: { enabled: true, localHost: '127.0.0.1', localPort: 0 },
@@ -783,26 +823,19 @@ describe('ssh-host-prefs-store legacy migration', () => {
         autoConnect: false,
         agentProxy: { enabled: true, localHost: `12'7.0.0.1`, localPort: 7890 },
       },
-    });
-    vi.resetModules();
-    const fresh = await import('../ssh-host-prefs-store');
-    expect(fresh.getSshHostAgentProxy('bad-port-host')).toBeNull();
-    expect(fresh.getSshHostAgentProxy('bad-quote-host')).toBeNull();
-    // autoConnect 等兄弟字段不受 agentProxy 非法影响。
-    expect(fresh.getSshHostAutoConnect('bad-port-host')).toBe(true);
+    }));
+    expect(getSshHostAgentProxy('bad-port-host')).toBeNull();
+    expect(getSshHostAgentProxy('bad-quote-host')).toBeNull();
+    expect(getSshHostAutoConnect('bad-port-host')).toBe(true);
   });
 });
 
-// Unit / #8403: a main ready notification calls applyAgentProxyForHost.
-// Existing policy tests fake the entire tunnel connection, missing its TOFU.
-// Minimal failure: enabled tunnel + matching marker + trust removed after the
-// main handshake, before the independent tunnel handshake. No real SSH host.
 describe('automatic ready-hook proxy trust', () => {
   it.each(['known', 'deleted', 'changed'] as const)('never first-trusts the auxiliary connection: %s', async mode => {
     await disposeAllTunnels();
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-8403-proxy-'));
-    const file = path.join(root, 'known-hosts.json');
-    const store = new FileHostKeyStore(file);
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
     const { host, state } = makeFakeHost({ marker: buildAgentProxyMarkerContent('http://127.0.0.1:17893').trim() });
     const key = `${host.config.hostname}:${host.config.port}`;
     const matching = hostKeyFingerprint(Buffer.from('proxy-synthetic-key'));

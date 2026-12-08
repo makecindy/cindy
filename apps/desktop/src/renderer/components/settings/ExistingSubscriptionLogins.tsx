@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import { EXISTING_LOGIN_REVIEW_TTL_MS, type ExistingLogin, type ExistingLoginResult, type SubscriptionProvider } from '../../../shared/subscriptionAccounts';
 
 type ReviewAction = 'discover-logins' | 'pick-login';
@@ -17,6 +18,7 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
   const [found, setFound] = useState<Review | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [unsupported, setUnsupported] = useState(false);
   const operation = useRef(0);
   const api = window.electronAPI.subscriptionAccounts.existingLogins;
   const requestReview = useCallback(async (action: ReviewAction): Promise<Review | null> => {
@@ -24,19 +26,32 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
     const started = Date.now();
     const result = await api({ action, providerId: provider });
     if (result.canceled) return null;
-    // Manual selection mints its receipt after the native picker closes. Discovery can
-    // mint several while probing, so age those from the start and allow for transport.
     const reviewed = action === 'pick-login' ? Date.now() : started;
     return { ...result, action, validUntil: reviewed + EXISTING_LOGIN_REVIEW_TTL_MS - 5000 };
   }, [api, provider]);
 
   useEffect(() => {
     const generation = ++operation.current;
+    setUnsupported(false);
     void requestReview('discover-logins').then(result => {
       if (generation === operation.current) setFound(result);
-    }).catch(() => {});
+    }).catch(error => {
+      if (generation === operation.current && extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+        setUnsupported(true);
+      }
+    });
     return () => { operation.current++; };
   }, [requestReview]);
+
+  function showLoginError(error: unknown) {
+    if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+      setUnsupported(true);
+      setOpen(false);
+      toast.info(t('subscriptionAccounts.managementUnavailable'));
+      return;
+    }
+    toast.error(t('subscriptionAccounts.existing.unverified'));
+  }
 
   async function load(action: ReviewAction) {
     if (busy) return;
@@ -47,8 +62,8 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
       if (generation !== operation.current || !result) return;
       setFound(result);
       setOpen(true);
-    } catch {
-      if (generation === operation.current) toast.error(t('subscriptionAccounts.existing.unverified'));
+    } catch (error) {
+      if (generation === operation.current) showLoginError(error);
     } finally {
       if (generation === operation.current) setBusy(false);
     }
@@ -64,7 +79,6 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
 
   async function attach(candidate: ExistingLogin) {
     if (!api || !found || busy) return;
-    // A suspended renderer may resume on a click before its expiry timer fires.
     if (found.validUntil <= Date.now()) return load(found.action);
     const generation = ++operation.current;
     setBusy(true);
@@ -73,17 +87,16 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
       if (generation !== operation.current) return;
       setFound(previous => previous && ({ ...previous, candidates: previous.candidates.filter(row => row.receipt !== candidate.receipt) }));
       setOpen(false);
-    } catch {
+    } catch (error) {
       if (generation === operation.current) {
-        // The host can consume or invalidate a receipt before our local deadline.
         setFound(previous => previous && ({ ...previous, validUntil: 0 }));
-        toast.error(t('subscriptionAccounts.existing.unverified'));
+        showLoginError(error);
       }
     } finally {
       if (generation === operation.current) setBusy(false);
     }
   }
-  if (!api) return <>{children}</>;
+  if (!api || unsupported) return <>{children}</>;
   const expired = !!found?.candidates.length && found.validUntil <= Date.now();
   const candidates = expired ? [] : found?.candidates ?? [];
   const available = candidates.filter(candidate => !candidate.connected).length;

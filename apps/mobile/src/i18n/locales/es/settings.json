@@ -73,6 +73,8 @@
       "saveFailed": "No se pudo guardar el ajuste del fondo de pantalla.",
       "static": "Estático",
       "dynamic": "Dinámico",
+      "visibilityLabel": "Visibilidad del fondo de pantalla",
+      "blurLabel": "Desenfoque del fondo de pantalla",
       "motionLabel": "Visualización",
       "options": {
         "none": "Ninguno",
@@ -206,7 +208,8 @@
     "currentLabel": "Versión actual",
     "pairedDesktopLabel": "Versión de escritorio emparejada",
     "tryBetaHint": "¿Quieres probar versiones preliminares? Ver en el sitio web ›",
-    "tryBetaHintAccessibility": "Abrir la página de descarga en el navegador para ver versiones preliminares"
+    "tryBetaHintAccessibility": "Abrir la página de descarga en el navegador para ver versiones preliminares",
+    "releaseNotesAction": "Notas de la versión"
   },
   "betaChannel": {
     "title": "Canal beta",
@@ -235,7 +238,12 @@
     "actionReplyPlaceholder": "Escriba una respuesta",
     "actionNotDelivered": "No llegó a su ordenador. Abra Cindy para responder.",
     "actionReplyNotDelivered": "Su respuesta no se envió. Abra Cindy para enviarla de nuevo: {{text}}",
-    "actionRequestEnded": "Esta solicitud ya fue respondida o ha caducado."
+    "actionRequestEnded": "Esta solicitud ya fue respondida o ha caducado.",
+    "liveActivity": "Actividades en vivo",
+    "liveActivityHint": "Muestra las tareas en curso en la pantalla bloqueada y en la Dynamic Island. Se configura aparte de las notificaciones; desactivar una no afecta a la otra.",
+    "liveActivitySystemOff": "Las Actividades en vivo de {{appName}} están desactivadas en Ajustes de iOS. Actívalas allí para ver las tareas.",
+    "liveActivityOpenSystem": "Abrir Ajustes",
+    "liveActivitySaveFailed": "El ajuste se aplica por ahora, pero no se pudo guardar."
   },
   "about": {
     "sectionTitle": "Acerca de este teléfono",
@@ -594,7 +602,12 @@
     "sourceShort_local": "Carpeta local",
     "sourceHint_local": "Escribe un nombre para crear una carpeta o elige una existente.",
     "chooseExistingFolder": "Elegir carpeta existente",
-    "changeMainDirectory": "Cambiar"
+    "changeMainDirectory": "Cambiar",
+    "muteNotifications": "Silenciar notificaciones",
+    "unmuteNotifications": "Permitir notificaciones",
+    "muteNotificationsHint": "Las tareas de este proyecto permanecen en silencio por defecto: al completarse normalmente no envían notificaciones, no muestran punto de no leído ni entran en Pendientes. Los errores y confirmaciones siguen avisando con normalidad.",
+    "muteFailed": "No se pudo actualizar el ajuste de notificaciones del proyecto. Inténtalo de nuevo.",
+    "mutedBadge": "Silenciado"
   },
   "navigation": {
     "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."
@@ -636,6 +649,21 @@
     "configureRealtimeFallback": "Configurar voz en tiempo real de respaldo",
     "restoreDefaults": "Restaurar ajustes de voz predeterminados",
     "sharedSectionTitle": "Reconocimiento compartido",
-    "sharedSectionHint": "El diccionario y el filtro vocal aplican tanto a llamadas de voz como al dictado."
+    "sharedSectionHint": "El diccionario y el filtro vocal aplican tanto a llamadas de voz como al dictado.",
+    "realtimeTierStandard": "Predeterminado (Estándar)",
+    "realtimeTierPro": "Alta calidad (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Elige un modelo de voz en tiempo real de Cindy AI o BYOK compatible",
+    "realtimeTierOptionWithPrice": "{{model}} · aprox. {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz en tiempo real personalizado"
+  },
+  "connection": {
+    "title": "Conexión"
+  },
+  "aboutCindy": {
+    "title": "Acerca de {{appName}}"
+  },
+  "sharing": {
+    "title": "Compartir y tarjetas regalo"
   }
 }

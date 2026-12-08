@@ -15,7 +15,6 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Existing error/meta fields correlate a deferred recovery receipt without adding wire data. */
 export interface ProductTurnFailureReceipt {
   readonly data?: unknown;
   readonly meta?: unknown;
@@ -48,21 +47,13 @@ export function fingerprintProductTurnFailure(
   };
 }
 
-/**
- * Identity captured at the terminal boundary that owns a deferred product
- * failure. Session ids can be reused by a replacement runtime, and a single
- * Session can execute several provider turns, so the id alone is not enough
- * to safely run a late callback.
- */
 export interface ProductTurnFailureOwner {
   readonly session: Session;
   readonly sessionId: string;
   readonly instanceId: string;
   readonly generation: number;
   readonly fingerprint: ProductTurnFailureFingerprint;
-  /** The product receipt still belongs to the failed execution after a runtime-only rebuild. */
   readonly originalExecution?: { readonly instanceId: string; readonly generation: number };
-  /** Accepted plugin inputs captured before terminal handling advances the queue. */
   readonly pluginTargetInputIds?: string[];
 }
 
@@ -92,25 +83,16 @@ export function captureProductTurnFailureOwner(
 }
 
 export interface DeferredProductTurnFailureGate {
-  /** Register the newest deferred failure for a session. */
   defer(owner: ProductTurnFailureOwner): void;
-  /** Remove only the exact owner captured by a terminal boundary. */
   clear(owner: ProductTurnFailureOwner): void;
-  /** Remove owners belonging to a replaced Session instance. */
   clearSession(sessionId: string, session?: Session, options?: { preserveRecovery: boolean }): void;
-  /** Transfer a logical recovery owner to a replacement runtime for the same task. */
   rebindSession(sessionId: string, session: Session): void;
-  /**
-   * Consume a deferred failure only when the caller proves that its owner is
-   * still current. The callback is called at most once for that owner.
-   */
   settle(
     sessionId: string,
     isCurrent: (owner: ProductTurnFailureOwner) => boolean,
     callback: (owner: ProductTurnFailureOwner) => void,
     receipt?: ProductTurnFailureReceipt,
   ): boolean;
-  /** Exposed for focused unit tests and diagnostics; callers must not mutate it. */
   pending(sessionId: string): ProductTurnFailureOwner | undefined;
 }
 
@@ -165,8 +147,6 @@ export function createDeferredProductTurnFailureGate(): DeferredProductTurnFailu
       removeOwner(owner.sessionId, (pending) => sameOwner(pending, owner));
     },
     clearSession(sessionId, session, options) {
-      // A provider-group handoff owns the logical failure across its suppressed
-      // close/bootstrap window. Explicit stop/dispatch still clear without a Session.
       if (session && options?.preserveRecovery) return;
       if (session === undefined) pendingOwners.delete(sessionId);
       else removeOwner(sessionId, (pending) => pending.session === session);
@@ -203,12 +183,8 @@ export function createDeferredProductTurnFailureGate(): DeferredProductTurnFailu
           return fingerprint.meta === null || owner.fingerprint.meta === fingerprint.meta;
         });
       }
-      // Without a wire token, identical failures are ambiguous. Fail closed instead
-      // of allowing an old receipt to interrupt a newer product turn.
       if (candidates.length !== 1) return false;
       const pending = candidates[0];
-      // Consume stale ownership as well. A late IPC acknowledgement must not
-      // remain armed until a later, unrelated turn happens to reuse the id.
       removeOwner(sessionId, (owner) => sameOwner(owner, pending));
       if (!isCurrent(pending)) return false;
       callback(pending);

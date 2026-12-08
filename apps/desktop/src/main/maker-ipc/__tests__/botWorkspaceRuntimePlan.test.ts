@@ -109,14 +109,6 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
     expect(o).toMatchObject({ workingDir: '/somewhere/else', workspaceKind: 'project', remoteHostId: 'remote-1' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：prepareBotWorkspaceRuntime 在伙伴项目目录探测抛 EACCES 时抛出的错误——
-  //   IPC code 仍是 PRECONDITION_FAILED，同时 message 带 BOT_WORKDIR_UNAVAILABLE 标记。
-  // - Bug／规则依据：#14502 review（chatgpt-codex-connector，2026-12-04）：坏目录被压成
-  //   LAZY_CREATE_FAILED 后，modelGroupFailureScope 会把没有标记的文本当模型故障，逐个换候选重试同一个读不出的目录。
-  // - 现有覆盖缺口：既有用例只覆盖「目录不在」与分组计划目录不可用，没有覆盖项目目录探测抛 errno。
-  // - 最小失败输入：isDirectory 抛 { code: 'EACCES' }，项目模式下 resume 一个未登记项目的伙伴主聊。
-  // - tier：unit（进程内假 fs 与内存 SQLite，无真实等待）。
   it('marks an unreadable buddy project directory so model fallback leaves it alone', async () => {
     const o = opts('v2-main');
     const unreadable = Object.assign(new Error('EACCES: permission denied, stat /owner-root/bots/v2/workspace'), { code: 'EACCES' });

@@ -73,6 +73,8 @@
       "saveFailed": "Pengaturan wallpaper gagal disimpan.",
       "static": "Statis",
       "dynamic": "Dinamis",
+      "visibilityLabel": "Visibilitas wallpaper",
+      "blurLabel": "Buram wallpaper",
       "motionLabel": "Cara tampil",
       "options": {
         "none": "Tidak ada",
@@ -206,7 +208,8 @@
     "currentLabel": "Versi saat ini",
     "pairedDesktopLabel": "Versi desktop pasangannya",
     "tryBetaHint": "Ingin mencoba versi pratinjau? Lihat di situs resmi ›",
-    "tryBetaHintAccessibility": "Buka halaman unduhan resmi di browser untuk versi pratinjau"
+    "tryBetaHintAccessibility": "Buka halaman unduhan resmi di browser untuk versi pratinjau",
+    "releaseNotesAction": "Catatan Rilis"
   },
   "betaChannel": {
     "title": "Saluran Beta",
@@ -235,7 +238,12 @@
     "actionReplyPlaceholder": "Tulis balasan",
     "actionNotDelivered": "Ini tidak sampai ke komputermu. Buka Cindy untuk menanggapinya.",
     "actionReplyNotDelivered": "Balasanmu tidak terkirim. Buka Cindy untuk mengirimnya lagi: {{text}}",
-    "actionRequestEnded": "Permintaan ini sudah ditangani atau kedaluwarsa."
+    "actionRequestEnded": "Permintaan ini sudah ditangani atau kedaluwarsa.",
+    "liveActivity": "Aktivitas Langsung",
+    "liveActivityHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan Dynamic Island. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
+    "liveActivitySystemOff": "Aktivitas Langsung untuk {{appName}} dimatikan di Pengaturan iOS. Nyalakan di sana untuk melihat tugas.",
+    "liveActivityOpenSystem": "Buka Pengaturan",
+    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan."
   },
   "about": {
     "sectionTitle": "Tentang ponsel ini",
@@ -594,7 +602,12 @@
     "sourceShort_local": "Folder lokal",
     "sourceHint_local": "Isi nama untuk membuat otomatis, atau pilih folder yang sudah ada.",
     "chooseExistingFolder": "Pilih folder yang ada",
-    "changeMainDirectory": "Ubah"
+    "changeMainDirectory": "Ubah",
+    "muteNotifications": "Bisukan notifikasi",
+    "unmuteNotifications": "Izinkan notifikasi",
+    "muteNotificationsHint": "Tugas di proyek ini hening secara default: penyelesaian normal tidak mengirim notifikasi, tidak menampilkan titik belum dibaca, dan tidak masuk ke Tertunda. Kesalahan dan permintaan konfirmasi tetap memberi peringatan seperti biasa.",
+    "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
+    "mutedBadge": "Dibisukan"
   },
   "navigation": {
     "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
@@ -636,6 +649,21 @@
     "configureRealtimeFallback": "Atur suara waktu nyata cadangan",
     "restoreDefaults": "Pulihkan pengaturan suara default",
     "sharedSectionTitle": "Pengenalan suara bersama",
-    "sharedSectionHint": "Kamus suara pribadi dan filter sidik suara berlaku untuk percakapan dan input suara."
+    "sharedSectionHint": "Kamus suara pribadi dan filter sidik suara berlaku untuk percakapan dan input suara.",
+    "realtimeTierStandard": "Default (Standar)",
+    "realtimeTierPro": "Kualitas tinggi (Pro)",
+    "realtimeTierCustom": "Kustom",
+    "realtimeTierCustomHint": "Pilih model suara waktu nyata Cindy AI atau BYOK yang kompatibel",
+    "realtimeTierOptionWithPrice": "{{model}} · sekitar {{price}} / mnt",
+    "realtimeCustomModelTitle": "Model suara waktu nyata kustom"
+  },
+  "connection": {
+    "title": "Koneksi"
+  },
+  "aboutCindy": {
+    "title": "Tentang {{appName}}"
+  },
+  "sharing": {
+    "title": "Berbagi & Kartu Hadiah"
   }
 }

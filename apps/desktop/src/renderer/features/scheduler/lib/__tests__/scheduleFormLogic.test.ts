@@ -76,10 +76,6 @@ const tapsvcProvider: ProviderView = {
   },
 };
 
-// An automation with both a script and a plugin (set by an Agent) opens on the
-// plugin; saving an unrelated edit must keep the script, while choosing the plugin instead of a
-// script must still drop it. Existing cases do not cover the plugin source.
-// Issue 8886 / unit: both desktop save paths must retain, edit and clear the cutoff.
 it('serializes deadline edits through normal and project automation forms', () => {
   const expireAt = new Date(2027, 3, 5, 10, 30, 15).getTime();
   const form = makeForm({ deadline: '2027-04-05T10:30', sourceExpireAt: expireAt });
@@ -340,8 +336,6 @@ describe('canSubmitSessionBinding', () => {
   });
 });
 
-// Rule: docs/product-rules/schedule-webhook-trigger.md. Turning the switch off must clear the
-// trigger, and a caller that never touched it must not; JSON null is the only clearing form.
 describe('buildScheduleInput webhook trigger', () => {
   it.each([
     [{ webhookEnabled: true, webhookEvents: ' check_suite, pull_request.closed ,' }, { events: ['check_suite', 'pull_request.closed'] }],
@@ -355,8 +349,6 @@ describe('buildScheduleInput webhook trigger', () => {
     expect(Object.prototype.hasOwnProperty.call(buildScheduleInput(makeForm()), 'webhookTrigger')).toBe(false);
   });
 
-  // A sender this build does not know came from a newer version; submitting it as GitHub
-  // would switch the server's format and reject every delivery.
   it.each([
     [{ webhookPreset: 'github-app', webhookRepositories: 'Example/Project\nother/repo, example/project' }, { preset: 'github-app', repositories: ['example/project', 'other/repo'] }],
     [{ webhookPreset: 'stripe', webhookSigned: false }, { preset: 'stripe', signed: false }],
@@ -364,7 +356,6 @@ describe('buildScheduleInput webhook trigger', () => {
     [{ webhookPreset: 'from-a-newer-version' }, undefined],
     [{ webhookPreset: 'custom', webhookFormat: '{"version":1,"signature":null,"fields":{}}' }, { preset: 'custom', format: { version: 1, signature: null, fields: {} } }],
     [{ webhookPreset: 'custom', webhookFormat: '{"version":1}' }, undefined],
-    // The timestamp must be signed, otherwise an old request with a fresh timestamp passes.
     [
       {
         webhookPreset: 'custom',
@@ -392,9 +383,6 @@ describe('buildScheduleInput webhook trigger', () => {
     }
   });
 
-  // docs/product-rules/plugin-event-triggers.md: plugin sources pick events per plugin. A stale
-  // top-level filter left from another sender would make the engine reject the save, and the form
-  // must keep field conditions an Agent set even though it does not edit them.
   it('saves plugin sources with their filters and never a top-level event filter', () => {
     const source = { preset: 'plugin' as const, sources: [
       { plugin: 'public/chat', events: ['message.received'], filters: [{ field: 'chatId', operator: 'equals' as const, value: 'c1' }] },
@@ -403,8 +391,6 @@ describe('buildScheduleInput webhook trigger', () => {
     expect(buildScheduleInput(form).webhookTrigger).toEqual({ events: [], source });
   });
 
-  // 2026-11-24: GitLab through the GitLab plugin is stored as that plugin's source with project / issue
-  // conditions; reopening it shows GitLab again (not the generic plugin list) and saving keeps it unchanged.
   it.each([
     ['a whole project', { preset: 'plugin' as const, sources: [{ plugin: 'cindy-gitlab', events: ['merge_request.merged'], filters: [
       { field: 'host', operator: 'equals' as const, value: 'git.example.com' },
@@ -428,8 +414,6 @@ describe('buildScheduleInput webhook trigger', () => {
   });
 });
 
-// Same rule: ticking a plugin means all of its events (including ones it declares later);
-// unticking the last event removes the plugin; Agent-set filters survive every toggle.
 describe('plugin event selection', () => {
   const chat = { plugin: 'public/chat', events: [{ type: 'message.received' }, { type: 'mention' }] };
   const filters = [{ field: 'chatId', operator: 'equals' as const, value: 'c1' }];
@@ -482,6 +466,12 @@ function makeForm(overrides: Partial<ScheduleFormState> = {}): ScheduleFormState
 
 const hasKey = (obj: object, key: string): boolean =>
   Object.prototype.hasOwnProperty.call(obj, key);
+
+it('sends an own undefined modelAgentDeviceId for a new task without a model or device', () => {
+  const input = buildScheduleInput(makeForm());
+  expect(hasKey(input, 'modelAgentDeviceId')).toBe(true);
+  expect(input.modelAgentDeviceId).toBeUndefined();
+});
 
 describe('schedule timing mode conversion', () => {
   it('preserves the authoritative interval when cronExpr is stale', () => {
@@ -561,7 +551,6 @@ describe('schedule timing mode conversion', () => {
     expect(switchScheduleTimingMode(result.cronExpr, undefined, 'interval')).toEqual({
       cronExpr: result.cronExpr, intervalMs: minutes * 60_000,
     });
-    // Conversion compatibility must not reintroduce these values into new presets.
     expect(intervalMsToCronExpr(minutes * 60_000)).toBeUndefined();
     expect(resolveScheduleTimingPresentation('*/5 * * * *', minutes * 60_000)).toEqual({
       kind: 'intervalExact',
@@ -581,8 +570,6 @@ function makeTemplate(overrides: Partial<ScheduleTemplate> = {}): ScheduleTempla
 }
 
 describe('buildScheduleInput — heartbeat 分支', () => {
-  // Unit: the shared source is one selection across mode changes and persistence;
-  // switching back to follow must clear the saved location together with the model.
   it('preserves the selected Agent location when changing run modes', () => {
     const form = makeForm({ targetSessionId: 'bound-task', modelAgentKind: 'pi',
       modelAgentDeviceId: 'shared:owner', model: 'remote-model', providerId: 'remote-provider' });
@@ -591,7 +578,6 @@ describe('buildScheduleInput — heartbeat 分支', () => {
     const bound = applyRunMode(fresh, 'bound', remembered);
     expect(buildScheduleInput(bound)).toMatchObject({ targetSessionId: 'bound-task',
       modelAgentDeviceId: 'shared:owner', model: 'remote-model', providerId: 'remote-provider' });
-    // An incomplete explicit choice must reach validation whole, not become follow mode.
     expect(buildScheduleInput({ ...bound, model: '' })).toHaveProperty('modelAgentDeviceId', 'shared:owner');
     expect(buildScheduleInput({ ...fresh, modelAgentDeviceId: '' })).toHaveProperty('modelAgentDeviceId', '');
   });
@@ -635,10 +621,6 @@ describe('buildScheduleInput — heartbeat 分支', () => {
 });
 
 describe('buildScheduleInput — 非 heartbeat 分支(行为锁定,不动 create 路径)', () => {
-  // Unit regression: explicit choices must survive repeated remote/local saves
-  // (model-selector-unified.md §3). Existing cases cover bound/script clearing,
-  // but an unbound schedule kept remote effort when the local choice had none.
-  // Minimal input: same Harness/model/provider, remote high -> local empty effort.
   it.each([false, true])('clears old effort across repeated source changes before binding (persistent=%s)', (persistentSession) => {
     let saved: Partial<ReturnType<typeof buildScheduleInput>> = {};
     const choices: Array<Pick<ScheduleFormState, 'modelAgentDeviceId' | 'effort' | 'fastMode'>> = [
@@ -767,12 +749,10 @@ describe('applyRunMode', () => {
   });
 
   it('还原快照时 model/effort/fastMode/agentKind 整组恢复(防"跟随会话"被回填模型污染,PR #103 review)', () => {
-    // 跟随会话任务(model 空)→ 切 fresh → 空 model 回填 effect 把 model 填成显式默认值
     const bound = makeForm({ targetSessionId: 'sess-1', model: '', effort: '', agentKind: 'claude-code' });
     const snapshot = captureBinding(bound);
     const cleared = applyRunMode(bound, 'fresh');
     const backfilled = { ...cleared, model: 'claude-sonnet-4-6', effort: 'high' as const };
-    // 切回 bound:model 必须还原为 ''(跟随会话),否则保存会把默认模型 patch 给任务
     const restored = applyRunMode(backfilled, 'bound', snapshot);
     expect(restored.targetSessionId).toBe('sess-1');
     expect(restored.model).toBe('');
@@ -827,7 +807,6 @@ describe('hasRealBinding / agentKind 映射', () => {
 
 describe('resolveTemplateAgentFields', () => {
   const defaults = {
-    // 与真实实现同口径:默认路由限定在给定来源内并整对返回。
     getDefaultRoute: (agentKind: ScheduleFormState['agentKind'], preferred?: string | null) => ({
       model: agentKind === 'codex' ? 'gpt-5.5' : 'claude-sonnet-4-6',
       providerId: preferred ?? null,
@@ -873,7 +852,6 @@ describe('resolveTemplateAgentFields', () => {
     const form = makeForm({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' });
     expect(resolveTemplateAgentFields(form, makeTemplate({ agentKind: 'claude-code' }), withRoute))
       .toMatchObject({ model: 'claude-opus-5-5', providerId: 'anthropic' });
-    // 任务只记了来源(没记模型):默认模型必须由这个来源提供。
     expect(resolveTemplateAgentFields(form, makeTemplate({ agentKind: 'claude-code' }), {
       ...withRoute,
       getAgentPrefs: () => ({ providerId: 'xd', effort: '' as const, fastMode: false }),
@@ -955,7 +933,6 @@ describe('buildHookCommandForScriptFile(脚本文件 → 调用命令)', () => {
     expect(
       buildHookCommandForScriptFile('C:\\x\\gate.ps1', { platform: 'win32' }),
     ).toBe('powershell -ExecutionPolicy Bypass -File "C:/x/gate.ps1"');
-    // macOS/Linux 没有 powershell,只有 PowerShell Core(pwsh)
     expect(
       buildHookCommandForScriptFile('/x/gate.ps1', { platform: 'darwin' }),
     ).toBe("pwsh -ExecutionPolicy Bypass -File '/x/gate.ps1'");
@@ -965,14 +942,12 @@ describe('buildHookCommandForScriptFile(脚本文件 → 调用命令)', () => {
     expect(buildHookCommandForScriptFile('C:\\x\\gate.bat', { platform: 'win32' })).toBe(
       `"C:${'\\'}x${'\\'}gate.bat"`,
     );
-    // 项目内相对路径同样回写反斜杠(它是命令本身,不是解释器参数)
     expect(
       buildHookCommandForScriptFile('C:\\repo\\tools\\gate.exe', {
         workingDir: 'C:\\repo',
         platform: 'win32',
       }),
     ).toBe(`tools${'\\'}gate.exe`);
-    // POSIX 直接执行保持正斜杠
     expect(buildHookCommandForScriptFile('/x/gate', { platform: 'darwin' })).toBe("'/x/gate'");
   });
 
@@ -989,7 +964,6 @@ describe('buildHookCommandForScriptFile(脚本文件 → 调用命令)', () => {
         platform: 'win32',
       }),
     ).toBe('node "scripts/check&skip.mjs"');
-    // 直接执行分支同理(Windows 回写反斜杠后再判引号)
     expect(
       buildHookCommandForScriptFile('C:\\repo\\tools\\gate(x).exe', {
         workingDir: 'C:\\repo',
@@ -1126,8 +1100,6 @@ describe('scheduleToUserCreateInput', () => {
 
 
 describe('script lifecycle serialization', () => {
-  // Review regression (unit): a script-mode patch previously cleared only the
-  // location/Harness, reinterpreting a retained remote model as a local route.
   it.each([
     { modelAgentDeviceId: 'shared:owner', effort: 'xhigh' as const, fastMode: 'ultrafast' as const },
     { modelAgentDeviceId: '', effort: 'low' as const, fastMode: true },
@@ -1139,8 +1111,6 @@ describe('script lifecycle serialization', () => {
       ...(!choice.modelAgentDeviceId ? { model: 'local-model', providerId: 'local-provider' } : {}) };
     const form = makeForm({ ...selected, executionMode: 'script', scriptCommand: 'node run.mjs' });
     const merged = { ...remote, ...buildScheduleInput(form) };
-    // An own undefined effort clears the previous value in a Desktop patch;
-    // false must likewise clear a previously enabled Fast/Ultrafast mode.
     expect(merged).toMatchObject({ ...selected, effort: choice.effort || undefined });
     expect(merged.executionMode).toBe('script');
     expect(form).toMatchObject(selected);
@@ -1189,10 +1159,6 @@ describe('missingRequiredTemplateParamLabel', () => {
   });
 });
 
-// Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19), unit: the form keeps the engine next
-// to the built-in choice (like the new-task draft). Minimal failing inputs: a saved plugin-engine
-// automation reopening as Claude Code with model 'deepseek-v4', saving with Fast / another computer
-// still attached, or dropping the worktree choice (2026-11-25: plugin engines use worktrees like built-ins).
 describe('plugin engine selection', () => {
   const ENGINE = 'acp-plugin:_ns__local__dsh-acp:dsh';
   it('saves the engine as a local new-task-each-run route and reopens it as the engine', () => {
@@ -1265,8 +1231,6 @@ describe('plugin engine selection', () => {
     expect(followAcp.boundAgent).toEqual({ sessionId: 'task-1', agentKind: 'claude-code' });
   });
 
-  // 2026-11-26: remote plugin engines keep their deviceId across fresh and bound schedule round-trips.
-  // Minimal failing input: a remote plugin engine saved with deviceId='studio' dropping its location.
   it('saves and reopens remote plugin-engine selections for fresh and bound schedules', () => {
     const freshInput = buildScheduleInput(makeForm({
       agentKind: 'codex',
@@ -1337,8 +1301,6 @@ describe('plugin engine selection', () => {
     });
   });
 
-  // 2026-11-27: persistent plugin-engine schedules preserve agentKind='acp', providerId, model,
-  // effort, and deviceId both before and after binding targetSessionId.
   it('saves and reopens persistent plugin-engine schedules before and after binding', () => {
     const unboundPersistent = buildScheduleInput(makeForm({
       persistentSession: true,
@@ -1398,9 +1360,6 @@ describe('plugin engine selection', () => {
       notify: { desktop: true, feishu: false } } as Schedule).pluginEngine).toBeNull();
   });
 
-  // 测试价值：验证桌面端编辑启用了 sessions.dispatch 的脚本自动化时保留其 modelGroup，
-  // 避免隐藏的模型区把经 MCP 配好的智能路由静默清空；依据 model-groups.md §6.3；
-  // 生产入口 buildScheduleInput；最小失败输入为 executionMode='script' + sessions.dispatch + modelGroup；tier: unit。
   it('preserves modelGroup when editing script automations with sessions.dispatch capability', () => {
     const withDispatch = buildScheduleInput(makeForm({
       executionMode: 'script',

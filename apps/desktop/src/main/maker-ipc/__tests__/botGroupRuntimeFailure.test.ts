@@ -49,7 +49,6 @@ describe('group runtime failure diagnostics', () => {
     [{ sdkError: 'rate_limit', message: 'ExceededBudget', errorStatus: 429, usageLimit: true }, 'QUOTA_EXCEEDED'],
     [{ sdkError: 'model_not_found' }, 'MODEL_UNAVAILABLE'],
     [{ code: 'NO_MODEL', message: 'private preparation details' }, 'MODEL_UNAVAILABLE'],
-    // #6835: unit classification must recover wrapped capacity reasons without publishing diagnostics.
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details' }, 'REMOTE_DEVICE_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details' }, 'REMOTE_TOTAL_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] private preparation details' }, 'RUNTIME_ERROR'],
@@ -116,20 +115,6 @@ describe('group runtime failure diagnostics', () => {
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
   });
 
-  // 组会话恒入队，工作目录探测失败在会话启动时才抛出；`makerSendTransaction` 把它压成
-  // `LAZY_CREATE_FAILED: <message>`，自定义 code 到这一层已经没有了，只剩 message 里的标记。
-  //
-  // 测试价值（engineering-conventions §3.2）
-  // - 生产入口与可观察结果：`settleUndispatchedBotGroupTurn()`（`onRejectedUserTurn` 调用的结算
-  //   入口）；`workdirUnavailable` 决定组里显示「工作目录不可用」还是「成员执行失败」。
-  // - Bug／规则依据：bot-group-chat.md §7.0；冷启动拒绝的 code 跨不过发送事务这一跳。
-  // - 现有覆盖缺口：本文件其余用例都喂带原始 code 的错误（`[PI_IMAGE_INPUT_UNSUPPORTED]`），
-  //   没有覆盖「code 已被扁平化、只靠 message 标记识别」这一形状。
-  // - 最小失败输入：`'LAZY_CREATE_FAILED: [BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用'`；
-  //   摘掉 `workdirUnavailable` 那一行后 `settleLaneTurn` 收到的对象里没有该字段。
-  // - tier：unit（纯函数 + mock）。
-  // - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupRuntimeFailure.test.ts`
-  //   → 5 条用例，墙钟约 1.1s。
   it('recognizes the workdir marker after the send failure flattened the error', async () => {
     const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
     await settleUndispatchedBotGroupTurn(

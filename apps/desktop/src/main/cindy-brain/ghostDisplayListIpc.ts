@@ -1,6 +1,5 @@
 import type { InstalledGhost } from '../../shared/ghost.js';
 
-/** Display-only recovery; runtime capability checks must never consume this cache. */
 export function createGhostDisplayListHandler(deps: {
   scopeKey(): string;
   isBoundaryPending(): boolean;

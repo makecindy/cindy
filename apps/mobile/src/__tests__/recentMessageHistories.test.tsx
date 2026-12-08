@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   sheetParams: {} as Record<string, string> }));
+const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(), useWallpaper: () => paper,
+}));
 const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>() }));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -16,7 +20,6 @@ vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => nu
 vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThreads }: any) =>
   <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
     onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} /> }));
-// Deferred transport results: local hook state survives a retained history, but not a new route.
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
   const [value, setValue] = useState<unknown>(null);
   const identity = JSON.stringify([channel, args]);
@@ -52,7 +55,6 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
 vi.mock('@/session/useHomeMode', () => ({ useHomeMode: () => ({ mode: 'tasks' }) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/sessionPaneLayout', () => ({ sessionPaneLayout: () => ({ persistent: true, detail: { x: 0 }, resizeBounds: null }) }));
-// Resize gestures have their own tests; this suite exercises the resident hosts.
 vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({ gesture: {}, edge: null, rowInset: 0 }),
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
@@ -99,8 +101,6 @@ import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 const key = (id: string) => recentTaskKey({ deviceId: 'pc', sessionId: id });
 const remember = (id: string) => rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'pc', deviceName: 'PC', sessionId: id } });
 
-// Execute the production query ownership and its renderer prop. Keep unrelated page controls
-// outside this harness; the real resident provider must preserve the query with its message list.
 const pageSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const page = pageSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SessionScreenContent')!;
 const threadDeclaration = page.body!.statements.find(node => ts.isVariableStatement(node)
@@ -162,7 +162,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setMobileAuthOwner(null); setMobileAuthOwner('one'); state.focused = true; state.onTask = true;
     state.width = 390; state.height = 844;
-    state.native = false; state.upgrade = false;
+    state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
@@ -170,6 +170,25 @@ describe('resident five-task message lists outside route lifetimes', () => {
     container = document.createElement('div'); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); });
+  it('exposes the task wallpaper through the active Android history only while visible', async () => {
+    const clip = (id: string) => {
+      const owner = container.querySelector(`[data-task="${id}"]`)!.closest<HTMLElement>('[aria-hidden]')!;
+      return JSON.parse(owner.dataset.layout!)[1].backgroundColor;
+    };
+    await show('a');
+    const plain = clip('a');
+    expect(plain).toMatch(/^#/);
+    paper.selected = 'custom';
+    for (const visibility of [50, 100]) {
+      paper.appearance.visibility = visibility;
+      await show('b');
+      expect(clip('b')).toBe('transparent');
+      expect(clip('a')).toBe(plain);
+    }
+    paper.appearance.visibility = 0;
+    await show('b');
+    expect(clip('b')).toBe(plain);
+  });
   it('retains companion capabilities and thread summaries across route replacement without enabling unvalidated actions', async () => {
     const showCompanion = async (id: string, controlsReady = true) => act(async () => {
       remember(id);
@@ -256,8 +275,6 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.closest('[data-layout*="844"]')).not.toBeNull();
     expect(mounts.get('a')).toBe(1);
   });
-  // Android modal regression: opening a side chat previously hid its main task.
-  // Unit tier: retain only that parent visually; input and live subscriptions stay paused.
   it('keeps the covered parent visible without activating hidden histories', async () => {
     await show('b'); await show('a');
     state.focused = false;
@@ -299,9 +316,6 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(container.querySelector('button')).toBeNull();
     expect(unmounts).toEqual(['a']);
   });
-  // Regression: preview -> interactive back exposes the native slot before JS
-  // focus returns. The slot must accept its retained surface while subscriptions
-  // and positioning remain paused. Existing reentry tests only used focused slots.
   it('keeps the native docking slot ready while a file preview covers the task', async () => {
     state.native = true;
     await show('a', 'cached');

@@ -12,10 +12,6 @@ private let bluetoothHfpOption: AVAudioSession.CategoryOptions = .allowBluetooth
 private let bluetoothHfpOption: AVAudioSession.CategoryOptions = .allowBluetooth
 #endif
 
-// Use .default (not .measurement) so iOS keeps its speech high-pass filter and
-// input dynamics/gain processing enabled; .measurement disables them, leaving
-// recordings ~20-25 dB quieter and dominated by sub-100 Hz handling rumble, and
-// .duckOthers is only documented valid with .default.
 private let captureSessionCategory: AVAudioSession.Category = .playAndRecord
 private let captureSessionMode: AVAudioSession.Mode = .default
 private let captureSessionOptions: AVAudioSession.CategoryOptions = [
@@ -33,6 +29,8 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var engineStartedAt = 0.0
   private var isCapturing = false
   private var allowBackgroundCapture = false
+  private var interruptionReason: UInt?
+  private var awaitingResumedChunk = false
   private var interruptedVoiceCall = false
   private var voiceCaptureMutedBeforeInterruption = false
   private var voicePlaybackSampleRate = 24_000.0
@@ -48,23 +46,8 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var engineConfigObserver: NSObjectProtocol?
   private var interruptionTimeoutWorkItem: DispatchWorkItem?
   private let voiceInterruptionMaxSeconds: TimeInterval = 15
-  // Deferred AVAudioSession deactivation (keep-alive). Activating the session in
-  // .playAndRecord/.default mode costs ~100-150ms of mic warm-up; consecutive
-  // dictations are common, so after a stop we keep the session active for a short
-  // window instead of deactivating immediately. The next start()/prewarm() then
-  // skips most of the warm-up. The window is short on purpose: while the session
-  // stays active with .duckOthers, other apps' audio remains ducked.
   private var deactivateWorkItem: DispatchWorkItem?
   private let sessionKeepAliveSeconds: TimeInterval = 10
-  // Serializes every session-state mutation (start / stop / prewarm bodies AND
-  // the deferred deactivate work item). Expo AsyncFunction bodies run on the
-  // module's background queue while the keep-alive timer would otherwise fire
-  // on another queue; DispatchWorkItem.cancel() cannot abort a block that has
-  // already started, so an unserialized timer firing exactly at the keep-alive
-  // boundary could observe a stale isCapturing == false and deactivate the
-  // session right after a concurrent start re-activated it — silently killing
-  // the new capture. With every mutation on this one queue that interleaving
-  // cannot happen.
   private let sessionStateQueue = DispatchQueue(label: "com.xdtmaker.realtime-audio.session-state")
 
   public func definition() -> ModuleDefinition {
@@ -76,12 +59,13 @@ public class XdtMobileRealtimeAudioModule: Module {
       return try self.sessionStateQueue.sync { () -> [String: Any] in
         try self.startCaptureLocked(options: options)
         let session = AVAudioSession.sharedInstance()
-        // Port types only: names and UIDs can contain personal information.
         return [
           "backend": "ios-native",
           "inputPortTypes": session.currentRoute.inputs.map { $0.portType.rawValue },
           "inputSampleRate": session.sampleRate,
           "inputChannels": session.inputNumberOfChannels,
+          "sessionCategory": session.category.rawValue,
+          "sessionMode": session.mode.rawValue,
           "ioBufferDurationMs": session.ioBufferDuration * 1000,
           "sessionActivatedAt": self.sessionActivatedAt,
           "engineStartedAt": self.engineStartedAt,
@@ -94,7 +78,6 @@ public class XdtMobileRealtimeAudioModule: Module {
       self.stopCapture()
     }
 
-    // Additive full-duplex voice-call playback methods (probed by JS for old binaries).
     AsyncFunction("enqueuePlayback") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool) in
       return self.sessionStateQueue.sync { () -> Bool in
         guard self.isCapturing else { return false }
@@ -129,8 +112,6 @@ public class XdtMobileRealtimeAudioModule: Module {
       }
     }
 
-    // Additive: old installed binaries still use stop(). Only audio not already
-    // delivered to JS is returned; trim to the user's stop time, not bridge arrival.
     AsyncFunction("stopAndDrain") { (afterIndex: Int, stoppedAt: Double) in
       return try self.sessionStateQueue.sync { () -> [[String: Any]] in
         self.stopCaptureLocked(deactivateImmediately: false)
@@ -159,18 +140,10 @@ public class XdtMobileRealtimeAudioModule: Module {
       }
     }
 
-    // Best-effort audio-session warm-up, called on touch-down of the mic button
-    // (before the tap that actually starts recording). Configuring + activating
-    // the session here means the ~100-150ms warm-up happens while the finger is
-    // still down, so capture is live almost immediately on start(). Never throws:
-    // a real failure will surface from start() itself.
     AsyncFunction("prewarm") {
       self.prewarmAudioSession()
     }
 
-    // Voice input and phone-origin calls are foreground-only. Stop both live capture
-    // and a speculative prewarm immediately when the app reaches the background unless
-    // an active CarPlay voice-processing call explicitly opted into background capture.
     OnAppEntersBackground {
       self.sessionStateQueue.sync {
         guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }
@@ -189,7 +162,6 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  // Must run on sessionStateQueue.
   private func prewarmAudioSessionLocked() {
     cancelScheduledDeactivateLocked()
     if isCapturing {
@@ -204,11 +176,9 @@ public class XdtMobileRealtimeAudioModule: Module {
       try activateAudioSessionLocked(session, voiceProcessing: false)
       installAudioSessionObservers()
     } catch {
-      // Best-effort only; start() reports configuration failures.
     }
   }
 
-  // Must run on sessionStateQueue.
   private func scheduleDeactivateLocked() {
     cancelScheduledDeactivateLocked()
     let workItem = DispatchWorkItem { [weak self] in
@@ -241,9 +211,6 @@ public class XdtMobileRealtimeAudioModule: Module {
       || session.currentRoute.outputs.contains { $0.portType == .carAudio }
   }
 
-  // AVAudioSession is shared with remote desktop PiP and other playback. A
-  // background notification is not ownership: never release a session we did
-  // not activate, or one whose configuration has since been taken over.
   private func deactivateOwnedSessionLocked() {
     guard ownsAudioSession else { return }
     let wasVoiceProcessing = ownedVoiceProcessing
@@ -262,7 +229,6 @@ public class XdtMobileRealtimeAudioModule: Module {
       try? session.setActive(false, options: .notifyOthersOnDeactivation)
       return
     }
-    // iOS may add mixWithOthers implicitly when duckOthers is requested.
     guard sessionMatchesCaptureConfiguration(session) else { return }
     try? session.setActive(false, options: .notifyOthersOnDeactivation)
   }
@@ -273,7 +239,6 @@ public class XdtMobileRealtimeAudioModule: Module {
       && session.categoryOptions.subtracting(.mixWithOthers) == captureSessionOptions
   }
 
-  // Must run on sessionStateQueue.
   private func startCaptureLocked(options: [String: Any]?) throws {
     cancelScheduledDeactivateLocked()
     cancelInterruptionTimeoutLocked()
@@ -281,6 +246,8 @@ public class XdtMobileRealtimeAudioModule: Module {
       return
     }
     interruptedVoiceCall = false
+    interruptionReason = nil
+    awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
@@ -363,8 +330,6 @@ public class XdtMobileRealtimeAudioModule: Module {
     allowCarRouteFallback: Bool = false,
     forceReactivate: Bool = false
   ) throws {
-    // Reuse only our live, unchanged session. Interruptions and route loss clear
-    // ownership; another playback feature's configuration never counts as warm.
     let matches: Bool
     if forceReactivate {
       matches = false
@@ -377,8 +342,6 @@ public class XdtMobileRealtimeAudioModule: Module {
         && sessionMatchesCaptureConfiguration(session)
     }
     if !matches {
-      // A playback takeover can be followed by another recording before the
-      // keep-alive cleanup. Preserve the first snapshot across that reacquisition.
       let previousHaptics = previousRecordingHaptics ?? session.allowHapticsAndSystemSoundsDuringRecording
       let activatedMode: AVAudioSession.Mode
       if voiceProcessing {
@@ -397,8 +360,6 @@ public class XdtMobileRealtimeAudioModule: Module {
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics)
             throw error
           }
-          // CarPlay / CarAudio routes can reject .voiceChat during session activation;
-          // fall back to standard full-duplex .default mode only on CarAudio routes.
           do {
             try session.setCategory(.playAndRecord, mode: .default, options: voiceOptions)
             try? session.setPreferredIOBufferDuration(0.020)
@@ -412,7 +373,6 @@ public class XdtMobileRealtimeAudioModule: Module {
         }
       } else {
         try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
-        // A preference, not a promise: report the actual period after activation.
         try? session.setPreferredIOBufferDuration(0.010)
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         do {
@@ -444,6 +404,12 @@ public class XdtMobileRealtimeAudioModule: Module {
       recentChunks.append(chunk)
       if recentChunks.count > 128 { recentChunks.removeFirst() }
       if emit {
+        if awaitingResumedChunk {
+          chunk["resumedAfterInterruption"] = true
+          chunk["interruptionReason"] = interruptionReason
+          awaitingResumedChunk = false
+          interruptionReason = nil
+        }
         let payload = chunk
         DispatchQueue.main.async { [weak self] in self?.sendEvent(onAudioChunk, payload) }
       }
@@ -456,7 +422,6 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  // Must run on sessionStateQueue.
   private func stopCaptureLocked(deactivateImmediately: Bool) {
     cancelInterruptionTimeoutLocked()
     if deactivateImmediately { removeAudioSessionObservers() }
@@ -466,6 +431,8 @@ public class XdtMobileRealtimeAudioModule: Module {
     collectChunksLocked(emit: false)
     isCapturing = false
     interruptedVoiceCall = false
+    interruptionReason = nil
+    awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
@@ -479,10 +446,15 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func emitError(_ message: String) {
-    let id = captureId
+  private func emitError(_ message: String, interruptionOutcome: String? = nil) {
+    var fields: [String: Any] = ["message": message, "captureId": captureId]
+    if let interruptionOutcome {
+      fields["interruptionOutcome"] = interruptionOutcome
+      fields["interruptionReason"] = interruptionReason
+    }
+    let payload = fields
     DispatchQueue.main.async { [weak self] in
-      self?.sendEvent(onAudioError, ["message": message, "captureId": id])
+      self?.sendEvent(onAudioError, payload)
     }
   }
 
@@ -548,8 +520,7 @@ public class XdtMobileRealtimeAudioModule: Module {
           if rawReason == AVAudioSession.InterruptionReason.appWasSuspended.rawValue {
             return
           }
-          // Pause cleanly for transient interruptions (e.g. CarPlay turn-by-turn navigation
-          // prompts) and auto-resume when iOS delivers `.ended` with `.shouldResume`.
+          self.interruptionReason = rawReason
           if self.isCapturing {
             self.drainTimer?.cancel()
             self.drainTimer = nil
@@ -564,7 +535,7 @@ public class XdtMobileRealtimeAudioModule: Module {
             guard let self, self.interruptedVoiceCall else { return }
             self.interruptedVoiceCall = false
             self.interruptionTimeoutWorkItem = nil
-            self.emitError("Realtime voice input was interrupted by the system.")
+            self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "timed_out")
             self.stopCaptureLocked(deactivateImmediately: true)
           }
           self.interruptionTimeoutWorkItem = timeout
@@ -588,7 +559,7 @@ public class XdtMobileRealtimeAudioModule: Module {
         self.interruptedVoiceCall = false
         self.cancelInterruptionTimeoutLocked()
         guard shouldResume else {
-          self.emitError("Realtime voice input was interrupted by the system.")
+          self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "resume_denied")
           self.stopCaptureLocked(deactivateImmediately: true)
           return
         }
@@ -597,7 +568,6 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  // Must run on sessionStateQueue.
   private func resumeInterruptedVoiceCallLocked() {
     let session = AVAudioSession.sharedInstance()
     chunkIndexBase = highestChunkIndex + 1
@@ -614,13 +584,14 @@ public class XdtMobileRealtimeAudioModule: Module {
         playbackSampleRate: voicePlaybackSampleRate,
         allowCarRouteFallback: isCarAudioRoute(session)
       )
+      awaitingResumedChunk = true
       capture.captureMuted = voiceCaptureMutedBeforeInterruption
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {
-      emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)")
+      emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)", interruptionOutcome: "resume_failed")
       stopCaptureLocked(deactivateImmediately: true)
     }
   }

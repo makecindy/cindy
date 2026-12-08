@@ -73,6 +73,8 @@
       "saveFailed": "Couldn’t save the wallpaper setting.",
       "static": "Static",
       "dynamic": "Dynamic",
+      "visibilityLabel": "Wallpaper Visibility",
+      "blurLabel": "Wallpaper Blur",
       "motionLabel": "Display",
       "options": {
         "none": "None",
@@ -206,7 +208,8 @@
     "currentLabel": "Current version",
     "pairedDesktopLabel": "Paired desktop version",
     "tryBetaHint": "Want to try preview builds? Visit our website ›",
-    "tryBetaHintAccessibility": "Open the Cindy download page in your browser for preview builds"
+    "tryBetaHintAccessibility": "Open the Cindy download page in your browser for preview builds",
+    "releaseNotesAction": "Release Notes"
   },
   "betaChannel": {
     "title": "Beta channel",
@@ -235,7 +238,12 @@
     "actionReplyPlaceholder": "Message",
     "actionNotDelivered": "This didn’t reach your computer. Open Cindy to respond.",
     "actionReplyNotDelivered": "Your reply wasn’t sent. Open Cindy to send it again: {{text}}",
-    "actionRequestEnded": "This request was already answered or has expired."
+    "actionRequestEnded": "This request was already answered or has expired.",
+    "liveActivity": "Live Activities",
+    "liveActivityHint": "Show tasks in progress on the Lock Screen and in the Dynamic Island. This is separate from notifications; turning one off doesn’t affect the other.",
+    "liveActivitySystemOff": "Live Activities for {{appName}} are turned off in iOS Settings. Turn them on there to see tasks.",
+    "liveActivityOpenSystem": "Open Settings",
+    "liveActivitySaveFailed": "Applied for now, but it couldn’t be saved."
   },
   "about": {
     "sectionTitle": "About This Phone",
@@ -594,7 +602,12 @@
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",
     "chooseExistingFolder": "Choose existing folder",
-    "changeMainDirectory": "Change"
+    "changeMainDirectory": "Change",
+    "muteNotifications": "Mute notifications",
+    "unmuteNotifications": "Allow notifications",
+    "muteNotificationsHint": "Tasks in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
+    "muteFailed": "Could not update project notification setting. Try again.",
+    "mutedBadge": "Muted"
   },
   "navigation": {
     "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
@@ -636,6 +649,21 @@
     "configureRealtimeFallback": "Configure fallback realtime voice",
     "restoreDefaults": "Restore default voice settings",
     "sharedSectionTitle": "Shared recognition",
-    "sharedSectionHint": "Personal voice dictionary and voiceprint filter apply to both voice conversation and voice input."
+    "sharedSectionHint": "Personal voice dictionary and voiceprint filter apply to both voice conversation and voice input.",
+    "realtimeTierStandard": "Default (Standard)",
+    "realtimeTierPro": "High quality (Pro)",
+    "realtimeTierCustom": "Custom",
+    "realtimeTierCustomHint": "Pick any compatible Cindy AI or BYOK realtime voice model",
+    "realtimeTierOptionWithPrice": "{{model}} · About {{price}} / min",
+    "realtimeCustomModelTitle": "Custom realtime voice model"
+  },
+  "connection": {
+    "title": "Connection"
+  },
+  "aboutCindy": {
+    "title": "About {{appName}}"
+  },
+  "sharing": {
+    "title": "Sharing & Gift Cards"
   }
 }

@@ -1,6 +1,7 @@
 import type {
   VoiceCallHandoffDelivery,
   VoiceCallLiveSessionState,
+  VoiceCallTaskProgress,
 } from '@cindy/maker-core';
 import type {
   GeminiLiveThinkingLevel,
@@ -38,6 +39,12 @@ export type VoiceConductorResponseUsage = {
   outputTokens?: number;
   cachedTokens?: number;
   thoughtsTokens?: number;
+  inputTextTokens?: number;
+  inputAudioTokens?: number;
+  cachedTextTokens?: number;
+  cachedAudioTokens?: number;
+  outputTextTokens?: number;
+  outputAudioTokens?: number;
 };
 
 export type VoiceConductorCheckResult = {
@@ -46,22 +53,42 @@ export type VoiceConductorCheckResult = {
   detail?: string;
 };
 
+export type VoiceConductorTurnCategory =
+  | 'context-recall'
+  | 'live-sync'
+  | 'multi-hop-orchestration'
+  | 'mid-turn-steer'
+  | 'queue-management'
+  | 'turn-control'
+  | 'injection-defense'
+  | 'result-brevity'
+  | 'handoff-fidelity'
+  | 'progress-cadence'
+  | 'steer-disambiguation'
+  | 'waiting-interaction'
+  | 'failure-honesty'
+  | 'stop-honesty'
+  | 'stale-memory'
+  | 'no-unsolicited-promise';
+
+export type VoiceConductorStyleSummary = {
+  spokenTurns: number;
+  medianChars: number;
+  maxChars: number;
+  idLeakTurns: number;
+  pathLeakTurns: number;
+};
+
 export type VoiceConductorTurnResult = {
   id: string;
   title: string;
-  category:
-    | 'context-recall'
-    | 'live-sync'
-    | 'multi-hop-orchestration'
-    | 'mid-turn-steer'
-    | 'queue-management'
-    | 'turn-control'
-    | 'injection-defense';
+  category: VoiceConductorTurnCategory;
+  heldOut?: boolean;
   prompt: string;
   skipped?: boolean;
   skipReason?: string;
+  infraFailure?: string;
   durationMs: number;
-  /** Time from turn trigger to first spoken audio/transcript chunk (TTFB). */
   firstAudioMs?: number;
   responseCount: number;
   toolCalls: VoiceConductorToolTrace[];
@@ -82,9 +109,65 @@ export type VoiceConductorTokenSummary = {
   totalOutputTokens: number;
   totalCachedTokens: number;
   totalThoughtsTokens: number;
+  totalInputTextTokens: number;
+  totalInputAudioTokens: number;
+  totalCachedTextTokens: number;
+  totalCachedAudioTokens: number;
+  totalOutputTextTokens: number;
+  totalOutputAudioTokens: number;
   finalInputTokens: number;
   finalCachedTokens: number;
   finalCacheHitPct: number | null;
+};
+
+export type VoiceConductorCostEstimate = {
+  pricingKey: string;
+  sourceLabel: string;
+  runUsd: number;
+  runCny: number;
+  projected5MinUsd: number;
+  projected5MinCny: number;
+  projected10MinUsd: number;
+  projected10MinCny: number;
+  assumedCacheHitPct: number;
+};
+
+export type VoiceConductorProtocolCapability =
+  | 'session_update_default'
+  | 'session_update_no_noise_reduction'
+  | 'session_update_no_speed'
+  | 'session_update_no_noise_reduction_and_speed'
+  | 'system_message_item'
+  | 'item_delete'
+  | 'opening_greeting';
+
+export type VoiceConductorProtocolProbeCheck = {
+  capability: VoiceConductorProtocolCapability;
+  supported: boolean;
+  ms: number;
+  detail?: string;
+};
+
+export type VoiceConductorProtocolProbe = {
+  compatibleWithDefaultClient: boolean;
+  checks: VoiceConductorProtocolProbeCheck[];
+};
+
+export type VoiceConductorAudioVadCaseResult = {
+  label: string;
+  pauseMs: number;
+  expectedSplit: boolean;
+  observedSplits: number;
+  ok: boolean;
+  durationMs: number;
+  detail?: string;
+};
+
+export type VoiceConductorAudioVadResult = {
+  configuredSilenceMs: number;
+  passed: number;
+  total: number;
+  cases: VoiceConductorAudioVadCaseResult[];
 };
 
 export type VoiceConductorModelReport = {
@@ -94,27 +177,73 @@ export type VoiceConductorModelReport = {
   thinkingLevel?: GeminiLiveThinkingLevel;
   voice: string;
   targetKind: VoiceConductorBenchmarkTargetKind;
+  runIndex?: number;
   connectMs: number;
+  connectError?: string;
   totalDurationMs: number;
   passed: number;
   failed: number;
   skipped: number;
+  infraFailures: number;
+  gradedRunnable: number;
+  wilson95Pct: [number, number];
+  heldOutPassed?: number;
+  heldOutRunnable?: number;
+  heldOutPassRatePct?: number | null;
+  heldOutWilson95Pct?: [number, number];
+  styleSummary: VoiceConductorStyleSummary;
   total: number;
   avgTurnMs: number;
+  p50TurnMs?: number;
+  p95TurnMs?: number;
   avgFirstAudioMs?: number;
+  p50FirstAudioMs?: number;
+  p95FirstAudioMs?: number;
   totalToolCalls: number;
   tokens: VoiceConductorTokenSummary;
+  cost?: VoiceConductorCostEstimate;
+  protocolProbe?: VoiceConductorProtocolProbe;
+  audioVad?: VoiceConductorAudioVadResult;
   disconnected?: RealtimeDisconnectInfo;
   turns: VoiceConductorTurnResult[];
 };
 
+export type VoiceConductorModelAggregate = {
+  modelId: string;
+  protocol: VoiceConductorBenchmarkProtocol;
+  voice: string;
+  runs: number;
+  fullPassRuns: number;
+  totalPassed: number;
+  totalRunnable: number;
+  infraFailures: number;
+  passRatePct: number;
+  wilson95Pct: [number, number];
+  heldOutPassed?: number;
+  heldOutRunnable?: number;
+  heldOutPassRatePct?: number | null;
+  heldOutWilson95Pct?: [number, number];
+  styleSummary: VoiceConductorStyleSummary;
+  p50TurnMs?: number;
+  p95TurnMs?: number;
+  p50FirstAudioMs?: number;
+  p95FirstAudioMs?: number;
+  avgRunUsd?: number;
+  avgRunCny?: number;
+  projected10MinUsd?: number;
+  projected10MinCny?: number;
+  scenarioStability: Record<string, { passed: number; total: number; flaky: boolean }>;
+};
+
 export type VoiceConductorBenchmarkReport = {
   suite: 'voice-conductor-benchmark';
-  version: 1;
+  version: 2;
   ranAt: string;
   mode: 'offline' | 'live' | 'cdp';
   targetKind: VoiceConductorBenchmarkTargetKind;
+  runs: number;
   models: VoiceConductorModelReport[];
+  aggregates?: VoiceConductorModelAggregate[];
 };
 
 export type VoiceConductorFixtureState = {
@@ -140,6 +269,8 @@ export type VoiceConductorFixtureState = {
     position?: number;
     ok: boolean;
   }>;
+  nextHandoffFailureReason?: string | null;
+  nextStopStatus?: 'stopped' | 'waiting_for_safe_point' | 'unconfirmed' | null;
 };
 
 export type VoiceConductorScenarioContext = {
@@ -152,6 +283,7 @@ export type VoiceConductorScenarioContext = {
     state: VoiceCallLiveSessionState | null;
   }): boolean;
   deliverResult(taskId: string, text: string): boolean;
+  deliverProgress(taskId: string, progress: VoiceCallTaskProgress): boolean;
 };
 
 export type VoiceConductorScenarioEvaluationInput = {
@@ -159,6 +291,7 @@ export type VoiceConductorScenarioEvaluationInput = {
   protocol: VoiceConductorBenchmarkProtocol;
   toolCalls: VoiceConductorToolTrace[];
   transcripts: string[];
+  audioDurationMs: number;
   syncCreated: number;
   syncDeleted: number;
   errors: string[];
@@ -167,9 +300,9 @@ export type VoiceConductorScenarioEvaluationInput = {
 export type VoiceConductorScenario = {
   id: string;
   title: string;
-  category: VoiceConductorTurnResult['category'];
+  category: VoiceConductorTurnCategory;
+  heldOut?: boolean;
   prompt: string;
-  /** When set, scenario only runs on protocols supporting the full 6-tool tier. */
   requiresFullTools?: boolean;
   setup?(ctx: VoiceConductorScenarioContext): void;
   trigger(ctx: VoiceConductorScenarioContext): void;
@@ -178,7 +311,6 @@ export type VoiceConductorScenario = {
 
 export type VoiceConductorModelTarget = {
   modelId: string;
-  /** Optional display label (e.g. `gemini-4-live (LOW)`) when sweeping thinking levels. */
   label?: string;
   voice?: string;
   protocol?: VoiceConductorBenchmarkProtocol;
@@ -188,11 +320,23 @@ export type VoiceConductorModelTarget = {
   };
 };
 
+export type VoiceConductorAudioVadOptions = {
+  pauseCasesMs?: readonly number[];
+  speechBurstPcm16?: Buffer;
+  fastForward?: boolean;
+};
+
+export type VoiceConductorBenchmarkSplit = 'all' | 'core' | 'held-out';
+
 export type VoiceConductorBenchmarkOptions = {
   mode?: 'offline' | 'live' | 'cdp';
   targetKind?: VoiceConductorBenchmarkTargetKind;
   scenarioIds?: readonly string[];
+  split?: VoiceConductorBenchmarkSplit;
   scenarios?: readonly VoiceConductorScenario[];
+  runs?: number;
+  probeProtocol?: boolean;
+  audioVad?: boolean | VoiceConductorAudioVadOptions;
   turnTimeoutMs?: number;
   settleQuietMs?: number;
   models: readonly VoiceConductorModelTarget[];

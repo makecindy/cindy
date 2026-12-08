@@ -23,32 +23,35 @@ import {
   Pencil,
   ChevronDown,
   ImagePlus,
-  Monitor,
   RotateCcw,
   X,
 } from 'lucide-react';
+import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { useTranslation } from 'react-i18next';
 import {
   isProjectImage,
   isProjectImageDraft,
   PROJECT_EMOJIS,
-  PROJECT_SYMBOLS,
+  hostProjectSymbols,
   PROJECT_ICON_COLORS,
   parseProjectSymbol,
   parseProjectLetters,
   projectLettersValue,
   projectSymbolValue,
   type ProjectIconColor,
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_SETTINGS_SET_CHANNEL,
   projectDirectoryName,
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
   resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
 import { SearchInput } from '@/components/ui/search-input';
@@ -153,7 +156,6 @@ export function ProjectSettingsDialog({
   };
   const changeName = (value: string) => {
     nameEdited.current = !!value.trim();
-    // Names such as Design/2027 must not silently become GitHub repositories.
     const address = isExplicitProjectRepositoryAddress(value);
     const repository = repositoryCreation && address ? parseProjectRepository(value) : null;
     if (repository) {
@@ -166,6 +168,8 @@ export function ProjectSettingsDialog({
 
   const [directories, setDirectories] = useState<readonly ProjectDirectory[]>([]);
   const [initialDirectories, setInitialDirectories] = useState<readonly ProjectDirectory[]>([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(false);
+  const [initialNotificationsMuted, setInitialNotificationsMuted] = useState(false);
   const [icon, setIcon] = useState<string | null>(null);
   const [initial, setInitial] = useState<{ name: string; icon: string | null } | null>(null);
   useEffect(() => {
@@ -176,6 +180,9 @@ export function ProjectSettingsDialog({
       const roots = resolveProjectDirectories(snapshot, key) ?? [];
       setDirectories(roots);
       setInitialDirectories(roots);
+      const muted = resolveProjectNotificationsMuted(snapshot, key);
+      setNotificationsMuted(muted);
+      setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, key, project.displayName]);
   const initializedCreationKey = useRef(key);
@@ -189,6 +196,7 @@ export function ProjectSettingsDialog({
       )?.alias ?? '';
     const savedIcon = resolveProjectIcon(snapshot, key);
     const savedDirectories = resolveProjectDirectories(snapshot, key) ?? [];
+    const savedMuted = resolveProjectNotificationsMuted(snapshot, key);
     if (directory) {
       setName((current) =>
         !current.trim() || !nameEdited.current
@@ -200,9 +208,11 @@ export function ProjectSettingsDialog({
     setDirectories((current) =>
       JSON.stringify(current) === JSON.stringify(initialDirectories) ? savedDirectories : current,
     );
+    setNotificationsMuted((current) => (current === initialNotificationsMuted ? savedMuted : current));
     setInitial({ name: savedName, icon: savedIcon });
     setInitialDirectories(savedDirectories);
-  }, [create, key, directory, snapshot, initial, initialDirectories]);
+    setInitialNotificationsMuted(savedMuted);
+  }, [create, key, directory, snapshot, initial, initialDirectories, initialNotificationsMuted]);
   const [stage, setStage] = useState<'profile' | 'icon'>('profile');
   const [mode, setMode] = useState<'symbols' | 'emoji' | 'letters' | 'image'>('symbols');
   const [pickerIcon, setPickerIcon] = useState<string | null>(null);
@@ -221,12 +231,14 @@ export function ProjectSettingsDialog({
   const lock = useRef(false);
   const file = useRef<HTMLInputElement>(null);
   const [owner] = useState(getDataOwnerGeneration);
+  const canEditMute = (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available = !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
     !!initial &&
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const leave = (action?: () => void) => {
     if (busy || imageBusy) return;
@@ -286,6 +298,7 @@ export function ProjectSettingsDialog({
     const value: {
       name?: string;
       icon?: string | null;
+      notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
     const nextName = resolveProjectSettingsNamePatch({
@@ -298,6 +311,9 @@ export function ProjectSettingsDialog({
     });
     if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
+      value.notificationsMuted = notificationsMuted;
+    }
     if (
       (create && resolveProjectDirectories(snapshot, key) === undefined) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories)
@@ -441,10 +457,9 @@ export function ProjectSettingsDialog({
     (mode === 'emoji' &&
       !!customEmoji &&
       (!validProjectIcon(customEmoji) || customEmoji.includes(':')));
-  const symbols = PROJECT_SYMBOLS.filter((item) =>
+  const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`.toLowerCase().includes(query.toLowerCase().trim()),
   );
-  // The first new project on this computer starts with the introduction; the form follows it.
   if (intro) return <ProjectIntro open onClose={closeIntro} />;
   return (
     <>
@@ -621,7 +636,7 @@ export function ProjectSettingsDialog({
                   )}
                   <div className="flex flex-col gap-3 border-t border-[var(--border-default)] pt-5">
                     <div className="flex items-center gap-2 text-13 text-[var(--text-secondary)]">
-                      <Monitor size={15} />
+                      <LinkedDeviceIcon deviceId={project.deviceLinkDeviceId ?? 'self'} size={15} />
                       <span>{project.deviceLinkDeviceName || label('thisComputer')}</span>
                     </div>
                     {conflict && (
@@ -692,6 +707,28 @@ export function ProjectSettingsDialog({
                       }
                     />)}
                   </div>
+                  {canEditMute && (
+                    <div className="flex items-start justify-between gap-4 border-t border-[var(--border-default)] pt-5">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <label
+                          htmlFor="project-notifications-muted-switch"
+                          className="block text-14 font-medium text-[var(--text-primary)]"
+                        >
+                          {label('muteNotifications')}
+                        </label>
+                        <p className="text-12 text-[var(--text-secondary)]">
+                          {label('muteNotificationsHint')}
+                        </p>
+                      </div>
+                      <Switch
+                        id="project-notifications-muted-switch"
+                        checked={notificationsMuted}
+                        disabled={busy || !available}
+                        onCheckedChange={setNotificationsMuted}
+                        aria-label={label('muteNotifications')}
+                      />
+                    </div>
+                  )}
                 {onTogglePin && (
                   <div className="flex flex-col items-start gap-1 border-t border-[var(--border-default)] pt-3">
                     <Button variant="secondary" tone="quiet" disabled={busy} onClick={() => leave(() => onTogglePin(project, isPinned))}>

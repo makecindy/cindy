@@ -11,7 +11,7 @@ import { fontWeight, radius, iconSize, iconStroke, lineHeight, motionDuration, s
 import { useFoldableExpandedState } from './expandedBlockMemory';
 import { MessageListItemViewableContext } from './messageListVisibility';
 import type { ToolRowStatus } from './messagePresentation';
-import { WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkStepText, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 
 const stylesStatic = StyleSheet.create({
   compactActivityIndicator: {
@@ -73,8 +73,6 @@ export const toolActivityStyles = (colors: ThemeColors) => ({
   },
 });
 
-/** 桌面同款紧凑 spinner：LoaderCircle 弧形图标、1 秒一圈。
- * 固定外框避免运行态/完成态切换时发生布局位移。 */
 export function CompactActivityIndicator({ color, size }: { color: string; size: number;
 }) {
   const animate = useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
@@ -107,7 +105,6 @@ export function CompactActivityIndicator({ color, size }: { color: string; size:
   );
 }
 
-/** 工具动作图标优先表达运行态；结束后再区分失败与成功。 */
 export function ToolRowStatusIcon({
   hasError,
   status,
@@ -177,8 +174,9 @@ export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, 
       onPress={handleToggle} style={({ pressed }) => [styles.toolRowHeader, node && workStepLayout.header, pressed && hasDetails && { opacity: 0.72 }]}
       testID="message.toolRowToggle">
       {!node && <ToolRowStatusIcon hasError={hasError} status={status} />}
-      <Text style={[styles.toolName, node ? workStepLayout.label : styles.toolNameFlex,
-        node?.live && { color: colors.textPrimary }]} numberOfLines={1}>{label}</Text>
+      {node
+        ? <WorkStepText live={node.live} style={styles.toolName} boxStyle={workStepLayout.label} numberOfLines={1}>{label}</WorkStepText>
+        : <Text style={[styles.toolName, styles.toolNameFlex]} numberOfLines={1}>{label}</Text>}
       {repeatCount && repeatCount > 1 ? <Text style={styles.toolInputActionText}>×{repeatCount}</Text> : null}
       {hasDetails && <Chevron color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
     </Pressable>
