@@ -2556,6 +2556,23 @@ describe('BotGroupChatView', () => {
     }
     afterEach(() => resetBotGroupStoreForTests());
 
+    it('applies a newer restored roster while preserving the loaded history', async () => {
+      const archived = detail({ serverBacked: true, revision: 6, archived: true,
+        messages: [msg({ content: 'Original history' })] });
+      await listGroups([archived]);
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: archived });
+      renderView();
+      await screen.findByText('bots.groupChat.server.settings.archived');
+      const { messages: _messages, ...restored } = archived;
+      window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [
+        { ...restored, revision: 7, archived: false, members: archived.members.slice(0, 1) },
+      ] }));
+      await act(async () => { refreshBotGroups(); });
+      await screen.findByRole('textbox');
+      expect(screen.getByTestId('bot-group-header-summary').textContent).toBe('bots.groupChat.memberCount:1');
+      expect(screen.getByText('Original history')).toBeTruthy();
+    });
+
     it('shows the listed header at once and a progress indicator only for a slow read', async () => {
       await listGroups([detail({ messages: [] })]);
       const read = deferred<{ ok: true; group: BotGroupDetail }>();

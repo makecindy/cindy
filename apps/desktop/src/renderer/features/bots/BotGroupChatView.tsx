@@ -6,6 +6,7 @@ import {
   forgetBotGroupDetail,
   preloadBotGroupDetail,
 } from './botGroupDetailCache';
+import { BotGroupRouteDetailContext, newerGroupSummary } from './botGroupRouteDetail';
 import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
@@ -535,7 +536,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
           cacheDetail(cachedGroup);
-          syncBotGroupSummaryFromDetail(cachedGroup);
+          syncBotGroupSummaryFromDetail(cachedGroup, 'cache');
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
         }).catch(() => undefined);
         const shown = displayed.kind === 'ready' && displayed.readToken > 0 && displayed.group.id === groupId;
@@ -837,8 +838,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (staleSharesKey) loadRef.current();
   }, [staleSharesKey]);
 
-  const group = state.kind === 'ready' ? state.group : null;
-  const listed = useBotGroupSummary(state.kind === 'loading' || state.kind === 'error' ? groupId : null);
+  const detail = state.kind === 'ready' ? state.group : null;
+  const listed = useBotGroupSummary(state.kind === 'missing' || (direct && detail) ? null : groupId);
+  const group = useMemo(() => {
+    if (!detail || !listed || !newerGroupSummary(listed, detail)) return detail;
+    return { ...detail, ...listed, archived: listed.archived, dissolvedAt: listed.dissolvedAt, round: detail.round };
+  }, [detail, listed]);
+  const publishDetail = useContext(BotGroupRouteDetailContext);
+  useLayoutEffect(() => {
+    if (!direct) publishDetail?.(group);
+    return () => publishDetail?.(null);
+  }, [direct, group, publishDetail]);
   const headerGroup = group ?? listed;
   const members = useStableByKey(headerGroup?.members ?? [], JSON.stringify(headerGroup?.members ?? []));
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);

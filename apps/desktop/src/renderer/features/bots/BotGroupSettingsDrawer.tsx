@@ -42,13 +42,13 @@ import {
 import { botGroupApi, refreshBotGroups, useBotGroupList } from './botGroupStore';
 import { useBotProfiles } from './botStore';
 
-export function BotGroupSettingsDrawer() {
+export function BotGroupSettingsDrawer({ detail }: { detail?: BotGroupSummary | null }) {
   const { t } = useTranslation();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const match = matchPath('/bots/groups/:groupId', location.pathname);
   const { groups } = useBotGroupList();
-  const group = groups.find((candidate) => candidate.id === match?.params.groupId) ?? null;
+  const group = detail && detail.id === match?.params.groupId ? detail : groups.find((candidate) => candidate.id === match?.params.groupId) ?? null;
   const mask = useGroupMaskControls(group?.id);
   const maskOpen = !!mask && searchParams.get(GROUP_MASK_SETTINGS_PARAM) === '1';
   const page = group && !maskOpen ? resolveChatGroupSettingsPage(group, searchParams.get(BOT_GROUP_SETTINGS_PAGE_PARAM)) : null;
