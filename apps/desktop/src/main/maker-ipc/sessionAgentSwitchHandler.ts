@@ -1651,6 +1651,7 @@ export function applyPendingAgentSwitchIfIdle(
       if (
         err instanceof UserRouteSelectionMarkerError ||
         intent.sameAgentSelection ||
+        intent.configStaged === true ||
         intent.runtimeSource === 'agent' ||
         intent.targetAgentDeviceId !== undefined
       ) {
