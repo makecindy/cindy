@@ -715,6 +715,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getObservedCodexUpstreamCapacity: undefined,
     subscribeCodexUpstreamCapacity: undefined,
     getCodexSubagentIdentity: undefined, armCodexHttpRecovery: undefined, registerCodexChildThreadForParent: undefined,
+    resolveCodexFullModelHistory: undefined,
   } satisfies { [K in keyof AgentDeps]?: undefined };
   const codex = codexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({

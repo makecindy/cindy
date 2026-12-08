@@ -181,6 +181,7 @@ export function createHostCodexRuntime(options: {
   runtimeModelRequestPolicy?: ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>;
 }) {
   const owner = activeOwnerScopeKey();
+  const { runtimeModelRequestPolicy } = options;
   let closed = false;
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('CODEX_RUNTIME_OWNER_CHANGED'); };
@@ -336,6 +337,9 @@ export function createHostCodexRuntime(options: {
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
     getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,
     subscribeCodexUpstreamCapacity: proxy.subscribeCodexUpstreamCapacity,
+    resolveCodexFullModelHistory: runtimeModelRequestPolicy
+      ? (sessionId, signal) => runtimeModelRequestPolicy.requiresFullModelHistory(sessionId, signal)
+      : undefined,
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
   } satisfies Partial<AgentDeps>;

@@ -15,7 +15,7 @@ import { createHostCodexRuntime, createHostSubscriptionFastPolicies } from './ag
 import type { EngineKind } from '@cindy/maker-core';
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
-import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
+import { readRuntimePluginSettings, readTaskRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -1681,6 +1681,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
       control: () => taskPlugins.getGhostRuntimePluginControl(),
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
+      readTaskSettings: (sessionId) => readTaskRuntimePluginSettings(sessionId),
+      pluginRequiresFullModelHistory: (...args) => taskPlugins.pluginRequiresFullModelHistory(...args),
     });
     if (codexBinary) {
       activeCodexBinaryPath = codexBinary;

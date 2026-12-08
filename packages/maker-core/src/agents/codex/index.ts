@@ -6290,7 +6290,9 @@ assertRouteCurrent();
       return criticalThreadRpcOptions();
     }
 
-    function currentThreadWorkspaceConfig(contextLimit = currentContextLimit(), useTargetBudget = false): Pick<
+    function currentThreadWorkspaceConfig(
+      contextLimit = currentContextLimit(), useTargetBudget = false, fullModelHistory = appliedFullModelHistory,
+    ): Pick<
       ThreadStartParams,
       | 'approvalPolicy'
       | 'approvalsReviewer'
@@ -6306,6 +6308,9 @@ assertRouteCurrent();
         ...(hardReadOnly ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
+        ...(modelHistoryPolicyAvailable() && {
+          [`model_providers.${threadModelProvider}.supports_websockets`]: !fullModelHistory,
+        }),
         ...(opts.confirmHostedRuntimeSelection ? {
           model_reasoning_effort: clampEffortForCodex(mutableCatalogModel ?? mutableModel, opts.effort ?? null) ?? 'none',
         } : {}),
@@ -6593,6 +6598,20 @@ assertRouteCurrent();
       && !!threadModelProvider
       && threadModelProvider === host.getRemoteCompactionProviderId?.()
       && (host.getOpenAiWebSocketsEnabled?.() ?? true);
+
+    const resolveFullModelHistory = this.deps.resolveCodexFullModelHistory;
+    const modelHistoryPolicyAvailable = () => !!resolveFullModelHistory && !!sid && hostUsesCodexProxy
+      && threadUsesWebSocket && !hosted && !opts.remoteHostId && !localClient && !reviewMode;
+    let appliedFullModelHistory = false;
+    const readFullModelHistory = async (signal?: AbortSignal) => {
+      if (!modelHistoryPolicyAvailable() || !resolveFullModelHistory) return false;
+      try {
+        return await awaitCodexRouteSelection(resolveFullModelHistory(sid, signal), signal);
+      } catch {
+        return appliedFullModelHistory;
+      }
+    };
+    if (modelHistoryPolicyAvailable()) appliedFullModelHistory = await readFullModelHistory(startupRouteSignal);
 
     const isCodexProxyChannelReady = (): boolean =>
       hostUsesCodexProxy
@@ -7313,6 +7332,7 @@ assertRouteCurrent();
     const replaceThreadWithCurrentProfile = async (
       signal?: AbortSignal,
       retainHistory = false,
+      fullModelHistory = appliedFullModelHistory,
     ): Promise<void> => {
       const previousThreadId = threadId;
       const replacementProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
@@ -7333,7 +7353,7 @@ assertRouteCurrent();
           request: (options) => withMcpDiscoveryContext(() => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
             ...(retainHistory ? { threadId: previousThreadId, excludeTurns: true } : {}),
             cwd: opts.workingDir,
-            ...currentThreadWorkspaceConfig(retainHistory ? appliedContextLimit : undefined),
+            ...currentThreadWorkspaceConfig(retainHistory ? appliedContextLimit : undefined, false, fullModelHistory),
             ...(!retainHistory && sessionDynamicTools.length > 0 ? { dynamicTools: sessionDynamicTools } : {}),
             ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
             ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
@@ -7501,20 +7521,22 @@ assertRouteCurrent();
       })();
     };
 
-    const ensureContextLimitForNextTurn = (signal?: AbortSignal, forceMcpRefresh = false, reportMcpReadiness = true): Promise<void> | null => {
+    const refreshThreadContext = (signal?: AbortSignal, {
+      forceMcpRefresh = false, reportMcpReadiness = true, fullModelHistory = appliedFullModelHistory,
+    } = {}): Promise<void> | null => {
       const desired = currentContextLimit();
-      if (desired === appliedContextLimit && !forceMcpRefresh) return null;
+      if (desired === appliedContextLimit && fullModelHistory === appliedFullModelHistory && !forceMcpRefresh) return null;
       return (async () => {
         if (signal?.aborted || closed) throw new Error('Codex context settings update cancelled');
         if (!threadMayHaveRollout) {
-          await replaceThreadWithCurrentProfile(signal);
+          await replaceThreadWithCurrentProfile(signal, false, fullModelHistory);
         } else {
           const released = await releaseCurrentThreadSubscription('context settings refresh', { retireHostOnFailure: false });
           if (!released) throw new Error('Codex context settings update could not release the thread');
           try {
             assertCurrentHost('context settings refresh');
             if (closed || signal?.aborted) throw new Error('Codex context settings update cancelled');
-            const workspaceConfig = currentThreadWorkspaceConfig(desired);
+            const workspaceConfig = currentThreadWorkspaceConfig(desired, false, fullModelHistory);
             let ownsResume: () => boolean = () => false;
             const resp = await requestProfileLifecycle<ThreadResumeResponse>({
               action: 'refresh', signal,
@@ -7553,6 +7575,7 @@ assertRouteCurrent();
           }
         }
         appliedContextLimit = desired;
+        appliedFullModelHistory = fullModelHistory;
         hasActivatedRootTurn = false;
         lastNativeContextWindow = null;
         usageTracker.setContextWindow(0);
@@ -7602,7 +7625,7 @@ assertRouteCurrent();
           });
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
-            await ensureContextLimitForNextTurn(recoverySignal, true, false);
+            await refreshThreadContext(recoverySignal, { forceMcpRefresh: true, reportMcpReadiness: false });
           });
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
@@ -7665,7 +7688,7 @@ assertRouteCurrent();
         }
         if (available) return;
         log.warn('expected scheduler MCP is missing from Codex thread; cold-resuming', { threadId });
-        await ensureContextLimitForNextTurn(undefined, true, false);
+        await refreshThreadContext(undefined, { forceMcpRefresh: true, reportMcpReadiness: false });
         const startupDeadline = Date.now() + 10_000;
         while (!closed && Date.now() < startupDeadline) {
           try {
@@ -12781,7 +12804,13 @@ assertRouteCurrent();
         let turnThreadWorkspaceConfig: ReturnType<typeof currentThreadWorkspaceConfig>;
         let turnThreadProfileFingerprint: string | null;
         try {
-          const contextRefresh = ensureContextLimitForNextTurn(sendOpts?.signal);
+          let fullModelHistory = appliedFullModelHistory;
+          if (!isContinuation && modelHistoryPolicyAvailable()) {
+            const desired = await readFullModelHistory(sendOpts?.signal);
+            if (desired !== fullModelHistory && !manualCompact
+              && !await handle.hasLiveBackgroundWork!().catch(() => true)) fullModelHistory = desired;
+          }
+          const contextRefresh = refreshThreadContext(sendOpts?.signal, { fullModelHistory });
           if (contextRefresh) await contextRefresh;
           const profileRefresh = ensureWorkspacePermissionProfileForNextTurn(sendOpts?.signal);
           if (profileRefresh) await profileRefresh;

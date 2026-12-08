@@ -2,6 +2,7 @@ import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
+import { requiresFullModelHistory } from './runtime-model-request-policy.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
 import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
@@ -1704,6 +1705,7 @@ export function getMaker(): Maker {
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,
       subscribeCodexUpstreamCapacity,
+      resolveCodexFullModelHistory: (...args) => requiresFullModelHistory(...args),
       armCodexHttpRecovery,
       registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => {
         registerCodexProxyChildThread(parentThreadId, childThreadId);

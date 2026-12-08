@@ -243,6 +243,9 @@ const sourceStrings = name => {
 schema.definitions.GhostSubscribeNeeds.allOf = [{
   if: has('defaultOn'),
   then: { ...has('hooks'), properties: { hooks: { items: { enum: sourceStrings('GHOST_RUNTIME_DEFAULT_ON_HOOKS') } } } },
+}, {
+  if: has('requiresFullModelHistory'),
+  then: { ...has('hooks'), properties: { hooks: { contains: { const: 'will-model-request' } } } },
 }];
 schema.allOf = [
   whenPresentRequire('command', 'tools'),

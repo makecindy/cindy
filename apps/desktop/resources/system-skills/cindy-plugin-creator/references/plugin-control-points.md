@@ -222,6 +222,7 @@ cindy.send({
   - **冷启动预热**：任务开启新一轮发送准备时，宿主会对本任务选中的 `will-model-request` / `did-tool-result` / `will-tool-call` 插件及其按需 Node 工作进程做非阻塞预热，减少冷启动落入 1 秒请求预算的概率。
   - **优化失败放行**：支持 `onFailure: "skip-optimization"`，超时、报错、超出预算或遇到未支持引擎／直连路径时原请求照常发给模型，不中断对话。
   - **默认生效（`subscribe.defaultOn: true`）**：只声明优化节点的插件可声明。用户在安装确认里同意后，它对本机所有任务生效：任务对同一节点显式选了插件时以任务选择为准，默认插件排后；一律按 `skip-optimization` 运行，不会挡住或改坏请求；只进 `payload` 阶段。确认里单列一行「对本机所有任务生效，可读取发给模型的完整请求」。`defaultOn` 只能为 `true`，`hooks` 至少一项且全为优化节点，否则清单无效。
+  - **需要完整历史（`subscribe.requiresFullModelHistory: true`）**：仅能与 `will-model-request` 同时声明。任务或伙伴必须单独选中该插件。宿主可在引擎支持时为该会话选择能发送完整历史的传输方式，例如让本机 Codex 经 HTTP 发送 Responses。其它传输仍可能交付增量；插件须沿用原请求处理无法重写的历史。该声明沿用既有模型请求权限。
 
 | 引擎 | 每轮开始前路由 | 每次模型请求前路由（`select`） | 每次模型请求正文处理（`payload`） |
 | --- | --- | --- | --- |

@@ -4,6 +4,7 @@ type UnreadPorts = { [K in keyof AgentDeps]?: undefined };
 
 export const PORTS_ONLY_CODEX_READS = {
   closeCodexMcpSessionInstance: undefined,
+  resolveCodexFullModelHistory: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
   getRejectedCodexDownshiftModel: undefined,

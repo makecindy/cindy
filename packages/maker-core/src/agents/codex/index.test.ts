@@ -6976,6 +6976,49 @@ describe('CodexAgent.startSession developerInstructions', () => {
     await handle.close();
   });
 
+  it('switches a scoped Codex thread to full model history and restores WebSocket after revocation', async () => {
+    const resolveFullHistory = vi.fn<(sessionId: string, signal?: AbortSignal) => Promise<boolean>>().mockResolvedValue(false);
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexFullModelHistory: resolveFullHistory,
+      registerCodexSystemPromptForThread: vi.fn(),
+    }));
+    const threadId = 'start-thread-id';
+    const transportKey = 'model_providers.cindy_openai.supports_websockets';
+    let turn = 0;
+    let activeTerminal = true;
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadResume) return { thread: { id: threadId }, model: 'gpt-5.4', modelProvider: 'cindy_openai' };
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: activeTerminal ? [{}] : [] };
+      if (method === Method.TurnStart) return { turn: { id: `turn-${++turn}` } };
+      return undefined;
+    }, { codexProxyActive: true, remoteCompactionProviderId: 'cindy_openai' });
+    const handle = await agent.startSession({ sessionId: 'main', model: 'gpt-5.4', providerId: 'openai', workingDir: '/repo' });
+    async function send() {
+      await handle.send({ content: 'Synthetic turn' });
+      host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: `turn-${turn}`, status: 'completed', items: [] } });
+    }
+    try {
+      expect(host.request).toHaveBeenCalledWith(Method.ThreadStart, expect.objectContaining({
+        config: expect.objectContaining({ [transportKey]: true }),
+      }), expect.anything());
+      await send();
+      resolveFullHistory.mockResolvedValue(true);
+      await send();
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(0);
+      activeTerminal = false;
+      await send();
+      resolveFullHistory.mockResolvedValue(false);
+      await send();
+      const resumes = host.request.mock.calls.filter(([method]) => method === Method.ThreadResume).map(([, params]) => params);
+      expect(resumes).toEqual([false, true].map(supportsWebSocket => expect.objectContaining({
+        threadId, modelProvider: 'cindy_openai', config: expect.objectContaining({ [transportKey]: supportsWebSocket }),
+      })));
+      expect(resolveFullHistory.mock.calls.map(([sessionId]) => sessionId)).toEqual(Array(5).fill('main'));
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('uses HTTP prompt injection when the host reports OpenAI WebSocket unavailable', async () => {
     const registerCodexSystemPromptForThread = vi.fn();
     const agent = new CodexAgent(createDeps(
