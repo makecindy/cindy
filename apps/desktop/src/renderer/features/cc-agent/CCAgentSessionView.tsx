@@ -3619,6 +3619,7 @@ function CCAgentSessionContent({
           ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
           ...(form.worktree ? {worktree: form.worktree} : {}),
           ...(form.projectPath ? {projectPath: form.projectPath} : {}),
+          ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
           ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
         };
         if (launchingFromBotChat && botChatIdentity) {
@@ -6898,6 +6899,7 @@ function CCAgentSessionContent({
                   userId={sessionBinding.identity?.userId ?? null}
                   displayName={sessionBinding.displayName}
                   unavailable={sessionBinding.unavailable}
+                  onAlreadyDetached={sessionBinding.refresh}
                 />
               ) : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />

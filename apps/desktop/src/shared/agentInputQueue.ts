@@ -299,6 +299,7 @@ export interface AgentInputQueuedMessage {
         kind: 'scheduler';
         scheduleId: string;
         scheduleName: string;
+        replyRequest?: { sessionId: string; clientId: string };
         runId?: string;
       }
     | {

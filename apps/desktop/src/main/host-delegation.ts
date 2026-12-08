@@ -86,7 +86,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
             throw createIpcError('PERMISSION_DENIED', 'The Host refused the IM settings request');
           throw createIpcError(isIpcErrorCode(code) ? code : 'CONNECTION_FAILED', 'The Host rejected the IM settings request');
         }
-        if (path === '/api/sessions/get' && response.status === 409 &&
+        if (['/api/sessions/get', '/api/sessions/create', '/api/input/enqueue'].includes(path) && response.status === 409 &&
           text && JSON.parse(text)?.error === 'owner_scope_changed') {
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         }

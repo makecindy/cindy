@@ -181,6 +181,15 @@ describe('Ghost manifest contract', () => {
       })).ok).toBe(false);
     });
 
+    it('separates a valid BYOK relay declaration from a historical malformed extension', () => {
+      const good = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
+      expect(validateGhostManifest(v3({ harnesses: [good] }))).toMatchObject({ ok: true, manifest: { harnesses: [good] } });
+      const old = v3({ harnesses: [{ ...harness, byokModelRelay: { protocol: 'openai-responses' } }] });
+      expect(validateGhostManifest(old).ok).toBe(false);
+      const stored = validateStoredGhostManifest(old);
+      expect(stored.ok && stored.manifest.harnesses).toEqual([harness]);
+    });
+
     it.each([
       ['not an array', { harnesses: harness }],
       ['empty', { harnesses: [] }],
@@ -238,7 +247,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['byok', 'xai'] },
           },
           {
             id: 'offline',
@@ -260,7 +269,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
           },
           { id: 'offline', available: false },
           { id: 'future-only', available: true },
@@ -272,6 +281,11 @@ describe('Ghost manifest contract', () => {
       expect(parseGhostHarnessAvailability({
         harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
       }, ['grok']).ok).toBe(false);
+      for (const providers of [[], ['byok-00000000-0000-4000-8000-000000000001']]) {
+        expect(parseGhostHarnessAvailability({
+          harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['anthropic-messages'], providers } }],
+        }, ['grok']).ok).toBe(false);
+      }
     });
   });
 
