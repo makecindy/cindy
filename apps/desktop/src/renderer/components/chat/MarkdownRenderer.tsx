@@ -1535,17 +1535,28 @@ const CLOSED_FENCE: PluggableList = [rehypeFencedCodeMarker, rehypeHighlightShar
 const OPEN_FENCE: PluggableList = [rehypeFencedCodeMarker, rehypeHighlightStreaming];
 const REPAIRED_FENCE: PluggableList = [rehypeFencedCodeMarker, [rehypeHighlightStreaming, { syntheticCloser: true }]];
 
-function standaloneFenceState(source: string) {
+function leadingFence(source: string) {
   const opening = /^(~{3,}|\x60{3,})([\w+-]+)[ \t]*\r?\n/.exec(source);
   if (!opening || !isOrdinaryFenceLanguage(opening[2])) return null;
-  const closing = /^ {0,3}(~{3,}|\x60{3,})[ \t]*\r?$/gm;
+  const closing = /(?<=\n) {0,3}(~{3,}|\x60{3,})[ \t]*\r?(?=\n|$)/g;
   closing.lastIndex = opening[0].length;
   for (let match; (match = closing.exec(source));) {
     if (match[1][0] === opening[1][0] && match[1].length >= opening[1].length) {
-      return /^[ \t\r\n]*$/.test(source.slice(closing.lastIndex)) ? 'closed' : null;
+      const suffixStart = /^[ \t\r\n]*$/.test(source.slice(closing.lastIndex)) ? null : closing.lastIndex + 1;
+      return { state: 'closed' as const, suffixStart };
     }
   }
-  return 'open';
+  return { state: 'open' as const, suffixStart: null };
+}
+
+function splitLeadingFence(chunk: { start: number; content: string }) {
+  const fence = leadingFence(chunk.content);
+  if (fence?.suffixStart == null) return [{ ...chunk, state: fence?.state }];
+  const split = fence.suffixStart;
+  return [
+    { start: chunk.start, content: chunk.content.slice(0, split), state: fence.state },
+    { start: chunk.start + split, content: chunk.content.slice(split), state: undefined },
+  ];
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
@@ -1598,20 +1609,21 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const streamingChunks = useMemo(
     () =>
       !emitSourceLines && isStreaming
-        ? splitStreamingMarkdownChunks(renderedContent)
-        : [{ start: 0, content: renderedContent }],
+        ? splitStreamingMarkdownChunks(renderedContent).flatMap(splitLeadingFence)
+        : [{ start: 0, content: renderedContent, state: undefined }],
     [emitSourceLines, isStreaming, renderedContent],
   );
   const tail = streamingChunks[streamingChunks.length - 1];
   const messageKey = JSON.stringify([currentSessionId, streamFadeKey, galleryMessageKey, gallerySection]);
   const lastFence = useRef<{ key: string; start: number; source: string; streaming: boolean } | null>(null);
   const previous = lastFence.current;
-  const retained = !isStreaming && !emitSourceLines && previous?.key === messageKey &&
+  const finalFence = !isStreaming && !emitSourceLines && previous?.key === messageKey &&
     (previous.source === content || (previous.streaming && content.startsWith(previous.source))) &&
-    !/\[\^|\]:/.test(renderedContent.slice(0, previous.start)) &&
-    standaloneFenceState(renderedContent.slice(previous.start)) ? previous : null;
+    !/\[\^|\]:/.test(renderedContent.slice(0, previous.start))
+    ? leadingFence(renderedContent.slice(previous.start)) : null;
+  const retained = finalFence?.suffixStart === null ? previous : null;
   useLayoutEffect(() => {
-    const live = isStreaming && !emitSourceLines && tail.content.length >= DEFER_STREAMING_CODE_LENGTH && standaloneFenceState(tail.content);
+    const live = isStreaming && tail.content.length >= DEFER_STREAMING_CODE_LENGTH && tail.state;
     lastFence.current = live || retained
       ? { key: messageKey, start: live ? tail.start : retained!.start, source: content, streaming: isStreaming } : null;
   }, [isStreaming, emitSourceLines, tail, retained, messageKey, content]);
@@ -1936,11 +1948,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   return (
     <div ref={markdownRootRef} className="msg-markdown select-text">
       {(retained ? [
-        { start: -1, content: renderedContent.slice(0, retained.start) },
-        { start: retained.start, content: renderedContent.slice(retained.start) },
+        { start: -1, content: renderedContent.slice(0, retained.start), state: undefined },
+        { start: retained.start, content: renderedContent.slice(retained.start), state: finalFence?.state },
       ] : streamingChunks).map((chunk, index) => {
-        const state = !emitSourceLines &&
-          (isStreaming || retained?.start === chunk.start) && standaloneFenceState(chunk.content);
+        const state = chunk.state;
         if (state) return <FenceMarkdown key={messageKey + ':' + chunk.start}
           rehypePlugins={isStreaming && chunk === tail && syntheticCloser ? REPAIRED_FENCE
             : isStreaming && state === 'open' ? OPEN_FENCE : CLOSED_FENCE}

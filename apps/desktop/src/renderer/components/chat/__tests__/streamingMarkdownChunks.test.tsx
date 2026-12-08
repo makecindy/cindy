@@ -87,6 +87,45 @@ it.each([
   expect(view.container.querySelectorAll('pre code .hljs-keyword')).toHaveLength(3);
 });
 
+describe.each([64, 9000])('selected %i-byte fence body', length => {
+  it.each([
+    ['\nafter', 'p', 'after'],
+    ['\n\n- next', 'ul > li', 'next'],
+  ])('keeps its range when sealed with %j', async (suffix, selector, expected) => {
+    const open = '~~~js\n' + 'const first = 1;\nconst last = 2;'.padEnd(length, ' ');
+    const finished = open + '\n~~~' + suffix;
+    const reply = (content: string, isStreaming: boolean) => <MarkdownRenderer workingDir="" {...{ content, isStreaming }} />;
+    const view = render(reply(open, true));
+    const pre = view.container.querySelector('pre')!;
+    const code = pre.querySelector('code')!;
+    const selected = (code.querySelector('.hljs-keyword') ?? code).firstChild!;
+    const range = document.createRange();
+    const selection = window.getSelection()!;
+    range.setStart(selected, 0);
+    range.setEnd(selected, 5);
+    selection.addRange(range);
+    try {
+      view.rerender(reply(finished, true));
+      await waitFor(() => expect(view.container.querySelector(selector)?.textContent).toBe(expected));
+      expect(view.container.querySelector('pre')).toBe(pre);
+      expect(pre.querySelector('code')).toBe(code);
+      expect(selection.getRangeAt(0)).toBe(range);
+      expect(range.startContainer).toBe(selected);
+      expect(range.collapsed).toBe(false);
+      expect(selection.toString()).toBe('const');
+    } finally {
+      act(() => {
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+    }
+    const baseline = render(reply(finished, false));
+    expect(view.container.querySelector('pre code')!.innerHTML).toBe(baseline.container.querySelector('pre code')!.innerHTML);
+    view.rerender(reply(finished, false));
+    expect(view.container.innerHTML).toBe(baseline.container.innerHTML);
+  });
+});
+
 it('shows the final line from the sealing update without disturbing the selected prefix', async () => {
   const body = 'const first = 1;\n' + ' '.repeat(9000) + 'work();';
   const reply = (suffix: string) => <MarkdownRenderer workingDir="" content={'~~~js\n' + body + suffix} isStreaming />;
