@@ -5027,6 +5027,34 @@ describe('message source notes', () => {
     }
   });
 
+  it.each(['acp', 'codex'] as const)('keeps a live %s runtime intact when its persisted native id still needs a scrub', async (agentKind) => {
+    const { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } = await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'live-shared-with-native-id';
+    const session = createSession({ id: sessionId, agentKind, hasRecyclableProjectResourceDrift: () => true });
+    const { deps } = createDeps({
+      prepareUnhealthySession: vi.fn(async () => false),
+      reconcileCreateOptsWithDb: vi.fn(async (_id, opts) => { opts.resumeSessionId = 'native-id'; }),
+    }, session);
+    const transaction = createMakerSendTransaction(deps);
+    try {
+      await noteSessionStartAccountIndex(sessionId, true);
+      const result = await transaction.sendToAgentAccepted(sessionId, 'hello', {
+        agentKind, model: 'test-model', workingDir: '/tmp/w',
+      }, {
+        persistUserMessage: {
+          clientId: 'guest-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId },
+        },
+      });
+      expect(result).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(deps.closeSessionIfCurrent).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(session.send).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
   it.each(['acp', 'codex'] as const)('checks persisted shared state before resuming %s and starts fresh after recovery', async (agentKind) => {
     const { forgetNotedChannelSessionsForTest, noteSharedChannelSession } = await import('../../im/shared/channelSessionLanes.js');
     const sessionId = 'persisted-shared-task';
@@ -5046,7 +5074,7 @@ describe('message source notes', () => {
         })),
       });
       const transaction = createMakerSendTransaction(deps);
-      const supplied = { agentKind, workingDir: '/tmp/w', resumeSessionId: 'old-native' };
+      const supplied: MakerSessionCreateOpts = { agentKind, model: 'test-model', workingDir: '/tmp/w', resumeSessionId: 'old-native' };
       expect(await transaction.prewarmSession(sessionId, supplied)).toBe(false);
       const blocked = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
       expect(blocked).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });

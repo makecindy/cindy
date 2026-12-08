@@ -815,7 +815,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
   }
 
-  function checkSharedNativeResume(sessionId: string, opts: CreateOpts): ResolveSessionResult | undefined {
+  function checkSharedNativeResume(sessionId: string, opts: CreateOpts): Extract<ResolveSessionResult, { kind: 'failure' }> | undefined {
     if (sharedNativeSessionNeedsAccountIndexScrub(sessionId, {
       agentKind: opts.agentKind,
       sdkSessionId: opts.resumeSessionId,
@@ -1240,11 +1240,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         sess = undefined;
         awaitingExistingClose = true;
       }
-      if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
-        await deps.closeSessionIfCurrent(sessionId);
-        deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
-        sess = undefined;
-      }
       if (sess && !sess.isTurnRunning() && sharedSessionCarriesAccountIndex(sessionId, isSharedTask)) {
         if (!createOpts) {
           return toCompatibleMakerSendResult(
@@ -1252,6 +1247,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           );
         }
         try {
+          // A native session that still needs a scrub must go through context
+          // recovery above. A plain restart carries the same native id forward.
+          const replacement = { ...(createOpts as CreateOpts), id: sessionId };
+          await deps.reconcileCreateOptsWithDb?.(sessionId, replacement);
+          const blocked = checkSharedNativeResume(sessionId, replacement);
+          if (blocked) return blocked.result;
+          if (deps.getSession(sessionId) !== sess || sess.isTurnRunning()) {
+            return toCompatibleMakerSendResult(
+              createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+            );
+          }
           await deps.closeSessionIfCurrent(sessionId);
         } catch (error) {
           deps.log.warn('send: could not restart shared task without the account memory index; pausing send', {
@@ -1268,6 +1274,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           );
         }
         deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
+        sess = undefined;
+      }
+      if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
+        await deps.closeSessionIfCurrent(sessionId);
+        deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
         sess = undefined;
       }
       if (sess?.isTurnRunning()) {
