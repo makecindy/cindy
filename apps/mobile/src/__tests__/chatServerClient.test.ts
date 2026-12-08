@@ -341,6 +341,20 @@ describe('group list activity', () => {
       .rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
   });
 
+  it.each([false, true])('projects a paged-out standalone failure after reading its source (deleted: %s)', async deleted => {
+    const source = { ...message(41), deleted };
+    const request = vi.fn().mockImplementation(async (path: string) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.endsWith('/executions')) return [{ id: id(51), epoch: 1, requester_id: id(11), source_message_id: source.id,
+        status: 'failed', updated_at: '2026-10-10T00:05:00Z' }];
+      if (path.endsWith('/messages/' + source.id)) return source;
+      return [];
+    });
+    const client = createChatServerClient(request);
+    await client.me();
+    expect((await client.rosterActivity(id(1), snapshot()))?.phase).toBe(deleted ? 'idle' : 'error');
+  });
+
   it('scopes group failure alerts to relevant executions and clears them once acknowledged', async () => {
     const failedAt = '2026-10-10T00:05:00Z';
     let executions: Record<string, unknown>[] = [];

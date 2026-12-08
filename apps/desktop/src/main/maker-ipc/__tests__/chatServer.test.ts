@@ -4403,11 +4403,12 @@ describe('Chat Server result delivery and refresh', () => {
       content: [], origin: 'user', deleted, threadRootId: null, createdAt: '2026-10-03T00:00:00Z' };
     fixture.handle.mockImplementation((route, method, body) => {
       if (route.includes('/messages?')) return { body: deleted ? [source] : [] };
-      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [{ ...execution, status: 'failed', failure_code: 'IMAGE_INPUT_UNSUPPORTED' }] };
+      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [{ ...execution, requester_id: selfId, updated_at: source.createdAt, status: 'failed', failure_code: 'IMAGE_INPUT_UNSUPPORTED' }] };
       return response(route);
     });
     const result = await service.getGroup(roomId);
     if (!result.ok) throw new Error('group missing');
+    expect(result.group.teammateActivity?.phase).toBe(deleted ? 'idle' : 'error');
     expect(projectBotGroupExecutionFailures(result.group.messages, result.group.executionFailures).some(message => message.kind === 'notice')).toBe(false);
   });
 

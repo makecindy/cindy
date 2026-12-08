@@ -18,7 +18,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, para
 afterEach(cleanup);
 
 describe('group failure notice', () => {
-  it('acknowledges only a visible failure in the active pane and drops queued callbacks after leaving it', () => {
+  it('acknowledges only a visible failure in the active pane and drops queued callbacks after leaving it', async () => {
     const report = vi.mocked(acknowledgeGroupFailure);
     report.mockClear();
     let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
@@ -38,7 +38,11 @@ describe('group failure notice', () => {
     observe([{ isIntersecting: false, intersectionRatio: 0 }]);
     fireEvent.focus(window);
     expect(report).not.toHaveBeenCalled();
+    view.container.setAttribute('aria-hidden', 'true');
     observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    expect(report).not.toHaveBeenCalled();
+    view.container.removeAttribute('aria-hidden');
+    await Promise.resolve();
     expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.e1.2', 300);
     view.rerender(renderNotice());
     observe([{ isIntersecting: true, intersectionRatio: 1 }]);

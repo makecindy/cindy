@@ -419,12 +419,12 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const latestPreviewVisibility = useScrollViewMessageVisibility(
     `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}:latest`,
     useMemo(() => latestGroup?.messages.map(message => message.id) ?? [], [latestGroup?.messages]),
-    focused && foreground,
+    focused && foreground, floatingHeader ? headerHeight : 0,
   );
   const readingPreviewVisibility = useScrollViewMessageVisibility(
     `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}:reading`,
     useMemo(() => start !== null ? page.messages.map(message => message.id) : [], [start, page.messages]),
-    focused && foreground,
+    focused && foreground, floatingHeader ? headerHeight : 0,
   );
   const previewVisibility = start !== null ? readingPreviewVisibility : latestPreviewVisibility;
   const viewportOwner = `${user?.id ?? ''}:${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? 'main'}`;

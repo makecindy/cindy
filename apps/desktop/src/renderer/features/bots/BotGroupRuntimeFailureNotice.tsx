@@ -46,8 +46,11 @@ export function BotGroupRuntimeFailureNotice({
     const owner = getDataOwnerGeneration();
     let visible = false;
     let active = true;
+    let reported = false;
     const acknowledge = () => {
-      if (active && visible && document.visibilityState === 'visible' && document.hasFocus() && isDataOwnerGenerationCurrent(owner)) {
+      if (active && visible && !reported && !element.closest('[aria-hidden="true"], [inert]')
+        && document.visibilityState === 'visible' && document.hasFocus() && isDataOwnerGenerationCurrent(owner)) {
+        reported = true;
         acknowledgeGroupFailure(key, updatedAt);
       }
     };
@@ -56,11 +59,16 @@ export function BotGroupRuntimeFailureNotice({
       acknowledge();
     }, { threshold: 0.5 });
     observer.observe(element);
+    const modalVisibility = new MutationObserver(acknowledge);
+    for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+      modalVisibility.observe(ancestor, { attributes: true, attributeFilter: ['aria-hidden', 'inert'] });
+    }
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => {
       active = false;
       observer.disconnect();
+      modalVisibility.disconnect();
       window.removeEventListener('focus', acknowledge);
       document.removeEventListener('visibilitychange', acknowledge);
     };

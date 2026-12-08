@@ -1,3 +1,4 @@
+import { useGroupFailurePaneFocus } from './useGroupFailurePaneFocus';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
@@ -191,6 +192,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
   const { resumeFollow } = processScroll;
   const panelRef = useRef<HTMLElement>(null);
+  const threadFailurePaneFocused = useGroupFailurePaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
@@ -711,7 +713,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
     return (
       <BotGroupTimelineItem
-        failureReadGroupId={paneFocused && visible && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        failureReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         firstRow={isRoot}
         presentation="thread"
         pluginUi={pluginUi}

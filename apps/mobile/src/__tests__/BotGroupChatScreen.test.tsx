@@ -2598,21 +2598,23 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  it('acknowledges a visible failure arriving under settings only after dismissal', async () => {
+  it.each(['settings', 'catchup'])('acknowledges a visible failure arriving under %s only after dismissal', async sheet => {
     const markFailureRead = vi.fn();
     Object.assign(h.chat, { server: true, verified: true, markFailureRead });
-    await render(group({ serverBacked: true }), 'ready', undefined, '');
-    await click('botGroup.settingsButton');
+    const data = group({ serverBacked: true, supportsPersonalMask: true });
+    h.chat.act.mockResolvedValue({ result: { hasMore: false, mentions: [{ messageId: 'mention', sequence: '1', text: 'Catch up' }] } });
+    await render(data);
+    await click(sheet === 'settings' ? 'botGroup.settingsButton' : 'botGroup.mentions');
     const id = 'execution-failure:run:1';
     const failure = message(id, 2, { kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT' });
-    await render(group({ serverBacked: true, messages: [failure] }), 'ready', undefined, '');
+    await render({ ...data, messages: [failure] });
     await act(async () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
       (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 60 } } });
     });
-    expect(byId('botGroup.settings')).not.toBeNull();
+    expect(byId(sheet === 'settings' ? 'botGroup.settings' : 'botGroup.mention.mention')).not.toBeNull();
     expect(markFailureRead).not.toHaveBeenCalled();
-    await act(async () => h.closeSettings!());
+    await click(sheet === 'settings' ? 'botGroup.settings.close' : 'botGroup.mask.catchup.close');
     expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt);
   });
 

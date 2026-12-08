@@ -2405,22 +2405,26 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const memberById = new Map(s.members.map(member => [member.id, member]));
     const planById = new Map(serverPlans.map(plan => [plan.id, plan]));
     const acknowledgedFailures = executions.some(row => row.status === 'failed') ? readFailureAcknowledgements?.() : undefined;
+    const relevantFailure = (row: Partial<Pick<RoomExecution, 'bot_id' | 'requester_id' | 'mask_owner_id' | 'plan_id'>>) => {
+      const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
+      return isRelevantBotGroupFailure(row, {
+        selfId,
+        member: member ? { assistant: isAssistant(member), isOwned: member.ownerActorId === selfId } : undefined,
+        planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
+      });
+    };
+    const failureSourceIds = executions.flatMap(row => row.status === 'failed' && !row.plan_id && row.source_message_id && relevantFailure(row) ? [row.source_message_id] : []);
+    const failureSources = threads.sources(roomId, failureSourceIds, [...s.messages, ...mainChat, ...page]);
     const teammateActivity = teammateChatActivity({
-      executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)),
+      executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)
+        && (e.status !== 'failed' || e.plan_id || failureSources.get(e.source_message_id)?.deleted !== true)),
       plans: serverPlans,
       planning: !!deciding,
       archived: s.room.archived,
       lastMessageAt: projected.lastMessage?.createdAt ?? 0,
       isAcknowledgedFailure: (row, at) => row.id !== undefined && row.epoch !== undefined
         && (acknowledgedFailures?.[groupFailureReadKey(roomId, row.id, row.epoch)] ?? 0) >= at,
-      isRelevantFailure: row => {
-        const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
-        return isRelevantBotGroupFailure(row, {
-          selfId,
-          member: member ? { assistant: isAssistant(member), isOwned: member.ownerActorId === selfId } : undefined,
-          planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
-        });
-      },
+      isRelevantFailure: relevantFailure,
     });
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
       teammateActivity,

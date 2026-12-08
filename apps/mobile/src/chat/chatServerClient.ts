@@ -1257,8 +1257,16 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const planById = new Map(plans.filter((plan): plan is Partial<ChatPlan> & { id: string; status: string } => typeof plan.id === 'string').map(plan => [plan.id, plan]));
       const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
         assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
+      const sources = new Map(snapshot.messages.map(message => [message.id, message]));
+      const failedSourceIds = answerable.flatMap(row => row.status === 'failed' && !row.plan_id && row.source_message_id
+        && !sources.has(row.source_message_id) && relevantFailure(row, planById) ? [row.source_message_id] : []);
+      if (failedSourceIds.length) {
+        for (const [id, result] of await lookup(room, [...new Set(failedSourceIds)])) {
+          if ('message' in result && result.message) sources.set(id, result.message);
+        }
+      }
       return teammateChatActivityEvidence({
-        executions: answerable,
+        executions: answerable.filter(row => row.status !== 'failed' || row.plan_id || sources.get(row.source_message_id)?.deleted !== true),
         plans,
         archived: snapshot.room.archived,
         lastMessageAt,
