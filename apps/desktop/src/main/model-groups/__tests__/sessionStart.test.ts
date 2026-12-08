@@ -20,6 +20,8 @@ function ports(result: ModelGroupResolveResult) {
     resolve: async (request) => { calls.resolve.push(request); return result; },
     commit: calls.commit,
     bind: calls.bind,
+    readBoundAccount: () => undefined,
+    sourceNameFor: () => undefined,
     writeNote: calls.writeNote,
     t: (key, values) => (values ? `${key}:${JSON.stringify(values)}` : key),
     locale: () => 'en',
@@ -186,6 +188,31 @@ describe('a mode picks the first source of a new task and is settled when its fi
       route: expect.objectContaining({ accountId: 'first' }),
       sourceName: 'OpenAI · first@example.com',
     }));
+  });
+
+  it('keeps the route account when the attach starts a fresh execution', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-fresh',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: ({ accountId }) => `OpenAI · ${accountId}@example.com`,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-fresh', prepared!.token, { freshExecution: true });
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:second');
+    start.dispatched('s-fresh', 'user-1');
+    expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('DSH · OpenAI · second@example.com');
+    expect(base.calls.commit).toHaveBeenCalledWith('dec-fresh', undefined);
   });
 
   it('leaves a route without an account to the engine pool even when the task is already bound', async () => {

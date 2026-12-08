@@ -614,7 +614,7 @@ export async function resetSessionToDefaults(
     })
     .where(eq(sessions.id, sessionId));
   if (defaults.modelGroupStart) {
-    getModelGroupStartBridge()?.attach(sessionId, defaults.modelGroupStart);
+    getModelGroupStartBridge()?.attach(sessionId, defaults.modelGroupStart, { freshExecution: true });
   }
   setSessionProvider(sessionId, defaults.providerId);
   if (laneWorkspace && (

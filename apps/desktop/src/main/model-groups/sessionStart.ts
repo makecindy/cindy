@@ -22,8 +22,8 @@ export interface ModelGroupSessionStartPorts {
   commit(decisionId: string, adopted?: ModelGroupResolveResult): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
-  readBoundAccount?(sessionId: string, providerId: string): string | undefined;
-  sourceNameFor?(candidate: { agentKind: ModelGroupAgentKind; providerId: string; model: string; accountId: string }): string | undefined;
+  readBoundAccount(sessionId: string, providerId: string): string | undefined;
+  sourceNameFor(candidate: { agentKind: ModelGroupAgentKind; providerId: string; model: string; accountId: string }): string | undefined;
   writeNote(sessionId: string, note: ModelGroupRouteNoteBody, options: { clientId: string; anchorClientId: string }): void;
   t: ModelGroupTranslate;
   locale(): string;
@@ -124,7 +124,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       const result = await ports.resolve({ selection: { type: 'route', id: groupId }, dryRun: true });
       return result.outcome !== 'missing';
     },
-    attach(sessionId: string, token: string): void {
+    attach(sessionId: string, token: string, options?: { freshExecution?: boolean }): void {
       const item = prepared.get(token);
       if (!item) return;
       prepared.delete(token);
@@ -134,15 +134,15 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
         try {
           const route = item.result.route;
           let bound: string | undefined;
-          if (route.accountId) {
+          if (route.accountId && !options?.freshExecution) {
             try {
-              bound = ports.readBoundAccount?.(sessionId, route.providerId);
+              bound = ports.readBoundAccount(sessionId, route.providerId);
             } catch {
             }
           }
           const accountId = bound ?? route.accountId;
           if (accountId && accountId !== route.accountId) {
-            const sourceName = ports.sourceNameFor?.({
+            const sourceName = ports.sourceNameFor({
               agentKind: route.agentKind, providerId: route.providerId, model: route.model, accountId,
             });
             item.adopted = {
