@@ -107,7 +107,7 @@ export function createNativeBinding(options: NativeBindingOptions): NativeBindin
   }
 
   async function privateDirectory(dir: string, admit?: () => void, existingParent = false): Promise<void> {
-    if (existingParent && !(await fs.lstat(path.dirname(dir))).isDirectory())
+    if (existingParent && !(await fs.lstat(path.dirname(dir), { bigint: true })).isDirectory())
       throw new Error('NATIVE_PATH_UNSAFE');
     admit?.();
     try {
