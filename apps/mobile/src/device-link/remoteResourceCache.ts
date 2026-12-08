@@ -117,8 +117,8 @@ const isFailureReadKey = (key: string) => failureReadPrefixes.some(prefix => key
 
 export function projectChatRosterRow(userId: string, realm: string, row: ChatRosterRow): ChatRosterRow {
   if (!row.failureActivity) return row;
-  const activity = projectChatActivity(row.failureActivity, (failure, at) => failure.id !== undefined && failure.epoch !== undefined
-    && (peekRemoteResourceReadAt(userId, failureReadScope(realm), groupFailureReadKey(row.item.ref.id, failure.id, failure.epoch)) ?? 0) >= at);
+  const activity = projectChatActivity(row.failureActivity, failure => failure.id !== undefined && failure.epoch !== undefined
+    && (peekRemoteResourceReadAt(userId, failureReadScope(realm), groupFailureReadKey(row.item.ref.id, failure.id, failure.epoch)) ?? 0) > 0);
   if (row.item.display.teammateActivity?.phase === activity.phase) return row;
   return { ...row, item: { ...row.item, display: { ...row.item.display, teammateActivity: activity } } };
 }

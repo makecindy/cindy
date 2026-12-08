@@ -191,7 +191,7 @@ it('reprojects each cached failure from its own read position after restarting o
     failureActivity: { phase: 'error' as const, otherwise: 'idle' as const,
       failures: [1, 2].map(epoch => ({ id: 'run', epoch, updated_at: at })) } };
   await cacheChatRoster('alice', 'global', [row], [room.id]);
-  const mark = (epoch: number) => markRemoteResourceRead('alice', failureReadScope('global'), `thread:failure.group.run.${epoch}`, Date.parse(at));
+  const mark = (epoch: number) => markRemoteResourceRead('alice', failureReadScope('global'), `thread:failure.group.run.${epoch}`, Date.parse('2026-10-01T00:00:00Z'));
   await mark(1);
   expect(projectChatRosterRow('alice', 'global', row).item.display.teammateActivity?.phase).toBe('error');
   await mark(2);

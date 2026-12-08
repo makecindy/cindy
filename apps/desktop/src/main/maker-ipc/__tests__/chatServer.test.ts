@@ -498,7 +498,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
 
     onChanged.mockClear();
-    acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse(failedAt);
+    acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse('2026-10-03T00:00:00Z');
     notifyAck?.([roomId]);
     await vi.advanceTimersByTimeAsync(500);
     expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
