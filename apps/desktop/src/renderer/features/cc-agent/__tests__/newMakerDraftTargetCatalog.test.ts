@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import type { JSONContent } from '@tiptap/core';
-import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft, saveDraft, stripComposerDraftWorkspaceMentions } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort } from '@cindy/model-providers';
@@ -185,10 +185,8 @@ function harness(options: {
     wtBranchSyncRef: { current: null }, wtBranchPreferenceErrorRef: { current: false },
     wtPreferenceWriteSeqRef: { current: 0 }, wtPreferenceSavingRef: { current: false },
     stripProjectRelativeMentions: callback<(deviceChanged?: boolean) => void>('stripProjectRelativeMentions', {
-      getComposerDraft: getDraft, saveComposerDraft: saveDraft, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
-      stripLocalMentionChips: compile<(node: JSONContent | null, deviceChanged?: boolean) => JSONContent | null>(
-        'stripLocalMentionChips', node => ts.isFunctionDeclaration(node)
-          && node.name?.text === 'stripLocalMentionChips' ? node : undefined, {}),
+      NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
+      stripComposerDraftWorkspaceMentions,
     }),
     evictDeviceCapabilities: vi.fn(), evictDeviceProviders: vi.fn(), evictDeviceGitSafetySettings: vi.fn(),
     prefetchDeviceCapabilities: vi.fn(), prefetchDeviceProviders: vi.fn(), prefetchDeviceGitSafetySettings: vi.fn(),
@@ -212,7 +210,7 @@ function harness(options: {
       effectiveWorkingDir: bindings.draft.workingDir,
       getLastDeviceTaskWorkspace: () => null,
       resolveDeviceSwitchWorkspace: () => ({ workingDir: null, remoteHostId: null, explicitNoProject: true }),
-      getDefaultNewTaskWorkingDir: () => null,
+      readLocalDefaultWorkingDir: () => null,
     })('target-device', 'Target'),
     current: () => current,
     add: () => add({ kind: 'device-link', deviceId: 'target-device', deviceName: 'Target', path: '/remote/project' }),
@@ -314,7 +312,7 @@ describe('remote project draft catalog ownership', () => {
         getLastDeviceTaskWorkspace,
         rememberDeviceTaskWorkspace,
         resolveDeviceSwitchWorkspace,
-        getDefaultNewTaskWorkingDir: () => null,
+        readLocalDefaultWorkingDir: () => null,
         applyDraftTarget,
       };
       return {

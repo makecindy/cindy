@@ -8,9 +8,22 @@ import {
   rememberCreatedTaskWorkspace,
   rememberDeviceTaskWorkspace,
   resetPendingCreatedTaskWorkspacesForTests,
+  resolveDeviceSwitchWorkspace,
 } from '@/state/lastCreatedTaskWorkspace';
+import {
+  discardDraft,
+  getDraft as getComposerDraft,
+  saveDraft as saveComposerDraft,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
+import type { AttachedFile } from '@/lib/fileTypes';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { getDefaultNewTaskWorkingDir, setDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { getDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
-import { clearHiddenLocalProjectWorkspace } from '@/state/removedProjectWorkspace';
+import {
+  clearHiddenLocalProjectWorkspace,
+  resolveVisibleLocalDefaultWorkingDir,
+} from '@/state/removedProjectWorkspace';
 
 describe('pending optimistic created task workspace memory', () => {
   beforeEach(() => {
@@ -87,9 +100,12 @@ describe('removed local project workspace', () => {
     localStorage.clear();
     resetPendingCreatedTaskWorkspacesForTests();
     setNewMakerDraftOwner('owner-a');
+    setComposerDraftOwner('owner-a');
   });
 
   afterEach(() => {
+    discardDraft(NEW_MAKER_DRAFT_KEY);
+    setComposerDraftOwner(null);
     setNewMakerDraftOwner(null);
     localStorage.clear();
     resetPendingCreatedTaskWorkspacesForTests();
@@ -127,6 +143,49 @@ describe('removed local project workspace', () => {
     expect(getLastCreatedTaskWorkspace('owner-a')?.workingDir).toBeNull();
     expect(getLastDeviceTaskWorkspace('owner-a', null)?.workingDir).toBe('/work/kept');
     expect(getDraft()).toMatchObject({ workingDir: '/work/kept', explicitNoProject: false });
+  });
+
+  it('opens Dialogue when switching back to a local computer with a removed default project', () => {
+    const removed = 'D:/Work/Cindy';
+    setDefaultNewTaskWorkingDir('owner-a', removed);
+    patchDraft({ deviceLinkDeviceId: 'computer-b', workingDir: '/remote/project' });
+    clearHiddenLocalProjectWorkspace('owner-a', ['local:d:/work/CINDY'], 'win32');
+
+    const visibleDefault = resolveVisibleLocalDefaultWorkingDir('owner-a', ['local:d:/work/CINDY'], 'win32');
+    expect(resolveDeviceSwitchWorkspace('owner-a', null, visibleDefault)).toEqual({
+      workingDir: null, remoteHostId: null, explicitNoProject: true,
+    });
+    expect(getDraft()).toMatchObject({ deviceLinkDeviceId: 'computer-b', workingDir: '/remote/project' });
+    expect(getDefaultNewTaskWorkingDir('owner-a')).toBe(removed);
+    const restoredDefault = resolveVisibleLocalDefaultWorkingDir('owner-a', ['local:D:/work/other'], 'win32');
+    expect(resolveDeviceSwitchWorkspace('owner-a', null, restoredDefault)).toEqual({
+      workingDir: removed, remoteHostId: null, explicitNoProject: false,
+    });
+  });
+
+  it('drops project-relative chips when dropping the workspace and keeps text and attachments', () => {
+    const path = '/projects/removed';
+    const attachment: AttachedFile = {
+      id: 'note', name: 'note.txt', path: '/tmp/note.txt', size: 5,
+      ext: '.txt', category: 'text', mimeType: 'text/plain',
+    };
+    const ordinaryText = { type: 'text', text: 'Keep this text' };
+    const companion = { type: 'mentionChip', attrs: { kind: 'bot', id: 'buddy' } };
+    const chips = ['file', 'dir', 'agent'].map(kind => ({
+      type: 'mentionChip', attrs: { kind, id: 'src/example' },
+    }));
+    patchDraft({ workingDir: path, explicitNoProject: false });
+    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+      text: { type: 'doc', content: [{ type: 'paragraph', content: [ordinaryText, ...chips, companion] }] },
+      attachments: [attachment],
+    });
+
+    clearHiddenLocalProjectWorkspace('owner-a', [`local:${path}`], 'darwin');
+
+    expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)).toMatchObject({
+      text: { type: 'doc', content: [{ type: 'paragraph', content: [ordinaryText, companion] }] },
+      attachments: [attachment],
+    });
   });
 
   it('preserves an SSH project with the same path as the hidden local project', () => {

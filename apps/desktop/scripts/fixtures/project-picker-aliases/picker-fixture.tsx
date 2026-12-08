@@ -3,9 +3,10 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { mountPage, subscription, ctx } from '../../ui-page/harness';
 import { getProjectPickerDisplayName, useProjectPickerOptions } from '../../../src/renderer/hooks/useProjectPickerOptions';
-import { getLastCreatedTaskWorkspace, rememberCreatedTaskWorkspace } from '../../../src/renderer/state/lastCreatedTaskWorkspace';
+import { setDefaultNewTaskWorkingDir } from '../../../src/renderer/state/defaultNewTaskWorkingDir';
+import { getLastCreatedTaskWorkspace, rememberCreatedTaskWorkspace, resolveDeviceSwitchWorkspace } from '../../../src/renderer/state/lastCreatedTaskWorkspace';
 import { patchDraft, setNewMakerDraftOwner, useNewMakerDraft } from '../../../src/renderer/state/newMakerDraft';
-import { clearHiddenLocalProjectWorkspace } from '../../../src/renderer/state/removedProjectWorkspace';
+import { clearHiddenLocalProjectWorkspace, resolveVisibleLocalDefaultWorkingDir } from '../../../src/renderer/state/removedProjectWorkspace';
 import { FolderPickerPopover } from '../../../src/renderer/components/new-chat/FolderPickerPopover';
 import { SessionProjectMoveSubmenu } from '../../../src/renderer/features/cc-agent/sidebar/SessionProjectMoveSubmenu';
 import { Button } from '../../../src/renderer/components/ui/button';
@@ -13,8 +14,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../..
 
 setDataOwnerGeneration('fixture', 1);
 const localProject = 'D:/work/cindy';
-const removalCase = ctx.case === 'removed-local';
-if (removalCase) {
+const defaultRemovalCase = ctx.case === 'removed-local-default';
+const removalCase = ctx.case === 'removed-local' || defaultRemovalCase;
+const hiddenProjects = ['local:d:/work/cindy'];
+if (defaultRemovalCase) {
+  setNewMakerDraftOwner('fixture');
+  setDefaultNewTaskWorkingDir('fixture', localProject);
+  patchDraft({ deviceLinkDeviceId: 'studio', workingDir: '/studio/Remote Project', explicitNoProject: false });
+} else if (removalCase) {
   setNewMakerDraftOwner('fixture');
   const workspace = { deviceId: null, deviceName: null, remoteHostId: null, workingDir: localProject };
   rememberCreatedTaskWorkspace('fixture', workspace);
@@ -27,7 +34,13 @@ function RemovedLocalProjectFixture() {
   const [open, setOpen] = useState(false);
   const { t } = useTranslation();
   const reopen = () => {
-    clearHiddenLocalProjectWorkspace('fixture', ['local:d:/work/cindy'], 'win32');
+    clearHiddenLocalProjectWorkspace('fixture', hiddenProjects, 'win32');
+    if (defaultRemovalCase) {
+      const fallback = resolveVisibleLocalDefaultWorkingDir('fixture', hiddenProjects, 'win32');
+      const local = resolveDeviceSwitchWorkspace('fixture', null, fallback);
+      patchDraft({ deviceLinkDeviceId: null, deviceLinkDeviceName: null, ...local });
+      return;
+    }
     const saved = getLastCreatedTaskWorkspace('fixture');
     if (saved) patchDraft({ workingDir: saved.workingDir, explicitNoProject: saved.workingDir === null });
   };

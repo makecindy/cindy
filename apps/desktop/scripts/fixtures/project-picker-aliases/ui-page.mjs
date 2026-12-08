@@ -14,13 +14,14 @@ export default {
     default: { about: 'New-task project picker displays the saved alias and selects the original directory' },
     move: { about: 'Move-task menu displays the same saved alias and selects the original directory' },
     'removed-local': { about: 'New Chat recovers Dialogue from a stored local project removed from the picker list' },
+    'removed-local-default': { about: 'Switching from another computer to local skips a removed default directory' },
     'move-explicit-project': { about: 'Explicit membership is disabled even when execution uses a checkout' },
   },
   async ready(page) { await page.getByTestId('open-picker').waitFor(); },
   async check(page, ui) {
     const picker = page.getByTestId('open-picker');
-    if (ui.case === 'removed-local') {
-      assert.equal(await picker.textContent(), 'cindy');
+    if (ui.case === 'removed-local' || ui.case === 'removed-local-default') {
+      assert.equal(await picker.textContent(), ui.case === 'removed-local' ? 'cindy' : 'Remote Project');
       await ui.capture('remembered-project');
       await page.getByTestId('reopen-new-chat').click();
       await page.getByRole('button', { name: await ui.t('newChat.folderPicker.dialogue'), exact: true }).waitFor();

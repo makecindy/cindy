@@ -222,7 +222,10 @@ describe('Shared create project picker', () => {
       'getWorkspacePromptFromRouteState(location.state)',
     );
     expect(newMakerDraftRouteSource).not.toContain("setWorkspacePrompt('dialogue')");
-    expect(newMakerDraftRouteSource).toContain('getDefaultNewTaskWorkingDir(dataOwnerId)');
+    expect(newMakerDraftRouteSource).toContain(
+      'resolveVisibleLocalDefaultWorkingDir(dataOwnerId, hiddenProjectKeys, window.electronAPI.platform)',
+    );
+    expect(newMakerDraftRouteSource).toContain('deviceId === null ? readLocalDefaultWorkingDir() : null');
     expect(newMakerDraftRouteSource).not.toContain(
       '[location.key, location.state, routeWorkspacePrompt]',
     );
@@ -575,9 +578,8 @@ describe('Shared create project picker', () => {
 
   it('strips filesystem mention chips when switching devices', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'const composerDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);',
+      'stripComposerDraftWorkspaceMentions(NEW_MAKER_DRAFT_KEY, deviceChanged);',
     );
-    expect(newMakerDraftRouteSource).toContain('text: stripLocalMentionChips(composerDraft.text, deviceChanged),');
   });
 
   it('ignores reselecting the current device before touching either draft store', () => {

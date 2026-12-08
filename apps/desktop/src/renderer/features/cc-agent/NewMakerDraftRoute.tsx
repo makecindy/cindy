@@ -68,7 +68,6 @@ import {
   mergeDeviceRecencyMaps,
   recordRecentDeviceUsage,
 } from '@/state/recentDeviceUsage';
-import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
 import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
@@ -211,6 +210,8 @@ import {
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
   setDraftPermissionOverride,
+  stripComposerDraftWorkspaceMentions,
+  stripLocalMentionChips,
   subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
@@ -388,7 +389,10 @@ import {
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
 import { useHiddenProjects } from './hooks/useHiddenProjects';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
-import { clearHiddenLocalProjectWorkspace } from '@/state/removedProjectWorkspace';
+import {
+  clearHiddenLocalProjectWorkspace,
+  resolveVisibleLocalDefaultWorkingDir,
+} from '@/state/removedProjectWorkspace';
 import {
   resolveFastSupported,
   filterChatBridgedCodexProviders,
@@ -482,19 +486,6 @@ function isWorktreeBranchPreferenceChannelUnsupported(error: unknown): boolean {
 
 function makeDraftSessionId(): string {
   return crypto.randomUUID();
-}
-
-function stripLocalMentionChips(node: JSONContent | null, deviceChanged = false): JSONContent | null {
-  if (!node) return null;
-  if (node.type === 'mentionChip') {
-    const kind = (node.attrs as { kind?: string } | undefined)?.kind;
-    if (kind === 'file' || kind === 'dir' || kind === 'agent' || (deviceChanged && kind === 'bot')) return null;
-  }
-  if (!node.content) return node;
-  const filtered = node.content
-    .map((child) => stripLocalMentionChips(child, deviceChanged))
-    .filter((c): c is JSONContent => c !== null);
-  return { ...node, content: filtered };
 }
 
 export { NEW_MAKER_DRAFT_KEY };
@@ -773,13 +764,6 @@ interface DraftTargetRequest {
   };
 }
 
-function reconcileHiddenProjectWorkspace(
-  projectKeys: ReadonlySet<string>,
-  owner: DataOwnerPushStamp,
-): void {
-  clearHiddenLocalProjectWorkspace(owner.dataOwnerId, projectKeys, window.electronAPI.platform);
-}
-
 export function NewMakerDraftRoute() {
   const { state } = useLocation();
   const id = state?.remoteCreationRecoveryId;
@@ -791,7 +775,24 @@ export function NewMakerDraftRoute() {
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
-  useHiddenProjects(reconcileHiddenProjectWorkspace);
+  const reconcileHiddenProjectWorkspace = useCallback((
+    projectKeys: ReadonlySet<string>,
+    owner: DataOwnerPushStamp,
+  ) => {
+    clearHiddenLocalProjectWorkspace(
+      owner.dataOwnerId,
+      projectKeys,
+      window.electronAPI.platform,
+      NEW_MAKER_DRAFT_KEY,
+    );
+  }, [NEW_MAKER_DRAFT_KEY]);
+  const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects(reconcileHiddenProjectWorkspace);
+  const readLocalDefaultWorkingDir = useCallback(() => {
+    if (initialSnapshot.dataOwnerId !== dataOwnerId || initialSnapshot.ownerGeneration !== dataOwnerGeneration) {
+      return null;
+    }
+    return resolveVisibleLocalDefaultWorkingDir(dataOwnerId, hiddenProjectKeys, window.electronAPI.platform);
+  }, [dataOwnerId, dataOwnerGeneration, hiddenProjectKeys, initialSnapshot]);
   const savedDraft = useNewMakerDraft();
   const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
@@ -1037,13 +1038,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const collab = draft.collab;
   const attachmentState = useAttachments(undefined, NEW_MAKER_DRAFT_KEY);
   const stripProjectRelativeMentions = useCallback((deviceChanged = false) => {
-    const composerDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-    if (!composerDraft?.text) return;
-    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      ...composerDraft,
-      text: stripLocalMentionChips(composerDraft.text, deviceChanged),
-    });
-  }, []);
+    stripComposerDraftWorkspaceMentions(NEW_MAKER_DRAFT_KEY, deviceChanged);
+  }, [NEW_MAKER_DRAFT_KEY]);
   const effectiveWorkingDir = draft.workingDir;
   const effectiveRemoteHostId = draft.remoteHostId;
   const isRemoteProjectDraft = effectiveWorkingDir != null && effectiveRemoteHostId != null;
@@ -3805,7 +3801,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       (location.state as { workspacePrompt?: string } | null)?.workspacePrompt === 'generic';
     const defaultDir = isGenericPrompt
       ? dialogueTargetRequest.deviceId === null
-        ? getDefaultNewTaskWorkingDir(dataOwnerId)
+        ? readLocalDefaultWorkingDir()
         : (dialogueTargetRequest.workingDir ?? null)
       : null;
     const explicitDialogue =
@@ -3841,7 +3837,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       replace: true,
       state: consumeNewMakerDialogueTargetRequest(location.state),
     });
-  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate]);
+  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, readLocalDefaultWorkingDir]);
 
   useLayoutEffect(() => {
     if (!dataOwnerId || dialogueTargetRequest) return;
@@ -3863,11 +3859,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state });
       return;
     }
-    const defaultDir = getDefaultNewTaskWorkingDir(dataOwnerId);
+    const defaultDir = readLocalDefaultWorkingDir();
     if (defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, getDraft())) {
       applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
     }
-  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate]);
+  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, readLocalDefaultWorkingDir]);
 
   const handleRemoteProjectAdded = useCallback(
     async (target: RemoteProjectTarget) => {
@@ -4897,7 +4893,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const nextWorkspace = resolveDeviceSwitchWorkspace(
         dataOwnerId,
         deviceId,
-        deviceId === null ? getDefaultNewTaskWorkingDir(dataOwnerId) : null,
+        deviceId === null ? readLocalDefaultWorkingDir() : null,
       );
       applyDraftTarget({
         deviceId,
@@ -4914,6 +4910,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveRemoteHostId,
       effectiveWorkingDir,
       applyDraftTarget,
+      readLocalDefaultWorkingDir,
     ],
   );
   const handleOpenRemoteProject = useCallback((deviceId?: string) => {

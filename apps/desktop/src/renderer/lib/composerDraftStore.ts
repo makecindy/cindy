@@ -427,6 +427,30 @@ export function getDraft(sessionId: string): ComposerDraft | undefined {
   return drafts.get(draftKey(sessionId));
 }
 
+export function stripLocalMentionChips(node: JSONContent | null, deviceChanged = false): JSONContent | null {
+  if (!node) return null;
+  if (node.type === 'mentionChip') {
+    const kind = (node.attrs as { kind?: string } | undefined)?.kind;
+    if (kind === 'file' || kind === 'dir' || kind === 'agent' || (deviceChanged && kind === 'bot')) return null;
+  }
+  if (!node.content) return node;
+  const filtered = node.content
+    .map((child) => stripLocalMentionChips(child, deviceChanged))
+    .filter((c): c is JSONContent => c !== null);
+  return { ...node, content: filtered };
+}
+
+export function stripComposerDraftWorkspaceMentions(
+  sessionId: string,
+  deviceChanged = false,
+  expectedOwnerId?: string,
+): void {
+  if (expectedOwnerId !== undefined && activeDataOwnerId !== expectedOwnerId) return;
+  const draft = getDraft(sessionId);
+  if (!draft?.text) return;
+  saveDraft(sessionId, { ...draft, text: stripLocalMentionChips(draft.text, deviceChanged) });
+}
+
 export function setDraftPermissionOverride(sessionId: string, mode: PermissionMode): void {
   const key = draftKey(sessionId);
   const draft = drafts.get(key);
