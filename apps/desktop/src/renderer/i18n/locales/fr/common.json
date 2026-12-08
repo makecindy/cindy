@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Application locale · Accès complet",
+    "clientPermissions": "Application locale · Outils de l’application uniquement",
+    "permissionsManaged": "L’application locale contrôle les autorisations de cette tâche.",
     "createVisibleSessions": "Créer des sessions visibles dans Cindy",
     "createVisibleSessionsHint": "S'applique aux sessions que cette app ouvrira désormais. Les messages sont enregistrés dans Cindy ; les sessions existantes sont conservées si l'option est désactivée.",
     "saveFailed": "Impossible d'enregistrer ce paramètre. Réessayez.",
@@ -8118,7 +8121,26 @@
         "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
         "refusedRejoin": "Rejoindre Agent-Net",
         "refusedRejoining": "Reconnexion en cours…",
-        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici."
+        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici.",
+        "unreadableCredentials": {
+          "bannerMessage": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les fournisseurs partagés classiques continuent via Device Link tandis que les fonctions chiffrées Agent-Net sont en pause.",
+          "bannerMessageOnlyEncrypted": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les connexions et partages uniquement chiffrés restent en pause jusqu’à la réinitialisation des identifiants locaux.",
+          "bannerAction": "Sauvegarder et réinitialiser",
+          "bannerDismiss": "Fermer l’avis",
+          "cardHint": "Le stockage sécurisé du système ne parvient pas à déchiffrer les fichiers locaux d’identifiants Agent-Net (par exemple après un changement d’identifiants Windows). Les connexions Device Link et les fournisseurs partagés classiques restent disponibles ; sauvegardez et réinitialisez les identifiants locaux pour restaurer Agent-Net.",
+          "cardHintOnlyEncrypted": "Le stockage sécurisé du système ne parvient pas à déchiffrer les fichiers locaux d’identifiants Agent-Net. Le mode chiffré uniquement étant activé, les connexions et le partage restent en pause jusqu’à la sauvegarde et la réinitialisation des identifiants locaux.",
+          "cardAction": "Sauvegarder et réinitialiser les identifiants locaux",
+          "dialogTitle": "Sauvegarder et réinitialiser les identifiants Agent-Net locaux",
+          "dialogIntro": "Le stockage sécurisé du système ne peut pas déchiffrer les fichiers Agent-Net chiffrés locaux sur cet ordinateur.",
+          "dialogStepBackup": "Les fichiers chiffrés illisibles sont renommés en sauvegardes .bak sur cet ordinateur et ne sont pas supprimés.",
+          "dialogStepRegenerate": "Cindy crée de nouveaux identifiants Agent-Net locaux et reconnecte automatiquement cet appareil.",
+          "dialogStepReshare": "Les partages privés chiffrés rejoints précédemment devront peut-être être rejoints à nouveau ; les fournisseurs partagés classiques continuent de fonctionner.",
+          "dialogOnlyEncryptedNote": "Le mode chiffré uniquement reste actif jusqu’à la réinitialisation des identifiants locaux.",
+          "confirmAction": "Sauvegarder et réinitialiser les identifiants",
+          "resetting": "Réinitialisation…",
+          "resetDone": "Identifiants illisibles sauvegardés et reconnexion lancée",
+          "resetFailed": "Impossible de réinitialiser les identifiants Agent-Net locaux"
+        }
       },
       "sshAccess": {
         "title": "Autoriser mes autres appareils à se connecter à cet ordinateur en SSH",
@@ -14746,6 +14768,16 @@
           "release": "Version",
           "repo": "Dépôt"
         }
+      },
+      "failureHint": {
+        "title": "Réponses échouées",
+        "one": "{{name}} n’a pas pu répondre",
+        "oneAnonymous": "1 réponse échouée",
+        "many_one": "{{count}} réponse échouée",
+        "many_many": "{{count}} réponses échouées",
+        "many_other": "{{count}} réponses échouées",
+        "inlineMany": "{{names}} et {{count}} compagnons n’ont pas pu répondre",
+        "dismissAll": "Tout effacer"
       }
     },
     "joined": {
@@ -14801,6 +14833,7 @@
       "unavailableHint": "Indisponible sur cet ordinateur ou cette cible d'exécution. Configurez d'abord sa connexion ou son accès système.",
       "notOnThisComputer": "Non disponible sur cet ordinateur",
       "empty_toolset": "Aucun outil intégré n'est disponible sur cette cible d'exécution.",
+      "mcpLoadFailed": "Impossible de charger la liste des serveurs MCP.",
       "empty_mcp": "Aucun serveur MCP personnalisé n'a été ajouté.",
       "empty_skill": "Aucun skill n'est disponible à la sélection.",
       "inputHandoff": {
@@ -15381,7 +15414,8 @@
         "standardOptionHint": "Env. {{price}}/min · Niveau standard, réponse rapide, facturé à l’usage",
         "proOptionHint": "Env. {{price}}/min · Niveau Pro, meilleure compréhension, facturé à l’usage",
         "byokHint": "Vous pouvez aussi utiliser votre propre clé API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxys compatibles).",
-        "manageByok": "Clé API personnelle"
+        "manageByok": "Clé API personnelle",
+        "repeatAfterReconnect": "Connexion rétablie. Répétez ce que vous venez de dire."
       },
       "openConversation": "Ouvrir la conversation",
       "dragFloatingBar": "Glisser pour déplacer, double-cliquer pour réinitialiser",
@@ -17604,7 +17638,13 @@
       "saveEdit": "Enregistrer le texte"
     },
     "sharedProviderCredential": {
-      "description": "Cette tâche utilise un fournisseur partagé : ce que l'Agent lit transite donc par l'ordinateur de la personne qui partage ou par un autre ordinateur qu'elle a désigné. Cette étape peut impliquer des identifiants (comme des clés ou un .env) et nécessite votre confirmation. « Toujours autoriser pour cette session » ignore les confirmations d'identifiants de fournisseur partagé suivantes dans cette tâche. Changer son mode d'autorisation ou le mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation."
+      "description": "Cette tâche utilise un fournisseur partagé : ce que l'Agent lit transite donc par l'ordinateur de la personne qui partage ou par un autre ordinateur qu'elle a désigné. Cette étape peut impliquer des identifiants (comme des clés ou un .env) et nécessite votre confirmation. « Toujours autoriser pour cette session » ignore les confirmations d'identifiants de fournisseur partagé suivantes dans cette tâche. Changer son mode d'autorisation ou le mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
+      "descriptionWithOwner": "Cette tâche utilise un fournisseur partagé par {{name}} : ce que l’Agent lit transite donc par son ordinateur ou un autre ordinateur qu’il désigne. Cette étape peut impliquer des identifiants (comme des clés ou un .env) et nécessite votre confirmation.",
+      "sessionApprovalHint": "Ignore les confirmations d’identifiants suivantes dans cette tâche. Changer de mode d’autorisation ou de mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
+      "trustHint": "Faire confiance à {{name}} pour ne plus demander à chaque fois",
+      "trustHintWithProvider": "Faire confiance à {{name}} ({{provider}}) pour ne plus demander à chaque fois",
+      "trustScope": "S’applique uniquement à ce partage sur cet ordinateur. Modifiable à tout moment dans Paramètres → Fournisseurs.",
+      "trustAction": "Faire confiance et autoriser"
     },
     "mediaDownload": {
       "title": "Télécharger le média généré ?",
@@ -18419,6 +18459,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
       "sharedTurnBusy": "Message non envoyé. L'ordinateur qui exécute l'Agent traite encore le message précédent. Réessayez dans un instant.",
@@ -18519,6 +18560,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
       "streamInterruptedWithProvider": "Le flux de réponse de {{provider}} a été interrompu en cours de route. Cliquez sur « Réessayer ».",
       "streamInterruptedNoRetryWithProvider": "Le flux de réponse de {{provider}} a été interrompu en cours de route. Réessayez plus tard.",
+      "upstreamServerErrorWithProvider": "Le service {{provider}} a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusErrorWithProvider": "Le service {{provider}} a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "modelAccessDeniedWithProvider": "Votre compte {{provider}} n’a pas accès à ce modèle. Changez de modèle ou vérifiez vos droits d’accès.",
       "providerQuotaExhaustedWithProvider": "Votre compte {{provider}} n’a plus assez de quota ou de solde. Vérifiez l’état de votre compte.",
@@ -20198,10 +20240,11 @@
         "expand": "Développer cet appareil"
       },
       "deviceView": {
-        "label": "Affichage de la liste",
-        "list": "Une seule liste",
         "devices": "Par appareil",
-        "moreDevices": "Autres appareils"
+        "moreDevices": "Autres appareils",
+        "deviceBar": "Barre d’appareils",
+        "barShown": "Afficher",
+        "barHidden": "Masquer"
       },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
@@ -23808,6 +23851,10 @@
       "remoteCodexNoSourceDescription": "« {{device}} » n'a aucune source de modèle connectée pour Codex, il est donc impossible de démarrer des sessions depuis ici. Ouvrez {{appName}} sur cet appareil, connectez-vous à OpenAI ou connectez une autre source dans Paramètres → Fournisseurs, puis réessayez.",
       "remoteCcNoSourceTitle": "Aucune source Claude connectée sur l'appareil distant",
       "remoteCcNoSourceDescription": "« {{device}} » n'a aucune source de modèle Claude connectée, il est donc impossible de démarrer des sessions depuis ici. Ouvrez {{appName}} sur cet appareil, connectez une source dans Paramètres → Fournisseurs, puis réessayez.",
+      "remoteModelUnavailableTitle": "Impossible d’utiliser ce modèle",
+      "remoteModelUnavailableDescription": "Ce modèle n’a pas pu être chargé pour le moment. Réessayez plus tard ou choisissez un autre modèle pour continuer.",
+      "remotePiNoSourceTitle": "Aucune source Pi connectée sur l'appareil distant",
+      "remotePiNoSourceDescription": "« {{device}} » n'a aucune source de modèle Pi connectée, il est donc impossible de démarrer des sessions depuis ici. Ouvrez {{appName}} sur cet appareil, connectez une source dans Paramètres → Fournisseurs, puis réessayez.",
       "gotIt": "Compris"
     },
     "fileTypes": {

@@ -276,9 +276,9 @@
 | `chat-attachment:stage` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `check-environment` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
 | `cindy-files:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cindy-files/register.ts` |
-| `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:chat-attachments-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:legacy-images-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:report-draft-urls` | event | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-cleanup` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
@@ -376,6 +376,7 @@
 | `device-link:plugin-settings:close` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:plugin-settings:open` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:rejoin` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
+| `device-link:remote-control-consent:answer` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/remoteControlConsentPrompt.ts` |
 | `device-link:rename-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:replace-device-identity` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-link:restore` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
@@ -594,12 +595,12 @@
 | `layout:get` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `layout/index.ts` |
 | `layout:reset` | invoke | contract | — | 0 | `layout/index.ts` |
 | `layout:set` | invoke | contract | — | 0 | `layout/index.ts` |
-| `learn:apply` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:cancel` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:discard` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:get-proposal-diff` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:list-runs` | invoke | A（记忆、学习与钩子） | — | 18 | `learn-host/registerIpc.ts` |
-| `learn:start` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:apply` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:cancel` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:discard` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:get-proposal-diff` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:list-runs` | invoke | contract | — | 18 | `learn-host/registerIpc.ts` |
+| `learn:start` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
 | `legacy-migration:confirm` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `legacyUserDataMigration.ts` |
 | `legacy-migration:get-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `legacyUserDataMigration.ts` |
 | `live-screen-embed:channel-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
@@ -896,7 +897,7 @@
 | `maker:get-new-maker-worktree-branch-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` |
 | `maker:get-pending-interactions` | invoke | contract | — | 30 | `maker-ipc/register.ts` |
 | `maker:get-plugin-engine-usage` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
-| `maker:get-plugin-write-access-recovery` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:get-plugin-write-access-recovery` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-session-agent-switch-intent` | invoke | contract | — | 16 | `maker-ipc/sessionAgentSwitchHandler.ts` |
 | `maker:get-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-workflow-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1130,7 +1131,7 @@
 | `maker:remote-ssh:read-pubkey` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:reload-config` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:remove` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:run-agent-one-shot` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:set-auto-connect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:stat-remote-path` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
@@ -1138,7 +1139,7 @@
 | `maker:remote-ssh:uninstall-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:update` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:resolve-interaction` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:retry-plugin-write-access` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:retry-plugin-write-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:review:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/reviewStartHandler.ts` |
 | `maker:rewind:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rewind:preview` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
@@ -1789,6 +1790,8 @@
 | `window-behavior:windows-close-behavior-shown` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close-self` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
+| `window-confirmation:answer` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
+| `window-confirmation:ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
 | `window-drag-move-start` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-drag-move-stop` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-exit-fullscreen` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
@@ -1822,7 +1825,7 @@
 | `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:restore-for-session` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-status` | invoke | contract | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |

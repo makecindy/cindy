@@ -3,7 +3,12 @@ import type { HostFamilyAssembly, HostOwnerIngressPorts } from './context.js';
 
 export type HostPluginAuthorAssemblyPorts = Omit<PluginAuthorIpcDeps['pluginAuthor'], keyof HostOwnerIngressPorts>;
 
-export const pluginAuthorFamily: HostFamilyAssembly = {
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly pluginAuthor: HostPluginAuthorAssemblyPorts; }
+}
+
+export const pluginAuthorFamily = {
+  ports: { pluginAuthor: 'lazy' },
   family: 'plugin-author',
   resultFields: PLUGIN_AUTHOR_RESULT_FIELDS,
   bind: ctx => pluginAuthorIpcBindings({
@@ -11,4 +16,4 @@ export const pluginAuthorFamily: HostFamilyAssembly = {
     assertWritable: ctx.assertWritable,
     profileHoldGeneration: ctx.profileHoldGeneration,
   }),
-};
+} satisfies HostFamilyAssembly;

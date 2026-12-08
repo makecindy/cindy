@@ -616,6 +616,7 @@ interface ChatInputProps {
   baselineEffort?: Effort | null;
   initialProviderId?: string | null;
   initialPermissionMode?: PermissionMode;
+  localAppToolPolicy?: import('../../../shared/localAgent').LocalAppToolPolicy | null;
   planModeEnabled?: boolean;
   onPlanModeChange?: (enabled: boolean) => void | Promise<void>;
   pluginSkillSetup?: {
@@ -933,6 +934,7 @@ export function ChatInput({
   baselineEffort,
   initialProviderId,
   initialPermissionMode,
+  localAppToolPolicy,
   planModeEnabled = false,
   onPlanModeChange,
   pluginSkillSetup,
@@ -1575,10 +1577,10 @@ export function ChatInput({
 
   const permissionCycleOptions = useMemo(
     () =>
-      settingsLocked || sharedGuest
+      settingsLocked || sharedGuest || localAppToolPolicy
         ? []
         : (pluginEnginePermissionModes ?? activeAgentCapabilities?.permissionModes ?? []),
-    [activeAgentCapabilities, settingsLocked, sharedGuest, pluginEnginePermissionModes],
+    [activeAgentCapabilities, settingsLocked, sharedGuest, pluginEnginePermissionModes, localAppToolPolicy],
   );
   const permissionCycleOptionsRef = useRef(permissionCycleOptions);
   permissionCycleOptionsRef.current = permissionCycleOptions;
@@ -7863,7 +7865,7 @@ export function ChatInput({
 
   const handlePermissionModeChange = useCallback(
     async (newMode: PermissionMode, options?: { confirmFullAccess?: boolean }) => {
-      if (settingsLocked) return;
+      if (settingsLocked || localAppToolPolicy) return;
       const previousMode = activePermissionModeRef.current;
       if (options?.confirmFullAccess && requiresFullAccessConfirmation(previousMode, newMode)) {
         const confirmed = await confirmDialog({
@@ -7892,7 +7894,7 @@ export function ChatInput({
         toast.error(t('newChat.chatInput.permissionSwitchFailed'));
       }
     },
-    [sessionId, onPermissionModeDidChange, t, confirmDialog, settingsLocked],
+    [sessionId, onPermissionModeDidChange, t, confirmDialog, settingsLocked, localAppToolPolicy],
   );
   useEffect(() => {
     handlePermissionModeChangeRef.current = handlePermissionModeChange;
@@ -8665,7 +8667,11 @@ export function ChatInput({
                   visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                 />
                 <div className={cn('min-w-0 shrink', sessionId && '-ml-1')}>
-                  <PermissionSelector
+                  {localAppToolPolicy ? (
+                    <span className="text-xs text-[var(--text-secondary)]">
+                      {t(localAppToolPolicy === 'native' ? 'localAgent.nativePermissions' : 'localAgent.clientPermissions')}
+                    </span>
+                  ) : <PermissionSelector
                     footer={sessionId && !getSessionDeviceId(sessionId) && !deviceLinkDeviceId && !sharedGuest ? <PluginWriteAccessRecovery key={sessionId} sessionId={sessionId} onGranted={onPermissionModeDidChange} /> : undefined}
                     permissionMode={activePermissionMode}
                     onPermissionModeChange={handlePermissionModeChange}
@@ -8681,7 +8687,7 @@ export function ChatInput({
                     dense={effectiveDenseToolbar}
                     iconOnly={Boolean(sessionId) || useUltraCompactToolbar}
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
-                  />
+                  />}
                 </div>
                 {pluginUiCandidates.inlineToolbar && (
                   <PluginUiSlot position="composer.toolbar" toolbarGroup="inline" sessionId={sessionId} />

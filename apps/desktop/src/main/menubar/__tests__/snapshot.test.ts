@@ -175,6 +175,80 @@ describe('buildMenubarView', () => {
     expect(reordered.headlinePrimary).toBe(`${prefix}2 · same has the most left.`);
   });
 
+  it('does not prefix plan names when the same email handle belongs to different subscription families or plugin engines', () => {
+    const studio = { id: 'studio', name: 'Studio' };
+    const claudeAccount = codex('remote:studio:anthropic', 20, {
+      providerId: 'anthropic',
+      family: 'claude',
+      brand: 'Claude',
+      account: 'sub1@huang.co',
+      plan: 'Max',
+      pooled: true,
+      device: studio,
+    });
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agySub1 = codex(`remote:studio:${agyProviderId}`, 100, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'sub1@huang.co',
+      plan: 'Google AI Ultra',
+      pooled: true,
+      device: studio,
+    });
+    const agyDash = codex(`remote:studio:${agyProviderId}:account:dash`, 99, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'dashhuang@gmail.com',
+      plan: 'Google AI Ultra',
+      pooled: true,
+      device: studio,
+    });
+    const agySub2 = codex(`remote:studio:${agyProviderId}:account:sub2`, 53, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'sub2@huang.co',
+      plan: 'Google AI Ultra',
+      pooled: true,
+      device: studio,
+    });
+    const otherPlugin = codex('remote:studio:acp-plugin:dsh:dsh', 30, {
+      providerId: 'acp-plugin:dsh:dsh',
+      family: 'plugin',
+      brand: 'DeepSeek Harness',
+      account: 'sub1@huang.co',
+      plan: 'Pro',
+      pooled: true,
+      device: studio,
+    });
+    const view = buildMenubarView(input([claudeAccount, agySub1, agyDash, agySub2, otherPlugin]));
+    const namesById = Object.fromEntries(view.sources.map((source) => [source.id, source.name]));
+    expect(namesById).toEqual({
+      [claudeAccount.id]: 'sub1 · Studio',
+      [agySub1.id]: 'sub1 · Studio',
+      [agyDash.id]: 'dashhuang · Studio',
+      [agySub2.id]: 'sub2 · Studio',
+      [otherPlugin.id]: 'sub1 · Studio',
+    });
+
+    const agyDuplicate = codex(`remote:studio:${agyProviderId}:account:dup`, 40, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'sub1@huang.co',
+      plan: 'Google AI Pro',
+      pooled: true,
+      device: studio,
+    });
+    const sameEngineView = buildMenubarView(input([agySub1, agyDuplicate]));
+    expect(Object.fromEntries(sameEngineView.sources.map((source) => [source.id, source.name]))).toEqual({
+      [agySub1.id]: 'Google AI Ultra · sub1 · Studio',
+      [agyDuplicate.id]: 'Google AI Pro · sub1 · Studio',
+    });
+  });
+
   it('recommends the source with the most room and outlines its tube', () => {
     const view = buildMenubarView(input([codex('alpha', 80), codex('beta', 20)]));
     expect(view.headlinePrimary).toBe('beta has the most left.');
@@ -1678,6 +1752,205 @@ describe('buildMenubarView routing tree', () => {
     ]);
     expect(routing.nodes['m:auto:anthropic'].cell.accountCount).toBe(4);
     expect(routing.nodes['m:auto:anthropic'].headlineSecondary).toBe('Anthropic · Mac mini has the most left.');
+  });
+
+  it('resolves remote plugin engine display names in merged and custom routes without leaking raw acp-plugin ids', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const orbitProviderId = 'acp-plugin:_root__remote-orbit:orbit';
+    const studio = { id: 'studio', name: 'Studio' };
+    const geminiWindows = (usedPercent: number) => [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ];
+    const localAgy = codex(agyProviderId, 10, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'local@example.com',
+      plan: 'Google AI Pro',
+      pooled: true,
+      windows: geminiWindows(10),
+    });
+    const remoteAgy = [
+      codex(`remote:studio:${agyProviderId}`, 100, {
+        providerId: agyProviderId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        account: 'sub1@huang.co',
+        plan: 'Google AI Ultra',
+        pooled: true,
+        device: studio,
+        windows: geminiWindows(100),
+      }),
+      codex(`remote:studio:${agyProviderId}:account:dash`, 99, {
+        providerId: agyProviderId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        account: 'dashhuang@gmail.com',
+        plan: 'Google AI Ultra',
+        pooled: true,
+        device: studio,
+        windows: geminiWindows(99),
+      }),
+      codex(`remote:studio:${agyProviderId}:account:sub2`, 53, {
+        providerId: agyProviderId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        account: 'sub2@huang.co',
+        plan: 'Google AI Ultra',
+        pooled: true,
+        device: studio,
+        windows: geminiWindows(53),
+      }),
+    ];
+    const remoteClaudeSameEmail = codex('remote:studio:anthropic', 25, {
+      providerId: 'anthropic',
+      family: 'claude',
+      brand: 'Claude',
+      account: 'sub1@huang.co',
+      plan: 'Max',
+      pooled: true,
+      device: studio,
+    });
+    const remoteOrbit = [
+      codex(`remote:studio:${orbitProviderId}`, 20, {
+        providerId: orbitProviderId,
+        family: 'plugin',
+        brand: 'Orbit',
+        account: 'first@example.com',
+        pooled: true,
+        device: studio,
+      }),
+      codex(`remote:studio:${orbitProviderId}:account:second`, 40, {
+        providerId: orbitProviderId,
+        family: 'plugin',
+        brand: 'Orbit',
+        account: 'second@example.com',
+        pooled: true,
+        device: studio,
+      }),
+    ];
+    const allSources = [localAgy, ...remoteAgy, remoteClaudeSameEmail, ...remoteOrbit];
+    const config = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring' as const,
+          sources: [{ providerId: agyProviderId }, { providerId: agyProviderId, agentDeviceId: 'studio' }],
+        },
+        {
+          id: 'auto:orbit',
+          name: 'Orbit',
+          strategy: 'expiring' as const,
+          sources: [
+            { providerId: 'codex-local' },
+            { providerId: orbitProviderId, agentDeviceId: 'studio' },
+          ],
+        },
+      ],
+      routes: [
+        {
+          id: 'expert',
+          name: 'Expert',
+          strategy: 'expiring' as const,
+          candidates: [
+            { agentKind: 'acp' as const, providerId: agyProviderId, agentDeviceId: 'studio', model: 'gemini-4-neon' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, agentDeviceId: 'offline-pc', model: 'gemini-4-neon' },
+            { agentKind: 'acp' as const, providerId: orbitProviderId, agentDeviceId: 'studio', model: 'orbit-pro' },
+          ],
+        },
+      ],
+    };
+
+    const withCatalogSources = menubarRouteInputs(config, {
+      providers: [],
+      pluginEngines: [],
+      sources: allSources,
+      modelName: () => null,
+    });
+    const view = routed([...allSources, codex('local', 15, { providerId: 'codex-local' })], withCatalogSources);
+    const nodes = view.routing!.nodes;
+    expect(JSON.stringify(nodes)).not.toContain('acp-plugin:_root__cindy-antigravity-acp:agy ·');
+    const studioAgyNode = nodes[`m:auto:antigravity/s:studio:${agyProviderId}`];
+    expect(studioAgyNode).toMatchObject({
+      title: 'Google Gemini · Studio',
+      cell: { name: 'Studio', accountCount: 3 },
+    });
+    expect(studioAgyNode.childIds.map((id) => nodes[id].cell.name)).toEqual([
+      'sub1 · Studio',
+      'dashhuang · Studio',
+      'sub2 · Studio',
+    ]);
+    expect(nodes[`m:auto:orbit/s:studio:${orbitProviderId}`]).toMatchObject({
+      title: 'Orbit · Studio',
+      cell: { name: 'Studio', accountCount: 2 },
+    });
+    expect(nodes['r:expert/c:0'].title).toBe('Gemini 4 Neon · Google Gemini · Studio');
+    expect(nodes['r:expert/c:1'].title).toBe('Gemini 4 Neon · Google Gemini');
+    expect(nodes['r:expert/c:2'].title).toBe('orbit-pro · Orbit · Studio');
+
+    const withoutCatalogSources = menubarRouteInputs(config, {
+      providers: [],
+      pluginEngines: [],
+      modelName: () => null,
+    });
+    const fallbackNodes = routed([...allSources, codex('local', 15, { providerId: 'codex-local' })], withoutCatalogSources).routing!.nodes;
+    expect(fallbackNodes[`m:auto:antigravity/s:studio:${agyProviderId}`]).toMatchObject({
+      title: 'Google Gemini · Studio',
+      cell: { name: 'Studio' },
+    });
+    expect(fallbackNodes[`m:auto:orbit/s:studio:${orbitProviderId}`]).toMatchObject({
+      title: 'Orbit · Studio',
+      cell: { name: 'Studio' },
+    });
+    expect(fallbackNodes['r:expert/c:2'].title).toBe('orbit-pro · Orbit · Studio');
+
+    const legacyRemoteAgy = remoteAgy.map((item) => ({ ...item, brand: 'Antigravity' }));
+    const legacyRoutes = menubarRouteInputs(config, {
+      providers: [],
+      pluginEngines: [],
+      sources: [localAgy, ...legacyRemoteAgy],
+      modelName: () => null,
+    });
+    const legacyNode = routed([localAgy, ...legacyRemoteAgy], legacyRoutes).routing!.nodes[`m:auto:antigravity/s:studio:${agyProviderId}`];
+    expect(legacyNode).toMatchObject({
+      title: 'Antigravity · Studio',
+      cell: { name: 'Studio' },
+    });
+  });
+
+  it.each(['catalog', 'snapshot fallback'])('keeps shared plugin route headings separate from sharer identity (%s)', (path) => {
+    const providerId = 'acp-plugin:orbit:orbit';
+    const shared = codex('share:orbit', 20, {
+      providerId,
+      family: 'shared',
+      brand: 'Orbit',
+      account: null,
+      plan: null,
+      shared: { label: 'Private sharer', ownerName: 'Private sharer', note: '' },
+    });
+    const routes = menubarRouteInputs({
+      routes: [{
+        id: 'expert',
+        name: 'Expert',
+        strategy: 'expiring',
+        candidates: [{ agentKind: 'acp', providerId, agentDeviceId: shared.id, model: 'orbit-pro' }],
+      }],
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: path === 'catalog' ? [shared] : [],
+      modelName: () => 'Orbit Pro',
+    });
+
+    const visible = routed([shared], routes, { privacy: false });
+    expect(visible.routing!.nodes['r:expert/c:0'].title).toBe('Orbit Pro · Orbit');
+    expect(visible.sources[0].name).toBe('Private sharer');
+
+    const hidden = routed([shared], routes, { privacy: true });
+    expect(hidden.routing!.nodes['r:expert/c:0'].title).toBe('Orbit Pro · Orbit');
+    expect(hidden.sources[0].name).toBe('Orbit');
+    expect(JSON.stringify(hidden)).not.toContain('Private sharer');
   });
 
   it('populates unified compact flat header fields and expiring pill metadata without routes', () => {

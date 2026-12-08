@@ -122,6 +122,7 @@
     "./system-card": "./src/systemCard.ts",
     "./thinking-text": "./src/thinkingText.ts",
     "./turn-continuation": "./src/turnContinuation.ts",
+    "./turn-top-anchor": "./src/turnTopAnchor.ts",
     "./tool-use-descriptor": "./src/toolUseDescriptor.ts",
     "./tool-result-compaction": "./src/toolResultCompaction.ts",
     "./tool-loop-error": "./src/toolLoopError.ts",

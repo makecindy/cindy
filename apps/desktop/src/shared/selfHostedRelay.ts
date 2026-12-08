@@ -17,6 +17,7 @@ export type SelfHostedRelayCommand =
   | { type: 'state' }
   | { type: 'set-agent-net'; enabled: boolean }
   | { type: 'set-agent-net-encryption'; enabled: boolean }
+  | { type: 'reset-unreadable-agent-net-credentials' }
   | { type: 'peer-agent-net'; deviceId: string; request: PeerAgentNetRequest }
   | { type: 'peer-app-update'; deviceId: string; request: PeerAppUpdateRequest }
   | { type: 'self-app-update'; request: PeerAppUpdateRequest }
@@ -197,7 +198,8 @@ export interface SelfHostedRelayState {
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
   agentNetRemoved?: boolean;
   agentNetIdentityRefused?: boolean;
-  agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'refused';
+  agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'identity-unreadable' | 'refused';
+  agentNetLocalCredentialsUnreadable?: { identity: boolean; sharingVault: boolean } | null;
   available: boolean;
   mode: 'official' | 'self-hosted';
   relay: {
@@ -282,6 +284,7 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
       if (raw.fresh !== undefined && typeof raw.fresh !== 'boolean') return null;
       return { type: 'create-join-link', fresh: raw.fresh === true };
     case 'state':
+    case 'reset-unreadable-agent-net-credentials':
     case 'disable-host':
     case 'cancel-join':
     case 'use-official':
@@ -368,6 +371,8 @@ export type PeerAgentNetReply = { ok: true; result: unknown; controllerBlock?: A
 
 export type PeerAppUpdateReply = { ok: true; result: unknown } | { ok: false; code: string; message: string };
 
+export type AgentNetCredentialResetOutcome = 'rejoined' | 'requires-approval' | 'reconnecting';
+
 export interface SelfHostedRelayCommandResult {
   state: SelfHostedRelayState;
   error?: SelfHostedRelayErrorCode;
@@ -376,6 +381,7 @@ export interface SelfHostedRelayCommandResult {
   check?: SelfHostedRelayServerCheck;
   deploymentStatus?: SelfHostedRelayDeploymentStatus;
   rejoin?: AgentNetSwitchRejoin;
+  credentialReset?: AgentNetCredentialResetOutcome;
 }
 
 export type AgentNetSwitchRejoin = 'rejoined' | 'agent-net-unavailable' | 'unsupported' | 'failed';
