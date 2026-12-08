@@ -116,7 +116,7 @@ const RECEIPT_CLASS_RANK: Record<RemoteReceiptClass, number> = {
 interface PendingRemoteReceipt {
   receiptClass: RemoteReceiptClass;
   releaseGen: number;
-  transportRetry?: boolean;
+  transportRetry?: { deviceId: string; era: number };
 }
 interface RemoteReceiptSyncGen {
   startedGen: number;
@@ -166,7 +166,9 @@ function rebasePendingReceiptsOnNewAttention(
     if (attention && sig !== prevSig) {
       attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
       const pending = pendingRemoteReceipts.get(sessionId);
-      if (pending && (pending.receiptClass !== 'passive' || pending.transportRetry)) {
+      if (pending?.transportRetry) {
+        pendingRemoteReceipts.delete(sessionId);
+      } else if (pending?.receiptClass === 'explicit-action') {
         pendingRemoteReceipts.set(sessionId, {
           receiptClass: 'passive',
           releaseGen: syncGenOf(sessionId).startedGen + 1,
@@ -220,7 +222,12 @@ export function setRemoteReceiptDisplayReady(sessionId: string, ready: boolean):
 function flushPendingRemoteReceipt(sessionId: string): void {
   const pending = pendingRemoteReceipts.get(sessionId);
   if (!pending) return;
-  if (getSessionDeviceId(sessionId) === undefined) return;
+  const deviceId = getSessionDeviceId(sessionId);
+  if (deviceId === undefined) return;
+  if (pending.transportRetry && !isRemoteReceiptTargetCurrent(sessionId, pending.transportRetry)) {
+    pendingRemoteReceipts.delete(sessionId);
+    return;
+  }
   const gen = syncGenOf(sessionId);
   if (pending.receiptClass === 'passive') {
     if (!pending.transportRetry && !remoteReceiptReadySessionIds.has(sessionId)) return;
@@ -233,6 +240,11 @@ function flushPendingRemoteReceipt(sessionId: string): void {
   }
   pendingRemoteReceipts.delete(sessionId);
   sendRemoteReceipt(sessionId, pending.receiptClass);
+}
+
+function isRemoteReceiptTargetCurrent(sessionId: string, target: { deviceId: string; era: number }): boolean {
+  const deviceId = getSessionDeviceId(sessionId);
+  return (deviceId === undefined || deviceId === target.deviceId) && attentionEraOf(sessionId) === target.era;
 }
 
 function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass): void {
@@ -265,31 +277,22 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
     if (!isDataOwnerGenerationCurrent(owner)) {
       throw new Error('OWNER_CHANGED');
     }
-    if (!isCurrentAttempt() || attentionEraOf(sessionId) !== eraAtSend) {
+    if (!isCurrentAttempt() || !isRemoteReceiptTargetCurrent(sessionId, attempt)) {
       throw new Error(RECEIPT_SUPERSEDED);
     }
     return invoke(deviceId, 'notification:clear-session-attention', [sessionId, wireIntent]);
   }).then(
     () => {
-      if (!releaseInflight()) return;
+      if (!releaseInflight() || !isRemoteReceiptTargetCurrent(sessionId, attempt)) return;
       settleActivity?.(true);
     },
     (err) => {
       if (!releaseInflight()) return;
-      if (String(err).includes(RECEIPT_SUPERSEDED)) {
-        if (!pendingRemoteReceipts.has(sessionId)) {
-          pendingRemoteReceipts.set(sessionId, {
-            receiptClass: 'passive',
-            releaseGen: syncGenOf(sessionId).startedGen + 1,
-          });
-        }
-        return;
-      }
+      if (!isRemoteReceiptTargetCurrent(sessionId, attempt) || String(err).includes(RECEIPT_SUPERSEDED)) return;
       if (!isTransientRemoteError(err)) {
         settleActivity?.(formatRemoteError(err).includes('CHANNEL_NOT_ALLOWED'));
         return;
       }
-      if (attentionEraOf(sessionId) !== eraAtSend) return;
       const prev = pendingRemoteReceipts.get(sessionId);
       pendingRemoteReceipts.set(sessionId, {
         receiptClass:
@@ -297,7 +300,7 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
             ? prev.receiptClass
             : receiptClass,
         releaseGen: 0,
-        transportRetry: true,
+        transportRetry: { deviceId, era: eraAtSend },
       });
     },
   );
@@ -326,7 +329,8 @@ export function clearSystemSessionAttention(
   if (!knownRemote) return;
   const receiptClass: RemoteReceiptClass = intent === 'explicit' ? 'explicit-action' : 'passive';
   const releaseGen = syncGenOf(sessionId).startedGen + 1;
-  const prev = pendingRemoteReceipts.get(sessionId);
+  const pending = pendingRemoteReceipts.get(sessionId);
+  const prev = pending?.transportRetry && !isRemoteReceiptTargetCurrent(sessionId, pending.transportRetry) ? undefined : pending;
   pendingRemoteReceipts.set(sessionId, {
     receiptClass:
       prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]

@@ -281,6 +281,31 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     }
   });
 
+  it.each(['backoff', 'queued'] as const)('does not inherit a %s receipt when the owning device changes', async stage => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+      if (stage === 'queued') await vi.advanceTimersByTimeAsync(30_000);
+
+      remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
+      remoteProjectsStore.setDeviceSessions('dev2', 'Other device', [{ id: 'rs1' } as never]);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev2', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev2', 'Other device', []);
+      vi.useRealTimers();
+    }
+  });
+
   it('explicit receipts never wait on sync freshness (no display-sourced tier)', () => {
     seedRemote();
     setRemoteReceiptDisplayReady('rs1', true);
@@ -320,35 +345,35 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     removeRemoteSessionActivityEntry('rs1', 'dev1');
   });
 
-  it('aborts in-flight retries when new unread arrives, then re-queues as passive', async () => {
+  it.each(['backoff', 'queued'] as const)('never sends a stale %s receipt for a new completion', async stage => {
     vi.useFakeTimers();
     try {
       seedRemote();
       setRemoteReceiptDisplayReady('rs1', true);
+      const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'first' };
+      applyRemoteSessionActivity('dev1', completed);
       deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
 
       clearSystemSessionAttention('rs1', 'explicit');
       expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
 
-      applyRemoteSessionActivity('dev1', {
-        sessionId: 'rs1',
-        phase: 'completed',
-        attention: true,
-        compactDetail: '',
-      });
+      if (stage === 'queued') await vi.advanceTimersByTimeAsync(30_000);
+      applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'second' });
       deviceLinkInvokeMock.mockClear();
       deviceLinkInvokeMock.mockResolvedValue(undefined as never);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
       noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
-      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
-        'dev1',
-        'notification:clear-session-attention',
-        ['rs1', 'passive'],
-      );
-      removeRemoteSessionActivityEntry('rs1', 'dev1');
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toMatchObject({ attention: true, completionToken: 'second' });
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      await vi.advanceTimersByTimeAsync(0);
     } finally {
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
       vi.useRealTimers();
     }
   });

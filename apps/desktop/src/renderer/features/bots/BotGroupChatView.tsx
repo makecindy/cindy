@@ -311,8 +311,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const [reactionReads] = useState(() => new ChatReactionReads());
   const [reloadVersion, setReloadVersion] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [serverReadSettledOffline, setServerReadSettledOffline] = useState(false);
-  useEffect(() => { setServerReadSettledOffline(false); }, [groupId, direct]);
+  const [serverDetailFailed, setServerDetailFailed] = useState(false);
+  useEffect(() => { setServerDetailFailed(false); }, [groupId, direct]);
   useEffect(() => subscribeOptimisticBotGroupThreadRead?.((targetGroupId, clearedRootId) => {
     if (targetGroupId !== groupId) return;
     setState(previous => {
@@ -659,7 +659,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           discardOutbox();
           setState({ kind: 'missing' });
         } else {
-          setServerReadSettledOffline(true);
+          setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
             haltedAuthCode = null;
@@ -672,7 +672,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         }
       } catch (error) {
         if (isApplicable()) {
-          setServerReadSettledOffline(true);
+          setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           const authCode = nonRetryableChatAuthErrorCode(error);
           if (!authCode) {
@@ -1022,8 +1022,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   if (!isDataOwnerGenerationCurrent(unreadBoundaryRef.current.owner)) {
     unreadBoundaryRef.current = { owner: currentReadOwner, finalized: false, boundary: null };
   }
-  const waitingForServerRead = !direct && state.kind === 'ready' && !!state.group.serverBacked && state.readToken === 0 && !serverReadSettledOffline;
-  if (!direct && state.kind === 'ready' && !waitingForServerRead && !unreadBoundaryRef.current.finalized) {
+  const awaitingServerBoundary = !direct && state.kind === 'ready' && !!state.group.serverBacked && state.readToken === 0;
+  const waitingForServerRead = awaitingServerBoundary && !serverDetailFailed;
+  if (!direct && state.kind === 'ready' && !awaitingServerBoundary && !unreadBoundaryRef.current.finalized) {
     const throughSequence = BigInt(latestSequence);
     const candidate: BotGroupUnreadBoundary | null = state.group.readSequence !== undefined
       ? { kind: 'sequence', sequence: state.group.readSequence, throughSequence }
@@ -1034,7 +1035,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       unreadBoundaryRef.current = { owner: currentReadOwner, finalized: true, boundary: candidate };
     }
   }
-  const cachedReadSequence = waitingForServerRead ? state.group.readSequence : undefined;
+  const cachedReadSequence = awaitingServerBoundary ? state.group.readSequence : undefined;
   const unreadBoundary = unreadBoundaryRef.current.boundary;
   const firstUnreadId = useMemo(
     () => findFirstUnreadBotGroupMessageId(rows, cachedReadSequence === undefined ? unreadBoundary
