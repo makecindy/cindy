@@ -81,6 +81,7 @@ export function createHostProfile(ports: HostProfilePorts) {
   const pendingReadback = new Map<string, number>();
   let dispatched = 0;
   let adopted = { id: '', sequence: 0 };
+  let adoptedAuth = 0;
 
   const dispatchProjection = () => ++dispatched;
 
@@ -88,11 +89,20 @@ export function createHostProfile(ports: HostProfilePorts) {
     if (adopted.id !== id || adopted.sequence <= completedThrough) pendingReadback.set(id, completedThrough);
   }
 
-  function adoptProjection(id: string, sequence: number, publish: () => void): void {
-    if (sequence <= adopted.sequence) return;
-    adopted = { id, sequence };
-    publish();
-    if (sequence > (pendingReadback.get(id) ?? sequence)) pendingReadback.delete(id);
+  function adoptProjection(
+    id: string, sequence: number, publish: (profileIsCurrent: boolean) => void,
+    source: 'profile' | 'auth' | 'session' = 'profile',
+  ): boolean {
+    const profileIsCurrent = sequence > adopted.sequence;
+    const authIsCurrent = source !== 'profile' && sequence > adoptedAuth;
+    if (!profileIsCurrent && !authIsCurrent) return false;
+    if (authIsCurrent) adoptedAuth = sequence;
+    if (profileIsCurrent) adopted = { id, sequence };
+    publish(profileIsCurrent);
+    if (profileIsCurrent && source !== 'session' && sequence > (pendingReadback.get(id) ?? sequence)) {
+      pendingReadback.delete(id);
+    }
+    return true;
   }
 
   function serialize<T>(id: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
