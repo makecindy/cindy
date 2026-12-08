@@ -672,7 +672,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
           emittedEvent = {
             sessionKey,
-            op: 'clear',
+            op: 'setText',
             draft: null,
             revision,
             updatedAt: state.clearedAt[sessionKey],

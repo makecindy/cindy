@@ -486,14 +486,34 @@ export async function resumePersistedRemoteCreation(
       logTag: 'resumed remote outbox creation',
       markFirstSend: true,
     });
+    let accepted = false;
     if (workDir) {
-      await dispatchFirstMessage({
+      accepted = await dispatchFirstMessage({
         sessionId: record.sessionId,
         workingDir: workDir,
         createArgs: effectiveCreateArgs,
         firstMessage: record.firstMessage,
         files,
       });
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!accepted) {
+      const text =
+        record.firstMessage.content.trim().length > 0
+          ? plainTextToComposerDocument(record.firstMessage.content)
+          : null;
+      const attachments = files ? [...files] : [];
+      if (text || attachments.length > 0) {
+        flushDraft(record.sessionId);
+        restoreRemoteOptimisticDraft(record.sessionId, {
+          clientId: record.firstMessage.clientId,
+          text,
+          attachments,
+          browserComments: [],
+        });
+      }
+      remoteProjectsStore.clearPendingTitlePreview(record.sessionId);
+      remoteProjectsStore.clearPendingFirstSend(record.sessionId);
     }
     remoteProjectsStore.clearCreationPreview(record.sessionId);
     completePendingRemoteCreation(record.sessionId);

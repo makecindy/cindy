@@ -79,7 +79,11 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
-import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
+import {
+  createRecoveredRemoteOptimisticFailureHandler,
+  makerChatStore,
+  type QueuedMessage,
+} from '@/lib/makerChatStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
@@ -1796,6 +1800,65 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
         }),
       );
     });
+
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const creationSid = 'remote-creation-first-fail';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', creationSid);
+    const onAfterRestore = vi.fn();
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('creation burn failed'),
+    );
+    const creationFiles: AttachedFile[] = [
+      {
+        id: 'creation-att-1',
+        name: 'creation.png',
+        path: '/tmp/creation.png',
+        ext: '.png',
+        size: 100,
+        category: 'image',
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'4'.repeat(64)}.png`,
+        annotationStrokes: strokes,
+      },
+    ];
+    const accepted = await makerChatStore.sendMessage(
+      creationSid,
+      'recover creation first message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      creationFiles,
+      undefined,
+      {
+        firstMessageIdentity: {
+          clientId: 'creation-first-1',
+          createdAt: '2026-12-09T00:00:00.000Z',
+        },
+        onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
+          creationSid,
+          'recover creation first message',
+          creationFiles,
+          onAfterRestore,
+        ),
+      },
+    );
+    expect(accepted).toBe(true);
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        creationSid,
+        expect.objectContaining({
+          clientId: 'creation-first-1',
+          text: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'recover creation first message' }] }],
+          },
+          attachments: [expect.objectContaining({ id: 'creation-att-1', annotationStrokes: strokes })],
+          browserComments: [],
+        }),
+      );
+    });
+    expect(onAfterRestore).toHaveBeenCalledTimes(1);
     resetDesktopRemoteOutboxForTest();
   });
 });

@@ -392,7 +392,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const prevSyncedPlain = lastSyncedTextByKey.get(key) ?? '';
     const hasUnsyncedLocalText =
       dirtyRemoteTextByKey.has(key) ||
-      (snapshot.hasPendingLocalTextTimer && currentPlain !== prevSyncedPlain);
+      queuedLocalTextByKey.has(key) ||
+      (snapshot.hasPendingLocalTextTimer &&
+        (currentPlain !== prevSyncedPlain || inFlightTextByKey.has(key)));
 
     const pendingRemovedIds = pendingRemoteRemovedByKey.get(key)?.ids;
     const cancelledAddIds = cancelledAddIdsByKey.get(key);
@@ -511,7 +513,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       deferredIncomingEvents.push({ event, remoteDeviceId, ownerStamp });
       return;
     }
-    if (event.op === 'removeAttachment' && !event.draft) {
+    if (event.op !== 'clear' && !event.draft) {
       applyRecord(
         {
           sessionKey: event.sessionKey,
@@ -520,7 +522,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           revision: event.revision,
           updatedAt: event.updatedAt,
         },
-        'removeAttachment',
+        event.op,
         remoteDeviceId,
       );
       return;

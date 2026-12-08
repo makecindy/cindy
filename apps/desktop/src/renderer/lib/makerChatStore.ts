@@ -11056,6 +11056,47 @@ function resumeRemoteOptimisticSends(sessionId?: string): void {
   }
 }
 
+export function createRecoveredRemoteOptimisticFailureHandler(
+  sessionId: string,
+  content: string,
+  files: readonly AttachedFile[] | undefined,
+  onAfterRestore?: () => void,
+): (clientId: string, error?: unknown) => void {
+  return (clientId: string, error?: unknown) => {
+    if (
+      isRemoteOptimisticSessionPurgedError(error) ||
+      isRemoteOptimisticDataOwnerBoundaryError(error)
+    ) {
+      return;
+    }
+    const text =
+      content.trim().length > 0
+        ? composerDraftStore.plainTextToTiptapDoc(content)
+        : null;
+    const attachments = files ? [...files] : [];
+    if (text || attachments.length > 0) {
+      if (typeof composerDraftStore.flushDraft === 'function') {
+        composerDraftStore.flushDraft(sessionId);
+      }
+      if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
+        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
+          clientId,
+          text,
+          attachments,
+          browserComments: [],
+        });
+      } else {
+        composerDraftStore.saveDraft(sessionId, {
+          text,
+          attachments,
+          browserComments: [],
+        });
+      }
+    }
+    onAfterRestore?.();
+  };
+}
+
 function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessageRecord): void {
   const dataOwner = getDataOwnerGeneration();
   if (!dataOwner.dataOwnerId) return;
@@ -11091,37 +11132,11 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
   );
   const needsMaterialize = needsAnnotationMaterialize(files);
-  const onRecoveredFailure = (clientId: string, error?: unknown) => {
-    if (
-      isRemoteOptimisticSessionPurgedError(error) ||
-      isRemoteOptimisticDataOwnerBoundaryError(error)
-    ) {
-      return;
-    }
-    const text =
-      record.queued.content.trim().length > 0
-        ? composerDraftStore.plainTextToTiptapDoc(record.queued.content)
-        : null;
-    const attachments = files ? [...files] : [];
-    if (!text && attachments.length === 0) return;
-    if (typeof composerDraftStore.flushDraft === 'function') {
-      composerDraftStore.flushDraft(sessionId);
-    }
-    if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
-      composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
-        clientId,
-        text,
-        attachments,
-        browserComments: [],
-      });
-      return;
-    }
-    composerDraftStore.saveDraft(sessionId, {
-      text,
-      attachments,
-      browserComments: [],
-    });
-  };
+  const onRecoveredFailure = createRecoveredRemoteOptimisticFailureHandler(
+    sessionId,
+    record.queued.content,
+    files,
+  );
   markLocalSentUserMessage(sessionId, queued.clientId);
   const remoteRecord = registerRemoteOptimisticSend(
     sessionId,

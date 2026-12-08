@@ -289,10 +289,14 @@ const syncBridge = createComposerDraftSyncBridge({
       };
       if (draftHasContent(next)) {
         drafts.set(key, next);
+        notifyDraftListeners(key);
       } else {
+        if ((listeners.get(key)?.size ?? 0) > 0) {
+          drafts.set(key, next);
+          notifyDraftListeners(key);
+        }
         drafts.delete(key);
       }
-      notifyDraftListeners(key);
       recomputeDraftPresence(localKey, key);
       syncDraftUrlsToMain();
       return;
@@ -316,10 +320,14 @@ const syncBridge = createComposerDraftSyncBridge({
     };
     if (draftHasContent(nextDraft)) {
       drafts.set(key, nextDraft);
+      notifyDraftListeners(key);
     } else {
+      if ((listeners.get(key)?.size ?? 0) > 0) {
+        drafts.set(key, nextDraft);
+        notifyDraftListeners(key);
+      }
       drafts.delete(key);
     }
-    notifyDraftListeners(key);
     recomputeDraftPresence(localKey, key);
     syncDraftUrlsToMain();
   },

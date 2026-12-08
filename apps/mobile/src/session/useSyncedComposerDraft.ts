@@ -252,7 +252,7 @@ export function useSyncedComposerDraft(
       const currentText = optionsRef.current.getCurrentText();
       const hasUnsyncedLocalText =
         pendingTextRef.current !== null &&
-        currentText !== (lastSyncedTextRef.current ?? '');
+        (currentText !== (lastSyncedTextRef.current ?? '') || inFlightTextRef.current);
 
       applyingRemoteRef.current = true;
       try {
@@ -693,7 +693,7 @@ export function useSyncedComposerDraft(
         ) {
           return;
         }
-        if (event.op === 'removeAttachment' && !event.draft) {
+        if (event.op !== 'clear' && !event.draft) {
           applyRecord(
             deviceId,
             sessionKey,
@@ -704,7 +704,7 @@ export function useSyncedComposerDraft(
               revision: event.revision,
               updatedAt: event.updatedAt,
             },
-            'removeAttachment',
+            event.op,
           );
           return;
         }

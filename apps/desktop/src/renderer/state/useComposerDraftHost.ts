@@ -17,7 +17,11 @@ import {
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { discardProvisionalDraftTask } from '@/features/cc-agent/provisionalDraftTask';
 import { resumePersistedRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
+import {
+  createRecoveredRemoteOptimisticFailureHandler,
+  makerChatStore,
+  type ChatMessage,
+} from '@/lib/makerChatStore';
 import { router } from '@/router';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { MentionedResource } from '@/lib/fileTypes';
@@ -68,6 +72,15 @@ export function useComposerDraftHost(): void {
                   clientId: firstMessage.clientId,
                   createdAt: firstMessage.createdAt,
                 },
+                onRemoteOptimisticFailure: createRecoveredRemoteOptimisticFailureHandler(
+                  sessionId,
+                  firstMessage.content,
+                  files,
+                  () => {
+                    remoteProjectsStore.clearPendingTitlePreview(sessionId);
+                    remoteProjectsStore.clearPendingFirstSend(sessionId);
+                  },
+                ),
               },
             );
           },

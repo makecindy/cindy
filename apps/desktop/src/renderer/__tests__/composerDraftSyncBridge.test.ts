@@ -988,4 +988,63 @@ describe('composerDraftSyncBridge', () => {
     expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('typed before debounce');
     expect(activeAttachments.get(key)).toEqual([]);
   });
+
+  it('preserves unsynced local text when an empty setText push arrives with draft=null', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    let resolveEmpty!: (value: unknown) => void;
+    const emptyPromise = new Promise((resolve) => {
+      resolveEmpty = resolve;
+    });
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'setText' && mut.text === '') return emptyPromise;
+        return {
+          applied: true,
+          revision: 3,
+          draft: {
+            sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+            text: mut.text ?? '',
+            attachments: [],
+            revision: 3,
+            updatedAt: 3000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    const emptyPush = bridge.pushText(key, null);
+    await Promise.resolve();
+
+    const newerDoc = plainTextToComposerDocument('typed right after clearing');
+    activeText.set(key, newerDoc);
+    void bridge.pushText(key, newerDoc);
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'setText',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      },
+    });
+
+    expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe(
+      'typed right after clearing',
+    );
+    resolveEmpty({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    await emptyPush;
+    await Promise.resolve();
+    expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe(
+      'typed right after clearing',
+    );
+  });
 });

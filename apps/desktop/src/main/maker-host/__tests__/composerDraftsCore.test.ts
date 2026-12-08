@@ -732,6 +732,11 @@ describe('composerDraftsCore', () => {
       { caller: 'remote', sourceDeviceId: 'phone-1' },
     );
     expect(eraseText.applied).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      sessionKey: 'sess-concurrent-text',
+      op: 'setText',
+      draft: null,
+    });
     finishC();
     const addC = await addCPromise;
     expect(addC.applied).toBe(true);

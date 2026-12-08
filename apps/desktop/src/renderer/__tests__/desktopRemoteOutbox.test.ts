@@ -468,4 +468,53 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     });
     expect(dispatchedMentions).toEqual([mentions]);
   });
+
+  it('restores first message draft when resumed creation dispatch returns false', async () => {
+    setComposerDraftOwner('owner-1');
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-dispatch-false',
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+      permissionMode: 'default',
+    };
+    previewRemoteCreation(
+      {
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        remoteSessionId: 'sess-dispatch-false',
+        workDir: '/repo',
+        createArgs,
+        nowIso: '2026-12-09T00:00:00.000Z',
+        logTag: 'test-dispatch-false',
+      },
+      'Fallback task',
+      {
+        clientId: 'm-dispatch-false',
+        role: 'user',
+        content: 'must restore on false dispatch',
+        isStreaming: false,
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    );
+    const saved = getPendingRemoteCreation('sess-dispatch-false')!;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:create-session') {
+        return { sessionId: 'sess-dispatch-false', workDir: '/repo' };
+      }
+      return undefined;
+    });
+    (window.electronAPI as unknown as Record<string, unknown>).deviceLink = { invoke };
+
+    await resumePersistedRemoteCreation(saved, async () => false);
+
+    const restored = getComposerDraft('sess-dispatch-false');
+    expect(composerDocumentToPlainText(restored?.text ?? null).trim()).toBe(
+      'must restore on false dispatch',
+    );
+    expect(hasPendingRemoteCreation('sess-dispatch-false')).toBe(false);
+  });
 });
