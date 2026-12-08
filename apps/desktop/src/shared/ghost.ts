@@ -1215,7 +1215,6 @@ export interface GhostPermissionItem {
   detail?: string;
   detailKey?: string;
   detailArgs?: Record<string, string>;
-  /** Display-only page declarations, outside the approval fingerprint. */
   pageBrowserFeatures?: { uri: string; features: GhostUiBrowserFeature[] }[];
 }
 

@@ -9,7 +9,6 @@ export interface GhostUiResource {
   file: string;
   assetRoot?: string;
   csp?: { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
-  /** Local Desktop execution features enabled for this resource. */
   browserFeatures?: GhostUiBrowserFeature[];
   prefersBorder?: boolean;
   hostFullscreenButton?: boolean;

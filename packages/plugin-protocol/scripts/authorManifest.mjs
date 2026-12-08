@@ -105,6 +105,7 @@ subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
 manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
 const cindy = definitions.get('GhostCindyNeeds');
 for (const field of Object.values(cindy.fields)) {

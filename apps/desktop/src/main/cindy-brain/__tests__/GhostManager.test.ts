@@ -615,8 +615,6 @@ describe('hashApprovedSkillContent · item.dir 路径段校验', () => {
 });
 
 describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => {
-  // Integration: persist a real page approval through two same-source updates. Merely
-  // comparing permission keys misses lost receipts and declarations hidden from review.
   it('retains page approval and shows per-page compute declarations across automatic updates', async () => {
     const makePage = async (version: string, features?: ('worker' | 'wasm')[]) => {
       const resource = { uri: 'ui://report', file: 'page.html', ...(features && { browserFeatures: features }) };

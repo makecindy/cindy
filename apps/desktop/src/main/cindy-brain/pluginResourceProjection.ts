@@ -117,23 +117,24 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
       if (!ghost) throw new RemoteResourceRegistryError('NOT_FOUND', 'Plugin page is no longer available');
       const item = projectItem(ghost, undefined, await compactIconDataUrlForRemote(ghost.iconDataUrl));
       const locale = resolvePreferredSystemLocale([request.client.locale ?? 'en']);
-      const permissionText = (key: string, args?: Record<string, string>) =>
+      const localizedText = (key: string, args?: Record<string, string>) =>
         t(key, locale).replace(
           /\{\{(\w+)\}\}/g,
           (match, name: string) => args?.[name] ?? match,
         );
+      const permissionText = (key: string, args?: Record<string, string>) => localizedText(`settings.ghosts.perm.${key}`, args);
       const permissions = ghostPermissionItems(ghost.manifest)
         .filter((permission) => permission.kind !== 'tool')
         .map((permission) => ({
           kind: permission.kind,
           labelKey: permission.labelKey,
-          title: permissionText(`settings.ghosts.perm.${permission.labelKey}`, permission.labelArgs),
+          title: permissionText(permission.labelKey, permission.labelArgs),
           description: [
             permission.detailKey
-              ? permissionText(`settings.ghosts.perm.${permission.detailKey}`, permission.detailArgs)
+              ? permissionText(permission.detailKey, permission.detailArgs)
               : '',
             permission.detail ?? '',
-            ...pageBrowserFeatureLines(permission.pageBrowserFeatures, permissionText),
+            ...(permission.key === 'ui:pages' ? pageBrowserFeatureLines(permission.pageBrowserFeatures, localizedText) : []),
           ]
             .filter(Boolean)
             .join('\n\n'),

@@ -1255,8 +1255,6 @@ describe('confirmation sheet wording', () => {
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
 
-  // Unit: the phone reviews declarations from the execution Host. A worker-only page
-  // and a WASM-only page must stay separate, including in a forced update review.
   it('shows each page’s compute features from the Host receipt', () => {
     const receipt = confirmation();
     const pages = [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['wasm'] }];

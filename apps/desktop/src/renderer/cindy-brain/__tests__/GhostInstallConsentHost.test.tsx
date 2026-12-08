@@ -566,8 +566,6 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(true);
   });
 
-  // Unit: a forced review can contain only retained pages. The collapsed sheet
-  // must summarize their features, while the existing permissions control still opens their details.
   it('keeps retained page addresses inside the expanded permissions on update', () => {
     const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
       version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,

@@ -133,7 +133,6 @@ export type GhostInstallConsentFacts = {
       removed: GhostPermissionItem[];
       unchangedCount: number;
       unchangedPageBrowserFeatures?: GhostPermissionItem['pageBrowserFeatures'];
-      /** 同一凭证的内置 OAuth 客户端身份变化，可能需要重新授权。 */
       builtinOauthClientChanged: boolean;
     });
 
