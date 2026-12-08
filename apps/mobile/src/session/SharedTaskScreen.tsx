@@ -1,8 +1,6 @@
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
-import { isWallpaperActive, useWallpaper } from '@/theme/wallpaper';
+import { useWallpaper } from '@/theme/wallpaper';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import type { ViewInstance } from 'react-native';
 import { type ReactNode, type Ref } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
@@ -19,8 +17,6 @@ export function SharedTaskScreen({ title, onClose, children, management = false 
 }) {
   const { t } = useTranslation();
   const wallpaper = useWallpaper();
-  const wallpaperVisible = isWallpaperActive(wallpaper.selected, wallpaper.appearance);
-  const headerHeight = useOptionalHeaderHeight();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const styles = useThemedStyles(makeStyles);
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.root}>
@@ -35,7 +31,6 @@ export function SharedTaskScreen({ title, onClose, children, management = false 
         <View style={readingSurface}>{children}</View>
       </ScrollView>
     </KeyboardAvoidingView>
-    {wallpaperVisible && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
   </SafeAreaView>;
 }
 

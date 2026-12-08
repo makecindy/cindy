@@ -11,8 +11,6 @@ import { NativePullDownMenu, SimpleStackHeader, simpleScrollInsetProps, simpleSc
 import { ActionInfoRow, SettingsCardFill, SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { iconSize, radius, spacing, useTheme } from '@/theme';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import {
   defaultWallpaperAppearance,
@@ -112,7 +110,6 @@ export function WallpaperSettings({
   const gallery: GalleryTileId[] = isBuddyMode ? buddyGallery : appGallery;
   const backdropActive = previewChoice.selected !== 'none';
   const wallpaperVisible = isWallpaperActive(previewChoice.selected, previewChoice.appearance);
-  const headerHeight = useOptionalHeaderHeight();
 
   const renderFollowAppThumbnail = () => {
     const appSelected = appController.selected;
@@ -218,7 +215,6 @@ export function WallpaperSettings({
         </SettingsGroup>}
       </SettingsCardFill.Provider>
     </ScrollView>
-    {wallpaperVisible && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
   </SafeAreaView>;
 }
 

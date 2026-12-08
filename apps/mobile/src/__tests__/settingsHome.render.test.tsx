@@ -101,10 +101,8 @@ it('keeps settings group titles and footers transparent over wallpaper while tin
   expect(titleRow.getAttribute('data-fill')).toBeNull();
   expect(footerStack.getAttribute('data-fill')).toBeNull();
   expect(sharing.querySelector(`[data-fill="${expectedCardFill}"]`)).not.toBeNull();
-  expect(page.queryByTestId('settings.headerBlur')).not.toBeNull();
 
   wallpaperState.appearance = { visibility: 0, blur: 0 };
   page.rerender(<SettingsScreen />);
   expect(page.getByTestId('settings.sharing').querySelector(`[data-fill="${expectedCardFill}"]`)).toBeNull();
-  expect(page.queryByTestId('settings.headerBlur')).toBeNull();
 });

@@ -18,7 +18,9 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { useWallpaperReadingSurface } from "@/theme/useWallpaperReadingSurface";
-import type { WallpaperChoice } from "@/theme/wallpaper";
+import { isWallpaperActive, type WallpaperChoice } from "@/theme/wallpaper";
+import { SessionHeaderNativeBlur } from "@/session/SessionHeaderNativeControls";
+import { useOptionalHeaderHeight } from "@/session/useOptionalHeaderHeight";
 import { lineHeight } from "@/theme/tokens";
 
 export function usesNativeStackHeader(): boolean {
@@ -67,6 +69,8 @@ export function SimpleStackHeader({
   const styles = useThemedStyles(makeNativeTitleStyles);
 
   const navigationSurface = useWallpaperReadingSurface(wallpaper);
+  const wallpaperVisible = Boolean(wallpaper && isWallpaperActive(wallpaper.selected, wallpaper.appearance));
+  const headerHeight = useOptionalHeaderHeight();
 
   const screenOptions = useMemo(
     () => ({
@@ -124,6 +128,7 @@ export function SimpleStackHeader({
   return (
     <>
     <Stack.Screen options={screenOptions} />
+    {scrollEdge && wallpaperVisible && headerHeight > 0 ? <SessionHeaderNativeBlur height={headerHeight} /> : null}
     {rightToolbar}
     {onBack ? <Stack.Toolbar placement="left">
       <Stack.Toolbar.Button icon="chevron.backward" onPress={onBack} accessibilityLabel={t('shared.back')} />
