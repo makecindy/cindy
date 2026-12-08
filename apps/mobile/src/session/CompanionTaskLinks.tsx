@@ -162,7 +162,7 @@ function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpen
   const buttonLabel = expanded ? t('message.botStartedTasks.orcaCollapse') : t('message.botStartedTasks.orcaMore', { count: targets.length });
   return (
     <View testID="companion.orcaDispatchLine" style={styles.orcaLine}>
-      <CornerDownRight color={colors.textSecondary} size={14} strokeWidth={1.75} />
+      <CornerDownRight color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.thin} />
       <Text style={styles.orcaSentence}>
         {t('message.botStartedTasks.orcaHandedTo')}{' '}
         {visible.map(({ key, title, sessionId }, index) => {

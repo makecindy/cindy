@@ -419,8 +419,8 @@ it('adds known successes from a batch error and its same-turn wait, never from a
     ({ ...row(`r${n}`, 'tool_result', content), toolUseId: `t${callId}` });
   const item = (id: string) => ({ worker_session_id: id, status: 'created', initial_task_state: 'queued' });
   const waiting = (id: string) => ({ ok: true, status: 'in_progress', batch_id: id, results: [] });
-  const complete = (id: string, worker: string) => ({ ok: true, creation_batches: [
-    { batch_id: id, status: 'completed', results: [item(worker)] },
+  const complete = (id: string, worker: string, status = 'completed') => ({ ok: true, creation_batches: [
+    { batch_id: id, status, results: [item(worker), { status: 'unknown', worker_session_id: 'unknown' }] },
   ] });
   const items = attachCompanionStartedTasks(buildMobileMessageRenderItems([
     row('u0', 'user', 'Delegate'),
@@ -432,14 +432,16 @@ it('adds known successes from a batch error and its same-turn wait, never from a
     }) }] }),
     call(3, 'create_workers'), result(4, 3, waiting('slow')),
     call(5, 'list_workers', { wait_for_batch: 'slow' }), result(6, 5, complete('different', 'wrong')),
-    call(7, 'list_workers', { wait_for_batch: 'slow' }), result(8, 7, complete('slow', 'finished')),
-    call(9, 'create_workers'), result(10, 9, waiting('leftover')),
-    row('a11', 'assistant', 'Done', { turnCompleted: true }),
-    row('u12', 'user', 'Next'),
-    call(13, 'list_workers', { wait_for_batch: 'leftover' }), result(14, 13, complete('leftover', 'previous')),
-    row('a15', 'assistant', 'No new work', { turnCompleted: true }),
+    call(7, 'list_workers', { wait_for_batch: 'slow' }), result(8, 7, complete('slow', 'already-queued', 'in_progress')),
+    call(9, 'list_workers', { wait_for_batch: 'slow' }), result(10, 9, complete('slow', 'before-interruption', 'interrupted')),
+    call(11, 'list_workers', { wait_for_batch: 'slow' }), result(12, 11, complete('slow', 'finished')),
+    call(13, 'create_workers'), result(14, 13, waiting('leftover')),
+    row('a15', 'assistant', 'Done', { turnCompleted: true }),
+    row('u16', 'user', 'Next'),
+    call(17, 'list_workers', { wait_for_batch: 'leftover' }), result(18, 17, complete('leftover', 'previous')),
+    row('a19', 'assistant', 'No new work', { turnCompleted: true }),
   ]));
   expect(items.flatMap(item => item.type === 'message' && item.message.botStartedTasks
     ? [[item.message.source.id, item.message.botStartedTasks.map(task => task.sessionId)]] : []))
-    .toEqual([['a11', ['partial', 'finished']]]);
+    .toEqual([['a15', ['partial', 'already-queued', 'before-interruption', 'finished']]]);
 });

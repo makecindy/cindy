@@ -143,6 +143,18 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
       act(() => root.render(<MessageRenderer items={items} orcaWorkers={orcaWorkers} onOpenOriginSession={onOpenOriginSession} onOpenOrcaWorker={onOpenOrcaWorker} />));
       return host.querySelector<HTMLElement>('[data-testid="companion.orcaDispatchLine"]')!;
     }
+    const history = show([
+      rows[0]!,
+      msg('create', 'tool_use', { toolName: 'mcp:cindy_orca:create_worker', toolUseId: 'create' }),
+      msg('created', 'tool_result', { ok: true, worker_session_id: 'archived', role: 'archived tester',
+        initial_task_state: 'delivered' }, { toolUseId: 'create' }),
+      msg('send', 'tool_use', { toolName: 'mcp:cindy_orca:send_to_worker', toolUseId: 'send' }),
+      msg('sent', 'tool_result', { ok: true, target_session_id: 'archived' }, { toolUseId: 'send' }),
+    ]);
+    expect(history.textContent).toBe('已交给 archived tester');
+    act(() => history.querySelector<HTMLElement>('[aria-label]')!.click());
+    expect(onOpenOriginSession).toHaveBeenLastCalledWith('archived');
+    onOpenOriginSession.mockClear();
     const few = show(rows.slice(0, 5));
     const sentence = (node: HTMLElement) => node.textContent!.replaceAll('\u00a0', ' ');
     expect(sentence(few)).toBe('已交给 tester、' + long.slice(0, 24) + '…');

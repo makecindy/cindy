@@ -310,7 +310,7 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   const showUnnamed = unnamed > 0 && (!canExpand || expanded);
   const buttonLabel = expanded ? t('chat.botStartedTasks.orcaCollapse') : t('chat.botStartedTasks.orcaMore', { count: targets.length });
   return (
-    <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-5 text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
+    <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-[1.54] text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
       <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="relative top-0.5 shrink-0 self-start" />
       <span className="min-w-0 break-words">
         {t('chat.botStartedTasks.orcaHandedTo')}{' '}

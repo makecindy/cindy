@@ -462,7 +462,7 @@ export interface OrcaDispatchTask {
 export interface OrcaDispatchEvidence {
   tasks: OrcaDispatchTask[];
   pendingBatchId?: string;
-  completedBatchId?: string;
+  waitedBatchId?: string;
 }
 
 function confirmedBatchTasks(values: unknown, single = false): OrcaDispatchTask[] {
@@ -488,8 +488,9 @@ export function projectOrcaDispatchReceipt(call: { tool: OrcaDispatchTool; input
   if (call.tool === 'list_workers') {
     const id = receiptText(receiptRecord(call.input)?.wait_for_batch);
     if (!id || !Array.isArray(receipt.creation_batches)) return;
-    const batch = receipt.creation_batches.map(receiptRecord).find(item => item?.batch_id === id && item.status === 'completed');
-    if (batch) return { tasks: confirmedBatchTasks(batch.results), completedBatchId: id };
+    const batch = receipt.creation_batches.map(receiptRecord).find(item => item?.batch_id === id &&
+      (item.status === 'completed' || item.status === 'in_progress' || item.status === 'interrupted'));
+    if (batch) return { tasks: confirmedBatchTasks(batch.results), waitedBatchId: id };
     return;
   }
   if (call.tool === 'create_worker') return { tasks: confirmedBatchTasks([receipt], true) };
@@ -504,7 +505,7 @@ export function collectOrcaDispatchEvidence(
 ): readonly OrcaDispatchTask[] {
   if (!evidence) return [];
   if (evidence.pendingBatchId) pending.add(evidence.pendingBatchId);
-  if (evidence.completedBatchId && !pending.delete(evidence.completedBatchId)) return [];
+  if (evidence.waitedBatchId && !pending.has(evidence.waitedBatchId)) return [];
   return evidence.tasks;
 }
 
@@ -523,9 +524,12 @@ export function resolveOrcaDispatchTargets(tasks: readonly {
     const worker = workers.find(worker => worker.sessionId === task.sessionId)
       ?? (task.orcaWorkerRef ? workers.find(worker => worker.workerId === task.sessionId) : undefined);
     const sessionId = worker?.sessionId ?? (task.orcaWorkerRef ? undefined : task.sessionId);
-    const key = sessionId ?? `ref:${task.sessionId}`;
+    const key = sessionId ?? task.sessionId;
+    const previous = targets.get(key);
     const title = receiptText(worker?.label) ?? receiptText(worker?.role) ?? task.title;
-    targets.set(key, { key, sessionId, title: orcaDispatchWorkerTitle(title ?? targets.get(key)?.title ?? null) });
+    targets.set(key, {
+      key, sessionId: sessionId ?? previous?.sessionId, title: orcaDispatchWorkerTitle(title ?? previous?.title ?? null),
+    });
   }
   return [...targets.values()];
 }
