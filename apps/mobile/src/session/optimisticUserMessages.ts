@@ -1,7 +1,7 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
-import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isOutboxHostTimelineRow, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, matchesOutboxHostPredecessor, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
 import { remoteMessageCompletesTurn } from './messageNormalize';
 import { pendingSendBubbleText } from './pendingSendItems';
 
@@ -182,7 +182,7 @@ export function projectOptimisticUserMessages(
     let insertAt = anchored
       ? findOutboxTimelineInsertionIndex(result, minAnchoredIndex, result.length, entry,
         (row) => syntheticRows.has(row) ? undefined : readOutboxTimelineOrder(row),
-        (row) => !syntheticRows.has(row) && isOutboxHostTimelineRow(row) && entry.precedingClientIds.has(row.clientId))
+        (row) => !syntheticRows.has(row) && matchesOutboxHostPredecessor(row, entry.precedingClientIds))
       : result.findLastIndex((row) => entry.precedingClientIds.has(row.clientId)) + 1;
     while (result[insertAt]?.role === 'agent_switch'
       && (!nextSend || nextSend.precedingClientIds.has(result[insertAt].clientId))) insertAt++;

@@ -461,7 +461,7 @@ describe('reply before user echo', () => {
     expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
   });
 
-  it('uses the captured summary terminal across expansion, not a reused group key', () => {
+  it.each([0, 32])('uses the captured summary terminal across expansion with %s cached rows', (cachedCount) => {
     const visible = row('visible', 'assistant', 7);
     const summary = {
       key: 'summary', revision: '1', anchorClientId: 'hidden', firstMessageId: 'hidden-start', lastMessageId: 'hidden-end',
@@ -469,10 +469,19 @@ describe('reply before user echo', () => {
       messageCount: 2, toolCount: 0, isStreaming: false,
     };
     const timelineAnchor = captureOutboxTimelineAnchor({
-      busy: false, observedMessages: [], historySnapshot: {
+      busy: false,
+      observedMessages: Array.from({ length: cachedCount }, (_, index) => row(`cached-${index}`, 'assistant', 7)),
+      historySnapshot: {
         ready: true, hasMore: false, items: [{ type: 'work', key: summary.key, summary }],
       },
     });
+    expect(timelineAnchor?.precedingClientIds).toHaveLength(1 + Math.min(16, cachedCount));
+    const terminal = { ...visible, id: summary.lastMessageId };
+    const reply = row('reply-later', 'assistant', 7);
+    const slots = [{ ...timelineAnchor, message: row('sent', 'user', 8),
+      precedingClientIds: new Set(timelineAnchor?.precedingClientIds) }];
+    expect(projectOptimisticUserMessages([terminal, reply], slots).map(message => message.clientId))
+      .toEqual([terminal.clientId, 'sent', reply.clientId]);
     const pending = build({ outbox: [outboxItem('sent', {
       deliveryAccepted: true, dispatching: true, timelineAnchor,
     })] });

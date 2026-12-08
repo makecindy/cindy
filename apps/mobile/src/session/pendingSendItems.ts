@@ -16,7 +16,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
-import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isLaterOutboxHostOrder, isOutboxHostTimelineRow, outboxHistoryTerminalId, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isLaterOutboxHostOrder, isOutboxHostTimelineRow, matchesOutboxHostPredecessor, outboxHistoryTerminalId, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -192,15 +192,16 @@ function renderItemMatchesClientIds(
   switch (item.type) {
     case 'message':
     case 'thinking':
-      return isOutboxHostTimelineRow(item.message.source) && (targets.has(item.message.source.clientId)
-        || (item.type === 'message' && item.collapsedClientIds?.some((id) => targets.has(id)) === true));
+      return matchesOutboxHostPredecessor(item.message.source, targets)
+        || (item.type === 'message' && isOutboxHostTimelineRow(item.message.source)
+          && item.collapsedClientIds?.some((id) => targets.has(id)) === true);
     case 'tool_group':
     case 'tool_media': {
       const lastTool = item.tools.at(-1);
-      return lastTool !== undefined && targets.has(lastTool.source.clientId);
+      return lastTool !== undefined && matchesOutboxHostPredecessor(lastTool.source, targets);
     }
     case 'agent_task':
-      return item.toolCall ? targets.has(item.toolCall.source.clientId) : false;
+      return item.toolCall ? matchesOutboxHostPredecessor(item.toolCall.source, targets) : false;
     case 'work_group':
     case 'subagent_group': {
       const boundaries = item.deferred?.timelineBoundaries;

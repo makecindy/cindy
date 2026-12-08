@@ -59,8 +59,8 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(anchor.rowid);
 }
 
-const MAX_TIMELINE_ANCHOR_CLIENT_IDS = 16;
-const MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS = 32;
+const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
+const MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS = MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE * 2;
 
 export interface DurableOutboxTimelineAnchor {
   firstInSession?: true;
@@ -186,19 +186,18 @@ export function outboxHistoryTerminalId(lastMessageId: string): string {
   return `history-work-end:${lastMessageId}`;
 }
 
+export function matchesOutboxHostPredecessor(row: OutboxTimelineRow, targets: ReadonlySet<string>): boolean {
+  return isOutboxHostTimelineRow(row) && (targets.has(row.clientId) || targets.has(outboxHistoryTerminalId(row.id)));
+}
+
 export function captureOutboxTimelineAnchor(input: {
   busy: boolean;
   observedMessages: readonly Pick<RemoteMessage, 'id' | 'clientId' | 'createdAt' | 'agentMeta' | 'rowid'>[];
   historySnapshot?: Pick<HistoryViewSnapshot<RemoteMessage>, 'ready' | 'hasMore' | 'items'> | null;
 }): DurableOutboxTimelineAnchor | undefined {
   if (input.busy) return undefined;
-  const precedingClientIds: string[] = [];
-  const seenIds = new Set<string>();
-  const pushId = (id: string | undefined) => {
-    if (!id || seenIds.has(id)) return;
-    seenIds.add(id);
-    precedingClientIds.push(id);
-  };
+  const messageIds = new Set<string>();
+  const historyTerminalIds = new Set<string>();
   let latestOrder: OutboxHostTimelineOrder | undefined;
   let afterCreatedAt: string | undefined;
   const considerHostTime = (iso: string | undefined, rowid?: number, msOverride?: number) => {
@@ -211,12 +210,12 @@ export function captureOutboxTimelineAnchor(input: {
   };
   const considerRow = (row: (typeof input.observedMessages)[number]) => {
     if (!isOutboxHostTimelineRow(row)) return;
-    pushId(row.clientId);
+    if (row.clientId) messageIds.add(row.clientId);
     considerHostTime(row.createdAt, row.rowid);
   };
   const considerSummary = (summary: HistoryWorkSummary) => {
     if (summary.isStreaming) return;
-    if (summary.lastMessageId) pushId(outboxHistoryTerminalId(summary.lastMessageId));
+    if (summary.lastMessageId) historyTerminalIds.add(outboxHistoryTerminalId(summary.lastMessageId));
     if (summary.endedAtMs > 0) considerHostTime(undefined, undefined, summary.endedAtMs);
   };
   const snapshot = input.historySnapshot;
@@ -231,6 +230,10 @@ export function captureOutboxTimelineAnchor(input: {
     }
   }
   for (const row of input.observedMessages) considerRow(row);
+  const precedingClientIds = [
+    ...[...historyTerminalIds].slice(-MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE),
+    ...[...messageIds].slice(-MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE),
+  ];
   if (precedingClientIds.length === 0 && afterCreatedAt === undefined) {
     if (snapshot?.ready && !snapshot.hasMore && snapshot.items.length === 0) {
       return { firstInSession: true };
@@ -238,9 +241,7 @@ export function captureOutboxTimelineAnchor(input: {
     return undefined;
   }
   return {
-    ...(precedingClientIds.length > 0
-      ? { precedingClientIds: precedingClientIds.slice(-MAX_TIMELINE_ANCHOR_CLIENT_IDS) }
-      : {}),
+    ...(precedingClientIds.length > 0 ? { precedingClientIds } : {}),
     ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
     ...(latestOrder?.rowid !== undefined ? { afterRowid: latestOrder.rowid } : {}),
   };
