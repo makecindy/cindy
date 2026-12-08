@@ -320,7 +320,7 @@ describe('mobile native deep-link redirects', () => {
       expect(redirectSystemPath({
         path: 'cindy://session/s-123?device=legacy-host&deviceId=explicit-host&message=legacy-msg&focusClientId=explicit-msg&source=history#message-anchor',
         initial: false,
-      })).toBe('/sessions/s-123?device=legacy-host&deviceId=explicit-host&message=legacy-msg&focusClientId=explicit-msg&source=history#message-anchor');
+      })).toBe('/sessions/s-123?deviceId=explicit-host&focusClientId=explicit-msg&source=history#message-anchor');
     });
 
     it.each([true, false])('keeps invalid singular session links out of an unmatched route (initial=%s)', initial => {
