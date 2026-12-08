@@ -143,6 +143,16 @@ describe('svgToRichVector — samples models draw', () => {
     expect(result.lossy).toBe(true);
   });
 
+  it('reads gradient stop colors written as attributes, not only as style', () => {
+    const source = (stop: string) =>
+      `<svg viewBox="0 0 10 10"><defs><radialGradient id="g"><stop offset="0" ${stop}/></radialGradient></defs>` +
+      '<circle cx="5" cy="5" r="4" fill="url(#g)"/></svg>';
+    expect(converted(source('stop-color="#FFD54F"')).shapes[0]).toMatchObject({ fill: 'warning' });
+    expect(converted(source('stop-color="#e53935"')).shapes[0]).toMatchObject({ fill: 'danger' });
+    // A fully transparent stop paints nothing, so nothing is left to draw.
+    expect(svgToRichVector(source('stop-color="#FFD54F" stop-opacity="0"'))).toEqual({ ok: false, reason: 'no-shapes' });
+  });
+
   it('folds dash offsets of any sign into an even dash list', () => {
     const dashes = (attrs: string) =>
       converted(`<svg viewBox="0 0 10 10"><line x1="0" y1="5" x2="10" y2="5" stroke="#000" ${attrs}/></svg>`).shapes[0].strokeDasharray;

@@ -653,6 +653,7 @@ const PRESENTATION = new Set([
   'stroke-dasharray', 'marker', 'marker-start', 'marker-end', 'marker-mid', 'display', 'visibility', 'fill-rule',
   'clip-rule', 'filter', 'mask', 'clip-path', 'stroke-dashoffset', 'paint-order', 'font-style', 'text-decoration',
   'mix-blend-mode', 'font', 'font-family', 'stroke-miterlimit', 'shape-rendering', 'text-rendering', 'vector-effect',
+  'stop-color', 'stop-opacity',
 ]);
 
 export function svgToRichVector(source: string): SvgToRichVectorResult {
