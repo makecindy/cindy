@@ -1,6 +1,6 @@
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   AlignJustify,
   Archive,
@@ -395,6 +395,7 @@ function SegmentedMenuRow<T extends string>({
   density?: 'xs' | 'sm';
 }) {
   const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const pointerFocus = useRef(false);
   const index = Math.max(0, options.findIndex((option) => option.value === value));
   const step = (delta: number) => {
     const next = options[(index + delta + options.length) % options.length];
@@ -402,6 +403,7 @@ function SegmentedMenuRow<T extends string>({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
+    setKeyboardFocus(true);
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     step(event.key === 'ArrowRight' ? 1 : -1);
@@ -418,10 +420,17 @@ function SegmentedMenuRow<T extends string>({
         onKeyDown={onKeyDown}
         onFocus={(event) => {
           if (event.target !== event.currentTarget) return;
-          setKeyboardFocus(!event.currentTarget.matches(':hover'));
+          setKeyboardFocus(!pointerFocus.current);
+          pointerFocus.current = false;
         }}
-        onBlur={() => setKeyboardFocus(false)}
-        onPointerMove={() => setKeyboardFocus(false)}
+        onBlur={() => {
+          pointerFocus.current = false;
+          setKeyboardFocus(false);
+        }}
+        onPointerMove={() => {
+          pointerFocus.current = true;
+          setKeyboardFocus(false);
+        }}
         data-keyboard-focus={keyboardFocus ? '' : undefined}
         className={cn(
           'h-auto cursor-default gap-2 px-1 py-1 data-[highlighted]:bg-transparent',

@@ -301,6 +301,22 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(root).getByRole('menuitem', { name: '收件箱使用技巧' }));
     expect(await screen.findByRole('dialog', { name: '认识收件箱' })).not.toBeNull();
   });
+
+  it('shows the segmented focus ring for keyboard focus even while the pointer rests on the row', () => {
+    render(<Preview filter={makeFilter()} />);
+    const row = screen.getByRole('menuitem', { name: /^任务模式/ });
+    const ringShown = () => row.hasAttribute('data-keyboard-focus');
+    fireEvent.pointerMove(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(false);
+    fireEvent.keyDown(row, { key: 'ArrowRight' });
+    expect(ringShown()).toBe(true);
+    fireEvent.blur(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(true);
+    fireEvent.pointerMove(row);
+    expect(ringShown()).toBe(false);
+  });
   it('does not mark display settings for archived tasks, inbox filters or hidden kinds', () => {
     const dot = (filter: UseSidebarFilterReturn) => {
       const { unmount } = render(<SidebarFilterPopover filter={filter} allKnownProjects={[]} open={false} />);
