@@ -36,7 +36,7 @@ const CHIP_CLASS = cn(
 );
 const CHIP_SELECTED_CLASS = 'font-medium text-[var(--sidebar-item-active-foreground)]';
 const CHIP_IDLE_CLASS = 'text-[var(--sidebar-list-muted)] hover:text-[var(--sidebar-nav-text)]';
-const CHIP_MUTED_CLASS = 'text-[var(--text-tertiary)] opacity-60 hover:opacity-100';
+const CHIP_MUTED_CLASS = 'text-[var(--text-placeholder)] hover:text-[var(--text-tertiary)]';
 
 const CHIP_NAME_CLASS = cn(
   'grid min-w-0',
