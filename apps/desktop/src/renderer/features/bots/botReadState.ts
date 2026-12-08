@@ -88,8 +88,8 @@ export function markBotRead(botId: string, at: number = Date.now()): boolean {
 }
 
 export function acknowledgeGroupFailures(groupId: string, messages: readonly BotGroupMessageView[], failures: readonly BotGroupExecutionFailureView[]): void {
-  const visible = new Set(messages.filter(message => !message.deleted).map(message => message.id));
-  const mark = Object.fromEntries(failures.flatMap(failure => visible.has(failure.sourceMessageId)
+  const shown = new Set(messages.filter(message => !message.deleted).map(message => message.id));
+  const mark = Object.fromEntries(failures.flatMap(failure => shown.has(failure.sourceMessageId)
     && Number.isSafeInteger(failure.updatedAt) && failure.updatedAt! > 0
     ? [[groupFailureReadKey(groupId, failure.executionId, failure.epoch), failure.updatedAt!]] : []));
   if (Object.keys(mark).length) reportToHost({ mark });

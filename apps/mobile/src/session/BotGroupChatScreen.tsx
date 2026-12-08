@@ -655,9 +655,9 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       && (message.authorKind === 'bot' || (message.authorKind === 'user' && message.isSelf === false))
     );
     if (chat.server && chat.markRead) {
-      const failures = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'));
       const messageIds = incoming.map(message => message.id);
-      if (failures.length) void chat.markRead(messageIds, failures.map(message => message.id));
+      const failures = threadRootId ? group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:')) : [];
+      if (failures.length) void chat.markRead(messageIds, failures.map(({ id, createdAt }) => ({ id, createdAt })));
       else void chat.markRead(messageIds);
       return;
     }

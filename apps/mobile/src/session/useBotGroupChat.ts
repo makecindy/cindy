@@ -8,6 +8,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { latestBotGroupMainReadMessage } from '@cindy/maker-shared/botGroupPresentation';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -221,10 +222,13 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       return;
     }
     const seen = new Set(messageIds);
-    const message = state.value.group.messages.filter(message => seen.has(message.id) && !message.threadRootId)
-      .reduce<(typeof state.value.group.messages)[number] | undefined>((last, row) => !last || row.sequence > last.sequence ? row : last, undefined);
-    if (message) await act('read', { messageId: message.id }).catch(() => undefined);
-  }, [state, identity, act]);
+    const { messages, latestFailureAt: failureReadAt } = state.value.group;
+    const latestSeen = latestBotGroupMainReadMessage(messages, row => !row.deleted && seen.has(row.id));
+    const message = latestSeen ?? (!threadRootId && failureReadAt !== undefined
+      ? latestBotGroupMainReadMessage(messages, row => !row.deleted) ?? latestBotGroupMainReadMessage(messages)
+      : undefined);
+    if (message) await act('read', { messageId: message.id, ...(failureReadAt !== undefined ? { failureReadAt } : {}) }).catch(() => undefined);
+  }, [state, identity, act, threadRootId]);
   void presenceVersion;
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
   const hostOffline = network !== 'unavailable'

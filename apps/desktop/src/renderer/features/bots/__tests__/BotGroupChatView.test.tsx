@@ -2556,6 +2556,22 @@ describe('BotGroupChatView', () => {
     }
     afterEach(() => resetBotGroupStoreForTests());
 
+    it('applies a newer restored roster while preserving the loaded history', async () => {
+      const archived = detail({ serverBacked: true, revision: 6, archived: true,
+        messages: [msg({ content: 'Original history' })] });
+      await listGroups([archived]);
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: archived });
+      renderView();
+      await screen.findByText('bots.groupChat.server.settings.archived');
+      window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [
+        { ...archived, revision: 7, archived: false, members: archived.members.slice(0, 1), messages: [], plans: [] },
+      ] }));
+      await act(async () => { refreshBotGroups(); });
+      await screen.findByRole('textbox');
+      expect(screen.getByTestId('bot-group-header-summary').textContent).toBe('bots.groupChat.memberCount:1');
+      expect(screen.getByText('Original history')).toBeTruthy();
+    });
+
     it('shows the listed header at once and a progress indicator only for a slow read', async () => {
       await listGroups([detail({ messages: [] })]);
       const read = deferred<{ ok: true; group: BotGroupDetail }>();
@@ -4801,7 +4817,7 @@ it.each(['End', 'wheel'])('acknowledges short main-group replies on explicit %s 
     });
     expect(scroller.scrollTop).toBe(0);
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
-    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'short-new-reply' } });
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'short-new-reply', failureReadAt: 0 } });
     act(() => { fireEvent.keyDown(scroller, { key: 'End' }); fireEvent.wheel(scroller, { deltaY: 80 }); });
     expect(manage).toHaveBeenCalledTimes(1);
   } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
@@ -4823,27 +4839,61 @@ it('acknowledges a Bot’s plan card at the tail, the same range the unread badg
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 
-it('acknowledges only displayed execution failures without advancing the group message position', async () => {
+it('acknowledges newer room failures even when their sources are outside the current page', async () => {
   resetBotReadStateForTests();
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-  const prompt = msg({ id: 'self-msg', sequence: 1, authorKind: 'user', isSelf: true, content: '@Bot check this', createdAt: 1_000 });
-  const failure = {
-    executionId: 'exec-1', epoch: 1, sourceMessageId: prompt.id, botId: 'bot', botName: 'Bot',
-    code: 'RUNTIME_ERROR' as const, planId: null, updatedAt: 5_000,
-  };
-  const update = vi.fn(async (_request: { mark?: Record<string, number> }) => undefined);
-  Object.assign(window.electronAPI, { localDb: { bots: { readState: { update, get: vi.fn(async () => undefined), onChanged: () => () => {} } } } });
-  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [prompt], executionFailures: [failure,
-    { ...failure, executionId: 'other-exec', sourceMessageId: 'other-thread-message', updatedAt: 6_000 },
-  ] }) });
+  const manage = vi.fn().mockResolvedValue({ ok: true });
+  window.electronAPI.maker.chatServer.manage = manage;
+  const prompt = msg({ id: 'm1', sequence: 1, authorKind: 'user', isSelf: true, content: '@Cindy check', createdAt: 100 });
+  const base = detail({
+    serverBacked: true,
+    serverUnread: { count: 0, mentioned: false },
+    readSequence: '1',
+    teammateActivity: { phase: 'error' },
+    latestFailureAt: 200,
+    executionFailures: [{ executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'mimi', botName: '咪咪', code: 'RUNTIME_ERROR', planId: null, updatedAt: 200 }],
+    messages: [prompt],
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: base });
   const view = renderView();
   try {
-    await screen.findByText('@Bot check this');
+    await screen.findByText('@Cindy check');
+    const scroller = screen.getByTestId('bot-group-timeline');
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => 200 },
+      clientHeight: { configurable: true, get: () => 200 },
+      scrollTop: { configurable: true, get: () => 0, set: () => {} },
+    });
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(update).toHaveBeenCalledWith({ ownerId: 'account-a', mark: { 'thread:failure.g1.exec-1.1': 5_000 } });
-    expect(update.mock.calls.every(([request]) => !request.mark || !Object.hasOwn(request.mark, 'thread:failure.g1.other-exec.1'))).toBe(true);
-    expect(getBotLastReadAt(botGroupReadKey('g1'))).toBeNull();
-  } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', failureReadAt: 200 } });
+
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, latestFailureAt: undefined, teammateActivity: { phase: 'idle' } } });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: {
+        ...base,
+        teammateActivity: { phase: 'error' },
+        latestFailureAt: 500,
+      },
+    });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(2);
+
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, latestFailureAt: 800 } });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(3);
+    expect(manage).toHaveBeenLastCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', failureReadAt: 800 } });
+  } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
 });
 
 describe('Telegram / Slack-grade timeline', () => {

@@ -34,6 +34,7 @@ type Invoke = (deviceId: string, channel: string, args: unknown[]) => Promise<In
 
 interface RuntimeLike {
   phase?: unknown;
+  currentTurnActive?: unknown;
   source?: unknown;
   interactionKind?: unknown;
   startedAtMs?: unknown;
@@ -302,6 +303,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const lastRouteChange = visibleLocalRouteChange(sessionId, candidateRouteChange);
         return {
           phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
+          ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
           source: typeof runtime.source === 'string' ? runtime.source : undefined,
           interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
           startedAtMs: num(runtime.startedAtMs),
@@ -443,6 +445,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
           ...(startedAtMs !== null ? { startedAtMs } : {}),
           ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
+          ...(row.isTurnRunning === true ? { currentTurnActive: true } : {}),
         };
       },
       readError: async (deviceId, sessionId, activity, facts) => {
