@@ -1341,6 +1341,7 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
+        refuseWhileHeld();
         assertLearnRevisionSendAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {

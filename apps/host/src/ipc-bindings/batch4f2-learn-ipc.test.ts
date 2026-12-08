@@ -711,6 +711,45 @@ test('sending to a retired Learn revision restarts a failed close only once', { 
   assert.equal(attempts, 3);
 });
 
+test('profile hold refuses a Learn revision send before restarting close', { timeout: 15_000 }, async t => {
+  const { f, session, finishClose } = await revisionFixture(t);
+  const firstFailed = Promise.withResolvers<void>();
+  const retryStarted = Promise.withResolvers<void>();
+  const retryAllowed = Promise.withResolvers<void>();
+  const retired = Promise.withResolvers<void>();
+  t.after(() => retryAllowed.resolve());
+  let attempts = 0;
+  session.close = async () => {
+    if (++attempts === 1) throw new Error('temporarily unavailable');
+    retryStarted.resolve();
+    await retryAllowed.promise;
+    finishClose();
+  };
+  const dispose = LearnController.prototype.dispose;
+  t.mock.method(LearnController.prototype, 'dispose', function (this: LearnController, options: Parameters<typeof dispose>[0]) {
+    const result = dispose.call(this, options);
+    void result.then(retired.resolve, firstFailed.resolve);
+    return result;
+  });
+  const providerSend = t.mock.method(session, 'send');
+  const queue = revisionQueue(f);
+  t.after(() => queue.dispose());
+  queue.holdForDesktop('Desktop is using the profile');
+  await f.learn.retire();
+  await firstFailed.promise;
+  assert.throws(() => queue.send(session.id, 'Retry during profile hold'), { code: 'PRECONDITION_FAILED' });
+  assert.equal(attempts, 1, 'a refused send must not restart close during profile hold');
+  assert.equal(await queue.releaseDesktopHold(), true);
+  assert.equal(attempts, 1);
+  assert.throws(() => queue.send(session.id, 'Retry after profile hold'), { code: 'PRECONDITION_FAILED' });
+  await retryStarted.promise;
+  assert.equal(attempts, 2, 'sending after release starts one retry');
+  assert.equal(providerSend.mock.callCount(), 0);
+  retryAllowed.resolve();
+  await retired.promise;
+  assert.equal(attempts, 2);
+});
+
 test('only a revision actually waiting to close blocks input; completed and detached sessions do not', { timeout: 15_000 }, async t => {
   const { f, session, closeStarted, closeAllowed } = await revisionFixture(t, true);
   const runtime = f.learn;
