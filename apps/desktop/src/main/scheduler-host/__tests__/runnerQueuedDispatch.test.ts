@@ -1,6 +1,7 @@
 import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
+vi.mock('../../localDb/relocatedTaskWorkdir.js', () => ({ verifyRelocatedTaskWorkdir: async () => false }));
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
 vi.mock('electron-store', () => ({ default: class {
   get(): unknown { return undefined; }

@@ -66,6 +66,7 @@ async function harness(t) {
     getMaker: () => maker,
     hub: { publish: () => {} },
     statDirectory: async () => ({ isDirectory: () => true }),
+    verifyTaskWorkdir: async () => false,
     readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'fixture-model', workingDir: f.project,
       providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
     persistMessage: async (sessionId, input) => { persisted.push({ sessionId, ...input }); },

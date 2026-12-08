@@ -884,6 +884,7 @@ export function createTurnExecutor(deps) {
   const reconcileCreateOptsWithDb = createSessionOptionsReconciler({ log, readSession: readExecutionSession });
   const workingDirectory = createHostWorkingDirectory({
     stat: deps.statDirectory,
+    verifyTaskWorkdir: deps.verifyTaskWorkdir,
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
       await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
     listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],

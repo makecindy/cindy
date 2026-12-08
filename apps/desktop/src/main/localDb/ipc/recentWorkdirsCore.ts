@@ -1,7 +1,7 @@
 import { readRelocationSettingsKeys } from '../../projectRelocationSettings.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
-import { lstat, realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
@@ -87,6 +87,7 @@ export async function upsertRecentWorkdir(
           registrationAlias: lockedSettings?.registrationAlias,
         }, undefined, preSend);
       };
+      if (!lockedSettings) await mkdir(ownerScopedUserDataPath(), { recursive: true, mode: 0o700 });
       const sessionIds = lockedSettings ? await register() : await withCrossProcessLock(
         ownerScopedUserDataPath('project-info-write.lock'), { label: 'project-info', waitMs: 12_000 },
         async status => {

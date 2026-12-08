@@ -176,6 +176,7 @@ function createHarness(overrides = {}) {
   const queue = createInputQueue({
     getMaker: () => maker,
     statDirectory: async () => ({ isDirectory: () => true }),
+    verifyTaskWorkdir: async () => false,
     readSession: async (sessionId) => ({
       id: sessionId,
       status: 'active',

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   backfillSessionMeta: vi.fn(),
 }));
 
+vi.mock('../../localDb/relocatedTaskWorkdir.js', () => ({ verifyRelocatedTaskWorkdir: async () => false }));
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: mocks.createMessage,
 }));

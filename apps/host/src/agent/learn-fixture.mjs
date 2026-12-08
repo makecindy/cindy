@@ -77,7 +77,7 @@ export async function learnFixture(t, { publish = true } = {}) {
   const sessions = new Map();
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcp.close());
-  const graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null,
+  const graph = createHostAgentGraph({ verifyTaskWorkdir: async () => false, userDataDir: profile, harnessRoot, gateway: null,
     getManagedSkills: () => catalog.listCindyManagedSkills(),
     binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
     mcpRuntime: mcp, mcpProviders: [],

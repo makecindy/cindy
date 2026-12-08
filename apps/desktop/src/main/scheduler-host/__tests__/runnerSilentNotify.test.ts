@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   ownerCurrent: vi.fn(() => true),
 }));
 
+vi.mock('../../localDb/relocatedTaskWorkdir.js', () => ({ verifyRelocatedTaskWorkdir: async () => false }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: 'original-owner' }),
   isDataOwnerBroadcastScopeCurrent: mocks.ownerCurrent,

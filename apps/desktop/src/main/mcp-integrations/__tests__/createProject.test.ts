@@ -53,6 +53,7 @@ vi.mock('electron', () => ({
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean }) => window.trusted,
 }));
+vi.mock('../../projectRelocationSettings.js', () => ({ readRelocationSettingsKeys: () => [] }));
 vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({ ...h.owner }),
   isAppSessionBoundaryPending: () => h.boundary,

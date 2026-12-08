@@ -218,7 +218,7 @@ test('the Maker the Host assembles releases the lease on a dead start failure, a
   configureAppDataDir(f.appData);
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcp.close());
-  const graph = createHostAgentGraph({
+  const graph = createHostAgentGraph({ verifyTaskWorkdir: async () => false,
     userDataDir: f.profile,
     harnessRoot: fixtureHarnessRoot(f.profile),
     gateway: null,

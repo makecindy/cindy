@@ -114,6 +114,7 @@ import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
 import type { createHostDeviceLink } from '../device-link.js';
 
 export interface HostAgentGraphOptions {
+  verifyTaskWorkdir?: typeof verifyRelocatedTaskWorkdir;
   userDataDir: string;
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
@@ -523,18 +524,19 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'>,
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'verifyTaskWorkdir'>,
 ) {
+  const verifyTaskWorkdir = options.verifyTaskWorkdir ?? verifyRelocatedTaskWorkdir;
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: async session => {
       if (checkSshDispatch(session.id, session)) return;
-      await verifyRelocatedTaskWorkdir(session.id, session.workDir);
+      await verifyTaskWorkdir(session.id, session.workDir);
       await applyProjectDirectoriesForTurn(session);
     },
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
       const ssh = checkSshDispatch(id, opts);
-      if (!ssh) await verifyRelocatedTaskWorkdir(id, opts.workingDir);
+      if (!ssh) await verifyTaskWorkdir(id, opts.workingDir);
       if (row) assertHostTaskExecutionSupported(ssh && row.remoteHostId === ssh.remoteHostId
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);

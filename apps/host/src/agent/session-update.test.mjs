@@ -7,7 +7,7 @@ import {
   unwrapSessionDeletionInvoke,
 } from '@cindy/device-link';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import util from 'node:util';
@@ -67,7 +67,7 @@ async function fixture(t, opts = {}) {
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
   t.after(() => { if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile; });
-  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-session-update-'));
+  const root = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'cindy-host-session-update-'));
   const profile = path.join(root, 'profile');
   mkdirSync(profile, { recursive: true });
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-session-update' });

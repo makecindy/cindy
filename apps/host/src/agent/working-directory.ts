@@ -23,6 +23,7 @@ type Stat = Parameters<typeof createWorkingDirectoryPreflight>[0]['statWorkingDi
 
 export function createHostWorkingDirectory(deps: {
   stat?: Stat;
+  verifyTaskWorkdir?: typeof verifyRelocatedTaskWorkdir;
   readBoundWorkingDir(sessionId: string): Promise<readonly (string | null)[]>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
   log: Pick<Logger, 'debug' | 'info' | 'warn'>;
@@ -36,7 +37,7 @@ export function createHostWorkingDirectory(deps: {
       && canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedPath(), dir),
   }), allocateDialogueRecoveryWorkspace, workdirLog);
   const checkWorkDirExists = createWorkingDirectoryPreflight(explicitPorts<Parameters<typeof createWorkingDirectoryPreflight>[0]>({
-  verifyRelocatedTaskWorkdir,
+    verifyRelocatedTaskWorkdir: deps.verifyTaskWorkdir ?? verifyRelocatedTaskWorkdir,
     workingDirectoryRecovery: recovery,
     statWorkingDirectory: stat,
     readBoundWorkingDir: deps.readBoundWorkingDir,

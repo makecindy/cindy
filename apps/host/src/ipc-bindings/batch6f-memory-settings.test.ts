@@ -529,7 +529,7 @@ test('a normal local task uses the Host setting even when its window mirror was 
   assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
   const hooks = createHostMakerLifecycleHooks(
     { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
-    { makerMemory: f.manager, readSessionForRun: undefined },
+    { makerMemory: f.manager, readSessionForRun: undefined, verifyTaskWorkdir: async () => false },
   );
   for (const [flags, expected] of [
     [{ makerMemoryEnabled: false }, true],
@@ -549,7 +549,7 @@ test('the reopened queue sees both standalone Maker Memory changes before releas
   assert.equal(f.manager.isEnabled(), true);
   const hooks = createHostMakerLifecycleHooks(
     { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
-    { makerMemory: f.manager, readSessionForRun: undefined },
+    { makerMemory: f.manager, readSessionForRun: undefined, verifyTaskWorkdir: async () => false },
   );
   let projectionAtReopen: boolean | undefined;
   const queue = createInputQueue({

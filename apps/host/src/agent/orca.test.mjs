@@ -35,7 +35,7 @@ import {
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import {
   agentInputQueueSnapshots, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers,
-  scheduleRuns, schedules, scheduleSessionLatestRuns, sessions,
+  scheduleRuns, schedules, scheduleSessionLatestRuns, sessions, recentWorkdirs, relocatedTaskWorkdirs,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { getModelGroupStartBridge, registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.ts';
@@ -168,7 +168,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const sql = new Database(path.join(profile, 'orca.sqlite'));
   sql.pragma('journal_mode = WAL');
   sql.pragma('synchronous = NORMAL');
-  for (const table of [sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens,
+  for (const table of [sessions, messages, recentWorkdirs, relocatedTaskWorkdirs, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens,
     agentInputQueueSnapshots, botSessionLinks, botProfiles, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
     const name = getTableName(table);
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);

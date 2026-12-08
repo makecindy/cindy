@@ -7,6 +7,7 @@ vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() }, BrowserWindow:
 vi.mock('../../localDb/ipc/projectAliases.js', () => ({ listProjectAliases: async () => [], upsertProjectAlias: async () => {} }));
 vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({ normalizeRecentWorkdirPath: (p: string) => p, upsertRecentWorkdir: async () => true }));
 vi.mock('../../sidebarSettingsStore.js', () => ({ restoreLocalProjectVisibility: async () => {} }));
+vi.mock('../../projectRelocationSettings.js', () => ({ readRelocationSettingsKeys: () => [] }));
 vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: () => ({}) }));
 vi.mock('../../worktree/WorktreeManager.js', async () => ({ detectCwd: (await import('../../worktree/detectCwd.js')).detectCwd }));
 vi.mock('@cindy/maker-core', async () => {

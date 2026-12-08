@@ -27,7 +27,7 @@ import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../../desktop/
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { messages, sessions } from '../../desktop/src/main/localDb/schema.ts';
+import { messages, sessions, recentWorkdirs, relocatedTaskWorkdirs } from '../../desktop/src/main/localDb/schema.ts';
 import { listSideChats } from '../../desktop/src/main/maker-orchestration/side-chat-list.ts';
 import { lifoCleanup } from './test-support/cleanup.mjs';
 import { createFakeMaker } from './test-support/input-queue-maker.mjs';
@@ -749,7 +749,7 @@ async function taskProjectionFixture(t, { persistMessage = async () => {}, proje
   });
   const sqlite = new Database(':memory:');
   t.after(() => sqlite.close());
-  for (const table of [sessions, messages]) {
+  for (const table of [sessions, messages, recentWorkdirs, relocatedTaskWorkdirs]) {
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`);
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
   }
