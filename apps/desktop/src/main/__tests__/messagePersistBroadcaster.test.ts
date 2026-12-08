@@ -966,6 +966,9 @@ describe('update_plan tool_use persistence', () => {
     expect(persistAcpPlanTerminal(SESSION, { type, data })).toBe(false);
     expect(persistAcpPlanTerminal(SESSION, event)).toBe(true);
     expect(persistAcpPlanTerminal(SESSION, event)).toBe(false);
+    resetTurnPersistState(SESSION);
+    const late = { ...tool, input: { plan: [] } };
+    expect(onToolUseEvent(SESSION, late, null, 'turn', undefined, undefined, true)).toBeUndefined();
     await flushWrites();
     expect(createMessage).toHaveBeenCalledTimes(1);
     expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, { turnId: 'owned', plan });
@@ -973,6 +976,12 @@ describe('update_plan tool_use persistence', () => {
     expect(updateMessageContent).toHaveBeenLastCalledWith(SESSION, first, expect.objectContaining({
       input: { plan }, ...(state === 'sealed' ? { terminalPlanSnapshot: true } : { turnCompleted: false }),
     }));
+    const next = { ...late, toolUseId: 'plan:next' };
+    expect(onToolUseEvent(SESSION, next, null, 'turn', undefined, undefined, true)).toBeTruthy();
+    expect(onToolUseEvent(SESSION, late, null, 'turn', undefined, undefined, true)).toBeUndefined();
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(2);
+    expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, { turnId: 'next', plan: [] });
   });
 
   it('persists native Codex plan state without relying on the session agent cache', async () => {

@@ -874,6 +874,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const knownToolUseIdsBySession = new Map<string, Set<string>>();
   const toolUseCreatedAtBySession = new Map<string, Map<string, number>>();
+  const settledAcpPlanKeysBySession = new Map<string, Set<string>>();
   const codexPlanRowByTurnToolUseId = new Map<
     string,
     Map<string, { persistId: string; input: unknown }>
@@ -1360,6 +1361,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const toolName = typeof data.toolName === 'string' ? data.toolName : '';
     const isSnapshot = data.runtimeActivity === 'snapshot';
+    const acpPlan = acpTool && isSnapshot && toolName === 'update_plan' && toolUseId.startsWith('plan:');
+    if (acpPlan && settledAcpPlanKeysBySession.get(sessionId)?.has(toolUseId)) return undefined;
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
     const content = {
@@ -1389,7 +1392,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return persistId;
     }
 
-    const acpPlan = acpTool && isSnapshot && toolName === 'update_plan' && toolUseId.startsWith('plan:');
     if (scope === 'turn' && (acpPlan || getSessionDbAgentKind(sessionId) === 'codex')) {
       const planUpdate = parseCodexPlanUpdate(data);
       const currentTurnAttemptToken = _turnAttemptTokenBySession.get(sessionId);
@@ -1527,6 +1529,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       writeCodexPlanTerminal(sessionId, { turnId: terminal.turnId, plan: null, state: completed ? 'sealed' : 'interrupted' }),
     );
     const persisted = persistPlanTerminalRow(sessionId, terminal.turnId, completed);
+    const settledKeys = settledAcpPlanKeysBySession.get(sessionId) ?? new Set<string>();
+    settledKeys.add(key);
+    settledAcpPlanKeysBySession.set(sessionId, settledKeys);
     rows.delete(key);
     return persisted;
   }
@@ -3086,6 +3091,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function clearCodexPlanRowsForSession(sessionId: string): void {
+    settledAcpPlanKeysBySession.delete(sessionId);
     codexPlanRowByTurnToolUseId.delete(sessionId);
   }
 
