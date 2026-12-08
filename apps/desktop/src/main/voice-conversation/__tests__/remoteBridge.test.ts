@@ -1433,6 +1433,11 @@ describe('RemoteVoiceCallBridge', () => {
       inputGeneration: 0,
       event: { type: 'realtime-idle-ended' },
     });
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-native-filter',
+      inputGeneration: 0,
+      event: { type: 'realtime-reconnect-audio-lost' },
+    });
     expect(pushed).toEqual([]);
 
     bridge.handleServiceEvent('remote:mobile-1', {

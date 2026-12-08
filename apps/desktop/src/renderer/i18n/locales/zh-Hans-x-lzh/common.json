@@ -15168,7 +15168,8 @@
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
         "proOptionHint": "通常约每分钟 {{price}} · 上阶，听辨解意尤精、按实耗计费",
         "byokHint": "亦许自备 OpenAI、阿里云百炼、智谱 GLM 及诸兼容驿站之密钥。",
-        "manageByok": "自备密钥"
+        "manageByok": "自备密钥",
+        "repeatAfterReconnect": "连接已复，方才所言未尽录，烦再言之。"
       },
       "openConversation": "启言谈",
       "dragFloatingBar": "曳以移位，再击复原",

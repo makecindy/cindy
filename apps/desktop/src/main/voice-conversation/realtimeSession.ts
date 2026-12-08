@@ -37,7 +37,10 @@ import {
   providerRetryAfterAt,
 } from '../../shared/providerErrors.js';
 import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
   DEFAULT_OPENAI_REALTIME_SPEED,
+  isQwenRealtimeModel,
   type GeminiLiveThinkingLevel,
   type RealtimeVoiceSelection,
   type RealtimeVoiceGuide,
@@ -45,6 +48,19 @@ import {
   type RealtimePlaybackPosition,
 } from '../../shared/realtimeVoice.js';
 import type { VoiceConversationEvent } from '../../shared/voiceConversation.js';
+import {
+  OPENING_GREETING_CACHE_MAX_BYTES,
+  OPENING_GREETING_CACHE_MIN_BYTES,
+  clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
+  getCachedOpeningGreetingAudio,
+  openingGreetingGuideSignature,
+  storeCachedOpeningGreetingAudio,
+} from './openingGreetingCache.js';
+export {
+  clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
+} from './openingGreetingCache.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 
 type Event = VoiceConversationEvent['event'];
@@ -98,39 +114,95 @@ const MAX_SYNC_ROLLING_MESSAGES = 4;
 const MAX_BUFFER = 8 * 1024 * 1024;
 const LONG_TASK_RESULT_CHARS = 600;
 const MUTE_CLOSE_SILENCE_BYTES = 44_800;
-const OPENING_GREETING_CACHE_MAX_ENTRIES = 8;
-const OPENING_GREETING_CACHE_MIN_BYTES = 4_800;
-const OPENING_GREETING_CACHE_MAX_BYTES = 512 * 1024;
 const OPENING_GREETING_CHUNK_BYTES = 4_800;
+const RECENT_SERVER_EVENTS_LIMIT = 16;
+const PRE_ROLL_AUDIO_MAX_BYTES = 32_000;
+export const RECONNECT_AUDIO_MAX_BYTES = 384_000;
+const SPEECH_ENERGY_RMS_THRESHOLD = 250;
+const STREAMING_DELTA_SERVER_EVENTS = new Set([
+  'response.audio.delta',
+  'response.output_audio.delta',
+  'response.audio_transcript.delta',
+  'response.output_audio_transcript.delta',
+  'response.text.delta',
+  'response.function_call_arguments.delta',
+  'gemini.serverContent.modelTurn',
+  'gemini.serverContent.outputTranscription',
+  'gemini.serverContent.inputTranscription',
+]);
 
-const openingGreetingAudioCache = new Map<string, Buffer>();
+export type BufferedAudioChunk = {
+  pcm: ArrayBuffer;
+  trace?: AudioTrace;
+};
 
-export function clearOpeningGreetingAudioCache(): void {
-  openingGreetingAudioCache.clear();
+export type ReconnectAudioBuffer = {
+  chunks: BufferedAudioChunk[];
+  bytes: number;
+  hasSpeech: boolean;
+  overflowed: boolean;
+};
+
+export function createReconnectAudioBuffer(): ReconnectAudioBuffer {
+  return { chunks: [], bytes: 0, hasSpeech: false, overflowed: false };
 }
 
-function getCachedOpeningGreetingAudio(key: string): Buffer | undefined {
-  const hit = openingGreetingAudioCache.get(key);
-  if (!hit) return undefined;
-  openingGreetingAudioCache.delete(key);
-  openingGreetingAudioCache.set(key, hit);
-  return hit;
+export function hasSpeechEnergy(pcm: ArrayBuffer): boolean {
+  const sampleCount = Math.floor(pcm.byteLength / 2);
+  if (sampleCount <= 0) return false;
+  const view = new DataView(pcm);
+  let sumSquares = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const sample = view.getInt16(i * 2, true);
+    sumSquares += sample * sample;
+  }
+  return Math.sqrt(sumSquares / sampleCount) >= SPEECH_ENERGY_RMS_THRESHOLD;
 }
 
-function storeCachedOpeningGreetingAudio(key: string, pcm: Buffer): void {
-  if (
-    pcm.byteLength < OPENING_GREETING_CACHE_MIN_BYTES ||
-    pcm.byteLength > OPENING_GREETING_CACHE_MAX_BYTES
-  ) {
+export function appendPreRollAudioChunk(
+  buffer: ReconnectAudioBuffer,
+  pcm: ArrayBuffer,
+  trace?: AudioTrace,
+): void {
+  if (pcm.byteLength <= 0) return;
+  if (pcm.byteLength > PRE_ROLL_AUDIO_MAX_BYTES) {
+    const trimmed = pcm.slice(pcm.byteLength - PRE_ROLL_AUDIO_MAX_BYTES);
+    buffer.chunks = [{ pcm: trimmed, trace }];
+    buffer.bytes = trimmed.byteLength;
+    buffer.hasSpeech = hasSpeechEnergy(trimmed);
+    buffer.overflowed = false;
     return;
   }
-  openingGreetingAudioCache.delete(key);
-  openingGreetingAudioCache.set(key, pcm);
-  while (openingGreetingAudioCache.size > OPENING_GREETING_CACHE_MAX_ENTRIES) {
-    const oldestKey = openingGreetingAudioCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    openingGreetingAudioCache.delete(oldestKey);
+  buffer.chunks.push({ pcm: pcm.slice(0), trace });
+  buffer.bytes += pcm.byteLength;
+  while (buffer.bytes > PRE_ROLL_AUDIO_MAX_BYTES && buffer.chunks.length > 1) {
+    const evicted = buffer.chunks.shift();
+    if (evicted) buffer.bytes -= evicted.pcm.byteLength;
   }
+  buffer.hasSpeech = buffer.chunks.some((chunk) => hasSpeechEnergy(chunk.pcm));
+  buffer.overflowed = false;
+}
+
+export function appendReconnectAudioChunk(
+  buffer: ReconnectAudioBuffer,
+  pcm: ArrayBuffer,
+  trace?: AudioTrace,
+): void {
+  if (pcm.byteLength <= 0 || buffer.overflowed) return;
+  const speech = hasSpeechEnergy(pcm);
+  if (!buffer.hasSpeech && !speech) {
+    appendPreRollAudioChunk(buffer, pcm, trace);
+    return;
+  }
+  buffer.hasSpeech = true;
+  if (buffer.bytes + pcm.byteLength > RECONNECT_AUDIO_MAX_BYTES) {
+    buffer.overflowed = true;
+    buffer.chunks = [];
+    buffer.bytes = 0;
+    return;
+  }
+  buffer.chunks.push({ pcm: pcm.slice(0), trace });
+  buffer.bytes += pcm.byteLength;
 }
 
 const MAX_COALESCED_RESULT_CHARS = 24_000;
@@ -268,6 +340,14 @@ const NON_RECOVERABLE_ERROR_CODES = new Set([
   'forbidden',
   ...QUOTA_ERROR_CODES,
 ]);
+const DIAL_RATE_LIMIT_TOKENS = new Set([
+  '429',
+  'rate_limit_error',
+  'rate_limit_exceeded',
+  'throttling.ratequota',
+  'too_many_requests',
+]);
+const ALLOCATED_QUOTA_EXCEEDED = /^allocated quota exceeded[.!]?$/i;
 const NON_RECOVERABLE_REASONS = new Set([
   'connection_changed',
   'call_ended',
@@ -304,6 +384,7 @@ export type RealtimeDisconnectInfo = {
   reason: string;
   recoverable: boolean;
   wasReady: boolean;
+  dialRateLimited?: true;
   uptimeMs: number;
   stage?: 'websocket_handshake' | 'session_setup' | 'active';
   httpStatus?: number;
@@ -314,6 +395,7 @@ export type RealtimeDisconnectInfo = {
   quotaExceeded?: boolean;
   shouldRetry?: boolean;
   retryAfterMs?: number;
+  recentServerEvents?: string[];
 };
 
 class RealtimeSessionError extends Error {
@@ -389,6 +471,21 @@ function classifyCloseReason(rawReason: string): {
   }
   if (/^idle timeout$/i.test(trimmed)) {
     return { closeReasonToken: 'idle_timeout', quotaExceeded: false };
+  }
+  if (/^response[_ ]idle[_ ]timeout$/i.test(trimmed)) {
+    return { closeReasonToken: 'response_idle_timeout', quotaExceeded: false };
+  }
+  if (/^(?:rate[_ ]limit[_ ](?:exceeded|error)|too[_ ]many[_ ]requests)$/i.test(trimmed)) {
+    return { closeReasonToken: 'rate_limit_exceeded', quotaExceeded: false };
+  }
+  if (/^(?:going[_ ]away|server[_ ](?:restarting|shutdown)|service[_ ]restart|(?:pod[_ ])?draining)$/i.test(trimmed)) {
+    return { closeReasonToken: 'going_away', quotaExceeded: false };
+  }
+  if (/^(?:upstream[_ ](?:closed|error|disconnect(?:ed)?)|backend[_ ]error)$/i.test(trimmed)) {
+    return { closeReasonToken: 'upstream_closed', quotaExceeded: false };
+  }
+  if (/^(?:missing[_ ]usage|invalid[_ ]usage|usage[_ ]error|billing[_ ]error)$/i.test(trimmed)) {
+    return { closeReasonToken: 'missing_usage', quotaExceeded: false };
   }
   return { quotaExceeded: false };
 }
@@ -590,8 +687,13 @@ export class RealtimeVoiceSession {
   private serverModel?: string;
   private appliedSpeed?: number;
   private appliedVoice?: string;
+  private appliedGuideSignature = '';
   private toolsSupported = true;
   private connectionOrigin = '';
+  private readonly recentServerEvents: Array<{ type: string; count: number }> = [];
+  private preRollAudio: ReconnectAudioBuffer = createReconnectAudioBuffer();
+  private pendingUserAudio: ReconnectAudioBuffer | null = null;
+  private disconnectedPendingAudio: ReconnectAudioBuffer | null = null;
   private pendingGreetingCapture: {
     key: string;
     responseId: string | null;
@@ -604,6 +706,7 @@ export class RealtimeVoiceSession {
   constructor(
     private readonly deps: {
       callId?: string;
+      initialDial?: boolean;
       selection: RealtimeVoiceSelection;
       connection(): RealtimeConnection;
       loadGuide?(force: boolean): Promise<RealtimeVoiceGuide | undefined>;
@@ -680,6 +783,56 @@ export class RealtimeVoiceSession {
     return output.done && output.bytes === 0 && this.now() >= output.playbackEndMs;
   }
 
+  private isQwenGatewayInitialSetup(): boolean {
+    if (!this.deps.initialDial || this.ready || this.routeDiagnostics?.credentialSource !== 'gateway')
+      return false;
+    const model = this.deps.selection.modelId;
+    return this.adapter.gatewayNative === true || (
+      this.adapter.protocol === 'openai-realtime' &&
+      (isQwenRealtimeModel(model) || model === CINDY_REALTIME_MODEL_ID ||
+        model === CINDY_REALTIME_PRO_MODEL_ID)
+    );
+  }
+
+  private recordRecentServerEvent(rawType: unknown): void {
+    const type = safeDiagToken(rawType);
+    if (!type) return;
+    if (STREAMING_DELTA_SERVER_EVENTS.has(type)) {
+      for (let i = this.recentServerEvents.length - 1; i >= 0; i -= 1) {
+        const entry = this.recentServerEvents[i]!;
+        if (entry.type === type) {
+          entry.count += 1;
+          return;
+        }
+        if (!STREAMING_DELTA_SERVER_EVENTS.has(entry.type)) {
+          break;
+        }
+      }
+    } else {
+      const tail = this.recentServerEvents.at(-1);
+      if (tail && tail.type === type) {
+        tail.count += 1;
+        return;
+      }
+    }
+    this.recentServerEvents.push({ type, count: 1 });
+    if (this.recentServerEvents.length > RECENT_SERVER_EVENTS_LIMIT) {
+      this.recentServerEvents.shift();
+    }
+  }
+
+  private snapshotRecentServerEvents(): string[] {
+    return this.recentServerEvents.map((entry) =>
+      entry.count > 1 ? `${entry.type}x${entry.count}` : entry.type,
+    );
+  }
+
+  takePendingUserAudio(): ReconnectAudioBuffer | null {
+    const pending = this.disconnectedPendingAudio;
+    this.disconnectedPendingAudio = null;
+    return pending;
+  }
+
   async start(): Promise<void> {
     const connectStartedAt = this.now();
     this.startedAt = connectStartedAt;
@@ -745,6 +898,7 @@ export class RealtimeVoiceSession {
       lastStartEventId = loadGuide ? crypto.randomUUID() : undefined;
       this.appliedVoice = output.voice ?? '';
       this.appliedSpeed = speed;
+      this.appliedGuideSignature = openingGreetingGuideSignature(guide);
       this.toolsSupported = guide?.tools.supported !== false;
       this.send(
         { ...this.adapter.start({
@@ -842,7 +996,13 @@ export class RealtimeVoiceSession {
           : typeof reasonBuffer === 'string'
             ? reasonBuffer
             : '';
-        const classified = classifyCloseReason(rawReason);
+        const classified =
+          this.isQwenGatewayInitialSetup() &&
+          this.adapter.gatewayNative &&
+          code === 1007 &&
+          ALLOCATED_QUOTA_EXCEEDED.test(rawReason.trim())
+            ? { closeReasonToken: 'allocated_quota_exceeded', quotaExceeded: false }
+            : classifyCloseReason(rawReason);
         this.fail(
           this.adapter.isDashScope && rawReason === 'response_idle_timeout'
             ? 'native_idle_timeout'
@@ -864,7 +1024,10 @@ export class RealtimeVoiceSession {
         if (this.stopped) return;
         try {
           this.deps.assertCurrent();
-          const events = this.adapter.decodeEvents(raw.toString());
+          const { events, rawTypes } = this.adapter.decodeIncoming(raw.toString());
+          for (const rawType of rawTypes) {
+            this.recordRecentServerEvent(rawType);
+          }
           this.dispatchingEvents = true;
           try {
             for (const event of events) {
@@ -887,6 +1050,27 @@ export class RealtimeVoiceSession {
                   sendSessionStart();
                 }).catch(() => this.fail('realtime_guide_outdated'));
                 continue;
+              }
+              if (event.type === 'error' && this.isQwenGatewayInitialSetup()) {
+                const { code, type, message } = event.error ?? {};
+                const errorCode = safeDiagToken(code);
+                const errorType = safeDiagToken(type);
+                const normalizedCode = errorCode?.toLowerCase() ?? '';
+                const normalizedType = errorType?.toLowerCase() ?? '';
+                if (
+                  !NON_RECOVERABLE_ERROR_CODES.has(normalizedCode) &&
+                  (!NON_RECOVERABLE_ERROR_TYPES.has(normalizedType) ||
+                    normalizedType === 'invalid_request_error') &&
+                  !isRealtimeQuotaErrorPayload(message, code, type) &&
+                  (DIAL_RATE_LIMIT_TOKENS.has(normalizedCode) ||
+                    DIAL_RATE_LIMIT_TOKENS.has(normalizedType) ||
+                    (typeof message === 'string' &&
+                      (ALLOCATED_QUOTA_EXCEEDED.test(message.trim()) ||
+                        /^rate limit exceeded(?:[.!]|, please retry[.!]?)?$/i.test(message.trim()))))
+                ) {
+                  this.fail('dial_rate_limit', { errorCode, errorType });
+                  break;
+                }
               }
               if (event.type === 'session.updated' && !this.ready) {
                 this.adapter.checkCallAcknowledgement(event);
@@ -993,6 +1177,13 @@ export class RealtimeVoiceSession {
   }
   audio(pcm: ArrayBuffer, trace?: AudioTrace): void {
     if (this.stopped || !this.ready || this.muted) return;
+    if (!this.question) {
+      if (this.pendingUserAudio && this.speakingInput !== null) {
+        appendReconnectAudioChunk(this.pendingUserAudio, pcm, trace);
+      } else if (!this.awaitingServerUserResponse && !this.queuedReply) {
+        appendPreRollAudioChunk(this.preRollAudio, pcm, trace);
+      }
+    }
     try {
       this.deps.assertCurrent();
       if (this.gate) this.gate.push(pcm, trace);
@@ -1017,6 +1208,8 @@ export class RealtimeVoiceSession {
     this.muted = muted;
     this.gate?.abort();
     if (muted) {
+      this.preRollAudio = createReconnectAudioBuffer();
+      this.pendingUserAudio = null;
       this.acceptAudioAfterMs = this.inputAudioMs;
       if (this.speakingInput) {
         const input = this.inputs.get(this.speakingInput);
@@ -1035,6 +1228,10 @@ export class RealtimeVoiceSession {
   }
   setQuestion(pending: boolean): void {
     this.question = pending;
+    if (pending) {
+      this.preRollAudio = createReconnectAudioBuffer();
+      this.pendingUserAudio = null;
+    }
     if (pending && this.speakingInput) {
       const input = this.inputs.get(this.speakingInput);
       if (input) input.suppressed = true;
@@ -1130,7 +1327,17 @@ export class RealtimeVoiceSession {
         suppressed,
         question: this.question && !stale,
       });
-      if (!suppressed) this.deps.beginTurn(id, 'user');
+      if (!suppressed) {
+        this.deps.beginTurn(id, 'user');
+        const seeded = this.preRollAudio;
+        this.preRollAudio = createReconnectAudioBuffer();
+        this.pendingUserAudio = {
+          chunks: seeded.chunks,
+          bytes: seeded.bytes,
+          hasSpeech: true,
+          overflowed: seeded.overflowed,
+        };
+      }
       if (this.adapter.untaggedToolResults && this.latestInput !== id) this.latestInput = null;
       this.speakingInput = id;
       this.toolChainDepth = 0;
@@ -1159,7 +1366,17 @@ export class RealtimeVoiceSession {
         if (this.inputs.size >= 2_000) throw new Error('call_limit');
         const suppressed = this.question || this.muted;
         this.inputs.set(id, { suppressed, question: this.question });
-        if (!suppressed) this.deps.beginTurn(id, 'user');
+        if (!suppressed) {
+          this.deps.beginTurn(id, 'user');
+          const seeded = this.preRollAudio;
+          this.preRollAudio = createReconnectAudioBuffer();
+          this.pendingUserAudio = {
+            chunks: seeded.chunks,
+            bytes: seeded.bytes,
+            hasSpeech: true,
+            overflowed: seeded.overflowed,
+          };
+        }
       }
       const input = this.inputs.get(id)!;
       if (input.committed) return;
@@ -1190,6 +1407,7 @@ export class RealtimeVoiceSession {
         });
         input.text = '';
         input.suppressed = true;
+        this.pendingUserAudio = null;
         this.send({ type: 'conversation.item.delete', item_id: id });
         if (!this.muted)
           this.deps.emit({
@@ -1239,6 +1457,10 @@ export class RealtimeVoiceSession {
       this.responseKinds.set(this.response!, responseKind);
       if (responseKind === 'user' || responseKind === 'tool-read') {
         this.disabledTurnToolRefusals = 0;
+      }
+      if (responseKind === 'user') {
+        this.preRollAudio = createReconnectAudioBuffer();
+        this.pendingUserAudio = null;
       }
       if (
         responseKind === 'greeting' &&
@@ -2101,6 +2323,8 @@ export class RealtimeVoiceSession {
     }
     if (this.inputs.size >= 2_000) throw new Error('call_limit');
     this.clearServerUserResponseWait();
+    this.preRollAudio = createReconnectAudioBuffer();
+    this.pendingUserAudio = null;
     this.playbackBusyUntilMs = 0;
     this.activePlaybackKind = null;
     this.flushPendingChatSync();
@@ -2256,6 +2480,7 @@ export class RealtimeVoiceSession {
       this.serverUserResponseTimer = undefined;
       if (!this.awaitingServerUserResponse) return;
       this.awaitingServerUserResponse = false;
+      this.pendingUserAudio = null;
       this.continueResponse();
     }, SERVER_USER_RESPONSE_GRACE_MS);
   }
@@ -2323,6 +2548,7 @@ export class RealtimeVoiceSession {
       this.serverModel ?? '',
       this.appliedVoice ?? this.deps.selection.voice,
       this.appliedSpeed ?? '',
+      this.appliedGuideSignature,
       text,
     ].join('\0');
     const cachedPcm = getCachedOpeningGreetingAudio(cacheKey);
@@ -2632,13 +2858,27 @@ export class RealtimeVoiceSession {
         ? 'session_setup'
         : 'websocket_handshake';
     const uptimeMs = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
+    const recoverable =
+      reason !== 'realtime_guide_outdated' &&
+      reason !== 'native_idle_timeout' &&
+      reason !== 'native_server_error' &&
+      isRecoverableDisconnect(
+        reason,
+        reason === 'dial_rate_limit' ? { ...details, errorType: undefined } : details,
+      );
+    const dialRateLimited =
+      recoverable &&
+      this.isQwenGatewayInitialSetup() &&
+      (reason === 'dial_rate_limit' ||
+        details?.httpStatus === 429 ||
+        (details?.closeCode === 1011 &&
+          (this.adapter.gatewayNative || details.closeReasonToken === 'websocket_passthrough_error')) ||
+        (details?.closeCode === 1007 && details.closeReasonToken === 'allocated_quota_exceeded'));
+    const recentServerEvents = this.snapshotRecentServerEvents();
     const info: RealtimeDisconnectInfo = {
       reason,
-      recoverable:
-        reason !== 'realtime_guide_outdated' &&
-        reason !== 'native_idle_timeout' &&
-        reason !== 'native_server_error' &&
-        isRecoverableDisconnect(reason, details),
+      recoverable,
+      ...(dialRateLimited ? { dialRateLimited: true } : {}),
       wasReady,
       uptimeMs,
       stage,
@@ -2650,8 +2890,16 @@ export class RealtimeVoiceSession {
       ...(details?.quotaExceeded ? { quotaExceeded: true } : {}),
       ...(details?.shouldRetry !== undefined ? { shouldRetry: details.shouldRetry } : {}),
       ...(details?.retryAfterMs !== undefined ? { retryAfterMs: details.retryAfterMs } : {}),
+      ...(recentServerEvents.length ? { recentServerEvents } : {}),
     };
     this.lastDisconnect = info;
+    if (wasReady && recoverable && !this.muted && !this.question) {
+      if (this.pendingUserAudio) {
+        this.disconnectedPendingAudio = this.pendingUserAudio;
+      } else if (this.preRollAudio.hasSpeech && !this.response && !this.awaitingResponse) {
+        this.disconnectedPendingAudio = this.preRollAudio;
+      }
+    }
     if (this.adapter?.isDashScope) {
       for (const [id, output] of this.outputs) {
         if (!output.discarded && !this.hasFinishedPlayback(output)) {
@@ -2673,6 +2921,7 @@ export class RealtimeVoiceSession {
       protocol: this.adapter.protocol,
     });
     const handled = wasReady && info.recoverable && this.deps.onDisconnect?.(info) === true;
+    this.disconnectedPendingAudio = null;
     if (!handled && reason !== 'realtime_guide_reconnect') {
       const errorText =
         reason === 'realtime_guide_outdated'
@@ -2737,6 +2986,9 @@ export class RealtimeVoiceSession {
     this.pendingGeminiGreetingText = null;
     this.pendingGreetingCapture = null;
     this.supersedePendingProgress = false;
+    this.recentServerEvents.length = 0;
+    this.preRollAudio = createReconnectAudioBuffer();
+    this.pendingUserAudio = null;
     this.totalBuffered = 0;
 
     const socket = this.socket;

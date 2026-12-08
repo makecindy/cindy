@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { EventEmitter, once } from 'node:events';
@@ -6,6 +9,7 @@ import { VoiceCallContext } from '@cindy/maker-core';
 import {
   RealtimeVoiceSession,
   clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
   isPromptEchoTranscript,
   readRealtimeHandshakeRefusal,
   type RealtimeDisconnectInfo,
@@ -25,6 +29,7 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
 }));
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  configureOpeningGreetingAudioCacheDir(null);
   clearOpeningGreetingAudioCache();
   await Promise.all(cleanups.splice(0).map((f) => f()));
 });
@@ -3642,5 +3647,179 @@ describe('DashScope native realtime session', () => {
       expect(sent.some((m) => JSON.stringify(m.clientContent ?? {}).includes('narration after drop'))).toBe(true),
     );
     session.stop();
+  });
+
+  it('logs bounded recent server event types without payload and classifies controlled close reasons on disconnect', async () => {
+    const warn = vi.fn();
+    const info = vi.fn();
+    const disconnects: RealtimeDisconnectInfo[] = [];
+    const f = await fixture(
+      'qwen-audio-realtime',
+      { providerId: 'xd', modelId: 'qwen-audio-3.1-realtime-flash', voice: 'Cherry' },
+      {
+        log: { info, warn },
+        onDisconnect: (disconnectInfo) => {
+          disconnects.push(disconnectInfo);
+          return true;
+        },
+      },
+      true,
+    );
+
+    const secretTranscript = 'PRIVATE_USER_TRANSCRIPT_MUST_NOT_APPEAR';
+    f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u1' });
+    f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u1' });
+    f.send({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+    f.send({ type: 'response.created', response: { id: 'resp_diag' } });
+    f.send({
+      type: 'response.output_item.added',
+      response_id: 'resp_diag',
+      item: { type: 'message', id: 'item_diag' },
+    });
+    for (let i = 0; i < 6; i += 1) {
+      f.send({
+        type: 'response.audio.delta',
+        response_id: 'resp_diag',
+        item_id: 'item_diag',
+        delta: Buffer.alloc(480, i).toString('base64'),
+      });
+      f.send({
+        type: 'response.audio_transcript.delta',
+        response_id: 'resp_diag',
+        item_id: 'item_diag',
+        delta: secretTranscript,
+      });
+    }
+    f.send({ type: 'response.done', response: { id: 'resp_diag', status: 'completed' } });
+    for (let i = 0; i < 12; i += 1) {
+      f.send({ type: `custom.notice.${i}` });
+    }
+    await f.drainEvents();
+    f.closePeer(1001, 'Going away');
+    await vi.waitFor(() => expect(disconnects).toHaveLength(1));
+
+    const logged = disconnects[0]!;
+    expect(logged.closeCode).toBe(1001);
+    expect(logged.closeReasonToken).toBe('going_away');
+    expect(logged.recentServerEvents).toBeDefined();
+    expect(logged.recentServerEvents!.length).toBeLessThanOrEqual(16);
+    expect(logged.recentServerEvents).toContain('response.audio.deltax6');
+    expect(logged.recentServerEvents).toContain('response.audio_transcript.deltax6');
+    expect(logged.recentServerEvents!.at(-1)).toBe('custom.notice.11');
+    expect(warn).toHaveBeenCalledWith(
+      'realtime session disconnected',
+      expect.objectContaining({
+        closeCode: 1001,
+        closeReasonToken: 'going_away',
+        recentServerEvents: logged.recentServerEvents,
+      }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(secretTranscript);
+  });
+
+  it('replays persisted disk opening greeting across memory clears and invalidates when guide revision changes', async () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-session-greet-'));
+    cleanups.push(async () => fs.rmSync(cacheDir, { recursive: true, force: true }));
+    configureOpeningGreetingAudioCacheDir(() => cacheDir);
+
+    let guideRevision = 'rev-1';
+    const makeGuide = () => ({
+      voices: [{ id: 'Cherry', name: 'Cherry' }],
+      defaultVoiceId: 'Cherry',
+      speed: { min: 0.5, max: 2, default: 1.1 },
+      tools: { supported: true },
+      inputTranscription: { supported: false },
+      revision: guideRevision,
+    });
+
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(async () => {
+      for (const s of server.clients) s.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const open = async () => {
+      let peer!: WebSocket;
+      const received: any[] = [];
+      const events: any[] = [];
+      server.once('connection', (socket) => {
+        peer = socket;
+        socket.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          received.push(msg);
+          if (msg.type === 'session.update') {
+            socket.send(
+              JSON.stringify({
+                type: 'session.updated',
+                session: { ...msg.session, model: 'qwen-audio-3.1-realtime-flash' },
+              }),
+            );
+          }
+        });
+      });
+      const session = new RealtimeVoiceSession({
+        selection: {
+          mode: 'realtime',
+          protocol: 'openai-realtime',
+          providerId: 'xd',
+          modelId: 'qwen-audio-3.1-realtime-flash',
+          voice: 'Cherry',
+          speed: 1.1,
+        },
+        connection: () => ({
+          url: `ws://127.0.0.1:${port}/dashscope/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash`,
+          headers: {},
+          protocol: 'qwen-audio-realtime',
+          gatewayNative: true,
+        }),
+        loadGuide: async () => makeGuide(),
+        assertCurrent: () => {},
+        reference: 'Cindy',
+        emit: (ev) => events.push(ev),
+        beginTurn: () => {},
+        turn: () => true,
+        handoff: async () => true,
+        interrupted: () => {},
+      });
+      cleanups.push(async () => session.stop());
+      await session.start();
+      return {
+        session,
+        received,
+        events,
+        send: (ev: Record<string, unknown>) => peer.send(JSON.stringify(ev)),
+      };
+    };
+
+    const s1 = await open();
+    expect(s1.session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    await vi.waitFor(() => expect(s1.received.some((e) => e.type === 'response.create')).toBe(true));
+    s1.send({ type: 'response.created', response: { id: 'resp_disk_1' } });
+    s1.send({
+      type: 'response.audio.delta',
+      response_id: 'resp_disk_1',
+      item_id: 'item_disk_1',
+      delta: Buffer.alloc(9_600, 0x21).toString('base64'),
+    });
+    s1.send({ type: 'response.done', response: { id: 'resp_disk_1', status: 'completed' } });
+    await vi.waitFor(() => expect(s1.events.some((e) => e.type === 'realtime-audio')).toBe(true));
+    s1.session.stop();
+
+    clearOpeningGreetingAudioCache({ includeDisk: false });
+
+    const s2 = await open();
+    const wireBefore2 = s2.received.length;
+    expect(s2.session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    expect(s2.events.some((e) => e.type === 'realtime-audio')).toBe(true);
+    expect(s2.received).toHaveLength(wireBefore2);
+    s2.session.stop();
+
+    guideRevision = 'rev-2';
+    const s3 = await open();
+    expect(s3.session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    await vi.waitFor(() => expect(s3.received.some((e) => e.type === 'response.create')).toBe(true));
+    s3.session.stop();
   });
 });

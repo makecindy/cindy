@@ -15373,7 +15373,8 @@
         "standardOptionHint": "Env. {{price}}/min · Niveau standard, réponse rapide, facturé à l’usage",
         "proOptionHint": "Env. {{price}}/min · Niveau Pro, meilleure compréhension, facturé à l’usage",
         "byokHint": "Vous pouvez aussi utiliser votre propre clé API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxys compatibles).",
-        "manageByok": "Clé API personnelle"
+        "manageByok": "Clé API personnelle",
+        "repeatAfterReconnect": "Connexion rétablie. Répétez ce que vous venez de dire."
       },
       "openConversation": "Ouvrir la conversation",
       "dragFloatingBar": "Glisser pour déplacer, double-cliquer pour réinitialiser",

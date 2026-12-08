@@ -40,7 +40,9 @@ import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
+  ownerScopedUserDataPath,
 } from '../appSessionState.js';
+import { hasCommittedOwner } from '../ownerContext.js';
 import { getBotRemoteResourceSource } from '../localDb/ipc/bots.js';
 import { isProviderModelRouteDisabled } from '../utility-model/oneShotCandidates.js';
 import {
@@ -55,7 +57,10 @@ import type {
   VoiceCallStatusUpdate,
 } from '../../shared/voiceConversation.js';
 import { VoiceConversationService } from './service.js';
-import { clearOpeningGreetingAudioCache } from './realtimeSession.js';
+import {
+  clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
+} from './realtimeSession.js';
 import { RemoteVoiceCallBridge } from './remoteBridge.js';
 import { SpeechError } from './speechError.js';
 import { resolveSpeechConnection, resolveSpeechConnectionForRequest, speechModels, type SpeechCatalogDeps } from './models.js';
@@ -180,10 +185,15 @@ export function registerVoiceConversationIpc(deps: {
   getSettings(): VoiceInputSettings;
   updateSettings(patch: Partial<VoiceInputSettings>): VoiceInputSettings;
 }): VoiceConversationDictationCoordinator {
+  configureOpeningGreetingAudioCacheDir(() =>
+    !isAppSessionBoundaryPending() && hasCommittedOwner()
+      ? ownerScopedUserDataPath('voice-opening-greeting-cache')
+      : null,
+  );
   if (!greetingCacheInvalidationBound && typeof onAppSessionInvalidated === 'function') {
     greetingCacheInvalidationBound = true;
     onAppSessionInvalidated(() => {
-      clearOpeningGreetingAudioCache();
+      clearOpeningGreetingAudioCache({ includeDisk: false });
     });
   }
   const catalogDeps = (): SpeechCatalogDeps => {
