@@ -1229,6 +1229,15 @@ describe('update_plan tool_use persistence', () => {
       );
     });
 
+    it('ignores synthetic pi extension and receipt completions', async () => {
+      persistSessionPlanOnDone(SESSION, { status: 'completed', type: 'pi/extension_command' });
+      persistSessionPlanOnDone(SESSION, { status: 'completed', type: 'pi/managed_package_receipt' });
+      await flushWrites();
+
+      expect(readCodexPlanState).not.toHaveBeenCalled();
+      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
+    });
+
     it('keeps the interrupted seal-lost reminder when a failed done arrives after a terminal error', async () => {
       vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
       persistSessionPlanOnDone(SESSION, { status: 'failed' });

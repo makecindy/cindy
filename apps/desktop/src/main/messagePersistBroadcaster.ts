@@ -1674,7 +1674,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function persistSessionPlanOnDone(sessionId: string, data: unknown): void {
     if (!sessionHasPlanSnapshot(sessionId)) return;
-    const doneStatus = (data as { status?: string } | null)?.status;
+    const payload = data as { status?: string; type?: string } | null;
+    if (payload?.type === 'pi/extension_command' || payload?.type === 'pi/managed_package_receipt') return;
+    const doneStatus = payload?.status;
     enqueueDerivedWrite(`session_plan_terminal:${sessionId}:done`, () =>
       persistSessionPlanTerminal(sessionId, doneStatus === 'completed' ? 'sealed' : 'interrupted'),
     );
