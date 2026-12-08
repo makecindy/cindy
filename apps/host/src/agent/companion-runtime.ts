@@ -189,10 +189,10 @@ export function startHostCompanionRuntime(ports: {
         if (--proof.readers === 0) authority.rooms.delete(key);
       });
     }
-    return (denied: boolean) => {
+    return (outcome: 'deny' | 'grant' | 'observe') => {
       const proof = authority.rooms.get(key);
       if (!proof) return;
-      if (denied) {
+      if (outcome === 'deny') {
         if (guard && !guard.isCurrent()) {
           guard.isCurrent = captureReplyIdentity(() => proof.revision);
           return;
@@ -212,12 +212,14 @@ export function startHostCompanionRuntime(ports: {
         if (guard) guard.isCurrent = () => false;
         return;
       }
-      if (proof.denied) {
+      if (outcome === 'grant' && proof.denied) {
         proof.denied = false;
         proof.revision++;
       }
       guard.lastDenialEpoch = proof.denialEpoch;
-      guard.isCurrent = captureReplyIdentity(() => proof.revision, () => proof.denialEpoch);
+      guard.isCurrent = outcome === 'observe'
+        ? captureReplyIdentity(() => proof.denialEpoch)
+        : captureReplyIdentity(() => proof.revision, () => proof.denialEpoch);
     };
   }
   function scopeRoom(route: string, read: RoomRead | undefined) {
@@ -228,13 +230,13 @@ export function startHostCompanionRuntime(ports: {
     const media = mediaId && scopeResource(`${roomId}/${mediaId}`, read);
     return {
       allowed() {
-        room(false);
-        if (media) media(false);
+        room(media ? 'observe' : 'grant');
+        if (media) media('grant');
       },
       denied(error: unknown) {
         const status = (error as { status?: number } | null)?.status;
-        if (status === 403 || (status === 404 && !media)) room(true);
-        if (media && (status === 403 || status === 404)) media(true);
+        if (status === 403 || (status === 404 && !media)) room('deny');
+        if (media && (status === 403 || status === 404)) media('deny');
       },
     };
   }

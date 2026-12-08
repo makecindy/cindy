@@ -809,6 +809,67 @@ test('a missing attachment still fences an earlier reply for that attachment', a
   assert.equal(f.pendingProofs(), 0);
 });
 
+for (const repeatDenial of [false, true]) {
+  const title = repeatDenial ? 'a repeated transcript denial still fences an attachment reply'
+    : 'an attachment success does not clear a transcript denial';
+  test(title, async t => {
+    const f = await fixture(t);
+    f.setMessageStatus(403);
+    const denialReply = f.beforeFinalReply();
+    const denied = Promise.allSettled([f.request('transcript', 'known')]);
+    await denialReply.entered;
+
+    const anotherDenial = repeatDenial ? f.beforeMessageReply() : undefined;
+    const repeated = anotherDenial && assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    await anotherDenial?.entered;
+
+    const attachmentReply = f.beforeFinalReply();
+    const attachment = Promise.allSettled([f.request('attachment', 'known', media)]);
+    await attachmentReply.entered;
+    anotherDenial?.release();
+    await repeated;
+    attachmentReply.release();
+    const [file] = await attachment;
+    denialReply.release();
+    const [transcript] = await denied;
+
+    if (repeatDenial) {
+      assert.equal(file?.status, 'rejected');
+      assert.match(String(file.reason), /OWNER_CHANGED/);
+    } else {
+      assert.equal(file?.status, 'fulfilled');
+    }
+    assert.equal(transcript?.status, 'rejected');
+    assert.match(String(transcript.reason), /PERMISSION_DENIED/);
+    assert.deepEqual(f.replies, repeatDenial ? [403, 409, 403] : [200, 403]);
+    assert.equal(f.pendingProofs(), 0);
+  });
+}
+
+test('a transcript grant preserves an authorized attachment reply', async t => {
+  const f = await fixture(t);
+  f.setMessageStatus(403);
+  const denialReply = f.beforeFinalReply();
+  const denied = Promise.allSettled([f.request('transcript', 'known')]);
+  await denialReply.entered;
+
+  const attachmentReply = f.beforeFinalReply();
+  const attachment = Promise.allSettled([f.request('attachment', 'known', media)]);
+  await attachmentReply.entered;
+  f.setMessageStatus(200);
+  await f.request('transcript', 'known');
+  attachmentReply.release();
+  const [file] = await attachment;
+  denialReply.release();
+  const [transcript] = await denied;
+
+  assert.equal(file?.status, 'fulfilled');
+  assert.equal(transcript?.status, 'rejected');
+  assert.match(String(transcript.reason), /OWNER_CHANGED/);
+  assert.deepEqual(f.replies, [200, 200, 409]);
+  assert.equal(f.pendingProofs(), 0);
+});
+
 for (const held of [false, true]) {
   test(`repeat denials keep overlapping HTTP business errors (held=${held})`, async t => {
     const f = await fixture(t);
