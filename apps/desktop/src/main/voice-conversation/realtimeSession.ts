@@ -99,14 +99,9 @@ const MAX_BUFFER = 8 * 1024 * 1024;
 const LONG_TASK_RESULT_CHARS = 600;
 const MUTE_CLOSE_SILENCE_BYTES = 44_800;
 const PING_INTERVAL_MS = 25_000;
-// Reuse the 25s ping tick, but count only data frames for gateway idle time.
-// A 20s threshold leaves room for the previous update's acknowledgement and
-// sends within 45s of the last data frame (excluding timer/network stalls).
 const MUTE_KEEPALIVE_IDLE_MS = 20_000;
 const MUTE_KEEPALIVE_MAX_MS = 5 * 60_000;
 const MUTE_KEEPALIVE_EVENT_PREFIX = 'mute_keepalive_';
-// Gateway routes share one client protocol, including translated Qwen routes.
-// Only these known OpenAI GA routes have verified partial session.update semantics.
 const MUTE_KEEPALIVE_MODELS = new Set([
   'gpt-realtime-2.1',
   'gpt-realtime-2.1-mini',
@@ -1024,8 +1019,6 @@ export class RealtimeVoiceSession {
       now - keepalive.lastDataAt < MUTE_KEEPALIVE_IDLE_MS ||
       socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0
     ) return;
-    // DashScope accepts an empty update; GA requires its type discriminator.
-    // Never resend setup fields: DashScope rejects changing audio/VAD after input.
     this.send({
       type: 'session.update',
       event_id: MUTE_KEEPALIVE_EVENT_PREFIX + crypto.randomUUID(),
@@ -1062,8 +1055,6 @@ export class RealtimeVoiceSession {
   setMuted(muted: boolean): void {
     if (this.muted === muted) return;
     this.muted = muted;
-    // Once the budget runs out, let the gateway close an idle socket normally.
-    // A repeated mute command must not restart this continuous mute window.
     this.mutedSince = muted ? performance.now() : undefined;
     this.gate?.abort();
     if (muted) {

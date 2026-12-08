@@ -165,8 +165,6 @@ describe('muted gateway realtime keepalive', () => {
     { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-flash', gatewayNative: true, update: {} },
     { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-plus', gatewayNative: true, update: {} },
   ];
-  // 生产入口：RealtimeVoiceSession.start/setMuted/audio/stop；历史只测试断线后待机，
-  // 未覆盖 60s 前的应用帧。最小失败输入：静音 25s，仅 ping/pong 无法保活；tier: unit。
   it.each(routes)('sends only the partial update for $modelId while muted and idle, and stops on unmute or end', async ({ update, ...route }) => {
     vi.useFakeTimers();
     try {
@@ -205,8 +203,6 @@ describe('muted gateway realtime keepalive', () => {
     }
   });
 
-  // 生产入口：RealtimeVoiceSession.start/setMuted；现有短时静音用例不覆盖上限。
-  // 最小失败输入：静音满 5 分钟仍发送保活；再取消静音并静音应有新的窗口；tier: unit。
   it.each(routes)('caps keepalive for $modelId at five minutes and restarts the window on a new mute', async (route) => {
     vi.useFakeTimers();
     try {
@@ -238,8 +234,6 @@ describe('muted gateway realtime keepalive', () => {
     }
   });
 
-  // 生产入口：RealtimeVoiceSession.start/setMuted；最小失败输入是 Qwen 的 GA 兼容绑定
-  // 或同名 BYOK 模型。仅看客户端协议/模型字符串都不足以隔离网关保活；tier: unit。
   it.each([
     { modelId: 'cindy/realtime' },
     { modelId: 'qwen-audio-3.1-realtime-flash' },
@@ -261,8 +255,6 @@ describe('muted gateway realtime keepalive', () => {
     }
   });
 
-  // 生产入口：RealtimeVoiceSession接收服务端帧；最小失败输入是空更新被拒，
-  // 不能误断通话或继续重发，也不能吞掉其他请求的错误；tier: unit。
   it.each(routes)('disables a rejected keepalive for $modelId without swallowing unrelated errors', async (route) => {
     vi.useFakeTimers();
     try {
