@@ -10,13 +10,19 @@ export function isOwnBotGroupWork(
   return !!member && (member.assistant === true ? isSelfRequested : member.isOwned === true);
 }
 
-export function isOwnBotGroupFailure(
-  member: { assistant?: boolean; isOwned?: boolean } | undefined,
-  input: { isSelfRequested?: boolean; maskOwnerId?: string; selfId?: string },
+export function isRelevantBotGroupFailure(
+  execution: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null },
+  context: {
+    selfId: string;
+    member?: { assistant?: boolean; isOwned?: boolean };
+    planCreatorId?: string;
+  },
 ): boolean {
-  if (input.maskOwnerId) return !!input.selfId && input.maskOwnerId === input.selfId;
-  if (input.isSelfRequested === true) return true;
-  return !!member && member.assistant !== true && member.isOwned === true;
+  if (!context.selfId) return false;
+  if (execution.mask_owner_id) return execution.mask_owner_id === context.selfId;
+  if (execution.requester_id === context.selfId) return true;
+  if (execution.plan_id && context.planCreatorId === context.selfId) return true;
+  return isOwnBotGroupWork(context.member, false);
 }
 
 export function isOwnBotGroupSpeaker(
@@ -71,72 +77,72 @@ export function teammateGroupActivity(group: {
 }
 
 export const GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
-export const groupFailureReadKey = (groupId: string, executionId: string, epoch: number) =>
-  GROUP_FAILURE_READ_PREFIX + [groupId, executionId, epoch].join('.');
 
-type GroupFailureRead = { id?: string; epoch?: number; at: number };
+export function groupFailureReadKey(groupId: string, executionId: string, epoch: number): string {
+  return GROUP_FAILURE_READ_PREFIX + [groupId, executionId, epoch].join('.');
+}
 
-type ChatFailureInput = {
-  executions: readonly {
-    id?: string;
-    epoch?: number;
-    status: string;
-    updated_at?: string;
-    plan_id?: string | null;
-    bot_id?: string;
-    requester_id?: string;
-    mask_owner_id?: string;
-  }[];
+export function groupFailureNoticeReadKey(groupId: string, noticeId: string): string | undefined {
+  const match = /^execution-failure:([^:]+):(\d+)$/.exec(noticeId);
+  return match ? groupFailureReadKey(groupId, match[1]!, Number(match[2])) : undefined;
+}
+
+type ChatFailureIdentity = { id?: string; epoch?: number; updated_at?: string };
+type ChatActivityExecution = ChatFailureIdentity & {
+  status: string;
+  plan_id?: string | null;
+  bot_id?: string;
+  requester_id?: string;
+  mask_owner_id?: string;
+};
+
+type IsAcknowledgedFailure = (row: ChatFailureIdentity, at: number) => boolean;
+
+type ChatActivityInput = {
+  executions: readonly ChatActivityExecution[];
   plans: readonly {
     id?: string;
     status: string;
     creator_id?: string;
+    current_step?: number | null;
+    steps?: readonly { position: number; botId: string; status: string }[];
   }[];
   lastMessageAt?: number;
-  isOwnFailure?: (failure: { botId?: string; requesterId?: string; maskOwnerId?: string }) => boolean;
-  isAcknowledgedFailure?: (failure: GroupFailureRead) => boolean;
-};
-
-export function relevantBotGroupFailures(input: ChatFailureInput): GroupFailureRead[] {
-  const lastMessageAt = input.lastMessageAt ?? 0;
-  const closedPlans = new Set(input.plans.filter(plan => plan.id
-    && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
-  const planCreators = new Map(input.plans.flatMap(plan => plan.id && plan.creator_id ? [[plan.id, plan.creator_id] as const] : []));
-  const failures: GroupFailureRead[] = [];
-  for (const row of input.executions) {
-    if (row.status !== 'failed' || !row.updated_at) continue;
-    const at = Date.parse(row.updated_at);
-    if (!Number.isFinite(at) || at < lastMessageAt) continue;
-    if (row.plan_id && closedPlans.has(row.plan_id)) continue;
-    if (input.isOwnFailure && !input.isOwnFailure({
-      botId: row.bot_id,
-      requesterId: row.requester_id ?? (row.plan_id ? planCreators.get(row.plan_id) : undefined),
-      maskOwnerId: row.mask_owner_id,
-    })) continue;
-    const failure = { id: row.id, epoch: row.epoch, at };
-    if (!input.isAcknowledgedFailure?.(failure)) failures.push(failure);
-  }
-  return failures;
-}
-
-export function latestRelevantBotGroupFailureAt(input: ChatFailureInput): number {
-  return relevantBotGroupFailures(input).reduce((latest, failure) => Math.max(latest, failure.at), 0);
-}
-
-export function teammateChatActivity(input: ChatFailureInput & {
-  lastReadAt?: number;
+  isAcknowledgedFailure?: IsAcknowledgedFailure;
+  isRelevantFailure?: (row: {
+    bot_id?: string;
+    requester_id?: string;
+    mask_owner_id?: string;
+    plan_id?: string | null;
+  }) => boolean;
   planning?: boolean;
   archived?: boolean;
-}): TeammateActivity {
+};
+
+export type ChatActivityEvidence = { phase: 'idle' | 'completed' | 'needs-interaction' }
+  | { phase: 'error'; failures: readonly ChatFailureIdentity[]; otherwise: 'idle' | 'completed' };
+
+export function teammateChatActivityEvidence(input: ChatActivityInput): ChatActivityEvidence {
   if (input.archived) return { phase: 'idle' };
   if (input.executions.some(row => row.status === 'needs_input')
     || input.plans.some(plan => plan.status === 'proposed' || plan.status === 'waiting')) return { phase: 'needs-interaction' };
-  const readAt = typeof input.lastReadAt === 'number' && Number.isFinite(input.lastReadAt) && input.lastReadAt > 0
-    ? input.lastReadAt : 0;
-  const latestFailureAt = latestRelevantBotGroupFailureAt(input);
-  if (latestFailureAt > 0 && latestFailureAt > readAt) return { phase: 'error' };
-  const recent = input.executions.filter(row => row.updated_at && Number.isFinite(Date.parse(row.updated_at))
-    && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
-  if (recent.some(row => row.status === 'succeeded')) return { phase: 'completed' };
-  return { phase: 'idle' };
+  const dated = input.executions.filter(row => row.updated_at && Number.isFinite(Date.parse(row.updated_at)));
+  const closedPlans = new Set(input.plans.filter(plan => plan.id
+    && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
+  const failures = dated.filter(row => row.status === 'failed'
+    && (!row.plan_id || !closedPlans.has(row.plan_id))
+    && (!input.isRelevantFailure || input.isRelevantFailure(row)));
+  const otherwise = dated.some(row => row.status === 'succeeded' && Date.parse(row.updated_at!) >= (input.lastMessageAt ?? 0)) ? 'completed' : 'idle';
+  return failures.length ? { phase: 'error', failures: failures.map(({ id, epoch, updated_at }) => ({ id, epoch, updated_at })), otherwise }
+    : { phase: otherwise };
+}
+
+export function projectChatActivity(evidence: ChatActivityEvidence, isAcknowledgedFailure?: IsAcknowledgedFailure): TeammateActivity {
+  return { phase: evidence.phase === 'error' && isAcknowledgedFailure
+    && evidence.failures.every(row => isAcknowledgedFailure(row, Date.parse(row.updated_at!)))
+    ? evidence.otherwise : evidence.phase };
+}
+
+export function teammateChatActivity(input: ChatActivityInput): TeammateActivity {
+  return projectChatActivity(teammateChatActivityEvidence(input), input.isAcknowledgedFailure);
 }

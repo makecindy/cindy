@@ -1,11 +1,15 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
-import type { BotGroupExecutionFailureView, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
-import { GROUP_FAILURE_READ_PREFIX, groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import { botReadStateProjection, localBotReadIdentity } from './botReadStateSync';
 import { startBotReadStateSync as startLocalReadSync, getBotReadStateSyncStatus } from './botReadStateSync';
 export { getBotReadStateSyncStatus };
 
+
+export async function acknowledgeGroupFailure(key: string, at: number): Promise<boolean> {
+  const state = await reportToHost({ mark: { [key]: at } });
+  return ((state?.acknowledgedPositions ?? state?.positions)?.[key] ?? 0) >= at;
+}
 
 type HostReadState = { ownerId: string | null; positions: Record<string, number>; acknowledgedPositions?: Record<string, number> };
 type HostReadApi = NonNullable<Window['electronAPI']['localDb']['bots']['readState']>;
@@ -22,12 +26,17 @@ function applyHostState(state: HostReadState | undefined): void {
     if (Number.isSafeInteger(at) && at > 0) botReadStateProjection.ack(localBotReadIdentity(key), at);
   }
 }
-function reportToHost(body: { mark?: Record<string, number>; seed?: Record<string, number> }): void {
+async function reportToHost(body: { mark?: Record<string, number>; seed?: Record<string, number> }): Promise<HostReadState | undefined> {
   const api = hostApi(); const requestOwner = getDataOwnerGeneration();
   if (!api || !requestOwner.dataOwnerId) return;
-  void api.update({ ownerId: requestOwner.dataOwnerId, ...body }).then(state => {
-    if (isDataOwnerGenerationCurrent(requestOwner)) applyHostState(state);
-  }, () => undefined);
+  try {
+    const state = await api.update({ ownerId: requestOwner.dataOwnerId, ...body });
+    if (!isDataOwnerGenerationCurrent(requestOwner) || state?.ownerId !== requestOwner.dataOwnerId) return;
+    applyHostState(state);
+    return state;
+  } catch {
+    return undefined;
+  }
 }
 function reportSeedsToHost(ids: readonly string[]): void {
   if (getBotReadStateSyncStatus().phase !== 'ready') return;
@@ -85,14 +94,6 @@ export function markBotRead(botId: string, at: number = Date.now()): boolean {
   const changed = botReadStateProjection.ack(localBotReadIdentity(botId), Math.floor(at));
   reportToHost({ mark: { [botId]: Math.floor(at) } });
   return changed;
-}
-
-export function acknowledgeGroupFailures(groupId: string, messages: readonly BotGroupMessageView[], failures: readonly BotGroupExecutionFailureView[]): void {
-  const shown = new Set(messages.filter(message => !message.deleted).map(message => message.id));
-  const mark = Object.fromEntries(failures.flatMap(failure => shown.has(failure.sourceMessageId)
-    && Number.isSafeInteger(failure.updatedAt) && failure.updatedAt! > 0
-    ? [[groupFailureReadKey(groupId, failure.executionId, failure.epoch), failure.updatedAt!]] : []));
-  if (Object.keys(mark).length) reportToHost({ mark });
 }
 export function seedMissingBotReadState(botIds: readonly string[], at: number = Date.now()): boolean {
   if (!Number.isFinite(at) || at <= 0) return false;

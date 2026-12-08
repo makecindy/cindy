@@ -436,7 +436,8 @@ async function disconnectProvider(
   } else if (provider.auth.method === 'oauth') {
     return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
   } else {
-    return pageApi.maker.disconnectCustomProvider(provider.id, scope, options);
+    const { dataOwnerId, ownerGeneration } = scope;
+    return pageApi.maker.disconnectCustomProvider(provider.id, { dataOwnerId, ownerGeneration }, options);
   }
 }
 
@@ -3114,7 +3115,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const scope = await pageApi.maker.listProviders();
+        const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3122,7 +3123,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
         if (!ok) return;
-        if (!(await confirmProviderChange((options) => pageApi.customProviders.delete(p.id, scope, options))))
+        if (!(await confirmProviderChange((options) => pageApi.customProviders.delete(p.id, { dataOwnerId, ownerGeneration }, options))))
           return;
         toast.success(t('settings.providers.custom.toast.deleted'));
       } catch (error) {
