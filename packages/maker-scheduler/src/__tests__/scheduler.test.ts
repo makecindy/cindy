@@ -9909,6 +9909,60 @@ describe('resident lifecycle (持续运行)', () => {
     expect(fences.size).toBe(0);
   });
 
+  it('释出失败时保留持有记录，供后续重试清理', async () => {
+    const clock = new FakeClock();
+    let ensures = 0;
+    let releases = 0;
+    let failFirst = true;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensures += 1; },
+      releaseResidentExecutor: async () => {
+        releases += 1;
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('boom');
+        }
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const holders = (h.scheduler as unknown as { residentExecutorHolders: Map<string, unknown> })
+      .residentExecutorHolders;
+    expect(holders.has(s.id)).toBe(true);
+    ensures = 0;
+
+    await h.scheduler.pause(s.id);
+    expect(releases).toBe(1);
+    expect(holders.has(s.id)).toBe(true);
+
+    await h.scheduler.resume(s.id);
+    expect(ensures).toBe(1);
+    expect(holders.has(s.id)).toBe(true);
+
+    await h.scheduler.delete(s.id);
+    expect(releases).toBe(2);
+    expect(holders.has(s.id)).toBe(false);
+  });
+
+  it('释出始终失败时停机清空持有记录，不得跨生命周期残留', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => { throw new Error('boom'); },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const holders = (h.scheduler as unknown as { residentExecutorHolders: Map<string, unknown> })
+      .residentExecutorHolders;
+    await h.scheduler.pause(s.id).catch(() => {});
+    expect(holders.has(s.id)).toBe(true);
+
+    await h.scheduler.stop();
+    expect(holders.size).toBe(0);
+  });
+
   it('释出未结算期间同一计划的运行请求被围栏挡住', async () => {
     const clock = new FakeClock();
     const events: string[] = [];

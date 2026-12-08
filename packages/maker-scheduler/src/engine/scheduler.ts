@@ -872,6 +872,7 @@ export class Scheduler extends EventEmitter {
       invoked = Promise.reject(syncErr);
     }
     const settled = invoked.catch((err) => {
+      this.residentExecutorHolders.set(schedule.id, schedule);
       this.logger?.warn?.('scheduler: resident executor release failed', {
         scheduleId: schedule.id,
         error: err instanceof Error ? err.message : String(err),
@@ -1091,6 +1092,7 @@ export class Scheduler extends EventEmitter {
     this.runIdToBoundSessionId.clear();
     this.silencedRuns.clear();
     this.residentEnsures.clear();
+    this.residentExecutorHolders.clear();
     this.residentReleaseSettlements.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
