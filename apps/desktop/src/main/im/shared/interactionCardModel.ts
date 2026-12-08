@@ -4,7 +4,10 @@ import type {
   InteractionDecision,
   InteractionRequest,
 } from '@cindy/maker-core';
-import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
+import {
+  hasProviderShareCredentialSessionApproval,
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+} from '../../../shared/providerShareCredentialConsent';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
 
 export type SessionPermissionRequest = Pick<
@@ -122,8 +125,8 @@ export function buildPermissionAllowOnceDecision(): InteractionDecision {
 export function buildPermissionAllowAlwaysDecision(request: SessionPermissionRequest): InteractionDecision {
   if (isOneTimePermission(request)) return buildPermissionAllowOnceDecision();
   if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
-    && isProviderShareCredentialSessionApproval(request.suggestions)) {
-    return { kind: 'permission', behavior: 'allow', permissionUpdates: request.suggestions };
+    && hasProviderShareCredentialSessionApproval(request.suggestions)) {
+    return { kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] };
   }
   return {
     kind: 'permission',

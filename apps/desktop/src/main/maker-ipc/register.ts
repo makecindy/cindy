@@ -1943,6 +1943,7 @@ import {
 } from './uiLanguageErrorNote.js';
 import {
   assertResolveInteractionOrigin,
+  completeSharedProviderTrustDecision,
   isPluginSetupInteractionDecision,
 } from './interactionResolveOrigin.js';
 import {
@@ -25716,6 +25717,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, normalizedDecision as InteractionDecision)) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
+      }
+      if (
+        !(await completeSharedProviderTrustDecision({
+          requestId,
+          decision: normalizedDecision,
+          sharedTask: Boolean(sharedTask),
+          assertTrustedLocalRenderer: () => assertTrustedAppRendererEvent(event),
+          getPending: () => pendingInteractionResolvers.get(requestId),
+          isExecutionPaused: (sessionId) => agentInputCoordinatorHolder?.isExecutionPaused(sessionId) === true,
+        }))
+      ) {
+        return { accepted: false };
       }
       if (resolvePendingInteraction(requestId, normalizedDecision as InteractionDecision)) {
         return { accepted: true };

@@ -894,6 +894,7 @@ interface CCAgentPermissionRequestPayload {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: { ownerName: string; providerLabel?: string };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */

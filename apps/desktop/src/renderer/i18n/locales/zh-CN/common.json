@@ -17366,7 +17366,13 @@
       "saveEdit": "保存文本"
     },
     "sharedProviderCredential": {
-      "description": "这个任务用的是分享来的供应商，Agent 读到的内容会经过分享者或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。选择「本任务总是允许」后，本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。"
+      "description": "这个任务用的是分享来的供应商，Agent 读到的内容会经过分享者或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。选择「本任务总是允许」后，本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
+      "descriptionWithOwner": "这个任务用的是 {{name}} 分享的供应商，Agent 读到的内容会经过对方或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。",
+      "sessionApprovalHint": "本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
+      "trustHint": "信任 {{name}} 后不再每次弹窗",
+      "trustHintWithProvider": "信任 {{name}}（{{provider}}）后不再每次弹窗",
+      "trustScope": "只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
+      "trustAction": "信任并允许"
     },
     "mediaDownload": {
       "title": "允许下载生成的媒体？",

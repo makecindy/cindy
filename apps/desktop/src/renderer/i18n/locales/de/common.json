@@ -17444,7 +17444,13 @@
       "saveEdit": "Text speichern"
     },
     "sharedProviderCredential": {
-      "description": "Diese Aufgabe nutzt einen geteilten Anbieter. Was der Agent liest, läuft daher über den Computer der freigebenden Person oder einen anderen von ihr bereitgestellten Computer. Dieser Schritt kann Zugangsdaten (wie Schlüssel oder .env) betreffen und erfordert deine Bestätigung. „Für diese Sitzung immer erlauben“ überspringt weitere Bestätigungen für Zugangsdaten beim geteilten Anbieter in dieser Aufgabe. Wenn du den Berechtigungsmodus oder Planmodus änderst oder Cindy beendest, ist erneut eine Bestätigung erforderlich."
+      "description": "Diese Aufgabe nutzt einen geteilten Anbieter. Was der Agent liest, läuft daher über den Computer der freigebenden Person oder einen anderen von ihr bereitgestellten Computer. Dieser Schritt kann Zugangsdaten (wie Schlüssel oder .env) betreffen und erfordert deine Bestätigung. „Für diese Sitzung immer erlauben“ überspringt weitere Bestätigungen für Zugangsdaten beim geteilten Anbieter in dieser Aufgabe. Wenn du den Berechtigungsmodus oder Planmodus änderst oder Cindy beendest, ist erneut eine Bestätigung erforderlich.",
+      "descriptionWithOwner": "Diese Aufgabe nutzt einen von {{name}} geteilten Anbieter. Was der Agent liest, läuft daher über den Computer der freigebenden Person oder einen anderen von ihr bereitgestellten Computer. Dieser Schritt kann Zugangsdaten (wie Schlüssel oder .env) betreffen und erfordert deine Bestätigung.",
+      "sessionApprovalHint": "Überspringt weitere Bestätigungen für Zugangsdaten in dieser Aufgabe. Bei Wechsel des Berechtigungs- oder Planmodus oder nach dem Beenden von Cindy ist erneut eine Bestätigung erforderlich.",
+      "trustHint": "{{name}} vertrauen, um nicht jedes Mal zu fragen",
+      "trustHintWithProvider": "{{name}} ({{provider}}) vertrauen, um nicht jedes Mal zu fragen",
+      "trustScope": "Gilt nur für diese Freigabe auf diesem Computer. Jederzeit unter „Einstellungen → Anbieter“ änderbar.",
+      "trustAction": "Vertrauen & erlauben"
     },
     "mediaDownload": {
       "title": "Generierte Medien herunterladen?",

@@ -17427,7 +17427,13 @@
       "saveEdit": "Simpan teks"
     },
     "sharedProviderCredential": {
-      "description": "Tugas ini memakai penyedia yang dibagikan, jadi isi yang dibaca Agent melewati komputer pembagi atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu. Setelah memilih “Selalu izinkan untuk sesi ini”, operasi kredensial berikutnya dalam sesi ini tidak perlu konfirmasi tambahan; mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi."
+      "description": "Tugas ini memakai penyedia yang dibagikan, jadi isi yang dibaca Agent melewati komputer pembagi atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu. Setelah memilih “Selalu izinkan untuk sesi ini”, operasi kredensial berikutnya dalam sesi ini tidak perlu konfirmasi tambahan; mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
+      "descriptionWithOwner": "Tugas ini memakai penyedia yang dibagikan oleh {{name}}, jadi isi yang dibaca Agent melewati komputer mereka atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu.",
+      "sessionApprovalHint": "Melewati konfirmasi kredensial berikutnya di tugas ini. Mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
+      "trustHint": "Percayai {{name}} agar tidak ditanya setiap kali",
+      "trustHintWithProvider": "Percayai {{name}} ({{provider}}) agar tidak ditanya setiap kali",
+      "trustScope": "Hanya berlaku untuk berbagi ini di komputer ini. Bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
+      "trustAction": "Percayai & izinkan"
     },
     "mediaDownload": {
       "title": "Izinkan mengunduh media yang dihasilkan?",

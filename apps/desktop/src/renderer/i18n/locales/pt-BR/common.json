@@ -17596,7 +17596,13 @@
       "saveEdit": "Salvar texto"
     },
     "sharedProviderCredential": {
-      "description": "Esta tarefa usa um provedor compartilhado, portanto o que o Agent lê passa pelo computador de quem o compartilha ou por outro computador definido por essa pessoa. Esta etapa pode envolver credenciais (como chaves ou .env) e precisa da sua confirmação. “Sempre permitir nesta sessão” dispensa outras confirmações de credenciais do provedor compartilhado nesta tarefa. Alterar o modo de permissão ou o modo de planejamento, ou sair do Cindy, exige nova confirmação."
+      "description": "Esta tarefa usa um provedor compartilhado, portanto o que o Agent lê passa pelo computador de quem o compartilha ou por outro computador definido por essa pessoa. Esta etapa pode envolver credenciais (como chaves ou .env) e precisa da sua confirmação. “Sempre permitir nesta sessão” dispensa outras confirmações de credenciais do provedor compartilhado nesta tarefa. Alterar o modo de permissão ou o modo de planejamento, ou sair do Cindy, exige nova confirmação.",
+      "descriptionWithOwner": "Esta tarefa usa um provedor compartilhado por {{name}}, portanto o que o Agent lê passa pelo computador dessa pessoa ou por outro computador definido por ela. Esta etapa pode envolver credenciais (como chaves ou .env) e precisa da sua confirmação.",
+      "sessionApprovalHint": "Dispensa novas confirmações de credenciais nesta tarefa. Alterar o modo de permissão, o modo de planejamento ou sair do Cindy exige confirmação novamente.",
+      "trustHint": "Confiar em {{name}} para não perguntar sempre",
+      "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
+      "trustScope": "Aplica-se apenas a este compartilhamento neste computador. Você pode desativar em Configurações → Provedores.",
+      "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
       "title": "Baixar a mídia gerada?",
