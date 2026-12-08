@@ -23787,6 +23787,10 @@
       "remoteCodexNoSourceDescription": "« {{device}} » n'a aucune source de modèle connectée pour Codex, il est donc impossible de démarrer des tâches depuis ici. Ouvrez {{appName}} sur cet appareil, connectez-vous à OpenAI ou connectez une autre source dans Paramètres → Fournisseurs, puis réessayez.",
       "remoteCcNoSourceTitle": "Aucune source Claude connectée sur l'appareil distant",
       "remoteCcNoSourceDescription": "« {{device}} » n'a aucune source de modèle Claude connectée, il est donc impossible de démarrer des tâches depuis ici. Ouvrez {{appName}} sur cet appareil, connectez une source dans Paramètres → Fournisseurs, puis réessayez.",
+      "remoteModelUnavailableTitle": "Impossible d’utiliser ce modèle",
+      "remoteModelUnavailableDescription": "Ce modèle n’a pas pu être chargé pour le moment. Réessayez plus tard ou choisissez un autre modèle pour continuer.",
+      "remotePiNoSourceTitle": "Aucune source Pi connectée sur l'appareil distant",
+      "remotePiNoSourceDescription": "« {{device}} » n'a aucune source de modèle Pi connectée, il est donc impossible de démarrer des tâches depuis ici. Ouvrez {{appName}} sur cet appareil, connectez une source dans Paramètres → Fournisseurs, puis réessayez.",
       "gotIt": "Compris"
     },
     "fileTypes": {

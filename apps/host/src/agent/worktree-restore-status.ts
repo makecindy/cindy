@@ -7,7 +7,7 @@ import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-pr
 import { getRestorableAutoStashSha, getRestorableSnapshotSha } from '../../../desktop/src/main/worktree/dirty.js';
 import type { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
 import { assertReadOnlyGitReady, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
-import { InvalidRecycleRecordError, readRecycleRecordFrom } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { InvalidRecycleRecordError, readRecycleRecordFrom, type WorktreeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import {
   getWorktreeRestorePlan, parseManagedWorktreePath, type WorktreeRestoreStatus,
@@ -74,12 +74,13 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
   return [];
 }
 
-async function readJournal(profile: string, checkoutKey: string, sessionId?: string) {
+export async function readHostWorktreeRecycleRecords(profile: string, checkoutKey: string, sessionId?: string) {
   const journal = path.join(profile, 'worktree-recycle');
-  if (!(await directoryExists(journal))) return null;
+  if (!(await directoryExists(journal))) return { record: null, current: null };
   const id = worktreeResourceId(checkoutKey);
   let remaining = MAX_JOURNAL_BYTES;
-  return readRecycleRecordFrom(id, sessionId, {
+  let otherCurrent: WorktreeRecycleRecord | null = null;
+  const record = await readRecycleRecordFrom(id, sessionId, {
     async read(name) {
       const file = path.join(journal, name);
       if (path.dirname(file) !== journal && !(await directoryExists(path.dirname(file)))) {
@@ -98,7 +99,8 @@ async function readJournal(profile: string, checkoutKey: string, sessionId?: str
       remaining -= data.length;
       return data.toString('utf8');
     },
-    async history() {
+    async history(current) {
+      otherCurrent = current;
       const history = path.join(journal, 'history');
       if (!(await directoryExists(history))) return [];
       const names: string[] = [];
@@ -110,6 +112,11 @@ async function readJournal(profile: string, checkoutKey: string, sessionId?: str
       return names;
     },
   });
+  return { record, current: otherCurrent ?? record };
+}
+
+async function readJournal(profile: string, checkoutKey: string, sessionId?: string) {
+  return (await readHostWorktreeRecycleRecords(profile, checkoutKey, sessionId)).record;
 }
 
 interface RestoreReadScope {
