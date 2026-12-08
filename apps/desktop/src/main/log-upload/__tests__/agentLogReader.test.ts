@@ -186,12 +186,12 @@ describe('字段白名单：名单外的键没有出口', () => {
       '◀ upstream response',
       '  reqId        : 12',
       '  errorType    : sk-ant-secret1234567890abcdef',
-      '  upstreamBase : https://api.example.com/ghp_1234567890abcdefghij',
+      '  upstreamBase : https://api.example.com/rk-secret1234567890abcdef',
     ].join('\n');
     const out = parse([ndjson({ level: 'warn', scope: 'cc-proxy', msg })]).records[0].msg;
     expect(out).toBe('◀ upstream response reqId=12');
     expect(out).not.toContain('sk-ant-');
-    expect(out).not.toContain('ghp_');
+    expect(out).not.toContain('rk-secret');
   });
 });
 

@@ -178,6 +178,8 @@ export function sanitizeStackTrace(stack: unknown, maxFrames = MAX_STACK_FRAMES)
   return frames;
 }
 
+const COMPACT_STACK_FRAME_RE = /^(?:([A-Za-z0-9_$.<>[\]-]+)@)?([A-Za-z0-9_$.@/-]+):(\d+)(?::(\d+))?$/;
+
 function sanitizeStackFrames(raw: readonly string[] | undefined): string[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const frames: string[] = [];
@@ -189,10 +191,18 @@ function sanitizeStackFrames(raw: readonly string[] | undefined): string[] | und
       frames.push(parsed[0]);
       continue;
     }
-    const compact = redactSensitiveText(item.trim().replace(/\s+/g, ' '));
-    if (!compact || URL_OR_PATH_RE.test(compact)) continue;
-    if (/^[A-Za-z0-9_$.@/-]+:\d+(?::\d+)?$/.test(compact)) {
-      frames.push(compact.slice(0, MAX_FRAME_LEN));
+    const trimmed = item.trim();
+    if (!trimmed || URL_OR_PATH_RE.test(trimmed)) continue;
+    const compact = COMPACT_STACK_FRAME_RE.exec(trimmed);
+    if (compact) {
+      const safeFile = extractSafeFileName(compact[2]);
+      const safeFn =
+        compact[1] && !isSensitiveValue(compact[1])
+          ? compact[1].replace(/[^A-Za-z0-9_$.-]/g, '_').slice(0, 40)
+          : '';
+      const prefix = safeFn ? `${safeFn}@` : '';
+      const loc = compact[4] ? `${safeFile}:${compact[3]}:${compact[4]}` : `${safeFile}:${compact[3]}`;
+      frames.push(`${prefix}${loc}`.slice(0, MAX_FRAME_LEN));
     }
   }
   return frames.length > 0 ? frames : undefined;

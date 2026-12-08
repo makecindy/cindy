@@ -119,9 +119,11 @@ function parseAuxTimestamp(raw: string): number | null {
   const unix = UNIX_DATE_RE.exec(trimmed);
   if (unix) {
     const tz = unix[6].toUpperCase();
-    if (tz === 'UTC' || tz === 'GMT') {
-      const utc = Date.parse(`${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]} UTC`);
-      return Number.isFinite(utc) ? utc : null;
+    if (tz === 'UTC' || tz === 'GMT' || /^[+-]\d{4}$/.test(tz)) {
+      const explicit = Date.parse(
+        `${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]} ${tz}`,
+      );
+      return Number.isFinite(explicit) ? explicit : null;
     }
     const local = Date.parse(`${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]}`);
     return Number.isFinite(local) ? local : null;

@@ -119,6 +119,7 @@ describe('diagnosticErrors', () => {
       code: 'AUTH_ERR',
       stackFrames: [
         'at loadScript (https://cdn.example.com/ghp_1234567890abcdefghij/bundle.js:12:4)',
+        'fn@ghp_1234567890abcdefghij/bundle.js:12',
       ],
       context: {
         stage: 'ghp_1234567890abcdefghij',
@@ -127,7 +128,10 @@ describe('diagnosticErrors', () => {
       },
     });
     expect(ctxSanitized?.context).toEqual({ ok: true });
-    expect(ctxSanitized?.stackFrames).toEqual(['loadScript@redacted/bundle.js:12:4']);
+    expect(ctxSanitized?.stackFrames).toEqual([
+      'loadScript@redacted/bundle.js:12:4',
+      'fn@redacted/bundle.js:12',
+    ]);
     expect(JSON.stringify(ctxSanitized)).not.toContain('ghp_');
     expect(JSON.stringify(ctxSanitized)).not.toContain('eyJhbGci');
   });

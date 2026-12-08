@@ -127,6 +127,8 @@ function rebuildProxyMsg(msg: string, homeDir?: string): string {
       ? extractBlockFields(msg.slice(markerEnd + 1))
       : extractInlineObjectFields(msg.slice(markerEnd + 1));
   const fields: string[] = [];
+  const secretTokenRe =
+    /^(?:sk-|pk-|rk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|eyJ[A-Za-z0-9_-]{8,}|aigw:)/i;
   for (const { key, pattern } of PROXY_FIELDS) {
     const rawVal = extracted.get(key);
     if (!rawVal) continue;
@@ -135,7 +137,7 @@ function rebuildProxyMsg(msg: string, homeDir?: string): string {
     if (!val) continue;
     const redacted = redact(val, homeDir);
     if (redacted !== val) continue;
-    if (/^(?:sk-|pk-|rk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|eyJ[A-Za-z0-9_-]{8,}|aigw:)/i.test(val)) {
+    if (val.split('/').some((segment) => secretTokenRe.test(segment))) {
       continue;
     }
     fields.push(`${key}=${redacted}`);

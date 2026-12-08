@@ -805,9 +805,12 @@ export function scanFileSource(relPath, code) {
       (inDesktopRenderer || rel.startsWith('apps/mobile/src/')) &&
       (ts.isClassDeclaration(node) || ts.isClassExpression(node))
     ) {
-      const catchMethod = node.members.find(
+      const catchMember = node.members.find(
         (m) =>
-          ts.isMethodDeclaration(m) &&
+          (ts.isMethodDeclaration(m) ||
+            (ts.isPropertyDeclaration(m) &&
+              m.initializer &&
+              (ts.isArrowFunction(m.initializer) || ts.isFunctionExpression(m.initializer)))) &&
           ts.isIdentifier(m.name) &&
           m.name.text === 'componentDidCatch',
       );
@@ -817,18 +820,23 @@ export function scanFileSource(relPath, code) {
           ts.isIdentifier(m.name) &&
           m.name.text === 'getDerivedStateFromError',
       );
-      if (catchMethod && ts.isMethodDeclaration(catchMethod) && catchMethod.body) {
-        const bodyText = catchMethod.body.getText(sf);
-        if (
-          !/\b(?:reportRendererUnknownError|reportRendererDiagnosticError|recordJsError|reportMobileDiagnosticError)\s*\(/.test(
-            bodyText,
-          )
-        ) {
-          add(
-            'errorBoundaryReportsDiagnostics',
-            lineOf(sf, catchMethod),
-            'React ErrorBoundary componentDidCatch must emit structured diagnostics (reportRendererUnknownError / reportRendererDiagnosticError / recordJsError / reportMobileDiagnosticError)',
-          );
+      if (catchMember) {
+        const bodyNode = ts.isMethodDeclaration(catchMember)
+          ? catchMember.body
+          : catchMember.initializer;
+        if (bodyNode) {
+          const bodyText = bodyNode.getText(sf);
+          if (
+            !/\b(?:reportRendererUnknownError|reportRendererDiagnosticError|recordJsError|reportMobileDiagnosticError)\s*\(/.test(
+              bodyText,
+            )
+          ) {
+            add(
+              'errorBoundaryReportsDiagnostics',
+              lineOf(sf, catchMember),
+              'React ErrorBoundary componentDidCatch must emit structured diagnostics (reportRendererUnknownError / reportRendererDiagnosticError / recordJsError / reportMobileDiagnosticError)',
+            );
+          }
         }
       } else if (derivedMethod) {
         add(
