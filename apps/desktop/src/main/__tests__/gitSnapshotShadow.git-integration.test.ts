@@ -223,6 +223,34 @@ describe('createShadowSavepoint', () => {
     expect(entries.find((entry) => entry.commit === unchanged.commit)?.label).toBe('保存改动');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it.each([false, true])('counts a rename across 80-path batches (other baseline paths: %s)', async (withOtherPaths) => {
+    const files = Array.from({ length: 79 }, (_, i) => `b${String(i).padStart(2, '0')}.txt`);
+    await writeRepoFile('a/move.txt', 'rename fixture\n');
+    await writeRepoFile('unchanged.txt', 'unchanged fixture\n');
+    await Promise.all(files.map((file) => writeRepoFile(file, `before ${file}\n`)));
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '-m', 'seed rename batches'], repoPath);
+    if (withOtherPaths) await writeRepoFile('m/move.txt', 'rename fixture\n');
+    const baseline = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: 'baseline', meta: { kind: 'turn-start' },
+    });
+    if (withOtherPaths) await fs.rm(path.join(repoPath, 'm/move.txt'));
+    await writeRepoFile('z/move.txt', 'rename fixture\n');
+    await fs.rm(path.join(repoPath, 'a/move.txt'));
+    await Promise.all(files.map((file) => writeRepoFile(file, `after ${file}\n`)));
+    const before = await captureUserVisibleState();
+    const changed = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: deterministicLabel,
+      meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
+      skipIfTreeEquals: baseline.commit!, recordUnchanged: true,
+    });
+    expect((await listShadowSavepoints(repoPath, SESSION)).entries.find((entry) => entry.commit === changed.commit)?.label)
+      .toBe('改动 80 个文件: b00.txt, b01.txt');
+    expect(await gitStdout(['show', `${changed.commit}:unchanged.txt`])).toBe('unchanged fixture\n');
+    expect(await gitStdout(['show', `${changed.commit}:z/move.txt`])).toBe('rename fixture\n');
+    expect(await captureUserVisibleState()).toEqual(before);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('batches marker paths in a linked worktree with special characters and preserves its state', async () => {
     await commitSeed();
     const linked = path.join(repoPath, "linked 空格 & apostrophe's");

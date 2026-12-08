@@ -962,16 +962,47 @@ async function collectStagedPaths(
   diffBase?: string,
   deadlineAtMs?: number,
 ): Promise<string[]> {
-  const baseArgs = ['diff', '--cached', '--name-only', '-z', '--find-renames', ...(diffBase ? [diffBase] : [])];
-  const paths: string[] = [];
-  for (const chunk of chunkPathspecArgs(pathspecs)) {
-    const stdout = await safeGitStdout([...baseArgs, '--', ...chunk], repoPath, extraEnv, deadlineAtMs);
-    for (const file of stdout.split('\0')) {
-      if (file) paths.push(file);
+  const chunks = chunkPathspecArgs(pathspecs);
+  if (chunks.length === 0) return [];
+  const readNames = async (base: string | undefined, scope: readonly string[]) => {
+    const args = ['diff', '--cached', '--name-only', '-z', '--find-renames', ...(base ? [base] : []), '--', ...scope];
+    const stdout = await safeGitStdout(args, repoPath, extraEnv, deadlineAtMs);
+    checkSnapshotCaptureDeadline(deadlineAtMs);
+    return stdout.split('\0').filter(Boolean);
+  };
+  if (chunks.length === 1) return readNames(diffBase, chunks[0]);
+
+  const rawArgs = ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '-z', ...(diffBase ? [diffBase] : [])];
+  const changes = new Map<string, { before: string; after: string; remove: string }>();
+  for (const chunk of chunks) {
+    const fields = (await safeGitStdout([...rawArgs, '--', ...chunk], repoPath, extraEnv, deadlineAtMs)).split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const match = /^:(\d{6}) (\d{6}) ([\da-f]+) ([\da-f]+) [A-Z]$/.exec(fields[i]);
+      const file = fields[i + 1];
+      if (!match || !file) continue;
+      const [, oldMode, newMode, oldOid, newOid] = match;
+      changes.set(file, {
+        before: oldMode === '000000' ? '' : `${oldMode} ${oldOid}\t${file}\0`,
+        after: newMode === '000000' ? '' : `${newMode} ${newOid}\t${file}\0`,
+        remove: `0 ${'0'.repeat(oldOid.length)}\t${file}\0`,
+      });
     }
   }
   checkSnapshotCaptureDeadline(deadlineAtMs);
-  return paths;
+  const entries = [...changes.values()];
+  if (!entries.some((entry) => !entry.before) || !entries.some((entry) => !entry.after)) return [...changes.keys()];
+
+  const options = { extraEnv, deadlineAtMs };
+  await isolatedGitExec(['read-tree', '--empty'], repoPath, options);
+  await isolatedGitExec(['update-index', '-z', '--index-info'], repoPath, {
+    ...options, input: entries.map((entry) => entry.before).join(''),
+  });
+  const scopedBase = (await isolatedGitExec(['write-tree'], repoPath, options)).stdout.trim();
+  await isolatedGitExec(['update-index', '-z', '--index-info'], repoPath, {
+    ...options,
+    input: entries.map((entry) => entry.remove).join('') + entries.map((entry) => entry.after).join(''),
+  });
+  return readNames(scopedBase, []);
 }
 
 async function collectStagedDiff(
