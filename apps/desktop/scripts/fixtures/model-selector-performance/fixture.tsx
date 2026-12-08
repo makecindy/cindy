@@ -48,7 +48,7 @@ function OpeningClickFixture() {
           currentProviderId="openai"
           effort="medium"
           onModelChange={setModelId}
-          onProviderChange={(_provider, id) => setModelId(id)}
+          onProviderChange={(_provider, id) => { if (id) setModelId(id); }}
           onEffortChange={() => {}}
           useMorphPopover
           providersOverride={sources.get(20)!}
