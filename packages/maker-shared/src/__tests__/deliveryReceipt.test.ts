@@ -423,6 +423,30 @@ describe('buildDeliveryReceipt', () => {
     expect(archived.verification.items).toEqual([
       { command: 'pnpm test', outcome: 'failed', failed: true },
     ]);
+    const kept = buildDeliveryReceipt({
+      title: 'Run',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't2',
+          content: { toolName: 'bash', toolUseId: 't2', input: { command: 'pnpm lint' } },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 't2',
+          content: {
+            type: 'tool_result_compacted',
+            version: 1,
+            originalBytes: 80,
+            compactedAt: 1,
+            diagnostics: { ok: true },
+          },
+        },
+      ],
+    });
+    expect(kept.verification.items).toEqual([
+      { command: 'pnpm lint', outcome: 'ok', failed: false },
+    ]);
   });
 
   it('does not let an undone truncated change set hide a later deliverable', () => {

@@ -214,7 +214,7 @@ export function judgeCommandOutcome(input: {
 
 export function isFailedCommandOutcome(outcome: string | undefined): boolean {
   if (!outcome) return false;
-  if (outcome === 'ok' || outcome === 'exit 0') return false;
+  if (outcome === 'ok' || outcome === 'exit 0' || outcome === 'compacted') return false;
   return true;
 }
 
@@ -293,7 +293,14 @@ function persistedFailureDiagnostics(content: string): { isError?: boolean } | u
 
 function commandOutcomeOf(content: unknown): string | undefined {
   const compacted = parseToolResultCompactionMarker(content);
-  if (compacted) return judgeCommandOutcome({ isError: compacted.diagnostics?.isError });
+  if (compacted) {
+    const diagnostics = compacted.diagnostics;
+    const outcome = judgeCommandOutcome({ isError: diagnostics?.isError });
+    if (outcome) return outcome;
+    if (diagnostics?.ok === false) return 'failed';
+    if (diagnostics?.ok === true) return 'ok';
+    return 'compacted';
+  }
   if (typeof content === 'string') {
     return judgeCommandOutcome({
       isError: persistedFailureDiagnostics(content)?.isError,
@@ -301,8 +308,7 @@ function commandOutcomeOf(content: unknown): string | undefined {
     });
   }
   const record = asRecord(content);
-  if (!record) return undefined;
-  const diagnostics = asRecord(record.diagnostics);
+  const diagnostics = asRecord(record?.diagnostics);
   if (!diagnostics) return undefined;
   return judgeCommandOutcome({ isError: diagnostics.isError });
 }

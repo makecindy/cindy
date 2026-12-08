@@ -1,5 +1,6 @@
-import type { BrowserWindow, MessageBoxOptions, WebContents } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 
+import type { WindowConfirmOptions } from '../mainConfirmation.js';
 import type { GhostExternalLinkGate } from './previewGate.js';
 
 export interface GhostExternalLinkNavigationLogger {
@@ -10,7 +11,7 @@ export interface GhostExternalLinkNavigationLogger {
 export interface GhostExternalLinkNavigationDeps {
   gate: GhostExternalLinkGate;
   resolveOwner(hostContents: WebContents): BrowserWindow | null;
-  showMessageBox(owner: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
+  confirmInWindow(owner: BrowserWindow, options: WindowConfirmOptions): Promise<boolean>;
   openExternal(url: string): Promise<void>;
   translate(key: string): string;
   logger: GhostExternalLinkNavigationLogger;
@@ -79,21 +80,15 @@ export async function runGhostExternalLinkNavigation(
     const owner = deps.resolveOwner(params.hostContents);
     if (!owner || owner.isDestroyed()) return;
 
-    let response: number;
+    let confirmed: boolean;
     try {
-      ({ response } = await deps.showMessageBox(owner, {
-        type: 'question',
+      confirmed = await deps.confirmInWindow(owner, {
         title: deps.translate('ghostPanel.externalLinkConfirm.title'),
         message: deps.translate('ghostPanel.externalLinkConfirm.message'),
         detail: confirmedUrl,
-        buttons: [
-          deps.translate('ghostPanel.externalLinkConfirm.open'),
-          deps.translate('ghostPanel.externalLinkConfirm.cancel'),
-        ],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      }));
+        confirmText: deps.translate('ghostPanel.externalLinkConfirm.open'),
+        cancelText: deps.translate('ghostPanel.externalLinkConfirm.cancel'),
+      });
     } catch (error) {
       if (!deps.isOwnerActive()) return;
       deps.logger.warn('ghost external link confirmation failed', {
@@ -102,7 +97,7 @@ export async function runGhostExternalLinkNavigation(
       });
       return;
     }
-    if (response !== 0) return;
+    if (!confirmed) return;
     if (!deps.isOwnerActive()) return;
     if (!guestStillBelongsToHost(params.guestContents, params.hostContents)) return;
     if (owner.isDestroyed()) return;

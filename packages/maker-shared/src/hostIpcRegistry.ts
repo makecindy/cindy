@@ -1,3 +1,4 @@
+import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
@@ -15,8 +16,9 @@ import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
-import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
+import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
+import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -45,9 +47,11 @@ import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscript
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
+import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
 export type HostIpcAudience = 'local';
@@ -59,6 +63,7 @@ export interface HostIpcHandlerContext {
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
   readonly focus?: HostIpcFocusRequest;
+  readonly assertCallerAuthorized?: () => void;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
@@ -189,6 +194,8 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'im-bindings': IM_BINDINGS_IPC,
+  learn: LEARN_IPC,
+  'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
@@ -220,6 +227,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  profile: PROFILE_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,

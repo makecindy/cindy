@@ -229,7 +229,9 @@ export function FileLightbox({
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
-              {local && !downloadOnly && <OpenInSystemActions absPath={local} primaryOnly />}
+              {local && !downloadOnly && (
+                <OpenInSystemActions key={filePath} absPath={local} primaryOnly onOpened={close} />
+              )}
             </div>
           ) : fileLocation ? (
             <FileBodyView
