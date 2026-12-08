@@ -62,7 +62,15 @@ export async function createCredentialStore(options) {
     }
   }
 
-  function evictRecord(recordKey) {
+  function readExistingCiphertext(file) {
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  function evictRecord(recordKey, previousDiskCiphertext = null) {
     const cached = readCache.get(recordKey);
     if (cached) {
       readCache.delete(recordKey);
@@ -72,6 +80,9 @@ export async function createCredentialStore(options) {
     if (previousCiphertext !== undefined) {
       keyCiphertexts.delete(recordKey);
       decryptCache.delete(previousCiphertext);
+    }
+    if (previousDiskCiphertext !== null) {
+      decryptCache.delete(previousDiskCiphertext);
     }
   }
 
@@ -139,25 +150,28 @@ export async function createCredentialStore(options) {
       assertCommit?.();
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const temporary = `${file}.tmp-${randomUUID()}`;
+      let previousDiskCiphertext = null;
       try {
         fs.writeFileSync(temporary, encrypted, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         assertCommit?.();
+        if (decryptCache.size > 0) previousDiskCiphertext = readExistingCiphertext(file);
         fs.renameSync(temporary, file);
       } finally {
         fs.rmSync(temporary, { force: true });
       }
-      evictRecord(recordKey);
+      evictRecord(recordKey, previousDiskCiphertext);
       setBounded(keyCiphertexts, recordKey, encrypted);
     },
     remove(recordKey, assertCommit) {
       const file = recordPath(recordKey);
       assertCommit?.();
+      const previousDiskCiphertext = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
       try {
         fs.unlinkSync(file);
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;
       }
-      evictRecord(recordKey);
+      evictRecord(recordKey, previousDiskCiphertext);
     },
   };
 }
