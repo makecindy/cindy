@@ -255,6 +255,9 @@ describe('WorkerLayoutMenu hover interaction', () => {
     expect(Boolean(screen.queryByText('orca.rolePill.workersHeader'))).toBe(first === 'menu');
     expect(plan.getAttribute('aria-expanded')).toBe(first === 'plan' ? 'true' : 'false');
 
+    fireEvent.keyDown(document, { key: 'Escape', repeat: true });
+    expect(Boolean(screen.queryByText('orca.rolePill.workersHeader'))).toBe(first === 'menu');
+    expect(plan.getAttribute('aria-expanded')).toBe(first === 'plan' ? 'true' : 'false');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
     expect(plan.getAttribute('aria-expanded')).toBe('false');

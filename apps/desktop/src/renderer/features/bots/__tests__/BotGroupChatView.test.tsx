@@ -7381,6 +7381,8 @@ describe('sidebar topic reply navigation', () => {
     const listSearch = within(reopened).getByTestId('bot-group-thread-search');
     act(() => plan.focus());
     act(() => listSearch.focus());
+    fireEvent.keyDown(listSearch, { key: 'Escape', repeat: true });
+    expect(screen.getByTestId('bot-group-thread-list-panel')).toBe(reopened);
     fireEvent.keyDown(listSearch, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
     expect(plan.getAttribute('aria-expanded')).toBe('true');

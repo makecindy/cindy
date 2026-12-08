@@ -261,6 +261,8 @@ describe('private topic panel resize', () => {
     fireEvent.click(plan, { detail: 0 });
     close.focus();
 
+    fireEvent.keyDown(close, { key: 'Escape', repeat: true });
+    expect(screen.getByRole('complementary')).toBeTruthy();
     fireEvent.keyDown(close, { key: 'Escape' });
 
     expect(screen.queryByRole('complementary')).toBeNull();

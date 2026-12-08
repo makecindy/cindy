@@ -1262,7 +1262,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     header?.addEventListener('focusin', onFocusIn);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.target !== document.body && !contains(event.target)) return;
       if (!isForegroundComposerEscapeLayer(layout)) return;
       if (document.querySelector('[data-text-lightbox-overlay], [data-mermaid-lightbox-overlay]')) return;

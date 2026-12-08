@@ -4359,7 +4359,7 @@ function RailPanels({
   useEffect(() => {
     if (!panelState.openSection) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const panels = document.querySelectorAll<HTMLElement>('[data-rail-panel]');
       if (!Array.from(panels).some(isForegroundComposerEscapeLayer)) return;
       if (panelHasEditingFocus()) return;

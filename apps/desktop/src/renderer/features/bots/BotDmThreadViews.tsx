@@ -101,7 +101,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const panel = panelRef.current;
       if (!panel || !isForegroundComposerEscapeLayer(panel)) return;
       if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
