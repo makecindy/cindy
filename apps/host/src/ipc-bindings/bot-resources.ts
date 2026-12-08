@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { resolveMemoryScopeKey, type MakerMemoryManager } from '@cindy/maker-core';
+import { isSafeMemoryMarkdownFilename, resolveExistingMemoryFilename, resolveMemoryScopeKey, type MakerMemoryManager } from '@cindy/maker-core';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -181,15 +181,36 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     async requestRefresh(id) { ports.refreshRuntime(id); },
   }, 'immediate');
 
-  async function withMemory<T>(ctx: HostIpcHandlerContext, id: string, mutation: { filename: string } | null, work: () => Promise<T>) {
+  async function withMemory<T>(ctx: HostIpcHandlerContext, id: string, mutation: { filename: string } | null,
+    work: (filename?: string) => Promise<T>) {
     const scope = capture(ctx, !!mutation);
     const bot = await readBot(scope, id.trim());
     const manager = ports.memory();
     if (!manager) throwIpcError('PRECONDITION_FAILED', 'Companion memory is not ready');
-    if (mutation && (await migrate(scope, bot)).has(mutation.filename)) {
-      throwIpcError('PRECONDITION_FAILED', 'Legacy memory could not be safely imported; check the destination and retry');
+    let filename = mutation?.filename;
+    if (mutation) {
+      const pending = await migrate(scope, bot);
+      const [directory] = await teammateMemoryDirs(scope.root, bot.botId, bot.projectMode, bot.workspace);
+      assertResourceDirectory(scope, bot, directory);
+      const existing = await resolveExistingMemoryFilename(directory, mutation.filename);
+      bot.assertWritable();
+      const name = existing ?? mutation.filename;
+      let unresolved = pending.has(name) || pending.has(mutation.filename);
+      for (const key of pending.keys()) {
+        if (unresolved || !existing) break;
+        if (key.toLowerCase() === existing.toLowerCase()) {
+          unresolved = await resolveExistingMemoryFilename(directory, key) === existing;
+        }
+      }
+      if (unresolved) {
+        throwIpcError('PRECONDITION_FAILED', 'Legacy memory could not be safely imported; check the destination and retry');
+      }
+      if (!existing && bot.projectMode && isSafeMemoryMarkdownFilename(mutation.filename, { allowIndex: true })) {
+        throwIpcError('NOT_FOUND', 'Memory not found');
+      }
+      filename = name;
     }
-    const run = () => call.run({ scope, bot, manager }, work);
+    const run = () => call.run({ scope, bot, manager }, () => work(filename));
     const result = await (mutation ? manager.withWriteAdmission(bot.assertWritable, run) : run());
     if (!mutation) bot.assertWorkspaceCurrent?.();
     scope.assertCurrent();
@@ -244,11 +265,13 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     [base + 'memory:read']: ([id, filename], ctx) => withMemory(ctx, id as string, null, () => memory.read((id as string).trim(), filename)),
     [base + 'memory:update']: ([args], ctx) => {
       const input = args as BotMemoryUpdateInput;
-      return withMemory(ctx, input.botId, input, () => memory.update({ ...input, botId: input.botId.trim() }));
+      return withMemory(ctx, input.botId, input, (filename = input.filename) =>
+        memory.update({ ...input, filename, botId: input.botId.trim() }));
     },
     [base + 'memory:delete']: ([args], ctx) => {
       const input = args as BotMemoryDeleteInput;
-      return withMemory(ctx, input.botId, input, () => memory.delete({ ...input, botId: input.botId.trim() }));
+      return withMemory(ctx, input.botId, input, (filename = input.filename) =>
+        memory.delete({ ...input, filename, botId: input.botId.trim() }));
     },
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
     [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>

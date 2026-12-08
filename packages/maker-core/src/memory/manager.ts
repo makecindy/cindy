@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type Database from 'better-sqlite3';
 
 import { MemoryFts } from './fts.js';
+import { resolveExistingMemoryFilename } from './existing-filename.js';
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
 import { MemoryStorage, parseBotMemoryScopeKey } from './storage.js';
 import {
@@ -143,9 +144,12 @@ export class MakerMemoryManager {
     return {
       list,
       async read(filename) {
+        let name = filename;
         for (const { storage, filenames } of readers) {
-          if (filenames && !filenames.includes(filename)) continue;
-          try { return await storage.read(filename); }
+          const existing = await resolveExistingMemoryFilename(storage.dir, name);
+          if (!existing || (filenames && !filenames.includes(existing))) continue;
+          name = existing;
+          try { return await storage.read(existing); }
           catch (error) { if (!(error instanceof MemoryError && error.code === 'not-found')) throw error; }
         }
         throw new MemoryError('not-found', 'Memory not found');

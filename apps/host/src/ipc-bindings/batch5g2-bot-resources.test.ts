@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { buildBotMemoryScopeKey, MakerMemoryManager, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, MakerMemoryManager, resolveExistingMemoryFilename, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { BOT_RESOURCES_IPC, findHostIpcEntry, HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { MemoryStorage } from '../../../../packages/maker-core/src/memory/storage.js';
@@ -1402,6 +1402,20 @@ for (const replacement of [false, true]) {
         assert.ok(fs.existsSync(intent));
       }
       if (!replacement) {
+        const alias = legacy.filename.replace(/^[^.]+/, name => name.toUpperCase());
+        const aliasesResolve = fs.existsSync(path.join(project, alias));
+        if (aliasesResolve) {
+          const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, alias);
+          assert.equal(detail.body, seedMemory.body, 'case alias must not expose the partial destination');
+          assert.equal(detail.filename, legacy.filename);
+          const revision = { botId: bot, filename: alias, expectedUpdatedAt: detail.updatedAt };
+          await assert.rejects(h.invoke('memory:update', { ...revision, title: detail.title, body: 'Alias edit' }),
+            { code: 'PRECONDITION_FAILED' });
+          await assert.rejects(h.invoke('memory:delete', revision), { code: 'PRECONDITION_FAILED' });
+          assert.deepEqual(await fsp.readFile(target), partial);
+          assert.ok(fs.existsSync(intent));
+          assert.equal(fs.existsSync(receipt), false);
+        }
         const readFile = fsp.readFile;
         let completedDuringRead = false;
         const readMock = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
@@ -1421,6 +1435,13 @@ for (const replacement of [false, true]) {
         } finally { readMock.mock.restore(); }
         assert.deepEqual(await fsp.readFile(target), content);
         assert.ok(fs.existsSync(receipt));
+        if (aliasesResolve) {
+          const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, alias);
+          const updated = await h.invoke<BotMemoryDetail>('memory:update', { botId: bot, filename: alias, title: detail.title,
+            body: 'Edited after verified publication', expectedUpdatedAt: detail.updatedAt });
+          assert.equal(updated.filename, legacy.filename);
+          assert.equal((await new MemoryStorage(project).read(legacy.filename)).body, 'Edited after verified publication');
+        }
         return;
       }
       await fsp.rename(target, path.join(project, '.preserved'));
@@ -1431,6 +1452,28 @@ for (const replacement of [false, true]) {
       assert.equal(fs.existsSync(intent), false);
     });
 }
+
+test('case-sensitive memory lookup keeps case-distinct names independent', async t => {
+  const directory = path.resolve('case-sensitive-memory-fixture');
+  let names = ['Notes.md', 'notes.md'];
+  const readdir = t.mock.method(fsp, 'readdir', async (dir: string) => {
+    assert.equal(dir, directory);
+    return names;
+  });
+  const lstat = t.mock.method(fsp, 'lstat', async (file: string) => {
+    assert.equal(file, path.join(directory, 'NOTES.md'));
+    throw Object.assign(new Error('No entry with this spelling'), { code: 'ENOENT' });
+  });
+  try {
+    assert.equal(await resolveExistingMemoryFilename(directory, 'Notes.md'), 'Notes.md');
+    assert.equal(await resolveExistingMemoryFilename(directory, 'notes.md'), 'notes.md');
+    assert.equal(await resolveExistingMemoryFilename(directory, 'NOTES.md'), undefined);
+    assert.equal(lstat.mock.callCount(), 0, 'ambiguous non-exact matches are not probed');
+    names = ['Notes.md'];
+    assert.equal(await resolveExistingMemoryFilename(directory, 'NOTES.md'), undefined);
+    assert.equal(lstat.mock.callCount(), 1, 'a folded match alone cannot prove the volume resolves aliases');
+  } finally { lstat.mock.restore(); readdir.mock.restore(); }
+});
 
 for (const linkFailure of ['EXDEV', 'EPERM'] as const) {
   test('legacy memory stays writable when hard links fail with ' + linkFailure, { timeout: 60_000 }, async t => {

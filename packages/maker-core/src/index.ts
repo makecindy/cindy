@@ -107,6 +107,7 @@ export {
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
 } from './memory/storage.js';
+export { resolveExistingMemoryFilename } from './memory/existing-filename.js';
 export {
   resolveMemoryScopeKey,
   __clearMemoryScopeKeyCacheForTests,
