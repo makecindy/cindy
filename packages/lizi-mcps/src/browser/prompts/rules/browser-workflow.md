@@ -7,6 +7,7 @@
 浏览器是**最贵**的通道,动手前先按内容性质选路:
 
 - **公开静态页 / JSON API / RSS / 文档**:优先用宿主的网页抓取工具(WebFetch / web_search 类)或 Bash `curl`——无 tab、无登录态依赖、最省 token。**不要**为"读一篇公开文章"开浏览器 tab。
+- **验收本地 HTML 稿或本机 127.0.0.1 预览页**:直接用 `action: "render"`（传 `htmlPath`、`html` 或回环 `url`，可配 `viewport` / `deviceScaleFactor` / `colorScheme` / `fullPage` / `selector` / `shots` 一次最多 3 张，并可选 `outPath` 落盘）。它在宿主隐藏的隔离渲染窗里即用即毁，不依赖当前浏览器模式（`external` / `rsb-webview` / `user-browser` 通用）、不占用用户页签、不启动外部 Chrome；**不要**在 shell 里直接执行 `/Applications/Google Chrome.app --headless --screenshot`（会在 macOS Dock 留下重复图标）。
 - **需要 JS 渲染、页面交互、或站点登录态(已在本浏览器里登录过)**:用本工具。
 - **关键证据在图片里，普通网页抓取没有读到**：先探测浏览器状态，再打开链接、观察页面；图片已显示时用 `screenshot` 查看像素内容。短链接跳转成功、`curl -I` 响应头、页面快照里的图片标签或 alt 文本，都不能代替查看图片。尚未查看时不要据此断言图片里没有信息，也不要直接要求用户重传；遇到登录墙、图片删除或浏览器不可用等实际阻碍，再按对应流程处理并明确哪些内容尚未读取。静态正文已满足用户要求时无需额外打开浏览器。
 <!-- backend: external, rsb-webview -->
@@ -201,6 +202,7 @@
 | `batch` | 一次调用按顺序执行确定的几步(`steps`),失败即停 |
 | `cdp` | 快照够不着时的底层出口(`commands`):nodes / click / type / call 与白名单内的原始协议命令;「我的浏览器」不可用 |
 | `screenshot` | 仅在需要视觉确认时用 |
+| `render` | 在隐藏隔离窗口里离屏渲染本地 HTML（`htmlPath` / `html`）或本机回环预览页（`url`）并返回截图（支持 `viewport` / `colorScheme` / `selector` / `fullPage` / `shots` / `outPath`），不依赖当前浏览器模式、不启动外部 Chrome |
 | `console` / `pdf` / `upload` / `dialog` | 控制台日志 / 导出 PDF / 上传文件 / 处理原生弹窗 |
 
 > **直接调用 `browser` 工具时,`wait` 不是顶层 action**:`action: "wait"` 会报 `INVALID_ARGS`。等待请用 `act` + `request.kind: "wait"`（优先等 `loadState` / `textGone` 等页面条件；固定时长用 `timeMs`，`timeoutMs` 仅设上限）。同理,`evaluate` / `saveResource` 等原子操作也只能作为 `act` 的子操作(`request.kind`),顶层 action 枚举里没有它们。**此限制仅针对直接调用 `browser` 工具的 `action` 参数;配方 `recipeDraft.steps[].action` 里仅 `wait` / `evaluate` 是配方 DSL(由运行器转换为 `act`,不在此限制内),`saveResource` 在配方中同样不可用(`RecipeStepSchema` 不接受它)。**

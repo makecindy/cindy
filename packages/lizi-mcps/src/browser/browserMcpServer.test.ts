@@ -1,3 +1,6 @@
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -2479,5 +2482,251 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       expect(own).not.toContain('proxyAllowedHostnames');
       expect((await h.invoke({ action: 'status' })).body.rulesHint).toBeUndefined();
     } finally { await h.cleanup(); }
+  });
+});
+
+describe('browser action: render (stateless offscreen screenshot)', () => {
+  async function invokeRaw(
+    h: Awaited<ReturnType<typeof makeHarness>>,
+    args: Record<string, unknown>,
+  ) {
+    const res = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args } });
+    const blocks = res.content as Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; data: string; mimeType: string }
+    >;
+    const textBlock = blocks.find((b): b is { type: 'text'; text: string } => b.type === 'text');
+    const images = blocks.filter(
+      (b): b is { type: 'image'; data: string; mimeType: string } => b.type === 'image',
+    );
+    return {
+      isError: res.isError === true,
+      body: textBlock ? JSON.parse(textBlock.text) : null,
+      images,
+    };
+  }
+
+  it('inlines local assets from htmlPath, works regardless of user-browser backend, and never invokes getRuntime', async () => {
+    const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-'));
+    try {
+      await fs.writeFile(path.join(workdir, 'theme.css'), 'body { color: #111; }', 'utf8');
+      await fs.writeFile(
+        path.join(workdir, 'index.html'),
+        '<!doctype html><html><head><link rel="stylesheet" href="./theme.css"></head><body><h1>Hi</h1><img src="https://cdn.example.test/x.png"></body></html>',
+        'utf8',
+      );
+
+      let capturedInput: unknown;
+      const h = await makeHarness({
+        // Backend is user-browser (no screenshot capability) and getRuntime throws if touched.
+        getBackendKind: () => 'user-browser',
+        getRuntime: () => {
+          throw new Error('render must never call getRuntime()');
+        },
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        renderHtmlScreenshot: async (input) => {
+          capturedInput = input;
+          return {
+            shots: [
+              {
+                buffer: Buffer.from('png-ok'),
+                mimeType: 'image/png',
+                width: 1280,
+                height: 800,
+                deviceScaleFactor: 1,
+              },
+            ],
+            fontsReady: true,
+            blockedRequests: 1,
+          };
+        },
+      });
+      try {
+        const res = await invokeRaw(h, { action: 'render', htmlPath: 'index.html' });
+        expect(res.isError).toBe(false);
+        expect(res.body).toMatchObject({
+          ok: true,
+          action: 'render',
+          fontsReady: true,
+          blockedRequests: 1,
+          shots: [{ index: 0, mimeType: 'image/png', width: 1280, height: 800, deviceScaleFactor: 1 }],
+        });
+        expect(res.body.warning).toContain('拦截了 1 条');
+        expect(res.images).toHaveLength(1);
+        expect(Buffer.from(res.images[0]!.data, 'base64').toString('utf8')).toBe('png-ok');
+
+        const sent = capturedInput as { source: { kind: string; htmlBytes: Buffer } };
+        expect(sent.source.kind).toBe('html');
+        const html = sent.source.htmlBytes.toString('utf8');
+        expect(html).toContain(
+          `data:text/css;base64,${Buffer.from('body { color: #111; }', 'utf8').toString('base64')}`,
+        );
+        // Remote URLs are allowed through snapshot so the sandboxed BrowserWindow blocks them cleanly.
+        expect(html).toContain('https://cdn.example.test/x.png');
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects non-loopback/file/credentialed URLs, htmlPath traversal, and file:// references inside HTML', async () => {
+    const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-sec-'));
+    try {
+      await fs.writeFile(
+        path.join(workdir, 'bad.html'),
+        '<html><body><img src="file:///etc/passwd"></body></html>',
+        'utf8',
+      );
+      let renderCalled = 0;
+      const h = await makeHarness({
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        renderHtmlScreenshot: async () => {
+          renderCalled += 1;
+          return {
+            shots: [{ buffer: Buffer.from('ok'), mimeType: 'image/png', width: 100, height: 100, deviceScaleFactor: 1 }],
+            fontsReady: true,
+            blockedRequests: 0,
+          };
+        },
+      });
+      try {
+        for (const args of [
+          { action: 'render', url: 'https://example.com/' },
+          { action: 'render', url: 'file:///tmp/page.html' },
+          { action: 'render', url: 'http://user:pass@127.0.0.1:3000/' },
+          { action: 'render', url: 'http://192.168.1.5:3000/' },
+          { action: 'render', htmlPath: '../outside.html' },
+          { action: 'render', htmlPath: 'bad.html' },
+          { action: 'render', html: '<img src="file:///etc/passwd">' },
+          { action: 'render', html: '<p>a</p>', url: 'http://127.0.0.1:3000/' },
+          { action: 'render' },
+        ]) {
+          const res = await invokeRaw(h, args);
+          expect(res.isError).toBe(true);
+        }
+        expect(renderCalled).toBe(0);
+
+        // Loopback origins succeed.
+        for (const url of ['http://127.0.0.1:3000/', 'http://localhost:5173/app', 'http://[::1]:8080/']) {
+          const res = await invokeRaw(h, { action: 'render', url });
+          expect(res.isError).toBe(false);
+        }
+        expect(renderCalled).toBe(3);
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports multi-shot outPath writes, duplicate/extension checks, and inline compression while saving uncompressed bytes', async () => {
+    const workdir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-out-')));
+    try {
+      const writes = new Map<string, Buffer>();
+      const bigBytes = Buffer.alloc(INLINE_IMAGE_TARGET_BYTES + 2048, 0x41);
+      const h = await makeHarness({
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        writeRenderOutput: async ({ path: absPath, data }) => {
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, data);
+          writes.set(absPath, Buffer.from(data));
+        },
+        compressInlineImage: async (_buf, _mime) => ({
+          buffer: Buffer.from('small-jpeg'),
+          mime: 'image/jpeg',
+        }),
+        renderHtmlScreenshot: async (input) => ({
+          shots: input.shots.map((spec) => ({
+            ...(spec.name ? { name: spec.name } : {}),
+            buffer: spec.type === 'png' ? bigBytes : Buffer.from('jpg-ok'),
+            mimeType: spec.type === 'jpeg' ? 'image/jpeg' : 'image/png',
+            width: Math.round(spec.viewport.width * spec.deviceScaleFactor),
+            height: Math.round(spec.viewport.height * spec.deviceScaleFactor),
+            deviceScaleFactor: spec.deviceScaleFactor,
+          })),
+          fontsReady: true,
+          blockedRequests: 0,
+        }),
+      });
+      try {
+        // Extension mismatch and duplicate outPath fail fast.
+        expect(
+          (await invokeRaw(h, { action: 'render', html: '<p>x</p>', type: 'jpeg', outPath: 'a.png' })).isError,
+        ).toBe(true);
+        expect(
+          (await invokeRaw(h, {
+            action: 'render',
+            html: '<p>x</p>',
+            shots: [{ outPath: 'same.png' }, { outPath: 'same.png' }],
+          })).isError,
+        ).toBe(true);
+
+        // Multi-shot write: PNG exceeds INLINE_IMAGE_TARGET_BYTES -> saved uncompressed on disk, compressed inline.
+        const ok = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [
+            { name: 'desktop', viewport: { width: 1280, height: 800 }, outPath: 'shots/desktop.png' },
+            { name: 'mobile', viewport: { width: 390, height: 844 }, type: 'jpeg', outPath: 'shots/mobile.jpg' },
+          ],
+        });
+        expect(ok.isError).toBe(false);
+        expect(ok.images).toHaveLength(2);
+        expect(ok.images[0]).toMatchObject({ mimeType: 'image/jpeg' });
+        expect(ok.body.shots[0]).toMatchObject({
+          name: 'desktop',
+          mimeType: 'image/jpeg',
+          originalBytes: bigBytes.byteLength,
+        });
+        const desktopAbs = path.join(workdir, 'shots', 'desktop.png');
+        expect(writes.get(desktopAbs)?.byteLength).toBe(bigBytes.byteLength);
+
+        // Overwrite protection rejects re-writing without overwrite:true.
+        const noOverwrite = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          outPath: 'shots/desktop.png',
+        });
+        expect(noOverwrite.isError).toBe(true);
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('forbids render inside batch, rejects render-only args on other actions, and advertises render in guidance', async () => {
+    const h = await makeHarness();
+    try {
+      const tools = await h.client.listTools();
+      const callToolDesc = tools.tools.find((t) => t.name === 'call_tool')?.description ?? '';
+      expect(callToolDesc).toContain('action:"render"');
+
+      const rules = JSON.parse(
+        ((await h.client.callTool({ name: 'list_tools', arguments: { category: 'browser' } }))
+          .content as Array<{ text: string }>)[0]!.text,
+      ).rules['browser-workflow'] as string;
+      expect(rules).toContain('action: "render"');
+
+      // Render is not allowed in batch.
+      const batchRes = await invokeRaw(h, {
+        action: 'batch',
+        steps: [{ action: 'render', html: '<p>x</p>' }],
+      });
+      expect(batchRes.isError).toBe(true);
+
+      // Render-only params on another action are rejected.
+      const leaked = await invokeRaw(h, {
+        action: 'status',
+        htmlPath: 'index.html',
+      });
+      expect(leaked.isError).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
   });
 });

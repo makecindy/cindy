@@ -477,6 +477,55 @@ export interface ResolvedBrowserScreenshot {
   mimeType: 'image/png' | 'image/jpeg';
 }
 
+export interface BrowserRenderShotSpec {
+  name?: string;
+  viewport: { width: number; height: number };
+  deviceScaleFactor: number;
+  fullPage: boolean;
+  selector?: string;
+  scrollY?: number;
+  colorScheme?: 'light' | 'dark';
+  waitMs: number;
+  type: 'png' | 'jpeg';
+  quality?: number;
+}
+
+export type BrowserRenderSource =
+  | { kind: 'html'; htmlBytes: Uint8Array }
+  | { kind: 'loopback-url'; url: string };
+
+export interface BrowserRenderScreenshotInput {
+  source: BrowserRenderSource;
+  shots: BrowserRenderShotSpec[];
+  timeoutMs: number;
+  fontTimeoutMs: number;
+}
+
+export interface BrowserRenderShotOutput {
+  name?: string;
+  buffer: Buffer;
+  mimeType: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+  truncated?: boolean;
+  contentSize?: { width: number; height: number };
+}
+
+export interface BrowserRenderScreenshotOutput {
+  shots: BrowserRenderShotOutput[];
+  fontsReady: boolean;
+  blockedRequests: number;
+}
+
+/**
+ * Host-supplied offscreen HTML/loopback screenshot renderer (Electron hidden
+ * BrowserWindow on Desktop). Kept injected so @cindy/mcps never imports electron.
+ */
+export type RenderHtmlScreenshotFn = (
+  input: BrowserRenderScreenshotInput,
+) => Promise<BrowserRenderScreenshotOutput>;
+
 export type BrowserBackendKind = 'external' | 'rsb-webview' | 'user-browser';
 
 export interface BrowserBackendCapabilities {
@@ -504,6 +553,9 @@ export interface BrowserMcpDeps {
     result: BrowserControlResult,
   ): Promise<ResolvedBrowserScreenshot>;
   compressInlineImage?: CompressInlineImageFn;
+  renderHtmlScreenshot?: RenderHtmlScreenshotFn;
+  writeRenderOutput?: import('./cindy-docs/types.js').WriteDocsOutputFn;
+  getSessionContext?(): LiziMcpSessionContext;
   setBackend?(backend: BrowserBackendKind): Promise<BrowserBackendKind>;
   backendCapabilities?(): BrowserBackendCapabilities;
   supportsResourceDownloads?(): boolean;
