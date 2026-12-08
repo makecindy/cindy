@@ -9,6 +9,7 @@ import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ip
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
+import { isSuccessfulClaudeDoneEventData } from '@cindy/maker-shared/agent-done-status';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
@@ -300,8 +301,20 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
-    if (error) history.persistCodexPlanOnTerminalError(sessionId);
-    else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
+    const hostPlanEngine = turn.dbKind === 'pi' || turn.dbKind === 'cc' ? turn.dbKind : null;
+    if (error) {
+      history.persistCodexPlanOnTerminalError(sessionId);
+      if (hostPlanEngine) history.persistSessionPlanOnTerminalError(sessionId);
+    } else if (event) {
+      history.persistCodexPlanOnDone(sessionId, event.data);
+      if (hostPlanEngine && event.turnScope !== 'background' && hostPlanEngine === 'pi') {
+        history.persistSessionPlanOnDone(sessionId, event.data);
+      }
+      if (hostPlanEngine === 'cc' && event.turnScope !== 'background') {
+        if (isSuccessfulClaudeDoneEventData(event.data) && !isTerminalTurnErrorEvent(event)) history.persistSessionPlanOnTurnEnd(sessionId, true);
+        else history.persistSessionPlanOnTerminalError(sessionId);
+      }
+    }
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {

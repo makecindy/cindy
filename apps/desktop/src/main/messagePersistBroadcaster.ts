@@ -37,9 +37,14 @@ import type {
 import { getDbClient } from './localDb/client/current.js';
 import {
   markCodexPlanInterrupted,
+  markSessionHasPlanSnapshot,
+  clearSessionHasPlanSnapshot,
   parseCodexPlanTerminal,
   parseSessionPlanUpdate,
   readCodexPlanState,
+  sessionHasPlanSnapshot,
+  shouldPersistSessionPlanSnapshot,
+  warmPlanSnapshotSet,
   writeCodexPlanTerminal,
   writeCodexPlanUpdate,
 } from './localDb/codexPlanState.js';
@@ -1401,7 +1406,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         currentTurnAttemptToken !== undefined && currentTurnAttemptToken !== turnAttemptToken
           ? undefined
           : _turnStartedAtBySession.get(sessionId);
-      if (planUpdate && !backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)) {
+      if (planUpdate && shouldPersistSessionPlanSnapshot(getSessionDbAgentKind(sessionId)) && !backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)) {
         const clearBoundaryAtEnqueue = clearBoundaryBySession.get(sessionId);
         enqueueWrite(`codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
           if (
@@ -1410,7 +1415,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           ) {
             return Promise.resolve();
           }
-          return writeCodexPlanUpdate(sessionId, planUpdate);
+          markSessionHasPlanSnapshot(sessionId);
+          return writeCodexPlanUpdate(sessionId, planUpdate).then(() => {
+            if (planUpdate.plan.length === 0) clearSessionHasPlanSnapshot(sessionId);
+          });
         });
       }
     }
@@ -1608,6 +1616,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function persistSessionPlanOnDone(sessionId: string, data: unknown): void {
+    if (!sessionHasPlanSnapshot(sessionId)) return;
     const doneStatus = (data as { status?: string } | null)?.status;
     enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
       persistSessionPlanTerminal(sessionId, doneStatus === 'completed' ? 'sealed' : 'interrupted'),
@@ -1615,12 +1624,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function persistSessionPlanOnTurnEnd(sessionId: string, success: boolean): void {
+    if (!sessionHasPlanSnapshot(sessionId)) return;
     enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
       persistSessionPlanTerminal(sessionId, success ? 'sealed' : 'interrupted'),
     );
   }
 
   function persistSessionPlanOnTerminalError(sessionId: string): void {
+    if (!sessionHasPlanSnapshot(sessionId)) return;
     enqueueWrite(`session_plan_terminal:${sessionId}:error`, () =>
       persistSessionPlanTerminal(sessionId, 'interrupted'),
     );
@@ -3213,3 +3224,5 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clearSessionPersistState,
   };
 }
+
+void warmPlanSnapshotSet().catch(() => undefined);

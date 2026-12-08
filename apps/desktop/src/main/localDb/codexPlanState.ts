@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 
@@ -382,4 +382,35 @@ export async function clearSealedCodexPlanState(
         sql`json_extract(${sessions.codexPlanJson}, '$.consumed') IS NOT 1`,
       ),
     );
+}
+
+const PLAN_SNAPSHOT_ENGINES = new Set(['codex', 'pi', 'cc']);
+
+export function shouldPersistSessionPlanSnapshot(
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp' | null | undefined,
+): boolean {
+  return agentKind != null && PLAN_SNAPSHOT_ENGINES.has(agentKind);
+}
+
+const sessionsWithPlanSnapshot = new Set<string>();
+
+export function markSessionHasPlanSnapshot(sessionId: string): void {
+  sessionsWithPlanSnapshot.add(sessionId);
+}
+
+export function clearSessionHasPlanSnapshot(sessionId: string): void {
+  sessionsWithPlanSnapshot.delete(sessionId);
+}
+
+export function sessionHasPlanSnapshot(sessionId: string): boolean {
+  return sessionsWithPlanSnapshot.has(sessionId);
+}
+
+export async function warmPlanSnapshotSet(): Promise<void> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(isNotNull(sessions.codexPlanJson));
+  for (const row of rows) sessionsWithPlanSnapshot.add(row.id);
 }

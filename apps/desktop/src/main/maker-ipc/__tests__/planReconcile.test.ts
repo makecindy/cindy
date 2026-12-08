@@ -7,6 +7,7 @@ import {
   summarizeOpenPlan,
   type PlanReconcileCandidateRow,
 } from '../planReconcile';
+import { shouldPersistSessionPlanSnapshot } from '../../localDb/codexPlanState.js';
 
 let seq = 0;
 function row(
@@ -244,5 +245,13 @@ describe('shouldReconcileSessionPlan', () => {
     expect(shouldReconcileSessionPlan('acp', true)).toBe(false);
     expect(shouldReconcileSessionPlan('acp', false)).toBe(false);
     expect(shouldReconcileSessionPlan('some-future-engine', true)).toBe(false);
+  });
+
+  it('gates snapshot writes to engines with a snapshot consumer', () => {
+    expect(shouldPersistSessionPlanSnapshot('codex')).toBe(true);
+    expect(shouldPersistSessionPlanSnapshot('pi')).toBe(true);
+    expect(shouldPersistSessionPlanSnapshot('cc')).toBe(true);
+    expect(shouldPersistSessionPlanSnapshot('acp')).toBe(false);
+    expect(shouldPersistSessionPlanSnapshot(null)).toBe(false);
   });
 });

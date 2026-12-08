@@ -973,6 +973,7 @@ describe('update_plan tool_use persistence', () => {
   });
 
   it('persists a main-thread pi TodoWrite row into the same canonical snapshot', async () => {
+    noteSessionAgentKind(SESSION, 'pi');
     onToolUseEvent(
       SESSION,
       {
@@ -1013,7 +1014,43 @@ describe('update_plan tool_use persistence', () => {
     expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
   });
 
+  it('does not persist an ACP update_plan snapshot: the plugin engine owns it', async () => {
+    noteSessionAgentKind(SESSION, 'acp');
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'plan:acp-1',
+        toolName: 'update_plan',
+        input: { plan: [{ step: 'ACP step', status: 'in_progress' }] },
+      },
+      null,
+    );
+    await flushWrites();
+
+    expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it('persists a Claude TodoWrite row so the panel lifecycle stays live', async () => {
+    noteSessionAgentKind(SESSION, 'cc');
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'todo-cc-1',
+        toolName: 'TodoWrite',
+        input: { todos: [{ content: 'Claude step', status: 'in_progress' }] },
+      },
+      null,
+    );
+    await flushWrites();
+
+    expect(writeCodexPlanUpdate).toHaveBeenCalledWith(SESSION, {
+      turnId: 'todo-cc-1',
+      plan: [{ step: 'Claude step', status: 'in_progress' }],
+    });
+  });
+
   it('rejects a TodoWrite row with blank content before it can replace the snapshot', async () => {
+    noteSessionAgentKind(SESSION, 'pi');
     onToolUseEvent(
       SESSION,
       {

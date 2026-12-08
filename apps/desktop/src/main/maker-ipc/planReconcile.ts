@@ -106,7 +106,6 @@ export function shouldReconcileSessionPlan(
   if (agentKind === 'pi') return todoWriteEnabled;
   return false;
 }
-
 export function buildCompletedPlanGuardNote(): string {
   return [
     '[计划状态]上一轮计划已全部完成并收口。',
