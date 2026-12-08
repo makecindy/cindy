@@ -37,7 +37,10 @@ import {
   providerRetryAfterAt,
 } from '../../shared/providerErrors.js';
 import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
   DEFAULT_OPENAI_REALTIME_SPEED,
+  isQwenRealtimeModel,
   type GeminiLiveThinkingLevel,
   type RealtimeVoiceSelection,
   type RealtimeVoiceGuide,
@@ -281,6 +284,14 @@ const NON_RECOVERABLE_ERROR_CODES = new Set([
   'forbidden',
   ...QUOTA_ERROR_CODES,
 ]);
+const DIAL_RATE_LIMIT_TOKENS = new Set([
+  '429',
+  'rate_limit_error',
+  'rate_limit_exceeded',
+  'throttling.ratequota',
+  'too_many_requests',
+]);
+const ALLOCATED_QUOTA_EXCEEDED = /^allocated quota exceeded[.!]?$/i;
 const NON_RECOVERABLE_REASONS = new Set([
   'connection_changed',
   'call_ended',
@@ -317,6 +328,7 @@ export type RealtimeDisconnectInfo = {
   reason: string;
   recoverable: boolean;
   wasReady: boolean;
+  dialRateLimited?: true;
   uptimeMs: number;
   stage?: 'websocket_handshake' | 'session_setup' | 'active';
   httpStatus?: number;
@@ -631,6 +643,7 @@ export class RealtimeVoiceSession {
   constructor(
     private readonly deps: {
       callId?: string;
+      initialDial?: boolean;
       selection: RealtimeVoiceSelection;
       connection(): RealtimeConnection;
       loadGuide?(force: boolean): Promise<RealtimeVoiceGuide | undefined>;
@@ -703,6 +716,17 @@ export class RealtimeVoiceSession {
       if (!output.discarded && (!output.done || output.bytes > 0)) return true;
     }
     return false;
+  }
+
+  private isQwenGatewayInitialSetup(): boolean {
+    if (!this.deps.initialDial || this.ready || this.routeDiagnostics?.credentialSource !== 'gateway')
+      return false;
+    const model = this.deps.selection.modelId;
+    return this.adapter.gatewayNative === true || (
+      this.adapter.protocol === 'openai-realtime' &&
+      (isQwenRealtimeModel(model) || model === CINDY_REALTIME_MODEL_ID ||
+        model === CINDY_REALTIME_PRO_MODEL_ID)
+    );
   }
 
   async start(): Promise<void> {
@@ -868,7 +892,10 @@ export class RealtimeVoiceSession {
           : typeof reasonBuffer === 'string'
             ? reasonBuffer
             : '';
-        const classified = classifyCloseReason(rawReason);
+        const classified = this.isQwenGatewayInitialSetup() && this.adapter.gatewayNative &&
+          code === 1007 && ALLOCATED_QUOTA_EXCEEDED.test(rawReason.trim())
+          ? { closeReasonToken: 'allocated_quota_exceeded', quotaExceeded: false }
+          : classifyCloseReason(rawReason);
         this.fail(this.adapter.gatewayNative && rawReason === 'response_idle_timeout'
           ? 'native_idle_timeout' : classified.quotaExceeded ? 'quota_exceeded' : 'socket_close', {
           closeCode: typeof code === 'number' ? code : undefined,
@@ -907,6 +934,27 @@ export class RealtimeVoiceSession {
                   sendSessionStart();
                 }).catch(() => this.fail('realtime_guide_outdated'));
                 continue;
+              }
+              if (event.type === 'error' && this.isQwenGatewayInitialSetup()) {
+                const { code, type, message } = event.error ?? {};
+                const errorCode = safeDiagToken(code);
+                const errorType = safeDiagToken(type);
+                const normalizedCode = errorCode?.toLowerCase() ?? '';
+                const normalizedType = errorType?.toLowerCase() ?? '';
+                if (
+                  !NON_RECOVERABLE_ERROR_CODES.has(normalizedCode) &&
+                  (!NON_RECOVERABLE_ERROR_TYPES.has(normalizedType) ||
+                    normalizedType === 'invalid_request_error') &&
+                  !isRealtimeQuotaErrorPayload(message, code, type) &&
+                  (DIAL_RATE_LIMIT_TOKENS.has(normalizedCode) ||
+                    DIAL_RATE_LIMIT_TOKENS.has(normalizedType) ||
+                    (typeof message === 'string' &&
+                      (ALLOCATED_QUOTA_EXCEEDED.test(message.trim()) ||
+                        /^rate limit exceeded(?:[.!]|, please retry[.!]?)?$/i.test(message.trim()))))
+                ) {
+                  this.fail('dial_rate_limit', { errorCode, errorType });
+                  break;
+                }
               }
               if (event.type === 'session.updated' && !this.ready) {
                 this.adapter.checkCallAcknowledgement(event);
@@ -2643,10 +2691,21 @@ export class RealtimeVoiceSession {
         ? 'session_setup'
         : 'websocket_handshake';
     const uptimeMs = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
+    const recoverable = reason !== 'realtime_guide_outdated' && reason !== 'native_idle_timeout' &&
+      reason !== 'native_server_error' && isRecoverableDisconnect(
+        reason,
+        reason === 'dial_rate_limit' ? { ...details, errorType: undefined } : details,
+      );
+    const dialRateLimited = recoverable && this.isQwenGatewayInitialSetup() && (
+      reason === 'dial_rate_limit' || details?.httpStatus === 429 ||
+      (details?.closeCode === 1011 &&
+        (this.adapter.gatewayNative || details.closeReasonToken === 'websocket_passthrough_error')) ||
+      (details?.closeCode === 1007 && details.closeReasonToken === 'allocated_quota_exceeded')
+    );
     const info: RealtimeDisconnectInfo = {
       reason,
-      recoverable: reason !== 'realtime_guide_outdated' && reason !== 'native_idle_timeout' &&
-        reason !== 'native_server_error' && isRecoverableDisconnect(reason, details),
+      recoverable,
+      ...(dialRateLimited ? { dialRateLimited: true } : {}),
       wasReady,
       uptimeMs,
       stage,

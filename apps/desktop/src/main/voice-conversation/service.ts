@@ -46,6 +46,9 @@ import type { VoiceExitClassification } from './semanticExit.js';
 import { SEMANTIC_VOICE_EXIT_MAX_CHARACTERS } from './semanticExitConfig.js';
 
 const DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS = [1_000] as const;
+const QWEN_DIAL_RATE_LIMIT_MAX_RETRIES = 2;
+const QWEN_DIAL_RATE_LIMIT_MIN_DELAY_MS = 500;
+const QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS = 1_500;
 const DEFAULT_REALTIME_RECONNECT_DELAYS_MS = [1_000, 2_500, 5_000] as const;
 const DEFAULT_SUBTITLE_RECONNECT_DELAYS_MS = [2_000, 5_000, 15_000] as const;
 const SUBTITLE_HEALTHY_RESET_MS = 30_000;
@@ -398,10 +401,9 @@ export class VoiceConversationService {
       const realtimeStartedAt = Date.now();
       const dialRetryDelays =
         this.deps.realtimeDialRetryDelaysMs ?? DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS;
-      const maxDialAttempts = 1 + dialRetryDelays.length;
       let connectedSession: RealtimeVoiceSession | undefined;
       let guideReconnectUsed = false;
-      for (let attempt = 1; attempt <= maxDialAttempts; attempt += 1) {
+      for (let attempt = 1; ; attempt += 1) {
         assertCurrent();
         if (!this.isRealtimeStillOwned(call, selection)) {
           throw new Error('connection_changed');
@@ -411,6 +413,7 @@ export class VoiceConversationService {
           selection,
           call.dialogue.nativeContext(),
           assertCurrent,
+          true,
         );
         call.pendingRealtime = session;
         try {
@@ -447,9 +450,16 @@ export class VoiceConversationService {
             continue;
           }
           const failure = session.getLastDisconnect();
+          const rateLimited = failure?.dialRateLimited === true;
+          const retryAfterMs = failure?.retryAfterMs ?? 0;
+          const maxDialAttempts = 1 + (rateLimited && dialRetryDelays.length
+            ? QWEN_DIAL_RATE_LIMIT_MAX_RETRIES
+            : dialRetryDelays.length);
           const canRetry =
             attempt < maxDialAttempts &&
             Boolean(failure?.recoverable) &&
+            // Do not retry sooner than requested or outside the startup jitter window.
+            (!rateLimited || retryAfterMs <= QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS) &&
             failure?.reason !== 'dial_timeout' &&
             failure?.httpStatus !== 408 &&
             this.isRealtimeStillOwned(call, selection);
@@ -469,9 +479,16 @@ export class VoiceConversationService {
             }
             throw error;
           }
-          const delayMs = Math.max(dialRetryDelays[attempt - 1] ?? 0, failure?.retryAfterMs ?? 0);
+          const minDelayMs = Math.max(QWEN_DIAL_RATE_LIMIT_MIN_DELAY_MS, retryAfterMs);
+          const delayMs = rateLimited
+            ? minDelayMs + Math.floor(Math.random() * (QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS - minDelayMs + 1))
+            : Math.max(dialRetryDelays[attempt - 1] ?? 0, retryAfterMs);
           this.deps.log?.warn('realtime initial dial failed, retrying', {
             callId: call.id,
+            ...(rateLimited ? {
+              requestedModel: selection.modelId,
+              dialRateLimited: true,
+            } : {}),
             attempt,
             maxAttempts: maxDialAttempts,
             delayMs,
@@ -526,11 +543,13 @@ export class VoiceConversationService {
     selection: VoiceConversationStart & RealtimeVoiceSelection,
     reference: string | import('@cindy/maker-core').NativeVoiceCallReference,
     assertCurrent: () => void,
+    initialDial = false,
   ): RealtimeVoiceSession {
     let session!: RealtimeVoiceSession;
     session = new RealtimeVoiceSession({
       callId: call.id,
       selection,
+      initialDial,
       connection: () => this.deps.realtimeConnection!(selection),
       ...(selection.providerId === 'xd' && this.deps.realtimeGuide ? {
         loadGuide: (force: boolean) => {

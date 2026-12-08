@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
@@ -1139,6 +1139,88 @@ it('emits dictation-suspended=false when dictation ends while the initial realti
   await f.service.end(1);
 });
 
+// Production entry: VoiceConversationService.start over loopback WebSocket (tier: unit).
+// Gap/minimal failing input: a Qwen dial rejected twice before session.updated
+// used to exhaust the one generic retry or resend setup on the same socket.
+it.each([
+  { rejection: 'compat-1011', native: false, recovery: true, closeCode: 1011 },
+  { rejection: 'native-1007', native: true, recovery: true, closeCode: 1007 },
+  { rejection: 'native-1011', native: true, recovery: true, closeCode: 1011 },
+  { rejection: 'native-error', native: true, recovery: false, reason: 'dial_rate_limit' },
+  { rejection: 'http-429', native: false, recovery: false, httpStatus: 429 },
+])('bounds Qwen startup retries ($rejection)', async ({ rejection, native, recovery, ...diagnostics }) => {
+  let setupCount = 0;
+  const f = await fixture(native ? 'qwen-audio-realtime' : 'openai-realtime',
+    rejection === 'http-429' ? 429 : undefined, (socket, update) => {
+      if (++setupCount === 3 && recovery) {
+        socket.send(JSON.stringify({ type: 'session.updated', session: update.session }));
+      } else if (rejection === 'native-error') {
+        socket.send(JSON.stringify({
+          type: 'error',
+          error: { code: 'rate_limit_exceeded', type: 'invalid_request_error' },
+        }));
+      } else if (rejection === 'native-1007') {
+        socket.close(1007, 'Allocated quota exceeded');
+      } else {
+        socket.close(1011, native ? '' : 'WebSocket passthrough error');
+      }
+    });
+  const selection = { ...f.selection, providerId: 'xd', modelId: CINDY_REALTIME_MODEL_ID };
+  vi.spyOn(f.deps, 'realtimeConnection').mockReturnValue({
+    ...f.deps.realtimeConnection(),
+    ...(native ? { gatewayNative: true } : {}),
+    diagnostics: { provider: 'xd', credentialSource: 'gateway', requestedModel: selection.modelId },
+  });
+  const retries = new EventEmitter();
+  f.deps.log.warn.mockImplementation((message: string, fields: object) => {
+    if (message === 'realtime initial dial failed, retrying') retries.emit('scheduled', fields);
+  });
+  const random = vi.spyOn(Math, 'random');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const firstRetry = once(retries, 'scheduled');
+    const call = f.service.start(1, selection).catch((error: unknown) => error);
+    random.mockReturnValue(0);
+    expect(await firstRetry).toEqual([expect.objectContaining({
+      ...diagnostics, attempt: 1, delayMs: 500, requestedModel: selection.modelId,
+      dialRateLimited: true, maxAttempts: 3,
+    })]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(f.handshakeLocales).toHaveLength(1);
+    const secondRetry = once(retries, 'scheduled');
+    random.mockReturnValue(0.9999);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await secondRetry).toEqual([expect.objectContaining({
+      ...diagnostics, attempt: 2, delayMs: 1_500, requestedModel: selection.modelId,
+    })]);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(f.handshakeLocales).toHaveLength(2);
+    expect(f.deps.emit).not.toHaveBeenCalledWith(
+      1, expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    if (recovery) {
+      expect(await call).toEqual({ callId: selection.callId });
+      expect(f.deps.emit).not.toHaveBeenCalledWith(
+        1, expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),
+      );
+    } else {
+      expect(await call).toEqual(new Error('realtime_unavailable'));
+      expect(f.deps.emit.mock.calls.map(([, event]) => event.event)).toEqual([
+        { type: 'error', text: '' },
+        { type: 'ended' },
+      ]);
+    }
+    expect(f.handshakeLocales).toHaveLength(3);
+    expect(f.received.map(e => e.type)).toEqual(
+      rejection === 'http-429' ? [] : Array(3).fill('session.update'),
+    );
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 // Regression (#332/#333 gateway follow-up): verify HTTP 429 quota/x-should-retry
 // handshake denials stop retries across initial dial, reconnect, standby wake,
 // and preview without leaking raw upstream body text; verify transient 429 and
@@ -1158,6 +1240,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     | 'quota-429'
     | 'non-quota-no-retry-429'
     | 'long-retry-after-429'
+    | 'outside-jitter-retry-after-429'
     | 'redirect-302'
     | 'transient-429-once'
     | 'setup-1011-once'
@@ -1225,12 +1308,12 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
       socket.end(body);
       return;
     }
-    if (mode === 'long-retry-after-429') {
+    if (mode === 'long-retry-after-429' || mode === 'outside-jitter-retry-after-429') {
       const body = Buffer.from('{"error":{"message":"Rate limit exceeded"}}', 'utf8');
       socket.write(
         'HTTP/1.1 429 Too Many Requests\r\n' +
           'Content-Type: application/json\r\n' +
-          'Retry-After: 30\r\n' +
+          `Retry-After: ${mode === 'long-retry-after-429' ? 30 : 2}\r\n` +
           `Content-Length: ${body.length}\r\n` +
           'Connection: close\r\n\r\n',
       );
@@ -1357,10 +1440,11 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     service.startPreview(1, { ...baseSelection, previewId: 'quota-done-preview', text: 'Hi' }),
   ).rejects.toSatisfy((err: unknown) => err instanceof SpeechError && err.code === 'quota');
 
-  // 3. Non-quota 429 with x-should-retry: false, long Retry-After (>10s), and 302 redirect all stop without retrying.
+  // 3. Retry denied by the server, Retry-After beyond the applicable window, and redirects stop without retrying.
   for (const [refusalMode, callId] of [
     ['non-quota-no-retry-429', 'no-retry-dial'],
     ['long-retry-after-429', 'long-retry-after-dial'],
+    ['outside-jitter-retry-after-429', 'outside-jitter-retry-after-dial'],
     ['redirect-302', 'redirect-302-dial'],
   ] as const) {
     emit.mockClear();
