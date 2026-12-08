@@ -113,21 +113,23 @@ async function readBotHostSnapshot(
   // Ordinary sessions can only reach a teammate through send_to_session, so
   // resolve its concrete target on the host. Bot callers retain send_to_agent,
   // whose delivery service already owns canonical-session recovery and DM state.
-  if (!canonical && contactRoute === 'main-session' && opts.ensureCanonicalSession) {
-    try {
-      await opts.ensureCanonicalSession(botId);
-      [canonical] = await db
-        .select({ sessionId: botSessionLinks.sessionId })
-        .from(botSessionLinks)
-        .where(and(
-          eq(botSessionLinks.botId, botId),
-          eq(botSessionLinks.role, 'canonical'),
-          isNull(botSessionLinks.archivedAt),
-        ))
-        .limit(1);
-    } catch {
-      // The selected Bot can still be described, but no unusable session ID is
-      // sent to the model. The projection asks it to report the unavailable chat.
+  if (contactRoute === 'main-session') {
+    if (!opts.ensureCanonicalSession) {
+      // An unvalidated link may point at a deleted Session. Never expose it as
+      // an executable send_to_session target when the host cannot check it.
+      canonical = [];
+    } else {
+      try {
+        // Validate existing links too: a canonical row can outlive a deleted
+        // Session. The delegation service performs the authoritative health
+        // check and CAS repair before returning a usable target ID.
+        const ensured = await opts.ensureCanonicalSession(botId);
+        canonical = ensured.ok ? [{ sessionId: ensured.sessionId }] : [];
+      } catch {
+        // The selected Bot can still be described, but no unusable session ID is
+        // sent to the model. The projection asks it to report the unavailable chat.
+        canonical = [];
+      }
     }
   }
   const [runtime] = canonical
