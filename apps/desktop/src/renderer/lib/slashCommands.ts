@@ -377,7 +377,7 @@ export function filterSlashCommands(
   return filtered.length > limit ? filtered.slice(0, limit) : filtered;
 }
 
-type SkillListResult = { success: boolean; skills?: unknown[] };
+type SkillListResult = { success: boolean; skills?: unknown[]; learnRuntime?: true };
 interface PendingSkillList {
   result: Promise<SkillListResult>;
   queued: boolean;
@@ -487,7 +487,7 @@ export async function loadAllCommands(
 
   const rawDesktop = (desktopRes.success && desktopRes.commands ? desktopRes.commands : []) as UnifiedCommand[];
   const skills = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
-  const agentSkill = hostClientMode && !deviceId
+  const agentSkill = hostClientMode && !deviceId && skillRes.learnRuntime !== true
     ? skills.filter((command) =>
         command.name.toLowerCase() !== 'learn' || !isCindyOfficialSlashCommand(command))
     : skills;

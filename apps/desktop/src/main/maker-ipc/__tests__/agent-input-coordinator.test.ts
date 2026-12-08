@@ -193,6 +193,24 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
+it('retains the original clientId across rehydrate failure and explicit retry', async () => {
+  const h = createHarness(), sid = 'rehydrate-unsent-retry';
+  await h.coordinator.ensureQueueRestored(sid);
+  h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await flush();
+  expect(h.coordinator.getProjection(sid)).toMatchObject({
+    recovery: { kind: 'queue-head', clientId: 'original-client' },
+    pendingQueue: [{ clientId: 'original-client' }],
+  });
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await flush();
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
+});
+
 describe('session delivery deadline', () => {
   it.each([{ progress: false, batch: false }, { progress: true, batch: false }, { progress: false, batch: true }])
     ('recovers accepted input after its deadline (%j)', async ({ progress, batch }) => {

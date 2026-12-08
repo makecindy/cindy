@@ -3621,8 +3621,8 @@ function ExpandedView({
               overflowAnchor: 'none',
               ...(topFade && !search.trimmed
                 ? {
-                    WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
                     maskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
+                    maskPosition: '0 var(--sidebar-scroll-fade-start, 0px)',
                   }
                 : null),
             } as React.CSSProperties

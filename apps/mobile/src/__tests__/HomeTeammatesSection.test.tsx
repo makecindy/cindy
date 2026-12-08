@@ -6,7 +6,7 @@ const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', cloudRefresh: vi.fn(async () => {}), cloudError: null as string | null, push: vi.fn(),
   openTeammate: vi.fn(async (_row: unknown) => {}),
   setTeammatesCollapsed: vi.fn(async (_collapsed: boolean) => {}),
-  startBot: vi.fn(), startGroup: vi.fn(),
+  startBot: vi.fn(), startGroup: vi.fn(), listHiddenGroups: vi.fn(), restoreHiddenGroup: vi.fn(),
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
   stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0 }));
@@ -37,7 +37,11 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('lucide-react-native', () => ({
   Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null,
   CircleUserRound: () => null, LayoutList: () => null,
-  Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
+  Eye: () => null, Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
+}));
+vi.mock('@/chat/useChatServer', () => ({
+  useChatClient: () => ({ owner: 'owner', enabled: true, current: () => true,
+    client: { listHiddenGroups: h.listHiddenGroups, restoreHiddenGroup: h.restoreHiddenGroup } }),
 }));
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
@@ -464,4 +468,20 @@ it('switches between list and avatar modes inside header options and gates colla
   await act(async () => byId('home.teammatesOptions.view.icons')!.click());
   expect(onChangeViewMode).toHaveBeenCalledWith('icons');
   expect(h.setTeammatesCollapsed).toHaveBeenCalledWith(false);
+});
+
+it('restores a personally hidden group from the home companions section', async () => {
+  h.listHiddenGroups.mockResolvedValue([{ id: 'hidden-group', name: 'Hidden project', revision: 3 }]);
+  h.restoreHiddenGroup.mockResolvedValue(undefined);
+  await render(0);
+  expect(node.textContent).not.toContain('Hidden project');
+  expect(h.listHiddenGroups).not.toHaveBeenCalled();
+  await act(async () => byId('home.hiddenChatGroups')!.click());
+  const sheet = byId('home.hiddenChatGroupsSheet')!;
+  const restore = sheet.querySelector<HTMLButtonElement>('[aria-label="Hidden project, groupChat.hiddenGroups.restore"]');
+  expect(restore).not.toBeNull();
+  await act(async () => restore!.click());
+  expect(h.restoreHiddenGroup).toHaveBeenCalledWith('hidden-group', 3, expect.any(String));
+  expect(groups.refresh).toHaveBeenCalledOnce();
+  expect(sheet.textContent).toContain('groupChat.hiddenGroups.empty');
 });

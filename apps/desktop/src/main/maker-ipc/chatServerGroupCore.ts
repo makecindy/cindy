@@ -399,7 +399,7 @@ export const groupUpdateInput = z.object({
 
 const actorAction = z.object({ actorId: chatId });
 export const groupActionInput = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('read'), messageId: chatId, conversationKind: z.literal('direct').optional(), failureReadAt: z.number().int().nonnegative().optional() }).strict(),
+  z.object({ type: z.literal('read'), messageId: chatId, readSeq: z.string().regex(/^\d{1,30}$/).optional(), conversationKind: z.literal('direct').optional(), failureReadAt: z.number().int().nonnegative().optional() }).strict(),
   z.object({ type: z.literal('assistantDevice'), deviceId: z.string().min(1).max(200) }).strict(),
   z.object({ type: z.literal('cancelAssistantDeviceWait'), executionId: chatId }).strict(),
   z.object({ type: z.literal('notifications'), mode: z.enum(['all', 'mentions', 'none']) }).strict(),
@@ -445,6 +445,8 @@ export function createChatGroupManagement(ports: {
   request: ChatRequest;
   snapshot(roomId: string): Promise<Snapshot>;
   recentSnapshot(roomId: string): Promise<Snapshot>;
+  cachedSnapshot(roomId: string): Snapshot | undefined;
+  cachedMainMessageSeq?(roomId: string, messageId: string): string | undefined;
   writeReadState(roomId: string, body: Record<string, unknown>): Promise<unknown>;
   selfId(): string;
   selfDeviceId(): string | null;
@@ -521,13 +523,27 @@ export function createChatGroupManagement(ports: {
       const route = `/conversations/${room}`;
       const capabilities = ports.capabilities();
       if (action.type === 'read') {
-        const s = await ports.recentSnapshot(room);
+        const cached = ports.cachedSnapshot(room);
+        const s = cached ?? await ports.recentSnapshot(room);
         if (!s.reads) return;
-        const message = s.messages.find(m => m.id === action.messageId) ?? await request<Message>(`${route}/messages/${action.messageId}`);
-        if (message.threadRootId) throw new Error('MAIN_MESSAGE_REQUIRED');
+        let seq: string;
+        const known = s.messages.find(m => m.id === action.messageId);
+        if (known) {
+          if (known.threadRootId) throw new Error('MAIN_MESSAGE_REQUIRED');
+          seq = known.seq;
+        } else {
+          const cachedSeq = ports.cachedMainMessageSeq?.(room, action.messageId);
+          if (cachedSeq) {
+            seq = cachedSeq;
+          } else {
+            const message = await request<Message>(`${route}/messages/${action.messageId}`);
+            if (message.threadRootId) throw new Error('MAIN_MESSAGE_REQUIRED');
+            seq = message.seq;
+          }
+        }
         const read = s.reads.find(entry => entry.thread_key === 'main')?.read_seq ?? '0';
-        if (BigInt(message.seq) > BigInt(read)) await ports.writeReadState(room, {
-          operationId: `read-main:${room}:${message.seq}`, readSeq: message.seq,
+        if (BigInt(seq) > BigInt(read)) await ports.writeReadState(room, {
+          operationId: `read-main:${room}:${seq}`, readSeq: seq,
         });
         return;
       }
