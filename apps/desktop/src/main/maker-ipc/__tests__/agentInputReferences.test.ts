@@ -204,6 +204,7 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
         availability: 'ready',
         activity: 'working',
         activeDelegations: 1,
+        mainSessionId: 'bot-b-main',
       },
     });
     expect(JSON.parse(hydrated.persistedContent).agentReferences[0])
