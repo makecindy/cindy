@@ -1687,6 +1687,11 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     }
     await flush();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    const block = { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' };
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual(block);
+    h.coordinator.setExecutionPaused(sid, true);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
     expect(await control('resume')).toMatchObject({ ok: true, result: {
       queuePaused: false, executionPaused: false,
       queueBlock: { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' },
@@ -1698,6 +1703,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
     expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
   });
   const orcaItem = (clientId: string, text: string) =>
@@ -11653,7 +11659,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
       sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
-      getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
+      getSessionActivitySnapshot: vi.fn(), readQueueBlock: async () => undefined, getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
@@ -11729,7 +11735,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
       sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
-      getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
+      getSessionActivitySnapshot: vi.fn(), readQueueBlock: async () => undefined, getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {

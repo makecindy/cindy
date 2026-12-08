@@ -14375,6 +14375,9 @@
           "myProfile": "My profile in this group",
           "groupAvatar": "Change group avatar",
           "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+          "groupPicture": "Group photo",
+          "changeGroupPicture": "Change group photo",
+          "groupPictureHint": "Everyone in this group sees it. Reset to show members' photos.",
           "editProfile": "Edit name and photo",
           "nickname": "My name in this group",
           "nicknameHint": "Only shown here. Leave empty to use your profile name.",
@@ -20034,6 +20037,7 @@
       "taskInfo": {
         "harness": "Harness icon",
         "project": "Project icon",
+        "projectPinnedHint": "Always shown in Pinned",
         "projectName": "Project name",
         "automation": "Automation icon",
         "teammate": "Buddy avatar",
@@ -26443,6 +26447,7 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Refresh remaining quota",
     "managementUnavailable": "Subscription accounts can’t be managed in this window.",
     "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",

@@ -14307,6 +14307,9 @@
           "myProfile": "このグループでのプロフィール",
           "groupAvatar": "グループ内のアバターを変更",
           "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+          "groupPicture": "グループ画像",
+          "changeGroupPicture": "グループ画像を変更",
+          "groupPictureHint": "グループの全員に表示されます。リセットするとメンバーのアバターを表示します。",
           "editProfile": "名前と画像を編集",
           "nickname": "このグループでの名前",
           "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
@@ -19933,6 +19936,7 @@
       "taskInfo": {
         "harness": "Harness アイコン",
         "project": "プロジェクトアイコン",
+        "projectPinnedHint": "ピン留めでは常に表示",
         "projectName": "プロジェクト名",
         "automation": "自動化アイコン",
         "teammate": "仲間のアバター",
@@ -26298,6 +26302,7 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
     "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",

@@ -14492,6 +14492,9 @@
           "myProfile": "Mon profil dans ce groupe",
           "groupAvatar": "Changer l'avatar du groupe",
           "groupAvatarHint": "Affiché uniquement dans ce groupe. Votre compte et les autres groupes restent inchangés. Réinitialisez pour utiliser l'avatar de votre compte.",
+          "groupPicture": "Photo du groupe",
+          "changeGroupPicture": "Changer la photo du groupe",
+          "groupPictureHint": "Visible par tous les membres du groupe. Réinitialisez pour afficher les avatars des membres.",
           "editProfile": "Modifier le nom et la photo",
           "nickname": "Mon nom dans ce groupe",
           "nicknameHint": "Affiché uniquement ici. Laissez vide pour utiliser le nom de votre profil.",
@@ -20244,6 +20247,7 @@
       "taskInfo": {
         "harness": "Icône du harness",
         "project": "Icône du projet",
+        "projectPinnedHint": "Toujours visible dans Épinglés",
         "projectName": "Nom du projet",
         "automation": "Icône d'automatisation",
         "teammate": "Avatar de l'ami",
@@ -26751,6 +26755,7 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
     "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",
