@@ -194,6 +194,7 @@ function readFiniteIdleMs(value: number | null): number | null {
 
 export class ExternalRemoteSessionWatcher {
   private ticking = false;
+  private generation = 0;
   private consecutiveActive = 0;
   private confirmedActive = false;
   private lastActiveProviders: readonly ExternalRemoteProviderId[] = [];
@@ -206,18 +207,26 @@ export class ExternalRemoteSessionWatcher {
     return this.confirmedActive ? this.lastActiveProviders : [];
   }
 
-  screenLockedNow(): void {
-    if (this.pendingDisconnect) {
-      this.pendingDisconnect = null;
-      this.deps.log('external remote disconnect cleared', { reason: 'locked' });
-    }
-  }
-
-  reset(): void {
+  private clearSessionState(): void {
     this.consecutiveActive = 0;
     this.confirmedActive = false;
     this.lastActiveProviders = [];
     this.pendingDisconnect = null;
+  }
+
+  screenLockedNow(): void {
+    this.generation += 1;
+    const hadSession =
+      this.consecutiveActive > 0 || this.confirmedActive || this.pendingDisconnect !== null;
+    this.clearSessionState();
+    if (hadSession) {
+      this.deps.log('external remote state cleared', { reason: 'locked' });
+    }
+  }
+
+  reset(): void {
+    this.generation += 1;
+    this.clearSessionState();
     this.probeFailureLogged = false;
   }
 
@@ -239,6 +248,12 @@ export class ExternalRemoteSessionWatcher {
     const confirmSamples = this.deps.confirmSamples ?? EXTERNAL_REMOTE_CONFIRM_SAMPLES;
     const settleMs = this.deps.settleMs ?? EXTERNAL_REMOTE_SETTLE_MS;
 
+    if (this.deps.screenLocked()) {
+      this.clearSessionState();
+      return;
+    }
+
+    const runGeneration = this.generation;
     let providers: readonly ExternalRemoteProviderId[];
     try {
       providers = await this.deps.probe();
@@ -255,6 +270,10 @@ export class ExternalRemoteSessionWatcher {
 
     if (!this.deps.enabled()) {
       this.reset();
+      return;
+    }
+    if (runGeneration !== this.generation || this.deps.screenLocked()) {
+      this.clearSessionState();
       return;
     }
 

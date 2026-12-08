@@ -344,6 +344,29 @@ describe('ExternalRemoteSessionWatcher', () => {
     await lockDuringSettle.step(EXTERNAL_REMOTE_SETTLE_MS);
     expect(lockDuringSettle.cover).not.toHaveBeenCalled();
 
+    const lockThenQuickUnlock = setup();
+    await lockThenQuickUnlock.confirmActive(['apple-screen-sharing']);
+    lockThenQuickUnlock.watcher.screenLockedNow();
+    expect(lockThenQuickUnlock.watcher.activeProviders).toEqual([]);
+    lockThenQuickUnlock.state.providers = [];
+    await lockThenQuickUnlock.step(2_000);
+    await lockThenQuickUnlock.step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(lockThenQuickUnlock.cover).not.toHaveBeenCalled();
+
+    let resolveInFlightProbe!: (providers: ExternalRemoteProviderId[]) => void;
+    const staleProbeOnLock = setup({
+      probe: () =>
+        new Promise((resolve) => {
+          resolveInFlightProbe = resolve;
+        }),
+      confirmSamples: 1,
+    });
+    const inFlight = staleProbeOnLock.watcher.tick();
+    staleProbeOnLock.watcher.screenLockedNow();
+    resolveInFlightProbe(['apple-screen-sharing']);
+    await inFlight;
+    expect(staleProbeOnLock.watcher.activeProviders).toEqual([]);
+
     const cindyActiveCase = setup();
     await cindyActiveCase.confirmActive();
     cindyActiveCase.state.cindyRemote = true;
