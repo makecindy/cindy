@@ -38,6 +38,8 @@ export function ResidentExecutorPanel({
   const logRef = useRef(log);
   logRef.current = log;
   const windowShown = useWindowShown();
+  const state = status?.state ?? 'unknown';
+  const logVisible = open && windowShown && logsAvailable && state !== 'stopped';
 
   const loadLog = useCallback(async () => {
     const api = window.electronAPI?.maker?.schedule;
@@ -60,11 +62,11 @@ export function ResidentExecutorPanel({
   }, [cacheKey, scheduleId]);
 
   useEffect(() => {
-    if (!open || !windowShown) return;
+    if (!logVisible) return;
     void loadLog();
     const timer = setInterval(() => void loadLog(), LOG_POLL_MS);
     return () => clearInterval(timer);
-  }, [cacheKey, loadLog, open, windowShown]);
+  }, [cacheKey, loadLog, logVisible]);
 
   const toggleLog = () => {
     if (open) {
@@ -74,7 +76,6 @@ export function ResidentExecutorPanel({
     setOpen(true);
   };
 
-  const state = status?.state ?? 'unknown';
   if (state === 'stopped') return null;
   const note = t(`scheduler.resident.desc.${state}`);
   const lines = log?.key === cacheKey ? log.lines : [];

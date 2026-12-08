@@ -135,6 +135,31 @@ describe('ResidentExecutorPanel', () => {
     await screen.findByText(/hidden/);
   });
 
+  it('stops polling as soon as the log is no longer shown', async () => {
+    const residentLog = stubLog(async () => ({ lines: ['visible'], restartMarkers: [] }));
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    try {
+      const { rerender } = render(<ResidentExecutorPanel scheduleId="s1" status={status({})} />);
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logShow' }));
+      await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(1));
+      const timers = intervalSpy.mock.results
+        .filter((_, index) => intervalSpy.mock.calls[index]?.[1] === 5000)
+        .map((result) => result.value);
+      expect(timers).toHaveLength(1);
+
+      rerender(<ResidentExecutorPanel scheduleId="s1" status={status({ state: 'stopped' })} />);
+      expect(clearSpy).toHaveBeenCalledWith(timers[0]);
+
+      rerender(<ResidentExecutorPanel scheduleId="s1" status={status({})} logsAvailable={false} />);
+      expect(screen.queryByRole('button', { name: 'scheduler.resident.logShow' })).toBeNull();
+      expect(intervalSpy.mock.calls.filter(([, delay]) => delay === 5000)).toHaveLength(1);
+    } finally {
+      intervalSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
+
   it('reads the new log instead of showing an empty one when the executor restarts while open', async () => {
     const residentLog = stubLog(async () => ({ lines: ['first-generation'], restartMarkers: [] }));
     const { rerender } = render(
