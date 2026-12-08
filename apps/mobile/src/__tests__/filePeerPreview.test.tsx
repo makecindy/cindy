@@ -592,6 +592,39 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     mediaQueue.releaseAll();
   });
 
+  it('refreshes bounded workspace thumbnails even when the original exceeds the fetch limit', async () => {
+    const url = 'xdt-file://open?path=%2Fworkspace%2Flarge.png&maxBytes=2097152';
+    const oversizeError = 'Media exceeds the fetch size limit';
+    let previewBytes = WEBP_PREVIEW_BYTES;
+    h.rpc.mockImplementation(async (_device: string, channel: string, [request]: [Record<string, unknown>]) => {
+      if (channel !== DEVICE_LINK_MEDIA_FETCH_CHANNEL || request.url !== url) throw new Error(`Unexpected RPC: ${channel}`);
+      if (request.thumbnail !== true) throw new Error(oversizeError);
+      return {
+        ossKey: '', mimeType: 'image/webp', size: previewBytes.length,
+        inlineBase64: Buffer.from(previewBytes).toString('base64'),
+      };
+    });
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const mediaQueue = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const original = { kind: 'image' as const, url };
+    const thumbnail = { ...original, thumbnail: true };
+    try {
+      const first = await mediaQueue.queue.request(thumbnail);
+      expect(h.fsFiles.get(first.url)).toEqual(WEBP_PREVIEW_BYTES);
+      previewBytes = WEBP_PREVIEW_BYTES.map((byte, index) => index === 12 ? byte + 1 : byte);
+      const next = await mediaQueue.queue.request(thumbnail);
+      expect(next.url).not.toBe(first.url);
+      expect(h.fsFiles.get(next.url)).toEqual(previewBytes);
+      await expect(mediaQueue.queue.request(original)).rejects.toThrow(oversizeError);
+    } finally {
+      mediaQueue.releaseAll();
+    }
+  });
+
   it.each(['preview', 'original'] as const)('handles a %s relay fallback after thumbnail prepare returned an original', async (kind) => {
     const url = 'xdt-image://session-4/relay.png';
     const metadata = { ossKey: '', size: 128 * 1024, mimeType: 'image/png', version: SOURCE_VERSION, transferRequired: true };

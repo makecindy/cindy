@@ -1035,6 +1035,13 @@ export function createMobileMakerTransport({
       : opts?.thumbnail
         ? { maxWidth: FILE_PEER_PREVIEW_DEFAULT_WIDTH, format: "webp" as const }
         : undefined;
+    const canPrepareThumbnailMetadata = () => {
+      try {
+        return !new URLSearchParams(url.match(/^[^?#]*\?([^#]*)/)?.[1]).has("maxBytes");
+      } catch {
+        return false;
+      }
+    };
     const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
@@ -1151,7 +1158,9 @@ export function createMobileMakerTransport({
           },
           signal: opts?.signal,
           prepare: () =>
-            stage("prepare", () => !stream && opts?.thumbnail && opts?.revalidate && !isSharedTaskPeer(deviceId)
+            stage("prepare", () => !stream && opts?.thumbnail && opts?.revalidate
+              && !isSharedTaskPeer(deviceId)
+              && canPrepareThumbnailMetadata()
               ? fetch(true, true, false)
               : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail), describeResult),
           peer: (metadata) =>
