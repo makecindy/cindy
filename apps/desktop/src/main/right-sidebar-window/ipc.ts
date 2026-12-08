@@ -1,18 +1,10 @@
-/**
- * registerRsbWindowIpc —— 右侧栏子窗口的 IPC 注册(invoke + fire-and-forget)。
- *
- * 全部委托给 RsbWindowController(状态机单例),这里只做:
- *  - payload 运行时校验(throwIpcError INVALID_PARAMS)
- *  - sender 归属校验:SET_CONTEXT / SEND_COMMAND 只信主窗、READY 只信子窗口
- */
-
 import { ipcMain } from 'electron';
-import type { BrowserWindow, WebContents } from 'electron';
+import type { BrowserWindow } from 'electron';
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
 import { MAKER_INVOKE, MAKER_SEND } from '../maker-ipc/channels.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import type {
   RsbWindowCommand,
@@ -29,6 +21,9 @@ import {
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
+import { parsePluginViewUsageActivation } from '../../shared/pluginUsage.js';
 import { hasActiveRsbNativePopupSurfaces } from '../rsb-browser-bridge/native-popup-surfaces.js';
 import type { RsbWindowController } from './controller.js';
 
@@ -93,8 +88,25 @@ function parseContext(raw: unknown): RsbWindowContext {
   };
 }
 
+function parsePluginResource(r: Record<string, unknown>) {
+  if (typeof r.instanceId !== 'string' || !r.instanceId || r.instanceId.length > 256)
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
+  if (r.resourceViewId !== undefined && (typeof r.resourceViewId !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(r.resourceViewId)))
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin resource view');
+  if (r.resourceInput !== undefined && (!r.resourceInput || typeof r.resourceInput !== 'object' || Array.isArray(r.resourceInput) ||
+    Buffer.byteLength(JSON.stringify(r.resourceInput), 'utf8') > MAX_STATE_JSON_BYTES)) throwIpcError('INVALID_PARAMS', 'Invalid plugin resource input');
+  return { instanceId: r.instanceId,
+    ...(r.resourceViewId === undefined ? {} : { resourceViewId: r.resourceViewId as string }),
+    ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }) };
+}
+
 function parseCommand(raw: unknown): RsbWindowCommand {
   const r = requireObject(raw, 'command');
+  if (r.type === 'open-plugin-view') {
+    if (r.sessionId !== undefined || r.resourceViewId === undefined)
+      throwIpcError('INVALID_PARAMS', 'Global plugin views require a resource and no task');
+    return { type: 'open-plugin-view', ...parsePluginResource(r), resourceViewId: r.resourceViewId as string };
+  }
   if (
     typeof r.sessionId !== 'string' ||
     r.sessionId.length === 0 ||
@@ -112,7 +124,23 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     if (typeof r.url !== 'string' || r.url.length === 0) {
       throwIpcError('INVALID_PARAMS', 'command.url required');
     }
-    return { type: r.type, sessionId: r.sessionId, url: r.url };
+    if (r.type === 'open-mail-preview' || r.pluginPreview === undefined) {
+      return { type: r.type, sessionId: r.sessionId, url: r.url };
+    }
+    const preview = requireObject(r.pluginPreview, 'command.pluginPreview');
+    if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
+        (preview.reuseExisting !== undefined && preview.reuseExisting !== true)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
+    }
+    const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
+    return {
+      type: r.type, sessionId: r.sessionId, url: r.url,
+      pluginPreview: {
+        instanceId: preview.instanceId,
+        ownerStamp: { dataOwnerId, ownerGeneration },
+        ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
+      },
+    };
   }
   if (r.type === 'open-mail-card') {
     if (typeof r.callId !== 'string' || !r.callId || r.callId.length > 128) {
@@ -153,14 +181,18 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     return { type: 'close-orca-workers-tab', sessionId: r.sessionId };
   }
   if (r.type === 'open-plugin-task') {
-    if (typeof r.instanceId !== 'string' || !r.instanceId || r.instanceId.length > 256) {
-      throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
-    }
-    return { type: 'open-plugin-task', sessionId: r.sessionId, instanceId: r.instanceId };
-  }
-  if (r.type === 'open-routines-tab') {
-    if (typeof r.botId !== 'string' || !r.botId || r.botId.length > 128) throwIpcError('INVALID_PARAMS', 'Invalid teammate');
-    return { type: 'open-routines-tab', sessionId: r.sessionId, botId: r.botId };
+    const path = r.resourceWorkingDir;
+    if (path !== undefined && (typeof path !== 'string' || !path || path.length > MAX_CONTEXT_PATH_LENGTH || !r.resourceViewId))
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource working directory');
+    const resource = parsePluginResource(r);
+    const activation = parsePluginViewUsageActivation(r.usageActivation);
+    const owner = getActiveDataOwnerPushStamp();
+    const acceptedActivation = activation?.kind === 'task-view' && activation.instanceId === resource.instanceId &&
+      !isAppSessionBoundaryPending() && activation.owner.dataOwnerId === owner.dataOwnerId &&
+      activation.owner.ownerGeneration === owner.ownerGeneration ? activation : undefined;
+    return { type: 'open-plugin-task', sessionId: r.sessionId, ...resource,
+      ...(path === undefined ? {} : { resourceWorkingDir: path }),
+      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}) };
   }
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =
@@ -252,7 +284,6 @@ function parseCommand(raw: unknown): RsbWindowCommand {
       selectedDiffId: typeof r.selectedDiffId === 'string' ? r.selectedDiffId : null,
       selectedPath: typeof r.selectedPath === 'string' ? r.selectedPath : null,
       requestNonce: r.requestNonce,
-      // 协同面板里 worker 流的入口带宿主(lead)桶;缺省 null = tab 落 sessionId 自身桶。
       hostSessionId: typeof r.hostSessionId === 'string' ? r.hostSessionId : null,
     };
   }
@@ -295,14 +326,16 @@ function parseCommandRouteRequest(raw: unknown): RsbWindowCommandRouteRequest {
   if (request.userInitiated !== undefined && typeof request.userInitiated !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'request.userInitiated must be boolean');
   }
+  const command = parseCommand(request.command);
+  const userInitiated = command.type === 'open-web-browser' && command.pluginPreview
+    ? false : request.userInitiated;
   return {
-    command: parseCommand(request.command),
+    command,
     allowOpen: request.allowOpen,
-    ...(request.userInitiated === undefined ? {} : { userInitiated: request.userInitiated }),
+    ...(userInitiated === undefined ? {} : { userInitiated }),
   };
 }
 
-/** open 的可选 payload:缺省(旧签名 / 无参调用)= 用户手势,保持既有聚焦行为。 */
 function parseOpenOptions(raw: unknown): { userInitiated: boolean; sessionId?: string } {
   if (raw === undefined || raw === null) return { userInitiated: true };
   const r = requireObject(raw, 'options');
@@ -382,29 +415,8 @@ function parseTabHandoff(raw: unknown): RsbWindowTabHandoff | undefined {
 export function registerRsbWindowIpc(opts: {
   controller: RsbWindowController;
   getMainWindow: () => BrowserWindow | null;
-  allowBotWorkbenchPermission: (botId: string, sessionId: string, requestId: string) => { accepted: boolean };
-  authorizePoppedWorkbench?: (sender: WebContents, botId: string) => Promise<boolean>;
 }): void {
-  const { controller, getMainWindow, allowBotWorkbenchPermission, authorizePoppedWorkbench } = opts;
-
-  ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_ALLOW_BOT_WORKBENCH_PERMISSION, async (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const request = requireObject(raw, 'workbench permission');
-    for (const key of ['botId', 'sessionId', 'requestId'] as const) {
-      if (typeof request[key] !== 'string' || !request[key] || request[key].length > 128) {
-        throwIpcError('INVALID_PARAMS', `${key} must be a 1–128 character string`);
-      }
-    }
-    const context = event.sender === controller.getVisibleSidebarWebContents() ? controller.getContext() : null;
-    const botOwner = context?.botOwner;
-    const authorizedSidebar = Boolean(botOwner && botOwner.botId === request.botId &&
-      botOwner.canonical && context?.remoteHostId === null);
-    const authorizedPopout = !authorizedSidebar && await authorizePoppedWorkbench?.(event.sender, request.botId as string);
-    if (!authorizedSidebar && !authorizedPopout) {
-      return { accepted: false };
-    }
-    return allowBotWorkbenchPermission(request.botId as string, request.sessionId as string, request.requestId as string);
-  });
+  const { controller, getMainWindow } = opts;
 
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_GET_STATE, () => controller.getState());
 
@@ -454,7 +466,6 @@ export function registerRsbWindowIpc(opts: {
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_GET_CONTEXT, () => controller.getContext());
 
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_READY, (event) => {
-    // 存量 READY 握手映射到 renderer-ready:renderer shell 已挂载。
     const sidebarWc = controller.getSidebarWebContents();
     if (!sidebarWc || event.sender !== sidebarWc) {
       log.warn('RSB_WINDOW_READY from non-sidebar sender, ignored');
@@ -462,8 +473,6 @@ export function registerRsbWindowIpc(opts: {
     }
     controller.markRendererReady(event.sender);
   });
-
-  // ── 双阶段就绪 + context 刷新(对齐 PR #2434 基线) ────────────────
 
   ipcMain.handle(RSB_WINDOW_RENDERER_READY_CHANNEL, (event) => {
     const sidebarWc = controller.getSidebarWebContents();
@@ -492,15 +501,18 @@ export function registerRsbWindowIpc(opts: {
     controller.refreshContext(event.sender);
   });
 
-  // ── 命令路由 ─────────────────────────────────────────────────────
-
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SEND_COMMAND, async (event, payload: unknown) => {
-    // 参数错误无论 sender 身份都按 IPC 契约抛 INVALID_PARAMS。
     const request = parseCommandRouteRequest(payload);
     const main = getMainWindow();
     if (!main || main.isDestroyed() || event.sender !== main.webContents) {
       log.warn('RSB_WINDOW_SEND_COMMAND from non-main-window sender, dropped');
       return 'stale-context';
+    }
+    if (request.command.type === 'open-web-browser' && request.command.pluginPreview) {
+      const { ownerStamp } = request.command.pluginPreview;
+      const current = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || ownerStamp.dataOwnerId !== current.dataOwnerId ||
+          ownerStamp.ownerGeneration !== current.ownerGeneration) return 'stale-context';
     }
     return controller.routeCommand(request);
   });
@@ -514,7 +526,6 @@ export function registerRsbWindowIpc(opts: {
     try {
       controller.setContext(parseContext(payload));
     } catch (err) {
-      // fire-and-forget 通道没有 invoke 错误回传,坏 payload 记日志丢弃
       log.warn('invalid RSB_WINDOW_SET_CONTEXT payload dropped', {
         error: err instanceof Error ? err.message : String(err),
       });

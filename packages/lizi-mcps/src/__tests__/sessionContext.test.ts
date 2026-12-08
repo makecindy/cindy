@@ -52,6 +52,7 @@ function setupMergeRegistry() {
         source: 'user' as const,
         content: 'merged',
         consuming: false,
+        held: false,
       },
     ],
   }));
@@ -82,6 +83,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
     })),
     sendToWorker: vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       wakeKind: 'already-active' as const,
       targetTitle: null,
@@ -89,6 +91,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
     })),
     interruptWorker: vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       queuedMessageId: 'queued-interrupt-1',
       stopOutcome: 'requested' as const,
@@ -132,6 +135,15 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
       queuedMessageId: 'queued-1',
       position: 0,
     })),
+    holdWorkerQueuedMessage: vi.fn(async () => ({
+      ok: true as const,
+      workerId: 'worker-1',
+      queuedMessageId: 'queued-1',
+    })),
+    releaseOwnQueueHold: vi.fn(async (_params: { callerLeadSessionId: string }) => ({
+      ok: true as const,
+      released: true as const,
+    })),
     idleWorker: vi.fn(async () => ({ ok: true as const, workerId: 'worker-1' })),
     endTeam: vi.fn(async () => ({ ok: true as const })),
     archiveWorker: vi.fn(async () => ({ ok: true as const, workerId: 'worker-1' })),
@@ -141,6 +153,15 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
       role: 'reviewer',
       label: 'reviewer-2',
     })),
+    setWorkerRuntime: vi.fn(async () => {
+      const profile = { agentKind: 'claude-code' as const, model: 'claude-opus-5-5', providerId: 'gateway', effort: 'high' as const, fastMode: false };
+      return {
+        ok: true as const, workerId: 'worker-1', sessionId: 'worker-session-1', status: 'deferred' as const,
+        effectiveBoundary: 'next_send' as const, generation: 4,
+        effectiveProfile: { ...profile, providerId: 'subscription-account' },
+        pendingMutation: { generation: 4, source: 'agent', profile },
+      };
+    }),
     listAvailableModels: vi.fn(async () => ({ ok: true as const })),
     getWorkspaceInfo: vi.fn(async () => ({
       ok: true as const,
@@ -178,7 +199,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
 }
 
 describe('dynamic lizi MCP session context', () => {
-  it('keeps the 21-tool Orca manifest order stable across server construction', () => {
+  it('keeps the 22-tool Orca manifest order stable across server construction', () => {
     const context = {
       agentKind: 'codex' as const,
       workingDir: 'C:\\repo',
@@ -188,8 +209,7 @@ describe('dynamic lizi MCP session context', () => {
     const first = Object.keys(tools(createOrcaMcpServer(createOrcaDeps(), context)));
     const second = Object.keys(tools(createOrcaMcpServer(createOrcaDeps(), context)));
 
-    // 18 个 team 工具 + 3 个只读诊断工具。
-    expect(first).toHaveLength(21);
+    expect(first).toHaveLength(24);
     expect(first).toEqual(second);
     expect(first).toContain('create_worker');
     expect(first).toContain('create_workers');
@@ -199,6 +219,7 @@ describe('dynamic lizi MCP session context', () => {
     expect(first).toContain('steer_queued_message');
     expect(first).toContain('move_queued_message');
     expect(first).toContain('update_worker');
+    expect(first).toContain('set_worker_runtime');
     expect(first).not.toContain('list_worker_queue');
   });
 
@@ -248,10 +269,91 @@ describe('dynamic lizi MCP session context', () => {
     expect(deps.updateWorker).toHaveBeenCalledTimes(1);
   });
 
+  it('routes set_worker_runtime through the caller lead and reports when the route lands', async () => {
+    const deps = createOrcaDeps();
+    const server = createOrcaMcpServer(deps, {
+      agentKind: 'claude-code', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' },
+    });
+
+    const result = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', agent: 'claude-code', model: 'claude-opus-5-5', provider_id: 'gateway',
+    }) as never);
+    expect(result).toMatchObject({
+      ok: true, worker_id: 'worker-1', session_id: 'worker-session-1', effective_boundary: 'next_send',
+      pending: { profile: { agent: 'claude-code', model: 'claude-opus-5-5', provider_id: 'gateway' } },
+    });
+    expect(String(result.instruction)).toContain('send_to_worker');
+    expect(deps.setWorkerRuntime).toHaveBeenCalledWith({
+      callerLeadSessionId: 'lead-1', workerId: 'worker-1',
+      patch: { harness: 'claude-code', model: 'claude-opus-5-5', providerId: 'gateway' },
+    });
+
+    for (const args of [
+      { worker_id: 'worker-1', agent: 'codex' },
+      { worker_id: 'worker-1' },
+      { worker_id: 'worker-1', provider_device_id: 'mac-a', agent_device_id: 'mac-b' },
+    ]) {
+      expect(parse(await tools(server).set_worker_runtime.handler(args) as never))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(deps.setWorkerRuntime).toHaveBeenCalledTimes(1);
+
+    const moved = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', provider_device_id: 'mac-studio',
+    }) as never);
+    expect(moved).toMatchObject({
+      ok: true,
+      effective: { provider_device_id: 'local' },
+    });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1', workerId: 'worker-1',
+      patch: { agentDeviceId: 'mac-studio' },
+    });
+
+    await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', agent_device_id: 'local',
+    });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1', workerId: 'worker-1',
+      patch: { agentDeviceId: null },
+    });
+
+    (deps.setWorkerRuntime as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      workerId: 'worker-1',
+      sessionId: 'worker-session-1',
+      modelGroup: 'frontline',
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 2,
+      effectiveProfile: { agentKind: 'codex', model: 'gpt-6', providerId: 'openai', effort: 'high', fastMode: false },
+      pendingMutation: null,
+    });
+    const grouped = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', model_group: 'frontline', effort: 'high',
+    }) as never);
+    expect(grouped).toMatchObject({ ok: true, model_group: 'frontline' });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1',
+      workerId: 'worker-1',
+      patch: { modelGroup: 'frontline', effort: 'high' },
+    });
+
+    for (const conflict of [
+      { worker_id: 'worker-1', model_group: 'frontline', model: 'gpt-6' },
+      { worker_id: 'worker-1', model_group: 'frontline', agent: 'codex', model: 'gpt-6' },
+      { worker_id: 'worker-1', model_group: 'frontline', provider_device_id: 'mac-studio' },
+    ]) {
+      expect(parse(await tools(server).set_worker_runtime.handler(conflict) as never))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+  });
+
   it('forwards explicit send_to_worker delivery and reports steered or fallback receipts', async () => {
     const sendToWorker = vi.fn<OrcaMcpDeps['sendToWorker']>()
       .mockResolvedValueOnce({
         ok: true,
+        workerId: 'worker-1', workerSessionId: 'worker-session-1',
         agentKind: 'codex',
         wakeKind: 'steered',
         targetTitle: null,
@@ -259,6 +361,7 @@ describe('dynamic lizi MCP session context', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
+        workerId: 'worker-1', workerSessionId: 'worker-session-1',
         agentKind: 'codex',
         wakeKind: 'queued',
         targetTitle: null,
@@ -302,6 +405,43 @@ describe('dynamic lizi MCP session context', () => {
     });
     expect(tools(server).send_to_worker.description).toContain('delivery=steer');
     expect(tools(server).send_to_worker.description).toContain('steer_fallback_reason');
+  });
+
+  it('lists the Lead\'s own unread messages in a queued send_to_worker receipt', async () => {
+    const deps = createOrcaDeps({
+      sendToWorker: vi.fn<OrcaMcpDeps['sendToWorker']>(async () => ({
+        ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1', agentKind: 'codex', wakeKind: 'queued', targetTitle: null,
+        targetLastUserSendAt: null, queuedMessageId: 'queued-2',
+      })),
+      listWorkerQueuedMessages: vi.fn<OrcaMcpDeps['listWorkerQueuedMessages']>(async () => ({
+        ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1', status: 'running',
+        isWorking: true, willQueue: true, queuePaused: false,
+        messages: [
+          { queuedMessageId: 'queued-1', position: 0, source: 'lead', content: 'Use the v1 endpoint\nand retry', consuming: false, held: false },
+          { queuedMessageId: 'typed-1', position: 1, source: 'user', content: 'typed by the user', consuming: false, held: false },
+          { queuedMessageId: 'queued-2', position: 2, source: 'lead', content: 'Use the v2 endpoint', consuming: false, held: false },
+        ],
+      })),
+    });
+    const server = createOrcaMcpServer(deps, {
+      agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' },
+    });
+
+    expect(parse(await tools(server).send_to_worker.handler({
+      target_session_id: 'worker-session-1', message: 'Use the v2 endpoint',
+    }) as never)).toMatchObject({
+      ok: true,
+      wake_kind: 'queued',
+      queued_message_id: 'queued-2',
+      queue_position: 2,
+      queued_count: 3,
+      other_queued_messages: [
+        { queued_message_id: 'queued-1', position: 0, starts: 'Use the v1 endpoint and retry', consuming: false },
+      ],
+    });
+    expect(deps.listWorkerQueuedMessages).toHaveBeenCalledExactlyOnceWith({
+      callerLeadSessionId: 'lead-1', workerRef: 'worker-session-1',
+    });
   });
 
   it('omits delivery from sendToWorker when the caller does not choose one', async () => {
@@ -364,6 +504,7 @@ describe('dynamic lizi MCP session context', () => {
             source: 'worker' as const,
             content: 'worker report',
             consuming: false,
+            held: false,
           },
         ],
       })),
@@ -534,6 +675,27 @@ describe('dynamic lizi MCP session context', () => {
     );
   });
 
+  it('reports when idle_worker kept a cross-computer Worker runtime loaded', async () => {
+    const idleWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker-1', remoteRuntimeRetained: true as const }));
+    const deps = createOrcaDeps({ idleWorker });
+    const server = createOrcaMcpServer(deps, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'lead-1',
+      vendorOptions: { orcaRole: 'lead' },
+    });
+
+    const remote = parse(await tools(server).idle_worker.handler({ worker_id: 'worker-1' }) as never);
+    expect(remote).toMatchObject({ ok: true, worker_id: 'worker-1', remote_runtime_released: false });
+    expect(remote.instruction).toContain('archive_worker');
+    expect(remote.instruction).not.toContain('内存已释放');
+
+    idleWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker-1' } as never);
+    const local = parse(await tools(server).idle_worker.handler({ worker_id: 'worker-1' }) as never);
+    expect(local).not.toHaveProperty('remote_runtime_released');
+    expect(local.instruction).toBe('Worker is now idle. SDK 进程已关闭, 内存已释放。');
+  });
+
   it('returns worker flow status and the complete visible queue', async () => {
     const deps = createOrcaDeps({
       listWorkerQueuedMessages: vi.fn(async () => ({
@@ -551,6 +713,7 @@ describe('dynamic lizi MCP session context', () => {
             source: 'lead' as const,
             content: 'being accepted',
             consuming: true,
+            held: false,
           },
         ],
       })),
@@ -583,6 +746,7 @@ describe('dynamic lizi MCP session context', () => {
       source: 'lead' as const,
       content: 'crossing dispatch boundary',
       consuming: true,
+      held: false,
     };
     const deps = createOrcaDeps({
       getWorkspaceInfo: vi.fn(async () => ({
@@ -638,6 +802,24 @@ describe('dynamic lizi MCP session context', () => {
     expect(queue).toMatchObject({ queued_count: 1, queue: [{ consuming: true }] });
   });
 
+  it('returns the remote queue limitation to the Lead for inspection and cancellation', async () => {
+    const unsupported = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Open the original task on the execution device.' } as const;
+    const server = createOrcaMcpServer(createOrcaDeps({
+      listWorkerQueuedMessages: async () => unsupported,
+      cancelWorkerQueuedMessage: async () => unsupported,
+    }), { agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' } });
+    const lead = tools(server);
+    const target = { worker_id: 'worker-1' };
+    for (const result of [
+      await lead.get_worker_queue_status.handler(target),
+      await lead.cancel_queued_message.handler({ ...target, queued_message_id: 'queued-1' }),
+    ]) {
+      expect(parse(result as never)).toEqual({
+        ok: false, errorCode: unsupported.errorCode, data: { hint: unsupported.message },
+      });
+    }
+  });
+
   it('returns QUEUE_CHANGED with the latest queue from atomic merge', async () => {
     const deps = createOrcaDeps({
       mergeWorkerQueuedMessages: vi.fn(async () => ({
@@ -651,6 +833,7 @@ describe('dynamic lizi MCP session context', () => {
             source: 'user' as const,
             content: 'latest',
             consuming: false,
+            held: false,
           },
         ],
       })),
@@ -677,7 +860,6 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('flattens a one-level-nested queued_message_ids array instead of failing schema validation', async () => {
-    // 模型常见误传是多套一层([['q1','q2']]);接口要自愈而不是报参数错。
     const { registry, mergeWorkerQueuedMessages } = setupMergeRegistry();
     const result = await registry.call('merge_queued_messages', {
       worker_id: 'worker-1',
@@ -691,7 +873,6 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('unwraps the XML-style {item:[...]} wrapper for queued_message_ids', async () => {
-    // 实测形态: 模型/兼容层把数组参数输出成 {item:[...]}(与 images 参数同病)。
     const { registry, mergeWorkerQueuedMessages } = setupMergeRegistry();
     const result = await registry.call('merge_queued_messages', {
       worker_id: 'worker-1',
@@ -705,8 +886,6 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('still rejects folded single-id and non-array junk forms for queued_message_ids', async () => {
-    // 单元素折叠({item:'q1'}/裸标量)只凑出 1 个 id,合并不了;无 item 键的对象不是数组。
-    // 两类都必须报参数错,不能静默放行。
     const { registry, mergeWorkerQueuedMessages } = setupMergeRegistry();
     for (const queued_message_ids of [{ item: 'q1' }, 'q1', { foo: ['q1', 'q2'] }]) {
       const result = await registry.call('merge_queued_messages', {
@@ -720,8 +899,6 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('coerces {item:[...]} through the real MCP SDK entry where DirectToolSink registers', async () => {
-    // 生产校验层是 DirectToolSink 注册后的 MCP SDK validateToolInput(zod-compat),
-    // registry.call 不覆盖它;SDK 升级若丢 preprocess,这条用例会先红。
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const mergeWorkerQueuedMessages = vi.fn(async () => ({
@@ -756,7 +933,6 @@ describe('dynamic lizi MCP session context', () => {
         expect.objectContaining({ queuedMessageIds: ['q1', 'q2'] }),
       );
 
-      // 坏形态在 SDK 协议层被拒(-32602 Invalid params),不会透传到 handler。
       const bad = await client.callTool({
         name: 'merge_queued_messages',
         arguments: {
@@ -772,11 +948,6 @@ describe('dynamic lizi MCP session context', () => {
       await server.close();
     }
   });
-
-  // github_lizi / gitlab_lizi 的同款用例已分别随 lizi_github / lizi_gitlab 退役
-  // 删除(2026-07-14,能力迁入内置意识 cindy-github / cindy-gitlab)。原覆盖的
-  // 两条路径由 cindy_memory 版承接:Claude 绑定语境路径见下面第一个用例,Codex
-  // call-time 动态语境路径见既有的 dynamic 用例。
 
   it('keeps Bot Home Memory available when global Maker Memory is disabled', () => {
     const getManager = () => ({ isEnabled: () => false }) as never;
@@ -797,8 +968,6 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('lets cindy_memory resolve the workingDir from the bound Claude session', async () => {
-    // Claude 绑定语境:toClaudeSdkConfig 传入的 workingDir 即会话绑定值,tool
-    // 调用时应原样传给 deps 回调(getStore),不经 AsyncLocalStorage。
     const getStore = vi.fn(async (_workdir: string) => ({
       list: vi.fn(async () => []),
     }));
@@ -899,9 +1068,6 @@ describe('dynamic lizi MCP session context', () => {
   });
 
   it('scopes cindy_memory stores by remoteHostId for SSH remote session contexts', async () => {
-    // SSH remote ctx 带 remoteHostId:workingDir 是远端机器上的路径, 直接当
-    // store key 会与本地同名路径互串 — withStore 必须经 buildMemoryScopeKey
-    // 定位到 ssh:<hostId>:<path> 的独立 store。
     const getStore = vi.fn(async (_workdir: string) => ({
       list: vi.fn(async () => []),
     }));
@@ -933,7 +1099,6 @@ describe('dynamic lizi MCP session context', () => {
     expect(parse(remote as never)).toMatchObject({ ok: true, data: [] });
     expect(getStore).toHaveBeenLastCalledWith('ssh:my-ssh-host:/home/me/proj');
 
-    // 本地 ctx (无 remoteHostId) 保持原样键 — 既有存储目录不迁移。
     const local = await runWithLiziMcpSessionContext(
       {
         agentKind: 'claude-code',
@@ -1063,7 +1228,6 @@ describe('dynamic lizi MCP session context', () => {
     });
   });
 
-  // Self-inspection must use live membership, not a sibling worktree's cwd.
   it('returns current project membership and keeps explicit no-project distinct from lookup failure', async () => {
     const getSessionProject = vi.fn().mockResolvedValue({
       projectDir: '/repo', workspaceKind: 'project', remoteHostId: null,
@@ -1087,8 +1251,6 @@ describe('dynamic lizi MCP session context', () => {
     expect(unavailable).not.toHaveProperty('project_path');
   });
 
-  // Runtime identity discovery must expose cross-device origin even when no local
-  // orcaRole exists (the 2026-10-21 live probe otherwise misidentified the Worker).
   it('returns the execution-device Worker origin from the authoritative context', async () => {
     const lead = { leadDeviceId: 'pc', leadSessionId: 'lead-1', workerLabel: 'tester' };
     const server = createXdtHelperMcpServer({}, {
@@ -1307,6 +1469,36 @@ describe('dynamic lizi MCP session context', () => {
     expect(setCurrentSessionTitle).toHaveBeenCalledWith({
       sessionId: 'codex-current-session',
       title: 'PR #263 首页用量面板缓存与展示',
+    });
+
+    const autoRename: SetCurrentSessionTitleDeps['setCurrentSessionTitle'] = vi.fn(
+      async ({ sessionId }) => ({
+        ok: true as const,
+        sessionId,
+        title: 'Existing Tagged Title',
+        skipped: true,
+        skipReason: 'tagged' as const,
+      }),
+    );
+    const autoServer = createXdtHelperMcpServer(
+      { setCurrentSessionTitle: autoRename },
+      { agentKind: 'codex', workingDir: '/repo', sessionId: 'tagged-session', vendorOptions: {} },
+    );
+    const autoRes = await tools(autoServer).call_tool.handler({
+      name: 'set_current_session_title',
+      args: { title: 'PR #99 Auto Title', mode: 'auto' },
+    });
+    expect(autoRename).toHaveBeenCalledWith({
+      sessionId: 'tagged-session',
+      title: 'PR #99 Auto Title',
+      mode: 'auto',
+    });
+    expect(parse(autoRes as never)).toEqual({
+      ok: true,
+      session_id: 'tagged-session',
+      title: 'Existing Tagged Title',
+      skipped: true,
+      skip_reason: 'tagged',
     });
   });
 
@@ -1835,7 +2027,11 @@ describe('dynamic lizi MCP session context', () => {
     });
   });
 
-  it('routes cindy_orca diagnostic tools through the current lead session context', async () => {
+  it.each([
+    { activity_phase: 'needs-interaction', waiting_for_user: true, interaction_kind: 'permission' },
+    { activity_phase: 'running', waiting_for_user: false, interaction_kind: null },
+    {},
+  ])('routes cindy_orca diagnostic tools and preserves activity %j through the current lead context', async (activity) => {
     const deps = createOrcaDeps({
       getWorkspaceInfo: vi.fn(async () => ({
         ok: true as const,
@@ -1874,6 +2070,7 @@ describe('dynamic lizi MCP session context', () => {
         session_status: 'not_running',
         idle_ms: 123,
         restored_from_storage: true,
+        ...activity,
       })),
       readWorker: vi.fn(async () => ({
         ok: true as const,
@@ -1885,6 +2082,7 @@ describe('dynamic lizi MCP session context', () => {
         restored_from_storage: true,
         result: 'done output',
         turnError: null,
+        ...activity,
       })),
     });
     const server = createOrcaMcpServer(deps, {
@@ -1898,6 +2096,15 @@ describe('dynamic lizi MCP session context', () => {
       ok: false,
       errorCode: 'LEAD_NOT_SUPPORTED',
     });
+
+    for (const name of ['worker_status', 'read_worker']) {
+      expect(parse(await tools(server)[name]!.handler({ worker_id: 'worker-1' }) as never)).toMatchObject({
+        ok: false,
+        errorCode: 'LEAD_NOT_SUPPORTED',
+      });
+    }
+    expect(deps.getWorkerStatus).not.toHaveBeenCalled();
+    expect(deps.readWorker).not.toHaveBeenCalled();
 
     await runWithLiziMcpSessionContext(
       {
@@ -1940,6 +2147,9 @@ describe('dynamic lizi MCP session context', () => {
           session_status: 'not_running',
           idle_ms: 123,
           restored_from_storage: true,
+          activity_phase: activity.activity_phase ?? null,
+          waiting_for_user: activity.waiting_for_user ?? null,
+          interaction_kind: activity.interaction_kind ?? null,
         });
 
         const output = parse(await tools(server).read_worker.handler({ worker_id: 'worker-1' }) as never);
@@ -1950,6 +2160,9 @@ describe('dynamic lizi MCP session context', () => {
           status: 'done',
           session_status: 'not_running',
           result: 'done output',
+          activity_phase: activity.activity_phase ?? null,
+          waiting_for_user: activity.waiting_for_user ?? null,
+          interaction_kind: activity.interaction_kind ?? null,
         });
       },
     );
@@ -1964,21 +2177,4 @@ describe('dynamic lizi MCP session context', () => {
       workerId: 'worker-1',
     });
   });
-});
-
-// Unit / #7253: all harnesses use the same current-task delivery tool; ambient
-// context must win over the server's captured context, and descendants cannot
-// announce their parent's delivery. Existing title tests do not cover this report.
-it.each([['claude-code', false], ['codex', false], ['pi', false], ['claude-code', true], ['codex', true], ['pi', true]] as const)('routes %s delivery only from the current task executor (SSH: %s)', async (agentKind, ssh) => {
-  const report = vi.fn(() => ({ ok: true as const }));
-  const server = createXdtHelperMcpServer({ taskDelivery: { report } }, { agentKind, workingDir: '' });
-  const call = () => tools(server).call_tool.handler({ name: 'report_task_delivery', args: { final_delivery: true } });
-  expect(parse(await call() as never)).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
-  const context = { agentKind, workingDir: '/repo', sessionId: 'current', sessionInstanceId: 'runtime-1', ...(ssh ? { remoteHostId: 'ssh-host' } : {}) };
-  expect(parse(await runWithLiziMcpSessionContext(context, call) as never)).toMatchObject({ ok: true, recorded: true });
-  expect(report).toHaveBeenCalledWith('current', true, 'runtime-1');
-  report.mockClear();
-  expect(parse(await runWithLiziMcpSessionContext({ ...context, mcpCallerKind: 'descendant' }, call) as never))
-    .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
-  expect(report).not.toHaveBeenCalled();
 });

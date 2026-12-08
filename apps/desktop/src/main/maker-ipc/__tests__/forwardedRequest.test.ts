@@ -1,21 +1,14 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import { setMainLocale } from '../../i18n.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureAgentRequest, delegationReviewTarget, ownerChannelInputEvidence } from '../forwardedRequest.js';
+import { getResolvedMainLocale, setMainLocale } from '../../i18n.desktop.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureAgentRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader } from '../forwardedRequest.js';
 import { beginChannelToolScope, readChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { formatForwardedRequest, matchesForwardedRequest, readForwardedRequestSource, verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 
-// unit: the cross-task authorship contract was previously only model-written text.
-// Minimal failure: an Agent says 用户原话："publish" after the owner said "do not publish".
-// Exercise the production capture and projection, including pending input, legacy and restart boundaries.
 describe('host-owned forwarded request', () => {
+  beforeEach(() => setForwardedRequestLocaleReader(getResolvedMainLocale));
   afterEach(() => setMainLocale('en'));
-  // Locale regression: host output previously stayed Chinese for every UI language.
-  // unit: capture with the real host locale, then verify exact authored bytes and cross-locale receipt validation.
-  // 2026-11-05: the body is the agent's own text; the quoted envelope survives only as the
-  // fallback for older peers. Unit: capture with the real host locale, then verify the plain
-  // body, the provenance receipt, and the exact legacy bytes for an older receiver.
   it.each([
     ['zh-CN', '用户原话：', 'Agent补充：'],
     ['zh-TW', '使用者原話：', 'Agent補充：'],
@@ -30,7 +23,6 @@ describe('host-owned forwarded request', () => {
     const result = await captureAgentRequest('caller', supplement, { clientId: 'accepted', authoredText: original }, pending, true);
     expect(pending).not.toHaveBeenCalled();
     expect(result.message).toBe(supplement);
-    // Where the request started, not the words: nothing downstream needs the owner's text.
     expect(result.autoReviewUserText).toEqual({ kind: 'agent-request',
       request: { sessionId: 'caller', clientId: 'accepted', plainBody: true } });
     expect(verifiedOwnerRequestText(result.autoReviewUserText)).toBeUndefined();
@@ -48,11 +40,6 @@ describe('host-owned forwarded request', () => {
     expect(matchesForwardedRequest({ userText: null }, result.legacy!.message)).toBe(false);
   });
 
-  // Unit, protocol compatibility: old receivers only recognize the original five
-  // envelope dialects. Freeze the English wire text from 050886c543; comparing
-  // against today's English formatter would miss catalog drift on both sides.
-  // Minimal failure: change an English prefix, then send from a French host to an old host.
-  // Windows run: 4.93s wall time (Vitest reports 3.61s), 2026-10-31.
   it.each(['fr', 'es', 'de', 'pt-PT', 'pt-BR'] as const)('sends %s receipts in the legacy English dialect', locale => {
     const source = { userText: 'Review only; do not publish.' };
     const supplement = 'Inspect the changes.';
@@ -69,14 +56,11 @@ describe('host-owned forwarded request', () => {
   });
 
   it('still verifies a persisted French receipt without accepting edited owner text', () => {
-    // Frozen wire fixture emitted before the compatibility fix, not a model-authored label.
     const body = `[Source] L'hôte a conservé les mots d'origine de l'utilisateur, sans modification, comme contexte de la demande. La demande actuelle figure dans le complément de l'Agent.\nMots d'origine de l'utilisateur :"Review only; do not publish."\nComplément de l'Agent :"Inspect the changes."`;
     expect(matchesForwardedRequest({ userText: 'Review only; do not publish.' }, body)).toBe(true);
     expect(matchesForwardedRequest({ userText: 'Publish now.' }, body)).toBe(false);
   });
 
-  // #6514 applied owner-quotation formatting to scheduled notifications and
-  // ordinary task messages. Unit: the production capture must leave both raw.
   it.each([undefined, 'scheduler'])('keeps non-companion messages plain (%s)', async originKind => {
     const history = vi.fn(async () => []);
     const result = await captureAgentRequest('ordinary', 'PR checks passed.\nReady to review.',
@@ -101,75 +85,79 @@ describe('host-owned forwarded request', () => {
     expect(second.autoReviewUserText.request).toEqual(first.autoReviewUserText.request);
     expect(second.message).toBe('additional finding');
     expect(restoreAutoReviewUserIntent([stored])).toBe('');
-    // A plain body without a checked hand-off names nothing a peer could verify.
     expect(matchesForwardedRequest(first.autoReviewUserText.request!, first.message)).toBe(false);
   });
 
-  // 2026-11-05: owner authority travels only after the sender checked the hand-off itself
-  // (Claude Code's delegation check). The receiver reviews the delegated text, not a bare
-  // owner sentence, and nothing is sent when the sender's review refuses the hand-off.
-  it('lets only a checked hand-off speak for the owner', async () => {
-    const authorize = vi.fn(async () => ({ kind: 'authorized' as const }));
+  it('lets a hand-off from an owner turn speak for the owner', async () => {
     const owner = { clientId: 'u1', authoredText: '修好就合进去' };
-    const checked = await captureAgentRequest('lead', 'Fix #12 and merge it after checks pass.', owner, async () => [], true, true,
-      { targetSessionId: 'worker', authorize });
-    expect(authorize).toHaveBeenCalledTimes(1);
+    const checked = await captureAgentRequest('lead', 'Fix #12 and merge it after checks pass.', owner, async () => [], true, true, 'worker');
     expect(checked.message).toBe('Fix #12 and merge it after checks pass.');
     expect(checked.autoReviewUserText.request).toEqual({ sessionId: 'lead', clientId: 'u1',
       plainBody: true, delegatedText: 'Fix #12 and merge it after checks pass.' });
     expect(verifiedOwnerRequestText(checked.autoReviewUserText)).toBe('Fix #12 and merge it after checks pass.');
-    // Same-account peers verify the exact body and parse the optional fields.
     const wire = readForwardedRequestSource(JSON.parse(JSON.stringify(checked.autoReviewUserText.request)))!;
     expect(matchesForwardedRequest(wire, checked.message)).toBe(true);
     expect(matchesForwardedRequest(wire, 'Fix #12 and deploy it.')).toBe(false);
-    // The checked text itself is the owner authority; a blank one carries none.
     expect(readForwardedRequestSource({ ...wire, delegatedText: '  ' })?.delegatedText).toBeUndefined();
     expect(verifiedOwnerRequestText({ kind: 'agent-request', request: { ...wire, delegatedText: '  ' } })).toBeUndefined();
-    // Older receivers still get the original owner quotation and its mark.
     expect(checked.legacy!.autoReviewUserText.request).toEqual({ userText: '修好就合进去', sessionId: 'lead', clientId: 'u1', ownerVerified: true });
     expect(verifiedOwnerRequestText(checked.legacy!.autoReviewUserText)).toBe('修好就合进去');
 
-    const refused = await captureAgentRequest('lead', 'Delete the release branch.', owner, async () => [], true, true,
-      { targetSessionId: 'worker', authorize: async () => ({ kind: 'blocked', reason: 'not requested' }) });
-    expect(refused.blocked).toBe('not requested');
-    const unchecked = await captureAgentRequest('lead', 'background', owner, async () => [], true, true,
-      { authorize: async () => ({ kind: 'none' }) });
-    expect(unchecked.blocked).toBeUndefined();
-    expect(verifiedOwnerRequestText(unchecked.autoReviewUserText)).toBeUndefined();
-    const noCheck = await captureAgentRequest('lead', 'background', owner, async () => [], true, true);
-    expect(verifiedOwnerRequestText(noCheck.autoReviewUserText)).toBeUndefined();
-    const notOwner = vi.fn(async () => ({ kind: 'authorized' as const }));
-    const plain = await captureAgentRequest('lead', 'background', owner, async () => [], true, false, { authorize: notOwner });
-    expect(notOwner).not.toHaveBeenCalled();
+    const plain = await captureAgentRequest('lead', 'background', owner, async () => [], true, false);
     expect(verifiedOwnerRequestText(plain.autoReviewUserText)).toBeUndefined();
 
-    // The worker continues under the checked request: its next hand-off is checked again, and a
-    // result back to the task the owner spoke in never speaks for the owner (2026-11-05 data:
-    // 18 worker reports reached the lead as owner requests).
     const delegated = checked.autoReviewUserText.request;
     const grandchild = await captureAgentRequest('worker', 'Run the Windows build.', { clientId: 'w1', delegatedRequest: delegated },
-      async () => [], true, false, { targetSessionId: 'builder', authorize });
+      async () => [], true, false, 'builder');
     expect(grandchild.autoReviewUserText.request).toEqual({ sessionId: 'lead', clientId: 'u1',
       plainBody: true, delegatedText: 'Run the Windows build.' });
-    // A relayed hand-off has no owner words at hand, so an older peer gets plain text.
     expect(grandchild.legacy).toEqual({ message: 'Run the Windows build.', autoReviewUserText: { kind: 'agent-request' } });
-    const reportCheck = vi.fn(async () => ({ kind: 'authorized' as const }));
     const report = await captureAgentRequest('worker', 'Merged #12.', { clientId: 'w1', delegatedRequest: delegated },
-      async () => [], true, false, { targetSessionId: 'lead', authorize: reportCheck });
-    expect(reportCheck).not.toHaveBeenCalled();
+      async () => [], true, false, 'lead');
     expect(report.message).toBe('Merged #12.');
     expect(verifiedOwnerRequestText(report.autoReviewUserText)).toBeUndefined();
     const historical = await captureAgentRequest('worker', 'more', null, async () => [{
       clientId: 'w1', role: 'user', content: checked.message,
       agentMeta: { autoReviewUserText: checked.autoReviewUserText },
-    }], true, false, { authorize });
+    }], true, false);
     expect(verifiedOwnerRequestText(historical.autoReviewUserText)).toBeUndefined();
-    const missing = await captureAgentRequest('caller', 'analysis', null, async () => [], true, true, { authorize });
+    const missing = await captureAgentRequest('caller', 'analysis', null, async () => [], true, true);
     expect(missing.autoReviewUserText.request).toEqual({ userText: null });
+
+    const verifiedAttachmentTurn = await captureAgentRequest(
+      'owner-session',
+      'Process the attached file',
+      { clientId: 'owner-attachment:1' },
+      async () => [],
+      true,
+      true,
+      'target-session',
+    );
+    expect(verifiedAttachmentTurn.autoReviewUserText.request).toEqual({
+      sessionId: 'owner-session',
+      clientId: 'owner-attachment:1',
+      plainBody: true,
+      delegatedText: 'Process the attached file',
+    });
+    expect(verifiedOwnerRequestText(verifiedAttachmentTurn.autoReviewUserText)).toBe('Process the attached file');
+    const unverifiedPluginTurn = await captureAgentRequest(
+      'plugin-session',
+      'Post the intro to the group',
+      { clientId: 'plugin-task:1' },
+      async () => [],
+      false,
+      false,
+      'target-session',
+    );
+    expect(unverifiedPluginTurn.autoReviewUserText).toEqual({ kind: 'agent-request' });
+    expect(verifiedOwnerRequestText(unverifiedPluginTurn.autoReviewUserText)).toBeUndefined();
+    const restoredWithPriorOwner = restoreAutoReviewUserIntent([
+      { clientId: 'owner-1', role: 'user', createdAt: 1, content: 'Fix and ship it', agentMeta: { delivery: 'turn', autoReviewUserText: 'Fix and ship it' } },
+      { clientId: 'peer-1', role: 'user', createdAt: 2, content: 'status update', agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } } },
+    ]);
+    expect(restoredWithPriorOwner).toBe('Fix and ship it');
   });
 
-  // PR #6936 review: IM turns bypass the input coordinator and persist no receipt, so a verified
-  // owner relay from IM carried no original words. The IM runner's per-turn lease names the row.
   it.each([true, false])('captures the persisted IM input of the turn requester (owner=%s)', async requesterIsOwner => {
     const release = beginChannelToolScope({ sessionId: 'lane', sessionInstanceId: 'instance', scope: {
       channel: 'wecom', botId: 'bot', laneUserId: 'u', chatId: 'c', chatKind: 'direct', requesterIsOwner, companion: true,
@@ -177,8 +165,7 @@ describe('host-owned forwarded request', () => {
     try {
       const read = vi.fn(async (clientId: string) => clientId === 'im-row' ? '可以提交 pr' : null);
       const evidence = await ownerChannelInputEvidence(readChannelToolScope({ sessionId: 'lane', sessionInstanceId: 'instance' }), read);
-      const result = await captureAgentRequest('lane', 'background', evidence, async () => [], true, true,
-        { authorize: async () => ({ kind: 'authorized' }) });
+      const result = await captureAgentRequest('lane', 'background', evidence, async () => [], true, true);
       if (requesterIsOwner) {
         expect(result.autoReviewUserText.request).toEqual({ sessionId: 'lane', clientId: 'im-row',
           plainBody: true, delegatedText: 'background' });
@@ -186,6 +173,28 @@ describe('host-owned forwarded request', () => {
         expect(read).not.toHaveBeenCalled();
         expect(result.autoReviewUserText.request).toEqual({ userText: null });
       }
+    } finally { release(); }
+  });
+
+  it('preserves ownerVerified delegation for owner IM/hook lanes with empty plain text', async () => {
+    const release = beginChannelToolScope({ sessionId: 'tg-hook', sessionInstanceId: 'inst', scope: {
+      channel: 'hook', hookSource: 'telegram', botId: 'conn-1', laneUserId: 'telegram:dm:1',
+      chatId: 'telegram:dm:1', chatKind: 'direct', requesterIsOwner: true, companion: false,
+      inputClientId: 'hook-row-1',
+    } });
+    try {
+      const evidence = await ownerChannelInputEvidence(
+        readChannelToolScope({ sessionId: 'tg-hook', sessionInstanceId: 'inst' }),
+        async () => '',
+      );
+      expect(evidence).toEqual({ clientId: 'hook-row-1' });
+      const result = await captureAgentRequest('tg-hook', '发飞书消息给 Ricky', evidence, async () => [], true, true);
+      expect(result.autoReviewUserText.request).toEqual({
+        sessionId: 'tg-hook',
+        clientId: 'hook-row-1',
+        plainBody: true,
+        delegatedText: '发飞书消息给 Ricky',
+      });
     } finally { release(); }
   });
 
@@ -201,8 +210,6 @@ describe('host-owned forwarded request', () => {
 });
 
 
-// Regression: complete JSON-quoted delegation messages displayed literal \\n.
-// Unit: real formatter + display projection; existing tests only covered wire validation.
 describe('forwarded request display', () => {
   const original = '  只检查\n"不要发布"  ';
   const supplement = '第一段\n\n1. 保留代码 `\\n`\n2. 路径 C:\\new\\test\n用户原话：这是补充中的文本';
@@ -232,23 +239,5 @@ describe('forwarded request display', () => {
       'literal \\n and C:\\new', body.replace('用户原话：', 'Other:'), body.replace(JSON.stringify(supplement), '42')]) {
       expect(forwardedRequestDisplayText(text)).toBe(text);
     }
-  });
-});
-
-// #9198: the sender review described a cross-device teammate as "a new task", contradicting the
-// recipient the owner confirmed and refusing an authorized hand-off. Unit: the real payload
-// builder that feeds the review action, for each target shape the host can produce.
-describe('delegation review target', () => {
-  it('names the confirmed remote teammate instead of a new task', () => {
-    expect(delegationReviewTarget({ targetTeammate: { name: 'Mimi', id: 'right::bot-b' } }))
-      .toEqual({ targetTeammate: { name: 'Mimi', id: 'right::bot-b' } });
-  });
-  it('keeps a local target session id', () => {
-    expect(delegationReviewTarget({ sessionId: 'b-main', targetTeammate: { name: 'Mimi', id: 'right::bot-b' } }))
-      .toEqual({ targetSessionId: 'b-main' });
-  });
-  it('falls back to a new task only when the hand-off has no target identity', () => {
-    expect(delegationReviewTarget()).toEqual({ targetSessionId: 'a new task' });
-    expect(delegationReviewTarget({})).toEqual({ targetSessionId: 'a new task' });
   });
 });

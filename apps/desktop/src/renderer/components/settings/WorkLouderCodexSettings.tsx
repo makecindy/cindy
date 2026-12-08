@@ -12,24 +12,19 @@ import {
 import {
   ArrowLeft,
   BatteryCharging,
-  Check,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   Keyboard,
-  RotateCcw,
   Usb,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { SelectParts as Select } from '@/components/ui/select';
+import { Select, type SelectProps } from '@/components/ui/select';
 import { SETTINGS_ROW_LABEL_CLASS, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useSkillhub } from '@/features/skillhub/hooks/useSkillhub';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { cn } from '@/lib/utils';
 import {
   WorkLouderCodexKeyboardLayout,
   WorkLouderCodexKeycapPicker,
@@ -94,6 +89,7 @@ import {
   type WorkLouderCodexState,
   type WorkLouderModel,
 } from '../../../shared/workLouderCodex';
+import { ResetGroupButton } from '@/components/ui/reset-buttons';
 
 function workLouderCopyKey(model: WorkLouderModel, suffix: string): string {
   return model === 'creator-micro-2'
@@ -149,7 +145,6 @@ export function WorkLouderCodexEntry({
 }: WorkLouderCodexEntryProps) {
   const { t } = useTranslation();
   const enabled = state?.settings.deviceEnabled ?? false;
-  // 单独出现时自成一张卡片；配件列表里由外层卡片包住
   const row = (
     <SettingsRow
       onClick={onOpen}
@@ -289,11 +284,6 @@ export function WorkLouderCodexSettings({
     }
   };
 
-  /**
-   * Every part of the board is configured by clicking it. A command key opens
-   * the keycap library; the other parts open a small editor of their own. That
-   * is why the panel below carries no per-key rows.
-   */
   const setCreatorTaskKey = (key: WorkLouderCreatorProgrammableKey, isTask: boolean): void => {
     patchLayout((layout) => {
       const selected = new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
@@ -376,8 +366,6 @@ export function WorkLouderCodexSettings({
       setKeycapQuery('');
       return;
     }
-    // A task key is only its own thing under "custom"; otherwise all six follow
-    // the shared rule and there is nothing per-key to edit.
     if (key.startsWith('AG') && settings.agentSource !== 'custom') return;
     setEditingPart(key);
   };
@@ -533,14 +521,15 @@ export function WorkLouderCodexSettings({
           onBack={onBack}
           backLabel={t('settings.shortcuts.workLouderCodex.back')}
           action={
-            <SettingsResetButton
+            <ResetGroupButton
+              data-settings-search-action="Restore the device page or layout defaults"
               label={t('settings.shortcuts.reset')}
               disabled={!state || saving || isDefault}
               onClick={() => void resetSettings()}
             />
           }
         />
-        <div className="flex flex-col gap-[14px]">
+        <div className="flex flex-col gap-3.5">
 
           <SettingsCard>
             <SettingsRow
@@ -612,9 +601,10 @@ export function WorkLouderCodexSettings({
                   {t('settings.shortcuts.workLouderCodex.layout.keyboard.description')}
                 </p>
               </div>
-              <SettingsResetButton
+              <ResetGroupButton
+                data-settings-search-action="Restore the device page or layout defaults"
                 label={t('settings.shortcuts.workLouderCodex.layout.reset.button')}
-                title={t('settings.shortcuts.workLouderCodex.layout.reset.description')}
+                tip={t('settings.shortcuts.workLouderCodex.layout.reset.description')}
                 disabled={!state || saving || isDefaultLayout}
                 onClick={() =>
                   void setSettings({
@@ -651,8 +641,6 @@ export function WorkLouderCodexSettings({
             </div>
           </SettingsCard>
 
-          {/* Task keys follow one shared assignment rule. Picking "custom" is what
-              makes them individually clickable. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.agentKeys.title')}>
             <SettingsCard>
               <SettingsRow
@@ -662,11 +650,12 @@ export function WorkLouderCodexSettings({
                   `settings.shortcuts.workLouderCodex.agentKeys.source.descriptions.${settings.agentSource}`,
                 )}
                 trailing={
-                  <SelectControl
+                  <Select data-settings-search-action="Choose how device task keys are assigned"
+                    width="sm"
                     value={settings.agentSource}
                     disabled={!state || saving}
-                    ariaLabel={t('settings.shortcuts.workLouderCodex.agentKeys.source.label')}
-                    onChange={(value) =>
+                    label={t('settings.shortcuts.workLouderCodex.agentKeys.source.label')}
+                    onValueChange={(value) =>
                       void setSettings({ agentSource: value as WorkLouderCodexAgentSource })
                     }
                     options={WORKLOUDER_CODEX_AGENT_SOURCES.map((source) => ({
@@ -766,7 +755,6 @@ export function WorkLouderCodexSettings({
             </div>
           </WorkLouderCodexKeycapPicker>
 
-          {/* Task keys follow the shared order; custom source is the only per-key task pick. */}
           <WorkLouderCodexPartEditor
             open={Boolean(
               editingPart &&
@@ -906,11 +894,12 @@ export function WorkLouderCodexSettings({
                 title={t('settings.shortcuts.workLouderCodex.encoder.mode.label')}
                 hint={t('settings.shortcuts.workLouderCodex.encoder.mode.description')}
                 trailing={
-                  <SelectControl
+                  <Select data-settings-search-action="Choose the device encoder mode"
+                    width="sm"
                     value={settings.layout.encoderMode}
                     disabled={!state || saving}
-                    ariaLabel={t('settings.shortcuts.workLouderCodex.encoder.mode.label')}
-                    onChange={(value) =>
+                    label={t('settings.shortcuts.workLouderCodex.encoder.mode.label')}
+                    onValueChange={(value) =>
                       patchLayout((layout) => {
                         layout.encoderMode = value as WorkLouderCodexLayout['encoderMode'];
                       })
@@ -1017,11 +1006,12 @@ export function WorkLouderCodexSettings({
                 title={t('settings.shortcuts.workLouderCodex.lighting.autoDim.label')}
                 hint={t('settings.shortcuts.workLouderCodex.lighting.autoDim.description')}
                 trailing={
-                  <SelectControl
+                  <Select data-settings-search-action="Choose when device lighting dims automatically"
+                    width="sm"
                     value={settings.lightingAutoDim}
                     disabled={!state || saving}
-                    ariaLabel={t('settings.shortcuts.workLouderCodex.lighting.autoDim.aria')}
-                    onChange={(value) =>
+                    label={t('settings.shortcuts.workLouderCodex.lighting.autoDim.aria')}
+                    onValueChange={(value) =>
                       void setSettings({ lightingAutoDim: value as WorkLouderCodexAutoDim })
                     }
                     options={WORKLOUDER_CODEX_AUTO_DIM_OPTIONS.map((option) => ({
@@ -1034,7 +1024,6 @@ export function WorkLouderCodexSettings({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Both keyboards share the same Codex service and machine-local guard. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.codexGuard.title')}>
             <SettingsCard>
               <SettingsRow
@@ -1175,17 +1164,15 @@ function ActionSelect({
   emptyLabel: string;
   allowTasks?: boolean;
   allowKeycaps?: boolean;
-  /** Only physical keys can hold-to-talk; stick, encoder, and task editors omit it. */
   allowVoice?: boolean;
   onChange(action: WorkLouderCodexAction | null): void;
   className?: string;
 }) {
   const { t } = useTranslation();
-  const groups: SelectOptionGroup[] = [
+  const groups: NonNullable<SelectProps['groups']>[number][] = [
     {
       options: [
         { value: 'none', label: emptyLabel },
-        // Hold-to-talk voice on a physical key — how blank-cap boards bind it.
         ...(allowVoice
           ? [{ value: 'voice', label: t('settings.shortcuts.workLouderCodex.actions.voice') }]
           : []),
@@ -1229,149 +1216,16 @@ function ActionSelect({
     });
   }
   return (
-    <SelectControl
+    <Select
+      data-settings-search-action="Choose the action bound to this device input"
+      label={t('settings.shortcuts.workLouderCodex.actions.choose')}
       value={actionValue(action)}
       disabled={disabled}
-      ariaLabel={t('settings.shortcuts.workLouderCodex.actions.choose')}
-      onChange={(value) => onChange(parseActionValue(value, state, skills))}
-      className={cn('min-w-[190px]', className)}
+      onValueChange={(value) => onChange(parseActionValue(value, state, skills))}
+      width="sm"
+      className={className}
       groups={groups}
     />
-  );
-}
-
-interface SelectOption {
-  value: string;
-  label: string;
-  disabled?: boolean;
-}
-
-interface SelectOptionGroup {
-  label?: string;
-  options: SelectOption[];
-}
-
-function SelectControl({
-  value,
-  disabled,
-  ariaLabel,
-  onChange,
-  options,
-  groups,
-  className,
-}: {
-  value: string;
-  disabled: boolean;
-  ariaLabel: string;
-  onChange(value: string): void;
-  options?: SelectOption[];
-  groups?: SelectOptionGroup[];
-  className?: string;
-}) {
-  const resolvedGroups = groups ?? [{ options: options ?? [] }];
-  return (
-    <Select.Root value={value} onValueChange={onChange} disabled={disabled}>
-      <Select.Trigger
-        aria-label={ariaLabel}
-        className={cn(
-          'flex h-9 min-w-[150px] items-center justify-between gap-2 rounded-full border px-3 text-12',
-          'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-          'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-          'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50',
-          className,
-        )}
-      >
-        <span className="min-w-0 truncate text-left">
-          <Select.Value />
-        </span>
-        <Select.Icon asChild>
-          <ChevronDown size={14} className="shrink-0 opacity-70" />
-        </Select.Icon>
-      </Select.Trigger>
-      <Select.Portal>
-        <Select.Content
-          position="popper"
-          side="bottom"
-          align="end"
-          sideOffset={4}
-          className={cn(
-            'z-[10010] w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border p-1.5',
-            'max-h-[min(15rem,var(--radix-select-content-available-height))]',
-            'border-[var(--border-default)] bg-[var(--surface-elevated)]',
-          )}
-        >
-          <Select.ScrollUpButton className="flex h-5 items-center justify-center text-[var(--text-tertiary)]">
-            <ChevronUp size={14} />
-          </Select.ScrollUpButton>
-          <Select.Viewport>
-            {resolvedGroups.map((group, groupIndex) => (
-              <Select.Group key={group.label ?? `group-${groupIndex}`}>
-                {group.label && (
-                  <Select.Label className="px-2.5 py-1 text-11 text-[var(--text-tertiary)]">
-                    {group.label}
-                  </Select.Label>
-                )}
-                {group.options.map((option) => (
-                  <Select.Item
-                    key={option.value}
-                    value={option.value}
-                    disabled={option.disabled}
-                    className={cn(
-                      'flex w-full cursor-pointer select-none items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-12 outline-none',
-                      'text-[var(--text-primary)]',
-                      'data-[state=checked]:font-medium',
-                      'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50',
-                    )}
-                  >
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                      <Select.ItemIndicator>
-                        <Check size={14} strokeWidth={2.25} />
-                      </Select.ItemIndicator>
-                    </span>
-                    <Select.ItemText>{option.label}</Select.ItemText>
-                  </Select.Item>
-                ))}
-              </Select.Group>
-            ))}
-          </Select.Viewport>
-          <Select.ScrollDownButton className="flex h-5 items-center justify-center text-[var(--text-tertiary)]">
-            <ChevronDown size={14} />
-          </Select.ScrollDownButton>
-        </Select.Content>
-      </Select.Portal>
-    </Select.Root>
-  );
-}
-
-/**
- * Restore control for this device page.
- * Always a compact icon+label button at the top-right of the unit it resets
- * (page title or section header). Never a text link, never a standalone card.
- */
-function SettingsResetButton({
-  label,
-  title,
-  disabled,
-  onClick,
-}: {
-  label: string;
-  title?: string;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <Button
-      variant="secondary"
-      size="md"
-      compact
-      type="button"
-      title={title}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <RotateCcw size={13} aria-hidden />
-      {label}
-    </Button>
   );
 }
 
@@ -1454,27 +1308,15 @@ function ConnectionStatus({
   );
 }
 
-/**
- * Icon for the Codex Micro entry row: the device's own silhouette rather than a
- * generic keyboard. Round controls in the top corners, six task keys, a row of
- * command keys, and the double-width microphone — the same shape as the board
- * on the detail page, reduced to what still reads at 20px.
- *
- * Drawn as SVG so the 4.5-unit keys stay crisp, and in `currentColor` so it
- * picks up the chip's text colour in both themes.
- */
 function CodexMicroGlyph() {
-  // Four columns of 4.5 with 1 between them, inset half a unit.
   const track = [0.5, 6, 11.5, 17];
   return (
     <svg width={20} height={20} viewBox="0 0 22 22" fill="none" aria-hidden="true">
-      {/* Row 1 — encoder, two task keys, analog stick. */}
       <circle cx={2.75} cy={2.75} r={2.25} fill="currentColor" opacity={0.55} />
       <rect x={6} y={0.5} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.95} />
       <rect x={11.5} y={0.5} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.95} />
       <circle cx={19.25} cy={2.75} r={2.25} fill="currentColor" opacity={0.55} />
 
-      {/* Row 2 — the remaining four task keys, the brightest caps on the board. */}
       {track.map((x) => (
         <rect
           key={`task-${x}`}
@@ -1488,7 +1330,6 @@ function CodexMicroGlyph() {
         />
       ))}
 
-      {/* Row 3 — the four command keys. */}
       {track.map((x) => (
         <rect
           key={`command-${x}`}
@@ -1502,7 +1343,6 @@ function CodexMicroGlyph() {
         />
       ))}
 
-      {/* Row 4 — status lights, the double-width microphone key, Codex. */}
       <circle cx={2.75} cy={19.25} r={1} fill="currentColor" opacity={0.45} />
       <rect x={6} y={17} width={10} height={4.5} rx={1} fill="currentColor" opacity={0.45} />
       <rect x={17} y={17} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.45} />
@@ -1560,10 +1400,6 @@ function workLouderCodexSettingsMatchRestoreDefaults(
   );
 }
 
-/**
- * Human-readable name for whatever a key is bound to, for the hover tooltip.
- * Returns null when the binding has no name worth showing on its own.
- */
 function actionLabel(
   action: WorkLouderCodexAction | null,
   t?: ReturnType<typeof useTranslation>['t'],

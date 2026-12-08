@@ -8,7 +8,6 @@ import {
 } from '../appearanceSettings';
 
 describe('wallpaper catalog compatibility', () => {
-  // Unit upgrade contract: legacy/default artwork settings are not desktop consent.
   it.each([false, true])('defaults desktop to opaque without changing artwork (dark=%s)', dark => {
     for (const wallpaperVisibility of [undefined, 0, 0.8, 1]) {
       const settings = normalizeAppearanceSettings({ wallpaperVisibility, wallpaperBlur: 12 });
@@ -107,6 +106,8 @@ describe('wallpaper catalog compatibility', () => {
         windowZoom: 1.2,
       });
       expect(settings).toEqual({
+        density: 1,
+        motion: 1,
         terminalFamily: '',
         terminalSize: 13,
         wallpaperId: 'none',

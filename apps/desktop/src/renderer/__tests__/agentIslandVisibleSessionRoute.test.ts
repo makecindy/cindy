@@ -11,7 +11,6 @@ import {
   resolveAgentIslandVisibleSessionIdFromPath,
 } from '@/lib/agentIslandVisibleSessionRoute';
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
 
@@ -50,14 +49,19 @@ describe('bot and split route visibility', () => {
     expect(isAgentIslandVisibleSessionOwnedByBotRoute(pathname)).toBe(expected);
   });
 
-  it('keeps stale splits out of bot pages across navigation and settings', () => {
+  it.each(['/bots/mate', '/bots/mate/session/chat', '/bots/groups/group', '/bots/remote/mac/mate'])(
+    'keeps one visible task protected on %s', path => {
+      expect(resolveAgentIslandVisibleSessionsFromPath(path, ['task-a'])).toEqual(['task-a']);
+    },
+  );
+
+  it('protects mounted task splits across companion navigation while excluding hidden layouts', () => {
     const splits = ['task-a', 'task-b'];
     const targets = [
       '/cc-agent/task-a',
       '/bots/bot-a',
       '/bots/bot-a?settings=1',
       '/bots/bot-a/session/chat-a',
-      // The session settings drawer keeps the chat mounted underneath it.
       '/bots/bot-a/session/chat-a?settings=1',
       '/bots/bot-a/history/history-a',
       '/settings',
@@ -68,7 +72,7 @@ describe('bot and split route visibility', () => {
       new URL(target, 'https://cindy.invalid').pathname,
       splits,
     ))).toEqual([
-      ['task-a', 'task-b'], null, null, null, null, null, null, null,
+      ['task-a', 'task-b'], splits, splits, splits, splits, null, null, null,
       ['task-a', 'task-b'],
     ]);
     expect(resolveAgentIslandVisibleSessionsFromPath('/cc-agent/task-a', [])).toBe('task-a');

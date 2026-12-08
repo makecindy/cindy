@@ -107,7 +107,11 @@ describe('mobileRealtimeAudio', () => {
     await Promise.resolve();
   });
 
-  it.each([undefined, { inputPortTypes: ['MicrophoneBuiltIn'], inputSampleRate: 48000, inputChannels: 1 }])(
+  it.each([
+    undefined,
+    { inputPortTypes: ['MicrophoneBuiltIn'], inputSampleRate: 48000, inputChannels: 1 },
+    { backend: 'android-native' as const, inputPortTypes: ['MicrophoneBuiltIn'], inputSampleRate: 16000, inputChannels: 1, ioBufferDurationMs: 10, sessionActivatedAt: 100, engineStartedAt: 105 },
+  ])(
     'logs input metadata and supports installed modules without it: %j', async (input) => {
       const native = {
         addListener: vi.fn(() => ({ remove: vi.fn() })),
@@ -118,10 +122,15 @@ describe('mobileRealtimeAudio', () => {
       const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
       const stop = await startMobileRealtimeAudio({ onChunk: vi.fn() });
       expect(logMobileVoice).toHaveBeenLastCalledWith('debug', 'capture input', {
-        backend: 'ios-native',
+        backend: input?.backend ?? 'ios-native',
         inputPortTypes: input?.inputPortTypes ?? ['unknown'],
         inputSampleRate: input?.inputSampleRate,
         inputChannels: input?.inputChannels,
+        ...(input?.ioBufferDurationMs === undefined ? {} : {
+          ioBufferDurationMs: input.ioBufferDurationMs,
+          sessionActivatedAt: input.sessionActivatedAt,
+          engineStartedAt: input.engineStartedAt,
+        }),
       });
       await stop();
     },
@@ -389,5 +398,96 @@ describe('mobileRealtimeAudio', () => {
     const { shouldShowMobileVoiceUi } = await import('@/session/mobileRealtimeAudio');
 
     expect(shouldShowMobileVoiceUi('android')).toBe(true);
+  });
+
+  it('distinguishes call configuration, first PCM, resumed PCM and a denied system resume', async () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const native = {
+      start: vi.fn(async (options: { voiceProcessing?: boolean }) => ({
+        sessionCategory: 'AVAudioSessionCategoryPlayAndRecord',
+        sessionMode: options.voiceProcessing ? 'AVAudioSessionModeVoiceChat' : 'AVAudioSessionModeDefault',
+        voiceProcessingActive: !!options.voiceProcessing,
+        inputPortTypes: ['MicrophoneBuiltIn'], inputSampleRate: 48000, inputChannels: 1,
+      })),
+      stop: vi.fn(async () => undefined), enqueuePlayback: vi.fn(), stopPlayback: vi.fn(),
+      addListener: (name: string, callback: (event: unknown) => void) => {
+        listeners.set(name, callback);
+        return { remove: () => listeners.delete(name) };
+      },
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio, startMobileVoiceCallAudio } = await import('@/session/mobileRealtimeAudio');
+    const stopDictation = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    try {
+      expect(logMobileVoice).toHaveBeenCalledWith('debug', 'capture input', expect.objectContaining({
+        sessionMode: 'AVAudioSessionModeDefault', inputSampleRate: 48000,
+      }));
+    } finally {
+      await stopDictation();
+    }
+    const onError = vi.fn();
+    const onChunk = vi.fn();
+    const audio = await startMobileVoiceCallAudio({ onError, onChunk });
+    try {
+      expect(logMobileVoice).toHaveBeenLastCalledWith('debug', 'voice call capture input', expect.objectContaining({
+        sessionMode: 'AVAudioSessionModeVoiceChat', voiceProcessingActive: true, inputSampleRate: 48000,
+      }));
+      const packet = { chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, sampleRate: 16000, durationMs: .125 };
+      listeners.get('onAudioChunk')!({ ...packet, captureId: 'previous' });
+      expect(onChunk).not.toHaveBeenCalled();
+      listeners.get('onAudioChunk')!(packet);
+      expect(logMobileVoice).toHaveBeenLastCalledWith('debug', 'voice call first audio chunk', expect.objectContaining({ chunkIndex: 0 }));
+      listeners.get('onAudioChunk')!({ ...packet, chunkIndex: 1, resumedAfterInterruption: true, interruptionReason: 0 });
+      expect(onChunk).toHaveBeenCalledTimes(2);
+      expect(logMobileVoice).toHaveBeenLastCalledWith('info', 'voice call capture resumed', expect.objectContaining({ interruptionReason: 0 }));
+      listeners.get('onAudioError')!({ message: 'Realtime voice input was interrupted by the system.', interruptionOutcome: 'resume_denied', interruptionReason: 0 });
+      expect(onError).toHaveBeenCalledWith(expect.any(Error), { canRetry: false });
+      expect(logMobileVoice).toHaveBeenLastCalledWith('warn', 'voice call system interruption', expect.objectContaining({
+        receivedAudio: true, interruptionReason: 0, outcome: 'resume_denied',
+      }));
+    } finally {
+      await audio.stop();
+    }
+  });
+
+  it('rechecks a queued voice call after prior capture releases and scopes allowBackground', async () => {
+    const native = {
+      start: vi.fn(async (_options?: unknown) => undefined),
+      stop: vi.fn(async () => undefined),
+      enqueuePlayback: vi.fn(async () => true),
+      stopPlayback: vi.fn(async () => ({ itemId: null, playedMs: 0 })),
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio, startMobileVoiceCallAudio } = await import(
+      '@/session/mobileRealtimeAudio'
+    );
+
+    const stopDictation = await startMobileRealtimeAudio({ onChunk: () => {} });
+    let stillActive = true;
+    const queuedCall = startMobileVoiceCallAudio({
+      allowBackground: true,
+      canStart: () => stillActive,
+      onChunk: () => {},
+    });
+    stillActive = false;
+    await stopDictation();
+    await expect(queuedCall).rejects.toThrow('call_ended');
+    expect(native.start).toHaveBeenCalledTimes(1);
+
+    const carPlayHandle = await startMobileVoiceCallAudio({
+      allowBackground: true,
+      onChunk: () => {},
+    });
+    await carPlayHandle.stop();
+    expect(native.start.mock.calls[1]?.[0]).toMatchObject({
+      voiceProcessing: true,
+      allowBackground: true,
+    });
+
+    const phoneHandle = await startMobileVoiceCallAudio({ onChunk: () => {} });
+    await phoneHandle.stop();
+    expect(native.start.mock.calls[2]?.[0]).toMatchObject({ voiceProcessing: true });
+    expect(native.start.mock.calls[2]?.[0]).not.toHaveProperty('allowBackground');
   });
 });

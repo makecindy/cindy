@@ -62,6 +62,38 @@ function fixture() {
   };
 }
 describe('encrypted BYOK snapshot contract', () => {
+  it.each([
+    { schemaVersion: 2, field: 'icon', value: '<svg/>' },
+    {
+      schemaVersion: 3,
+      field: 'upstreamAccess',
+      value: { state: 'requires_application', reason: 'not_listed', applyUrl: 'https://apply.example.test/22' },
+    },
+  ])('round-trips the v$schemaVersion $field and drops it after an authoritative update', async ({ schemaVersion, field, value }) => {
+    const h = fixture();
+    const current = { ...directory, schemaVersion };
+    const replace = vi.fn();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ...current, providers: [{ ...provider, [field]: value }] })
+      .mockResolvedValueOnce(credentials)
+      .mockResolvedValueOnce({ ...current, revision: '2' })
+      .mockResolvedValueOnce(credentials);
+    const runtime = createByokSync({ cache: h.cache, replace, fetch });
+    runtime.setOwner(owner);
+    await runtime.sync();
+    expect(h.cache.load(owner)).toMatchObject({
+      catalog: { schemaVersion, providers: [{ [field]: value }] },
+      connections: [{ provider: { [field]: value } }],
+    });
+    const restoredReplace = vi.fn();
+    createByokSync({ cache: h.cache, replace: restoredReplace, fetch: vi.fn() })
+      .setOwner({ ...owner, scope: 'generation-2' });
+    expect(restoredReplace.mock.lastCall?.[1][0]?.provider).toMatchObject({ [field]: value });
+    await runtime.sync();
+    expect(replace.mock.lastCall?.[1][0]?.provider).not.toHaveProperty(field);
+    expect(h.cache.load(owner)?.connections[0]?.provider).not.toHaveProperty(field);
+  });
+
   it('restores matching keys across process generations, but never across identities or regions', async () => {
     const h = fixture();
     await h.sync.sync();

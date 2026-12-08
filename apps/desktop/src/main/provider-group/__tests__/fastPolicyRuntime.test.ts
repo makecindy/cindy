@@ -1,3 +1,4 @@
+import { sharedTaskFailureReason, canRetrySharedTaskRecovery } from '../../../shared/sharedTaskRecovery.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -7,26 +8,36 @@ import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import type { RemoteAgentHostDeps } from '../../remote-agent/host/runHost.js';
 import type { ProviderShareUsageStore } from '../../device-link/providerShareUsageStore.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
+import { reshareKeyFor } from '../../remote-agent/host/groupRelay.js';
+import { createProviderGroupExternalLoad } from '../externalLoad.js';
+import type { ProviderGroupPickInput, ProviderGroupPickResult, ProviderGroupRouter } from '../router.js';
 import { providerShareGuestPeer, type ProviderShareOwned, type RemoteAgentFastPolicy, type RemoteAgentRequest } from '@cindy/device-link';
 
 const state = vi.hoisted(() => ({
   owner: 'test',
   stopHost: () => Promise.resolve(),
-  hostHandler: null as null | { handle(controller: string, raw: unknown): Promise<unknown> },
+  hostHandler: null as null | {
+    handle(controller: string, raw: unknown): Promise<unknown>;
+    purgeControllers?: (match: (controller: string) => boolean, requireComplete?: boolean) => Promise<void>;
+  },
   config: null as ProviderGroupConfig | null,
   subscription: true,
   old: new Set<string>(),
   offline: new Set<string>(),
   broken: new Set<string>(),
   beforeCaps: undefined as undefined | (() => Promise<void>),
+  invokeRefusal: undefined as undefined | 'caps' | 'fast-policy',
   calls: [] as Array<{ device: string; command: Record<string, any> }>,
   notify: vi.fn(async () => {}),
-  self: 'self',
+  self: 'self' as string | null,
   direct: false,
   planDevice: 'one',
+  plan: vi.fn(),
   approved: true,
+  accessDenial: undefined as 'member-cleanup-pending' | 'snapshot-not-loaded' | undefined,
   delegatedAllowed: true,
   modelChanged: undefined as (() => void) | undefined,
+  groupChanged: undefined as ((providerId: string) => void) | undefined,
   shareOwner: 'test',
   shares: [] as ProviderShareOwned[],
   revoked: [] as string[],
@@ -36,16 +47,26 @@ const state = vi.hoisted(() => ({
   pair: null as null | { generation: string; expiresAt: number; ownerDeviceId: string; executorDeviceId: string },
   check: vi.fn(),
   failGrant: false,
+  grants: 0,
+  warnings: [] as unknown[][],
   failGrantError: undefined as Error | undefined,
+  failRevokeError: undefined as Error | undefined,
   supportsDirect: true,
+  agentNetStandby: false,
   supportsFastCache: false,
   delegateCalls: [] as RemoteAgentRequest[],
+  accountView: undefined as unknown,
+  beforeAccount: undefined as undefined | (() => Promise<void>),
+  switchToken: vi.fn<(...args: unknown[]) => string>(() => randomUUID()),
+  leaseTtlMs: 30 * 60_000,
+  skipExecutorDelegate: false,
 }));
 function ownedShareSnapshot(): readonly ProviderShareOwned[] | null {
   if (state.owner !== state.shareOwner) return null;
   return state.shares.map((share) => ({ ...share, members: state.approved ? share.members : [] }));
 }
 function ownedGuestAccess(peer: string) {
+  if (state.accessDenial) return null;
   if (peer !== providerShareGuestPeer('share', 'member', 'laptop')) return null;
   const share = ownedShareSnapshot()?.find((entry) => entry.shareId === 'share' && entry.hostDeviceId === 'self');
   const member = share?.members.find((entry) => entry.memberId === 'member' && entry.status === 'active');
@@ -56,26 +77,39 @@ vi.mock('../../device-link/providerShareApi.js', () => ({
   providerShareOwnerKey: () => state.owner,
   checkProviderShareDelegation: (...args: unknown[]) => state.check(...args),
   clearProviderShareDelegationChecks: () => {},
+  providerShareDelegationRetryAt: () => 0,
   grantProviderShareDelegation: async ({ executorDeviceId }: { executorDeviceId: string }) => {
+    state.grants++;
     if (state.failGrantError) throw state.failGrantError;
     if (state.failGrant) throw Error('server unavailable');
-    state.pair = { generation: randomUUID(), expiresAt: Date.now() + 30 * 60_000,
+    state.pair = { generation: randomUUID(), expiresAt: Date.now() + state.leaseTtlMs,
       ownerDeviceId: 'self', executorDeviceId };
     return state.pair;
   },
-  // The server contract is one generation per G/M pair, not one per task.
   revokeProviderShareDelegation: async ({ generation }: { generation: string }) => {
+    if (state.failRevokeError) throw state.failRevokeError;
     if (state.pair?.generation === generation) state.pair = null;
   },
 }));
-vi.mock('../../device-link/settings-store.js', () => ({
-  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: state.revoked }),
+vi.mock('../../device-link/settings-store.desktop.js', () => ({
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: state.revoked, agentNetEnabled: state.agentNetStandby }),
   onDeviceLinkSettingChanged: () => () => {},
 }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
+  isRemoteProviderInvocationAllowed: () => true,
+  remoteProviderAccessEpoch: () => 'current',
+}));
+vi.mock('../../device-link/agentNetSharing.js', () => ({
+  agentNetSharingRoute: () => state.agentNetStandby ? { resourceId: 'share' } : null,
+  agentNetProviderExecutorProof: () => state.agentNetStandby && state.pair ? { ...state.pair, delegation: { id: 'test-signed' } } : null,
+  waitAgentNetProviderExecutorProof: () => null,
+}));
 vi.mock('../../device-link/providerShareHost.js', () => ({
+  withProviderShareGuestAccessSnapshot: <T>(read: () => T): T => read(),
   getProviderShareHostLoadedSnapshot: ownedShareSnapshot,
   ownedProviderShareGuestAccess: ownedGuestAccess,
+  ownedProviderShareGuestDenial: () => state.accessDenial ?? (!ownedShareSnapshot() ? 'host-scope-stale' : !state.approved ? 'member-not-active' : null),
+  providerShareGuestDenial: () => state.accessDenial ?? (!ownedShareSnapshot() ? 'host-scope-stale' : !state.approved ? 'member-not-active' : null),
   providerShareGuestAccess: ownedGuestAccess,
   verifyProviderShareMemberGeneration: async (member: { shareId: string; memberId: string; joinedAt: string }) => {
     const saved = ownedShareSnapshot()?.find((share) => share.shareId === member.shareId && share.hostDeviceId === 'self')
@@ -99,24 +133,29 @@ vi.mock('../../remote-agent/host/runHost.js', () => ({
   createRemoteAgentHost: (deps: RemoteAgentHostDeps) => { state.hostDeps = deps; return {
     dispose: state.stopHost,
     handle: async () => ({ version: 1 }),
-    issueDirectGroupSwitchToken: () => randomUUID(),
+    issueDirectGroupSwitchToken: (...args: unknown[]) => state.switchToken(...args),
+    purgeControllers: vi.fn(async () => undefined),
+    activeControllers: () => [],
   }; },
 }));
 vi.mock('../../remote-agent/controller/runClient.js', () => ({
   RemoteAgentRunClient: { caps: async () => ({ directGuestExecution: state.supportsDirect, guestRelay: state.supportsDirect,
+    directGuestStandby: state.agentNetStandby,
     ...(state.supportsFastCache ? { subscriptionFastPolicyCache: true } : {}) }) },
 }));
 vi.mock('../../remote-agent/controller/service', () => ({ remoteAgentPollerFor: vi.fn() }));
 vi.mock('../guestRelay.js', () => ({
   createProviderGroupGuestRelay: () => ({
-    plan: async () => ({ kind: 'member', agentDeviceId: state.planDevice, providerId: 'openai',
-      memberKey: `device:${state.planDevice}:openai`, sameAccount: true }),
+    plan: (...args: unknown[]) => state.plan(...args),
     trackRun: () => ({ setRunning() {}, release() {} }),
     connect: (device: string) => {
       if (state.offline.has(device)) throw Error('executor offline');
       return { invoke: async ([request]: RemoteAgentRequest[]) => {
       state.delegateCalls.push(request);
-      if (request.op === 'delegate') return delegation.applyProviderShareDelegation('self', request);
+      if (request.op === 'delegate') {
+        if (state.skipExecutorDelegate) return false;
+        return delegation.applyProviderShareDelegation('self', request);
+      }
       throw Error(`Unexpected remote command: ${request.op}`);
     } }; },
   }),
@@ -124,27 +163,37 @@ vi.mock('../guestRelay.js', () => ({
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => state.owner, isDataOwnerBroadcastScopeCurrent: () => true,
 }));
-vi.mock('../../device-link/dispatch.js', () => ({ setRemoteAgentHandler(handler: typeof state.hostHandler) { state.hostHandler = handler; } }));
+vi.mock('../../device-link/dispatch.desktop.js', () => ({
+  revokeProviderShareControllers: vi.fn(async () => undefined),
+  setRemoteAgentHandler(handler: typeof state.hostHandler) { state.hostHandler = handler; },
+}));
 vi.mock('../../device-link/providerShareReshare.js', () => ({ handleProviderShareReshare() {}, providerShareReshareAllows() {} }));
 vi.mock('../reshareRuntime.js', () => ({ providerGroupReshare: {} }));
 vi.mock('../runtime.js', () => ({
   getProviderGroupOwnerScope: () => state.owner,
   hasProviderGroupContinuityHandler: () => false,
 }));
-vi.mock('../../remote-agent/host/limitsStore.js', () => ({ readRemoteAgentLimitsState: () => ({ value: {} }) }));
+vi.mock('../../remote-agent/host/limitsStore.js', () => ({
+  readRemoteAgentLimitsState: () => ({ value: {} }),
+  onRemoteAgentLimitsChanged: () => () => {},
+}));
 vi.mock('../../remote-agent/host/providerAccess', () => ({ createGuestProviderRouteBinder: () => vi.fn() }));
 vi.mock('../../remote-agent/host/transcripts', () => ({}));
 vi.mock('../../cindy-media/generatedImageStorage', () => ({}));
 vi.mock('../../goal-host/usageLimit.js', () => ({}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({}));
-vi.mock('../../maker-host/session-provider-store.js', () => ({ bindHostedSessionProvider() {} }));
+vi.mock('../../maker-host/session-provider-store.js', () => ({
+  bindHostedSessionProvider() {},
+  getSessionProvider: () => null,
+}));
 vi.mock('../../maker-host/guest-provider-route-store.js', () => ({}));
 vi.mock('../../usage/providerPartyUsageStore.js', () => ({
   flushProviderPartyUsage: async () => {}, currentProviderPartyUsageStore: () => ({}),
 }));
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-fast-sync-'));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn(...args: unknown[]) { state.warnings.push(args); }, error() {} }) }));
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
   activeOwnerScopeKey: () => state.owner,
   ownerScopedUserDataPath: (file: string) => path.join(temporary, state.owner, file),
   isAppSessionBoundaryPending: () => false,
@@ -162,7 +211,10 @@ vi.mock('../../maker-host/subscription-fast-policy.js', () => ({
 vi.mock('../store.js', () => ({
   readProviderGroup: () => state.config,
   listProviderGroups: () => (state.config ? { openai: state.config } : {}),
-  onProviderGroupChanged: () => () => {},
+  onProviderGroupChanged: (callback: (providerId: string) => void) => {
+    state.groupChanged = callback;
+    return () => { if (state.groupChanged === callback) state.groupChanged = undefined; };
+  },
 }));
 vi.mock('../../device-link/index.js', () => ({
   getSelfDeviceId: () => state.self,
@@ -173,6 +225,13 @@ vi.mock('../../device-link/index.js', () => ({
   ) => {
     const command = args[0];
     state.calls.push({ device, command });
+    if (state.invokeRefusal && command.op === state.invokeRefusal) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_ACCESS_DENIED] request denied' } };
+    }
+    if (command.action === 'session') {
+      await state.beforeAccount?.();
+      return { ok: true, result: state.accountView };
+    }
     if (command.op === 'caps') await state.beforeCaps?.();
     if (state.broken.has(device)) throw Error('[LINK_NOT_OPEN] disconnected');
     if (state.offline.has(device))
@@ -202,25 +261,35 @@ const { groupFastPolicyStore, createGroupFastPolicyStore } = await import('../fa
 const delegation = await import('../../device-link/providerShareDelegatedAccess.js');
 const { createProviderShareUsageStore } = await import('../../device-link/providerShareUsageStore.js');
 const { installRemoteAgentHost, disposeRemoteAgentHost } = await import('../../remote-agent/host/service.js');
+const realGuestRelay = await vi.importActual<typeof import('../guestRelay.js')>('../guestRelay.js');
 let sequence = 0;
 beforeEach(() => {
   state.stopHost = () => Promise.resolve();
   state.self = 'self';
   state.direct = false;
   state.planDevice = 'one';
+  state.plan.mockReset().mockImplementation(async () => ({ kind: 'member', agentDeviceId: state.planDevice,
+    providerId: 'openai', memberKey: `device:${state.planDevice}:openai`, sameAccount: true }));
   state.approved = true;
+  state.accessDenial = undefined;
   state.delegatedAllowed = true;
   state.modelChanged = undefined;
   state.revoked = [];
   state.pair = null;
   state.failGrant = false;
+  state.grants = 0;
+  state.warnings = [];
   state.failGrantError = undefined;
+  state.failRevokeError = undefined;
   state.supportsDirect = true;
+  state.agentNetStandby = false;
   state.supportsFastCache = false;
+  state.leaseTtlMs = 30 * 60_000;
+  state.skipExecutorDelegate = false;
   state.delegateCalls = [];
   state.usage = undefined;
   state.check.mockReset().mockImplementation(async ({ executorDeviceId }) =>
-    state.pair?.executorDeviceId === executorDeviceId ? { active: true, ...state.pair } : { active: false });
+    state.pair?.executorDeviceId === executorDeviceId ? { active: true, ...state.pair, ...(state.agentNetStandby ? { proofId: 'test-signed' } : {}) } : { active: false });
   state.owner = `owner-${++sequence}`;
   state.shareOwner = state.owner;
   state.shares = [{ shareId: 'share', providerId: 'openai', providerLabel: 'OpenAI', hostDeviceId: 'self',
@@ -233,9 +302,13 @@ beforeEach(() => {
   state.offline.clear();
   state.broken.clear();
   state.beforeCaps = undefined;
+  state.invokeRefusal = undefined;
+  state.accountView = undefined;
+  state.beforeAccount = undefined;
+  state.switchToken.mockReset().mockImplementation(() => randomUUID());
   state.notify.mockReset().mockResolvedValue(undefined);
   state.config = {
-    strategy: 'least',
+    strategy: 'expiring',
     autoSwitch: true,
     allowFast: false,
     members: ['one', 'two'].map((device) => ({
@@ -263,18 +336,35 @@ const usageFile = () => path.join(temporary, state.owner, 'usage.json');
 async function installDirectHost() {
   state.direct = true;
   state.usage = createProviderShareUsageStore(usageFile());
-  // Host snapshot preparation persists the membership baseline before admission.
-  // Use the real ledger on initial install and restart; never bypass its cleanup fence.
   await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-  installRemoteAgentHost({ userDataDir: path.join(temporary, state.owner),
+  installRemoteAgentHost({ settleContextWindowBudget: () => null, userDataDir: path.join(temporary, state.owner),
     getMaker: () => { throw Error('Allocation must not start an agent on O'); } });
 }
 const allocate = (sessionId: string) => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
   { op: 'allocate', sessionId, agentKind: 'codex', model: 'gpt-5' });
 
-// Unit: real O allocation/ledger must distinguish denial and policy from
-// transport failure without forwarding the upstream secret-bearing message.
-// Previous coverage only asserted null; a pinned restore needs an actionable cause.
+it.each([['revoked', 'denied'], ['cleanup', 'authorization'], ['unloaded', 'authorization'], ['early-cleanup', 'authorization'], ['early-snapshot', 'authorization'], ['provider', 'history']] as const)(
+  'classifies direct history refusal %s as %s without exposing private details', async (condition, reason) => {
+  await installDirectHost();
+  await allocate('diagnostic10848');
+  const locate = () => state.hostDeps!.directGuestExecution!.locate!(guestPeer,
+    { op: 'direct-locate', sessionId: 'diagnostic10848' });
+  expect(await locate()).toEqual({ deviceId: 'one' });
+  if (condition === 'revoked') state.approved = false;
+  if (condition === 'cleanup') vi.spyOn(state.usage!, 'memberGenerationReady').mockReturnValue(false);
+  if (condition === 'unloaded') state.owner = 'another-account';
+  if (condition === 'early-cleanup') state.accessDenial = 'member-cleanup-pending';
+  if (condition === 'early-snapshot') state.accessDenial = 'snapshot-not-loaded';
+  if (condition === 'provider') state.shares[0].providerId = 'private-provider';
+  const error = await locate().catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(Error);
+  if (!(error instanceof Error)) throw new Error('Expected a history refusal');
+  expect(sharedTaskFailureReason(error)).toBe(reason);
+  expect(error.message).toContain('[SHARED_TASK_STAGE_owner]');
+  expect(error.message).not.toMatch(/private-provider|laptop|cleanup|Provider share/);
+  expect(canRetrySharedTaskRecovery(error)).toBe(false);
+});
+
 it.each(['policy', 'denied', 'timeout', 'rate', 'service', 'unsupported', 'unknown'] as const)('reports pinned history blocker %s without changing legacy fallback', async reason => {
   await installDirectHost();
   await allocate('diagnostic-history');
@@ -299,8 +389,6 @@ function failAllocationAt(stage: 'Fast' | 'commit' | 'register') {
     .mockRejectedValue(Error('journal write failed'));
 }
 
-// #7976: service reinstall must fence the old filesystem cleanup, including
-// an intermediate host that is disposed before that cleanup finishes (unit).
 it('waits for retired hosts before dispatching and rejects an obsolete replacement', async () => {
   let release!: () => void;
   const cleaning = new Promise<void>(resolve => { release = resolve; });
@@ -330,14 +418,31 @@ it('waits for retired hosts before dispatching and rejects an obsolete replaceme
   }
 });
 
-// Unit / real installed O callbacks + durable journal. Previously only active
-// 30-minute receipts were tested: expiry/restart could send a native ID to M2.
-// Location grants no authority; the current guest and fresh lease still gate use.
 describe('durable direct task routing', () => {
   const locate = (sessionId: string, peer = guestPeer) => state.hostDeps!.directGuestExecution!.locate!(peer,
     { op: 'direct-locate', sessionId });
-  // Unit integration: O's live budget has no offline delegated enforcement.
-  // Exercise real allocation, policy callback and M lease revocation together.
+  it('prepares a standby for a guest whose tasks normally run on the owner', async () => {
+    state.agentNetStandby = true;
+    await installDirectHost();
+    const direct = state.hostDeps!.directGuestExecution!;
+    state.plan.mockResolvedValueOnce({ kind: 'local' });
+    const task = { agentKind: 'codex' as const, model: 'gpt-5' };
+    await expect(direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'owner-task', prepareStandby: true }))
+      .resolves.toEqual({ canPrepareStandby: true });
+    const sessionId = randomUUID();
+    await expect(direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId }))
+      .resolves.toMatchObject({ deviceId: 'one', standby: true });
+    expect(state.plan.mock.lastCall![0]).toMatchObject({ reserve: false });
+    expect(await locate(sessionId)).toBeNull();
+    expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(false);
+    const admissionId = randomUUID();
+    expect(await delegation.admitAgentNetProviderStandby(guestPeer, { op: 'standby-admit', ...task,
+      sessionId: 'offline-task', sourceSessionId: sessionId, admissionId }, async () => new Map())).toMatchObject({ generation: admissionId });
+    expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'offline-task')).toBe(true);
+    state.failGrantError = Object.assign(new Error('sharing control unavailable'), { status: 503 });
+    await expect(direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'during-outage', prepareStandby: true }))
+      .resolves.toEqual({ standbyRetry: true });
+  });
   it('withdraws direct leases when a member requires live budget checks, preserving history affinity', async () => {
     await installDirectHost();
     await allocate('budget-history');
@@ -357,8 +462,6 @@ describe('durable direct task routing', () => {
     expect(first?.deviceId).toBe('one');
     disposeRemoteAgentHost();
     await state.usage!.flush();
-    // Advance the persisted receipt's age instead of the OS file-lock clock.
-    // This is the disk image an O restart sees 31 minutes after allocation.
     const persisted = JSON.parse(fs.readFileSync(usageFile(), 'utf8'));
     for (const route of persisted.directReceiptRoutes) route.expiresAt -= 31 * 60_000;
     fs.writeFileSync(usageFile(), JSON.stringify(persisted));
@@ -389,8 +492,11 @@ describe('durable direct task routing', () => {
     expect(await allocate('history')).toBeNull();
     expect(await locate('history')).toEqual({ deviceId: 'one' });
     state.offline.clear();
+    const removedMember = state.config!.members.find((member) => member.key === 'device:one:openai')!;
     state.config!.members = state.config!.members.filter((member) => member.key !== 'device:one:openai');
-    // Removal changes the new-task pool, not the location of existing history.
+    expect(await allocate('history')).toBeNull();
+    expect(await locate('history')).toEqual({ deviceId: 'one' });
+    state.config!.members.push(removedMember);
     expect(await allocate('history')).toMatchObject({ deviceId: 'one' });
     state.revoked = ['one'];
     expect(await allocate('history')).toBeNull();
@@ -406,24 +512,143 @@ describe('durable direct task routing', () => {
     const direct = state.hostDeps!.directGuestExecution!;
     const { token } = await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'history' });
     expect(token).toBeTruthy();
+    await expect(direct.switched!(guestPeer, 'history', 'wrong-token')).resolves.toBe(false);
     expect(await locate('history')).toEqual({ deviceId: 'one' });
     const handoff = vi.spyOn(state.usage!, 'markDirectTaskRelayed')
       .mockRejectedValueOnce(Error('handoff journal write failed'));
     await expect(direct.switched!(guestPeer, 'history', token!)).rejects.toThrow('handoff journal write failed');
     expect(await locate('history')).toEqual({ deviceId: 'one' });
     handoff.mockRestore();
-    await direct.switched!(guestPeer, 'history', token!);
+    await expect(direct.switched!(guestPeer, 'history', token!)).resolves.toBe(true);
+    await expect(direct.switched!(guestPeer, 'history', token!)).resolves.toBe(true);
     disposeRemoteAgentHost();
     await state.usage!.flush();
     await installDirectHost();
     expect(await locate('history')).toBeNull();
   });
 
+  it.each(['available', 'removed', 'unconfirmed-removal', 'no-account', 'replaced', 'revoked'] as const)(
+    'permits one same-M account handoff only from current executor evidence: %s', async mode => {
+      await installDirectHost();
+      const first = await allocate('account-recovery');
+      state.accountView = mode === 'removed' || mode === 'unconfirmed-removal'
+        ? { providerId: 'openai', state: 'unavailable', routeProviderId: 'openai',
+          ...(mode === 'removed' ? { replacementProviderId: 'openai' } : {}) }
+        : { providerId: 'openai', state: 'bound', account: {
+        isDefault: false, number: 2, status: 'limited', paused: false,
+        blocked: true, switchAvailable: mode !== 'no-account',
+      } };
+      state.plan.mockImplementation(async ({ exclude }) => exclude.has('device:one:openai')
+        ? { kind: 'member', agentDeviceId: 'two', providerId: 'openai', memberKey: 'device:two:openai', sameAccount: true }
+        : { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true });
+      const direct = state.hostDeps!.directGuestExecution!;
+      expect(await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'account-recovery',
+        generation: randomUUID() })).toEqual({});
+      expect(state.calls.some(call => call.command.action === 'session')).toBe(false);
+      if (mode === 'replaced') state.beforeAccount = async () => { await allocate('account-recovery'); };
+      if (mode === 'revoked') state.beforeAccount = async () => { state.approved = false; };
+      const result = await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'account-recovery',
+        generation: first!.generation });
+      expect(state.calls.find(call => call.command.action === 'session')).toMatchObject({ device: 'one', command: {
+        providerId: 'openai', model: 'gpt-5', sessionId: directTask('account-recovery'),
+      } });
+      if (mode === 'replaced' || mode === 'revoked') {
+        expect(result).toEqual({});
+        expect(state.switchToken).not.toHaveBeenCalled();
+      } else {
+        expect(result.token).toBeTruthy();
+        expect(state.switchToken).toHaveBeenCalledWith(guestPeer, 'account-recovery',
+          expect.any(Set), ...(mode === 'available' || mode === 'removed' ? [true] : []));
+        expect(await locate('account-recovery')).toEqual({ deviceId: 'one' });
+      }
+    },
+  );
+
+  it.each([true, false])('issues a direct switch only for a spare approved for this guest: approved=%s', async approved => {
+    await installDirectHost();
+    await allocate('reshare-recovery');
+    const spare = { ...state.config!.members[1]!, key: 'share:spare:openai' as const,
+      kind: 'share' as const, agentDeviceId: 'share:spare' };
+    state.config!.members[1] = spare;
+    const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
+    const planner = realGuestRelay.createProviderGroupGuestRelay({
+      readGroup: () => state.config,
+      reshareAllows: (device, key) => approved && device === spare.agentDeviceId && key === reshareKeyFor('share', 'member'),
+      scope: () => ({ isCurrent: () => true, externalLoad, router: {
+        pick: async ({ exclude }: ProviderGroupPickInput): Promise<ProviderGroupPickResult> => exclude?.has(spare.key)
+          ? { kind: 'unavailable' as const, resolved: [] }
+          : { kind: 'member' as const, member: spare, label: 'spare', resolved: [] },
+      } as ProviderGroupRouter }),
+      connect: () => { throw Error('Switch planning must not start the spare'); },
+      now: Date.now, log: { warn() {} },
+    });
+    state.plan.mockImplementation(input => planner.plan(input));
+    const result = await state.hostDeps!.directGuestExecution!.switch(guestPeer,
+      { op: 'direct-switch', sessionId: 'reshare-recovery' });
+    expect(Boolean(result.token)).toBe(approved);
+    expect(await locate('reshare-recovery')).toEqual({ deviceId: 'one' });
+  });
+
+  it.each(['expired', 'removed-member', 'uncommitted-provisional', 'auto-switch-off', 'revoked', 'model-disallowed', 'stale-generation'] as const)(
+    'switches a durable historical direct location after lease expiry: %s', async mode => {
+      await installDirectHost();
+      const first = await allocate('expired-history');
+      expect(first?.generation).toBeTruthy();
+      disposeRemoteAgentHost();
+      await state.usage!.flush();
+      const persisted = JSON.parse(fs.readFileSync(usageFile(), 'utf8'));
+      const savedRoute = persisted.directReceiptRoutes.find((route: { sessionId: string }) => route.sessionId === 'expired-history');
+      expect(savedRoute).toBeTruthy();
+      savedRoute.expiresAt -= 31 * 60_000;
+      if (mode === 'uncommitted-provisional') {
+        const provisional = { ...savedRoute, generation: randomUUID(),
+          expiresAt: Date.now() + 30 * 60_000, createdAt: Date.now() };
+        delete provisional.committedAt;
+        persisted.directReceiptRoutes.push(provisional);
+      }
+      fs.writeFileSync(usageFile(), JSON.stringify(persisted));
+      await installDirectHost();
+      state.planDevice = 'two';
+      if (mode === 'removed-member') {
+        state.config!.members = state.config!.members.filter(member => member.key !== 'device:one:openai');
+      }
+      if (mode === 'auto-switch-off') state.config!.autoSwitch = false;
+      if (mode === 'revoked') state.approved = false;
+      if (mode === 'model-disallowed') state.delegatedAllowed = false;
+      const direct = state.hostDeps!.directGuestExecution!;
+      const result = await direct.switch(guestPeer, {
+        op: 'direct-switch',
+        sessionId: 'expired-history',
+        ...(mode === 'stale-generation' ? { generation: randomUUID() } : {}),
+      });
+      const canSwitch = ['expired', 'removed-member', 'uncommitted-provisional'].includes(mode);
+      expect(state.calls.some(call => call.command.action === 'session')).toBe(false);
+      if (canSwitch) {
+        expect(result.token).toBeTruthy();
+        expect(result.generation).toBe(first!.generation);
+        expect(state.switchToken).toHaveBeenCalledWith(guestPeer, 'expired-history', new Set(['device:one:openai']));
+        await expect(direct.switched!(guestPeer, 'expired-history', result.token!)).resolves.toBe(true);
+        expect(await locate('expired-history')).toBeNull();
+        if (mode === 'uncommitted-provisional') {
+          const remaining = state.usage!.listActiveDirectReceiptRoutes(state.owner)
+            .filter(route => route.sessionId === 'expired-history');
+          expect(remaining).toHaveLength(1);
+          expect(remaining[0]!.committedAt).toBeUndefined();
+        }
+      } else {
+        expect(result).toEqual({});
+        expect(state.switchToken).not.toHaveBeenCalled();
+        if (mode !== 'revoked') expect(await locate('expired-history')).toEqual({ deviceId: 'one' });
+      }
+    },
+  );
+
   it('retains historical affinity on release but clears it on accepted fresh O fallback', async () => {
     await installDirectHost();
     const first = await allocate('history');
     const direct = state.hostDeps!.directGuestExecution!;
-    await direct.release(guestPeer, { op: 'direct-release', sessionId: 'history', generation: first!.generation });
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    await direct.release(guestPeer, { op: 'direct-release', sessionId: 'history', generation: first.generation });
     expect(await locate('history')).toEqual({ deviceId: 'one' });
     await expect(direct.acceptRelay!(guestPeer, 'history', true)).rejects.toThrow();
     await direct.acceptRelay!(guestPeer, 'history', false);
@@ -434,15 +659,7 @@ describe('durable direct task routing', () => {
   });
 });
 
-// Production entry: installRemoteAgentHost's allocate + real M delegation/Fast
-// receiver and durable stores. Unit tier; transport, server pair API and member
-// selection are in-memory boundaries. Existing policy tests never allocated two
-// tasks or paused between Fast confirmation and granting an executable M lease.
-// Regression: B rollback must not revoke A's pair; group Fast prohibition must
-// be durable and applied before a guest can start (provider-groups.md §15).
 describe('direct allocation authorization and Fast prebinding', () => {
-  // Unit/integration: an authenticated grant must not accept M's stale ACK
-  // after O lost/restored its revision state. Authorization still succeeds.
   it('runs ordinarily when a lower revision grant cannot replace the executor cached policy', async () => {
     state.supportsFastCache = true;
     state.direct = true;
@@ -456,8 +673,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(await allocate('task_a')).not.toBeNull();
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task_a')).toBe(true);
     expect(groupFastPolicyStore.allows(task, true)).toBe(false);
-    // An unbound group refresh or another low-revision task binding cannot
-    // clear this task's ordinary-speed restriction.
     await groupFastPolicyStore.receive('self', { group: 'openai', revision: 1, allowFast: false,
       binding: { sessionId: 'task_a' } }, 'one', () => {}, task);
     expect(groupFastPolicyStore.allows(task, true)).toBe(false);
@@ -496,8 +711,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(await allocate('task_a')).not.toBeNull();
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task_a')).toBe(true);
     expect(groupFastPolicyStore.allows(directTask('task_a'), true)).toBe(false);
-    // Opening on M binds its own live account policy as well. That local
-    // default must not stand in for the missing authenticated O group policy.
     const config = state.config;
     state.self = 'one';
     state.config = null;
@@ -506,8 +719,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(groupFastPolicyStore.allows(directTask('task_a'))).toBe(true);
     expect(groupFastPolicyStore.allows(directTask('task_a'), true)).toBe(false);
   });
-  // Unit/integration: real allocate -> delegate -> durable store. The old
-  // prebinding path duplicates the server check; grant/renewal must carry policy.
   it('piggybacks speed restrictions on an authenticated grant and renewal without a separate Fast handshake', async () => {
     state.supportsFastCache = true;
     state.direct = true;
@@ -591,7 +802,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(executableBeforeAck).toBe(false);
     expect(fastBeforeAck).toBe(false);
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task_a')).toBe(true);
-    // Read fresh store instances to verify the restriction crossed the restart boundary.
     const restarted = createGroupFastPolicyStore({ scopeKey: () => state.owner,
       filePath: () => path.join(temporary, state.owner, 'provider-group-fast-policy.json') });
     expect(restarted.allows(directTask('task_a'))).toBe(false);
@@ -619,6 +829,56 @@ describe('direct allocation authorization and Fast prebinding', () => {
         .some((row) => row.sessionId === 'task_a' && row.committedAt !== undefined)).toBe(true);
     },
   );
+
+  it.each([false, true])('keeps failed receipt repairs cooled across reentry and host rebuild (revoked: %s)', async (revoked) => {
+    state.supportsFastCache = true;
+    await installDirectHost();
+    await allocate('repair-history');
+    const old = state.usage!.listActiveDirectReceiptRoutes(state.owner)[0];
+    await state.usage!.registerDirectReceiptRoute({ ...old, generation: randomUUID(), committedAt: undefined });
+    disposeRemoteAgentHost();
+    await state.usage!.flush();
+    await installDirectHost();
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const retryAt = Date.now() + 90_000;
+    state.failGrantError = Object.assign(Error('rate limited'), { statusCode: 429, retryAt });
+    const before = state.grants;
+    state.hostChanged!();
+    await vi.waitFor(() => expect(state.grants).toBe(before + 1));
+    for (let i = 0; i < 20; i++) { state.hostChanged!(); state.modelChanged!(); }
+    vi.advanceTimersByTime(5_000);
+    expect(state.grants).toBe(before + 1);
+    disposeRemoteAgentHost();
+    await state.usage!.flush();
+    await installDirectHost();
+    state.hostChanged!();
+    vi.advanceTimersByTime(60_000);
+    state.hostChanged!();
+    expect(state.grants).toBe(before + 1);
+    if (revoked) {
+      state.approved = false;
+      state.hostChanged!();
+      await vi.waitFor(() => expect(state.delegateCalls.some(request => request.op === 'delegate'
+        && request.action === 'revoke' && request.generation === old.generation), JSON.stringify({ old: old.generation,
+          calls: state.delegateCalls, warnings: state.warnings,
+          rows: state.usage!.listActiveDirectReceiptRoutes(state.owner),
+        })).toBe(true));
+      expect(await allocate('forbidden')).toBeNull();
+      expect(state.grants).toBe(before + 1);
+      return;
+    }
+    state.failGrantError = undefined;
+    const foreground = allocate('foreground');
+    await vi.waitFor(() => expect(state.grants, JSON.stringify(state.warnings)).toBe(before + 2), { timeout: 500 });
+    expect(await foreground).not.toBeNull();
+    vi.advanceTimersByTime(25_000);
+    state.hostChanged!();
+    await vi.waitFor(() => expect(state.usage!.listActiveDirectReceiptRoutes(state.owner)
+      .filter(row => row.sessionId === 'repair-history'), JSON.stringify(state.warnings)).toHaveLength(1), { timeout: 1_000 });
+    expect(state.usage!.listActiveDirectReceiptRoutes(state.owner)
+      .find(row => row.sessionId === 'repair-history')?.committedAt).toBeDefined();
+    expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'foreground')).toBe(true);
+  }, 5_000);
 });
 
 function blockCapabilitiesRequest() {
@@ -651,8 +911,6 @@ describe('group owner to executor enforcement handshake', () => {
     state.supportsFastCache = false;
     await expect(runtime.bindGroupFastPolicy({ group: 'openai', deviceId: 'one', sessionId: 'task' })).rejects.toThrow('could not be read');
   });
-  // Unit/integration: modern best-effort returns false on mismatch instead
-  // of throwing into the prohibition catch. Exercise independent binding.
   it.each(['revision rollback', 'executor write failure'] as const)('keeps an independently bound modern task ordinary after %s', async failure => {
     state.supportsFastCache = true;
     state.direct = true;
@@ -686,11 +944,7 @@ describe('group owner to executor enforcement handshake', () => {
     expect(receive).not.toHaveBeenCalled();
     expect(groupFastPolicyStore.allows(hostSessionIdFor('self', 'task'), true)).toBe(false);
   });
-  // #7848 / PR #9063, unit: real sync/store with a failed peer and virtual
-  // polling time. Initial-send failures alone miss the acknowledged-target
-  // refresh path, which must retain backoff without rewriting policy on polls.
   it.each([false, true])('backs off failed peers up to five minutes without rewriting unchanged policy on polls (previously confirmed: %s)', async (confirmed) => {
-    // Only virtualize the retry clock: filesystem lock mtimes use real Date.
     vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] });
     if (confirmed) {
       await runtime.syncGroupFastPolicy('openai');
@@ -710,7 +964,6 @@ describe('group owner to executor enforcement handshake', () => {
     try {
       for (const delay of [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]) {
         totalElapsed += delay;
-        // Drain each poll's real filesystem work before advancing to the next.
         for (let elapsed = 5_000; elapsed < delay; elapsed += 5_000) {
           await vi.advanceTimersByTimeAsync(5_000);
           await runtime.syncGroupFastPolicy('openai');
@@ -719,8 +972,6 @@ describe('group owner to executor enforcement handshake', () => {
         await vi.advanceTimersByTimeAsync(5_000);
         await runtime.syncGroupFastPolicy('openai');
         expect(attempts('one')).toBe(++count);
-        // Healthy peers refresh their speed cache on the existing sync loop
-        // after fifteen minutes; unsuccessful polls before then stay read-only.
         expect(attempts('two')).toBe(healthyAttempts + (totalElapsed < 15 * 60_000 ? 0 : 1));
         if (totalElapsed < 15 * 60_000) expect(fs.statSync(file).mtimeMs).toBe(timestamp.getTime());
         expect(runtime.groupFastPolicyPending('openai')).toBe(!confirmed);
@@ -778,13 +1029,10 @@ describe('group owner to executor enforcement handshake', () => {
 
   it('coalesces repeated sync requests while the same offline revision is in flight', async () => {
     const caps = blockCapabilitiesRequest();
-    // Only one remote endpoint makes the blocked request count unambiguous.
     state.config!.members = state.config!.members.slice(0, 1);
     state.offline.add('one');
     const pending = [runtime.syncGroupFastPolicy('openai')];
     try {
-      // The request starts after durable writes and lock release; wait for that
-      // event under the test deadline, without a shorter wall-clock poll.
       await Promise.race([caps.started, pending[0]]);
       expect(state.calls).toHaveLength(1);
       pending.push(...Array.from({ length: 5 }, () => runtime.syncGroupFastPolicy('openai')));
@@ -922,7 +1170,6 @@ describe('group owner to executor enforcement handshake', () => {
     expect(groupFastPolicyStore.allows(task)).toBe(false);
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task')).toBe(false);
     expect(state.check).toHaveBeenLastCalledWith({ ...guest, executorDeviceId: 'self' });
-    // A previous task lease cannot substitute for a current server authorization.
     state.pair.expiresAt = Date.now() - 1;
     await expect(runtime.receiveGroupFastPolicy('owner', { ...command, revision: 2, allowFast: true }))
       .rejects.toThrow('REMOTE_AGENT_INVALID');
@@ -988,12 +1235,7 @@ describe('group owner to executor enforcement handshake', () => {
   });
 });
 
-// Unit / real O allocation + M delegation + usageStore. Existing budget tests
-// change policy after publication; hold the durable commit to exercise F4's
-// missing post-await admission, including rollback restoration of a previous lease.
 describe('direct commit admission races', () => {
-  // Unit: a known permission change during durable commit is an authorization
-  // denial, not an unknown executor fault; the failed grant must not survive.
   it.each(['caps', 'commit'] as const)('reports a pinned permission change during %s without installing a usable lease', async boundary => {
     await installDirectHost();
     if (boundary === 'caps') {
@@ -1064,7 +1306,6 @@ describe('direct commit admission races', () => {
   });
 });
 
-// A post-commit check must compare the freshly restored generation, not g1.
 it('restores the previous authorized model after one failed renewal commit', async () => {
   await installDirectHost();
   const first = await allocate('renewal');
@@ -1082,3 +1323,501 @@ it('restores the previous authorized model after one failed renewal commit', asy
   expect(rows[0]).toMatchObject({ sessionId: 'renewal', model: 'gpt-5' });
   expect(rows[0].generation).not.toBe(first!.generation);
 });
+
+it('restores standby authority after one failed same-model renewal commit', async () => {
+  state.agentNetStandby = true;
+  await installDirectHost();
+  const sourceSessionId = randomUUID();
+  expect(await allocate(sourceSessionId)).toMatchObject({ deviceId: 'one' });
+  const commit = state.usage!.commitDirectReceiptRoute.bind(state.usage!);
+  vi.spyOn(state.usage!, 'commitDirectReceiptRoute').mockRejectedValueOnce(new Error('injected commit failure')).mockImplementation(commit);
+  expect(await allocate(sourceSessionId)).toBeNull();
+  const admissionId = randomUUID();
+  await expect(delegation.admitAgentNetProviderStandby(guestPeer, {
+    op: 'standby-admit', sourceSessionId, sessionId: 'after-rollback', admissionId, agentKind: 'codex', model: 'gpt-5',
+  }, async () => new Map())).resolves.toMatchObject({ generation: admissionId });
+});
+
+describe('directRoutes capacity governance and observability', () => {
+  it('releases standby headroom on a failed attempt before switching executors', async () => {
+    state.agentNetStandby = true;
+    state.direct = true;
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxStandbyRoutesPerExecutor: 1 },
+    });
+    state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+      const member = state.config!.members.find(m => m.kind === 'device' && !exclude?.has(m.key));
+      return member ? { kind: 'member', agentDeviceId: member.agentDeviceId,
+        providerId: member.providerId, memberKey: member.key, sameAccount: true } : { kind: 'unavailable' };
+    });
+    let failOne = true;
+    state.check.mockImplementation(async () => {
+      if (failOne && state.pair?.executorDeviceId === 'one') {
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+      }
+      return state.pair ? { active: true, ...state.pair, proofId: 'test-signed' } : { active: false };
+    });
+    const prepare = () => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
+      { op: 'standby-prepare', sessionId: randomUUID(), agentKind: 'codex', model: 'gpt-5' });
+    expect(await prepare()).toMatchObject({ deviceId: 'two', standby: true });
+    failOne = false;
+    expect(await prepare(), JSON.stringify(state.warnings)).toMatchObject({ deviceId: 'one', standby: true });
+    expect(await prepare()).toBeNull();
+  });
+
+  it('purges expired routes before rejecting and emits rate-limited redacted WARN only when truly full', async () => {
+    const baseTime = Date.now();
+    let clock = baseTime;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      state.direct = true;
+      state.usage = createProviderShareUsageStore(usageFile());
+      await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+      installRemoteAgentHost({ settleContextWindowBudget: () => null,
+        userDataDir: path.join(temporary, state.owner),
+        getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+        directRouteLimits: { maxRoutes: 3, maxStandbyRoutes: 2 },
+      });
+      const direct = state.hostDeps!.directGuestExecution!;
+
+      state.leaseTtlMs = 5_000;
+      const expiring = await allocate('expiring-1');
+      expect(expiring).toMatchObject({ deviceId: 'one' });
+      state.leaseTtlMs = 30 * 60_000;
+      expect(await allocate('live-2')).toMatchObject({ deviceId: 'one' });
+      expect(await allocate('live-3')).toMatchObject({ deviceId: 'one' });
+
+      clock = baseTime + 6_000;
+      expect(await allocate('live-4')).toMatchObject({ deviceId: 'one' });
+      await vi.waitFor(() => expect(state.delegateCalls.some(c =>
+        c.op === 'delegate' && c.action === 'revoke' && c.sessionId === 'expiring-1'
+        && c.generation === expiring!.generation)).toBe(true));
+      expect(state.delegateCalls.some(c =>
+        c.op === 'delegate' && c.action === 'revoke' && c.sessionId !== 'expiring-1')).toBe(false);
+      expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(0);
+
+      await expect(direct.allocate(guestPeer, {
+        op: 'allocate', sessionId: 'overflow-1', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
+      })).rejects.toThrow(/\[REMOTE_AGENT_BUSY\] \[SHARED_TASK_RECOVERY_capacity\] \[SHARED_TASK_STAGE_allocation\]/);
+      const firstWarns = state.warnings.filter(([msg]) => msg === 'provider group direct route table is full');
+      expect(firstWarns).toHaveLength(1);
+      expect(firstWarns[0][1]).toEqual({
+        stage: 'allocation',
+        reason: 'capacity',
+        op: 'allocate',
+        activeCount: 3,
+        expiredPurged: 0,
+        standbyCount: 0,
+        limit: 3,
+        suppressed: 0,
+      });
+      expect(JSON.stringify(firstWarns[0])).not.toMatch(/laptop|overflow-1|member|share:/);
+
+      expect(await allocate('overflow-2')).toBeNull();
+      expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(1);
+      clock += 31_000;
+      expect(await allocate('overflow-3')).toBeNull();
+      const afterWindow = state.warnings.filter(([msg]) => msg === 'provider group direct route table is full');
+      expect(afterWindow).toHaveLength(2);
+      expect(afterWindow[1][1]).toMatchObject({ activeCount: 3, limit: 3, suppressed: 1 });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('caps standby-prepare per executor while preserving primary allocation headroom on that executor', async () => {
+    state.agentNetStandby = true;
+    state.direct = true;
+    state.config = {
+      ...state.config!,
+      members: state.config!.members.filter(m => m.agentDeviceId === 'one'),
+    };
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
+    });
+    const direct = state.hostDeps!.directGuestExecution!;
+    const task = { agentKind: 'codex' as const, model: 'gpt-5' };
+
+    expect(await direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() }))
+      .toMatchObject({ deviceId: 'one', standby: true });
+    expect(await direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() })).toBeNull();
+    const standbyWarns = state.warnings.filter(([msg]) => msg === 'provider group executor standby headroom reached');
+    expect(standbyWarns).toHaveLength(1);
+    expect(standbyWarns[0][1]).toMatchObject({
+      stage: 'allocation',
+      reason: 'standby_executor_capacity',
+      perExecutorLimit: 1,
+      suppressed: 0,
+    });
+    expect(await allocate('primary-after-standby-cap')).toMatchObject({ deviceId: 'one' });
+
+    const delegateCallsBeforeRestart = state.delegateCalls.length;
+    disposeRemoteAgentHost();
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
+    });
+    const restartedDirect = state.hostDeps!.directGuestExecution!;
+    expect(await restartedDirect.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() })).toBeNull();
+    expect(state.delegateCalls).toHaveLength(delegateCallsBeforeRestart);
+    expect(await restartedDirect.allocate(guestPeer, {
+      op: 'allocate', ...task, sessionId: 'primary-after-restart',
+    })).toMatchObject({ deviceId: 'one' });
+  });
+
+  it('reserves direct-route slots before awaiting allocation and releases on failure', async () => {
+    state.direct = true;
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxRoutes: 2, maxStandbyRoutes: 1 },
+    });
+    const direct = state.hostDeps!.directGuestExecution!;
+    const task = { agentKind: 'codex' as const, model: 'gpt-5' };
+
+    expect(await allocate('existing-1')).toMatchObject({ deviceId: 'one' });
+
+    let releaseFirstPlan!: () => void;
+    const firstPlanGate = new Promise<void>(resolve => { releaseFirstPlan = resolve; });
+    let firstPlanEntered!: () => void;
+    const firstEntered = new Promise<void>(resolve => { firstPlanEntered = resolve; });
+    let planCalls = 0;
+    state.plan.mockImplementation(async () => {
+      planCalls += 1;
+      firstPlanEntered();
+      await firstPlanGate;
+      return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
+    });
+
+    state.failGrant = true;
+    const first = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-fail-a' });
+    await firstEntered;
+    await expect(direct.allocate(guestPeer, {
+      op: 'allocate', ...task, sessionId: 'race-overflow-b', preferredExecutorDeviceId: 'one',
+    })).rejects.toThrow(/\[REMOTE_AGENT_BUSY\] \[SHARED_TASK_RECOVERY_capacity\] \[SHARED_TASK_STAGE_allocation\]/);
+    expect(planCalls).toBe(1);
+    const fullWarns = state.warnings.filter(([msg]) => msg === 'provider group direct route table is full');
+    expect(fullWarns).toHaveLength(1);
+    expect(fullWarns[0][1]).toMatchObject({ activeCount: 2, limit: 2, reason: 'capacity' });
+
+    releaseFirstPlan();
+    expect(await first).toBeNull();
+
+    state.failGrant = false;
+    let releaseSecondPlan!: () => void;
+    const secondPlanGate = new Promise<void>(resolve => { releaseSecondPlan = resolve; });
+    let secondPlanEntered!: () => void;
+    const secondEntered = new Promise<void>(resolve => { secondPlanEntered = resolve; });
+    planCalls = 0;
+    state.plan.mockImplementation(async () => {
+      planCalls += 1;
+      secondPlanEntered();
+      await secondPlanGate;
+      return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
+    });
+
+    const winner = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-win-a' });
+    await secondEntered;
+    const loser = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-lose-b' });
+    expect(await loser).toBeNull();
+    expect(planCalls).toBe(1);
+    releaseSecondPlan();
+    expect(await winner).toMatchObject({ deviceId: 'one' });
+  });
+
+  it('prevents concurrent standby-prepare races from exceeding per-executor headroom and releases on failure', async () => {
+    state.agentNetStandby = true;
+    state.direct = true;
+    state.config = {
+      ...state.config!,
+      members: state.config!.members.filter(m => m.agentDeviceId === 'one'),
+    };
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
+    });
+    const direct = state.hostDeps!.directGuestExecution!;
+    const task = { agentKind: 'codex' as const, model: 'gpt-5' };
+
+    let releasePlans!: () => void;
+    const planGate = new Promise<void>(resolve => { releasePlans = resolve; });
+    let planEntered = 0;
+    let bothPlanned!: () => void;
+    const twoPlansEntered = new Promise<void>(resolve => { bothPlanned = resolve; });
+    state.plan.mockImplementation(async () => {
+      planEntered += 1;
+      if (planEntered === 2) bothPlanned();
+      await planGate;
+      return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
+    });
+
+    state.failGrant = true;
+    const failingA = direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() });
+    const failingB = direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() });
+    await twoPlansEntered;
+    releasePlans();
+    expect(await Promise.all([failingA, failingB])).toEqual([null, null]);
+
+    state.failGrant = false;
+    let releaseSecondPlans!: () => void;
+    const secondPlanGate = new Promise<void>(resolve => { releaseSecondPlans = resolve; });
+    let secondEntered = 0;
+    let bothSecondPlanned!: () => void;
+    const twoSecondEntered = new Promise<void>(resolve => { bothSecondPlanned = resolve; });
+    state.plan.mockImplementation(async () => {
+      secondEntered += 1;
+      if (secondEntered === 2) bothSecondPlanned();
+      await secondPlanGate;
+      return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
+    });
+
+    const raceA = direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() });
+    const raceB = direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() });
+    await twoSecondEntered;
+    releaseSecondPlans();
+    const outcomes = await Promise.all([raceA, raceB]);
+    expect(outcomes.filter(Boolean)).toHaveLength(1);
+    expect(outcomes.filter(item => item === null)).toHaveLength(1);
+  });
+
+  it('allocates more than 512 concurrent directRoutes under default production limits', async () => {
+    state.direct = true;
+    state.skipExecutorDelegate = true;
+    state.supportsFastCache = true;
+    const routes = new Map<string, any>();
+    const locations = new Map<string, any>();
+    state.usage = {
+      memberGenerationReady: () => true,
+      findDirectTaskLocation: (id: any) => locations.get(id.sessionId) ?? null,
+      pendingDirectCleanupFor: () => null,
+      listActiveDirectReceiptRoutes: () => [...routes.values()],
+      registerDirectReceiptRoute: async (route: any) => {
+        routes.set(`${route.sessionId}:${route.generation}`, { ...route, createdAt: Date.now() });
+        return 1;
+      },
+      commitDirectReceiptRoute: async (route: any) => {
+        const key = `${route.sessionId}:${route.generation}`;
+        const saved = { ...routes.get(key), committedAt: Date.now() };
+        routes.set(key, saved);
+        if (!saved.standbyOnly) locations.set(route.sessionId, saved);
+      },
+      markDirectReceiptRouteRevoked: async (route: any) => { routes.delete(`${route.sessionId}:${route.generation}`); },
+      flush: async () => {},
+    } as unknown as ProviderShareUsageStore;
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+    });
+    for (let i = 0; i < 520; i++) {
+      const result = await allocate(`large-group-${i}`);
+      expect(result, `allocation ${i} should succeed above old 512 ceiling`).toMatchObject({ deviceId: 'one' });
+    }
+    expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(0);
+  });
+});
+
+it('falls back across physical computers within one allocation without imposing cross-allocation cooldown', async () => {
+  state.config = {
+    strategy: 'expiring',
+    autoSwitch: true,
+    allowFast: false,
+    members: [
+      { key: 'device:one:openai', kind: 'device', agentDeviceId: 'one', providerId: 'openai', limit: 10, weight: 1, paused: false },
+      { key: 'device:one:openai-2', kind: 'device', agentDeviceId: 'one', providerId: 'openai-2', limit: 10, weight: 1, paused: false },
+      { key: 'device:two:openai', kind: 'device', agentDeviceId: 'two', providerId: 'openai', limit: 10, weight: 1, paused: false },
+    ],
+  };
+  await installDirectHost();
+  const plannedMembers: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const member = state.config!.members.find((m) => m.kind === 'device' && !exclude?.has(m.key));
+    if (!member) return { kind: 'unavailable' };
+    plannedMembers.push(member.key);
+    return { kind: 'member', agentDeviceId: member.agentDeviceId, providerId: member.providerId,
+      memberKey: member.key, sameAccount: true };
+  });
+  let failOne = true;
+  state.check.mockImplementation(async () => {
+    if (failOne && state.pair?.executorDeviceId === 'one') {
+      throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+    }
+    return state.pair ? { active: true, ...state.pair } : { active: false };
+  });
+
+  const first = await allocate('fallback-task-1');
+  expect(first).toMatchObject({ deviceId: 'two' });
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai']);
+
+  failOne = false;
+  const second = await allocate('fallback-task-2');
+  expect(second).toMatchObject({ deviceId: 'one' });
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai', 'device:one:openai']);
+});
+
+it('honors disabled autoSwitch and rechecks autoSwitch between fallback attempts', async () => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+  state.check.mockRejectedValue(new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed'));
+
+  state.config!.autoSwitch = false;
+  expect(await allocate('autoswitch-off-1')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+
+  state.config!.autoSwitch = true;
+  state.check.mockImplementationOnce(async () => {
+    state.config!.autoSwitch = false;
+    throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+  });
+  expect(await allocate('autoswitch-off-2')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one']);
+});
+
+it.each(['binding-check', 'caps', 'fast-policy'] as const)(
+  'does not grant another executor after %s reports access denied', async (phase) => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = ['one', 'two'].find(device => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+  if (phase === 'binding-check') {
+    state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'));
+  } else {
+    state.invokeRefusal = phase;
+  }
+  expect(await allocate('owner-denied')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+  expect(state.grants).toBe(1);
+});
+
+it('does not suppress an explicit binding denial on a cache-capable executor', async () => {
+  state.supportsFastCache = true;
+  state.invokeRefusal = 'fast-policy';
+  await expect(runtime.bindGroupFastPolicy({ group: 'openai', deviceId: 'one', sessionId: 'denied-binding',
+    providerShareGuest: { shareId: 'share', memberId: 'member', guestDeviceId: 'laptop' },
+  })).rejects.toThrow('[REMOTE_AGENT_ACCESS_DENIED]');
+});
+
+it('does not retry another executor on server/executor/rollback rate-limit, owner storage failure, or pinned failure', async () => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+
+  state.failGrantError = Object.assign(new Error('rate limited'), { status: 429 });
+  expect(await allocate('server-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+  expect(state.grants).toBe(1);
+  state.failGrantError = undefined;
+
+  state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'));
+  expect(await allocate('executor-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one']);
+  expect(state.grants).toBe(2);
+
+  state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed'));
+  state.failRevokeError = Object.assign(new Error('rate limited'), { status: 429 });
+  expect(await allocate('rollback-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one', 'one']);
+  expect(state.grants).toBe(3);
+  state.failRevokeError = undefined;
+
+  vi.spyOn(groupFastPolicyStore, 'prepare').mockRejectedValueOnce(new Error('disk full'));
+  expect(await allocate('owner-store-error-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one', 'one', 'one']);
+  expect(state.grants).toBe(4);
+
+  state.offline.add('one');
+  await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
+    op: 'allocate', sessionId: 'pinned-task', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
+  })).rejects.toThrow();
+  expect(plannedDevices).toEqual(['one', 'one', 'one', 'one', 'one']);
+});
+
+it('purges revoked provider share controllers on startup before Device Link hello assigns selfDeviceId', async () => {
+  await installDirectHost();
+  state.self = null;
+  await expect(state.hostHandler!.purgeControllers!((peer) => peer === guestPeer, false)).resolves.toBeUndefined();
+});
+
+it.each(['paused', 'removed'] as const)(
+  'immediately revokes live direct delegation and hands off via direct-switch when a member is %s',
+  async (action) => {
+    await installDirectHost();
+    state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+      const members = state.config?.members ?? [];
+      const picked = members.find((m) => m.kind === 'device' && !m.paused && !exclude?.has(m.key));
+      if (!picked || !picked.agentDeviceId) return { kind: 'unavailable' };
+      return { kind: 'member', agentDeviceId: picked.agentDeviceId, providerId: picked.providerId,
+        memberKey: picked.key, sameAccount: true };
+    });
+    const sessionId = `direct-${action}-task`;
+    const allocated = await allocate(sessionId);
+    expect(allocated?.deviceId).toBe('one');
+    expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(true);
+
+    if (action === 'paused') {
+      state.config = {
+        ...state.config!,
+        members: state.config!.members.map((m) => (m.agentDeviceId === 'one' ? { ...m, paused: true } : m)),
+      };
+    } else {
+      state.config = {
+        ...state.config!,
+        members: state.config!.members.filter((m) => m.agentDeviceId !== 'one'),
+      };
+    }
+    state.groupChanged?.('openai');
+    await vi.waitFor(() => {
+      expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(false);
+    });
+
+    await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
+      op: 'allocate', sessionId, agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
+    })).rejects.toThrow(/SHARED_TASK_RECOVERY_history/);
+
+    const switched = await state.hostDeps!.directGuestExecution!.switch(guestPeer, {
+      op: 'direct-switch', sessionId,
+    });
+    expect(typeof switched.token).toBe('string');
+    expect(switched.token).toBeTruthy();
+
+    state.config = {
+      ...state.config!,
+      members: state.config!.members.map((m) => ({ ...m, paused: true })),
+    };
+    const noTarget = await state.hostDeps!.directGuestExecution!.switch(guestPeer, {
+      op: 'direct-switch', sessionId: `${sessionId}-none`,
+    });
+    expect(noTarget.token).toBeUndefined();
+  },
+);

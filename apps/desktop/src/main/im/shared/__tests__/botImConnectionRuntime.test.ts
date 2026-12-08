@@ -1,12 +1,9 @@
-/**
- * 伙伴自有 IM 连接运行时: 添加 → 起实例 → 交凭证建连; 连不上整条撤销(记录 + 凭证);
- * 移除 → 归档专线、解绑、清凭证、注销编排器; 停止只放实例不删记录。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { BlueBubblesIM, LocalWebhookReceiver, type IMHost } from '@cindy/im';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +20,6 @@ const h = vi.hoisted(() => ({
   sent: [] as Array<{ channel: string; payload: unknown }>,
   ownerKey: 'owner-a',
   drainWechat: vi.fn(async (update: () => void, isCurrent: () => boolean) => { if (isCurrent()) update(); }),
-  /** 每次 Telegram setConfig 落盘前调用(测并发添加 / 建连期间切账号)。 */
   beforeTelegramSetConfig: null as (() => Promise<void> | void) | null,
 }));
 
@@ -43,10 +39,10 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
 vi.mock('../../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-a', ...parts),
   activeOwnerScopeKey: () => h.ownerKey,
   isAppSessionBoundaryPending: () => false,
 }));
-// 记录存储(.js 说明符)与凭证存储(无后缀说明符)解析到同一个模块: 一份 mock 同时提供两者。
 vi.mock('../../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-a', ...parts),
   ownerScopedImSecrets: {
@@ -86,14 +82,20 @@ vi.mock('../../../security/trustedAppRenderer', () => ({ assertTrustedAppRendere
 
 import {
   addBotImConnection,
+  getBotIMessageConfig,
+  updateBotIMessageConfig,
   buildBotImConnectionListPayload,
   configureBotImConnectionRuntime,
+  configureTeammateIMessageGroup,
   registerBotImConnectionIpc,
   setWechatCompanionBinding,
   getBotFeishuTransport,
+  getBotIMessageLaneTarget,
   listBotImConnectionGroups,
   removeBotImConnection,
   setBotImConnectionGroupMode,
+  listBotImDiscordChannels,
+  setBotImDiscordChannelAccess,
   removeBotImConnectionsForBot,
   startBotImConnections,
   stopBotImConnections,
@@ -101,13 +103,17 @@ import {
 } from '../botImConnectionRuntime';
 import { addBotImConnectionRecord, listBotImConnections, secretKeyPrefixFor } from '../botImConnectionStore';
 import * as connectionStore from '../botImConnectionStore';
+import { companionConnectionRouteKeyPrefix } from '../imBotBindingRoute';
 import { blueBubblesStateStorage } from '../../imessage/storage';
 import { __testing as laneTesting } from '../botImLaneRuntime';
+import { setHostClientMode } from '../../../host-client-mode.js';
 import { withBotProfileLocks } from '../../../maker-ipc/botProfileLock';
 import { readWechatChannelSettings, writeWechatCompanionBinding, writeWechatWorkingDir } from '../../wechat/channelSettings';
+import { readPersonalChannelChoice, writePersonalChannelChoice } from '../personalChannelStore';
 import {
   adoptPersonalBot,
   configureBotImPersonalAdoption,
+  switchPersonalBotReplyTarget,
   __testing as adoptionTesting,
   type PersonalBotTransport,
 } from '../botImPersonalAdoption';
@@ -134,6 +140,11 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
     getConfigState: () => ({ status, ownerUserId: h.secrets.get(`${prefix}telegram-owner-user-id`) ?? null, botUsername: 'mia_bot' }),
     setConfig: vi.fn(async (payload: { token: string; ownerUserId: string }) => {
       await h.beforeTelegramSetConfig?.();
+      if (telegramSaveTimesOutOnce) {
+        telegramSaveTimesOutOnce = false;
+        set({ kind: 'error', reason: 'handshake timed out', code: 'network' } as typeof status);
+        return { status, ownerUserId: null, botUsername: null, saveErrorStatus: status, saveTimedOut: true };
+      }
       h.secrets.set(`${prefix}telegram-bot-token`, payload.token);
       h.secrets.set(`${prefix}telegram-owner-user-id`, payload.ownerUserId);
       if (!opts.connect) {
@@ -143,7 +154,6 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
         return { status, ownerUserId: null, botUsername: null, saveErrorStatus: status };
       }
       set({ kind: 'connected', appId: '777' });
-      // 原来的网关还在轮询同一个 token: Telegram 在连上之后才回 409。
       if (telegramConflictAfterConnect) setTimeout(() => set({ kind: 'conflict' }), 0);
       return { status, ownerUserId: payload.ownerUserId, botUsername: 'mia_bot' };
     }),
@@ -159,7 +169,6 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
 
 type FakeStatus = { kind: string; appId?: string; reason?: string; code?: string };
 
-/** 企业微信: 凭证同步落盘, 建连异步(下一拍才到终态)。 */
 function fakeWecom(prefix: string, opts: { connect: boolean }) {
   const handlers = new Set<StatusHandler>();
   let status: FakeStatus = { kind: 'idle' };
@@ -199,7 +208,6 @@ function fakeWecom(prefix: string, opts: { connect: boolean }) {
   };
 }
 
-/** 钉钉: 先连通再落盘, 连不上抛错。 */
 function fakeDingTalk(prefix: string, opts: { connect: boolean }) {
   const handlers = new Set<StatusHandler>();
   let status: FakeStatus = { kind: 'idle' };
@@ -234,7 +242,6 @@ function fakeDingTalk(prefix: string, opts: { connect: boolean }) {
   };
 }
 
-/** Discord: status.appId 是展示用的 bot 标签, 路由身份是 botContextId(应用 id)。 */
 function fakeDiscord(prefix: string, opts: { connect: boolean }) {
   const handlers = new Set<StatusHandler>();
   let status: FakeStatus = { kind: 'idle' };
@@ -254,6 +261,19 @@ function fakeDiscord(prefix: string, opts: { connect: boolean }) {
       return () => handlers.delete(handler);
     },
     getOwnerUserId: () => h.secrets.get(`${prefix}discord-owner-user-id`) ?? '',
+    listGuilds: () => [
+      {
+        id: '200000000000000001',
+        name: 'Guild',
+        channels: [
+          {
+            id: '300000000000000001',
+            name: 'general',
+            permissions: { view: true, send: true, readHistory: true, embed: true, attachFiles: true, sendInThreads: true },
+          },
+        ],
+      },
+    ],
     setConfig: vi.fn(async (payload: { token: string; ownerUserId: string }) => {
       if (!opts.connect) {
         set({ kind: 'error', reason: 'Invalid token', code: 'auth' });
@@ -276,7 +296,7 @@ function fakeDiscord(prefix: string, opts: { connect: boolean }) {
 function fakeOrchestrator() {
   return {
     channel: 'telegram',
-    turnRunner: { disposeOneSession: vi.fn(async () => undefined) },
+    turnRunner: { disposeOneSession: vi.fn(async () => undefined), detachIdleCompanionGroup: vi.fn() },
     disposeAllSessions: vi.fn(async () => undefined),
     unregister: vi.fn(),
   };
@@ -290,10 +310,25 @@ const createdOther: Array<{
 }> = [];
 let connectOutcome = true;
 let telegramConflictAfterConnect = false;
+let telegramSaveTimesOutOnce = false;
 
 describe('bot im connection runtime', () => {
-  // Electron IPC 安全规则 §5：新增归档入口不能绕过 sender/payload 校验；旧测试只覆盖连接生命周期。
-  // unit：注册真实 handler，以非法 sessionId 作为最小输入，拒绝后无归档写入。
+  it('rejects a client-mode companion connection before writing or starting it', async () => {
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:add')!;
+    setHostClientMode(true);
+    try {
+      await expect(handler({}, { botId: 'bot-mia', channel: 'telegram', token: '123456:synthetic_companion_fixture', ownerUserId: '456' }))
+        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(fs.existsSync(path.join(h.root, 'owners', 'owner-a', 'bot-im-connections.json'))).toBe(false);
+      expect(listBotImConnections()).toEqual([]);
+      expect(h.secrets.size).toBe(0);
+      expect(created).toHaveLength(0);
+    } finally {
+      setHostClientMode(false);
+    }
+  });
+
   it('validates archive IPC payload before entering the lane runtime', async () => {
     registerBotImConnectionIpc();
     const handler = h.ipcHandlers.get('botImConnection:archive-lane')!;
@@ -303,10 +338,6 @@ describe('bot im connection runtime', () => {
     expect(h.archiveCalls).toEqual([]);
   });
 
-  // PR #6959: the real IPC handler must encode storage failures without leaking
-  // filesystem paths, while retaining domain/owner errors. Existing coverage
-  // only rejects synchronous invalid inputs. Unit: inject failure at archive
-  // persistence after real connection/link ownership checks, without Electron.
   it.each([
     { failure: new Error('ARCHIVE_CAPACITY_REACHED'), code: 'PRECONDITION_FAILED', message: 'ARCHIVE_CAPACITY_REACHED' },
     { failure: new Error('OWNER_CHANGED'), code: 'PRECONDITION_FAILED', message: 'OWNER_CHANGED' },
@@ -372,6 +403,7 @@ describe('bot im connection runtime', () => {
     createdOther.length = 0;
     connectOutcome = true;
     telegramConflictAfterConnect = false;
+    telegramSaveTimesOutOnce = false;
     adoptionTesting.reset();
     h.drainWechat.mockClear();
     configureBotImConnectionRuntime({
@@ -404,8 +436,6 @@ describe('bot im connection runtime', () => {
     });
   });
 
-  // #6439: persisted connections can fail init and remain in instances. Exercise
-  // the real store/start/select lifecycle (unit) instead of a selector replica.
   it('skips failed and ownerless Feishu connections without changing the resolved recipient', async () => {
     const states = [
       { kind: 'error', owner: 'ou_failed' },
@@ -439,11 +469,43 @@ describe('bot im connection runtime', () => {
     await startBotImConnections();
     expect(getBotFeishuTransport('bot-mia')?.getOwnerOpenId()).toBe('ou_target');
     states[2]!.kind = 'error';
-    // A later tool phase must not retry a resolved target through another owner.
     expect(getBotFeishuTransport('bot-mia', 'ou_target')).toBeNull();
     expect(getBotFeishuTransport('unrelated-bot')).toBeNull();
     await stopBotImConnections();
     expect(getBotFeishuTransport('bot-mia')).toBeNull();
+  });
+
+  it('starts every recorded connection without waiting for a stalled one', async () => {
+    await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' }, { now: () => 1 });
+    await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' }, { now: () => 2 });
+    const stalledId = listBotImConnections()[0]!.id;
+    let releaseStalled!: () => void;
+    const connected = new Set<string>();
+    configureBotImConnectionRuntime({
+      removeWechatCompanionBinding: h.drainWechat,
+      create: (record) => ({
+        kind: 'feishu',
+        im: {
+          init: () => record.id === stalledId
+            ? new Promise<void>((resolve) => { releaseStalled = resolve; })
+            : (connected.add(record.id), Promise.resolve()),
+          dispose: async () => undefined,
+          onStatusChange: () => () => undefined,
+          getStatus: () => ({ kind: connected.has(record.id) ? 'connected' : 'connecting' }),
+          getOwnerOpenId: () => 'ou_owner',
+        } as never,
+        orchestrator: fakeOrchestrator() as never,
+      }),
+      settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, wecomBotId: null, dingtalkAppKey: null, discordToken: null }),
+      listKnownGroups: async () => [],
+    });
+    const starting = startBotImConnections();
+    await vi.waitFor(() => expect(getBotFeishuTransport('bot-mia')).not.toBeNull());
+    expect(connected.size).toBe(1);
+    releaseStalled();
+    await starting;
+    expect(__testing.instances.size).toBe(2);
+    await stopBotImConnections();
   });
 
   it('lists known groups with their per-connection activation and toggles it live', async () => {
@@ -459,7 +521,6 @@ describe('bot im connection runtime', () => {
     ]);
     const on = await setBotImConnectionGroupMode(id, '-1001', 'always');
     expect(on.groups[0]?.activation).toBe('always');
-    // 传输层的行为 getter 读的是记录正本: 这里立刻能看到, 不需要重启实例。
     expect(listBotImConnections()[0]?.groupActivation).toEqual({ '-1001': 'always' });
     expect(__testing.instances.get(id)?.record.groupActivation).toEqual({ '-1001': 'always' });
     const off = await setBotImConnectionGroupMode(id, '-1001', 'mention');
@@ -467,8 +528,48 @@ describe('bot im connection runtime', () => {
     expect(listBotImConnections()[0]?.groupActivation).toBeUndefined();
   });
 
-  // Runtime acceptance found both IPC and stored settings restricted to numeric Telegram IDs.
-  // Tier 1: real IPC + settings persistence must retain an actual BlueBubbles group identifier.
+  it('keeps each Discord connection\'s channel allowlist separate, closed by default, and only for Discord connections', async () => {
+    const guild = '200000000000000001';
+    const channel = '300000000000000001';
+    const mia = await addBotImConnection({ botId: 'bot-mia', channel: 'discord', token: 'MTAw.discord.token', ownerUserId: '123456789012345678' });
+    const zed = await addBotImConnection({ botId: 'bot-zed', channel: 'discord', token: 'MTAw.other.token', ownerUserId: '123456789012345679' });
+    const telegram = await addBotImConnection({
+      botId: 'bot-mia', channel: 'telegram', token: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', ownerUserId: '42',
+    });
+
+    expect(listBotImDiscordChannels(mia.connection.id)).toMatchObject({
+      connectionId: mia.connection.id, online: true, access: { channels: [] },
+      guilds: [{ id: guild, channels: [{ id: channel, permissions: { send: true } }] }],
+    });
+
+    const saved = await setBotImDiscordChannelAccess(mia.connection.id, {
+      channels: [{ guildId: guild, channelId: channel, allowMembers: true }, { guildId: 'junk', channelId: channel }],
+    });
+    expect(saved.access).toEqual({ channels: [{ guildId: guild, channelId: channel, allowMembers: true }] });
+    expect(connectionStore.readBotImConnection(mia.connection.id)?.discordChannelAccess).toEqual(saved.access);
+    expect(__testing.instances.get(mia.connection.id)?.record.discordChannelAccess).toEqual(saved.access);
+    expect(listBotImDiscordChannels(zed.connection.id).access).toEqual({ channels: [] });
+
+    const guildLevel = await setBotImDiscordChannelAccess(mia.connection.id, {
+      channels: [],
+      guilds: [{ guildId: guild, enabled: true, mode: 'all', allowMembers: true }],
+    });
+    expect(guildLevel).toMatchObject({ accessVersion: 2, access: { guilds: [{ guildId: guild, mode: 'all', allowMembers: true }] } });
+
+    await setBotImDiscordChannelAccess(mia.connection.id, { channels: [] });
+    expect(connectionStore.readBotImConnection(mia.connection.id)?.discordChannelAccess).toBeUndefined();
+
+    await expect(setBotImDiscordChannelAccess(telegram.connection.id, { channels: [{ guildId: guild, channelId: channel }] }))
+      .rejects.toThrow(/NOT_FOUND/);
+    expect(() => listBotImDiscordChannels(telegram.connection.id)).toThrow(/NOT_FOUND/);
+    expect(connectionStore.readBotImConnection(telegram.connection.id)?.discordChannelAccess).toBeUndefined();
+
+    await setBotImDiscordChannelAccess(zed.connection.id, { channels: [{ guildId: guild, channelId: channel }] });
+    await removeBotImConnection(zed.connection.id);
+    expect(connectionStore.readBotImConnection(zed.connection.id)).toBeNull();
+    expect(() => listBotImDiscordChannels(zed.connection.id)).toThrow(/NOT_FOUND/);
+  });
+
   it('persists an iMessage group mode through the settings IPC', async () => {
     const record = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'imessage' });
     registerBotImConnectionIpc();
@@ -488,10 +589,11 @@ describe('bot im connection runtime', () => {
     fs.rmSync(h.root, { recursive: true, force: true });
   });
 
-  // Tier 1, #9250/r4506188541: use the production add/rollback, transport and
-  // journal. Existing fake transports cannot expose a 202 during first connect.
-  it.each(['input-failure', 'connect-failure'])('handles iMessage first-add %s without losing durable ingress', async scenario => {
-    const chat = { guid: 'any;-;owner@example.test', participants: [{ address: 'owner@example.test', service: 'iMessage' }] };
+  it.each(['input-failure', 'connect-failure', 'group-handoff'])('handles iMessage first-add %s without losing durable ingress', async scenario => {
+    const chat = { guid: scenario === 'group-handoff' ? 'any;+;selected' : 'any;-;owner@example.test', displayName: 'Test group', participants: [{ address: 'owner@example.test', service: 'iMessage' }] };
+    const other = { ...chat, guid: 'any;+;unchanged', displayName: 'Another group' };
+    const deliveries: string[] = [];
+    let rejectCallback = false;
     let callback = '', available = false, now = 1000;
     const server = http.createServer(async (req, res) => {
       const url = new URL(req.url!, 'http://127.0.0.1');
@@ -500,8 +602,9 @@ describe('bot im connection runtime', () => {
         if (scenario === 'connect-failure') { res.writeHead(401).end(); return; }
         send({ server_version: '1.9.9' }); return;
       }
-      if (url.pathname.startsWith('/api/v1/chat/')) { send(chat); return; }
+      if (url.pathname.startsWith('/api/v1/chat/')) { send(decodeURIComponent(url.pathname).endsWith(other.guid) ? other : chat); return; }
       if (url.pathname === '/api/v1/webhook') {
+        if (rejectCallback) { res.writeHead(400).end(); return; }
         if (req.method === 'POST') {
           const chunks: Buffer[] = [];
           for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -509,13 +612,13 @@ describe('bot im connection runtime', () => {
           expect((await fetch(callback, { method: 'POST', body: JSON.stringify({ type: 'new-message', data: { guid: 'first-add-message' } }) })).status).toBe(202);
           send(null); return;
         }
-        send([{ id: 1, url: callback }]); return;
+        send([{ id: 1, url: callback, events: ['new-message'] }]); return;
       }
       if (url.pathname.startsWith('/api/v1/webhook/')) { send(null); return; }
       if (url.pathname === '/api/v1/message/query') { send([]); return; }
-      if (url.pathname === '/api/v1/message/first-add-message') {
+      if (url.pathname.startsWith('/api/v1/message/')) {
         if (!available) { res.writeHead(503).end(); return; }
-        send({ guid: 'first-add-message', text: 'first work', dateCreated: 1001, isFromMe: false,
+        send({ guid: url.pathname.split('/').at(-1), text: '@Cindy first work', dateCreated: now + 1, isFromMe: false,
           chats: [chat], handle: { address: 'owner@example.test', service: 'iMessage' } }); return;
       }
       res.writeHead(404).end();
@@ -526,6 +629,7 @@ describe('bot im connection runtime', () => {
     let storage!: ReturnType<typeof blueBubblesStateStorage>;
     const host: IMHost = {
       secrets: { read: key => h.secrets.get(key) ?? null, write: (key, value) => { h.secrets.set(key, value); return true; },
+        readResult: key => h.secrets.has(key) ? { kind: 'value', value: h.secrets.get(key)! } : { kind: 'missing' },
         remove: key => { h.secrets.delete(key); }, isAvailable: () => true },
       ipc: { handle() {}, broadcast() {}, throwIpcError(_code, message): never { throw new Error(message); } },
       paths: { feishuMediaDir: h.root }, httpPostForm: async () => ({ status: 200, body: {} }),
@@ -535,16 +639,20 @@ describe('bot im connection runtime', () => {
       create: record => {
         storage = blueBubblesStateStorage(record.id);
         transport = new BlueBubblesIM(host, { secretPrefix: secretKeyPrefixFor(record.id), storage,
+          contextId: () => connectionStore.readBotImConnection(record.id)?.botContextId ?? null,
           receiver: () => new LocalWebhookReceiver('127.0.0.1', 0), resolvePeers: async () => ['127.0.0.1'], now: () => now });
-        transport.onMessage(event => { event.delivery!.awaitPersistence(); event.delivery!.accept(); });
-        return { kind: 'imessage', im: transport, orchestrator: fakeOrchestrator() as never };
+        transport.onMessage(event => { deliveries.push(event.messageId); event.delivery!.awaitPersistence(); event.delivery!.accept(); });
+        const adapter = { connectedChatForLane: (bot: string, routeKey: string) => routeKey === `lane:${chat.guid}`
+          && (connectionStore.readBotImConnection(record.id)?.iMessageGroupRoutes?.[chat.guid]?.botId ?? record.botId) === bot
+          ? chat.guid : undefined };
+        return { kind: 'imessage', im: transport, orchestrator: { ...fakeOrchestrator(), adapter } as never };
       },
       settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, wecomBotId: null, dingtalkAppKey: null, discordToken: null }),
       listKnownGroups: async () => [],
     });
     try {
       const adding = addBotImConnection({ botId: 'bot-mia', channel: 'imessage', serverUrl: origin,
-        password: 'test-only', ownerAddress: 'owner@example.test', chatGuids: [chat.guid], listenHost: '127.0.0.1', listenPort: 18747 });
+        password: 'test-only', ownerAddress: 'owner@example.test', chatGuids: scenario === 'group-handoff' ? [chat.guid, other.guid] : [chat.guid], listenHost: '127.0.0.1', listenPort: 18747 });
       if (scenario === 'connect-failure') {
         await expect(adding).rejects.toThrow(/CONNECT_FAILED/);
         expect(listBotImConnections()).toEqual([]);
@@ -560,6 +668,68 @@ describe('bot im connection runtime', () => {
         expect(storage.read()!.inbox['first-add-message'].state).toBe('accepted');
         expect(transport.getStatus().kind).toBe('connected');
         expect(listBotImConnections()[0]?.id).toBe(result.connection.id);
+        expect(listBotImConnections()[0]?.botContextId).toBe(`imessage-${result.connection.id}`);
+        if (scenario === 'group-handoff') {
+          const grant = vi.fn(async () => true);
+          const apply = (bot: string, request: Parameters<typeof configureTeammateIMessageGroup>[1]) =>
+            configureTeammateIMessageGroup(bot, request, () => {}, grant);
+          const [before] = await apply('bot-new', { action: 'inspect', group: 'Test group' });
+          const request = { action: 'apply' as const, group: before.group, connectionRef: before.connectionRef,
+            revision: before.revision, replyMode: 'always' as const };
+          const notify = (guid: string) => fetch(callback, { method: 'POST', body: JSON.stringify({ type: 'new-message', data: { guid } }) });
+          rejectCallback = true;
+          await expect(apply('bot-new', request)).rejects.toThrow('CALLBACK_BLUEBUBBLES_HTTP_400');
+          expect(await apply('bot-mia', { action: 'inspect', group: chat.guid })).toMatchObject([{ assignedToSelf: true }]);
+          await notify('before-switch');
+          await vi.waitFor(() => expect(deliveries).toContain('before-switch'));
+          expect(grant).not.toHaveBeenCalled();
+          rejectCallback = false;
+          grant.mockResolvedValueOnce(false);
+          await expect(apply('bot-new', request)).rejects.toThrow('GROUP_ACCESS_NOT_GRANTED');
+          expect(await apply('bot-mia', { action: 'inspect', group: chat.guid })).toMatchObject([{ assignedToSelf: true }]);
+          const after = await apply('bot-new', request);
+          expect(after).toMatchObject([{ assignedToSelf: true, replyMode: 'always' }]);
+          expect(await apply('bot-new', request)).toEqual(after);
+          expect(grant).toHaveBeenCalledTimes(2);
+          expect(connectionStore.readBotImConnection(result.connection.id)?.groupActivation?.[chat.guid]).toBeUndefined();
+          expect((await listBotImConnectionGroups(result.connection.id)).groups).toContainEqual({
+            chatId: chat.guid, chatName: 'Test group', activation: 'always',
+          });
+          expect(await apply('bot-mia', { action: 'inspect', group: other.guid })).toMatchObject([{ assignedToSelf: true }]);
+          await expect(apply('bot-mia', request)).rejects.toThrow('GROUP_ROUTE_CHANGED');
+          await notify('after-switch');
+          await notify('after-switch');
+          await vi.waitFor(() => expect(deliveries.filter(id => id === 'after-switch')).toHaveLength(1));
+          expect(getBotIMessageLaneTarget('bot-new', `lane:${chat.guid}`)?.chat).toBe(chat.guid);
+          expect(getBotIMessageLaneTarget('bot-mia', `lane:${chat.guid}`)).toBeNull();
+          return;
+        }
+        const legacyContextId = createHash('sha256').update(origin).digest('hex').slice(0, 24);
+        await connectionStore.updateBotImConnectionRecord(result.connection.id, { botContextId: legacyContextId });
+        const config = getBotIMessageConfig(result.connection.id);
+        expect(config).not.toHaveProperty('password');
+        const updated = await updateBotIMessageConfig(result.connection.id, { ...config, serverUrl: origin.replace('127.0.0.1', 'localhost'), password: '', listenPort: 18748 });
+        expect(updated.connections[0]?.id).toBe(result.connection.id);
+        expect(updated.connections[0]?.botId).toBe('bot-mia');
+        expect(getBotIMessageConfig(result.connection.id).listenPort).toBe(18748);
+        expect(h.secrets.get(`${secretKeyPrefixFor(result.connection.id)}bluebubbles-password`)).toBe('test-only');
+        expect(storage.read()!.inbox['first-add-message'].state).toBe('accepted');
+        await expect(updateBotIMessageConfig(result.connection.id, { ...config, listenPort: 1 })).rejects.toThrow(/INVALID_PARAMS/);
+        expect(getBotIMessageConfig(result.connection.id).listenPort).toBe(18748);
+        expect(h.archiveCalls).toEqual([]);
+        expect(updated.connections[0]?.botContextId).toBe(legacyContextId);
+        const originalTransport = transport;
+        const second = await addBotImConnection({ botId: 'bot-other', channel: 'imessage', ...config, password: 'test-only' });
+        expect(second.connection.botContextId).toBe(`imessage-${second.connection.id}`);
+        expect(second.connection.botContextId).not.toBe(legacyContextId);
+        await removeBotImConnection(second.connection.id);
+        expect(h.archiveCalls).toEqual([{ routeKeyPrefix: companionConnectionRouteKeyPrefix('imessage', second.connection.botContextId!) }]);
+        expect(connectionStore.readBotImConnection(result.connection.id)?.botContextId).toBe(legacyContextId);
+        expect(originalTransport.getStatus().kind).toBe('connected');
+        await stopBotImConnections();
+        await startBotImConnections();
+        expect(transport.botContextId).toBe(legacyContextId);
+        expect(transport.getStatus().kind).toBe('connected');
       }
     } finally {
       await stopBotImConnections();
@@ -591,6 +761,18 @@ describe('bot im connection runtime', () => {
     expect(__testing.instances.size).toBe(1);
   });
 
+  it('skips a queued add whose caller became stale before it ran', async () => {
+    await expect(
+      addBotImConnection(
+        { botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' },
+        { shouldProceed: () => false },
+      ),
+    ).rejects.toThrow(/CANCELLED/);
+    expect(created).toHaveLength(0);
+    expect(listBotImConnections()).toHaveLength(0);
+    expect(__testing.instances.size).toBe(0);
+  });
+
   it('rolls the whole connection back when the transport cannot connect', async () => {
     connectOutcome = false;
     await expect(
@@ -601,6 +783,18 @@ describe('bot im connection runtime', () => {
     expect(created[0]!.im.dispose).toHaveBeenCalled();
     expect(created[0]!.orchestrator.unregister).toHaveBeenCalled();
     expect(__testing.instances.size).toBe(0);
+  });
+
+  it('reports a timed-out add as `timeout` and lets the identical input connect next time', async () => {
+    const input = { botId: 'bot-mia', channel: 'telegram' as const, token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' };
+    telegramSaveTimesOutOnce = true;
+    await expect(addBotImConnection(input)).rejects.toThrow(/CONNECT_FAILED: timeout$/);
+    expect(listBotImConnections()).toEqual([]);
+    expect([...h.secrets.keys()]).toEqual([]);
+
+    const added = await addBotImConnection(input);
+    expect(added.connection.status).toEqual({ kind: 'connected', appId: '777' });
+    expect(listBotImConnections()).toHaveLength(1);
   });
 
   it('refuses an inactive teammate and a token already used by the settings-page bot', async () => {
@@ -621,8 +815,6 @@ describe('bot im connection runtime', () => {
     expect(listBotImConnections()).toEqual([]);
   });
 
-  // 回归(PR #6289 review): 查重读的凭证要到 setConfig 才落盘, 两次并发添加(另一个窗口 / 并发导入)
-  // 之前都能通过查重, 给同一个 bot 建出两条连接。
   it('serializes concurrent adds of the same bot: the second one sees the first and is refused', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -638,7 +830,6 @@ describe('bot im connection runtime', () => {
     await expect(second).rejects.toThrow(/TOKEN_IN_USE/);
     expect(created).toHaveLength(1);
     expect(listBotImConnections()).toHaveLength(1);
-    // 失败不断链: 之后的添加照常排队执行。
     await expect(addBotImConnection({ ...input, token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ' })).resolves.toBeTruthy();
   });
 
@@ -658,9 +849,31 @@ describe('bot im connection runtime', () => {
     expect(removed.connections).toEqual([]);
   });
 
-  // #6492 r4318509719, unit: existing cleanup tests miss an initially unbound
-  // teammate being deleted during transport drain. Use the real binding/store
-  // entry and the same profile lock as botLifecycleService, with controlled gates.
+  it('does not hold the connection queue while waiting for an import profile lock', async () => {
+    const record = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'imessage' });
+    const config = { serverUrl: 'http://127.0.0.1:1234', ownerAddress: 'owner@example.test',
+      chatGuids: ['any;-;owner@example.test'], listenHost: '127.0.0.1', listenPort: 18747 };
+    h.secrets.set(`${secretKeyPrefixFor(record.id)}bluebubbles-config`, JSON.stringify(config));
+    let release!: () => void, entered!: () => void;
+    const locked = new Promise<void>(resolve => { entered = resolve; });
+    const resumeImport = new Promise<void>(resolve => { release = resolve; });
+    const importing = withBotProfileLocks(['bot-mia'], async () => {
+      entered();
+      await resumeImport;
+      return addBotImConnection({ botId: 'bot-mia', channel: 'telegram',
+        token: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    });
+    await locked;
+    const editing = expect(updateBotIMessageConfig(record.id, { ...config, listenPort: 1 })).rejects.toThrow('BLUEBUBBLES_INVALID_CONFIG');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+    const [imported] = await Promise.all([importing, editing]);
+    expect(imported.connection.botId).toBe('bot-mia');
+    const next = await addBotImConnection({ botId: 'bot-other', channel: 'telegram',
+      token: '654321:ZYXWVUTSRQPONMLKJIHGFEDCBA', ownerUserId: '4242' });
+    expect(next.connection.botId).toBe('bot-other');
+  });
+
   it('does not resurrect a deleted teammate when its first WeChat binding is draining', async () => {
     let release!: () => void;
     let entered!: () => void;
@@ -677,7 +890,6 @@ describe('bot im connection runtime', () => {
       await removeBotImConnectionsForBot('bot-mia');
       h.botStatus = null;
     });
-    // Run until deletion either completes or waits on the binding's profile lock.
     await new Promise<void>((resolve) => setImmediate(resolve));
     release();
     await Promise.all([binding, deletion]);
@@ -685,14 +897,11 @@ describe('bot im connection runtime', () => {
     const apply = vi.fn(async (commit: () => void) => { commit(); });
     await expect(setWechatCompanionBinding('bot-mia', apply)).rejects.toThrow('BOT_INACTIVE');
     expect(apply).not.toHaveBeenCalled();
-    // A different active teammate can claim the shared connection afterwards.
     h.botStatus = 'active';
     await setWechatCompanionBinding('bot-other', apply);
     expect(readWechatChannelSettings().companionBotId).toBe('bot-other');
   });
 
-  // Regression #6492: a WeChat-only teammate has no connection-store records.
-  // unit tier: real deletion cleanup and settings store; keep shared auth and unrelated owners.
   it('clears only the deleted teammate’s WeChat assignment and broadcasts without removing authorization', async () => {
     writeWechatWorkingDir(h.root);
     writeWechatCompanionBinding('bot-mia');
@@ -715,8 +924,6 @@ describe('bot im connection runtime', () => {
     expect(h.sent).toEqual([{ channel: 'wechatBot:channel-settings-changed', payload: readWechatChannelSettings() }]);
   });
 
-  // Owner recall must discover only the selected teammate's persisted connections,
-  // including disconnected ones, without changing the settings page's all-bot view.
   it('projects only the requested teammate connections after transports stop', async () => {
     const a = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
     await addBotImConnection({ botId: 'bot-other', channel: 'telegram', token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
@@ -756,12 +963,10 @@ describe('bot im connection runtime', () => {
     expect(wecomIm.setConfig).toHaveBeenCalledWith({ botId: 'wb-1', secret: 's3cret' });
     expect(dingIm.saveCredentials).toHaveBeenCalledWith({ appKey: 'ding-key', appSecret: 'ding-secret' });
     expect(discordIm.setConfig).toHaveBeenCalledWith({ token: 'MTAw.discord.token', ownerUserId: '123456789012345678' });
-    // 凭证只在各自前缀下, 设置页那份键名不受影响。
     expect(h.secrets.get(`${secretKeyPrefixFor(wecom.connection.id)}wecom-bot-id`)).toBe('wb-1');
     expect(h.secrets.has('wecom-bot-id')).toBe(false);
     expect(h.secrets.has('dingtalk-bot-app-key')).toBe(false);
     expect(h.secrets.has('discord-bot-token')).toBe(false);
-    // 异步建连的企业微信等到了终态再记身份; Discord 记应用 id 而不是展示用的 bot 标签。
     expect(wecom.connection).toMatchObject({ channel: 'wecom', botContextId: 'wb-1', status: { kind: 'connected' } });
     expect(dingtalk.connection).toMatchObject({ channel: 'dingtalk', botContextId: 'ding-key', status: { kind: 'connected' } });
     expect(discord.connection).toMatchObject({
@@ -876,7 +1081,6 @@ describe('bot im connection runtime', () => {
       h.secrets.set('telegram-bot-token', '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
       h.secrets.set('telegram-owner-user-id', '42');
       const before = new Map(h.secrets);
-      // Whatever the stop did to the stored keys, a failed move puts them back as they were.
       personal.telegram.stop.mockImplementation(async () => {
         h.secrets.delete('telegram-owner-user-id');
       });
@@ -887,8 +1091,6 @@ describe('bot im connection runtime', () => {
       expect(listBotImConnections()).toEqual([]);
     });
 
-    // 回归(PR #6289 review): 安全存储按当前数据主人现取, 建连期间切了账号的话, 成功分支会删掉
-    // 新账号的个人 bot 凭证, 失败分支会把旧账号的快照写进新账号。
     it('leaves the personal bot alone when the account changes while the teammate connection is being added', async () => {
       for (const connect of [true, false]) {
         const personal = personalTransports();
@@ -906,7 +1108,6 @@ describe('bot im connection runtime', () => {
         await expect(adoptPersonalBot({ botId: `bot-${String(connect)}`, channel: 'telegram' })).rejects.toThrow(
           connect ? /OWNER_SCOPE_CHANGED/ : /CONNECT_FAILED/,
         );
-        // 没删(成功分支)、也没把快照写回(失败分支): 存储保持 stop 之后的样子。
         expect(h.secrets.get('telegram-bot-token')).toBe('123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
         expect(h.secrets.has('telegram-owner-user-id')).toBe(false);
         expect(personal.telegram.clear).not.toHaveBeenCalled();
@@ -923,6 +1124,99 @@ describe('bot im connection runtime', () => {
       const result = await adoptPersonalBot({ botId: 'bot-mia', channel: 'wecom' });
       expect(h.secrets.get(`${secretKeyPrefixFor(result.connection.id)}wecom-owner-user-id`)).toBe('zhangsan');
       expect([...h.secrets.keys()].filter((key) => key.startsWith('wecom-'))).toEqual([]);
+    });
+
+    it('allows direct WeChat companion reassignment from Settings while preserving companion-page conflict guard', async () => {
+      const apply = vi.fn(async (commit: () => void) => { commit(); });
+      h.botStatus = 'active';
+      writeWechatCompanionBinding('bot-mia');
+      await expect(setWechatCompanionBinding('bot-other', apply)).rejects.toThrow('WECHAT_COMPANION_IN_USE');
+      await setWechatCompanionBinding('bot-other', apply, { allowReassign: true });
+      expect(readWechatChannelSettings().companionBotId).toBe('bot-other');
+    });
+
+    it('clears stale personal channel project/companion state after adopting a personal bot', async () => {
+      personalTransports();
+      h.secrets.set('wecom-bot-id', 'wb-2');
+      h.secrets.set('wecom-bot-secret', 's3cret');
+      writePersonalChannelChoice('wecom', { projectDir: h.root, companionBotId: 'bot-mia' });
+      await adoptPersonalBot({ botId: 'bot-mia', channel: 'wecom' });
+      expect(readPersonalChannelChoice('wecom')).toEqual({ projectDir: null, companionBotId: null });
+    });
+
+    it('resolves handed-over personal Feishu transport for the assigned companion and enforces owner match', () => {
+      const personalFeishu = {
+        getStatus: () => ({ kind: 'connected' }),
+        getOwnerOpenId: () => 'ou_owner_1',
+      } as unknown as import('@cindy/im').FeishuIM;
+      configureBotImConnectionRuntime({
+        removeWechatCompanionBinding: async (update) => { update(); },
+        create: () => { throw new Error('unused'); },
+        settingsIdentity: () => ({
+          telegramToken: null, feishuAppId: null, wecomBotId: null, dingtalkAppKey: null, discordToken: null,
+        }),
+        listKnownGroups: async () => [],
+        personalFeishuIm: () => personalFeishu,
+      });
+      writePersonalChannelChoice('feishu', { companionBotId: 'bot-mia' });
+      expect(getBotFeishuTransport('bot-mia')).toBe(personalFeishu);
+      expect(getBotFeishuTransport('bot-mia', 'ou_owner_1')).toBe(personalFeishu);
+      expect(getBotFeishuTransport('bot-mia', 'ou_other')).toBeNull();
+      expect(getBotFeishuTransport('bot-other')).toBeNull();
+    });
+
+    it('cancels a personal reply-target switch when the account changes during stop', async () => {
+      const start = vi.fn(async () => undefined);
+      configureBotImPersonalAdoption({
+        isReady: () => true,
+        telegramGroupActivation: () => undefined,
+        personal: {
+          feishu: {
+            identity: () => 'cli_1',
+            stop: async () => { h.ownerKey = 'owner-b'; },
+            start,
+            clear: vi.fn(async () => undefined),
+          },
+        },
+      });
+      h.secrets.set('feishu_bot_app_id', 'cli_1');
+      h.secrets.set('feishu_bot_app_secret', 'sec_1');
+      const apply = vi.fn();
+
+      await expect(switchPersonalBotReplyTarget('feishu', apply)).rejects.toThrow(/OWNER_SCOPE_CHANGED/);
+      expect(apply).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('blocks reply-target switching while a personal bot has active or queued work unless allowWhileBusy is set', async () => {
+      let busy = true;
+      const stop = vi.fn(async () => undefined);
+      const start = vi.fn(async () => undefined);
+      configureBotImPersonalAdoption({
+        isReady: () => true,
+        telegramGroupActivation: () => undefined,
+        personal: {
+          feishu: { identity: () => 'cli_1', isBusy: () => busy, stop, start, clear: vi.fn(async () => undefined) },
+        },
+      });
+      h.secrets.set('feishu_bot_app_id', 'cli_1');
+      h.secrets.set('feishu_bot_app_secret', 'sec_1');
+      const apply = vi.fn();
+
+      await expect(switchPersonalBotReplyTarget('feishu', apply)).rejects.toThrow(/PERSONAL_BOT_BUSY/);
+      expect(stop).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+
+      await switchPersonalBotReplyTarget('feishu', apply, { allowWhileBusy: true });
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(1);
+
+      busy = false;
+      await switchPersonalBotReplyTarget('feishu', apply);
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledTimes(2);
     });
   });
 });

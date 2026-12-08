@@ -97,8 +97,6 @@ const up = (
   );
 
 describe("mobile:sim:up flow", () => {
-  // Regression 2026-11-03: agents had to chain boot, start, rebuild and whoami themselves and
-  // repeatedly reported the phone app as unbuildable after one of those steps failed.
   it("takes a shut-down device all the way to a verified launch", async () => {
     const deps = setup();
     await expect(up(deps)).resolves.toMatchObject({
@@ -155,8 +153,6 @@ describe("mobile:sim:up flow", () => {
     expect(deps.setJsLocation).toHaveBeenCalledWith(cindy, "A", bundleId, 8082);
   });
 
-  // Regression 2026-11-03: right after boot `simctl launch` succeeded but the app stayed in the
-  // background on the home screen and never requested a bundle.
   it("relaunches when the app does not load after launch", async () => {
     const waitForBundle = vi
       .fn()
@@ -170,8 +166,6 @@ describe("mobile:sim:up flow", () => {
     expect(deps.launch).toHaveBeenCalledTimes(2);
   });
 
-  // Regression 2026-11-03: right after boot calaccessd opened Calendar and the loaded app ended
-  // up behind the home screen while the run still reported success.
   it("brings the app back when it is not in front", async () => {
     const appVisibility = vi
       .fn()
@@ -183,7 +177,6 @@ describe("mobile:sim:up flow", () => {
       foreground: true,
     });
     expect(deps.activate).toHaveBeenCalledTimes(1);
-    // Freshly booted: the first check waits for the boot to settle.
     expect(deps.sleep).toHaveBeenNthCalledWith(1, 20_000);
   });
 
@@ -218,7 +211,6 @@ describe("mobile:sim:up flow", () => {
     expect(deps.launch).toHaveBeenCalledTimes(3);
   });
 
-  // Metros started before sim-start recorded a log, or whose log could not be created.
   it("reports the bundle as unconfirmed when the Metro has no log", async () => {
     const deps = setup({ metroLogPath: () => null });
     await expect(up(deps)).resolves.toMatchObject({
@@ -274,15 +266,17 @@ describe("mobile:sim:up flow", () => {
     expect(deps.launch).toHaveBeenCalledTimes(1);
   });
 
-  it("rebuilds a mismatched app and judges the result by the installed identity", async () => {
+  it.each([
+    { healthy: false, code: 'native-mismatch' },
+    { healthy: false, code: 'native-unknown', reason: 'installed-fingerprint-missing' },
+  ])("rebuilds an incompatible or fingerprint-less app and checks its installed identity: %j", async (native) => {
     const whoami = vi
       .fn()
       .mockReturnValueOnce({
         healthy: false,
-        native: { healthy: false, code: "native-mismatch" },
+        native,
       })
       .mockReturnValue(matched);
-    // With a parallel port rebuild installs, then exits nonzero with "launch blocked".
     const deps = setup({
       whoami,
       rebuild: vi.fn(async () => ({
@@ -321,6 +315,8 @@ describe("mobile:sim:up flow", () => {
     "target-not-unique",
     "native-fingerprint-timeout",
     "native-fingerprint-unavailable",
+    "installed-fingerprint-timeout",
+    "installed-fingerprint-unreadable",
   ])(
     "does not treat a failed native check as a missing app: %s",
     async (reason) => {
@@ -443,8 +439,6 @@ describe("selectSimUpDevice", () => {
     ).toBe("IDLE");
   });
 
-  // Review of #8738: a device pointed at a port outside the scanned 8081-8086 range
-  // looked idle, so a lone candidate would have been repointed and relaunched.
   it("treats a device on an unscanned port with a listener as busy", () => {
     const devices = [device("BUSY", "Booted"), device("IDLE", "Shutdown")];
     const isPortListening = vi.fn((port: number) => port === 8100);
@@ -465,8 +459,6 @@ describe("selectSimUpDevice", () => {
     ).toBe("A");
   });
 
-  // Regression 2026-11-04: picking the most recently used device took another project's
-  // simulator, used by that project's task the same morning.
   it("asks instead of guessing between several devices", () => {
     const result = select([
       device("OLD", "Shutdown", { lastUsedAt: "2026-10-01T00:00:00Z" }),

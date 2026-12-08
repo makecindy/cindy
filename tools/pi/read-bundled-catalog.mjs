@@ -1,7 +1,5 @@
 import ts from "typescript";
 
-// Read only literal data from Pi's generated provider shards. Never execute the binary,
-// its application code, a model expression, or the user's Pi configuration.
 function literal(node) {
   if (ts.isStringLiteral(node) || ts.isNumericLiteral(node)) {
     return ts.isNumericLiteral(node) ? Number(node.text) : node.text;
@@ -36,11 +34,9 @@ function literal(node) {
 
 export function readBundledCatalog(source) {
   const result = {};
-  // Pi 0.x inlines `var x = {...}`; Pi 1.x wraps each shard in a lazy `__esm` initializer.
   const marker =
     /\/\/ [^\n]*ai\/src\/providers\/data\/([^/\n]+)\.json\r?\n(?:var [\w$]+;\r?\nvar [\w$]+ = __esm\(\(\) => \{\r?\n\s*[\w$]+ = |var [\w$]+ = )/g;
   for (const match of source.matchAll(marker)) {
-    // Pi's index is not a provider and has no /providers/.manifest endpoint.
     if (match[1] === '.manifest') continue;
     const start = match.index + match[0].length;
     const scanner = ts.createScanner(
@@ -73,7 +69,6 @@ export function readBundledCatalog(source) {
       file.statements[0].declarationList.declarations[0].initializer,
     );
     const rows = Object.values(data).flatMap((group) => Object.values(group));
-    // Pi 1.x shards also carry image and classifier models; only chat models are catalog rows.
     result[match[1]] = rows.filter(
       (row) =>
         row.contextWindow > 0 &&

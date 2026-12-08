@@ -1,11 +1,3 @@
-/**
- * unsupportedTextPreview.test.ts
- * ---------------------------------------------------------------------------
- * Regression tests for file chips that route to TextLightbox. Non-text formats
- * use the unified type dispatcher instead of being decoded as text or silently
- * opened outside Cindy.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -20,6 +12,7 @@ const source = (relative: string) =>
 
 describe('unsupported text preview guard', () => {
   it('allows text-like files and rejects non-text formats', () => {
+    expect(isTextPreviewSupported('Contract.sol')).toBe(true);
     expect(isTextPreviewSupported('src/App.tsx')).toBe(true);
     expect(isTextPreviewSupported('debug.log')).toBe(true);
     expect(isTextPreviewSupported('data.csv')).toBe(true);

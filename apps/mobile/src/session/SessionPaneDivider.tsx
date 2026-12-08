@@ -1,39 +1,48 @@
-import { useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
+import { runOnJS } from 'react-native-reanimated';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
-import { Gesture, GestureDetector } from '@/platform/gestureHandler';
+import { Gesture } from '@/platform/gestureHandler';
 import { useTranslation } from 'react-i18next';
-import { useTheme } from '@/theme';
-import { navigationChrome, radius, spacing } from '@/theme/tokens';
+import { spacing } from '@/theme/tokens';
 
-/** A dedicated edge target; vertical list scrolling never starts a resize. */
-export function SessionPaneDivider({ width, left, top, bottom, bounds, onResize, grip = true, elastic, nativeGesture = false }: {
+export const PANE_DIVIDER_BAND = 48;
+const ACTIVE_OFFSET = 8;
+
+const PaneEdgeInsetContext = createContext(0);
+export const PaneEdgeInsetProvider = PaneEdgeInsetContext.Provider;
+export function usePaneEdgeInset() {
+  return useContext(PaneEdgeInsetContext);
+}
+
+type PaneResize = {
+  enabled: boolean;
   width: number;
-  /** Coordinate with native drawer gestures inside its Modal window. */
-  nativeGesture?: boolean;
-  /** The floating drawer's edge is draggable without a visible grip. */
-  grip?: boolean;
   left: number;
+  getLeft?: () => number;
   top: number;
   bottom: number;
-  bounds: { min: number; max: number };
+  bounds: { min: number; max: number } | null;
   onResize(width: number): void;
-  /** Past the bounds the edge reports how far the finger overshoots (signed,
-   * 0 inside them) so the host can stretch elastically; onSettle on release. */
   elastic?: { onStretch(overflow: number): void; onSettle(): void };
-}) {
-  const { colors } = useTheme();
+};
+
+export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bottom, bounds, onResize, elastic }: PaneResize) {
   const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
   const latest = useRef({ width, bounds, onResize, elastic });
   latest.current = { width, bounds, onResize, elastic };
-  const useNativeGesture = nativeGesture && Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
+  const active = enabled && !!bounds;
+  const anchor = useRef({ left, top, bottom });
+  if (!dragging) anchor.current = { left, top, bottom };
+  const band = anchor.current;
   const drag = useMemo(() => {
     let initial = 0;
-    let active = false;
+    let running = false;
     const resize = (next: number) => {
-      const { bounds: { min, max }, onResize: report, elastic: spring } = latest.current;
-      const clamped = Math.max(min, Math.min(max, next));
+      const { bounds: range, onResize: report, elastic: spring } = latest.current;
+      if (!range) return;
+      const clamped = Math.max(range.min, Math.min(range.max, next));
       report(Math.round(clamped));
       spring?.onStretch(next - clamped);
     };
@@ -42,29 +51,36 @@ export function SessionPaneDivider({ width, left, top, bottom, bounds, onResize,
       setDragging(false);
     };
     return {
-      start() { initial = latest.current.width; active = true; setDragging(true); },
-      move(dx: number) { if (active) resize(initial + dx); },
-      end(dx: number) { if (!active) return; resize(initial + dx); active = false; finish(); },
-      cancel() { if (!active) return; resize(initial); active = false; finish(); },
+      start() { initial = latest.current.width; running = true; setDragging(true); },
+      move(dx: number) { if (running) resize(initial + dx); },
+      end(dx: number) { if (!running) return; resize(initial + dx); running = false; finish(); },
+      cancel() { if (!running) return; resize(initial); running = false; finish(); },
     };
   }, []);
-  const responder = useMemo(() => useNativeGesture ? null : PanResponder.create({
-    onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) > 4 && Math.abs(gesture.dx) > Math.abs(gesture.dy),
+  const gesture = useMemo(() => Gesture.Pan().enabled(active)
+    .hitSlop(getLeft ? { top: -band.top, bottom: -band.bottom }
+      : { left: -Math.max(0, band.left - PANE_DIVIDER_BAND / 2), width: PANE_DIVIDER_BAND, top: -band.top, bottom: -band.bottom })
+    .onTouchesDown((event, manager) => {
+      'worklet';
+      const touch = event.allTouches[0];
+      if (getLeft && touch && Math.abs(touch.x - getLeft()) > PANE_DIVIDER_BAND / 2) manager.fail();
+    })
+    .activeOffsetX([-ACTIVE_OFFSET, ACTIVE_OFFSET]).failOffsetY([-ACTIVE_OFFSET, ACTIVE_OFFSET])
+    .onStart(() => { 'worklet'; runOnJS(drag.start)(); })
+    .onUpdate(event => { 'worklet'; runOnJS(drag.move)(event.translationX); })
+    .onEnd(event => { 'worklet'; runOnJS(drag.end)(event.translationX); })
+    .onFinalize((_event, successful) => { 'worklet'; if (!successful) runOnJS(drag.cancel)(); }),
+  [active, band.bottom, band.left, band.top, drag, getLeft]);
+  const fallback = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+  const responder = useMemo(() => fallback ? PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, move) => Math.abs(move.dx) > ACTIVE_OFFSET / 2 && Math.abs(move.dx) > Math.abs(move.dy),
     onPanResponderGrant: drag.start,
-    onPanResponderMove: (_event, gesture) => drag.move(gesture.dx),
-    onPanResponderRelease: (_event, gesture) => drag.end(gesture.dx),
+    onPanResponderMove: (_event, move) => drag.move(move.dx),
+    onPanResponderRelease: (_event, move) => drag.end(move.dx),
     onPanResponderTerminate: drag.cancel,
-  }), [drag, useNativeGesture]);
-  const gesture = useMemo(() => useNativeGesture ? Gesture.Pan()
-    // Claim the dedicated edge before the drawer's 16pt close/stretch gestures.
-    // Width updates already commit React layout; keep their callbacks on JS.
-    .runOnJS(true).activeOffsetX([-4, 4]).failOffsetY([-8, 8])
-    .onStart(drag.start)
-    .onUpdate(event => drag.move(event.translationX))
-    .onEnd(event => drag.end(event.translationX))
-    .onFinalize((_event, successful) => { if (!successful) drag.cancel(); }) : null,
-  [drag, useNativeGesture]);
-  const target = <View {...responder?.panHandlers} testID="session.paneDivider"
+  }) : null, [drag, fallback]);
+  const edge: ReactNode = active && bounds ? <View {...responder?.panHandlers}
+    pointerEvents={responder ? 'auto' : 'none'} testID="session.paneDivider"
     accessible accessibilityRole="adjustable"
     accessibilityLabel={t('session.paneResize.label')}
     accessibilityHint={t('session.paneResize.hint')}
@@ -74,13 +90,10 @@ export function SessionPaneDivider({ width, left, top, bottom, bounds, onResize,
       const direction = nativeEvent.actionName === 'increment' ? 1 : nativeEvent.actionName === 'decrement' ? -1 : 0;
       if (direction) onResize(Math.max(bounds.min, Math.min(bounds.max, width + direction * spacing.xl)));
     }}
-    style={[styles.target, { left: left - navigationChrome.target / 2, top, bottom }]}>
-    {grip ? <View pointerEvents="none" style={[styles.grip, { backgroundColor: dragging ? colors.textSecondary : colors.borderStrong }]} /> : null}
-  </View>;
-  return gesture ? <GestureDetector gesture={gesture}>{target}</GestureDetector> : target;
+    style={[styles.edge, { left: left - PANE_DIVIDER_BAND / 2, top, bottom }]} /> : null;
+  return { gesture, edge, rowInset: active ? PANE_DIVIDER_BAND / 2 : 0 };
 }
 
 const styles = StyleSheet.create({
-  target: { position: 'absolute', width: navigationChrome.target, alignItems: 'center', justifyContent: 'center', zIndex: 40 },
-  grip: { width: 3, height: spacing.xxl, borderRadius: radius.pill },
+  edge: { position: 'absolute', width: PANE_DIVIDER_BAND, zIndex: 40 },
 });

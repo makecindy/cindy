@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { isBotGroupCapabilityNoticeCode } from '../../../shared/botGroupChat';
 
-/** A visible reason for one unavailable operation, independent of turn completion. */
 export function BotGroupCapabilityNotice({ name, code }: { name: string; code: unknown }) {
   const { t } = useTranslation();
   if (!isBotGroupCapabilityNoticeCode(code)) return null;

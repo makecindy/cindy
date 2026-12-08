@@ -1,12 +1,12 @@
-import { getBotAutonomySettingsView, resetBotAutonomySchedulerSettings, setBotAutonomySchedulerBotId } from '../../bot-autonomy/hub.js';
-import { readEffectiveBotModelChain } from '../../maker-host/bot-model-chain-settings-store.js';
-import type { RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
+import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
+import { extractIpcError } from '../../../shared/ipcError.js';
+import { RemoteResourceRegistryError, type RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { botRemoteResourceFromSource } from './botRemoteResourceProjection.js';
 import { resolveAvailableTaskModels } from '../../maker-ipc/appDefaultModelControl.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { createBotRemoteSettingsResource } from './botRemoteSettingsResource.js';
-import { createBotProfile, createBotCanonicalSession, getBotMemoryService, getBotRemoteResourceSource, getBotRemoteSettingsSource, readBotSettingsProfile, searchBotHistory, setBotProfileAvatar, updateBotProfile } from './bots.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
+import { botProjectRepository, createBotProfile, createBotCanonicalSession, getBotMemoryService, getBotRemoteResourceSource, getBotRemoteSettingsSource, readBotSettingsProfile, searchBotHistory, setBotProfileAvatar, updateBotProfile } from './bots.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { listBotSkillsForBot, readBotSkillForBot, deleteBotSkillForBot } from '../../maker-ipc/botSkillService.js';
 import {
@@ -15,15 +15,17 @@ import {
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 import { buildTeammateGuide } from '../../maker-ipc/teammateGuide.js';
 import { createBotRemoteEditors } from './botRemoteEditors.js';
+import { readOfficialTelegramRemoteStatus } from '../../device-link/telegramRemoteControl.js';
 import { decodeBotAvatarImage } from './botAvatarSelection.js';
 import { runRegisteredBotLifecycleAction } from '../../maker-ipc/botLifecycleService.js';
 import { listBotSettingsCapabilities, validateBotCapabilityAdditions } from '../../maker-host/index.js';
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
-import { readDeviceLinkSettings } from '../../device-link/settings-store.js';
+import { readDeviceLinkSettings } from '../../device-link/settings-store.desktop.js';
 import { readRemoteBotSessionAccess } from './botRemoteSessionAccess.js';
 import { createBotRemoteSettingsHost } from './botRemoteSettingsHost.js';
 import { createBotRemoteSettingsOps } from './botRemoteSettingsOps.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
+import { teammateWorkspaceDir } from '../../maker-ipc/botProjectMemory.js';
 
 async function validateModelChain(chain: BotModelRoute[]) {
   const scope = activeOwnerScopeKey();
@@ -32,7 +34,8 @@ async function validateModelChain(chain: BotModelRoute[]) {
   if (resolved.some(route => !route)) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
 }
 
-/** Composition only: profile transactions, skill reads and lifecycle stay with their existing owners. */
+const scheduleIpc = () => import('../../maker-ipc/schedule.js');
+
 const deps = {
   owner: activeOwnerScopeKey,
   assertOwner(owner: string) {
@@ -49,6 +52,8 @@ const deps = {
     return updateBotProfile(input, version, validateBotCapabilityAdditions);
   },
   skills: listBotSkillsForBot,
+  modelGroups: listBotModelGroupsForRemote,
+  fillModelGroups: fillBotModelGroupRoutes,
 };
 const settings = createBotRemoteSettingsResource({ ...deps,
   lifecycle: (botId, action, confirmName, guard) => runRegisteredBotLifecycleAction({ botId, action, confirmName, keepTaskHistory: true, worktreeDisposition: 'retain' }, guard),
@@ -58,7 +63,13 @@ const getEditor = createBotRemoteEditors({ ...deps,
     list: async botId => (await botLinkedProjectAccess(botId)).read(),
     set: async (botId, id, linked) => (await botLinkedProjectAccess(botId)).set(id, linked),
   },
-  followUp: { get: getBotAutonomySettingsView, set: setBotAutonomySchedulerBotId },
+  automations: {
+    workspace: botId => teammateWorkspaceDir(ownerScopedUserDataPath(), botId),
+    list: async () => (await scheduleIpc()).scheduleHostAccess.list(),
+    inflight: async id => (await scheduleIpc()).scheduleHostAccess.inflight(id),
+    pause: async id => (await scheduleIpc()).pauseScheduleClearingUnread(id),
+    resume: async id => (await scheduleIpc()).scheduleHostAccess.resume(id),
+  },
   async modelDefaults() {
     const owner = deps.owner();
     const chain = await readEffectiveBotModelChain({});
@@ -66,36 +77,46 @@ const getEditor = createBotRemoteEditors({ ...deps,
     if (!chain.length) return [];
     const [primary] = await resolveAvailableTaskModels(chain.slice(0, 1));
     deps.assertOwner(owner);
-    // Creation shows the primary only. Do not silently promote a backup or
-    // rewrite the persisted default when its primary is no longer usable.
     return primary ? [primary, ...chain.slice(1)] : [];
   },
   async create(input) {
     const owner = deps.owner(); deps.assertOwner(owner);
-    let source;
-    try { source = await getBotRemoteResourceSource(input.id); }
-    catch (error) {
-      // Only absence admits creation; a transient read failure must not start a second intent.
-      if (!(error instanceof Error) || !error.message.includes('[NOT_FOUND]')) throw error;
-    }
-    deps.assertOwner(owner);
+    const readIntent = async () => {
+      try { return await getBotRemoteResourceSource(input.id); }
+      catch (error) {
+        if (extractIpcError(error)?.code !== 'NOT_FOUND') throw error;
+        return null;
+      } finally { deps.assertOwner(owner); }
+    };
+    let source = await readIntent();
     if (!source) {
       if (input.capabilities) await validateModelChain(input.capabilities.modelChainOverride);
       else {
         const chain = await readEffectiveBotModelChain({});
         deps.assertOwner(owner);
-        if (!chain.length) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
-        // Match the primary advertised by the creation form, without rejecting
-        // an otherwise usable default because an optional backup is unavailable.
-        await validateModelChain(chain.slice(0, 1));
+        if (!chain.length) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
+        try { await validateModelChain(chain.slice(0, 1)); }
+        catch (error) {
+          deps.assertOwner(owner);
+          if (extractIpcError(error)?.code === 'INVALID_PARAMS')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
+          throw error;
+        }
       }
       deps.assertOwner(owner);
-      await createBotProfile({ ...input, prepareInvitation: true });
+      try {
+        await createBotProfile({ ...input, prepareInvitation: true });
+      } catch (error) {
+        deps.assertOwner(owner);
+        if (extractIpcError(error)?.code !== 'ALREADY_EXISTS') throw error;
+        source = await readIntent();
+        if (!source) throw new RemoteResourceRegistryError('ALREADY_EXISTS', 'Buddy name already exists');
+      }
       deps.assertOwner(owner);
-      source = await getBotRemoteResourceSource(input.id);
+      source ??= await getBotRemoteResourceSource(input.id);
     }
     deps.assertOwner(owner);
-    if (source.status !== 'active') throwIpcError('PRECONDITION_FAILED', 'Teammate unavailable');
+    if (source.status !== 'active') throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
     if (!source.canonicalSessionId && (!source.invitation || source.invitation.stage === 'ready')) await createBotCanonicalSession({ botId: source.id, expectedCanonicalSessionId: null, expectedProfileVersion: source.currentVersion });
     deps.assertOwner(owner);
   },
@@ -105,7 +126,6 @@ const getEditor = createBotRemoteEditors({ ...deps,
     await setBotProfileAvatar(botId, image, version, expectedAvatar);
   },
   skill: readBotSkillForBot,
-  // Same save as the local settings page, so an imported skill keeps its own frontmatter.
   async saveSkill(botId, skill) {
     const owner = deps.owner();
     await saveBotSkillForSettings(botId, { slug: skill.slug, name: skill.name, description: skill.description, body: skill.body }, { remote: true });
@@ -116,13 +136,11 @@ const getEditor = createBotRemoteEditors({ ...deps,
     await deleteBotSkillForBot(botId, slug); deps.assertOwner(owner);
     if (source.canonicalSessionId) await requestBotRuntimeEpochRefresh(source.canonicalSessionId, 'resource');
   },
-  // Same move-and-refresh as the local settings page.
   setSkillEnabled: (botId, slug, enabled) => setBotSkillEnabledForSettings(botId, slug, enabled, { remote: true }),
-  coreGuide: systemSkillsOff => buildTeammateGuide({ systemSkillsOff }),
+  coreGuide: () => buildTeammateGuide(),
   async capabilities(callerSessionId, kind) {
     return listBotSettingsCapabilities({ callerSessionId, kind });
   },
-  // Resolved per call: the same service (locks, refresh coalescing) as the local Memory page.
   memory: {
     list: (botId, query) => getBotMemoryService().list(botId, query),
     read: (botId, filename) => getBotMemoryService().read(botId, filename),
@@ -136,7 +154,7 @@ async function getInvitation(context: RemoteResourceHostContext, botId: string) 
   const resource = botRemoteResourceFromSource(source);
   if (source.invitation?.stage !== 'failed' || source.status !== 'active') return resource;
   const revision = `${source.currentVersion}:${source.invitation.stage}:${source.status}`;
-  return settings.bindResource(context, { ...resource, revision, actions: [{ id: 'retry-invitation', label: { fallback: 'Try Again', translations: { 'zh-CN': '重试', 'zh-TW': '重試', ja: '再試行', ko: '다시 시도' , "es":"Volver a intentar","fr":"Réessayer","de":"Erneut versuchen","pt-PT":"Tentar novamente","pt-BR":"Tentar novamente","zh-Hant-x-lzh":"再試","zh-Hans-x-lzh":"再试"} } }] }, async () => {
+  return settings.bindResource(context, { ...resource, revision, actions: [{ id: 'retry-invitation', label: { fallback: 'Try Again', translations: { 'zh-CN': '重试', 'zh-TW': '重試', ja: '再試行', ko: '다시 시도' , "es":"Volver a intentar","fr":"Réessayer","de":"Erneut versuchen","pt-PT":"Tentar novamente","pt-BR":"Tentar novamente","id":"Coba lagi","zh-Hant-x-lzh":"再試","zh-Hans-x-lzh":"再试"} } }] }, async () => {
     const current = await getBotRemoteResourceSource(botId); deps.assertOwner(owner);
     return `${current.currentVersion}:${current.invitation?.stage}:${current.status}`;
   }, async request => {
@@ -146,33 +164,25 @@ async function getInvitation(context: RemoteResourceHostContext, botId: string) 
     return { effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }] };
   });
 }
-/** The routine service is shared with the local routines IPC; load it when a routines page asks. */
-const routineTools = async () => (await import('../../routines/service.js')).routineTools;
-
-/** The messaging stack is only needed by a remote Desktop's channels page. */
 const imRuntime = () => import('../../im/shared/botImConnectionRuntime.js');
 
-/** Loaded on use: the voice stack is large and only a voice page of a remote Desktop needs it. */
 async function settingsVoice() {
   const api = (await import('../../voice-conversation/index.js')).getVoiceSettingsHostApi();
   if (!api) throwIpcError('PRECONDITION_FAILED', 'Voice conversation is unavailable.');
   return api!;
 }
 
-/**
- * The teammate settings pages of a remote Desktop (`management:settings`): the same pages, with every read and
- * write executed here by the services the local IPC handlers call.
- */
 const settingsHost = createBotRemoteSettingsHost({
   owner: deps.owner,
+  readOfficialTelegram: readOfficialTelegramRemoteStatus,
   isOwnerCurrent: owner => !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey(),
-  // Same gate as the Skill / plugin management: a same-account controller the owner still allows.
   controllerAllowed: peer => {
     const current = readDeviceLinkSettings();
     return !isSharedTaskPeer(peer) && !isProviderSharePeer(peer) && current.remoteControlEnabled && !current.revokedControllers.includes(peer);
   },
   botVisible: async botId => (await readRemoteBotSessionAccess(botId, 'bot')) === 'visible',
   ops: createBotRemoteSettingsOps({
+    projectRepository: botProjectRepository,
     readProfile: readBotSettingsProfile,
     updateProfile: input => updateBotProfile(input, undefined, validateBotCapabilityAdditions),
     async setAvatar(botId, avatarImageBase64) {
@@ -183,6 +193,13 @@ const settingsHost = createBotRemoteSettingsHost({
     retryInvitation: botId => updateBotProfile({ id: botId, retryInvitation: true }),
     lifecycle: (request, guard) => runRegisteredBotLifecycleAction(request, guard),
     defaultModelChain: () => readEffectiveBotModelChain({}),
+    defaultModelGroups: listBotModelGroupsForRemote,
+    async setDefaultModelChain(chain, assertCurrent) {
+      const filled = await fillBotModelGroupRoutes(chain);
+      await validateModelChain(filled);
+      assertCurrent();
+      return (await writeBotModelChainSettings(filled)).value.modelChain;
+    },
     memory: {
       list: (botId, query) => getBotMemoryService().list(botId, query),
       read: (botId, filename) => getBotMemoryService().read(botId, filename),
@@ -199,23 +216,15 @@ const settingsHost = createBotRemoteSettingsHost({
       setEnabled: (botId, slug, enabled) => setBotSkillEnabledForSettings(botId, slug, enabled, { remote: true }),
       delete: (botId, slug) => deleteBotSkillForSettings(botId, slug, { remote: true }),
     },
-    autonomy: { get: getBotAutonomySettingsView, set: setBotAutonomySchedulerBotId, reset: resetBotAutonomySchedulerSettings },
     searchHistory: searchBotHistory,
-    routines: {
-      list: async (botId) => (await routineTools()).list(botId),
-      sources: async () => (await routineTools()).sources(),
-      deliveryTargets: async (botId) => (await routineTools()).deliveryTargets(botId),
-      history: async (botId, id) => (await routineTools()).history(botId, id),
-      save: async (botId, input, id) => (await routineTools()).save(botId, input, id),
-      runNow: async (botId, id) => (await routineTools()).runNow(botId, id),
-      remove: async (botId, id) => (await routineTools()).remove(botId, id),
-    },
     channels: {
       im: {
         list: async () => (await imRuntime()).buildBotImConnectionListPayload(),
         remove: async (id) => (await imRuntime()).removeBotImConnection(id),
         listGroups: async (id) => (await imRuntime()).listBotImConnectionGroups(id),
         setGroupActivation: async (id, chatId, mode) => (await imRuntime()).setBotImConnectionGroupMode(id, chatId, mode),
+        listDiscordChannels: async (id) => (await imRuntime()).listBotImDiscordChannels(id),
+        setDiscordChannelAccess: async (id, access) => (await imRuntime()).setBotImDiscordChannelAccess(id, access),
         listLanes: async (id) => (await imRuntime()).listBotImConnectionLanesForSettings(id),
         resetLane: async (id, sessionId) => (await imRuntime()).resetBotImConnectionLaneForSettings(id, sessionId),
         listAdoptable: async () => (await import('../../im/shared/botImPersonalAdoption.js')).listAdoptablePersonalBots(),

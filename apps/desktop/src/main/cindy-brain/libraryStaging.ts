@@ -1,11 +1,8 @@
-/**
- * libraryStaging.ts — LibraryVault adapter for owner-scoped upload staging.
- * File bytes/fsync/rename/hash go through LibraryVault. This layer only owns
- * task identity, hard quota, recovery manifests, tombstones, and release.
- */
-
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
+import * as path from 'node:path';
+import { isStrictBase64Chars } from '@cindy/maker-shared';
+import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
 import { relocateLibraryMetaOwner } from './libraryBinding.js';
 
 import {
@@ -13,6 +10,7 @@ import {
   DEFAULT_LIBRARY_LIMITS,
   type LibraryVaultDeps,
 } from './libraryVault.js';
+import { captureWin32RetryAnchors } from '../utils/renameWithTransientRetry.js';
 
 export type LibraryStagingErrorCode =
   | 'PATH_INVALID'
@@ -28,7 +26,13 @@ export type LibraryStagingErrorCode =
   | 'LIBRARY_UNAVAILABLE'
   | 'INTERNAL';
 
-export type LibraryStagingFailure = { ok: false; errorCode: LibraryStagingErrorCode; message: string };
+export type LibraryStagingFailure = {
+  ok: false;
+  errorCode: LibraryStagingErrorCode;
+  message: string;
+  retryable?: boolean;
+  reason?: GhostLibraryErrorReason;
+};
 export type LibraryStagingSuccess<T> = { ok: true } & T;
 export type LibraryStagingResult<T> = LibraryStagingSuccess<T> | LibraryStagingFailure;
 
@@ -38,7 +42,6 @@ export interface LibraryStagingLimits {
   maxConcurrentWrites: number;
   maxChunkBytes: number;
   reserveBytes: number;
-  /** Incomplete upload idle timeout; durables/commitPending are never swept. */
   streamIdleTimeoutMs: number;
   maxRecoveryMetadataBytes: number;
   defaultListLimit: number;
@@ -110,21 +113,37 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const TASK_ID_MAX = 128;
 const MIME_MAX = 256;
 
-const fail = (errorCode: LibraryStagingErrorCode, message: string): LibraryStagingFailure => ({
-  ok: false, errorCode, message,
+const fail = (
+  errorCode: LibraryStagingErrorCode,
+  message: string,
+  extra?: { retryable?: boolean; reason?: GhostLibraryErrorReason },
+): LibraryStagingFailure => ({
+  ok: false,
+  errorCode,
+  message,
+  ...(extra?.retryable !== undefined ? { retryable: extra.retryable } : {}),
+  ...(extra?.reason !== undefined ? { reason: extra.reason } : {}),
 });
 
 export function isGhostLibraryStagingOp(op: string): op is GhostLibraryStagingOp {
   return (GHOST_LIBRARY_STAGING_OPS as readonly string[]).includes(op);
 }
 
-function vaultFail(r: { errorCode: string; message: string }): LibraryStagingFailure {
+function vaultFail(r: {
+  errorCode: string;
+  message: string;
+  retryable?: boolean;
+  reason?: GhostLibraryErrorReason;
+}): LibraryStagingFailure {
   const code = r.errorCode as LibraryStagingErrorCode;
   const allowed: LibraryStagingErrorCode[] = [
     'PATH_INVALID', 'TOO_LARGE', 'DISK_FULL', 'STREAM_INVALID', 'NOT_FOUND',
     'ALREADY_EXISTS', 'LIBRARY_UNAVAILABLE', 'INTERNAL',
   ];
-  return fail(allowed.includes(code) ? code : 'INTERNAL', r.message);
+  return fail(allowed.includes(code) ? code : 'INTERNAL', r.message, {
+    retryable: r.retryable,
+    reason: r.reason,
+  });
 }
 
 function parseBoundedString(value: unknown, field: string, max: number): string | LibraryStagingFailure {
@@ -167,7 +186,7 @@ function decodeStrictBase64(content: unknown, maxBytes: number): Buffer | Librar
   const maxChars = Math.floor((maxBytes * 4) / 3) + 8;
   if (compact.length > maxChars) return fail('TOO_LARGE', `单块超上限(${maxBytes} 字节)`);
   if (compact.length % 4 !== 0) return fail('PATH_INVALID', 'content 不是合法 base64');
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return fail('PATH_INVALID', 'content 不是合法 base64');
+  if (!isStrictBase64Chars(compact)) return fail('PATH_INVALID', 'content 不是合法 base64');
   const decoded = Buffer.from(compact, 'base64');
   if (decoded.toString('base64') !== compact) return fail('PATH_INVALID', 'content 不是合法 base64');
   if (decoded.byteLength > maxBytes) return fail('TOO_LARGE', `单块超上限(${maxBytes} 字节)`);
@@ -208,7 +227,6 @@ interface UploadRecord {
   lastChunk: Buffer | null;
   lastAt: number;
   written: number;
-  /** writeCommit succeeded; keep mapping until manifest+dirsync durable. */
   commitPending: boolean;
 }
 
@@ -256,7 +274,6 @@ function receiptOf(record: DurableRecord): LibraryStagingReceipt {
   };
 }
 
-/** Disk identity ignores process-lifetime generation (`local:id:2` ≡ `local:id:0`). */
 function durableOwnerScopeKey(scopeKey: string): string {
   const parsed = /^(local|cloud|signed-out):(.+):(\d+)$/.exec(scopeKey);
   return parsed ? `${parsed[1]}:${parsed[2]}` : scopeKey;
@@ -529,11 +546,8 @@ export class LibraryStagingStore {
       if (names.has('tombstone.json')) {
         const marker = await this.readTombstone(stagingId);
         if (!marker.ok) return marker;
-        const cleaned = await this.finishReleaseUnlocked(stagingId);
+        const cleaned = (await this.finishReleaseUnlocked(stagingId)).failure;
         if (cleaned) {
-          // Fail closed without installing a partial journal. Retry after repair
-          // must not see a half-loaded durables map. Do not count the pre-delete
-          // leftover size as orphan quota: cleanup already removed those bytes.
           return cleaned;
         }
         continue;
@@ -569,7 +583,6 @@ export class LibraryStagingStore {
     return null;
   }
 
-  /** In-memory uploads already reserve their declared size; do not also add vault stream bytes. */
   private trackedUploadBytes(): number {
     let total = 0;
     for (const upload of this.uploads.values()) total += upload.totalBytes;
@@ -583,7 +596,6 @@ export class LibraryStagingStore {
       + this.trackedUploadBytes();
   }
 
-  /** Idle incomplete uploads only. Durables and commitPending originals are never TTL-deleted. */
   private async sweepIdleUploadsUnlocked(): Promise<void> {
     const cutoff = this.now() - this.limits.streamIdleTimeoutMs;
     for (const upload of [...this.uploads.values()]) {
@@ -596,7 +608,6 @@ export class LibraryStagingStore {
     }
   }
 
-  /** Bytes declared but not yet on disk. commitPending blobs are already landed. */
   private unwrittenReservationBytes(): number {
     let total = 0;
     for (const upload of this.uploads.values()) {
@@ -641,7 +652,6 @@ export class LibraryStagingStore {
     return null;
   }
 
-  /** New tasks/<id> is not durable until the parent tasks dir, vault root, and any newly created root ancestors are fsynced. */
   private async fsyncDurablePath(stagingId: string): Promise<LibraryStagingFailure | null> {
     for (const rel of [`tasks/${stagingId}`, 'tasks', ''] as const) {
       const synced = await this.vault.fsyncDir(rel);
@@ -814,13 +824,60 @@ export class LibraryStagingStore {
     return { error: null };
   }
 
-  private async finishReleaseUnlocked(stagingId: string): Promise<LibraryStagingFailure | null> {
-    const blob = await this.vault.delete({ path: blobPath(stagingId) });
+  private captureTaskChain(stagingId: string): Promise<() => Promise<boolean>> {
+    return captureWin32RetryAnchors([
+      this.deps.rootDir,
+      path.join(this.deps.rootDir, 'tasks'),
+      path.join(this.deps.rootDir, 'tasks', stagingId),
+    ]);
+  }
+
+  private async finishReleaseUnlocked(
+    stagingId: string,
+    confirmLibrary?: () => Promise<LibraryStagingFailure | null>,
+    anchoredChain?: () => Promise<boolean>,
+  ): Promise<{ failure: LibraryStagingFailure | null; libraryUnconfirmed: boolean }> {
+    const isTaskChainCurrent = anchoredChain ?? await this.captureTaskChain(stagingId);
+    if (!(await isTaskChainCurrent())) {
+      return { failure: fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理'), libraryUnconfirmed: false };
+    }
+    const confirmState: { failure: LibraryStagingFailure | null } = { failure: null };
+    const blob = await this.vault.delete({
+      path: blobPath(stagingId),
+      ...(confirmLibrary
+        ? {
+          assertCurrent: async () => {
+            try {
+              confirmState.failure = await confirmLibrary();
+            } catch {
+              confirmState.failure = fail('ACK_MISMATCH', 'Library 正本无法确认,原件已保留');
+            }
+            return confirmState.failure === null;
+          },
+        }
+        : {}),
+    });
+    if (confirmState.failure && !blob.ok) return { failure: confirmState.failure, libraryUnconfirmed: true };
+    return {
+      failure: await this.finishReleaseMetadataUnlocked(stagingId, blob, isTaskChainCurrent),
+      libraryUnconfirmed: false,
+    };
+  }
+
+  private async finishReleaseMetadataUnlocked(
+    stagingId: string,
+    blob: Awaited<ReturnType<LibraryVault['delete']>>,
+    isTaskChainCurrent: () => Promise<boolean>,
+  ): Promise<LibraryStagingFailure | null> {
     if (!blob.ok && blob.errorCode !== 'NOT_FOUND') return vaultFail(blob);
+    const chainChanged = () => fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理');
+    if (!(await isTaskChainCurrent())) return chainChanged();
     const manifest = await this.vault.delete({ path: manifestPath(stagingId) });
     if (!manifest.ok && manifest.errorCode !== 'NOT_FOUND') return vaultFail(manifest);
+    if (!(await isTaskChainCurrent())) return chainChanged();
     const intent = await this.vault.delete({ path: intentPath(stagingId) });
     if (!intent.ok && intent.errorCode !== 'NOT_FOUND') return vaultFail(intent);
+    if (!(await isTaskChainCurrent())) return chainChanged();
     await this.vault.delete({ path: tombstonePath(stagingId) }).catch(() => {});
     return null;
   }
@@ -1003,6 +1060,12 @@ export class LibraryStagingStore {
         const committed = await this.vault.writeCommit({ streamId: upload.streamId });
         if (this.requireOwner()) return fail('OWNER_CHANGED', '账号已切换,staging 操作已取消');
         if (!committed.ok) {
+          if (committed.retryable === true) {
+            upload.commitPending = false;
+            upload.lastAt = this.now();
+            return vaultFail(committed);
+          }
+          await this.vault.writeAbort({ streamId: upload.streamId }).catch(() => {});
           this.uploads.delete(stagingId);
           this.byTask.delete(taskKey(upload.taskId, upload.sourceRevision));
           const residue = await this.refreshClosedTmp();
@@ -1153,7 +1216,6 @@ export class LibraryStagingStore {
     ghostId: string;
     stagingId: unknown;
     ack: LibraryStagingAck;
-    /** Recheck Library session/epoch and re-hash the unique original before irreversible staging delete. */
     confirmLibrary?: () => LibraryStagingFailure | null | Promise<LibraryStagingFailure | null>;
   }): Promise<LibraryStagingResult<{ stagingId: string; released: boolean }>> {
     return this.runSerialized(async () => {
@@ -1168,7 +1230,11 @@ export class LibraryStagingStore {
         if (owner) return owner;
         return (await req.confirmLibrary?.()) ?? null;
       };
+      let isTaskChainCurrent: (() => Promise<boolean>) | undefined;
       const rollbackTombstone = async (): Promise<LibraryStagingFailure | null> => {
+        if (isTaskChainCurrent && !(await isTaskChainCurrent())) {
+          return fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理');
+        }
         const deleted = await this.vault.delete({ path: tombstonePath(stagingId) });
         if (!deleted.ok && deleted.errorCode !== 'NOT_FOUND') return vaultFail(deleted);
         return null;
@@ -1186,7 +1252,7 @@ export class LibraryStagingStore {
             : tomb;
         }
         const cleaned = await this.finishReleaseUnlocked(stagingId);
-        if (cleaned) return cleaned;
+        if (cleaned.failure) return cleaned.failure;
         return { ok: true as const, stagingId, released: false };
       }
       if (req.ack.sha256 !== record.sha256 || req.ack.bytes !== record.bytes) {
@@ -1194,6 +1260,7 @@ export class LibraryStagingStore {
       }
       const blocked = await confirm();
       if (blocked) return blocked;
+      isTaskChainCurrent = await this.captureTaskChain(stagingId);
       const stone = await this.vault.write({
         path: tombstonePath(stagingId),
         content: JSON.stringify({ version: 1, stagingId, released: true }),
@@ -1212,8 +1279,11 @@ export class LibraryStagingStore {
       if (blockedAfterSync) {
         return await rollbackTombstone() ?? blockedAfterSync;
       }
-      const cleaned = await this.finishReleaseUnlocked(stagingId);
-      if (cleaned) return cleaned;
+      const cleaned = await this.finishReleaseUnlocked(stagingId, confirm, isTaskChainCurrent);
+      if (cleaned.libraryUnconfirmed && cleaned.failure) {
+        return await rollbackTombstone() ?? cleaned.failure;
+      }
+      if (cleaned.failure) return cleaned.failure;
       this.durables.delete(stagingId);
       this.byTask.delete(taskKey(record.taskId, record.sourceRevision));
       this.durableBytes = Math.max(0, this.durableBytes - record.bytes);

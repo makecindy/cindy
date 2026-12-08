@@ -2,11 +2,11 @@ import {
   BrowserWindow,
   clipboard,
   ipcMain,
-  powerMonitor,
   screen,
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import {
   REMOTE_DESKTOP_CHANNEL,
   DeviceLinkError,
@@ -15,7 +15,11 @@ import {
 } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
 import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
-import { REMOTE_VIEWER, type RemoteViewerTarget } from '../../shared/remoteDesktopViewer.js';
+import {
+  LIVE_SCREEN_EMBED,
+  REMOTE_VIEWER,
+  type RemoteViewerTarget,
+} from '../../shared/remoteDesktopViewer.js';
 import {
   activeOwnerScopeKey,
   getPersistedAppSessionMode,
@@ -28,7 +32,7 @@ import {
   getDeviceLinkStatus,
   getUnresponsiveDeviceIds,
 } from '../device-link/index.js';
-import { loadDesktopIceServers } from '../remote-desktop/iceConfig.js';
+import { loadDesktopVideoIceConfig } from '../remote-desktop/iceConfig.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -39,11 +43,14 @@ import { createLogger } from '../logger.js';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 import { createResourceUsageWindow } from '../resource-usage-window/window.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { markRemoteDesktopViewer } from './registry.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { RemoteViewerConnection } from './connection.js';
-import { ViewerCredentials } from './credentials.js';
+import { EmbeddedLiveScreens } from './embedded.js';
+import type { PluginLiveScreenViews } from './pluginViews.js';
+import { LIVE_SCREEN_RELAY } from '../../shared/liveScreenView.js';
+import { disposeIdleViewerCredentials, ViewerCredentials } from './credentials.js';
 import { readViewerPreferences, writeViewerPreferences } from './preferences.js';
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
@@ -51,6 +58,8 @@ import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
 import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
 
 const log = createLogger('remote-viewer');
+
+export const DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS = 5 * 60_000;
 
 async function requestRemote<T>(device: string, request: unknown, check: () => void): Promise<T> {
   check();
@@ -89,7 +98,6 @@ async function requestRemote<T>(device: string, request: unknown, check: () => v
         inFlight: error instanceof DeviceLinkError ? (error.inFlight ?? null) : null,
       });
     } catch {
-      /* Diagnostics must preserve the original request failure. */
     }
     if (error instanceof DeviceLinkError) throw new Error(error.code);
     const parsed = extractIpcError(error);
@@ -108,21 +116,30 @@ type Entry = {
   window: BrowserWindow | null;
   controller: ResourceUsageWindowController;
   connection: RemoteViewerConnection;
-  /** The remote keyboard surface owns shortcuts, including Cmd/Ctrl+W. */
   inputCaptured: boolean;
+  idleDisposeTimer: ReturnType<typeof setTimeout> | null;
 };
 
-/** Reuses the existing auxiliary-window lifecycle. One window per target plus
- * one unbound prewarmed shell; no capture, link or input during prewarming.
- */
 export class RemoteDesktopViewerWindows {
   private entries = new Set<Entry>();
+  private pluginViews: PluginLiveScreenViews | null = null;
+  private embedded = new EmbeddedLiveScreens({
+    owner: activeOwnerScopeKey,
+    available: () => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending(),
+    selfDeviceId: getSelfDeviceId,
+    request: requestRemote,
+    ice: loadDesktopVideoIceConfig,
+  });
   private locale: SupportedLocale | null = null;
-  constructor(private readonly isOpenSender: (sender: WebContents) => boolean) {}
+  private disposePowerMonitorListeners: (() => void) | null = null;
+  constructor(
+    private readonly isOpenSender: (sender: WebContents) => boolean,
+    private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
+    private readonly inactiveBoundIdleMs = DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS,
+    private readonly enableSpareReplenish = true,
+  ) {}
   prewarm(): void {
-    // Remote desktop needs a Cindy account, so local and signed-out profiles
-    // never keep a spare shell. A persisted cloud intent still prewarms while
-    // auth is verifying at startup; a later sign-in opens the first viewer cold.
+    if (isAppSessionBoundaryPending()) return;
     if (!getAppCapabilities().canUseDeviceLink && getPersistedAppSessionMode() !== 'cloud') return;
     if (![...this.entries].some((e) => e.connection.target === null))
       this.create().controller.prewarm();
@@ -134,45 +151,97 @@ export class RemoteDesktopViewerWindows {
       isAppSessionBoundaryPending()
     )
       throwIpcError('PERMISSION_DENIED', 'Remote desktop unavailable');
+    const deviceId = typeof target?.deviceId === 'string' ? target.deviceId.trim() : '';
     if (
       !target ||
-      typeof target.deviceId !== 'string' ||
-      !target.deviceId.trim() ||
+      !deviceId ||
       target.deviceId.length > 256 ||
-      target.deviceId === getSelfDeviceId() ||
+      deviceId === getSelfDeviceId() ||
       typeof target.name !== 'string' ||
       target.name.length > 256 ||
       (target.handoff !== undefined &&
         (typeof target.handoff !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(target.handoff)))
     )
       throwIpcError('INVALID_PARAMS', 'Invalid remote desktop target');
-    // A 代输入 window view is its own window, separate from a whole-desktop viewer.
-    let entry = [...this.entries].find(
-      (e) =>
-        e.connection.target?.deviceId === target.deviceId &&
-        e.connection.target.handoff === target.handoff,
-    );
+    let entry = [...this.entries].find((e) => e.connection.target?.deviceId === deviceId);
     if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
-    if (!entry.connection.active)
-      entry.connection.bind({
-        deviceId: target.deviceId,
-        name: target.name,
-        ...(target.handoff ? { handoff: target.handoff } : {}),
-      });
+    this.clearIdleDisposeTimer(entry);
+    const normalized: RemoteViewerTarget = {
+      deviceId,
+      name: target.name,
+      ...(target.handoff ? { handoff: target.handoff } : {}),
+    };
+    const current = entry.connection.target;
+    const isLive = entry.connection.active && entry.connection.isCurrentOwner();
+    const keepActiveWholeDesktop = isLive && current?.deviceId === deviceId && !current.handoff;
+    const sameActiveScope =
+      isLive && current?.deviceId === deviceId && current.handoff === normalized.handoff;
+    if (!keepActiveWholeDesktop && !sameActiveScope) {
+      this.setInputCaptured(entry, false);
+      entry.connection.bind(normalized);
+    } else if (current && normalized.name.trim() && current.name !== normalized.name) {
+      entry.connection.updateTargetName(normalized.name);
+    }
     entry.controller.open(sender);
-    // The spare shell is created off the next click path, never connects to a peer.
-    this.prewarm();
+    if (this.enableSpareReplenish) this.prewarm();
+  }
+  getPrimaryActiveTarget(): { deviceId: string; deviceName?: string } | null {
+    for (const entry of this.entries) {
+      const target = entry.connection.target;
+      if (target && !target.handoff && entry.connection.active) {
+        return { deviceId: target.deviceId, deviceName: target.name };
+      }
+    }
+    return null;
   }
   setLocale(locale: SupportedLocale): void {
     this.locale = locale;
     for (const e of this.entries) e.controller.setLocale(locale);
   }
+  dispose(): void {
+    this.disposePowerMonitorListeners?.();
+    this.disposePowerMonitorListeners = null;
+    this.reset();
+  }
   reset(): void {
-    for (const e of this.entries) {
+    this.pluginViews?.endAll();
+    this.embedded.endAll();
+    const entries = [...this.entries];
+    this.entries.clear();
+    for (const e of entries) {
+      this.clearIdleDisposeTimer(e);
       e.connection.deactivate();
       e.controller.dispose();
+      this.clearIdleDisposeTimer(e);
     }
-    this.entries.clear();
+    disposeIdleViewerCredentials();
+  }
+  private clearIdleDisposeTimer(entry: Entry): void {
+    if (!entry.idleDisposeTimer) return;
+    clearTimeout(entry.idleDisposeTimer);
+    entry.idleDisposeTimer = null;
+  }
+  private scheduleIdleDispose(entry: Entry): void {
+    this.clearIdleDisposeTimer(entry);
+    if (!this.entries.has(entry) || this.inactiveBoundIdleMs <= 0 || entry.connection.target === null) {
+      return;
+    }
+    entry.idleDisposeTimer = setTimeout(() => {
+      entry.idleDisposeTimer = null;
+      if (!this.entries.has(entry) || entry.connection.active || entry.connection.target === null) {
+        return;
+      }
+      if (entry.window && !entry.window.isDestroyed() && entry.window.isVisible()) {
+        this.scheduleIdleDispose(entry);
+        return;
+      }
+      this.entries.delete(entry);
+      entry.connection.deactivate();
+      entry.controller.dispose();
+      this.clearIdleDisposeTimer(entry);
+      this.prewarm();
+    }, this.inactiveBoundIdleMs);
+    entry.idleDisposeTimer.unref?.();
   }
   private setInputCaptured(entry: Entry, captured: boolean): void {
     entry.inputCaptured = captured;
@@ -209,8 +278,6 @@ export class RemoteDesktopViewerWindows {
       },
       focused: () => entry.window?.isFocused() === true,
       clipboard: {
-        // The plain counter: a multi-item local clipboard (several files) is
-        // reported by the content read and skipped, without failing the pass.
         version: (current) => {
           if (!current()) return Promise.reject(new Error('DESKTOP_STOPPED'));
           return counter.read();
@@ -237,13 +304,16 @@ export class RemoteDesktopViewerWindows {
       request: requestRemote,
       credentials,
     });
-    const entry: Entry = { window: null, connection, controller: null!, inputCaptured: false };
+    const entry: Entry = {
+      window: null,
+      connection,
+      controller: null!,
+      inputCaptured: false,
+      idleDisposeTimer: null,
+    };
     entry.controller = new ResourceUsageWindowController({
       isOpenSender: this.isOpenSender,
-      // Independent top-level windows do not follow main-window minimize/hide.
       prewarmWork: false,
-      // A live session survives minimize, Space switches and fullscreen transitions;
-      // only closing the viewer disconnects.
       pauseWhenHidden: false,
       activityChannel: REMOTE_VIEWER.ACTIVE,
       activityPayload: () => connection.snapshot(),
@@ -253,7 +323,12 @@ export class RemoteDesktopViewerWindows {
         [connection.target?.name, t('remoteDesktop.title')].filter(Boolean).join(' · '),
       onActivityChanged: (win, active) => {
         connection.setActive(active);
-        if (!active) this.setInputCaptured(entry, false);
+        if (active) {
+          this.clearIdleDisposeTimer(entry);
+        } else {
+          this.setInputCaptured(entry, false);
+          this.scheduleIdleDispose(entry);
+        }
       },
       createWindow: () => {
         const win = createResourceUsageWindow(undefined, {
@@ -273,7 +348,6 @@ export class RemoteDesktopViewerWindows {
           void connection.focusChanged();
         });
         win.on('focus', () => void connection.focusChanged());
-        // The session survives hiding; the page pauses the host's video instead.
         const hidden = (value: boolean) => () => {
           if (!win.isDestroyed() && !win.webContents.isDestroyed())
             win.webContents.send(REMOTE_VIEWER.HIDDEN, value);
@@ -282,9 +356,8 @@ export class RemoteDesktopViewerWindows {
         win.on('minimize', hidden(true));
         win.on('show', hidden(false));
         win.on('restore', hidden(false));
-        // Local navigation/reloads/crashes immediately retire authority, including in-flight starts.
-        // A retired renderer can no longer report focus loss, so its shortcut capture ends too.
         const retire = () => {
+          this.clearIdleDisposeTimer(entry);
           this.setInputCaptured(entry, false);
           connection.deactivate();
         };
@@ -322,25 +395,67 @@ export class RemoteDesktopViewerWindows {
     return entry;
   }
   private readonly endForLocalLock = () => {
+    this.pluginViews?.endAll();
+    this.embedded.endAll();
     for (const entry of this.entries) {
       if (!entry.connection.active) continue;
       try {
-        entry.connection.close(entry.connection.generation, true);
+        entry.connection.close(entry.connection.generation);
       } catch {
-        // An account change can retire the owner between the power event and
-        // its handler. Revoke locally without acting as the previous owner.
         entry.connection.deactivate();
       }
       const win = entry.window;
       if (win && !win.isDestroyed()) entry.controller.close(win.webContents);
     }
   };
-  register(): void {
-    powerMonitor.on('lock-screen', this.endForLocalLock);
-    powerMonitor.on('suspend', this.endForLocalLock);
+  register(pluginViews?: PluginLiveScreenViews): void {
+    this.pluginViews = pluginViews ?? null;
+    if (pluginViews) {
+      pluginViews.connect({
+        selfDeviceId: getSelfDeviceId,
+        invoke: (deviceId, request) => requestRemote(deviceId, request, () => {}),
+      });
+      ipcMain.handle(LIVE_SCREEN_RELAY.HOST, (event) => {
+        assertTrustedAppRendererEvent(event);
+        if (this.isRelayHost(event.sender)) pluginViews.setHost(event.sender);
+      });
+      ipcMain.on(LIVE_SCREEN_RELAY.STATE, (event, relayId, state) =>
+        pluginViews.state(event.sender, relayId, state),
+      );
+      ipcMain.on(LIVE_SCREEN_RELAY.FRAME, (event, relayId, kind, bytes) =>
+        pluginViews.frame(event.sender, relayId, kind, bytes),
+      );
+    }
+    this.disposePowerMonitorListeners?.();
+    const stopLockScreen = onPowerMonitorEvent('lock-screen', this.endForLocalLock);
+    const stopSuspend = onPowerMonitorEvent('suspend', this.endForLocalLock);
+    this.disposePowerMonitorListeners = () => {
+      stopLockScreen();
+      stopSuspend();
+    };
     ipcMain.handle(REMOTE_VIEWER.OPEN, (event, target) => {
       assertTrustedAppRendererEvent(event);
       this.open(event.sender, target);
+    });
+    ipcMain.handle(LIVE_SCREEN_EMBED.OPEN, (event, embedId, target) => {
+      assertTrustedAppRendererEvent(event);
+      return this.embedded.open(event.sender, embedId, target);
+    });
+    ipcMain.handle(LIVE_SCREEN_EMBED.CLOSE, (event, embedId) => {
+      assertTrustedAppRendererEvent(event);
+      this.embedded.close(event.sender, embedId);
+    });
+    ipcMain.handle(LIVE_SCREEN_EMBED.REQUEST, (event, embedId, generation, request, attempt) => {
+      assertTrustedAppRendererEvent(event);
+      return this.embedded.request(event.sender, embedId, generation, request, attempt);
+    });
+    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt, direct) => {
+      assertTrustedAppRendererEvent(event);
+      return this.embedded.ice(event.sender, embedId, generation, attempt, direct);
+    });
+    ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
+      assertTrustedAppRendererEvent(event);
+      this.embedded.channelReply(event.sender, embedId, generation, id, outcome);
     });
     ipcMain.handle(REMOTE_VIEWER.STATE, (event) => this.entry(event).connection.snapshot());
     ipcMain.handle(REMOTE_VIEWER.READY, (event) => {
@@ -369,7 +484,6 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.RESOLUTION, async (event, generation, displayId, value) => {
       const entry = this.entry(event);
       try {
-        // An omitted value reads; an explicit null forgets.
         return await entry.connection.resolution(generation, displayId, value);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_SETTINGS_FAILED');
@@ -407,7 +521,6 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.CLIPBOARD, async (event, generation, action) => {
       const result = await this.entry(event).connection.clipboard(generation, action);
       if (!result.ok) {
-        // Code only: clipboard contents never reach logs.
         log.warn('clipboard transfer failed', {
           action: action === 'copy' || action === 'paste' ? action : 'invalid',
           code: result.code,
@@ -427,14 +540,18 @@ export class RemoteDesktopViewerWindows {
         );
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
+    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt, direct) => {
       const entry = this.entry(event);
+      if (direct !== undefined && typeof direct !== 'boolean')
+        throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
+      let peerDeviceId: string;
       try {
-        entry.connection.beginMedia(generation, attempt);
+        peerDeviceId = entry.connection.beginMedia(generation, attempt);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
-      const result = await loadDesktopIceServers();
+      if (direct === true) return { kind: 'stun' as const };
+      const result = await loadDesktopVideoIceConfig(peerDeviceId);
       try {
         entry.connection.checkMedia(generation, attempt);
       } catch {

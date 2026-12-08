@@ -1,4 +1,5 @@
 import type { InstalledGhost } from '../../../shared/ghost';
+import { getApprovedGhostHostUi } from '../../../shared/ghost';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { FEATURE_RETIREMENTS } from '../../../shared/featureRetirements';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -8,18 +9,9 @@ import type { TabState } from './types';
 export interface RightSidebarTabAvailability {
   installedGhosts: readonly InstalledGhost[];
   subagentsAvailable: boolean;
-  /**
-   * 已弹出到独立窗口的页签:数据仍在桶里,但本 Shell 不投影、不挂 body,其
-   * 窗口关闭后再回到投影。缺省 = 没有弹出。
-   */
+  reviewAvailable?: boolean;
   hiddenTabIds?: ReadonlySet<string>;
-  /**
-   * 插件视图页签(`plugin-view`)可承载的本机已装插件。与 installedGhosts 分开:
-   * 后者在远程任务下被清空以关闭本地专属能力,而插件视图是全局页签、运行在本机,
-   * 不随任务归属变化。缺省 = 不做可用性过滤。
-   */
   pluginViewGhosts?: readonly InstalledGhost[];
-  /** 任务归属未解析时仍保留本机插件页签的投影;正文另按已确认的归属加载。 */
   pluginTaskGhosts?: readonly InstalledGhost[];
 }
 
@@ -33,10 +25,12 @@ function isUnavailablePluginView(
   const ghost = availability.pluginViewGhosts.find(
     (candidate) => installedGhostStoragePart(candidate) === instanceId,
   );
+  const viewId = (tab.state as PluginViewTabState | null)?.resourceViewId;
+  if (viewId) return !ghost || ghost.enabled === false ||
+    !getApprovedGhostHostUi(ghost)?.views?.some(view => view.id === viewId && view.scope !== 'task');
   return !ghost || !isGlobalTabCapableGhost(ghost);
 }
 
-/** 任务页签(plugin-task):本机已装、启用且仍声明 taskView 的插件实例才投影。 */
 function isUnavailablePluginTask(
   tab: TabState,
   availability: RightSidebarTabAvailability,
@@ -44,10 +38,12 @@ function isUnavailablePluginTask(
   if (tab.kind !== 'plugin-task') return false;
   const instanceId = (tab.state as { instanceId?: unknown } | null)?.instanceId;
   if (typeof instanceId !== 'string' || !instanceId) return true;
-  const ghost = (availability.pluginTaskGhosts ?? availability.installedGhosts).find(
-    (candidate) => installedGhostStoragePart(candidate) === instanceId,
-  );
-  return !ghost || ghost.enabled === false || !ghost.manifest.taskView;
+  const viewId = (tab.state as { resourceViewId?: string } | null)?.resourceViewId;
+  const candidates = viewId ? availability.installedGhosts : availability.pluginTaskGhosts ?? availability.installedGhosts;
+  const ghost = candidates.find((candidate) => installedGhostStoragePart(candidate) === instanceId);
+  return !ghost || ghost.enabled === false || (viewId
+    ? !getApprovedGhostHostUi(ghost)?.views?.some(view => view.id === viewId && view.scope === 'task')
+    : !ghost.manifest.taskView);
 }
 
 function retiredTab(
@@ -73,6 +69,7 @@ function retiredTab(
 function isUnavailableTab(tab: TabState, availability: RightSidebarTabAvailability): boolean {
   return (
     availability.hiddenTabIds?.has(tab.id) === true ||
+    (tab.kind === 'review' && availability.reviewAvailable === false) ||
     isUnavailablePluginView(tab, availability) ||
     isUnavailablePluginTask(tab, availability) ||
     (!CINDY_MAKE_ENABLED && tab.kind === 'cindy-make') ||
@@ -81,7 +78,6 @@ function isUnavailableTab(tab: TabState, availability: RightSidebarTabAvailabili
   );
 }
 
-/** Legacy persisted tabs become host notices, never load the removed implementation. */
 export function projectAvailableTabs(
   tabs: readonly TabState[],
   activeTabId: string | null,
@@ -98,7 +94,6 @@ export function projectAvailableTabs(
   };
 }
 
-/** Preserve unavailable slots when reordering visible tabs. */
 export function mergeAvailableTabOrder(
   allTabs: readonly TabState[],
   orderedVisibleIds: readonly string[],
@@ -121,33 +116,29 @@ export function mergeAvailableTabOrder(
 export interface TabAvailabilityInput {
   installedGhosts: readonly InstalledGhost[];
   remoteHostId: string | null;
-  /** device-link 会话归属:null = 已确认本机,undefined = 尚未解析。 */
   deviceLinkDeviceId?: string | null;
-  /** Subagents 资格三态:undefined = 会话行仍在加载,先不把它折成"不可用"。 */
   subagentsAvailable?: boolean;
   hiddenTabIds?: ReadonlySet<string>;
 }
 
 export interface TabAvailabilities {
-  /** 任务页签的可用性:远程 / 他机会话关闭本地插件能力。 */
   session: RightSidebarTabAvailability;
-  /** 全局页签(插件视图)的可用性:只看本机已装插件,不随任务归属变化。 */
   global: RightSidebarTabAvailability;
 }
 
-/**
- * Shell 与页签组在场判定共用的可用性构造:两处必须用同一口径算"哪些页签可见",
- * 否则会出现「组被判定为有页签而显示,Shell 里却一个都不投影」的空组。
- */
 export function buildTabAvailabilities(input: TabAvailabilityInput): TabAvailabilities {
   const eligibilityKnown = typeof input.subagentsAvailable === 'boolean';
   return {
     session: {
       installedGhosts:
         input.remoteHostId || input.deviceLinkDeviceId !== null ? [] : input.installedGhosts,
-      pluginTaskGhosts:
-        input.remoteHostId || input.deviceLinkDeviceId ? [] : input.installedGhosts,
+      pluginTaskGhosts: input.remoteHostId
+        ? []
+        : input.deviceLinkDeviceId
+          ? input.installedGhosts.filter((ghost) => ghost.manifest.taskView?.remote === true)
+          : input.installedGhosts,
       subagentsAvailable: input.subagentsAvailable === true || !eligibilityKnown,
+      reviewAvailable: input.deviceLinkDeviceId !== undefined,
       hiddenTabIds: input.hiddenTabIds,
     },
     global: {

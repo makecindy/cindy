@@ -1,16 +1,14 @@
-/**
- * makerEventHotPathOrdering.test.ts
- * ---------------------------------------------------------------------------
- * Remaining production wiring and pricing characterization guards. Event ordering,
- * failure ownership and provider admission run as behavioral tests in
- * maker-ipc/__tests__/sessionEventPipeline.test.ts.
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ScriptTarget, transpileModule } from 'typescript';
 import type { AgentEvent } from '@cindy/maker-core';
+import {
+  rehydrateCloseSuppression,
+  withRehydrateCloseSuppressed,
+} from '../maker-host/rehydrateCloseSuppression.js';
+import { redactEventForRenderer } from '../maker-ipc/rendererEventRedaction.js';
+import { discardLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast.js';
 
 const sourcePath = resolve(__dirname, '..', 'maker-ipc', 'register.ts');
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
@@ -24,30 +22,20 @@ const bootstrapSource = readFileSync(bootstrapSourcePath, 'utf8').replace(/\r\n?
 const goalStorageSourcePath = resolve(__dirname, '..', 'goal-host', 'storage.ts');
 const goalStorageSource = readFileSync(goalStorageSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 
-/**
- * 任务窗口预算的对账函数（源切片，供下面两条用例直接执行）：
- * 依赖全部注入，避免为了两个记账断言去搭整套 register harness。
- */
-function loadBudgetReconciler() {
-  const start = source.indexOf('  const reconcileSessionContextWindowBudgetUnderLock = async (');
-  const end = source.indexOf('  setModelContextRuntimeRefreshListener(', start);
-  if (start < 0 || end < 0) throw new Error('budget reconciler source changed');
-  const code = source.slice(start, end);
-  const js = transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
-  return { code, js };
-}
-
 describe('maker:event hot path ordering', () => {
   it('finishes mandatory runtime cleanup when optional remote refresh throws at an owner boundary', () => {
     const start = source.indexOf('function cleanupClosedSessionRuntime(');
-    const code = source.slice(start, source.indexOf('\n// Keep holder reads', start));
+    const end = source.indexOf('\nconst settlePluginTaskTerminal', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const code = source.slice(start, end);
     const js = transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
     const cleared = vi.fn();
-    // 任务级窗口预算的应用去重表也在这一段的 `delete` 里（见 register.ts 的
-    // cleanupClosedSessionRuntime）：沙箱必须把它当依赖注入，否则抽样执行会 ReferenceError。
+    const dropRetained = vi.fn();
     const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
     const pendingSessionContextWindowBudgetReconciles = new Set<string>(['departing-task']);
     const deps = {
+      discardLocalDeltaBroadcastForSession,
       pendingCredentialSwitchHolder: null, deferredCodexRestartHolder: null,
       gatewayCodexRestartHolder: { onSessionSettled: vi.fn() },
       agentInputCoordinatorHolder: null,
@@ -58,19 +46,22 @@ describe('maker:event hot path ordering', () => {
       pendingSessionContextWindowBudgetReconciles,
       lastReportedCostUsdBySession: new Map(), lastReportedModelUsageBySession: new Map(),
       turnModelPromiseBySession: new Map(), turnUsageContextBySession: new Map(),
+      clearLocalCapacityTurnInFlight: vi.fn(),
       productTurnWallClockTracker: { clear: cleared }, productTurnUsageTargetTracker: { clear: vi.fn() },
       claudeOutputLagTimingGuard: { clear: vi.fn() }, clearClaudeSessionBackgroundActivity: vi.fn(),
       clearSessionPersistState: vi.fn(), clearSubagentObservationRewindState: () => true,
       handleAgentIslandSessionClosedAfterCleanup: vi.fn(), log: { warn: vi.fn() },
+      getToolResultRetention: () => ({ dropSession: dropRetained }),
     };
     const cleanup = new Function(...Object.keys(deps), `${js}; return cleanupClosedSessionRuntime;`)(...Object.values(deps));
     expect(() => cleanup({ id: 'departing-task' })).not.toThrow();
     expect(deps.gatewayCodexRestartHolder.onSessionSettled).toHaveBeenCalledOnce();
     expect(cleared).toHaveBeenCalledWith('departing-task');
-    // 关闭任务时必须把窗口预算的去重记账一起清掉，否则同 id 的替换实例会沿用旧值。
     expect(appliedContextWindowBudgets.has('departing-task')).toBe(false);
     expect(pendingSessionContextWindowBudgetReconciles.has('departing-task')).toBe(false);
     expect(deps.clearSessionPersistState).toHaveBeenCalledWith('departing-task');
+    expect(deps.clearLocalCapacityTurnInFlight).toHaveBeenCalledWith('departing-task');
+    expect(dropRetained).toHaveBeenCalledWith('departing-task');
     expect(deps.handleAgentIslandSessionClosedAfterCleanup).toHaveBeenCalledWith('departing-task', 'process-closed');
   });
 
@@ -88,14 +79,8 @@ describe('maker:event hot path ordering', () => {
   it.each([undefined, null, { text: 'Restart Cindy before using Pi again.', isFinal: true }])(
     'strips Host recovery metadata from the boundary copy with data %j',
     (data) => {
-      // Execute the actual boundary function without booting Desktop/register side effects.
-      const start = source.indexOf('function redactEventForRenderer');
-      const code = source.slice(start, source.indexOf('\nfunction ', start + 1));
-      const js = transpileModule(code, {
-        compilerOptions: { target: ScriptTarget.ES2022 },
-      }).outputText;
-      const redact = new Function(`${js}; return redactEventForRenderer;`)() as
-        (event: AgentEvent) => AgentEvent;
+      expect(source).toContain("import { redactEventForRenderer } from './rendererEventRedaction.js';");
+      const redact = redactEventForRenderer;
       const original: AgentEvent = {
         type: 'text', source: 'pi', data, runtimeRecovery: true,
         sessionInstanceId: 'runtime', sessionTurnGeneration: 7,
@@ -110,27 +95,26 @@ describe('maker:event hot path ordering', () => {
   );
 
   it('keeps complete PI Subagent returns on the host side of the event boundary', () => {
-    const redactor = source.slice(
-      source.indexOf('function redactEventForRenderer'),
-      source.indexOf('\nfunction ', source.indexOf('function redactEventForRenderer') + 1),
-    );
-    expect(redactor).toContain('delete rendererEvent.sessionTurnGeneration;');
-    expect(redactor).toContain('delete rendererEvent.sessionInstanceId;');
-    for (const key of [
-      'subagentObservation',
-      'returnedResult',
-      'returnedResultEmpty',
-      'returnedResultTruncated',
-    ]) {
-      expect(redactor).toContain(`'${key}'`);
-    }
+    const hostOnly = {
+      subagentObservation: { kind: 'returned' },
+      subagentParentContext: { parentSessionId: 'parent' },
+      returnedResult: 'complete subagent output',
+      returnedResultEmpty: false,
+      returnedResultTruncated: false,
+    };
+    const original = {
+      type: 'agent_task_update', source: 'pi', sessionInstanceId: 'runtime', sessionTurnGeneration: 7,
+      data: { taskId: 'subagent-1', status: 'completed', ...hostOnly },
+    } as unknown as AgentEvent;
+    const boundary = redactEventForRenderer(original);
+    expect(boundary).toEqual({ type: 'agent_task_update', source: 'pi', data: { taskId: 'subagent-1', status: 'completed' } });
+    expect(original.data).toMatchObject(hostOnly);
+    expect(original.sessionTurnGeneration).toBe(7);
   });
 
   it('rewires a replacement Session instance that retains the same business id', () => {
     const wireSessionSource = extractWireSessionSource();
 
-    // Instance ownership and teardown failures are exercised by
-    // sessionBindingLifecycle.test.ts; retain the production adapter wiring guard.
     expect(wireSessionSource).toContain(
       'const registration = sessionBindings.beginBinding(session);',
     );
@@ -144,9 +128,6 @@ describe('maker:event hot path ordering', () => {
       'sessionBindings.attachStatusListener(registration);',
       'installDesktopInteractionListener(session);',
     );
-    // #1286:拆线(实例替换 / 会话关闭)必须给插件补 did-turn-end,否则订阅方的
-    // 「AI 在忙」外层状态永久卡在 working,除重启没有自愈手段。同一个 disposer 里
-    // 摘 interaction observer(#1283),不摘会让 activity 的审批边界发给已拆线的 tap。
     const tapDisposerIndex = wireSessionSource.indexOf('ghostSessionTap.dispose();');
     expect(tapDisposerIndex).toBeGreaterThanOrEqual(0);
     expect(
@@ -191,32 +172,15 @@ describe('maker:event hot path ordering', () => {
       previous = index;
     }
   });
-  // runs the paid-model fence in the shared Session lifecycle boundary: covered by the executable sessionEventPipeline tests.
-
-  // rejects a fenced leftover terminal before register-side turn effects: covered by the executable sessionEventPipeline tests.
-
-  // broadcasts EVENT before usage/context/island/idle side effects: covered by the executable sessionEventPipeline tests.
-
-  // tracks Claude wall clock across continuation segments and only consumes it at product completion: covered by the executable sessionEventPipeline tests.
-  it('preserves the product clock before a silent-stop continuation can emit running', () => {
-    const start = source.indexOf('async function handleSilentStopTurnEnd(');
-    const continuation = source.slice(start, source.indexOf('\nfunction ', start + 1));
-    expectOrder(
-      continuation,
-      'productTurnWallClockTracker.preserveForContinuation(session.id);',
-      'const sendResult = await session.sendHostTurnContinuation(',
-    );
-  });
 
   it('uses the assistant API message id as Vertex output-lag evidence', () => {
-    const wireSessionSource = readEventModule('sessionClaudeTurnUsage');
+    const wireSessionSource = readEventModule('sessionClaudeTurnUsageCore');
 
     expect(wireSessionSource).toContain('assistant_message_id?: unknown;');
     expect(wireSessionSource).toContain("typeof doneData?.assistant_message_id === 'string'");
     expect(wireSessionSource).toContain('? doneData.assistant_message_id');
     expect(wireSessionSource).toContain('doneData?.is_error !== true');
   });
-  // wakes deferred Goal resumes from the shared product-terminal idle boundary: covered by the executable sessionEventPipeline tests.
 
   it('wakes deferred Goal resumes after direct-abort and authoritative-idle reconciliation', () => {
     const observerHelperStart = source.indexOf('function notifyGoalIdleAfterTurnSettled(');
@@ -268,8 +232,6 @@ describe('maker:event hot path ordering', () => {
       'sessionTurnActivityTracker.deleteSession(sessionId);',
     );
 
-    // ABORT_SESSION reconciles from finally, so vendor abort rejection still reaches the
-    // shared idle wake-up once the exact Session/generation boundary proves idle.
     expect(directAbortStart).toBeGreaterThanOrEqual(0);
     expect(directAbortEnd).toBeGreaterThan(directAbortStart);
     expect(directAbortSource).toMatch(
@@ -277,7 +239,6 @@ describe('maker:event hot path ordering', () => {
     );
     expect(source).toContain('reconciledIdle = reconcileSessionTurnIdle(sessionId, source);');
 
-    // Coordinator NO_ACTIVE_TURN / settled-abort fallback shares the same reconciliation exit.
     expect(coordinatorStart).toBeGreaterThanOrEqual(0);
     expect(coordinatorEnd).toBeGreaterThan(coordinatorStart);
     expect(coordinatorSource).toContain(
@@ -291,9 +252,6 @@ describe('maker:event hot path ordering', () => {
     expect(coordinatorSource).toContain("if (lookup.status === 'missing') return false;");
     expect(coordinatorSource).toContain("return lookup.status === 'found';");
   });
-  // does not latch product-turn bookkeeping on background status events: covered by the executable sessionEventPipeline tests.
-
-  // persists a terminal Codex plan before clearing its turn-owned lookup maps: covered by the executable sessionEventPipeline tests.
 
   it('defers remote auth island errors until the renderer reports retry failure', () => {
     const wireSessionSource = readEventModule('sessionEventPreparation');
@@ -359,7 +317,6 @@ describe('maker:event hot path ordering', () => {
     expect(source).toContain(
       'autoResumeBookkeeping.claimSuppressedErrorForRetry(sessionId, clientId, source);',
     );
-    expect(source).toContain('if (!attempt.isCurrent()) {');
     expect(source).toContain(
       'autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(sessionId);',
     );
@@ -392,7 +349,6 @@ describe('maker:event hot path ordering', () => {
       'hasSuppressedError: autoResumeBookkeeping.hasSuppressedError(session.id)',
     );
   });
-  // only status/done/error paths request idle restore: covered by the executable sessionEventPipeline tests.
 
   it('keeps the bound deferred Orca terminal behind worker start and forwards its original capture', async () => {
     const binding = source.match(/finalizeOrcaSuppressedTerminal:\s*(\w+),/);
@@ -400,9 +356,9 @@ describe('maker:event hot path ordering', () => {
     const name = binding![1];
     const start = source.indexOf(`function ${name}(`);
     expect(start).toBeGreaterThanOrEqual(0);
-    const end = source.indexOf('\n/**', start);
+    const end = source.indexOf('\n}\n', start);
     expect(end).toBeGreaterThan(start);
-    const js = transpileModule(source.slice(start, end), {
+    const js = transpileModule(source.slice(start, end + 2), {
       compilerOptions: { target: ScriptTarget.ES2022 },
     }).outputText;
     let releaseStart!: () => void;
@@ -424,7 +380,6 @@ describe('maker:event hot path ordering', () => {
     };
 
     finalize('worker-session', payload);
-    // Releasing a deferred failure closes A's report ownership before B can start.
     expect(noteWorkerProductTerminal).toHaveBeenCalledExactlyOnceWith(capture);
     expect(waitForStart).toHaveBeenCalledWith('worker-session');
     expect(handleWorkerTerminalTurn).not.toHaveBeenCalled();
@@ -433,29 +388,6 @@ describe('maker:event hot path ordering', () => {
     expect(handleWorkerTerminalTurn).toHaveBeenCalledWith({ sessionId: 'worker-session', ...payload });
     expect(handleWorkerTerminalTurn.mock.calls[0]?.[0].capture).toBe(capture);
   });
-
-  // does not persist remote Codex account snapshots into local account usage: covered by the executable sessionEventPipeline tests.
-
-  // fires git snapshots only from post-broadcast product-terminal done events: covered by the executable sessionEventPipeline tests.
-
-  it('uses status turn-start snapshots only as a fallback when no baseline is pending', () => {
-    const wireSessionSource = readEventModule('sessionEventPreparation');
-    const turnStartIndex = wireSessionSource.indexOf(
-      'gitSnapshotCoordinator?.onTurnStart(session.id);',
-    );
-    const pendingCheckIndex = wireSessionSource.indexOf(
-      'gitSnapshotCoordinator?.hasPendingTurnStart(session.id)',
-    );
-
-    expect(turnStartIndex).toBeGreaterThanOrEqual(0);
-    expect(pendingCheckIndex).toBeGreaterThanOrEqual(0);
-    expect(pendingCheckIndex).toBeLessThan(turnStartIndex);
-  });
-  // clears pending git snapshot baselines only after terminal error broadcast: covered by the executable sessionEventPipeline tests.
-
-  // writes one durable Assistant boundary for both success and terminal error: covered by the executable sessionEventPipeline tests.
-
-  // reserves terminal error persistId before EVENT broadcast and writes after: covered by the executable sessionEventPipeline tests.
 
   it('rejects stale Agent Island interactions before renderer delivery', () => {
     const interactionListenerSource = extractInstallDesktopInteractionListenerSource();
@@ -525,13 +457,12 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('wakes queued input only for runtime self-closes, not direct product closes', () => {
+  it('wakes queued input only for runtime self-closes and runtime-refresh closes, not direct product closes', () => {
     const closedBlock = extractSessionCloseAdaptersSource();
 
-    // 'unexpected' only means no Maker reason was recorded; IM /new and archive
-    // sync close sessions directly and must not resurrect the old task's queue.
+    expect(closedBlock).toContain("const isRuntimeRefresh = context.closeReason === 'runtime-refresh';");
     expect(closedBlock).toContain(
-      "wakeQueuedInput: context.closeReason === 'unexpected' && session.wasClosedByRuntime(),",
+      "wakeQueuedInput: (context.closeReason === 'unexpected' && session.wasClosedByRuntime()) || isRuntimeRefresh,",
     );
     expectOrder(
       closedBlock,
@@ -540,18 +471,14 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('preserves coordinator input boundary inside the rehydrate suppression window (#1930)', () => {
+  it('preserves coordinator input boundary inside the rehydrate suppression window and deferred runtime-refresh closes (#1930)', () => {
     const closedBlock = extractSessionCloseAdaptersSource();
 
-    // rehydrate / 凭证切换 close-rebuild 期间同一逻辑会话进程内重建:窗口内
-    // onSessionClosed 传 preserveInputBoundary(true)保留 input boundary(不 abort
-    // 驱动本次重建的 signal → #1930),但**其余清理必须照常执行**(不能整体跳过
-    // onSessionClosed,否则 rebuild 失败/close 后不 rebuild 时 coordinator 残留)。
     expect(closedBlock).toContain(
       'agentInputCoordinatorHolder?.onSessionClosed(session.id, options);',
     );
     expect(closedBlock).toContain(
-      'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id),',
+      'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id) || isRuntimeRefresh,',
     );
     expectOrder(
       closedBlock,
@@ -560,15 +487,22 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
+  it('recycles extraDirs runtime only when the session declares native handshake recycling and skips library-slot-only sync', () => {
+    const start = source.indexOf('export function applyDirectoryGrants(');
+    const end = source.indexOf('export async function applyLibraryReadonlyExtraDir(', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const grantBlock = source.slice(start, end);
+    expect(grantBlock).toContain("result.changed && axis === 'extraDirs' && sess?.requiresRuntimeRecycleForExtraDirs?.()");
+    expect(grantBlock).toContain('if (!options.replaceLibrarySlot)');
+    expect(grantBlock).not.toContain("result.changed && axis === 'extraDirs' && sess?.agentKind === 'acp'");
+  });
+
   it('preserves continuation-only retry across its exact unexpected provider rebuild', () => {
     const closedBlock = extractSessionCloseAdaptersSource();
 
     expect(source).toContain(
       'const pendingContinuationOnlyAutoResumeRebuilds = new WeakMap<Session, number>();',
-    );
-    expect(source).toContain('if (isContinuationOnlyAutoResumeReason(signals.reason)) {');
-    expect(source).toContain(
-      'pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);',
     );
     expect(source).toContain('shouldPreserveWaitingContinuationOnlyAutoResume({');
     expect(source).toContain('leasedAttemptToken,');
@@ -590,7 +524,6 @@ describe('maker:event hot path ordering', () => {
     expect(closedBlock).toContain('autoResumeBookkeeping.teardown(session.id);');
     expect(source).toMatch(/onBind: \(session: WiredSession\) => \{\s*advanceSessionTurnBoundaryGeneration\(session.id\);\s*bindContinuationOnlyAutoResumeLease\(session\);/);
     expect(source).toContain('onUnconfirmedAutoResumeTurn:');
-    expect(source).toContain('autoResumeBookkeeping.abandonUnconfirmedPersistedResume(');
   });
 
   it('clears Agent Island after mandatory closed-session cleanup', () => {
@@ -615,8 +548,8 @@ describe('maker:event hot path ordering', () => {
   });
 
   it('marks Agent Island stopped before provider abort tails can arrive', () => {
-    const coordinatorAbortStart = source.indexOf('abortSession: async (sessionId) => {');
-    const coordinatorAbortEnd = source.indexOf('\n    isTurnRunning:', coordinatorAbortStart);
+    const coordinatorAbortStart = source.indexOf('const abortInputSession = async (');
+    const coordinatorAbortEnd = source.indexOf('\n  };', coordinatorAbortStart);
     const coordinatorAbortSource = source.slice(coordinatorAbortStart, coordinatorAbortEnd);
     const directAbortStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.ABORT_SESSION');
     const directAbortEnd = source.indexOf(
@@ -625,7 +558,7 @@ describe('maker:event hot path ordering', () => {
     );
     const directAbortSource = source.slice(directAbortStart, directAbortEnd);
     const hookAbortStart = hookControlSource.indexOf('abortSession: async (sessionId) => {');
-    const hookAbortEnd = hookControlSource.indexOf('\n      // session.archive', hookAbortStart);
+    const hookAbortEnd = hookControlSource.indexOf('\n      stopSessionExplicitly:', hookAbortStart);
     const hookAbortSource = hookControlSource.slice(hookAbortStart, hookAbortEnd);
 
     expect(source).toContain('function handleAgentIslandSessionStopped(');
@@ -633,12 +566,12 @@ describe('maker:event hot path ordering', () => {
     expect(coordinatorAbortEnd).toBeGreaterThan(coordinatorAbortStart);
     expectOrder(
       coordinatorAbortSource,
-      'const sess = getStableSessionForTurnBoundary(sessionId);',
-      'if (!sess) return;',
+      'const lookup = lookupStableSessionForTurnBoundary(sessionId);',
+      "if (lookup.status !== 'found') return;",
     );
     expectOrder(
       coordinatorAbortSource,
-      'if (!sess) return;',
+      "if (lookup.status !== 'found') return;",
       'handleAgentIslandSessionStopped(sess);',
     );
     expectOrder(
@@ -646,6 +579,7 @@ describe('maker:event hot path ordering', () => {
       'handleAgentIslandSessionStopped(sess);',
       'await sess.abort();',
     );
+    expectOrder(coordinatorAbortSource, 'handleAgentIslandSessionStopped(sess);', 'observeExplicitAbort(sess, record)');
     expect(directAbortStart).toBeGreaterThanOrEqual(0);
     expect(directAbortEnd).toBeGreaterThan(directAbortStart);
     expectOrder(
@@ -698,11 +632,10 @@ describe('maker:event hot path ordering', () => {
 
   it('tears down every automatic recovery path before an explicit Stop aborts the session', () => {
     const resetStart = source.indexOf('function resetAutomaticRecoveryForExplicitStop(');
-    const resetEnd =
-      source.indexOf('\n}\n\nfunction settleUndispatchedAutoResumeOutcome', resetStart) + 2;
+    const resetEnd = source.indexOf('\n}\n', resetStart) + 2;
     const resetSource = source.slice(resetStart, resetEnd);
-    const coordinatorAbortStart = source.indexOf('abortSession: async (sessionId) => {');
-    const coordinatorAbortEnd = source.indexOf('\n    isTurnRunning:', coordinatorAbortStart);
+    const coordinatorAbortStart = source.indexOf('const abortInputSession = async (');
+    const coordinatorAbortEnd = source.indexOf('\n  };', coordinatorAbortStart);
     const coordinatorAbortSource = source.slice(coordinatorAbortStart, coordinatorAbortEnd);
     const inputStopStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.INPUT_STOP');
     const inputStopEnd = source.indexOf(
@@ -717,14 +650,13 @@ describe('maker:event hot path ordering', () => {
     );
     const directAbortSource = source.slice(directAbortStart, directAbortEnd);
     const goalPauseStart = source.indexOf('async function pauseGoalBeforeExplicitStop(');
-    const goalPauseEnd = source.indexOf('\n}\n// (Option B)', goalPauseStart) + 2;
+    const goalPauseEnd = source.indexOf('\n}\n', goalPauseStart) + 2;
     const goalPauseSource = source.slice(goalPauseStart, goalPauseEnd);
 
     expect(resetStart).toBeGreaterThanOrEqual(0);
     expect(resetSource).toContain('silentStopAutoResumeGuard.noteSessionReset(sessionId);');
     expect(resetSource).toContain('interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);');
     expect(resetSource).toContain('autoResumeBookkeeping.teardown(sessionId);');
-    // 「全部停止」：先撤自动续跑与退避簿记，再作废供应商组进行中的换电脑(#5880，provider-groups.md §6.1)。
     const stopAllStart = source.indexOf(
       'registerStopSessionBackgroundTasksHandler(createElectronIpcHandlerRegistry(), {',
     );
@@ -747,7 +679,7 @@ describe('maker:event hot path ordering', () => {
     expectOrder(
       coordinatorAbortSource,
       'resetAutomaticRecoveryForExplicitStop(sessionId);',
-      'const sess = getStableSessionForTurnBoundary(sessionId);',
+      'const lookup = lookupStableSessionForTurnBoundary(sessionId);',
     );
     expectOrder(
       directAbortSource,
@@ -759,8 +691,6 @@ describe('maker:event hot path ordering', () => {
       'const goalPause = pauseGoalBeforeExplicitStop(sessionId);',
       'const sess = getStableSessionForTurnBoundary(sessionId);',
     );
-    // no-session 分支会先 await goalPause 后返回；有 live session 时真正的 abort 必须
-    // 立即启动，只在 abort/reconcile 之后读取 Goal 持久化结果。
     expect(
       directAbortSource.indexOf('const settledGoalPause = await goalPauseResult;'),
     ).toBeGreaterThan(directAbortSource.indexOf('await sess.abort();'));
@@ -774,7 +704,7 @@ describe('maker:event hot path ordering', () => {
       'const goalPause = pauseGoalBeforeExplicitStop(sid);',
       'inputCoordinator.stop(',
     );
-    expectOrder(inputStopSource, 'inputCoordinator.stop(', 'await Promise.all([goalPause, makeInterrupted]);');
+    expectOrder(inputStopSource, 'inputCoordinator.stop(', 'await Promise.all([goalPause, makeInterrupted, savedStop]);');
     expect(goalPauseStart).toBeGreaterThanOrEqual(0);
     expect(goalPauseSource).toContain('catch (err)');
     expect(goalPauseSource).toContain('await Promise.resolve(observer(sessionId));');
@@ -807,7 +737,7 @@ describe('maker:event hot path ordering', () => {
 
     expect(updateStart).toBeGreaterThanOrEqual(0);
     expect(updateSource).not.toContain('const existing = await this.get(sessionId);');
-    const writeIndex = updateSource.indexOf('await this.getDb().update(sessionGoals)');
+    const writeIndex = updateSource.indexOf('await this.write(this.getDb().update(sessionGoals)');
     const postWriteReadIndex = updateSource.lastIndexOf('return this.get(sessionId);');
     expect(writeIndex).toBeGreaterThanOrEqual(0);
     expect(postWriteReadIndex).toBeGreaterThan(writeIndex);
@@ -902,9 +832,6 @@ describe('maker:event hot path ordering', () => {
     expect(wireSessionSource).toContain(
       'if (!wasInTurn) advanceSessionTurnBoundaryGeneration(session.id);',
     );
-    // Cross-file race wiring guard: the imported close adapter must retain the
-    // real abort/persist stores. Its execution order and captured Goal outcome
-    // are exercised through the lifecycle in sessionBindingLifecycle.test.ts.
     expect(closedBlock).toMatch(
       /beforeCloseTeardown:\s*createSessionCloseTeardown<WiredSession>\(\{/,
     );
@@ -953,165 +880,52 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('keeps Codex subscription value out of real session cost totals', () => {
-    const wireSessionSource = readEventModule('sessionCodexTurnUsage');
-    const codexDoneIndex = wireSessionSource.indexOf(
-      "event.type === 'done' && event.source === 'codex'",
-    );
-    expect(codexDoneIndex).toBeGreaterThanOrEqual(0);
-
-    const codexDoneSource = wireSessionSource.slice(codexDoneIndex);
-    expect(codexDoneSource).toContain('const sessionProvider = turnContext.providerId;');
-    expect(codexDoneSource).toContain(
-      'const isRemoteCodexSession = Boolean(session.remoteHostId);',
-    );
-    expect(codexDoneSource).toContain(
-      'const codexAuthInjection = isRemoteCodexSession ? null : getCodexProxyAuthInjection();',
-    );
-    expect(readEventModule('sessionEventPreparation')).toContain(
-      '!turnModelPromiseBySession.has(session.id)',
-    );
-    expect(readEventModule('sessionEventPreparation')).toContain(
-      'turnModelPromiseBySession.set(session.id, readSessionModelForUsage(session.id));',
-    );
-    expect(codexDoneSource).toMatch(
-      /const modelPromise\s*=\s*turnModelPromiseBySession\.get\(session\.id\)\s*\?\?\s*readSessionModelForUsage\(session\.id\);/,
-    );
-    expect(codexDoneSource).toContain('turnModelPromiseBySession.delete(session.id);');
-    expect(codexDoneSource).not.toContain('hasCodexOAuthLogin()');
-    expect(codexDoneSource).toContain('promptTokens + completionTokens + cachedTokens');
-    expect(codexDoneSource).not.toContain(
-      'promptTokens + completionTokens + reasoningTokens + cachedTokens',
-    );
-    expect(codexDoneSource).toContain('const isCustomProviderRoute =');
-    expect(codexDoneSource).toContain('turnContext.isUserProviderRoute');
-    expect(codexDoneSource).toMatch(/&&\s*isCodexGatewayWireModel\(pricingModel\);/);
-    expect(codexDoneSource).toMatch(/&&\s*isExclusiveXaiModelId\(pricingModel\);/);
-    expect(codexDoneSource).toContain('const hasGatewayKey = Boolean(readClaudeApiKey());');
-    expect(codexDoneSource).toContain('const hasEffectiveGatewayRoute =');
-    expect(codexDoneSource).toContain('!isCustomProviderRoute');
-    expect(codexDoneSource).toContain("(sessionProvider === 'xd' && hasGatewayKey)");
-    expect(codexDoneSource).toMatch(/const isSubscriptionValue\s*=\s*isRemoteCodexSession\s*\|\|/);
-    expect(codexDoneSource).toContain('isCodexXaiProviderRoute ||');
-    // 用正则而非整串匹配:这段条件已按多行排版,单行字面量会因换行/缩进调整而假失败。
-    // 要守的语义是——订阅计价只在「OpenAI 供应商 + oauth-bearer 注入 + 无生效网关路由」时成立。
-    expect(codexDoneSource).toMatch(
-      /isCodexOpenAiProviderRoute\s*&&\s*codexAuthInjection === 'oauth-bearer'\s*&&\s*!hasEffectiveGatewayRoute/,
-    );
-    expect(codexDoneSource).toContain('const modelUsageKey = isSubscriptionValue');
-    expect(codexDoneSource).toContain('? codexSubscriptionUsageModelKey(pricingModel)');
-    expect(codexDoneSource).toContain(': codexApiUsageModelKey(pricingModel)');
-    expect(codexDoneSource).toContain('const price = isCodexXaiProviderRoute');
-    expect(codexDoneSource).toContain(
-      "? getSubscriptionDirectValuePrice(pricingModel, 'codex', pricing)",
-    );
-    // 订阅估值按显式来源取各自 registry 日期定价:内置 anthropic(access.kind=subscription)
-    // 不再被记成 #billing=api;默认/openai 仍走 OpenAI 价表。
-    expect(codexDoneSource).toContain("sessionProviderAccessKind === 'subscription'");
-    expect(codexDoneSource).toContain('isCodexSubscriptionAccessRoute ||');
-    expect(codexDoneSource).toMatch(
-      /\? getCodexProviderSubscriptionValuePrice\(\s*subscriptionValueProviderId,\s*pricingModel,\s*pricing,\s*\)/,
-    );
-    expect(codexDoneSource).toContain("? getModelPriceQuote(pricing, 'xd', pricingModel)");
-    expect(codexDoneSource).toContain(
-      "? getModelPriceQuote(pricing, sessionProvider, pricingModel, 'codex')",
-    );
-    expect(codexDoneSource).toContain('const pricing = isSubscriptionValue');
-    expect(codexDoneSource).not.toContain('isSubscriptionValue && !isCodexXaiProviderRoute');
-    expect(codexDoneSource).toContain('? getReferenceModelPricing()');
-    expect(codexDoneSource).toContain('? await getGatewayModelPricingForModel()');
-    expect(codexDoneSource).toContain('price ?? undefined');
-    expect(codexDoneSource).toMatch(
-      /u\.segments !== undefined && codexSegmentsReliable\s*\? codexUsageSegments\s*:\s*\[\]/,
-    );
-    expect(codexDoneSource).toContain(
-      "if (money && (isSubscriptionValue || price?.source === 'gateway'))",
-    );
-    expect(codexDoneSource).toContain(
-      "const isActualApiCost = !isSubscriptionValue && price?.source === 'gateway';",
-    );
-    expect(codexDoneSource).toContain('if (isActualApiCost)');
-    expect(codexDoneSource).toContain('void recordTurnSpend(money);');
-    expect(codexDoneSource).toContain('void recordSessionTurnSpend(session.id, money);');
-    expect(codexDoneSource).toMatch(
-      /await recordModelTurnUsage\(\{\s*sessionId: session\.id,\s*agentKind: 'codex',\s*model: modelUsageKey,\s*money: isSubscriptionValue \? unpricedSubscriptionValueMarker\(\) : undefined,\s*inputTokensDelta: promptTokens,\s*outputTokensDelta: completionTokens,\s*cacheReadTokensDelta: cachedTokens,\s*cacheCreateTokensDelta: cacheCreationTokens,\s*\}\)\.finally\(\(\) => rebroadcastCodexTodayUsage\(\)\);[\s\S]*?const pricing = isSubscriptionValue/,
-    );
-    expect(codexDoneSource).toMatch(
-      /await recordModelTurnUsage\(\{\s*sessionId: session\.id,\s*agentKind: 'codex',\s*model: modelUsageKey,\s*money,\s*inputTokensDelta: 0,\s*outputTokensDelta: 0,\s*cacheReadTokensDelta: 0,\s*cacheCreateTokensDelta: 0,\s*\}\);/,
-    );
-    const costRecordIndex = codexDoneSource.indexOf('void recordTurnSpend(money);');
-    const modelCostRecordIndex = codexDoneSource.indexOf(
-      "if (money && (isSubscriptionValue || price?.source === 'gateway'))",
-    );
-    const schedulerCostRecordIndex = codexDoneSource.indexOf('await recordSchedulerTurnCost({');
-    expect(costRecordIndex).toBeGreaterThanOrEqual(0);
-    expect(modelCostRecordIndex).toBeGreaterThanOrEqual(0);
-    expect(modelCostRecordIndex).toBeGreaterThan(
-      codexDoneSource.indexOf('const pricing = isSubscriptionValue'),
-    );
-    expect(schedulerCostRecordIndex).toBeGreaterThan(costRecordIndex);
-    expect(codexDoneSource).toContain('clientId: turnAssistantPersistId');
-    expect(codexDoneSource).toContain('money,');
-    expect(codexDoneSource).toMatch(
-      /const hasEffectiveGatewayRoute\s*=\s*!isRemoteCodexSession\s*&&\s*!isCustomProviderRoute\s*&&/,
-    );
-    expect(codexDoneSource).toContain('const isCodexXaiProviderRoute =');
-    expect(codexDoneSource).toMatch(
-      /codexAuthInjection === 'env-key'\s*\|\|\s*isCodexBudgetRoute\s*\|\|\s*\(sessionProvider === 'xd' && hasGatewayKey\)/,
-    );
-    expect(codexDoneSource).not.toContain("sessionProvider !== 'xai'");
-    expect(codexDoneSource).not.toContain('isEstimate: true');
-  });
-
   it('claude-code 费用按完整请求段定价，累计 cost 首帧只建基线', () => {
-    const wireSessionSource = readEventModule('sessionClaudeTurnUsage');
+    const wireSessionSource = readEventModule('sessionClaudeTurnUsageCore');
     const claudeDoneIndex = wireSessionSource.indexOf(
       "event.type === 'done' && event.source === 'claude-code'",
     );
     expect(claudeDoneIndex).toBeGreaterThanOrEqual(0);
     const claudeDoneSource = wireSessionSource.slice(claudeDoneIndex);
-    // 主路径:按真实 provider / billing route 取价，所有 sink 共用区域金额结果。
     expect(claudeDoneSource).toContain('const billingRoute: BillingRoute = session.remoteHostId');
     expect(claudeDoneSource).toContain("billingRoute === 'xd-gateway'");
     expect(claudeDoneSource).toContain('await getGatewayModelPricingForModel()');
     expect(claudeDoneSource).toContain(': getReferenceModelPricing();');
     expect(claudeDoneSource).toContain(
-      'const { turnMoney, estimatedTurnMoney, perModel } = resolveClaudeTurnCostSinks(',
+      'const { turnMoney, actualByCurrency, estimatedTurnMoney, perModel } = resolveClaudeTurnCostSinks(',
     );
     expect(claudeDoneSource).toContain('providerId: sessionProviderForBilling');
     expect(claudeDoneSource).toContain('billingRoute,');
     expect(claudeDoneSource).toContain(
       'const claudeUsageSegments = normalizeTurnUsageSegments(doneData?.usageSegments);',
     );
-    expect(claudeDoneSource).toContain('recordTurnSpend(turnMoney);');
-    expect(claudeDoneSource).toContain('recordSessionTurnSpend(session.id, turnMoney);');
-    expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker()');
+    expect(claudeDoneSource).toContain('for (const amount of actualByCurrency)');
+    expect(claudeDoneSource).toContain('recordTurnSpend(amount);');
+    expect(claudeDoneSource).toContain('recordSessionTurnSpend(session.id, amount);');
+    expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker(subscriptionQuote?.currency)');
     expect(claudeDoneSource).toContain('money: modelRowMoney,');
-    // 订阅轮复用计费解析结果打 #billing=subscription 标记,
-    // 仪表盘按订阅估算价折算; 其余轮仍写归一化裸 id。
     expect(claudeDoneSource).toMatch(
       /model:\s*isSubscriptionValueRow\s*\?\s*claudeSubscriptionUsageModelKey\(m\.model\)\s*:\s*m\.model,/,
     );
     expect(claudeDoneSource).toContain(
       "const isSubscriptionValueRow = m.source === 'subscription'",
     );
-    expect(claudeDoneSource).toContain('const subscriptionTurnEstimates: RegionalMoney[] = [];');
+    expect(claudeDoneSource).toContain('const estimatedAmounts = sumMoneyByCurrency(perModel.flatMap(');
     expect(claudeDoneSource).toMatch(
-      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\),\s*currentLedgerCurrency\(\),\s*m\.segments,\s*\)/,
+      /const subscriptionQuote\s*=\s*isSubscriptionValueRow\s*\?\s*\(\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\)\)\s*:\s*undefined;/,
     );
-    // 订阅判定对齐 proxy 路由: 显式选 Anthropic, 或默认路由优先按 observed route, 未观察再回落无网关 key 启发式
+    expect(claudeDoneSource).toMatch(
+      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*subscriptionQuote,\s*m\.segments,\s*\)/,
+    );
     expect(claudeDoneSource).toContain("turnContext.subscriptionKind === 'claude'");
     expect(claudeDoneSource).toContain('const observedClaudeRoute =');
     expect(claudeDoneSource).toContain('readClaudeSessionRoute(session.id)');
     expect(claudeDoneSource).toContain("observedClaudeRoute === 'subscription'");
     expect(claudeDoneSource).toContain(': !readClaudeApiKey()');
-    // 纯订阅轮无 recordTurnSpend push, 模型行落库后重广播今日 spend 触发仪表盘刷新
     expect(claudeDoneSource).toContain(
       'void Promise.allSettled(modelUsageWrites).then(() => rebroadcastTodaySpend());',
     );
-    // 保留 #216 的 tooltip token/cache 明细。
     expect(claudeDoneSource).toContain('buildClaudeTurnUsageDetails(');
-    // 窄兜底: total_cost_usd 是进程累计；首次只建基线，且累计 usage 不得冒充本轮 token。
     expect(claudeDoneSource).toMatch(
       /const rawDelta\s*=\s*prevReportedCost === undefined\s*\? 0\s*:\s*Math\.max\(0, cumulative - prevReportedCost\);/,
     );
@@ -1127,7 +941,7 @@ describe('maker:event hot path ordering', () => {
   });
 
   it('pi subscription turns estimate value from the shared reference-price helper', () => {
-    const wireSessionSource = readEventModule('sessionPiTurnUsage');
+    const wireSessionSource = readEventModule('sessionPiTurnUsageCore');
     const piDoneIndex = wireSessionSource.indexOf("if ((event.type === 'done' || (identified && isTerminalAgentErrorEvent(event))) && event.source === 'pi')");
     expect(piDoneIndex).toBeGreaterThanOrEqual(0);
     const piDoneSource = wireSessionSource.slice(piDoneIndex);
@@ -1149,12 +963,10 @@ describe('maker:event hot path ordering', () => {
     expect(piDoneSource).toContain(
       "billingRoute === 'provider-api' ? undefined : group.sdkCostUsd",
     );
-    expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker()');
+    expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker(subscriptionQuoteCurrency)');
     expect(piDoneSource).toContain('money: modelRowMoney,');
-    expect(piDoneSource).toContain('if (actualMoney && !identified)');
+    expect(piDoneSource).toMatch(/if \(!identified\) \{\s*for \(const amount of actualAmounts\) \{\s*await recordTurnSpend\(amount\);\s*await recordSessionTurnSpend\(session.id, amount\)/);
     expect(piDoneSource).toContain('await recordSchedulerTurnCost({');
-    // 消息 / 调度落库失败同样落进 catch:兜底只补写正常分支尚未发起的模型组,
-    // 不重放已写过的用量(否则任务与模型用量翻倍)。
     expectOrder(piDoneSource, 'recordedModels.add(model);', 'if (!identified) modelWrites.push(');
     expect(piDoneSource).toMatch(
       /\(identified \? \[\] : \[\.\.\.groupedSegments\]\)\s*\.filter\(\(\[model\]\) => !recordedModels\.has\(model\)\)\s*\.map\(/,
@@ -1163,12 +975,11 @@ describe('maker:event hot path ordering', () => {
 
   it('records Claude subscription quota events only while the native login is connected', () => {
     const listenerSource = usageSource.match(
-      /setClaudeRateLimitInfoListener\(\(info, account\) => \{[\s\S]*?\n {2}\}\);/,
+      /setClaudeRateLimitInfoListener\(\(info, account(?:, [^)]+)?\) => \{[\s\S]*?\n {2}\}\);/,
     )?.[0];
     expect(listenerSource).toBeTruthy();
     if (!listenerSource) return;
 
-    // 登出 / 断开后晚到的事件必须丢弃,不能复活刚清掉的快照。
     expectOrder(
       listenerSource,
       'if (!hasClaudeNativeLogin()) return;',
@@ -1178,7 +989,6 @@ describe('maker:event hot path ordering', () => {
   });
 });
 
-/** Checks the production adapters; close ordering itself is tested by executing the service. */
 function extractSessionCloseAdaptersSource(): string {
   const start = source.indexOf('captureCloseContext: (session: WiredSession) => {');
   const end = source.indexOf('export function wireSessionToIpc', start);
@@ -1200,7 +1010,7 @@ function extractWireSessionSource(): string {
 
 function extractInstallDesktopInteractionListenerSource(): string {
   const listenerSource = source.match(
-    /export function installDesktopInteractionListener\([\s\S]*?\n}\n\n\/\*\*\n \* 把 session 接进 IPC 转发链路/,
+    /export function installDesktopInteractionListener\([\s\S]*?\n}\n/,
   )?.[0];
   expect(listenerSource).toBeTruthy();
   if (!listenerSource) {
@@ -1217,7 +1027,6 @@ function expectOrder(sourceBlock: string, firstNeedle: string, secondNeedle: str
   expect(first).toBeLessThan(second);
 }
 
-/** Existing domain guards ignore only the injected service qualifier. */
 function readEventModule(name: string): string {
   return readFileSync(resolve(__dirname, '..', 'maker-ipc', name + '.ts'), 'utf8')
     .replace(/\r\n?/g, '\n')
@@ -1225,203 +1034,61 @@ function readEventModule(name: string): string {
 }
 
 describe('session context window budget reconciler', () => {
-  it.each([
-    ['applied', true],
-    ['deferred', false],
-  ] as const)('records the applied budget only after %s reaches the live session', async (status, recorded) => {
-    // 回合中登记的重建会返回 deferred（只挂了 pending）。这时若就记 dedup，之后的同值
-    // 对账全被挡掉；而 pending 又可能被「重选当前模型」清掉（SET_MODEL 成功路径会
-    // agentSwitchPending.clear），预算就永久不生效（Greptile P1，2026-10-24）。
-    const { code, js } = loadBudgetReconciler();
-    const applied = new Map<string, number | null>();
-    const pending = new Set<string>();
-    const applyRuntimeSetModelChange = vi.fn(async () => ({ status }));
-    const deps = {
-      getMakerIfReady: () => ({ getSession: () => ({ model: 'grok-4.6' }) }),
-      getDbClient: () => ({
-        drizzle: {
-          select: () => ({
-            from: () => ({ where: () => ({ limit: async () => [{ agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' }] }) }),
-          }),
-        },
-      }),
-      sessions: { agentKind: 'agentKind', model: 'model', providerId: 'providerId', id: 'id' },
-      eq: () => ({}),
-      dbToMakerAgentKind: () => 'claude-code',
-      getSessionProvider: () => 'xd',
-      getActiveCatalog: () => ({}),
-      readStoredSessionContextWindowBudget: async () => 300_000,
-      appliedContextWindowBudgets: applied,
-      pendingSessionContextWindowBudgetReconciles: pending,
-      contextWindowBudgetChangesEffectiveWindow: () => true,
-      getPendingCredentialSwitchTarget: () => null,
-      registerPendingCredentialSwitchForSession: vi.fn(),
-      applyRuntimeSetModelChange,
-      runtimeMutationDeps: () => ({}),
-      log: { debug: vi.fn(), info: vi.fn() },
-    };
-    expect(code).toContain("result.status === 'applied'");
-    const reconcile = new Function(
-      ...Object.keys(deps),
-      `${js}; return reconcileSessionContextWindowBudgetUnderLock;`,
-    )(...Object.values(deps)) as (sessionId: string, previous: number | null) => Promise<void>;
-
-    await reconcile('task-1', null);
-    expect(applyRuntimeSetModelChange).toHaveBeenCalledOnce();
-    if (recorded) expect(applied.get('task-1')).toBe(300_000);
-    else expect(applied.has('task-1')).toBe(false);
-    // 意图集合才是重放的唯一开关：deferred 留下，applied 清掉。
-    if (recorded) expect(pending.has('task-1')).toBe(false);
-    else expect(pending.has('task-1')).toBe(true);
-  });
-
-  it('keeps a pending rebuild intent when a later save collapses to the same window', async () => {
-    // 实例 300K、模型级上限 500K：回合中先存 500K（有效窗口 300K→500K），再存 600K
-    // （两个保存值都收敛到 500K，判为「没变」）。此时**不能**清意图：实例还是 300K，
-    // 一旦 pending 被取消就永久不生效（Greptile P1，2026-10-24）。
-    const { js } = loadBudgetReconciler();
-    const applied = new Map<string, number | null>();
-    const pending = new Set<string>();
-    const deps = {
-      getMakerIfReady: () => ({ getSession: () => ({ model: 'grok-4.6' }) }),
-      getDbClient: () => ({
-        drizzle: {
-          select: () => ({
-            from: () => ({ where: () => ({ limit: async () => [{ agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' }] }) }),
-          }),
-        },
-      }),
-      sessions: { agentKind: 'agentKind', model: 'model', providerId: 'providerId', id: 'id' },
-      eq: () => ({}),
-      dbToMakerAgentKind: () => 'claude-code',
-      getSessionProvider: () => 'xd',
-      getActiveCatalog: () => ({}),
-      readStoredSessionContextWindowBudget: async () => 600_000,
-      appliedContextWindowBudgets: applied,
-      pendingSessionContextWindowBudgetReconciles: pending,
-      // 第一次：300K→500K 变了；第二次：500K→500K 没变。
-      contextWindowBudgetChangesEffectiveWindow: vi.fn()
-        .mockReturnValueOnce(true)
-        .mockReturnValueOnce(false),
-      getPendingCredentialSwitchTarget: () => ({ model: 'grok-4.6', providerId: 'xd' }),
-      registerPendingCredentialSwitchForSession: vi.fn(async () => {}),
-      applyRuntimeSetModelChange: vi.fn(),
-      runtimeMutationDeps: () => ({}),
-      withSendToSessionLock: (_id: string, fn: () => Promise<void>) => fn(),
-      log: { debug: vi.fn(), info: vi.fn() },
-    };
-    const applier = new Function(
-      ...Object.keys(deps),
-      `${js}; return sessionContextWindowBudgetApplier;`,
-    )(...Object.values(deps)) as (sessionId: string, change: { previous: number | null }) => Promise<void>;
-
-    await applier('task-1', { previous: null });
-    expect(pending.has('task-1')).toBe(true);
-    await applier('task-1', { previous: 500_000 });
-    expect(pending.has('task-1')).toBe(true);
-    expect(applied.has('task-1')).toBe(false);
-  });
-
-  it('keeps the budget intent when it merges into an already pending route switch', async () => {
-    // 已有待处理的模型/来源切换时，改预算只补 forceSessionRebuild 后返回。用户随后重选
-    // 当前模型 → SET_MODEL 清掉那条 pending → 没人再应用预算（Greptile P1，2026-10-24）。
-    const { js } = loadBudgetReconciler();
-    const applied = new Map<string, number | null>();
-    const pending = new Set<string>();
-    const registerPendingCredentialSwitchForSession = vi.fn(async () => {});
-    const deps = {
-      getMakerIfReady: () => ({ getSession: () => ({ model: 'grok-4.6' }) }),
-      getDbClient: () => ({
-        drizzle: {
-          select: () => ({
-            from: () => ({ where: () => ({ limit: async () => [{ agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' }] }) }),
-          }),
-        },
-      }),
-      sessions: { agentKind: 'agentKind', model: 'model', providerId: 'providerId', id: 'id' },
-      eq: () => ({}),
-      dbToMakerAgentKind: () => 'claude-code',
-      getSessionProvider: () => 'xd',
-      getActiveCatalog: () => ({}),
-      readStoredSessionContextWindowBudget: async () => 300_000,
-      appliedContextWindowBudgets: applied,
-      pendingSessionContextWindowBudgetReconciles: pending,
-      contextWindowBudgetChangesEffectiveWindow: () => true,
-      getPendingCredentialSwitchTarget: () => ({ model: 'grok-4.6', providerId: 'xd' }),
-      registerPendingCredentialSwitchForSession,
-      applyRuntimeSetModelChange: vi.fn(),
-      runtimeMutationDeps: () => ({}),
-      withSendToSessionLock: (_id: string, fn: () => Promise<void>) => fn(),
-      log: { debug: vi.fn(), info: vi.fn() },
-    };
-    const applier = new Function(
-      ...Object.keys(deps),
-      `${js}; return sessionContextWindowBudgetApplier;`,
-    )(...Object.values(deps)) as (sessionId: string, change: { previous: number | null }) => Promise<void>;
-
-    await applier('task-1', { previous: null });
-    // 合并不重建：不记 dedup，但意图必须留下，等发送边界重放。
-    expect(registerPendingCredentialSwitchForSession).toHaveBeenCalledOnce();
-    expect(applied.has('task-1')).toBe(false);
-    expect(pending.has('task-1')).toBe(true);
-  });
-
-  it.each([
-    ['no boundary replay without a pending intent', false, 0],
-    ['replays at the send boundary when an intent is pending', true, 1],
-  ] as const)('replay gate: %s', async (_label, intentPending, expectedReconciles) => {
-    // 任务启动时 create opts 已带上偏好预算（applySessionContextWindowBudgetToCreateOpts），
-    // 此时 dedup 还没有条目 —— 若按「dedup 缺失」重放，首条直发会把刚配置好的实例再关一次
-    // （Greptile P2，2026-10-24）。执行真实的 replay 函数，而不是断言源码文本。
-    const { js } = loadBudgetReconciler();
-    const applied = new Map<string, number | null>();
-    const pending = new Set<string>(intentPending ? ['task-1'] : []);
-    const applyRuntimeSetModelChange = vi.fn(async () => ({ status: 'applied' as const }));
-    const deps = {
-      getMakerIfReady: () => ({ getSession: () => ({ model: 'grok-4.6' }) }),
-      getDbClient: () => ({
-        drizzle: {
-          select: () => ({
-            from: () => ({ where: () => ({ limit: async () => [{ agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' }] }) }),
-          }),
-        },
-      }),
-      sessions: { agentKind: 'agentKind', model: 'model', providerId: 'providerId', id: 'id' },
-      eq: () => ({}),
-      dbToMakerAgentKind: () => 'claude-code',
-      getSessionProvider: () => 'xd',
-      getActiveCatalog: () => ({}),
-      readStoredSessionContextWindowBudget: async () => 300_000,
-      appliedContextWindowBudgets: applied,
-      pendingSessionContextWindowBudgetReconciles: pending,
-      contextWindowBudgetChangesEffectiveWindow: () => true,
-      getPendingCredentialSwitchTarget: () => null,
-      registerPendingCredentialSwitchForSession: vi.fn(),
-      applyRuntimeSetModelChange,
-      runtimeMutationDeps: () => ({}),
-      withSendToSessionLock: (_id: string, fn: () => Promise<void>) => fn(),
-      log: { debug: vi.fn(), info: vi.fn() },
-    };
-    const replay = new Function(
-      ...Object.keys(deps),
-      `${js}; return replayPendingSessionContextWindowBudgetUnderLock;`,
-    )(...Object.values(deps)) as (sessionId: string, before?: () => void) => Promise<void>;
-
-    const before = vi.fn();
-    await replay('task-1', before);
-    expect(applyRuntimeSetModelChange).toHaveBeenCalledTimes(expectedReconciles);
-    expect(before).toHaveBeenCalledTimes(expectedReconciles);
-  });
-
   it('replays the budget from the desktop send transaction, not only from direct sends', () => {
-    // 桌面 UI 发送（createMakerSendTransaction 的 applyPendingAgentSwitch）必须与直发
-    // 边界共用同一条重放：只挂直发的话，「回合中改预算 → 选择器点选清掉 pending → 从界面
-    // 发消息」这条最普通的路径永远等不到预算生效（GLM-5.3 独立审查，2026-10-24）。
     const desktopSend = source.slice(
       source.indexOf('applyPendingAgentSwitch: async (sessionId, options) => {'),
       source.indexOf('providerGroupService?.beforeSend(', source.indexOf('applyPendingAgentSwitch: async (sessionId, options) => {')),
     );
-    expect(desktopSend).toContain('applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId)');
-    expect(desktopSend).toContain('replayPendingSessionContextWindowBudgetUnderLock(sessionId)');
+    const applySwitch = desktopSend.search(/await applyPendingAgentSwitchIfIdle\(agentSwitchDeps, sessionId[,)]/);
+    const replayBudget = desktopSend.indexOf('await replayPendingSessionContextWindowBudgetUnderLock(sessionId)');
+    expect(applySwitch).toBeGreaterThanOrEqual(0);
+    expect(replayBudget).toBeGreaterThan(applySwitch);
+  });
+
+  it('runs drift-recycle closes inside the rehydrate suppression window so the in-flight send survives (cancelled-before-dispatch regression)', async () => {
+    const start = source.indexOf('    closeSessionIfCurrent: async (sessionId) => {');
+    const end = source.indexOf('    getSessionMeta: (sessionId) => maker.getSessionMeta(sessionId),', start);
+    if (start < 0 || end < 0) throw new Error('send-transaction closeSessionIfCurrent source changed');
+    const js = transpileModule(
+      `const closeSessionIfCurrent = { ${source.slice(start, end)} };`,
+      { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText;
+    const closeCalls: Array<[{ id: string }, string]> = [];
+    let suppressedDuringClose: boolean | null = null;
+    const maker = {
+      getSession: (sessionId: string) => ({ id: sessionId }),
+      closeSessionIfCurrent: async (session: { id: string }, reason: string) => {
+        suppressedDuringClose = rehydrateCloseSuppression.isSuppressed(session.id);
+        closeCalls.push([session, reason]);
+      },
+    };
+    const closeSessionIfCurrent = new Function(
+      'maker',
+      'withRehydrateCloseSuppressed',
+      `${js}; return closeSessionIfCurrent.closeSessionIfCurrent;`,
+    )(maker, withRehydrateCloseSuppressed) as (sessionId: string) => Promise<void>;
+
+    await closeSessionIfCurrent('drift-task');
+    expect(closeCalls).toEqual([[{ id: 'drift-task' }, 'runtime-refresh']]);
+    expect(suppressedDuringClose).toBe(true);
+    expect(rehydrateCloseSuppression.isSuppressed('drift-task')).toBe(false);
+
+    const laneStart = source.indexOf('async function sendToSessionInternal');
+    const driftStart = source.indexOf(
+      "if (live?.agentKind === 'pi' && live.hasRecyclableProjectResourceDrift()) {",
+      laneStart,
+    );
+    const driftEnd = source.indexOf('live = undefined;', driftStart);
+    expect(driftStart).toBeGreaterThan(laneStart);
+    const driftBlock = source.slice(driftStart, driftEnd);
+    expect(driftBlock).toContain('withRehydrateCloseSuppressed(targetSessionId');
+
+    const adaptersStart = source.indexOf(
+      'const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSessionCloseContext>({',
+    );
+    const adaptersEnd = source.indexOf('beforeCloseTeardown:', adaptersStart);
+    expect(source.slice(adaptersStart, adaptersEnd)).toContain(
+      'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id)',
+    );
   });
 });

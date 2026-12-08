@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Check,
   CircleDollarSign,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Copy,
   CreditCard,
   ExternalLink,
+  Gift,
   Mail,
   PackageOpen,
   RefreshCcw,
@@ -16,6 +18,7 @@ import {
 import { Trans, useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -42,8 +45,11 @@ import {
   type BillingPaymentOrder,
   type BillingPaymentHistory,
   type BillingPaymentHistoryRecord,
+  type BillingRefundRequest,
   type BillingPendingPlanChange,
+  type BillingPurchasedGiftCard,
   type BillingSubscription,
+  type BillingTaxInvoice,
 } from '../../../shared/billing';
 import type {
   ModelAccessBalance,
@@ -62,15 +68,27 @@ import {
   type SupportedPurchaseOption,
 } from './purchaseSupport';
 import { BillingCheckoutDialog } from './BillingCheckoutDialog';
+import { GiftCardPurchaseDialog } from './GiftCardPurchaseDialog';
+import { GiftCardEmailDialog } from './GiftCardEmailDialog';
+import { GiftCardPurchasedDialog } from './GiftCardPurchasedDialog';
+import { GiftCardRedeemDialog } from './GiftCardRedeemDialog';
+import { isActiveRefundRequest, RefundRequestDialog } from './RefundRequestDialog';
+import { isActiveTaxInvoice, TaxInvoiceDialog } from './TaxInvoiceDialog';
+import { giftCardOffersOf } from './giftCardPurchase';
+import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
+import { usePurchasedGiftCards } from './usePurchasedGiftCards';
+import { takePendingGiftCardCode } from './giftCardIntent';
 import { BILLING_CURRENCY, formatBillingAmount as formatMoney } from './money';
 import {
   PlanChangeStatusDialog,
   PlanChangeTargetDialog,
   type PlanChangeCandidate,
 } from './PlanChangeDialog';
-import { useBillingCheckout } from './useBillingCheckout';
+import { isGiftCardCheckout, useBillingCheckout } from './useBillingCheckout';
+import { useBillingRequestEmail } from './useBillingRequestEmail';
 import { usePlanChange, type PlanChangeSettledKind } from './usePlanChange';
 import { SETTINGS_SECTION_TITLE_CLASS, SettingsPageHeader } from '@/components/ui/settings-rows';
+import appI18n from 'i18next';
 
 type CatalogOfferEntry = {
   product: BillingCatalogProduct;
@@ -97,23 +115,45 @@ type CurrentPlanFacts = {
   resumable: boolean;
 };
 
-// 未完成首购只属于当前 checkout 会话，不能展示为当前套餐或阻断重新购买。
 const SUBSCRIPTION_CANCELLABLE_STATUSES = BILLING_SUBSCRIPTION_PURCHASE_BLOCKING_STATUSES;
 
 const PLAN_CHANGE_ENTRY_STATUSES: BillingSubscription['status'][] = ['ACTIVE'];
 const INVOICE_REQUIRED_FIELDS = ['invoiceTitle', 'contact', 'phone', 'email'] as const;
 const GMAIL_COMPOSE_URL = 'https://mail.google.com/mail/?view=cm&fs=1';
 
-/**
- * 沿用现有每页10笔的密度；服务端统一查询成功充值和每笔已付订阅账单。
- */
 const ORDER_HISTORY_LIMIT = 10;
+const PROMOTIONAL_GRANTS_PAGE_SIZE = 10;
 
-/** 订单号展示保留首尾用于对单，中段固定脱敏；复制仍使用服务端返回的完整原值。 */
 function maskedOrderId(orderId: string): string {
   if (orderId.length <= 2) return '*'.repeat(orderId.length);
   const visibleEdgeLength = Math.min(8, Math.floor((orderId.length - 1) / 2));
   return `${orderId.slice(0, visibleEdgeLength)}****${orderId.slice(-visibleEdgeLength)}`;
+}
+
+function isCurrentTaxInvoice(
+  candidate: BillingTaxInvoice | null | undefined,
+  current: BillingTaxInvoice | null | undefined,
+): candidate is BillingTaxInvoice {
+  return Boolean(candidate && (!current || candidate.updatedAt >= current.updatedAt));
+}
+
+function mergeTaxInvoice(order: BillingPaymentHistoryRecord, candidate?: BillingTaxInvoice | null) {
+  return isCurrentTaxInvoice(candidate, order.taxInvoice) && candidate !== order.taxInvoice
+    ? { ...order, taxInvoice: candidate }
+    : order;
+}
+
+function latestRefundRequest(
+  previous: BillingRefundRequest | null | undefined,
+  incoming: BillingRefundRequest | null | undefined,
+) {
+  if (!previous) return incoming;
+  if (!incoming) return previous;
+  if (incoming.createdAt !== previous.createdAt) {
+    return incoming.createdAt > previous.createdAt ? incoming : previous;
+  }
+  if (incoming.id !== previous.id) return incoming.id > previous.id ? incoming : previous;
+  return incoming.updatedAt >= previous.updatedAt ? incoming : previous;
 }
 
 function decimalParts(value: string): { value: bigint; scale: number } | null {
@@ -248,7 +288,7 @@ function catalogOfferUnavailableReason(
 function currencyFractionDigits(currency: string): number {
   try {
     return (
-      new Intl.NumberFormat(undefined, {
+      new Intl.NumberFormat(appI18n.language, {
         style: 'currency',
         currency: currency.toUpperCase(),
       }).resolvedOptions().maximumFractionDigits ?? 2
@@ -265,18 +305,29 @@ function balanceIssue(error: unknown): Exclude<BalanceIssue, null> {
   return 'UNAVAILABLE';
 }
 
-/**
- * Kept as a compatibility export for focused tests and old imports.
- * The actual product entry now lives in Settings.
- */
+export const PURCHASED_CARDS_RETRY_DELAYS_MS = [0, 2_000, 4_000, 8_000, 16_000] as const;
+
 export function BillingPage() {
-  const { dataOwnerId } = useAuth();
+  const { dataOwnerId, user } = useAuth();
   return (
-    <BillingSettingsSection key={`billing:${dataOwnerId ?? 'none'}`} accountId={dataOwnerId} />
+    <BillingSettingsSection
+      key={`billing:${dataOwnerId ?? 'none'}`}
+      accountId={dataOwnerId}
+      accountName={user?.name ?? null}
+      accountEmail={user?.email ?? null}
+    />
   );
 }
 
-export function BillingSettingsSection({ accountId }: { accountId: string | null }) {
+export function BillingSettingsSection({
+  accountId,
+  accountName = null,
+  accountEmail = null,
+}: {
+  accountId: string | null;
+  accountName?: string | null;
+  accountEmail?: string | null;
+}) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
@@ -294,18 +345,43 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
   const [usageDetailsUnavailable, setUsageDetailsUnavailable] = useState(false);
   const [loadingBalance, setLoadingBalance] = useState(true);
   const [balanceError, setBalanceError] = useState<BalanceIssue>(null);
-  // 订单记录按账号天然隔离:BillingPage 用 `billing:<dataOwnerId>` 做 key,换账号会整段
-  // 重挂,这份 state 连同缓存一起重建,不会把上一个账号的订单渲染给新账号。
   const [orderHistory, setOrderHistory] = useState<BillingPaymentHistory & {
     cursor?: string;
     previousCursors: (string | undefined)[];
   }>({ records: [], nextCursor: null, previousCursors: [] });
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
-  const ordersGenerationRef = useRef(0);
-  const ordersRequestRef = useRef<{ cursor?: string; previousCursors: (string | undefined)[] }>({ previousCursors: [] });
+  const ordersRequestRef = useRef<{
+    cursor?: string;
+    previousCursors: (string | undefined)[];
+    invoiceChanges?: Map<string, BillingTaxInvoice>;
+  }>({ previousCursors: [] });
   const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
   const [topupDialogOpen, setTopupDialogOpen] = useState(false);
+  const [giftCardDialog, setGiftCardDialog] = useState<{ open: boolean; code: string | null }>({
+    open: false,
+    code: null,
+  });
+  const [giftCardPurchaseOpen, setGiftCardPurchaseOpen] = useState(false);
+  const [purchasedDialog, setPurchasedDialog] = useState<{
+    open: boolean;
+    orderId: string | null;
+    cards: BillingPurchasedGiftCard[] | null;
+  }>({ open: false, orderId: null, cards: null });
+  const giftCards = usePurchasedGiftCards();
+  const giftCardsSectionRef = useRef<HTMLDivElement>(null);
+  const [emailCardId, setEmailCardId] = useState<string | null>(null);
+  const openGiftCardEmail = giftCards.state.emailSupported
+    ? (card: BillingPurchasedGiftCard) => setEmailCardId(card.cardId)
+    : undefined;
+  const latestGiftCard = (card: BillingPurchasedGiftCard) =>
+    giftCards.state.cards.find((item) => item.cardId === card.cardId) ?? card;
+  const emailCard =
+    emailCardId === null
+      ? null
+      : (giftCards.state.cards.find((card) => card.cardId === emailCardId) ??
+        purchasedDialog.cards?.find((card) => card.cardId === emailCardId) ??
+        null);
   const [planChangeTargetOpen, setPlanChangeTargetOpen] = useState(false);
   const [selectedProductCode, setSelectedProductCode] = useState<string | null>(null);
   const [selectedOfferCode, setSelectedOfferCode] = useState<string | null>(null);
@@ -317,9 +393,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
   const resumeSubscriptionLockRef = useRef(false);
   const subscriptionPortalLockRef = useRef(false);
   const subscriptionPortalRefreshPendingRef = useRef(false);
-  // 取消订阅的 DELETE 不带 subscriptionId,服务端按「请求时已认证的账号」执行。
-  // ConfirmDialogProvider 挂在 AuthProvider 之外(见 App.tsx),弹窗会活过本 section
-  // 因 dataOwnerId 变化而发生的卸载,所以必须记住确认时的账号与挂载态。
   const accountIdRef = useRef(accountId);
   const sectionMountedRef = useRef(true);
 
@@ -345,15 +418,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     resetSelection();
   }, [resetSelection]);
 
-  /**
-   * 深链 `?tab=billing&intent=topup|subscribe|plan-change` —— 供应商设置页账户资产
-   * 模块的入口。弹窗依赖本 section 的目录 / 订阅 / checkout 状态，跨 feature 只投递
-   * 意图。消费即从 URL 摘除（replace，防返回/刷新重复弹窗），与 ProvidersSection 的
-   * `?connect` 同款契约。
-   *
-   * topup 立即打开：充值弹窗自己会等目录。subscribe / plan-change 等目录和订阅都回来
-   * 再开，避免先弹出可购买再变成 blocked，或 plan-change 入口还没算出来就空弹。
-   */
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
     if (searchParams.get('intent') !== 'topup') return;
@@ -363,6 +427,14 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     resetSelection();
     setTopupDialogOpen(true);
   }, [resetSelection, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (searchParams.get('intent') !== 'redeem-gift-card') return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('intent');
+    setSearchParams(next, { replace: true });
+    setGiftCardDialog({ open: true, code: takePendingGiftCardCode() });
+  }, [searchParams, setSearchParams]);
 
   const loadBalance = useCallback(async () => {
     setLoadingBalance(true);
@@ -387,22 +459,38 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
   }, []);
 
   const loadOrders = useCallback(async (cursor?: string, previousCursors: (string | undefined)[] = []) => {
-    const generation = ++ordersGenerationRef.current;
-    ordersRequestRef.current = { cursor, previousCursors };
+    const invoiceChanges = new Map<string, BillingTaxInvoice>();
+    const request = { cursor, previousCursors, invoiceChanges };
+    ordersRequestRef.current = request;
     setLoadingOrders(true);
     setOrdersError(false);
     try {
       const list = await billingApi.listPaymentHistory(ORDER_HISTORY_LIMIT, cursor);
-      if (generation !== ordersGenerationRef.current) return;
-      setOrderHistory({ ...list, cursor, previousCursors });
+      if (ordersRequestRef.current !== request) return;
+      setOrderHistory((current) => ({
+        ...list,
+        records: list.records.map((order) => {
+          const displayed = current.records.find(({ recordId }) => recordId === order.recordId);
+          return mergeTaxInvoice(mergeTaxInvoice({
+            ...order,
+            refundRequest: latestRefundRequest(displayed?.refundRequest, order.refundRequest),
+          }, displayed?.taxInvoice), invoiceChanges.get(order.recordId));
+        }),
+        ...(invoiceChanges.size > 0 && { taxInvoiceSupported: true }),
+        cursor,
+        previousCursors,
+      }));
     } catch {
-      if (generation === ordersGenerationRef.current) setOrdersError(true);
+      if (ordersRequestRef.current === request) setOrdersError(true);
     } finally {
-      if (generation === ordersGenerationRef.current) setLoadingOrders(false);
+      if (ordersRequestRef.current === request) {
+        ordersRequestRef.current = { cursor, previousCursors };
+        setLoadingOrders(false);
+      }
     }
   }, []);
 
-  useEffect(() => () => { ordersGenerationRef.current += 1; }, []);
+  useEffect(() => () => { ordersRequestRef.current = { previousCursors: [] }; }, []);
 
   const loadSubscription = useCallback(async (fallback: BillingSubscription | null = null) => {
     setLoadingSubscription(true);
@@ -440,14 +528,12 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
         .finally(() => setLoadingCatalog(false)),
       loadSubscription(),
       loadBalance(),
-      // 进入页面和手动刷新都回到最新一页，自动续费的账单也从同一服务端历史读取。
       loadOrders(),
+      giftCards.reload(),
     ]);
-  }, [loadBalance, loadOrders, loadSubscription]);
+  }, [giftCards.reload, loadBalance, loadOrders, loadSubscription]);
 
   const refreshXdModelsAfterEntitlementChange = useCallback(async () => {
-    // 订阅权益会改变 Model Access 按当前用户返回的模型集合。这里必须走 XD 的
-    // 主进程真源刷新，不能只重载 Billing state 后继续使用 active-catalog 的旧快照。
     await window.electronAPI.maker.refreshBuiltinProviderModels('xd');
   }, []);
 
@@ -459,10 +545,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     const refreshAfterPortal = () => {
       if (!subscriptionPortalRefreshPendingRef.current) return;
       subscriptionPortalRefreshPendingRef.current = false;
-      // Stripe Portal can upgrade, downgrade, cancel, or resume a subscription. Billing
-      // state and the XD catalog are separate snapshots, so returning to Cindy must refresh
-      // both explicitly; the app-wide focus refresh is throttled and cannot provide this
-      // entitlement boundary.
       void Promise.allSettled([loadBillingState(), refreshXdModelsAfterEntitlementChange()]);
     };
     const onVisible = () => {
@@ -483,15 +565,41 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
       setCurrentSubscription(null);
       void loadSubscription();
     }
-    // 关闭支付弹窗后重读服务端确认的成功历史；未付款记录不进入此列表。
     void loadOrders();
   }, [checkout, loadOrders, loadSubscription]);
+
+  const purchasedWaitRef = useRef(0);
+  useEffect(() => {
+    if (!purchasedDialog.open) purchasedWaitRef.current += 1;
+  }, [purchasedDialog.open]);
+  const waitForOrderCards = useCallback(
+    async (orderId: string | null) => {
+      const token = ++purchasedWaitRef.current;
+      const live = () => sectionMountedRef.current && purchasedWaitRef.current === token;
+      for (const delay of PURCHASED_CARDS_RETRY_DELAYS_MS) {
+        if (delay > 0) await new Promise((resolve) => window.setTimeout(resolve, delay));
+        if (!live()) return;
+        const cards = await giftCards.reload();
+        if (!live()) return;
+        const mine = (cards ?? []).filter((card) => card.orderId === orderId);
+        if (mine.length > 0 || orderId === null) {
+          setPurchasedDialog((current) =>
+            current.open && current.orderId === orderId ? { ...current, cards: mine } : current,
+          );
+          return;
+        }
+      }
+      setPurchasedDialog((current) =>
+        current.open && current.orderId === orderId ? { ...current, cards: [] } : current,
+      );
+    },
+    [giftCards.reload],
+  );
 
   useEffect(() => {
     const previousPhase = previousCheckoutPhaseRef.current;
     previousCheckoutPhaseRef.current = checkout.state.phase;
     if (previousPhase === checkout.state.phase) return;
-    // 支付阶段落位时重新读取已确认历史；当前支付结果仍由原支付弹窗承接。
     if (
       checkout.state.phase === 'AWAITING_PAYMENT' ||
       checkout.state.phase === 'COMPLETED' ||
@@ -502,9 +610,14 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
       void loadOrders();
     }
     if (previousPhase !== 'COMPLETED' && checkout.state.phase === 'COMPLETED') {
+      if (isGiftCardCheckout(checkout.state)) {
+        const orderId = checkout.state.order?.orderId ?? null;
+        checkout.close();
+        setPurchasedDialog({ open: true, orderId, cards: null });
+        void waitForOrderCards(orderId);
+        return;
+      }
       void loadBalance();
-      // 服务端的 paid tier 同时认有效订阅和未全额退款的成功充值订单；两类支付
-      // 完成都必须重拉 `/models`，由服务端重算 tier 并收敛 AIGateway access group。
       if (checkout.state.kind === 'TOPUP' || checkout.state.kind === 'SUBSCRIPTION') {
         void refreshXdModelsAfterEntitlementChange().catch(() => undefined);
       }
@@ -513,6 +626,8 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
       }
     }
   }, [
+    checkout.close,
+    checkout.state,
     checkout.state.kind,
     checkout.state.phase,
     checkout.state.subscription,
@@ -520,12 +635,11 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     loadOrders,
     loadSubscription,
     refreshXdModelsAfterEntitlementChange,
+    waitForOrderCards,
   ]);
 
   const handlePlanChangeSettled = useCallback(
     (kind: PlanChangeSettledKind) => {
-      // APPLIED is the only settle that moves credits; one full reload covers
-      // subscription, catalog, and balance without a second balance call.
       if (kind === 'APPLIED') {
         void loadBillingState();
         void refreshXdModelsAfterEntitlementChange().catch(() => undefined);
@@ -559,6 +673,17 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
   const topupOffers = useMemo(
     () => offers.filter(({ product }) => product.kind === 'CREDIT_TOPUP'),
     [offers],
+  );
+  const giftCardOffers = useMemo(() => giftCardOffersOf(catalog), [catalog]);
+
+  const redeemPurchasedGiftCard = useCallback(
+    async (card: BillingPurchasedGiftCard) => {
+      const result = await giftCards.reveal(card);
+      if (!result) return;
+      setPurchasedDialog((current) => ({ ...current, open: false }));
+      setGiftCardDialog({ open: true, code: result.code });
+    },
+    [giftCards],
   );
 
   const subscriptionPurchaseBlocked =
@@ -797,8 +922,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
         cancelText: t('commonUi.confirmDialog.cancel'),
       });
       if (!confirmed) return;
-      // 确认期间账号被换掉(或本 section 已卸载)就放弃:再发请求会取消到另一个账号
-      // 的订阅状态。
       if (!sectionMountedRef.current || accountIdRef.current !== confirmingAccountId) return;
 
       setCancelingSubscription(true);
@@ -846,7 +969,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
         cancelText: t('commonUi.confirmDialog.cancel'),
       });
       if (!confirmed) return;
-      // 确认期间账号被换掉(或本 section 已卸载)就放弃:恢复会作用到另一个账号的订阅。
       if (!sectionMountedRef.current || accountIdRef.current !== confirmingAccountId) return;
 
       setResumingSubscription(true);
@@ -858,7 +980,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
       } catch (error) {
         const ipcError = extractIpcError(error);
         if (ipcError?.code === 'RESUME_NOT_AVAILABLE') {
-          // 服务端已否定当前投影，立即重拉，避免继续展示过期的恢复入口。
           void loadSubscription();
         }
         toast.error(
@@ -874,10 +995,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     }
   }, [confirm, currentSubscription, loadSubscription, t]);
 
-  // The server quote remains authoritative for business reachability. Until
-  // that contract supports cross-interval/provider changes, keep those two
-  // client-side compatibility gates so the dialog cannot offer known-invalid
-  // targets.
   const planChangeCandidates = useMemo<PlanChangeCandidate[]>(() => {
     if (!showPlanChangeEntry || !currentPlan || !currentProvider) return [];
     return subscriptionOffers
@@ -951,9 +1068,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     const intent = searchParams.get('intent');
     if (intent !== 'subscribe' && intent !== 'plan-change') return;
     if (loadingCatalog || loadingSubscription) return;
-    // 目录或订阅请求失败时 loading 也会结束。此时还不知道能不能打开对应弹窗，
-    // 不能把 intent 摘掉 —— 用户点刷新成功后才能重放。加载成功但没有改档入口
-    // 才消费 plan-change（落地计费页，重放也不会弹出）。
     if (catalogError || subscriptionError) return;
     const next = new URLSearchParams(searchParams);
     next.delete('intent');
@@ -987,7 +1101,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     }
     if (!isCatalogOfferPurchasable(entry)) return;
     setSelectedOfferCode(offerCode);
-    // 只有一种支付方式时默认选中,免去一次多余点击。
     setSelectedPurchaseOptionId(
       entry.purchaseOptions.length === 1 ? entry.purchaseOptions[0].id : null,
     );
@@ -1022,7 +1135,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
   };
 
   const openPlanChange = () => {
-    // 已排期变更可替换；付款处理中仍由服务端保留原单并复核。
     setPlanChangeTargetOpen(true);
   };
 
@@ -1052,8 +1164,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
   const closePlanChangeStatus = () => {
     const phase = planChange.state.phase;
     planChange.close();
-    // Leaving an open change mid-flow: re-sync the pending projection so the
-    // banner reflects what is still open on the server.
     if (phase === 'QUOTE_READY' || phase === 'PENDING_PROVIDER' || phase === 'AWAITING_PAYMENT')
       void loadSubscription();
   };
@@ -1068,7 +1178,6 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
     try {
       opened = (await window.electronAPI.openExternal(`mailto:${BILLING_FEEDBACK_EMAIL}`)).success;
     } catch {
-      // IPC rejection and a missing mail application use the same visible error below.
     }
     if (!opened) {
       toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_FEEDBACK_EMAIL }));
@@ -1145,12 +1254,51 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
               issue={balanceError}
               loading={loadingBalance}
               onPurchase={() => openPurchaseDialog('CREDIT_TOPUP')}
+              onRedeemGiftCard={() => setGiftCardDialog({ open: true, code: null })}
+              onBuyGiftCard={
+                giftCardOffers.length > 0 ? () => setGiftCardPurchaseOpen(true) : undefined
+              }
             />
           </BillingGroup>
+
+          {(giftCards.state.cards.length > 0 || giftCards.state.error) && (
+            <div ref={giftCardsSectionRef}>
+              <BillingGroup
+                titleId="billing-gift-cards-title"
+                title={t('billing.giftCardPurchase.list.title')}
+                description={t('billing.giftCardPurchase.list.description')}
+                badge={
+                  giftCards.state.nextCursor === null ? (
+                    <Badge size="xs">
+                      {t('billing.giftCardPurchase.list.count', { count: giftCards.state.cards.length })}
+                    </Badge>
+                  ) : undefined
+                }
+              >
+                <PurchasedGiftCardsCard
+                  giftCards={giftCards}
+                  onRedeemSelf={(card) => void redeemPurchasedGiftCard(card)}
+                  onSendEmail={openGiftCardEmail}
+                />
+              </BillingGroup>
+            </div>
+          )}
 
           {(creditUsage || balance) && (
             <BillingGroup
               title={t('billing.usage.title')}
+              action={
+                <Button
+                  variant="secondary"
+                  tone="quiet"
+                  size="xs"
+                  compact
+                  onClick={() => setSearchParams(new URLSearchParams({ tab: 'usage' }))}
+                >
+                  {t('billing.usage.viewUsage')}
+                  <ChevronRight size={12} aria-hidden="true" />
+                </Button>
+              }
               description={
                 usageDetailsUnavailable ? t('billing.usage.detailsUnavailable') : undefined
               }
@@ -1165,45 +1313,46 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
             </BillingGroup>
           )}
 
-          {creditUsage && (
-            <BillingGroup
-              title={t('billing.usage.promotionalDetails.title')}
-              badge={
-                <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
-                  {t('billing.usage.promotionalDetails.count', {
-                    count: creditUsage.promotionalGrants.length,
-                  })}
-                </span>
-              }
-            >
-              <PromotionalGrantsCard usage={creditUsage} />
-            </BillingGroup>
-          )}
+          {creditUsage && <PromotionalGrantsCard usage={creditUsage} />}
 
-          {(orderHistory.records.length > 0 || ordersError) && <BillingGroup
-            title={t('billing.orders.title')}
-            description={t('billing.orders.description')}
-            badge={
-              <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
-                {t('billing.orders.count', { count: orderHistory.records.length })}
-              </span>
-            }
-          >
-            <OrderHistoryCard
-              orders={orderHistory.records}
-              hasMore={orderHistory.nextCursor !== null}
-              page={orderHistory.previousCursors.length + 1}
-              loading={loadingOrders}
-              error={ordersError}
-              onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
-              onNext={() => {
-                if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
-              }}
-              onPrevious={orderHistory.previousCursors.length > 0 ? () => {
-                void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
-              } : undefined}
-            />
-          </BillingGroup>}
+          <OrderHistoryCard
+            showHeading
+            orders={orderHistory.records}
+            taxInvoiceSupported={Boolean(orderHistory.taxInvoiceSupported)}
+            defaultInvoiceEmail={accountEmail ?? ''}
+            hasMore={orderHistory.nextCursor !== null}
+            page={orderHistory.previousCursors.length + 1}
+            loading={loadingOrders}
+            error={ordersError}
+            onTaxInvoiceChange={(recordId, invoice) => {
+              const pendingChanges = ordersRequestRef.current.invoiceChanges;
+              if (pendingChanges && isCurrentTaxInvoice(invoice, pendingChanges.get(recordId))) {
+                pendingChanges.set(recordId, invoice);
+              }
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((item) =>
+                  item.recordId === recordId ? mergeTaxInvoice(item, invoice) : item,
+                ),
+              }));
+            }}
+            onRefundRequestChange={(recordId, request) => {
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((order) => order.recordId === recordId
+                  ? { ...order, refundRequest: latestRefundRequest(order.refundRequest, request) }
+                  : order),
+              }));
+            }}
+            onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
+            onRefresh={() => void loadOrders(orderHistory.cursor, orderHistory.previousCursors)}
+            onNext={() => {
+              if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
+            }}
+            onPrevious={orderHistory.previousCursors.length > 0 ? () => {
+              void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
+            } : undefined}
+          />
         </div>
 
         <p className="mt-6 text-12 leading-5 text-[var(--text-secondary)]">
@@ -1275,6 +1424,60 @@ export function BillingSettingsSection({ accountId }: { accountId: string | null
         onSelectPurchaseOption={setSelectedPurchaseOptionId}
         onCustomAmountChange={setCustomAmount}
         onSubmit={submit}
+      />
+
+      <GiftCardRedeemDialog
+        open={giftCardDialog.open}
+        initialCode={giftCardDialog.code}
+        onClose={() => setGiftCardDialog({ open: false, code: null })}
+        onCodeUnusable={(code) => {
+          giftCards.forgetCode(code);
+          void giftCards.reload();
+        }}
+        onRedeemed={(code) => {
+          void loadBalance();
+          giftCards.forgetCode(code);
+          void giftCards.reload();
+          void refreshXdModelsAfterEntitlementChange().catch(() => undefined);
+        }}
+      />
+
+      <GiftCardPurchaseDialog
+        open={giftCardPurchaseOpen}
+        offers={giftCardOffers}
+        accountName={accountName}
+        onClose={() => setGiftCardPurchaseOpen(false)}
+        onSubmit={(request, unitAmount) => {
+          setGiftCardPurchaseOpen(false);
+          void checkout.startGiftCard(request, unitAmount);
+        }}
+      />
+
+      <GiftCardPurchasedDialog
+        open={purchasedDialog.open}
+        cards={purchasedDialog.cards?.map(latestGiftCard) ?? null}
+        giftCards={giftCards}
+        onRedeemSelf={(card) => void redeemPurchasedGiftCard(card)}
+        onSendEmail={openGiftCardEmail}
+        onViewAll={() => {
+          setPurchasedDialog({ open: false, orderId: null, cards: null });
+          window.requestAnimationFrame(() =>
+            giftCardsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+          );
+        }}
+        onClose={() => setPurchasedDialog({ open: false, orderId: null, cards: null })}
+      />
+
+      <GiftCardEmailDialog
+        card={emailCard}
+        onClose={() => setEmailCardId(null)}
+        onSend={async (card, email) => {
+          const result = await giftCards.sendEmail(card, email);
+          if (result.ok && sectionMountedRef.current) {
+            toast.success(t('billing.giftCardPurchase.toasts.emailQueued', { email: result.card.email?.recipient ?? email }));
+          }
+          return result;
+        }}
       />
 
       <BillingCheckoutDialog
@@ -1379,9 +1582,9 @@ function SubscriptionOverviewCard({
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-14 font-medium text-[var(--text-primary)]">{facts.name}</h4>
-                <span className="select-none rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
+                <Badge size="xs">
                   {t(`billing.subscriptionStatus.${facts.status}`)}
-                </span>
+                </Badge>
               </div>
               {(facts.price || facts.includedCredits) && facts.interval && (
                 <p className="mt-1.5 text-12 text-[var(--text-secondary)]">
@@ -1533,7 +1736,6 @@ function SubscriptionOverviewCard({
   );
 }
 
-// 服务端普通订阅投影只下发 SCHEDULED 变更：它是已确定的期末事实，展示并允许撤销。
 function PendingPlanChangeBanner({
   pending,
   targetName,
@@ -1579,12 +1781,14 @@ function BillingGroup({
   titleId,
   description,
   badge,
+  action,
   children,
 }: {
   title: string;
   titleId?: string;
   description?: string;
   badge?: React.ReactNode;
+  action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -1593,7 +1797,7 @@ function BillingGroup({
         <h3 id={titleId} className={SETTINGS_SECTION_TITLE_CLASS}>
           {title}
         </h3>
-        {badge}
+        {action ?? badge}
       </div>
       {description && (
         <p className="mt-1 max-w-[620px] text-12 leading-5 text-[var(--text-secondary)]">
@@ -1611,12 +1815,16 @@ function BalanceOverviewCard({
   issue,
   loading,
   onPurchase,
+  onRedeemGiftCard,
+  onBuyGiftCard,
 }: {
   usage: ModelAccessCreditUsage | null;
   balance: ModelAccessBalance | null;
   issue: BalanceIssue;
   loading: boolean;
   onPurchase: () => void;
+  onRedeemGiftCard: () => void;
+  onBuyGiftCard?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
@@ -1658,16 +1866,41 @@ function BalanceOverviewCard({
             </p>
           )}
         </div>
-        <Button
-          variant="secondary"
-          size="md"
-          compact
-          type="button"
-          onClick={onPurchase}
-          className="shrink-0 select-none"
-        >
-          {t('billing.settings.topupCard.action')}
-        </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="md"
+            compact
+            type="button"
+            onClick={onRedeemGiftCard}
+            className="shrink-0 select-none"
+          >
+            {t('billing.giftCard.action')}
+          </Button>
+          {onBuyGiftCard && (
+            <Button
+              variant="secondary"
+              size="md"
+              compact
+              type="button"
+              onClick={onBuyGiftCard}
+              className="shrink-0 select-none"
+            >
+              <Gift size={13} aria-hidden="true" />
+              {t('billing.giftCardPurchase.action')}
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="md"
+            compact
+            type="button"
+            onClick={onPurchase}
+            className="shrink-0 select-none"
+          >
+            {t('billing.settings.topupCard.action')}
+          </Button>
+        </div>
       </div>
     </section>
   );
@@ -1767,113 +2000,247 @@ function CreditPoolRow({
 function PromotionalGrantsCard({ usage }: { usage: ModelAccessCreditUsage }) {
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
+  const [requestedPage, setPage] = useState(1);
+  const pageCount = Math.max(
+    1,
+    Math.ceil(usage.promotionalGrants.length / PROMOTIONAL_GRANTS_PAGE_SIZE),
+  );
+  const page = Math.min(requestedPage, pageCount);
+  const grants = [...usage.promotionalGrants].sort((left, right) => {
+    const leftExpiry = Date.parse(left.expiresAt);
+    const rightExpiry = Date.parse(right.expiresAt);
+    return Number(right.state === 'active') - Number(left.state === 'active') || leftExpiry - rightExpiry;
+  });
+  const pageGrants = grants.slice(
+    (page - 1) * PROMOTIONAL_GRANTS_PAGE_SIZE,
+    page * PROMOTIONAL_GRANTS_PAGE_SIZE,
+  );
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  const grantCount = usage.promotionalGrants.length;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const measure = () => setScrolls(list.scrollHeight > list.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [grantCount, page]);
+
   return (
-    <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
-      {!usage.promotionalGrantsComplete && (
-        <p className="border-b border-[var(--border-default)] px-5 py-3 text-11 leading-4 text-[var(--text-tertiary)]">
-          {t('billing.usage.promotionalDetails.incomplete', {
-            count: usage.promotionalGrants.length,
-          })}
-        </p>
-      )}
-      {usage.promotionalGrants.length === 0 ? (
-        <p className="px-5 py-4 text-12 text-[var(--text-secondary)]">
-          {t('billing.usage.promotionalDetails.empty')}
-        </p>
-      ) : (
-        <div
-          className="max-h-[360px] divide-y divide-[var(--border-default)] overflow-y-auto [scrollbar-gutter:stable]"
-          role="list"
-        >
-          {usage.promotionalGrants.map((grant) => (
-            <div
-              key={grant.grantId}
-              role="listitem"
-              className="grid grid-cols-3 gap-x-3 gap-y-2 px-5 py-3 lg:grid-cols-[minmax(0,1.5fr)_repeat(3,minmax(80px,0.7fr))] lg:items-center"
-            >
-              <div className="col-span-3 min-w-0 lg:col-span-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  <p className="truncate text-12 font-medium text-[var(--text-primary)]">
-                    {grant.displayName ?? t('billing.usage.promotionalDetails.unnamed')}
-                  </p>
-                  <PromotionalGrantStatus state={grant.state} />
-                </div>
-                <p className="mt-1 truncate text-10 text-[var(--text-tertiary)]">
-                  {t('billing.usage.promotionalDetails.expiresAt', {
-                    date: formatLedgerTimestamp(grant.expiresAt, billingLocale),
-                  })}
-                </p>
-              </div>
-              <GrantAmount
-                label={t('billing.usage.promotionalDetails.original')}
-                amount={grant.originalAmount}
-              />
-              <GrantAmount
-                label={t('billing.usage.promotionalDetails.used')}
-                amount={grant.usedAmount}
-              />
-              <GrantAmount
-                label={t('billing.usage.promotionalDetails.remaining')}
-                amount={grant.remainingAmount}
-              />
+    <BillingGroup
+      title={t('billing.usage.promotionalDetails.title')}
+      badge={
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge size="xs">
+            {t('billing.usage.promotionalDetails.count', { count: usage.promotionalGrants.length })}
+          </Badge>
+          {pageCount > 1 && (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                compact
+                disabled={page === 1}
+                onClick={() => setPage(page - 1)}
+              >
+                {t('billing.orders.history.previous')}
+              </Button>
+              <span aria-live="polite" className="text-11 tabular-nums text-[var(--text-secondary)]">
+                {page}/{pageCount}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                compact
+                disabled={page === pageCount}
+                onClick={() => setPage(page + 1)}
+              >
+                {t('billing.orders.history.next')}
+              </Button>
             </div>
-          ))}
+          )}
         </div>
-      )}
-    </section>
+      }
+    >
+      <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+        {!usage.promotionalGrantsComplete && (
+          <p className="border-b border-[var(--border-default)] px-5 py-3 text-11 leading-4 text-[var(--text-tertiary)]">
+            {t('billing.usage.promotionalDetails.incomplete', { count: usage.promotionalGrants.length })}
+          </p>
+        )}
+        {grants.length === 0 ? (
+          <p className="px-5 py-4 text-12 text-[var(--text-secondary)]">
+            {t('billing.usage.promotionalDetails.empty')}
+          </p>
+        ) : (
+          <div
+            key={page}
+            ref={listRef}
+            className="max-h-[360px] divide-y divide-[var(--border-default)] overflow-y-auto"
+            role="list"
+          >
+            {pageGrants.map((grant) => (
+              <div
+                key={grant.grantId}
+                role="listitem"
+                className={cn(
+                  'grid grid-cols-3 gap-x-3 gap-y-2 py-3 pl-5 lg:grid-cols-[minmax(0,1.5fr)_repeat(3,minmax(80px,0.7fr))] lg:items-center',
+                  scrolls ? 'pr-2' : 'pr-5',
+                )}
+              >
+                <div className="col-span-3 min-w-0 lg:col-span-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <p className="truncate text-12 font-medium text-[var(--text-primary)]">
+                      {grant.source?.type === 'subscription_rollover'
+                        ? t('billing.usage.promotionalDetails.rolloverName')
+                        : grant.source?.type === 'gift_card'
+                          ? t('billing.usage.promotionalDetails.giftCard', {
+                              sender: grant.source.senderName,
+                            })
+                          : grant.displayName ?? t('billing.usage.promotionalDetails.unnamed')}
+                    </p>
+                    <PromotionalGrantStatus state={grant.state} />
+                  </div>
+                  <p className="mt-1 truncate text-10 text-[var(--text-tertiary)]">
+                    {t('billing.usage.promotionalDetails.expiresAt', {
+                      date: formatLedgerTimestamp(grant.expiresAt, billingLocale),
+                    })}
+                  </p>
+                </div>
+                <GrantAmount
+                  label={t('billing.usage.promotionalDetails.original')}
+                  amount={grant.originalAmount}
+                />
+                <GrantAmount
+                  label={t('billing.usage.promotionalDetails.used')}
+                  amount={grant.usedAmount}
+                />
+                <GrantAmount
+                  label={t('billing.usage.promotionalDetails.remaining')}
+                  amount={grant.remainingAmount}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </BillingGroup>
   );
 }
 
 function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantState }) {
   const { t } = useTranslation();
   return (
-    <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-10 text-[var(--text-secondary)]">
+    <Badge size="xs">
       {t(`billing.usage.promotionalDetails.states.${state}`)}
-    </span>
+    </Badge>
   );
 }
 
-/**
- * 订单记录卡。行结构与 PromotionalGrantsCard 同一套(12px 容器 + 1px 分隔行 + 左列双行
- * 加右侧数列),因为它们在同一页里是同一类东西:一条条只读流水。
- */
 type BillingRequest = {
-  kind: 'invoice' | 'refund';
   order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId'> & {
     orderId: string;
   };
-};
+} & ({ kind: 'invoice' } | { kind: 'refund'; reason: string });
 
 export function OrderHistoryCard({
   orders,
+  showHeading = false,
+  taxInvoiceSupported = false,
+  defaultInvoiceEmail = '',
   hasMore,
   page,
   loading,
   error,
+  onTaxInvoiceChange,
+  onRefundRequestChange,
   onNext,
   onPrevious,
   onRetry,
+  onRefresh,
 }: {
   orders: readonly BillingPaymentHistoryRecord[];
+  showHeading?: boolean;
+  taxInvoiceSupported?: boolean;
+  defaultInvoiceEmail?: string;
   hasMore: boolean;
   page: number;
   loading: boolean;
   error: boolean;
+  onTaxInvoiceChange?: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefundRequestChange?: (recordId: string, request: BillingRefundRequest) => void;
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
+  onRefresh?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
-  const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
+  const [refundSelection, setRefundSelection] = useState<{
+    order: BillingPaymentHistoryRecord;
+    viewingProgress: boolean;
+  } | null>(null);
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
+  const orderHistoryRef = useRef<HTMLElement>(null);
+  const invoiceOpenerRef = useRef<string | null>(null);
+  const orderDialogOpen = selectedInvoiceOrder !== null || refundSelection !== null || request !== null;
+  const orderDialogOpenRef = useRef(orderDialogOpen);
+  useLayoutEffect(() => {
+    orderDialogOpenRef.current = orderDialogOpen;
+  }, [orderDialogOpen]);
+
+  const invoiceReturnFocus = () => {
+    if (orderDialogOpenRef.current || invoiceOpenerRef.current === null) return null;
+    const recordId = invoiceOpenerRef.current;
+    invoiceOpenerRef.current = null;
+    const history = orderHistoryRef.current;
+    if (!history) return null;
+    return Array.from(history.querySelectorAll<HTMLButtonElement>('[data-invoice-opener]'))
+      .find((button) => button.dataset.invoiceOpener === recordId) ?? history;
+  };
+
+  const latestInvoiceOrder = selectedInvoiceOrder
+    ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId)
+    : undefined;
+  const viewingInvoice = isActiveTaxInvoice(selectedInvoiceOrder?.taxInvoice);
+  const activeTaxInvoiceOrder = viewingInvoice ? latestInvoiceOrder ?? selectedInvoiceOrder : selectedInvoiceOrder;
+  const existingInvoiceOrder = !viewingInvoice && latestInvoiceOrder && isActiveTaxInvoice(latestInvoiceOrder.taxInvoice)
+    ? latestInvoiceOrder
+    : undefined;
+  const refreshRefundStatus = onRefresh ?? onRetry;
+  const refundOrder = refundSelection
+    ? orders.find((order) => order.recordId === refundSelection.order.recordId) ?? refundSelection.order
+    : null;
+  const openRefundAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = null;
+    const viewingProgress = isActiveRefundRequest(order.refundRequest);
+    setRefundSelection({ order, viewingProgress });
+    if (viewingProgress) refreshRefundStatus();
+  };
+  const openRequest = (
+    order: BillingPaymentHistoryRecord,
+    draft: { kind: 'invoice' } | { kind: 'refund'; reason: string },
+  ) => {
     setRequest({
-      kind,
+      ...draft,
       order: {
         orderId: order.sourceId, amount: order.amount, currency: order.currency,
         provider: order.provider, providerTransactionId: order.providerTransactionId,
       },
     });
+  };
+  const openInvoiceAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = order.recordId;
+    if (taxInvoiceSupported || isActiveTaxInvoice(order.taxInvoice)) {
+      setSelectedInvoiceOrder(order);
+      return;
+    }
+    openRequest(order, { kind: 'invoice' });
   };
   const copyOrderId = async (orderId: string) => {
     try {
@@ -1884,8 +2251,12 @@ export function OrderHistoryCard({
     }
   };
   const showPaymentMethod = orders.some((order) => isSupportedBillingProvider(order.provider ?? undefined));
-  return (
-    <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+  const history = (
+    <section
+      ref={orderHistoryRef}
+      tabIndex={-1}
+      className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+    >
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
           <p className="text-12 text-[var(--text-secondary)]">{t('billing.orders.history.loadFailed')}</p>
@@ -1915,8 +2286,13 @@ export function OrderHistoryCard({
             >
               <p className="truncate text-12 font-medium tabular-nums text-[var(--text-primary)]">
                 {order.paidAt ? formatLedgerTimestamp(order.paidAt, billingLocale) : t('billing.orders.history.unknownPaidAt')}
+                {order.sourceType === 'GIFT_CARD' && (
+                  <span className="font-normal text-[var(--text-secondary)]">
+                    {' · '}
+                    {t('billing.orders.history.giftCard', { count: order.quantity })}
+                  </span>
+                )}
               </p>
-              {/* 可见值只露首尾；整块按钮含 Copy 图标，点击任一位置都复制完整订单号。 */}
               <button
                 type="button"
                 onClick={() => void copyOrderId(order.sourceId)}
@@ -1958,27 +2334,42 @@ export function OrderHistoryCard({
               <span
                 className="shrink-0 whitespace-nowrap text-11 text-[var(--text-secondary)]"
               >
-                {t(order.refundSummary.status === 'REFUNDED' ? 'billing.orders.history.refunded'
-                  : order.refundSummary.status === 'PARTIALLY_REFUNDED' ? 'billing.orders.history.partiallyRefunded'
-                    : order.amountPaidMinor === 0 ? 'billing.orders.history.noPayment'
-                      : 'billing.orders.states.completed')}
+                {t(orderStatusKey(order))}
               </span>
-              {order.amount !== null && (
+              {isActiveTaxInvoice(order.taxInvoice) ? (
                 <Button
                   variant="secondary"
-                  onClick={() => openRequest(order, 'invoice')}
+                  data-invoice-opener={order.recordId}
+                  onClick={() => openInvoiceAction(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  {t(`billing.orders.invoice.selfService.statuses.${order.taxInvoice.status}`)}
+                </Button>
+              ) : order.amount !== null && (!taxInvoiceSupported || (order.amountPaidMinor !== 0 && order.refundSummary.status !== 'REFUNDED' && !isActiveRefundRequest(order.refundRequest))) ? (
+                <Button
+                  variant="secondary"
+                  data-invoice-opener={order.recordId}
+                  onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
                   {t('billing.orders.invoice.action')}
                 </Button>
+              ) : null}
+              {canRequestRefund(order) ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => openRefundAction(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  <RefundActionLabel viewing={isActiveRefundRequest(order.refundRequest)} />
+                </Button>
+              ) : (
+                <span aria-hidden="true" className="invisible hidden lg:inline-flex">
+                  <Button variant="secondary" tabIndex={-1} className="whitespace-nowrap px-3">
+                    <RefundActionLabel viewing={false} />
+                  </Button>
+                </span>
               )}
-              <Button
-                variant="secondary"
-                onClick={() => openRequest(order, 'refund')}
-                className="whitespace-nowrap px-3"
-              >
-                {t('billing.orders.refund.action')}
-              </Button>
             </div>
           </div>
         ))}
@@ -1992,22 +2383,104 @@ export function OrderHistoryCard({
           </div>
         </div>
       )}
-      <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
     </section>
   );
+
+  const showHistory = orders.length > 0 || error;
+  return (
+    <>
+      {showHeading ? (
+        showHistory && (
+          <BillingGroup
+            title={t('billing.orders.title')}
+            description={t('billing.orders.description')}
+            badge={<Badge size="xs">{t('billing.orders.count', { count: orders.length })}</Badge>}
+          >
+            {history}
+          </BillingGroup>
+        )
+      ) : history}
+      <TaxInvoiceDialog
+        order={activeTaxInvoiceOrder}
+        defaultEmail={defaultInvoiceEmail}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          invoiceReturnFocus()?.focus({ preventScroll: true });
+        }}
+        onViewExistingInvoice={existingInvoiceOrder ? () => setSelectedInvoiceOrder(existingInvoiceOrder) : undefined}
+        onClose={() => setSelectedInvoiceOrder(null)}
+        onInvoiceChange={(recordId, invoice) => {
+          onTaxInvoiceChange?.(recordId, invoice);
+        }}
+        onRefresh={onRetry}
+        onFallbackToMail={(fallbackOrder) => {
+          setSelectedInvoiceOrder(null);
+          openRequest(fallbackOrder, { kind: 'invoice' });
+        }}
+      />
+      <BillingRequestDialog request={request} onClose={() => setRequest(null)} restoreFocusTarget={invoiceReturnFocus} />
+      <RefundRequestDialog
+        order={refundOrder}
+        viewingProgress={refundSelection?.viewingProgress ?? false}
+        refreshing={loading}
+        onClose={() => setRefundSelection(null)}
+        onChanged={(recordId, request) => {
+          if (request) onRefundRequestChange?.(recordId, request);
+          refreshRefundStatus();
+        }}
+        onUnsupported={(order, reason) => openRequest(order, { kind: 'refund', reason })}
+      />
+    </>
+  );
+}
+
+function RefundActionLabel({ viewing }: { viewing: boolean }) {
+  const { t } = useTranslation();
+  const labels = [t('billing.orders.refund.action'), t('billing.orders.refundRequest.viewAction')];
+  const shown = viewing ? 1 : 0;
+  return (
+    <span className="grid">
+      {labels.map((label, index) => (
+        <span
+          key={index}
+          aria-hidden={index === shown ? undefined : true}
+          className={cn('col-start-1 row-start-1 text-center', index !== shown && 'invisible')}
+        >
+          {label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function orderStatusKey(order: BillingPaymentHistoryRecord): string {
+  const refundRequest = order.refundRequest ?? null;
+  if (refundRequest && isActiveRefundRequest(refundRequest)) return `billing.orders.refundRequest.status.${refundRequest.status}`;
+  if (order.refundSummary.status === 'REFUNDED') return 'billing.orders.history.refunded';
+  if (order.refundSummary.status === 'PARTIALLY_REFUNDED') return 'billing.orders.history.partiallyRefunded';
+  if (order.amountPaidMinor === 0) return 'billing.orders.history.noPayment';
+  if (refundRequest?.status === 'REJECTED') return 'billing.orders.refundRequest.status.REJECTED';
+  return 'billing.orders.states.completed';
+}
+
+function canRequestRefund(order: BillingPaymentHistoryRecord): boolean {
+  if (isActiveRefundRequest(order.refundRequest)) return true;
+  return order.refundSummary.status !== 'REFUNDED' && order.amountPaidMinor !== 0;
 }
 
 function BillingRequestDialog({
   request,
   onClose,
+  restoreFocusTarget,
 }: {
   request: BillingRequest | null;
   onClose: () => void;
+  restoreFocusTarget: () => HTMLElement | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
-  const sendLockRef = useRef(false);
+  const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
@@ -2019,7 +2492,7 @@ function BillingRequestDialog({
     ? t('billing.orders.history.unknownAmount')
     : formatMoney(order.amount, order.currency, billingLocale);
   const buildRequestEmail = () => {
-    if (!order) return null;
+    if (!request || !order) return null;
     const subject = t(`${translationPrefix}.emailSubject`, { orderId: order.orderId });
     const body = t(`${translationPrefix}.emailBody`, {
       orderId: order.orderId,
@@ -2027,7 +2500,9 @@ function BillingRequestDialog({
       application: 'Cindy',
       paymentMethod,
       amount,
-      invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint'),
+      ...(request.kind === 'refund'
+        ? { reason: request.reason }
+        : { invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint') }),
     });
     return { subject, body };
   };
@@ -2058,52 +2533,21 @@ function BillingRequestDialog({
       toast.error(t('billing.orders.invoice.emailCopyFailed'));
     }
   };
-  const openGmailFallback = async () => {
-    if (!gmailComposeUrl) return false;
-    try {
-      const confirmed = await confirm({
+  const sendRequest = () => {
+    if (!requestMailto) return;
+    void send({
+      mailto: requestMailto,
+      gmailComposeUrl,
+      confirmGmail: (signal) => confirm({
         title: t('billing.orders.invoice.gmailFallbackTitle'),
         description: t(`${translationPrefix}.gmailFallbackDescription`),
         confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
         cancelText: t('billing.actions.close'),
         autoFocusConfirm: true,
-      });
-      if (!confirmed) return false;
-      const result = await window.electronAPI.openExternal(gmailComposeUrl);
-      return result.success;
-    } catch {
-      return false;
-    }
-  };
-  const showSendFailed = () => {
-    toast.error(t('billing.orders.invoice.sendFailed', { email: recipient }));
-  };
-  const sendRequest = () => {
-    if (!order || !requestMailto || sendLockRef.current) return;
-    sendLockRef.current = true;
-    void window.electronAPI
-      .openExternal(requestMailto)
-      .then(async (result) => {
-        if (result.success) {
-          onClose();
-          return;
-        }
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .catch(async () => {
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .finally(() => {
-        sendLockRef.current = false;
-      });
+      }, signal),
+      onOpened: onClose,
+      onFailed: () => toast.error(t('billing.orders.invoice.sendFailed', { email: recipient })),
+    });
   };
 
   const requestContent = order ? (
@@ -2171,8 +2615,9 @@ function BillingRequestDialog({
   return (
     <ConfirmDialog
       open={request !== null}
+      restoreFocusTarget={restoreFocusTarget}
       onOpenChange={(open) => {
-        if (open || sendLockRef.current) return;
+        if (open || isSending()) return;
         onClose();
       }}
       title={t(`${translationPrefix}.title`)}
@@ -2214,7 +2659,7 @@ function GrantAmount({ label, amount }: { label: string; amount: string }) {
   const { i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   return (
-    <div className="min-w-0 text-right">
+    <div className="min-w-0 text-left lg:text-right">
       <p className="truncate text-10 text-[var(--text-tertiary)]">{label}</p>
       <p className="mt-0.5 truncate text-11 font-medium tabular-nums text-[var(--text-primary)]">
         {formatMoney(amount, BILLING_CURRENCY, billingLocale)}
@@ -2322,12 +2767,12 @@ function BillingOfferDialog({
   return (
     <Dialog.Root open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[9990]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
           aria-describedby={undefined}
           className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-[9991] flex max-h-[min(720px,calc(100vh-48px))]',
+            'modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(720px,calc(100vh-48px))]',
             'w-[calc(100vw-48px)] -translate-x-1/2 -translate-y-1/2 flex-col',
             comparingPlans ? 'max-w-[1120px]' : 'max-w-[600px]',
             'overflow-hidden',
@@ -2470,17 +2915,27 @@ function BillingOfferDialog({
                       </p>
                     )}
                     {selected.offer.rolloverCap !== null && (
-                      <p className="text-12 text-[var(--text-secondary)]">
-                        {t('billing.comparison.rollover', {
-                          amount: formatMoney(
-                            selected.offer.rolloverCap,
-                            selected.offer.currency,
-                            billingLocale,
-                          ),
-                          period: t(
-                            `billing.comparison.nextPeriod.${selected.offer.interval ?? 'OTHER'}`,
-                          ),
-                        })}
+                      <p
+                        className={cn(
+                          'text-12 text-[var(--text-secondary)]',
+                          selected.offer.interval === 'MONTH' && 'whitespace-pre-line',
+                        )}
+                      >
+                        {t(
+                          selected.offer.interval === 'MONTH'
+                            ? 'billing.comparison.rolloverMonthly'
+                            : 'billing.comparison.rollover',
+                          {
+                            amount: formatMoney(
+                              selected.offer.rolloverCap,
+                              selected.offer.currency,
+                              billingLocale,
+                            ),
+                            period: t(
+                              `billing.comparison.nextPeriod.${selected.offer.interval ?? 'OTHER'}`,
+                            ),
+                          },
+                        )}
                       </p>
                     )}
                   </div>
@@ -2533,16 +2988,16 @@ function BillingOfferDialog({
                                 {(currentPlan || unavailableReason) && (
                                   <div className="min-w-0">
                                     {currentPlan && (
-                                      <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-10 font-medium text-[var(--text-secondary)]">
+                                      <Badge size="xs" className="bg-[var(--surface)]">
                                         {t('billing.catalog.currentPlan')}
-                                      </span>
+                                      </Badge>
                                     )}
                                     {unavailableReason && (
-                                      <span className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-10 font-medium text-[var(--text-secondary)]">
+                                      <Badge size="xs">
                                         {t(
                                           `billing.catalog.unavailableReasons.${unavailableReason}`,
                                         )}
-                                      </span>
+                                      </Badge>
                                     )}
                                   </div>
                                 )}

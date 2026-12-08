@@ -27,6 +27,10 @@
         {
           "id": "xai/grok-imagine-video",
           "name": "Grok Imagine Video"
+        },
+        {
+          "id": "xai/grok-imagine-video-1.5",
+          "name": "Grok Imagine Video 1.5"
         }
       ],
       "routing": {
@@ -436,20 +440,17 @@
         "claude-code": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "codex": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "pi": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         }
       }
     },
@@ -459,6 +460,16 @@
       "docsUrl": "https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration",
       "regionHint": "global",
       "models": [
+        {
+          "id": "z-ai/glm-5.4",
+          "name": "GLM-5.4",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engines": [
+            "pi"
+          ]
+        },
         {
           "id": "z-ai/glm-5.2",
           "name": "GLM-5.2",
@@ -928,6 +939,20 @@
       "regionHint": "cn",
       "models": [
         {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "reasoningDefaultEffort": "max",
+              "maxOutputTokens": 262144
+            }
+          }
+        },
+        {
           "id": "MiniMax-M3.1-Flash",
           "name": "MiniMax M3.1 Flash",
           "contextWindow": 1000000,
@@ -1009,6 +1034,19 @@
       "docsUrl": "https://platform.minimax.io/docs/api-reference/responses-create",
       "regionHint": "global",
       "models": [
+        {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "reasoningDefaultEffort": "max"
+            }
+          }
+        },
         {
           "id": "MiniMax-M3.1-Flash",
           "name": "MiniMax M3.1 Flash",
@@ -1476,6 +1514,32 @@
       "regionHint": "global",
       "models": [
         {
+          "id": "gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "contextWindow": 1048576
+        },
+        {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon",
+          "contextWindow": 1048576
+        },
+        {
+          "id": "gemini-4-argon",
+          "name": "Gemini 4 Argon",
+          "contextWindow": 1048576,
+          "defaultEnabled": false
+        },
+        {
+          "id": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "contextWindow": 1048576
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash",
+          "contextWindow": 1048576
+        },
+        {
           "id": "gemini-3.6-flash",
           "name": "Gemini 3.6 Flash",
           "contextWindow": 1000000
@@ -1483,7 +1547,8 @@
         {
           "id": "gemini-3.5-flash",
           "name": "Gemini 3.5 Flash",
-          "contextWindow": 1000000
+          "contextWindow": 1000000,
+          "defaultEnabled": false
         },
         {
           "id": "gemini-3.5-flash-lite",
@@ -1620,6 +1685,30 @@
       "regionHint": "cn",
       "models": [
         {
+          "id": "glm-5.4[1m]",
+          "name": "GLM-5.4 (1M)",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engines": ["claude-code"]
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engines": ["codex", "pi"],
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "high", "max"],
+              "reasoningDefaultEffort": "max"
+            },
+            "codex": {
+              "supportsImageInput": false
+            }
+          }
+        },
+        {
           "id": "glm-5.3[1m]",
           "name": "GLM-5.3 (1M)",
           "contextWindow": 1000000,
@@ -1693,6 +1782,30 @@
       "docsUrl": "https://docs.z.ai/devpack/overview",
       "regionHint": "global",
       "models": [
+        {
+          "id": "glm-5.4[1m]",
+          "name": "GLM-5.4 (1M)",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engines": ["claude-code"]
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engines": ["codex", "pi"],
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "high", "max"],
+              "reasoningDefaultEffort": "max"
+            },
+            "codex": {
+              "supportsImageInput": false
+            }
+          }
+        },
         {
           "id": "glm-5.3[1m]",
           "name": "GLM-5.3 (1M)",
@@ -2197,6 +2310,82 @@
       }
     },
     {
+      "id": "stepfun",
+      "name": "阶跃星辰",
+      "nameEn": "StepFun",
+      "docsUrl": "https://platform.stepfun.com/docs/zh/quickstart/overview",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "contextWindow": 1000000,
+          "maxOutput": 64000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.stepfun.com",
+          "modelsUrl": "https://api.stepfun.com/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://api.stepfun.com",
+          "modelsUrl": "https://api.stepfun.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        }
+      }
+    },
+    {
+      "id": "stepfun-plan-cn",
+      "name": "阶跃星辰 Step Plan",
+      "nameEn": "StepFun Step Plan",
+      "docsUrl": "https://platform.stepfun.com/docs/zh/step-plan/quick-start",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "contextWindow": 1000000,
+          "maxOutput": 64000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.stepfun.com/step_plan"
+        },
+        "pi": {
+          "baseUrl": "https://api.stepfun.com/step_plan",
+          "wireProtocol": "anthropic-messages"
+        }
+      }
+    },
+    {
       "id": "agnes",
       "name": "Agnes AI",
       "docsUrl": "https://wiki.agnes-ai.com/en/docs/overview",
@@ -2410,6 +2599,91 @@
         "pi": {
           "baseUrl": "http://127.0.0.1:3425/v1",
           "baseUrlEditable": true,
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "iflytek-maas",
+      "name": "iFLYTEK Astron MaaS",
+      "docsUrl": "https://maas.xfyun.cn/doc/guide/index.html",
+      "models": [
+        {
+          "id": "spark-x2.6",
+          "name": "Spark X2.6"
+        }
+      ],
+      "runtimes": {
+        "codex": {
+          "baseUrl": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "open-design",
+      "name": "Open Design",
+      "docsUrl": "https://open-design.ai",
+      "models": [],
+      "runtimes": {
+        "codex": {
+          "baseUrl": "https://amr-link.open-design.ai/v1",
+          "modelsUrl": "https://amr-link.open-design.ai/v1/models",
+          "wireProtocol": "openai-chat"
+        },
+        "pi": {
+          "baseUrl": "https://amr-link.open-design.ai/v1",
+          "modelsUrl": "https://amr-link.open-design.ai/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "command-code",
+      "name": "Command Code",
+      "docsUrl": "https://commandcode.ai/docs/provider",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.commandcode.ai/provider",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "tokenrhythm",
+      "name": "基元律动 · Token Rhythm",
+      "docsUrl": "https://tokenrhythm.studio/docs/api-integration",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://tokenrhythm.studio",
+          "modelsUrl": "https://tokenrhythm.studio/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://tokenrhythm.studio/v1",
+          "modelsUrl": "https://tokenrhythm.studio/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://tokenrhythm.studio/v1",
+          "modelsUrl": "https://tokenrhythm.studio/v1/models",
           "wireProtocol": "openai-chat"
         }
       }

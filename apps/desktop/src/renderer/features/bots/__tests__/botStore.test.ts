@@ -124,8 +124,6 @@ describe('bot profile store', () => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
   });
 
-  // R3 / unit: the real profile hydration must not prune another window's read
-  // based on a stale/visibility-filtered list. Existing CRUD tests never hydrated that list.
   it('keeps a newer companion read position when an older profile list finally resolves', async () => {
     const previousOwner = getDataOwnerGeneration();
     setDataOwnerGeneration('read-projection-owner');
@@ -153,6 +151,29 @@ describe('bot profile store', () => {
       const owner = getDataOwnerGeneration();
       await reads.bridge.botReadState({ owner: { ...owner, dataOwnerId: owner.dataOwnerId! }, action: 'snapshot' });
       reads.dispose(); vi.unstubAllGlobals(); setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  });
+
+  it('keeps unchanged rows and the roster array by identity across refreshes', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('roster-identity-owner');
+    let rows: unknown[] = [{ id: 'a', name: 'A', createdAt: 1, sessions: [] }, { id: 'b', name: 'B', createdAt: 1, sessions: [] }];
+    const list = vi.fn(async () => rows);
+    vi.stubGlobal('window', {
+      electronAPI: { localDb: { bots: { list } } },
+      localStorage: { getItem: () => null, removeItem: () => undefined, length: 0, key: () => null },
+    });
+    try {
+      const first = await ensureBotProfilesLoaded(true);
+      expect(await ensureBotProfilesLoaded(true)).toBe(first);
+      rows = [{ id: 'a', name: 'A', createdAt: 1, sessions: [] }, { id: 'b', name: 'B renamed', createdAt: 1, sessions: [] }];
+      const changed = await ensureBotProfilesLoaded(true);
+      expect(changed).not.toBe(first);
+      expect(changed[0]).toBe(first[0]);
+      expect(changed[1]?.name).toBe('B renamed');
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals(); setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
     }
   });
 
@@ -432,8 +453,6 @@ describe('bot profile store', () => {
       expect(getBotProfiles().find((item) => item.id === bot.id)).toMatchObject({
         identitySource: '# SOUL\nYou are the real Bot identity.',
       });
-      // 新建默认改成 auto 之后,**读**到的 profile 仍以 main 的值为准:
-      // 已存在的伙伴不会因为默认值变了就被悄悄升成信任。
       expect(bot.capabilities.permissions).toBe('ask');
       expect(create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -496,16 +515,6 @@ describe('bot profile store', () => {
   });
 });
 
-/**
- * 保存失败时的回滚边界。
- *
- * 原先 updateBotProfile 的 catch 是 `profiles = previous` —— 拿**整张列表**在
- * 乐观写之前的快照覆盖回去。于是从乐观写到失败之间落地的任何其它写入都被静默
- * 撤销。三个并发写入方是真实存在的(生命周期设置、伙伴设置页、对话界面的模型
- * 回写),其中模型回写是即发即忘、失败无声的,它的回滚会把用户刚在设置页保存的
- * 修改一起抹掉;而伙伴列表只在进入伙伴页时重新投影,所以界面会一直显示被还原的
- * 旧值,直到用户离开再进来。
- */
 describe('保存失败只回滚自己那一行', () => {
   const createdIds: string[] = [];
   let restoreApi: (() => void) | null = null;
@@ -516,15 +525,7 @@ describe('保存失败只回滚自己那一行', () => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
   });
 
-  /**
-   * 让 localDb.bots.update 交出每次调用的 reject,由用例决定何时失败。
-   *
-   * 这个文件跑在 node 环境(没有 window),而 botsApi() 与 persist() 都以
-   * `typeof window !== 'undefined'` 为闸 —— 所以要连 localStorage 一起补齐,
-   * 否则 persist() 会在写入时炸。用例结束后整个 window 移除,回到原状。
-   */
   function stubDeferredUpdates(): (id: string) => (error: unknown) => void {
-    // 同一个伙伴可能有多次写在飞 —— 按调用顺序排队,不能后来的覆盖先来的。
     const rejectors = new Map<string, Array<(error: unknown) => void>>();
     const store = new Map<string, string>();
     const globalScope = globalThis as unknown as { window?: Record<string, unknown> };
@@ -554,7 +555,6 @@ describe('保存失败只回滚自己那一行', () => {
       if (hadWindow) globalScope.window = previousWindow;
       else delete globalScope.window;
     };
-    /** 取该伙伴**最早**那次还没结算的写并让它失败。 */
     return (id: string) =>
       (error: unknown) => {
         const next = rejectors.get(id)?.shift();
@@ -635,7 +635,6 @@ describe('保存失败只回滚自己那一行', () => {
     const pendingFailure = updateBotProfile(failing.id, { description: '这次会失败' }).catch(
       () => undefined,
     );
-    // 在上面那次还在飞的时候,另一个伙伴也写了一笔。
     const pendingOther = updateBotProfile(other.id, { description: '另一个伙伴改的' }).catch(
       () => undefined,
     );
@@ -646,7 +645,6 @@ describe('保存失败只回滚自己那一行', () => {
     expect(getBotProfiles().find((bot) => bot.id === other.id)?.description).toBe(
       '另一个伙伴改的',
     );
-    // 失败的那一行照常回滚。
     expect(getBotProfiles().find((bot) => bot.id === failing.id)?.description).toBe('');
 
     rejectorFor(other.id)(new Error('cleanup'));
@@ -660,10 +658,8 @@ describe('保存失败只回滚自己那一行', () => {
     const rejectorFor = stubDeferredUpdates();
 
     const firstWrite = updateBotProfile(bot.id, { description: '第一次' }).catch(() => undefined);
-    // 第二次写覆盖了同一行,并且代际更新。
     const secondWrite = updateBotProfile(bot.id, { description: '第二次' }).catch(() => undefined);
 
-    // 第一次失败:它已经不是最新那次写,不许把界面拽回「第一次」之前的值。
     rejectorFor(bot.id)(new Error('stale write failed'));
     await firstWrite;
 

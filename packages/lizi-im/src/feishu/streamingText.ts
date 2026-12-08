@@ -1,28 +1,3 @@
-/**
- * feishu/streamingText.ts
- * ---------------------------------------------------------------------------
- * Throttled streaming-text card with `xdt-image://` / `xdt-file://` rewrite.
- *
- * Lifecycle:
- *   start(openId, initial)        → mints v2 markdown card, returns handle
- *   handle.append(delta)          → throttled v2 markdown patch (every 1.5s).
- *                                   xdt-image/file references are stripped to
- *                                   placeholder text in intermediate frames
- *                                   (feishu rejects raw xdt-* URLs in cards).
- *   handle.finalize(finalText)    → 1) parse xdt-image URLs, parallel-upload
- *                                      to feishu → image_keys
- *                                   2) parse xdt-file URLs (dedup), send each
- *                                      as a separate file message
- *                                   3) strip xdt-file from card text
- *                                   4) update the progress card with final
- *                                      text/images
- *   handle.close()                → cancel pending throttle, no further patches
- *
- * Design parity: matches the legacy feishuBot/replyClient.ts behaviour
- * (xdt-image: `![alt](xdt-image://...)`, xdt-file:
- * `[name](xdt-file:///abs/path)`).
- */
-
 import {
   sendCardRaw,
   patchCardRaw,
@@ -34,12 +9,21 @@ import {
   getAccountEpoch,
   rearmAnchorToTrigger,
 } from './outbound.js';
-import { buildMarkdownCardV2, buildMixedMarkdownCardV2 } from './cards.js';
+import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import {
+  FEISHU_MARKDOWN_MAX_TABLES,
+  countMarkdownTables,
+  cutMarkdownPrefix,
+  splitMarkdownForCards,
+} from './cardSplit.js';
 import { resolveFeishuMediaUrl } from './mediaCache.js';
 import { bindScope, getHost, getLog, getScope } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
-import type { StreamingTextHandle } from '../types.js';
-// xdt-* 引用解析抽到渠道无关模块(slack streamingText 共用同一套语义)
+import type {
+  StreamingFinalizeOptions,
+  StreamingProcessRecord,
+  StreamingTextHandle,
+} from '../types.js';
 import {
   stripXdtForStreaming,
   classifyXdtOnly,
@@ -47,97 +31,155 @@ import {
   collectXdtFileLinks,
   collectXdtImageUrls,
 } from '../xdtRefs.js';
+import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
 const PATCH_THROTTLE_MS = 1500;
-/** Feishu caps serialized card request bodies at 30 KB. */
 export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
 
 function cardRequestBytes(card: unknown): number {
   return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
 }
 
-function fitCardToLimit(
-  text: string,
-  fullCard: unknown,
-  buildCard: (visibleText: string) => unknown,
-): unknown {
-  if (cardRequestBytes(fullCard) <= FEISHU_CARD_REQUEST_MAX_BYTES) return fullCard;
+const EXTRA_IMAGES_PER_CARD = 50;
 
-  const chars = Array.from(text);
-  const suffix = transportMessages.streaming.replyTruncated;
-  let low = 0;
-  let high = chars.length;
-  let fitted = buildCard(suffix);
-  if (cardRequestBytes(fitted) > FEISHU_CARD_REQUEST_MAX_BYTES) {
-    return buildMarkdownCardV2(transportMessages.streaming.deliveryFailed);
-  }
-  while (low <= high) {
-    const middle = Math.floor((low + high) / 2);
-    const candidate = buildCard(`${chars.slice(0, middle).join('')}${suffix}`);
-    if (cardRequestBytes(candidate) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
-      fitted = candidate;
-      low = middle + 1;
-    } else {
-      high = middle - 1;
-    }
-  }
-  return fitted;
+function fitsOneCard(card: unknown, markdown: string): boolean {
+  return (
+    cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES &&
+    countMarkdownTables(markdown) <= FEISHU_MARKDOWN_MAX_TABLES
+  );
 }
 
-async function uploadExtraImageKeys(absPaths: readonly string[]): Promise<string[]> {
-  const results = await Promise.all(
-    absPaths.map(async (absPath) => {
-      try {
-        return await uploadImage(absPath);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        getLog().warn(`[feishu/streamingText] uploadImage extra ${absPath} failed: ${msg}`);
-        return null;
-      }
-    }),
+function fitIntermediateCard(text: string, footerNote?: string): unknown {
+  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  const full = buildMarkdownCardV2(text, effectiveFooter);
+  if (fitsOneCard(full, text)) return full;
+  const suffix = transportMessages.streaming.replyContinues;
+  const cut = cutMarkdownPrefix(text, (chunk) =>
+    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter), chunk),
   );
-  const keys: string[] = [];
-  for (const key of results) {
-    if (key) keys.push(key);
+  return buildMarkdownCardV2(cut ? `${cut.chunk}${suffix}` : suffix.trim(), effectiveFooter);
+}
+
+interface FinalPart {
+  text: string;
+  extras: readonly string[];
+}
+
+function buildFinalCards(
+  text: string,
+  imageMap: Map<string, string> | null,
+  extraImageKeys: readonly string[],
+  process: StreamingProcessRecord | undefined,
+  footerNote?: string,
+): unknown[] {
+  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
+    buildReplyCardV2({
+      text: part.text,
+      imageMap,
+      appendImageKeys: part.extras,
+      ...(first && process ? { process } : {}),
+      ...(partNote ? { partNote } : {}),
+      ...(cardFooter ? { footerNote: cardFooter } : {}),
+    });
+  const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
+  if (fitsOneCard(whole, text)) return [whole];
+
+  const reserve = transportMessages.streaming.partNote(98, 99);
+  const parts: FinalPart[] = text.trim()
+    ? splitMarkdownForCards(text, (chunk, index) =>
+        fitsOneCard(cardOf({ text: chunk, extras: [] }, index === 0, reserve, effectiveFooter), chunk),
+      ).map((chunk) => ({ text: chunk, extras: [] }))
+    : [];
+
+  let pending = [...extraImageKeys];
+  const last = parts[parts.length - 1];
+  if (last && pending.length > 0 && pending.length <= EXTRA_IMAGES_PER_CARD) {
+    const withImages: FinalPart = { text: last.text, extras: pending };
+    if (fitsOneCard(cardOf(withImages, parts.length === 1, reserve, effectiveFooter), last.text)) {
+      parts[parts.length - 1] = withImages;
+      pending = [];
+    }
   }
-  return keys;
+  while (pending.length > 0) {
+    let take = Math.min(pending.length, EXTRA_IMAGES_PER_CARD);
+    while (
+      take > 1 &&
+      !fitsOneCard(
+        cardOf({ text: '', extras: pending.slice(0, take) }, parts.length === 0, reserve, effectiveFooter),
+        '',
+      )
+    ) {
+      take = Math.floor(take / 2);
+    }
+    parts.push({ text: '', extras: pending.slice(0, take) });
+    pending = pending.slice(take);
+  }
+
+  const total = parts.length;
+  return parts.map((part, index) => {
+    const isLast = index === total - 1;
+    const card = cardOf(
+      part,
+      index === 0,
+      total > 1 ? transportMessages.streaming.partNote(index + 1, total) : undefined,
+      isLast ? effectiveFooter : undefined,
+    );
+    return cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES
+      ? card
+      : buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, isLast ? effectiveFooter : undefined);
+  });
+}
+
+export interface FeishuStreamingDeps {
+  isCurrent(): boolean;
+  createCard(card: unknown): Promise<string>;
+  updateCard(messageId: string, card: unknown): Promise<void>;
+  putFinalHead(messageId: string | null, card: unknown): Promise<string>;
+  sendFinalPart(index: number, card: unknown): Promise<void>;
+  recallEmpty(messageId: string): Promise<void>;
+  sendNotice(text: string): Promise<void>;
+  media?: {
+    resolveImagePath(url: string): string;
+    uploadImage(absPath: string): Promise<string | null>;
+    sendFile(absPath: string, name: string | undefined): Promise<void>;
+  };
+  log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
+  footerNote?: string;
+  bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+}
+
+export interface FeishuTurnCarrier {
+  replace(markdown: string): void;
+  finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean>;
+  close(): void;
 }
 
 class FeishuStreamingTextHandle implements StreamingTextHandle {
-  private messageIdValue: string;
+  private messageIdValue: string | null;
   get messageId(): string {
-    return this.messageIdValue;
+    return this.messageIdValue ?? '';
   }
-  private readonly openId: string;
   private buffer: string;
   private flushed: string;
   private pending: NodeJS.Timeout | null = null;
   private inFlight: Promise<void> | null = null;
   private finalized = false;
-  /**
-   * 工具结果(tool_result_full event)带过来的图片 absPath, finalize 时跟文本里
-   * xdt-image markdown 链接一起 upload + 拼到 card 末尾。host 主进程负责把
-   * xdt-image:// URL 用 imageCacheStore.resolveSafe 解成 absPath 再投递, 这里
-   * 不参与 namespace 路由(@cindy/im 包对 lizi-art / 其它 host 命名空间不感知)。
-   */
   private extraImageAbsPaths: string[] = [];
+  private process: StreamingProcessRecord | undefined;
 
-  constructor(messageId: string, openId: string, initial: string, private readonly opts?: { threadTs?: string }, private readonly accountEpoch = getAccountEpoch(), private readonly claimedOpener = false) {
+  constructor(
+    private readonly deps: FeishuStreamingDeps,
+    messageId: string | null,
+    initial: string,
+  ) {
     this.messageIdValue = messageId;
-    this.openId = openId;
-    // `initial` is what's currently DISPLAYED in feishu (e.g. "🧠 思考中...").
-    // `buffer` is what we've ACCUMULATED to display — starts empty so the
-    // first real append() *replaces* the placeholder rather than appending
-    // to it (otherwise the placeholder permanently prefixes the message).
     this.buffer = '';
     this.flushed = initial;
-    // The handle outlives FeishuIM.startStreamingText's ALS call. Agent events
-    // may arrive from outside that scope (or another bot's), so bind both I/O
-    // paths to the connection that created the card, including timer callbacks,
-    // media uploads, empty-reply recalls and delivery-failure fallbacks.
-    const scope = getScope();
-    this.flushIntermediate = bindScope(scope, this.flushIntermediate.bind(this));
-    this.doFinalize = bindScope(scope, this.doFinalize.bind(this));
+    if (deps.bind) {
+      this.flushIntermediate = deps.bind(this.flushIntermediate.bind(this));
+      this.doFinalize = deps.bind(this.doFinalize.bind(this));
+    }
   }
 
   append(delta: string): void {
@@ -158,11 +200,17 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       this.pending = null;
       void this.flushIntermediate();
     }, PATCH_THROTTLE_MS);
+    this.pending.unref?.();
   }
 
-  async finalize(finalText: string): Promise<void> {
-    if (this.finalized) return;
+  async finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void> {
+    await this.finalizeDelivered(finalText, options);
+  }
+
+  async finalizeDelivered(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean> {
+    if (this.finalized) return false;
     this.finalized = true;
+    this.process = options?.process;
     if (this.pending) {
       clearTimeout(this.pending);
       this.pending = null;
@@ -171,11 +219,10 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
     this.buffer = finalText;
-    await this.doFinalize();
+    return this.doFinalize();
   }
 
   close(): void {
@@ -189,41 +236,34 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   addExtraImageAbsPath(absPath: string): void {
     if (this.finalized) return;
     if (!absPath) return;
-    // dedupe by absPath — model 偶尔在同一 turn 多条 tool_result 重复同一张图
     if (this.extraImageAbsPaths.includes(absPath)) return;
     this.extraImageAbsPaths.push(absPath);
   }
-
-  // ── intermediate (throttled) patch ────────────────────────────────────────
 
   private async flushIntermediate(): Promise<void> {
     if (this.inFlight) {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
-    if (this.finalized || getAccountEpoch() !== this.accountEpoch || this.buffer === this.flushed) return;
-    // Friendlier placeholder when buffer is xdt-only (model sent images/files
-    // but no narration yet) — `classifyXdtOnly` returns the kind so we can
-    // show a hint instead of stripped placeholders.
+    if (this.finalized || !this.deps.isCurrent() || this.buffer === this.flushed) return;
     const klass = classifyXdtOnly(this.buffer);
     let text: string;
     if (klass === 'image-only') text = transportMessages.streaming.preparingImage;
     else if (klass === 'file-only') text = transportMessages.streaming.preparingFile;
     else text = stripXdtForStreaming(this.buffer);
-    const log = getLog();
+    if (this.messageIdValue === null && !text.trim()) return;
+    const snapshot = this.buffer;
     this.inFlight = (async () => {
       try {
-        await patchCardRaw(
-          this.messageId,
-          fitCardToLimit(text, buildMarkdownCardV2(text), buildMarkdownCardV2),
-        );
-        this.flushed = this.buffer;
+        const card = fitIntermediateCard(text, this.deps.footerNote);
+        if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
+        else await this.deps.updateCard(this.messageIdValue, card);
+        this.flushed = snapshot;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        log.warn(
+        this.deps.log.warn(
           `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
         );
       } finally {
@@ -233,44 +273,27 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     await this.inFlight;
   }
 
-  // ── finalize: upload media, replace progress with the final ───────────────
-
-  private async doFinalize(): Promise<void> {
-    const log = getLog();
+  private async doFinalize(): Promise<boolean> {
+    const { deps } = this;
+    const log = deps.log;
     const text = this.buffer;
-    if (getAccountEpoch() !== this.accountEpoch) return;
+    if (!deps.isCurrent()) return false;
     if (!text.trim() && this.extraImageAbsPaths.length === 0) {
-      // A claimed opener is also the topic's reply anchor. Only its owning
-      // account/round may restore that anchor after a successful recall.
-      await recallMessage(this.messageId);
-      if (this.claimedOpener && getAccountEpoch() === this.accountEpoch) {
-        rearmAnchorToTrigger(this.openId, this.messageId);
-      }
-      return;
+      if (this.messageIdValue !== null) await deps.recallEmpty(this.messageIdValue);
+      return true;
     }
+    const media = deps.media;
 
-    // 1. Upload all xdt-image URLs in parallel; missing entries get a "图片
-    //    加载失败" placeholder in the final card.
-    const imageUrls = collectXdtImageUrls(text);
+    const imageUrls = media ? collectXdtImageUrls(text) : [];
     const imageMap = new Map<string, string>();
-    // 正文图 absPath 集合:1b 用它对 extras 求差——同一张图既被模型 markdown
-    // 内联进正文、又经 tool_result 账本 sidechannel 送来时(ghost 读文档
-    // xdt_media_inline 内联场景),只保留正文内联位,不在卡片尾部再挂一份。
     const bodyImageAbsPaths = new Set<string>();
-    if (imageUrls.length > 0) {
+    if (media && imageUrls.length > 0) {
       log.debug(`[feishu/streamingText] uploading ${imageUrls.length} xdt-image(s)`);
       const results = await Promise.all(
         imageUrls.map(async (url) => {
-          // mediaCache.resolveFeishuMediaUrl decoupled to outbound layer:
-          // uploadImage takes an absPath, so we resolve here.
-          // cindy-media(媒体总仓新地址)优先走 host 注入的解析回调;老
-          // xdt-image 仍走 feishu 专属目录解析。
           let absPath: string;
           try {
-            const hostResolved = getHost().media?.resolveMediaUrl(url) ?? null;
-            absPath =
-              hostResolved ??
-              resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath;
+            absPath = media.resolveImagePath(url);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(
@@ -280,7 +303,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
           }
           bodyImageAbsPaths.add(absPath);
           try {
-            const key = await uploadImage(absPath);
+            const key = await media.uploadImage(absPath);
             return key ? ([url, key] as const) : null;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -294,28 +317,39 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       }
     }
 
-    // 1b. Upload extras (来自 tool_result event 的图片). 跟文本里 xdt-image 走
-    //     同一条 uploadImage 通道, 但 path 由 host 主进程已经解好直接传 absPath,
-    //     这里不再过 resolveFeishuMediaUrl (@cindy/im 包对其它 host namespace 不感知)。
-    //     正文里已内联的同图(按 absPath)跳过,防"正文一张 + 尾部一张"双份。
-    const extrasToUpload = this.extraImageAbsPaths.filter((p) => !bodyImageAbsPaths.has(p));
+    const extrasToUpload = media
+      ? this.extraImageAbsPaths.filter((p) => !bodyImageAbsPaths.has(p))
+      : [];
     if (extrasToUpload.length > 0) {
       log.debug(
         `[feishu/streamingText] uploading ${extrasToUpload.length} extra image(s) from tool_result`,
       );
     }
-    if (getAccountEpoch() !== this.accountEpoch) return;
-    const extraImageKeys = await uploadExtraImageKeys(extrasToUpload);
-    if (getAccountEpoch() !== this.accountEpoch) return;
+    if (!deps.isCurrent()) return false;
+    const extraImageKeys: string[] = [];
+    if (media) {
+      const uploaded = await Promise.all(
+        extrasToUpload.map(async (absPath) => {
+          try {
+            return await media.uploadImage(absPath);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/streamingText] uploadImage extra ${absPath} failed: ${msg}`);
+            return null;
+          }
+        }),
+      );
+      for (const key of uploaded) if (key) extraImageKeys.push(key);
+    }
+    if (!deps.isCurrent()) return false;
 
-    // 2. Send xdt-file links as separate file messages.
-    const fileLinks = collectXdtFileLinks(text);
-    if (fileLinks.length > 0) {
+    const fileLinks = media ? collectXdtFileLinks(text) : [];
+    if (media && fileLinks.length > 0) {
       log.debug(`[feishu/streamingText] sending ${fileLinks.length} xdt-file(s)`);
       await Promise.all(
         fileLinks.map(async (link) => {
           try {
-            await sendFile(this.openId, link.absPath, link.alt || undefined, this.opts);
+            await media.sendFile(link.absPath, link.alt || undefined);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(
@@ -326,65 +360,121 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       );
     }
 
-    if (getAccountEpoch() !== this.accountEpoch) return;
+    if (!deps.isCurrent()) return false;
 
-    // 3. Strip xdt-file from card text (delivered separately, no placeholder).
-    const cardText = stripXdtFileLinks(text);
+    const cardText = media ? stripXdtFileLinks(text) : text;
     const cardTextTrimmed = cardText.trim();
 
-    // 4. Update the original card without a recall notice. Terminal shapes:
-    //    a) text only → plain markdown card v2
-    //    b) text + images (markdown 内联 OR tool_result 追加) → mixed elements card
-    //    c) empty text + only files → "🎉 N 个文件已送达" placeholder
-    //    d) extra images all failed → delivery failure (truly empty finals returned above)
     const hasAnyImage = imageUrls.length > 0 || extraImageKeys.length > 0;
     const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
-    let card: unknown;
-    try {
-      if (fileOnly) {
-        card = buildMarkdownCardV2(transportMessages.streaming.fileSentDone(fileLinks.length));
-      } else if (hasAnyImage) {
-        // 文本空但有图(画完图没说话) — 不要在图上面塞 "(空回复)" 占位, 让图自己说话。
-        // 反过来如果文本也空, buildMixedMarkdownCardV2 内部 elements.length===0
-        // 兜底分支会塞 "(空回复)" — 但 hasAnyImage 时一定不为空, 所以不会触发。
-        card = buildMixedMarkdownCardV2(cardText, imageMap, extraImageKeys);
-      } else {
-        card = buildMarkdownCardV2(cardTextTrimmed.length > 0 ? cardText : transportMessages.streaming.deliveryFailed);
-      }
-      card = fitCardToLimit(cardText, card, (visibleText) =>
-        hasAnyImage
-          ? buildMixedMarkdownCardV2(visibleText, imageMap, extraImageKeys)
-          : buildMarkdownCardV2(visibleText),
+    let cards: unknown[];
+    let answered = true;
+    if (fileOnly) {
+      cards = buildFinalCards(
+        transportMessages.streaming.fileSentDone(fileLinks.length),
+        null,
+        [],
+        this.process,
+        deps.footerNote,
       );
-      await patchCardRaw(this.messageId, card);
+    } else if (hasAnyImage) {
+      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps.footerNote);
+    } else if (cardTextTrimmed.length > 0) {
+      cards = buildFinalCards(cardText, null, [], this.process, deps.footerNote);
+    } else {
+      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
+      answered = false;
+    }
+    try {
+      this.messageIdValue = await deps.putFinalHead(this.messageIdValue, cards[0]);
       this.flushed = this.buffer;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`[feishu/streamingText] finalize patch failed: ${msg}`);
-      if (getAccountEpoch() !== this.accountEpoch) return;
-      const notice = transportMessages.streaming.deliveryFailed;
+      log.warn(`[feishu/streamingText] final delivery failed: ${msg}`);
+      if (!deps.isCurrent()) return false;
       try {
-        // Preserve the full answer if the original card can no longer be edited.
-        // Stay on this round's target and never recall the user's progress card.
-        const result = await sendCardRaw(this.openId, card ?? buildMarkdownCardV2(notice), {
-          ...this.opts, advanceRound: false,
-        });
-        this.messageIdValue = result.messageId;
-        this.flushed = this.buffer;
-      } catch (fallbackErr) {
-        const fallbackMsg =
-          fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-        log.warn(`[feishu/streamingText] fallback send failed: ${fallbackMsg}`);
-        if (getAccountEpoch() !== this.accountEpoch) return;
+        await deps.sendNotice(transportMessages.streaming.deliveryFailed);
+      } catch (textErr) {
+        const textMsg = textErr instanceof Error ? textErr.message : String(textErr);
+        log.error(`[feishu/streamingText] fallback text failed: ${textMsg}`);
+      }
+      return false;
+    }
+    return (await this.sendFollowingCards(cards.slice(1))) && answered;
+  }
+
+  private async sendFollowingCards(cards: readonly unknown[]): Promise<boolean> {
+    const { deps } = this;
+    for (const [offset, card] of cards.entries()) {
+      if (!deps.isCurrent()) return false;
+      try {
+        await deps.sendFinalPart(offset + 1, card);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.log.warn(`[feishu/streamingText] following card send failed: ${msg}`);
+        if (!deps.isCurrent()) return false;
         try {
-          await sendText(this.openId, notice, this.opts);
+          await deps.sendNotice(transportMessages.streaming.continuationFailed);
         } catch (textErr) {
           const textMsg = textErr instanceof Error ? textErr.message : String(textErr);
-          log.error(`[feishu/streamingText] fallback text failed: ${textMsg}`);
+          deps.log.error(`[feishu/streamingText] continuation notice failed: ${textMsg}`);
         }
+        return false;
       }
     }
+    return true;
   }
+}
+
+function personalDeps(
+  openId: string,
+  opts: { threadTs?: string } | undefined,
+  claimedOpener: boolean,
+): FeishuStreamingDeps {
+  const accountEpoch = getAccountEpoch();
+  const scope = getScope();
+  const log = getLog();
+  const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
+  const stay = { ...opts, advanceRound: false };
+  return {
+    isCurrent,
+    createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
+    updateCard: (messageId, card) => patchCardRaw(messageId, card),
+    async putFinalHead(messageId, card) {
+      if (messageId !== null) {
+        try {
+          await patchCardRaw(messageId, card);
+          return messageId;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn(`[feishu/streamingText] finalize patch failed: ${msg}`);
+          if (!isCurrent()) throw err;
+        }
+      }
+      return (await sendCardRaw(openId, card, stay)).messageId;
+    },
+    async sendFinalPart(_index, card) {
+      await sendCardRaw(openId, card, stay);
+    },
+    async recallEmpty(messageId) {
+      await recallMessage(messageId);
+      if (claimedOpener && isCurrent()) rearmAnchorToTrigger(openId, messageId);
+    },
+    async sendNotice(text) {
+      await sendText(openId, text, opts);
+    },
+    media: {
+      resolveImagePath: (url) =>
+        getHost().media?.resolveMediaUrl(url) ??
+        resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath,
+      uploadImage: (absPath) => uploadImage(absPath),
+      async sendFile(absPath, name) {
+        await sendFile(openId, absPath, name, opts);
+      },
+    },
+    log,
+    bind: (fn) => bindScope(scope, fn),
+  };
 }
 
 export async function start(
@@ -392,20 +482,24 @@ export async function start(
   initial: string = transportMessages.streaming.randomThinking(),
   opts?: { threadTs?: string },
 ): Promise<StreamingTextHandle> {
-  // Preserve explicit opener callers; ordinary inbound messages never create topics.
-  const epoch = getAccountEpoch();
   const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
   if (claimed) {
-    return new FeishuStreamingTextHandle(claimed, openId, initial, opts, epoch, true);
+    return new FeishuStreamingTextHandle(personalDeps(openId, opts, true), claimed, initial);
   }
+  const deps = personalDeps(openId, opts, false);
   const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);
-  return new FeishuStreamingTextHandle(messageId, openId, initial, opts, epoch);
+  return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 
-/**
- * 一次性把已有 card patch 成 v2 markdown 内容 (不流式)。/ctr 接管路径用这个
- * 把 picker card 直接转成"已接管 + 总结"视图, 替代发两张独立消息。
- */
+export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCarrier {
+  const handle = new FeishuStreamingTextHandle(deps, null, '');
+  return {
+    replace: (markdown) => handle.replace(markdown),
+    finalize: (finalText, options) => handle.finalizeDelivered(finalText, options),
+    close: () => handle.close(),
+  };
+}
+
 export async function patchMarkdown(messageId: string, markdown: string): Promise<void> {
   if (!markdown.trim()) {
     await recallMessage(messageId);

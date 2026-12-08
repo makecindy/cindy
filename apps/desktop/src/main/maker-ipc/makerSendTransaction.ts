@@ -1,36 +1,65 @@
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
+import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
+import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
+import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent } from '@cindy/maker-core';
 import {
+  AcpConnectionClosedError,
+  AgentStartupCleanupPendingError,
+  AgentStartupStoppedError,
+  TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
+  MODEL_REQUEST_CONTROL,
   CodexResumePreparationBlockedError,
   AUTO_REVIEW_SOURCE_CONTENT,
   AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
+  ASYNC_QUESTION_ANSWER,
   PINNED_SKILL_INVOCATION,
   LIBRARY_READ_ROOT,
+  defusePluginEngineWireEnvelope,
   type AgentKind,
+  type EngineKind,
   type MainOwnedSendContext,
   type SessionSendOptions,
   type Session,
   type SessionSendResult,
   type UserMessage,
 } from '@cindy/maker-core';
-import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
+  buildLateSessionReferenceReadNote,
+  type AgentSendToSessionHint,
+  type AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  FEISHU_CARD_REPLY,
+  appendNoteToMakerUserMessage,
+  type AgentInputMakerMessage,
+  type AgentInputQueuedMessage,
+} from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { readStartupReplayScope } from '../../shared/sharedTaskRecovery.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnosticId, type WorkdirDiagnosticLogger } from '../workdirDiagnostics.js';
 
 import {
   createHostSendFailure,
+  HOST_STARTUP_ERROR_REASON,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
 } from '../maker-host/send-outcome.js';
 import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
+import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -40,6 +69,8 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import type { MessageSourceDevice, MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
+import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
   buildClientEnvironmentNote,
   shouldPrependMobileClientPromptNote,
@@ -47,12 +78,14 @@ import {
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
-import { getMainClassicalStyle, getResolvedMainLocale } from '../i18n.js';
+import type { ClassicalReplyStyleId } from '@cindy/maker-shared/classical-reply';
+import type { SupportedLocale } from '../../shared/locale.js';
 import {
   buildUiLanguageErrorNote,
   turnClassicalStyleFromSendOpts,
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
+import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
 import type { RepeatableWireNotes, WireNotePlan } from './wireNoteMemory.js';
 import {
   excludeDirectoryGrantConflicts,
@@ -63,16 +96,19 @@ import {
   validateExtraDirs,
 } from './extraDirsValidator.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
-import { channelTurnSourceFor, withChannelTurnSource } from './channelTurnSignal.js';
+import { getImMaker } from '../im/shared/runtimePorts.js';
+import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
+import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
+import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, currentAutoReviewResourceIntent, readAutoReviewUserText, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
-import { mcpAppModelContext } from '../mcp-apps/runtime.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
+import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
+import { runTaskActionRequest } from './taskActionAuthorization.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
 export interface BootstrapDirectoryGrantDeps {
-  /** Host-only: a temporary workspace must not turn unavailable grants into revocations. */
   preservePersistedGrants?: boolean;
   statDirectory?: (dir: string) => Promise<{ isDirectory(): boolean }>;
   realpathDirectory?: (dir: string) => Promise<string>;
@@ -87,11 +123,6 @@ function sameDirectoryList(left: readonly string[], right: readonly string[]): b
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-/**
- * Apply the exact directory-grant subset that a session may start with. Existing local
- * session rows are narrowed before the runtime is created, so a failed persist cannot
- * leave a stale grant waiting to be reactivated on the next lazy bootstrap.
- */
 export async function prepareDirectoryGrantsForBootstrap(
   opts: CreateOpts,
   deps: BootstrapDirectoryGrantDeps,
@@ -101,12 +132,9 @@ export async function prepareDirectoryGrantsForBootstrap(
   if (runtimeDirs.some((dir) => isLibraryExtraDirSlot(dir.trim()))) {
     throwIpcError('INVALID_PARAMS', 'extraDirs must not contain Host-owned library slots');
   }
-  // Restore one Host-owned occurrence, retaining any independent user grant.
   const libraryIndex = libraryRoot ? runtimeDirs.lastIndexOf(libraryRoot) : -1;
   const requestedExtraDirs = runtimeDirs.map((dir, index) =>
     index === libraryIndex ? libraryExtraDirSlot(dir) : dir);
-  // Writable roots are a Main-owned persisted grant. CREATE_SESSION and lazy SEND payloads are
-  // renderer/device-link controlled, so bootstrap must replace them with SQLite truth.
   const requestedWritableDirs =
     typeof opts.id === 'string' && opts.id
       ? await deps.readPersistedWritableDirs(opts.id)
@@ -130,191 +158,55 @@ export async function prepareDirectoryGrantsForBootstrap(
 type IpcUserMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
-export const TRUSTED_DESKTOP_QUEUE_ORIGIN = Symbol('trusted-desktop-queue-origin');
-export const TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT = 'trustedDesktopPiCommandAuthorization';
-interface TrustedDesktopQueueOriginReceipt {
-  clientId: string;
-  persistedContent: string;
-  text: string;
-}
-interface TrustedDesktopPiCommandSnapshot extends TrustedDesktopQueueOriginReceipt {
-  version: 1;
-}
-type QueuedMessageWithDesktopAuthorization = AgentInputQueuedMessage & {
-  [TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT]?: TrustedDesktopPiCommandSnapshot;
-};
-
-function isExactPiPackageCommand(text: string): boolean {
-  const original = text.trim();
-  if (!original || /[\r\n\0]/.test(original)) return false;
-  const match = original.match(/^\/?pi\s+(install|update|remove)\s+(.+)$/i);
-  return Boolean(match?.[1] && match[2]);
-}
-
-function canTrustDesktopPiCommand(item: AgentInputQueuedMessage): boolean {
-  const semanticOrigin = item.origin as { kind?: unknown } | undefined;
-  return isExactPiPackageCommand(item.text)
-    && extractPlainText(item.persistedContent) === item.text
-    && (item.files?.length ?? 0) === 0
-    && (item.mentions?.length ?? 0) === 0
-    && (item.sessionRefs?.length ?? 0) === 0
-    && (item.agentReferences?.length ?? 0) === 0
-    && item.fromMobileClient !== true
-    && item.autoResume !== true
-    && item.originalSyntheticTrigger === undefined
-    && (semanticOrigin === undefined || semanticOrigin.kind === 'desktop');
-}
-
-function withoutDesktopAuthorization(
-  item: AgentInputQueuedMessage,
-  preserveSemanticOrigin = false,
-): QueuedMessageWithDesktopAuthorization {
-  const explicitUserItem = { ...item } as QueuedMessageWithDesktopAuthorization;
-  if (!preserveSemanticOrigin
-    || (item.origin as { kind?: unknown } | undefined)?.kind === 'desktop') delete explicitUserItem.origin;
-  delete explicitUserItem[TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT];
-  return explicitUserItem;
-}
-
-export function stampTrustedDesktopQueuedOrigin(
-  item: AgentInputQueuedMessage,
-  deviceLinkInvoke: boolean,
-  preserveSemanticOrigin = false,
-): AgentInputQueuedMessage {
-  const explicitUserItem = withoutDesktopAuthorization(item, preserveSemanticOrigin);
-  // This function is called only after trusted input IPC validation, including queue edits.
-  // Preserve the user's text independently of any later plugin rewrite, without granting
-  // mobile inputs the separate Pi desktop-command privilege.
-  delete explicitUserItem.autoReviewUserText;
-  const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
-    && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
-  // Keep the complete input until the shared atomic history budget is applied.
-  // Pre-compacting a revocation would leave older grants beside an omission marker.
-  if (ordinary) explicitUserItem.autoReviewUserText =
-    readAutoReviewUserText(item.persistedContent, item.text) ?? currentAutoReviewResourceIntent(item.persistedContent, item.text);
-  if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
-  const receipt: TrustedDesktopPiCommandSnapshot = {
-    version: 1,
-    clientId: explicitUserItem.clientId,
-    persistedContent: explicitUserItem.persistedContent,
-    text: explicitUserItem.text,
-  };
-  explicitUserItem[TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT] = receipt;
-  return {
-    ...explicitUserItem,
-    origin: {
-      kind: 'desktop',
-      [TRUSTED_DESKTOP_QUEUE_ORIGIN]: receipt,
-    },
-  } as unknown as AgentInputQueuedMessage;
-}
-
-/**
- * Stamp device-link provenance at the trusted input IPC boundary.  The queue
- * drains after that AsyncLocalStorage context has ended, so the marker must
- * travel with the main-owned item into the send transaction.
- *
- * 消息来源字段同样在这里无条件覆盖:wire 带来的 `sourceDevice` / `sourcePlugin` /
- * `agentOmitsTriggerPrefix` 一律剥掉,`sourceDevice` 只写入 main 从 invoke context
- * 读到的同账号控制端(共享任务访客、未知平台、本机输入都不写)。
- */
-export function stampTrustedDeviceLinkQueuedOrigin(
-  item: AgentInputQueuedMessage,
-  deviceLinkInvoke: boolean,
-  sourceDevice?: MessageSourceDevice,
-): AgentInputQueuedMessage {
-  const stamped = { ...item };
-  if (deviceLinkInvoke) stamped.fromDeviceLinkClient = true;
-  else delete stamped.fromDeviceLinkClient;
-  // 跳过插件消息钩子只能由本机界面发起；手机/其它电脑的请求一律经执行电脑上的插件过一遍。
-  if (deviceLinkInvoke) delete stamped.bypassGhostHooks;
-  delete stamped.sourceDevice;
-  delete stamped.sourcePlugin;
-  delete stamped.agentOmitsTriggerPrefix;
-  delete stamped.botTaskCoordination;
-  if (deviceLinkInvoke && sourceDevice) stamped.sourceDevice = { ...sourceDevice };
-  return stamped;
-}
-
-export function restoreTrustedDesktopQueuedOrigin(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
-  const queued = item as QueuedMessageWithDesktopAuthorization;
-  const receipt = queued[TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT];
-  if (receipt?.version !== 1
-    || receipt.clientId !== item.clientId
-    || receipt.persistedContent !== item.persistedContent
-    || receipt.text !== item.text
-    || !canTrustDesktopPiCommand(item)) return withoutDesktopAuthorization(item, true);
-  return {
-    ...item,
-    origin: {
-      kind: 'desktop',
-      [TRUSTED_DESKTOP_QUEUE_ORIGIN]: receipt,
-    },
-  } as unknown as AgentInputQueuedMessage;
-}
-
-export function revokeTrustedDesktopQueuedOrigin(item: AgentInputQueuedMessage): void {
-  const queued = item as QueuedMessageWithDesktopAuthorization;
-  delete queued[TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT];
-  if ((item.origin as { kind?: unknown } | undefined)?.kind === 'desktop') delete item.origin;
-}
 
 type MakerSendOptions = {
+  feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
+  directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
+  readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
+  readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
+  onRuntimePreparation?: () => void;
+  reconnectRecovery?: {
+    canCapture?(session: object): boolean;
+    onUndispatchedFailure?(): void;
+    signal: AbortSignal;
+    schedulerRunSignal?: AbortSignal;
+    isCurrent(): boolean;
+    wasStopped?(): boolean;
+  };
+  onUndispatchedRetry?: () => void;
+  readonly [MODEL_REQUEST_CONTROL]?: import('@cindy/maker-core').ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('@cindy/maker-core').SendOptions[typeof PI_CACHE_RECOVERY_EXPECTATION];
-  /** Main-only live card guard, never serialized to queue history or provider options. */
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   retryUserClientId?: string;
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
-  /** Main-only continuation: a restored intent is not an authored user turn. */
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
   readonly [INHERITED_CAPABILITY_SELECTION]?: string;
   readonly [MAIN_OWNED_SEND_CONTEXT]?: MainOwnedSendContext;
+  readonly [ASYNC_QUESTION_ANSWER]?: true;
   messageUuid?: string;
   userName?: string;
   throwOnStartFailure?: boolean;
-  /** Host-owned per-turn lifecycle correlation; maker-core stamps it on AgentEvent. */
   turnAttemptToken?: number;
-  /**
-   * Legacy Continue hint retained for older controllers. Every accepted send now
-   * acknowledges the old interrupted marker on the executor, including ordinary
-   * input; controllers must never supply the acknowledgement timestamp.
-   */
   ackInterruptedTurnOnDispatch?: boolean;
   signal?: AbortSignal;
-  /** Coordinator leftover reclaim: capture vendor generation at Session reservation. */
   onVendorTurnReserved?: (generation: number) => void;
-  /**
-   * scheduler 排队消息的来源标记(coordinator drain 透传,见 AgentInputSendOpts.origin)。
-   * 打到 sess.send 的 origin(本轮 turnOrigin)并合进落库 user 消息 agentMeta.origin。
-   */
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
-  /**
-   * 手机来源(coordinator 从队列项透传;**main 构造,不是 wire 输入**——直连 maker:send
-   * 的客户端 sendOpts 在 sessionSendHandler 边界被剥掉,见那里的说明)。
-   *
-   * 必须认这一条:手机会话页所有发送都走 input:enqueue / input:steer,drain 派发时
-   * 入队时的 async context 早已结束,只靠 isMobileClientInvoke() 实际读不到来源。
-   */
   fromMobileClient?: boolean;
-  /** Coordinator-stamped interface language. Direct wire values are stripped. */
   uiLanguage?: string;
-  /** Classical output style stamped with uiLanguage. Direct wire values are stripped. */
   classicalStyle?: string;
-  /** Coordinator-transmitted provenance for device-link input.enqueue. */
   fromDeviceLinkClient?: boolean;
-  /**
-   * 远程设备来源(coordinator 从队列项透传,或直连 maker:send 的 IPC 边界按 invoke
-   * context 盖章;wire 值在 stripMainOnlySendOpts 剥掉)。驱动 `[客户端说明]` 与
-   * 落库 agentMeta.sourceDevice;只用于归属,不是权限判据。
-   */
   sourceDevice?: MessageSourceDevice;
+  [QUEUED_TURN_BATCH]?: NonNullable<MakerSendOptions['persistUserMessage']>[];
+  [QUEUED_TURN_BATCH_ATTEMPT]?: QueuedTurnBatchAttempt;
   persistUserMessage?: {
+    [AUTO_REVIEW_SOURCE_CONTENT]?: string;
     [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
-    /** 插件来源(只写入 agentMeta.sourcePlugin 并生成 `[消息来源]`,不传给 maker-core)。 */
+    silentInput?: unknown;
     sourcePlugin?: unknown;
     clientId?: unknown;
     content?: unknown;
@@ -325,26 +217,15 @@ type MakerSendOptions = {
     onPersisting?: unknown;
     onPersisted?: unknown;
     onPersistFailed?: unknown;
-    /** Main-owned clear token captured before the accepted persistence await. */
     expectedClearBoundaryMs?: unknown;
-    /** Main-owned input generation captured before async preparation. */
     expectedInputGeneration?: unknown;
-    /**
-     * 自动续跑标记(coordinator drain 透传,见 AgentInputQueuedMessage.autoResume)。
-     * 合进落库 user 消息的 agentMeta.autoResume:renderer 据此隐藏气泡并渲染
-     * 「已自动继续」,host 的 createDbMessage 据此跳过自动续跑额度充值。
-     */
     autoResume?: unknown;
-    /** 本次自动续跑的展示信息(合进 agentMeta.autoResumeInfo,供活动行 param 位与展开详情)。 */
+    automaticReplaySourceClientId?: string;
     autoResumeInfo?: unknown;
-    /** Manual and automatic retries share the same durable recovery handoff. */
     recoveryCheckpoint?: unknown;
-    /** 队列自动来源(只写入 agentMeta,不传给 maker-core 的 turn origin)。 */
     origin?: unknown;
   };
-  /** Main-owned clear token used by the final vendor fence. */
   expectedClearBoundaryMs?: unknown;
-  /** Main-owned input generation used by the final vendor fence. */
   expectedInputGeneration?: unknown;
 };
 
@@ -368,21 +249,37 @@ function extractIpcUserMessageText(message: IpcUserMessage): string {
   return typeof message === 'string' ? extractPlainText(message) : extractPlainText(message.content);
 }
 
+function isClosingOrClosedSession(sess: MakerSendTransactionSession | null | undefined): boolean {
+  if (!sess) return false;
+  return sess.hasStartedClosing?.() === true || sess.getStatus?.() === 'closed';
+}
+
+function isSessionUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED' || code === 'SESSION_ERROR';
+}
+
 export interface MakerSendTransactionSession {
+  readonly agentDeviceId?: string | null;
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
+  readonly sendToSessionHint?: AgentSendToSessionHint;
+  readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
   id: string;
-  /** Exact in-memory incarnation; a reused session id must not inherit turn grants. */
   instanceId: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
+  readonly model?: string;
   workDir: string;
   remoteHostId: string | null;
-  /** Error sessions stay registered while their underlying handle cleanup is retried. */
+  retryFailedRuntimeCapabilityCapture?(): void;
   getStatus?(): 'active' | 'aborting' | 'closed' | 'error';
-  /** Codex host-owned evidence: a provider turn crossed acceptance on this runtime. */
+  hasStartedClosing?(): boolean;
   codexThreadMayHaveRollout?: boolean;
   isTurnRunning(): boolean;
+  getPluginEngineCommandNames?(): readonly string[];
+  hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
 
@@ -392,44 +289,41 @@ export interface MakerSendTransactionLog {
 }
 
 export interface MakerSendTransactionDeps {
+  readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute | undefined;
+  onUserProviderDispatch?(sessionId: string): void;
+  onManualPiDispatch?(sessionId: string): void;
+  getResolvedMainLocale(): SupportedLocale | null;
+  getMainClassicalStyle(): ClassicalReplyStyleId;
+  readMcpAppModelContext(sessionId: string): Promise<McpAppModelContext>;
+  prepareRuntimePrompt?(sessionId: string): Promise<void> | undefined;
+  composeRuntimeContext?(sessionId: string, readText: () => string, signal?: AbortSignal): Promise<string> | undefined;
+  prepareRuntimeTurn?(sessionId: string, message: unknown, signal?: AbortSignal,
+    onPreparation?: () => void): Promise<{
+    options?: Partial<SessionSendOptions>; failure?: DesktopMakerSendResult;
+  }> | undefined;
   getSession(sessionId: string): MakerSendTransactionSession | undefined | null;
   closeSession(sessionId: string): Promise<void>;
+  closeSessionIfCurrent(sessionId: string): Promise<void>;
   preflightBotRuntimeResources(opts: CreateOpts): Promise<void>;
   getSessionMeta(sessionId: string): Promise<{ title?: string } | null>;
-  /** The same clear/rewind-filtered transcript used for native context handoffs. */
-  readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistoryMessage[]>;
+  readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   readScheduledPermissions?(sessionId: string): Promise<{ permissionMode: unknown; planModeEnabled: unknown } | null>;
-  /** Scheduler-only final route check, after asynchronous send preparation. */
   assertScheduledDispatchRoute?(sessionId: string): Promise<void>;
   ensureRemoteReadyForSessionStart(params: {
-    session?: { agentKind: AgentKind; remoteHostId: string | null } | null;
+    session?: { agentKind: EngineKind; remoteHostId: string | null } | null;
     createOpts?: unknown;
   }): Promise<void>;
   checkWorkDirExists(
     sessionId: string,
     workingDir: string | undefined | null,
-    agentKind: AgentKind | undefined,
+    agentKind: EngineKind | undefined,
     remoteHostId?: string | null,
     opts?: { suppressMissingBroadcast?: boolean },
   ): Promise<boolean>;
   resolveRecoveredWorkingDir?(sessionId: string, workingDir: string): string;
   isPersistedWorktreeFallback?(workingDir: string): boolean;
-  /**
-   * 纯文件系统探测(不做 recovery / mkdir / 广播)。判断 DB 里的 working_dir 是否
-   * **真实存在** —— 会话移动后 runtime cwd 与 DB 漂移时,只有确认 DB 目录真实存在
-   * 才重建 runtime,不能把不存在的目录"恢复"成空文件夹。
-   */
   statDirectory(dir: string): Promise<{ isDirectory(): boolean }>;
-  /**
-   * 读 DB 里既有会话的权威 working_dir(行不存在 → null)。lazy-create 把它当唯一
-   * 真源直接采纳；rehydrate 只在 caller 传入的 workingDir 校验失败时用它兜底——
-   * 输入队列崩溃快照等缓存的 createOpts 可能内嵌已被启动 sweep 改写掉的老路径。
-   */
   readSessionWorkingDirFromDb(sessionId: string): Promise<string | null>;
-  /**
-   * 区分「没有这一行」与「行在但 working_dir 被显式清空」：DB 返回空目录时,
-   * lazy-create 用它判断能不能沿用 caller 快照（行在=DB 说这个会话没有目录）。
-   */
   readSessionWorkingDirState?(
     sessionId: string,
   ): Promise<{ exists: boolean; workingDir: string | null }>;
@@ -439,22 +333,28 @@ export interface MakerSendTransactionDeps {
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   readSessionWritableDirsFromDb?(sessionId: string): Promise<string[]>;
   withRehydrateCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
-  bootstrapSession(opts: CreateOpts): Promise<{
+  bootstrapSession(opts: CreateOpts, assertStartupCurrent?: () => void, recovery?: SharedReconnectRecovery): Promise<{
     session: MakerSendTransactionSession;
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }>;
+  captureSharedReconnectRecovery?(session: MakerSendTransactionSession): {
+    signal: AbortSignal;
+    isCurrent(): boolean;
+    close(): Promise<boolean>;
+    captureOffer<T>(send: () => Promise<T>, evidence?: SharedReconnectSendEvidence, replacement?: boolean): Promise<T>;
+    takeOffer(error: unknown): (() => void) | undefined;
+    dispose(): void;
+  } | undefined;
+  onSharedReconnectClaimed?(sessionId: string, clientId: string): void;
+  onSharedReconnectFailed?(sessionId: string, runId: string, error: unknown, stopped?: true): void;
+  onSharedReconnectFinished?(sessionId: string, clientId: string): void;
   markOrcaRoleIfNeeded(
     sessionId: string,
     role: 'lead' | 'worker' | null | undefined,
   ): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
-  prepareSendUserMessage(sessionId: string, message: unknown): Promise<IpcUserMessage>;
-  /**
-   * Direct device-link sends may carry OSS attachment references that need to
-   * become local paths before normalization. Keep this after the transaction's
-   * session/workdir preflight so rejected sends do not materialize local copies.
-   */
+  prepareSendUserMessage(sessionId: string, message: unknown, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY): Promise<IpcUserMessage>;
   materializeDirectSendOssAttachments?: (
     sessionId: string,
     message: unknown,
@@ -478,30 +378,27 @@ export interface MakerSendTransactionDeps {
     opts?: {
       shouldBroadcast?: () => boolean;
       expectedClearBoundaryMs?: number | null;
+      ownReconnectRecoverySignal?: AbortSignal;
     },
   ): Promise<unknown>;
-  /** Resolve the actual /learn Skill winner once for this exact dispatch. */
   captureCindyLearnInvocation?: (
     session: MakerSendTransactionSession,
     persistedContent: unknown,
     dispatchedText: string,
   ) => Promise<CindyLearnInvocationGrant | null>;
-  /** Hide a user row that lost a clear race after accepted persistence. */
   rewindPersistedUserMessageAfterClear?: (sessionId: string, clientId: string) => Promise<void>;
-  /** Check the clear token captured at the start of this send. */
   isClearBoundaryCurrent?: (
     sessionId: string,
     expected: number | null,
     expectedGeneration?: number,
   ) => boolean;
-  /** 把 Pi 原生 user entry id 补到已落库的 Cindy user 行，供会话树恢复附件。 */
   linkPiUserEntry?(sessionId: string, clientId: string, piEntryId: string): Promise<boolean | void>;
   readPiUserEntry?(sessionId: string, clientId: string): Promise<string | undefined>;
   beforeDispatchDirectUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
-  /** Capture product lifecycle state before async preparation; commit only at vendor dispatch. */
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
-  /** Synchronous final fence immediately before Session.send enters vendor code. */
-  assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown) => void;
+  assertBeforeVendorDispatch?: (sessionId: string, sendOpts: unknown, scheduled: boolean) => void;
+  beforeProviderStart?: (sessionId: string, sendOpts: unknown) => Promise<void>;
+  assertQuotaContinuation?: (sessionId: string, sendOpts: unknown) => Promise<void>;
   onUndispatchedDirectUserTurn?: (sessionId: string) => void;
   ackInterruptedTurnDispatched?: (sessionId: string, endedAt: number) => void | Promise<void>;
   previewUserPrompt?(
@@ -513,105 +410,37 @@ export interface MakerSendTransactionDeps {
   commitUserPromptPreview?(sessionId: string, clientId: string | undefined): void;
   rollbackUserPromptPreview?(sessionId: string, clientId: string | undefined, source: string): void;
   isSessionRunningError(err: unknown): boolean;
-  /**
-   * session-agent-switch:lazy-create 前用 DB 行(真源)校正 createOpts。
-   * 切换后 renderer/队列里可能残留旧 agentKind / 旧 resumeSessionId 的 createOpts,
-   * 用它 spawn 会把消息发回旧引擎且丢交接注入;此钩子读 sessions 行,发现漂移时
-   * 原地覆写 agentKind/model/resumeSessionId/providerId。undefined = 不校正(测试用)。
-   */
   reconcileCreateOptsWithDb?(sessionId: string, createOpts: CreateOpts): Promise<void>;
-  /**
-   * session-agent-switch:turn 运行中登记的切换意图在**发送时刻**执行(先于
-   * getSession——apply 会 close 旧引擎,随后本事务按 DB 新值 lazy-create 新引擎,
-   * 交接注入走下面的 pending handoff 通道)。apply 内部自查 turn 空闲,仍在跑则
-   * 保留意图本次不动。undefined = 不启用(测试最小 harness)。`signal` 是这次发送的取消信号：
-   * 供应商组在这里等原电脑恢复时，发送被停止就不再等、不再换电脑。
-   */
-  applyPendingAgentSwitch?(sessionId: string, options?: { signal?: AbortSignal; scheduled?: boolean; clientId?: string }): Promise<void>;
+  applyPendingAgentSwitch?(sessionId: string, options?: {
+    signal?: AbortSignal;
+    scheduled?: boolean;
+    clientId?: string;
+    nextInputChars?: number;
+    hasImages?: boolean;
+    autoResume?: boolean;
+  }): Promise<void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
-  /**
-   * 发送前换窗:必须在 getSession 之前。prepare 会关掉不健康的 live handle,
-   * 随后本事务按空 session 走 lazy-create,避免 peek 之后对已关闭对象 send。
-   */
-  prepareUnhealthySession?(sessionId: string): Promise<boolean | void>;
-  /** Retire external ownership before selecting a runtime or applying a route. */
+  prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
-  /** Restore durable task status before route changes or native session resume. */
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
-  /**
-   * session-agent-switch:pending 交接读取(agentHandoff 注册表)。命中时把交接
-   * 文本前置进 wire payload(不影响 persistUserMessage 落库显示内容),并在
-   * dispatch 跨过不可逆边界(accepted)后 consume;未 accepted / 抛错保留 pending。
-   * 原生命令不附带交接，也不消费；留到下一条可注入上下文的消息。
-   */
-  peekPendingHandoff?(sessionId: string): Promise<string | null>;
+  peekPendingHandoff?(sessionId: string, retryClientId?: string): Promise<string | null>;
   consumePendingHandoff?(sessionId: string): void;
   peekWorkingDirectoryRecoveryNote?(sessionId: string, workingDir: string): string | null;
   readWorkingDirectoryRecoveryCreateOpts(sessionId: string): Promise<CreateOpts>;
   consumeWorkingDirectoryRecoveryNote?(sessionId: string, note: string): void;
-  /**
-   * 伙伴工作记忆刷新(botWorkingMemory):原生自动压缩之后的下一次发送前置一次账本,
-   * 只进 wire payload;交接首条(pending handoff)已含账本时不重复。
-   * 返回 null = 没有待刷新;`note` 为 null = 有标记但该会话没有账本(仍要消费)。
-   * accepted 后只消费当时读到的 `generation`:发送在途时再来一次压缩边界,新一代留给下次。
-   */
-  peekWorkingMemoryRefresh?(sessionId: string): Promise<{ generation: number; note: string | null } | null>;
-  consumeWorkingMemoryRefresh?(sessionId: string, generation: number): void;
-  /**
-   * 计划对账:会话里若有待处理计划,返回一段只进 wire payload 的指示文本。
-   * sealedTurnId 只用于已完成计划的一次性保护,跨过 accepted 后才消费。
-   */
   peekPlanReconcileNote?(sessionId: string): Promise<{
     note: string;
     sealedTurnId?: string;
   } | null>;
   consumeSealedPlanReconcileNote?(sessionId: string, turnId: string): void | Promise<void>;
-  /**
-   * 目标状态说明:会话没有运行中的目标、上一条回复却仍以 goal_status 裁决块收尾时,
-   * 返回一段只进 wire payload 的说明(见 goal-host/inactiveNote.ts);无需注入返回 null。
-   */
   peekGoalInactiveNote?(sessionId: string): Promise<string | null>;
-  /**
-   * 本次调用是否来自手机控制端(缺省 = 否)。**纯体验分流,不是安全判据。**
-   *
-   * 注入而非直接 import `isMobileControllerInvoke`,是为了可单测(同
-   * newMakerWorktreePreferenceHandler 把 isDeviceLinkInvoke 做成 deps 的写法)。
-   *
-   * ⚠️ 判据里的平台值是**对端设备在 hello 帧自报**的(经 presence 广播进本机缓存),
-   * 本仓没有服务端校验 —— 一台改过的同账号已配对设备可以声称自己是手机。它的唯一
-   * 后果是多追加一段体验说明,所以够用;但不得据它放行权限或跳过任何校验。
-   * 完整可信度说明见 device-link/invoke-context.ts。
-   */
   isMobileClientInvoke?(): boolean;
-  /**
-   * 被控电脑自身的 device-link 身份(id + 名字),写进 `[客户端说明]` 的「本机」。
-   * 缺省时说明只写控制端设备。
-   */
   readHostDeviceIdentity?(): MessageSourceHostDevice;
-  /**
-   * Host-owned task source, read from persistence. Scoped task instructions go only
-   * into the wire message; the composer and saved user text remain unchanged.
-   */
   readTaskSource?(sessionId: string): Promise<string | null>;
-  /**
-   * 伙伴私聊引用回复的 `[引用说明]`:按落库内容里的 `replyQuote` 从库里重读原消息;没有引用时为 null。
-   * 逐条都要带(陈述的是「本条」引用了什么),不进 wireNoteMemory 去重。
-   */
-  readReplyQuoteNote?(sessionId: string, persistedContent: string | undefined): Promise<string | null>;
-  /**
-   * 私聊话题的 `[话题说明]`(话题开在主对话的哪条消息上);不是私聊话题时为 null。
-   * 与 `[客户端说明]` 同层,只进 wire 消息。
-   */
-  readBotThreadNote?(sessionId: string): Promise<string | null>;
-  readTaskDeliveryNote?(sessionId: string): Promise<string | null>;
-  /** The owner's message closed a waiting 代输入 card: the agent hears it here, with no turn of its own. */
+  readReplyQuoteNote?(sessionId: string, persistedContent: string | undefined): Promise<PrivateChatContext | null>;
+  readBotThreadNote?(sessionId: string): Promise<PrivateChatContext | null>;
   readInputHandoffOwnerNote?(sessionId: string): string | null;
   inputHandoffOwnerNoteDelivered?(sessionId: string): void;
-  /**
-   * 逐轮环境说明去重(见 wireNoteMemory.ts):返回本轮真正要前置的段;与上一次已被
-   * 引擎接受的内容相同的段不再重复。`force` 在交接首条(原生上下文刚重建)时整体重发。
-   * 缺省(未注入)= 每轮全发,行为与旧版一致。
-   */
   planRepeatableWireNotes?(
     sessionId: string,
     notes: RepeatableWireNotes,
@@ -628,23 +457,43 @@ export interface MakerSendTransaction {
     createOpts?: unknown,
     sendOpts?: unknown,
   ): Promise<DesktopMakerSendResult>;
-  /**
-   * Start the Agent runtime the next send would otherwise start lazily, using
-   * the same bootstrap path. `createOpts` must already be reconciled with the
-   * task row. Returns false when a runtime already exists or startup failed;
-   * the next send then follows its normal path.
-   */
+  preparePiSkillRuntime(
+    sessionId: string, workingDir: string, preferences: Pick<CreateOpts, 'userPrompt' | 'makerMemoryEnabled'>,
+    assertStartupCurrent?: () => void,
+  ): Promise<void>;
   prewarmSession(sessionId: string, createOpts: CreateOpts): Promise<boolean>;
+  hydrateActiveOrcaSession(sessionId: string, createOpts: CreateOpts): Promise<boolean>;
 }
 
 type ResolveSessionResult =
   | { kind: 'session'; session: MakerSendTransactionSession }
   | { kind: 'failure'; result: DesktopMakerSendResult };
 
+export interface SharedReconnectRecovery {
+  error: unknown;
+  clientId: string;
+  shareDeviceId: string;
+  expectedClearBoundaryMs?: number | null;
+  signal?: AbortSignal;
+  runtimeContext?: string;
+  onReplacementSession(session: MakerSendTransactionSession): void;
+  onScheduledModesChanged(): void;
+  onDispatching(): void;
+  onDispatched?(): void;
+  observeSend?: {
+    evidence: SharedReconnectSendEvidence;
+    run<T>(send: () => Promise<T>): Promise<T>;
+  };
+  offer(): void;
+  assertCurrent(): void;
+}
+
 function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
+  [AUTO_REVIEW_SOURCE_CONTENT]?: string;
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+  silentInput?: true;
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   clientId: string;
   content: unknown;
@@ -666,9 +515,11 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   if (!persist || typeof persist.clientId !== 'string') return null;
   const sourcePlugin = readWireSourcePlugin(persist.sourcePlugin);
   return {
+    ...(Object.hasOwn(persist, AUTO_REVIEW_SOURCE_CONTENT) ? { [AUTO_REVIEW_SOURCE_CONTENT]: typeof persist[AUTO_REVIEW_SOURCE_CONTENT] === 'string' ? persist[AUTO_REVIEW_SOURCE_CONTENT] : undefined } : {}),
     ...(persist[FORWARDED_REQUEST_RECEIPT] && typeof persist[FORWARDED_REQUEST_RECEIPT] === 'object' ? { [FORWARDED_REQUEST_RECEIPT]: persist[FORWARDED_REQUEST_RECEIPT] } : {}),
     ...(persist.botTaskCoordination ? { botTaskCoordination: persist.botTaskCoordination } : {}),
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
+    ...(persist.silentInput === true ? { silentInput: true as const } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
     clientId: persist.clientId,
     content: persist.content,
@@ -715,6 +566,25 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   };
 }
 
+function readDesktopQueueSendContext(
+  persistUserMessage: ReturnType<typeof readPersistUserMessageOption>,
+  so: MakerSendOptions,
+): MainOwnedSendContext | undefined {
+  const trustedDesktopQueueReceipt = readTrustedDesktopQueueReceipt(persistUserMessage);
+  return trustedDesktopQueueReceipt !== undefined &&
+    trustedDesktopQueueReceipt.clientId === persistUserMessage?.clientId &&
+    trustedDesktopQueueReceipt.persistedContent === persistUserMessage?.content &&
+    persistUserMessage.agentFacingWireContent !== undefined &&
+    extractIpcUserMessageText(persistUserMessage.agentFacingWireContent) === trustedDesktopQueueReceipt.text &&
+    !containsManagedAttachment(persistUserMessage?.content) &&
+    !containsManagedAttachment(persistUserMessage.agentFacingWireContent) &&
+    !persistUserMessage?.autoResume &&
+    !so.origin &&
+    !so.fromMobileClient
+      ? { origin: { kind: 'desktop' as const }, rawChannelText: trustedDesktopQueueReceipt.text }
+      : undefined;
+}
+
 function normalizeExpectedClearBoundary(value: unknown): number | null | undefined {
   if (value === null) return null;
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
@@ -754,18 +624,43 @@ export function containsManagedAttachment(value: unknown): boolean {
   );
 }
 
-/**
- * 普通 maker:send 的产品事务。
- *
- * 保持老链路 lazy-create 语义：第一次发送时才 spawn SDK；调用方可带 createOpts，
- * 让事务在内存里找不到 session 时创建或恢复会话。
- *
- * 事务契约：只有返回 accepted=true 才表示 vendor dispatch 已跨过不可逆边界。
- * lazy-create 失败、cwd 缺失、附件归一化失败、throwOnStartFailure 下的 vendor
- * turn/start 失败、或输入队列关闭，都必须在 accepted=true 前拒绝或返回
- * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
- * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
- */
+function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
+  if (!(error instanceof AgentStartupStoppedError) && !(error instanceof AgentStartupCleanupPendingError)) return;
+  const cause = error.cause;
+  if (cause instanceof AcpConnectionClosedError && cause.info.hostStopReason === 'byok-model-relay-revoked') {
+    const outcome = createHostSendFailure(code, cause.message);
+    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+    return toCompatibleMakerSendResult(outcome);
+  }
+}
+
+function stoppedSubscriptionAdmission(error: unknown) {
+  if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
+}
+
+function extractWireTextForSessionRefCheck(message: HandoffWireMessage): string {
+  if (typeof message === 'string') return message;
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+export function attachSessionReferenceReadNoteToWireMessage(
+  message: HandoffWireMessage,
+  opts: { sessionReadHint?: AgentSessionReadHint; disabled?: boolean },
+): HandoffWireMessage {
+  if (opts.disabled || !opts.sessionReadHint) return message;
+  const note = buildLateSessionReferenceReadNote(extractWireTextForSessionRefCheck(message), opts.sessionReadHint);
+  return note
+    ? appendNoteToMakerUserMessage(message as AgentInputMakerMessage, note) as HandoffWireMessage
+    : message;
+}
+
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
   async function loadExtraDirsIfNeeded(
     sessionId: string,
@@ -798,24 +693,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
   }
 
-  /**
-   * workDir 校验 + DB 权威值兜底。caller 传入的 createOpts.workingDir 可能是缓存的
-   * 陈旧值(典型:输入队列崩溃快照在启动 sweep 改写 DB 之前入的库,回放时仍内嵌老
-   * 路径,2026-07-20 实报;用户把任务移动到别的项目后,排队/重试项里内嵌的还是旧
-   * 目录,2026-09-13 实报)。两条调用路径的权威不同:
-   *   - lazy-create(preferDbWorkingDir=true):没有活 runtime,DB 行是唯一真源 ——
-   *     快照与 DB 不一致时**无条件**采纳 DB 值再校验。只在旧目录缺失时才回退不够:
-   *     用户移动到别的项目后旧目录通常还在,校验会通过,新 runtime 就在旧 cwd 启动,
-   *     与「移动时关闭 runtime、下一次 send 以新目录 lazy resume」的契约矛盾。
-   *   - rehydrate(默认):调用方(recovery / orca)已显式决定目标目录(可能是
-   *     workingDirectoryRecovery 选定的 fallback),DB 只在 caller 目录不可用时兜底,
-   *     不能无条件改回 DB。
-   * 采纳是 fail-closed 的:lazy-create 采纳 DB 值后,caller 快照不再作为回退腿 ——
-   * DB 目录不可用时走 checkWorkDirExists 的恢复流程(worktree restore / recovery
-   * fallback / 必要时 mkdir 普通目录),都失败才报 WORKDIR_MISSING,不允许因为
-   * "caller 快照里那个目录还在"就把会话留在旧 cwd。
-   * 存在兜底候选时首检静默,避免"先弹错误横幅再静默成功"的假错误。
-   */
   async function ensureWorkDirWithDbFallback(
     sessionId: string,
     createOpts: CreateOpts,
@@ -835,9 +712,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       createOpts.workingDir &&
       deps.readSessionWorkingDirState
     ) {
-      // DB 行存在但 working_dir 已被清空：DB 明确说这个会话没有目录，排队/重试快照
-      // 里的旧目录不能把它复活 —— 否则又是「库里没有目录、runtime 却在旧项目里跑」。
-      // 行不存在（首次 lazy-create）时才沿用 caller 快照。
       const state = await deps.readSessionWorkingDirState(sessionId).catch(() => null);
       if (state?.exists) {
         deps.log.warn('send: lazy-create dropped stale caller workingDir because DB row has none', {
@@ -847,10 +721,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return false;
       }
     }
-    // A queued runtime cwd may be a recovery directory from a previous process.
-    // Start from the durable binding so the new process retries Git restoration
-    // and, if still unavailable, supplies a fresh recovery note. In-process
-    // recovery.resolve continues to preserve the already selected fallback.
     if (!createOpts.remoteHostId && createOpts.workingDir &&
       deps.isPersistedWorktreeFallback?.(createOpts.workingDir)) {
       if (!dbDir) return false;
@@ -913,19 +783,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     return true;
   }
 
-  /**
-   * 持久化 working_dir 是否真实可用。普通目录用纯 stat(不做 recovery / mkdir / 广播);
-   * 托管 worktree 用 send 侧同一套就绪判定 —— "目录存在"不等于 ready(git worktree add
-   * 后快照 apply 未完成、上一轮 apply 冲突会故意留目录并阻塞),普通 stat 会把这种目录
-   * 当可用,先关掉旧 runtime 再在重建时报 WORKDIR_MISSING。就绪检查只做 worktree
-   * restore / liveness,不会为普通目录 mkdir。
-   * 已被 workingDirectoryRecovery 接管的目录(resolve 返回 fallback)一律不算 ——
-   * session 的文件在 fallback 里,继续留在那里才符合恢复语义。
-   */
   async function isUsablePersistedWorkingDir(
     sessionId: string,
     workingDir: string,
-    agentKind: AgentKind,
+    agentKind: EngineKind,
     remoteHostId: string | null | undefined,
   ): Promise<boolean> {
     const resolved = deps.resolveRecoveredWorkingDir?.(sessionId, workingDir) ?? workingDir;
@@ -966,19 +827,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (reason === 'workdir') {
         await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, createOpts);
       }
-      // 关旧 runtime 前先按 DB 权威口径对账执行字段(与 lazy-create 同源):caller /
-      // 队列的 createOpts 快照常不带 resumeSessionId(或带旧引擎的陈旧值),直接
-      // close+bootstrap 会启动一个没有旧 transcript 的全新原生会话(#2882:Pi 会话
-      // 中途 start_team 后丢失全部对话历史)。DB 读失败时 reconcile 抛错 → 落入下方
-      // REHYDRATE_FAILED,此时尚未 closeSession,旧 runtime 不受损。
       await deps.reconcileCreateOptsWithDb?.(sessionId, createOpts);
       if (reason === 'workdir') await deps.preflightBotRuntimeResources(createOpts);
-      // A newly created device-link Codex Lead has a real sdk_session_id as soon as
-      // thread/start returns, but that id is not resumable until a provider turn
-      // is accepted. The live Session is the only trustworthy local evidence at
-      // this boundary: generation 0 means no turn crossed provider acceptance.
-      // Keep the historical DB resume path for non-Orca sessions, workers, and
-      // already-used Leads.
       if (
         fromDeviceLinkClient &&
         createOpts.agentKind === 'codex' &&
@@ -993,12 +843,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const session = await deps.withRehydrateCloseSuppressed(sessionId, async () => {
         await deps.closeSession(sessionId);
-        // Rebuild the SDK handle with the repaired cwd and current MCP options.
+        createOpts.preserveStartupStoppedError = true;
         const {
           session: newSess,
           didInjectOrcaInstructions,
           didInjectProjectContext,
-        } = await deps.bootstrapSession(createOpts);
+        } = await runTaskActionRequest(() => deps.bootstrapSession(createOpts));
         await deps.markOrcaRoleIfNeeded(newSess.id, createOpts.orcaRole);
         deps.log.info('send: rehydrate active session', {
           sessionId,
@@ -1011,15 +861,23 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return newSess;
       });
       return { kind: 'session', session };
-    } catch (err) {
-      // Let the input coordinator own verified group quota waits; generic host
-      // failure results would erase the structured reset time before it sees it.
+    } catch (startupError) {
+      const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
+      if (revoked) return { kind: 'failure', result: revoked };
+      const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
+      if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
+        return { kind: 'failure', result: toCompatibleMakerSendResult(
+          createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
+        ) };
+      }
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
+        return { kind: 'failure', result: toCompatibleMakerSendResult(
+          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
+        ) };
+      }
       if (err instanceof ProviderGroupUsageLimitError) throw err;
       if (isCredentialModeSwitchBusyError(err)) {
-        // 不映射成 SESSION_RUNNING:那会命中输入协调器的静默无限重试(250ms 一次),
-        // 用户看到消息永远排队(2026-07-03 实报)。CREDENTIAL_SWITCH_BUSY 由协调器
-        // 转成**可见等待态**(队首保留 + 挡路会话 turn 结束自动重发,可从队列删除
-        // 取消);busySessionIds 供事件驱动唤醒与 renderer 展示挡路会话。
         return {
           kind: 'failure',
           result: toCompatibleMakerSendResult(
@@ -1041,12 +899,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const replayScope = readStartupReplayScope(startupError);
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'REHYDRATE_FAILED',
             err instanceof Error ? err.message : 'rehydrate failed',
+            replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
       };
@@ -1059,9 +919,34 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     return session?.codexThreadMayHaveRollout;
   }
 
+  async function hydrateActiveOrcaSessionIfNeeded(
+    sess: MakerSendTransactionSession,
+    createOpts: CreateOpts,
+    fromDeviceLinkClient: boolean,
+  ): Promise<ResolveSessionResult | null> {
+    const sessionId = sess.id;
+    if (deps.isOrcaMcpHydrated(sessionId)) return null;
+    const startupPreferences = Object.fromEntries(
+      Object.entries(sess.hostStartupPreferences ?? {})
+        .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
+    );
+    const co = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId });
+    const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
+    if (!shouldHydrateOrcaMcp) return null;
+    if (sess.isTurnRunning()) {
+      deps.log.warn('send: active Orca session needs MCP rehydrate but turn is running', {
+        sessionId,
+      });
+      return null;
+    }
+    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient);
+  }
+
   async function lazyCreateSession(
     sessionId: string,
     createOpts: CreateOpts,
+    assertStartupCurrent?: () => void,
+    recovery?: SharedReconnectRecovery,
   ): Promise<ResolveSessionResult> {
     const okLazy = await ensureWorkDirWithDbFallback(sessionId, createOpts, {
       preferDbWorkingDir: true,
@@ -1079,12 +964,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
     await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, createOpts);
     await loadExtraDirsIfNeeded(sessionId, createOpts, 'lazy-create');
+    assertStartupCurrent?.();
     try {
+      createOpts.preserveStartupStoppedError = true;
       const {
         session: lazySess,
         didInjectOrcaInstructions,
         didInjectProjectContext,
-      } = await deps.bootstrapSession(createOpts);
+      } = await runTaskActionRequest(() => recovery
+        ? deps.bootstrapSession(createOpts, assertStartupCurrent, recovery)
+        : assertStartupCurrent ? deps.bootstrapSession(createOpts, assertStartupCurrent) : deps.bootstrapSession(createOpts));
       await deps.markOrcaRoleIfNeeded(lazySess.id, createOpts.orcaRole);
       deps.broadcastSessionCreated(lazySess.id);
       deps.log.info('send: lazy create-session', {
@@ -1097,14 +986,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         extraDirsCount: createOpts.extraDirs?.length ?? 0,
       });
       return { kind: 'session', session: lazySess };
-    } catch (err) {
-      // Same boundary as rehydrate: preserve the branded error and its reset data.
+    } catch (startupError) {
+      assertStartupCurrent?.();
+      const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
+      if (revoked) return { kind: 'failure', result: revoked };
+      const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
+      if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
+        return { kind: 'failure', result: toCompatibleMakerSendResult(
+          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
+        ) };
+      }
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
+        return { kind: 'failure', result: toCompatibleMakerSendResult(
+          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
+        ) };
+      }
       if (err instanceof ProviderGroupUsageLimitError) throw err;
       if (isCredentialModeSwitchBusyError(err)) {
-        // 不映射成 SESSION_RUNNING:那会命中输入协调器的静默无限重试(250ms 一次),
-        // 用户看到消息永远排队(2026-07-03 实报)。CREDENTIAL_SWITCH_BUSY 由协调器
-        // 转成**可见等待态**(队首保留 + 挡路会话 turn 结束自动重发,可从队列删除
-        // 取消);busySessionIds 供事件驱动唤醒与 renderer 展示挡路会话。
         return {
           kind: 'failure',
           result: toCompatibleMakerSendResult(
@@ -1126,23 +1025,95 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const replayScope = readStartupReplayScope(startupError);
+      const remoteAgentDeviceId = !createOpts.remoteHostId && typeof createOpts.agentDeviceId === 'string' && createOpts.agentDeviceId.length > 0
+        ? createOpts.agentDeviceId
+        : undefined;
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
             err instanceof Error ? err.message : 'lazy create failed',
+            replayScope || remoteAgentDeviceId
+              ? {
+                  ...(replayScope ? { startupReplayScope: replayScope } : {}),
+                  ...(remoteAgentDeviceId ? { remoteAgentDeviceId } : {}),
+                }
+              : undefined,
           ),
         ),
       };
     }
   }
 
+  async function rebuildClosingOrErrorSession(
+    sessionId: string,
+    createOpts: unknown,
+    signal: AbortSignal | undefined,
+    contextSuffix: string,
+    beforeStart?: () => Promise<void>,
+  ): Promise<ResolveSessionResult> {
+    return deps.withRehydrateCloseSuppressed(sessionId, async () => {
+      await beforeStart?.();
+      await deps.ensureRemoteReadyForSessionStart({ session: undefined, createOpts });
+      if (signal?.aborted) {
+        return {
+          kind: 'failure' as const,
+          result: toCompatibleMakerSendResult(
+            toDesktopSessionDispatchOutcome(
+              { accepted: false, reason: 'cancelled-before-dispatch' },
+              { source: 'maker-ipc', context: `SEND/${sessionId}/${contextSuffix}` },
+            ),
+          ),
+        };
+      }
+      const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
+      await deps.reconcileCreateOptsWithDb?.(sessionId, co);
+      return lazyCreateSession(sessionId, co);
+    });
+  }
+
   return {
+    async preparePiSkillRuntime(sessionId, workingDir, preferences, assertStartupCurrent) {
+      const opts = await deps.readWorkingDirectoryRecoveryCreateOpts(sessionId);
+      assertStartupCurrent?.();
+      if (opts.agentKind !== 'pi' || opts.workingDir !== workingDir) {
+        throwIpcError('PRECONDITION_FAILED', 'Session engine or working directory changed');
+      }
+      const live = deps.getSession(sessionId);
+      const liveNeedsRebuild = live != null && (live.getStatus?.() === 'error' || isClosingOrClosedSession(live));
+      if (live && !liveNeedsRebuild) {
+        if (live.agentKind !== 'pi' || live.workDir !== workingDir ||
+            (live.agentDeviceId ?? null) !== (opts.agentDeviceId ?? null)) {
+          throwIpcError('PRECONDITION_FAILED', 'Running session no longer matches the selected project');
+        }
+        live.retryFailedRuntimeCapabilityCapture?.();
+        return;
+      }
+      const co = deps.buildCreateOptsWithStderr({ ...opts, ...preferences, id: sessionId });
+      const result = liveNeedsRebuild
+        ? await deps.withRehydrateCloseSuppressed(sessionId, () => lazyCreateSession(sessionId, co, assertStartupCurrent))
+        : await lazyCreateSession(sessionId, co, assertStartupCurrent);
+      if (result.kind === 'failure') {
+        const outcome = result.result.outcome;
+        throwIpcError('PRECONDITION_FAILED', outcome?.kind === 'host-send' ? outcome.message : 'Pi startup failed');
+      }
+    },
     async prewarmSession(sessionId, createOpts) {
       if (deps.getSession(sessionId)) return false;
       const lazy = await lazyCreateSession(sessionId, createOpts);
       return lazy.kind === 'session';
+    },
+    async hydrateActiveOrcaSession(sessionId, createOpts) {
+      const sess = deps.getSession(sessionId);
+      if (!sess) return false;
+      const hydrated = await hydrateActiveOrcaSessionIfNeeded(sess, createOpts, false);
+      if (sess.agentKind === 'acp' && hydrated?.kind === 'failure') {
+        const outcome = hydrated.result.outcome;
+        throw new Error(outcome?.kind === 'host-send' ? outcome.message : 'Collaboration tools could not be restored.');
+      }
+      return hydrated?.kind === 'session';
     },
     async sendToAgentAccepted(
       sessionId,
@@ -1153,28 +1124,57 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
       if (deps.prepareExternalInput) await deps.prepareExternalInput(sessionId);
       const dispatchProductTurn = deps.prepareProductTurn?.(sessionId);
-      const requestedSendOpts = (sendOpts ?? {}) as MakerSendOptions;
+      const requestedSendOpts = { ...((sendOpts ?? {}) as MakerSendOptions) };
       if (!requestedSendOpts.signal?.aborted) {
         await deps.restoreArchivedSessionForSend?.(sessionId);
       }
-      // session-agent-switch:pending 切换在发送时刻生效(用户语义:「消息真正发出
-      // 去时才切」)。必须在 getSession 之前——apply 会 close 旧引擎的 live session,
-      // 让下方走 lazy-create 按 DB 新值 spawn 新引擎。
       const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
         (sendOrigin as { kind?: unknown }).kind === 'scheduler';
+      const runtimePreparation = deps.prepareRuntimeTurn?.(sessionId,
+        requestedSendOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message,
+        requestedSendOpts.signal, requestedSendOpts.onRuntimePreparation);
+      if (runtimePreparation) {
+        const runtime = await runtimePreparation;
+        if (runtime.failure && !requestedSendOpts.signal?.aborted) return runtime.failure;
+        Object.assign(requestedSendOpts, runtime.options);
+      }
       const rawClientId = requestedSendOpts.persistUserMessage?.clientId;
       const clientId = typeof rawClientId === 'string' ? rawClientId : undefined;
-      await deps.applyPendingAgentSwitch?.(
-        sessionId,
-        requestedSendOpts.signal || scheduled || clientId ? {
-          ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
-          ...(scheduled ? { scheduled: true } : {}),
-          ...(clientId ? { clientId } : {}),
-        } : undefined,
-      );
-      // 发送前的准备期间就被停止(如供应商组正在等原电脑恢复)：不再打开会话、不再派发，与 Session 在派发前
-      // 收到取消是同一个结果，由调用方按「派发前取消」收尾。
+      const nextInput = typeof message === 'string' ? message
+        : message && typeof message === 'object' && 'content' in message ? message.content : undefined;
+      const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
+      const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
+      const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      try {
+        await deps.applyPendingAgentSwitch?.(
+          sessionId,
+          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume ? {
+            ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
+            ...(scheduled ? { scheduled: true } : {}),
+            ...(clientId ? { clientId } : {}),
+            ...(nextInputChars > 0 ? { nextInputChars } : {}),
+            ...(hasImages ? { hasImages: true } : {}),
+            ...(isAutoResume ? { autoResume: true } : {}),
+          } : undefined,
+        );
+      } catch (error) {
+        if (!isCredentialModeSwitchBusyError(error)) throw error;
+        return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
+          busySessionIds: error.sessionIds,
+        }));
+      }
+      try {
+        const promptPreparation = deps.prepareRuntimePrompt?.(sessionId);
+        if (promptPreparation) {
+          requestedSendOpts.onRuntimePreparation?.();
+          await promptPreparation;
+        }
+      } catch (error) {
+        if (!(error instanceof RuntimePluginControlError) || requestedSendOpts.signal?.aborted) throw error;
+        return toCompatibleMakerSendResult(createHostSendFailure(error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' : 'PLUGIN_TURN_BLOCKED',
+          'The selected system prompt provider is unavailable.'));
+      }
       if (requestedSendOpts.signal?.aborted) {
         return toCompatibleMakerSendResult(
           toDesktopSessionDispatchOutcome(
@@ -1183,28 +1183,54 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         );
       }
-      await deps.prepareUnhealthySession?.(sessionId);
+      let retryHandoff: { full: string; forRetry: string } | undefined;
+      const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
+      await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
+        userClientId: retrySource,
+        onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
+      } : undefined);
       let sess = deps.getSession(sessionId);
-      // Maker keeps a failed Session registered until its real handle cleanup
-      // succeeds. It is not a reusable send target: route it through the
-      // existing lazy bootstrap path so Maker.createSession() can retry close
-      // and rebuild the handle before dispatching the message.
+      let awaitingExistingClose = false;
       if (sess?.getStatus?.() === 'error') {
         deps.log.info('send: error session requires recovery before dispatch', { sessionId });
+        sess = undefined;
+        awaitingExistingClose = true;
+      } else if (createOpts && isClosingOrClosedSession(sess)) {
+        deps.log.info('send: closing session requires rebuild before dispatch', { sessionId });
+        sess = undefined;
+        awaitingExistingClose = true;
+      }
+      if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
+        await deps.closeSessionIfCurrent(sessionId);
+        deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
         sess = undefined;
       }
       if (sess?.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
+      if (awaitingExistingClose && createOpts) {
+        const rebuilt = await rebuildClosingOrErrorSession(
+          sessionId,
+          createOpts,
+          requestedSendOpts.signal,
+          'before-closing-rebuild',
+        );
+        if (rebuilt.kind === 'failure') return rebuilt.result;
+        return dispatch(
+          rebuilt.session,
+          message,
+          requestedSendOpts,
+          sessionId,
+          createOpts,
+          dispatchProductTurn,
+          undefined,
+          retryHandoff,
+          true,
+        );
+      }
       await deps.ensureRemoteReadyForSessionStart({ session: sess, createOpts });
 
       if (sess) {
-        // SQLite 里的 working_dir 才是持久真源(启动迁移 / 目录重定位 / 用户移动
-        // 会话都会改写它),而活 SDK 可能仍占着旧 cwd。漂移时按下面的规则切到持久
-        // 目录:普通目录必须**真实存在**(纯 stat,绝不为它 mkdir 空文件夹 —— 那会丢
-        // 掉活 runtime 的上下文);托管 worktree 必须**就绪**(走 send 侧的 restore /
-        // liveness 判定,可能补齐/恢复 worktree,但不会丢已有代码与快照)。被
-        // workingDirectoryRecovery 的 fallback 接管的目录一律不迁移。
         const dbDir = !sess.remoteHostId
           ? await deps.readSessionWorkingDirFromDb(sessionId).catch((error) => {
               deps.workdirDiagnostics?.warn('workdir DB lookup failed', {
@@ -1227,28 +1253,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           sess.remoteHostId,
           ...(fallbackDir ? [{ suppressMissingBroadcast: true }] : []),
         );
-        // 会话移动(移动到项目 / worktree 变更)后旧 runtime 可能仍然活着 —— cc 的
-        // 转录迁移 close 是 best-effort,close 失败时移动照常完成。此时 DB 的
-        // working_dir 才是任务现在的目录:它**真实存在**(托管 worktree 则要求就绪)
-        // 且与 runtime cwd 不一致时,关闭旧 runtime 并按 DB 目录重建;不能等旧目录
-        // 消失 —— 旧目录通常还在(2026-09-13 实报:移动后消息仍在旧目录执行)。
-        // 仅拼写差异(分隔符 / 尾斜杠 / Windows 大小写)不算漂移,不重建。
-        // Claude/Pi keep a process whose cwd can still reference the deleted inode.
-        // The pending note also covers recovery performed by an earlier preflight.
         const recoveredDir = !sess.remoteHostId
           ? deps.resolveRecoveredWorkingDir?.(sessionId, sess.workDir) ?? sess.workDir
           : sess.workDir;
-        // recovery 语义优先:live 目录已被 fallback 接管(或带 note)时按 fallback
-        // 重建,不做 DB 迁移 —— 那批文件在 fallback 里,不能把 session 拉回 DB 路径。
-        // 此时也不探测 DB 目录:结果用不上,而托管 worktree 的就绪探测可能触发一次
-        // 真实的 worktree restore。
         const liveDirNeedsRecovery =
           recoveredDir !== sess.workDir ||
           ((sess.agentKind === 'claude-code' || sess.agentKind === 'pi') &&
           !!deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir));
-        // 判漂移比的是「会话现在到底在哪个目录」:DB 值被 workingDirectoryRecovery
-        // 接管时文件在 fallback 里,resolve 出来的才是它,而 live 已经就在 fallback
-        // 里就不算漂移 —— 否则恢复中的会话会被下面的「目录不可用」判成不能发消息。
         const persistedDir = fallbackDir && !sess.remoteHostId
           ? deps.resolveRecoveredWorkingDir?.(sessionId, fallbackDir) ?? fallbackDir
           : null;
@@ -1305,11 +1316,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ),
           );
         } else if (persistedDirDrifted) {
-          // 会话已经被移到别的目录(DB 是权威),但那个目录当前不可用,而旧 runtime 还活
-          // 着:绝不能在旧 cwd 里执行 —— UI 显示新项目、消息却改旧项目,正是本 PR 要消灭的
-          // 半移动(2026-09-13 实报的同一类问题)。明确失败,由用户把目录找回来、或再移动
-          // 一次会话后重发;这条分支也覆盖「托管 worktree 尚未就绪」与「DB 目录已被
-          // recovery 接管但 live 不在 fallback」——两者都不能拿旧目录顶替。
           deps.log.warn('send: persisted working dir unavailable, refusing to send in the live cwd', {
             sessionId,
             liveWorkingDir: sess.workDir,
@@ -1327,39 +1333,45 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ),
           );
         }
-        if (!deps.isOrcaMcpHydrated(sessionId) && createOpts) {
-          const co = deps.buildCreateOptsWithStderr({
-            ...(createOpts as CreateOpts),
-            id: sessionId,
-          });
-          const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
-          if (shouldHydrateOrcaMcp) {
-            if (sess.isTurnRunning()) {
-              // 仍交给下方统一 running guard 抛 SESSION_RUNNING，避免重复分支。
-              deps.log.warn('send: active Orca session needs MCP rehydrate but turn is running', {
-                sessionId,
-              });
-            } else {
-              const rehydrated = await rehydrateActiveSession(
-                sessionId,
-                co,
-                requestedSendOpts.fromDeviceLinkClient === true,
-              );
-              if (rehydrated.kind === 'failure') return rehydrated.result;
-              sess = rehydrated.session;
-            }
-          }
+        if (createOpts) {
+          const hydrated = await hydrateActiveOrcaSessionIfNeeded(
+            sess,
+            createOpts as CreateOpts,
+            requestedSendOpts.fromDeviceLinkClient === true,
+          );
+          if (hydrated?.kind === 'failure') return hydrated.result;
+          if (hydrated) sess = hydrated.session;
         }
       }
 
+      return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn, undefined, retryHandoff);
+    },
+  };
+
+  async function dispatch(
+    sess: MakerSendTransactionSession | undefined | null,
+    message: unknown,
+    requestedSendOpts: MakerSendOptions,
+    sessionId: string,
+    createOpts: unknown,
+    dispatchProductTurn: (() => void) | undefined,
+    recovery?: SharedReconnectRecovery,
+    retryHandoff?: { full: string; forRetry: string },
+    closingRetry = false,
+  ): Promise<DesktopMakerSendResult> {
+      recovery?.assertCurrent();
       if (!sess) {
         if (!createOpts)
           throwIpcError('NOT_FOUND', `Session ${sessionId} not found and no createOpts provided`);
         const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
-        const lazy = await lazyCreateSession(sessionId, co);
-        if (lazy.kind === 'failure') return lazy.result;
+        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery);
+        if (lazy.kind === 'failure') {
+          if (recovery) throw recovery.error;
+          return lazy.result;
+        }
         sess = lazy.session;
+        recovery?.onReplacementSession(sess);
       }
 
       if (sess.isTurnRunning()) {
@@ -1372,17 +1384,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         throwIpcError('INVALID_PARAMS', 'ackInterruptedTurnOnDispatch must be a boolean');
       }
       let outgoingMessage = message;
-      let outgoingSendOpts = sendOpts;
+      let outgoingSendOpts: unknown = requestedSendOpts;
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
-      // `Session.send()` may invoke onAccepted (and therefore persist the
-      // durable user row) before a later abort/stop makes it return
-      // `accepted:false`.  Keep local materialisation alive once that row
-      // exists; otherwise the pre-accept cleanup would delete the only media
-      // reference still used by the transcript.
-      let userMessagePersisted = false;
+      let userMessagePersisted = !!recovery;
+      let providerDispatchStarted = false;
       let sendAccepted = false;
+      let cancelCardReply: (() => void) | undefined;
+      let cancelQuestionReply: (() => void) | undefined;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
@@ -1390,10 +1400,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           outgoingSendOpts,
         );
         outgoingMessage = materialized.message;
-        // A materializer that has no sendOpts rewrite may omit the field. Keep
-        // the caller's persistence/dispatch options in that case; dropping
-        // them would silently turn a durable user send into a non-persisted
-        // direct vendor call.
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
         cleanupAfterAcceptance = materialized.cleanupAfterAcceptance;
         cleanupBeforeAcceptance = materialized.cleanupBeforeAcceptance;
@@ -1401,9 +1407,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const cleanupRejectedMaterialization = async (): Promise<void> => {
         if (userMessagePersisted) {
-          // The local file is now owned by the durable transcript row. The
-          // remote OSS object is still ephemeral and can be released even if
-          // the vendor later rejects or throws after onAccepted.
           try {
             cleanupAfterAcceptance?.();
           } catch (err) {
@@ -1425,14 +1428,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
       };
       const cleanupAcceptedNonPersistedMaterialization = async (): Promise<void> => {
-        // Without a durable transcript row, no later lifecycle callback owns the
-        // local media refs. Accepted direct sends must release them here; a
-        // persisted send intentionally keeps them for transcript replay.
         if (userMessagePersisted || !cleanupLocalMaterialization) return;
         try {
           await cleanupLocalMaterialization();
         } catch (err) {
-          // Vendor dispatch is already irreversible; cleanup remains best effort.
           deps.log.warn('send: accepted direct OSS local cleanup failed', {
             sessionId,
             err: err instanceof Error ? err.message : String(err),
@@ -1441,57 +1440,35 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       };
       let normalized: IpcUserMessage;
       try {
-        normalized = await deps.prepareSendUserMessage(sessionId, outgoingMessage);
+        const replay = acceptedAttachmentReplay(requestedSendOpts);
+        normalized = replay
+          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay)
+          : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
       } catch (err) {
         await cleanupRejectedMaterialization();
         throw err;
       }
-      // session-agent-switch:切换后首条可附带上下文的消息注入交接。
-      // 落库/显示内容(persistUserMessage.content)不含交接段——display 与 sent 分离。
       const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
-      // Native commands must lead the provider input. Defer the handoff rather
-      // than discarding it or consuming it when only the command is accepted.
-      const pendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
-        ? (await deps.peekPendingHandoff?.(sessionId)) ?? null
+      const fullPendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+        ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
         : null;
-      // 原生压缩后的账本刷新:交接首条已含账本时不重复(但同样在 accepted 后消费当时那一代)。
-      const workingMemoryRefresh = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
-        ? ((await deps.peekWorkingMemoryRefresh?.(sessionId).catch(() => null)) ?? null)
-        : null;
-      const workingMemoryRefreshNote = !pendingHandoff ? workingMemoryRefresh?.note ?? null : null;
-      const withWorkingMemoryRefresh = workingMemoryRefreshNote
-        ? prependNoteToWireUserMessage(withRecoveryNote as HandoffWireMessage, workingMemoryRefreshNote)
-        : withRecoveryNote;
+      const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
+        ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
+        : fullPendingHandoff;
       const withHandoff = pendingHandoff
-        ? prependHandoffToUserMessage(withWorkingMemoryRefresh as HandoffWireMessage, pendingHandoff)
-        : withWorkingMemoryRefresh;
-      // 计划对账:旧的未收口计划让 agent 顺手交代(更新/修订/清掉)。位置在交接段
-      // 之前——两段各自带"以下是用户的新消息"式结束标记,对账在外层不破坏交接正文。
-      // 只对"用户真的开口"的普通新轮次注入,判定用白名单而非枚举内部来源
-      // (scheduler/auto-resume/compact/UI 触发续跑…漏一个就会让自动轮次去动
-      // 一份用户没打算收的计划):
-      //  - 排除一切带内部来源标记的派发(origin / autoResume);
-      //  - 排除斜杠控制消息(/compact 等,以 '/' 开头的纯指令)与合成触发
-      //    ([UI_ACTION_TRIGGER] 前缀,coordinator 的续跑指令);
-      //  - 只在消息即将作为可显示 user 行落库(persistUserMessage.content 非空)
-      //    时注入——内部控制轮次都不落可显示 user 行。
-      // 失败静默跳过:对账是锦上添花,不能挡发送。
+        ? prependHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff)
+        : withRecoveryNote;
       const soForReconcile = (outgoingSendOpts ?? {}) as MakerSendOptions;
-      // 落库内容是 stringifyUserContent 信封({"text":...}),裸 startsWith 只会
-      // 看到 '{'——必须先抽出纯文本再分类,否则 /compact、[UI_ACTION_TRIGGER]
-      // 一类控制消息全部漏网(review P2)。
       const reconcilePersistContent = soForReconcile.persistUserMessage?.content;
       const reconcilePersistText =
         reconcilePersistContent !== undefined
           ? extractPlainText(reconcilePersistContent).trim()
           : '';
-      // 仅附件轮次(图片/文件,text 为空)同样是"用户真的开口":信封里带
-      // images/files 即认可显示 user 行,不要求正文非空(review P2)。
       const reconcileHasAttachments = (() => {
         if (typeof reconcilePersistContent !== 'string') return false;
         if (!reconcilePersistContent.startsWith('{')) return false;
@@ -1508,12 +1485,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           return false;
         }
       })();
-      // 斜杠开头不等于控制指令:`/tmp/build.log 为什么失败` 是普通提问,按首字符
-      // 排除会让它绕过对账、遗留计划失去这一轮的收口机会(review P2)。信封里的
-      // slashCommandRanges 是权威判据 —— Composer 对新消息总会写这个键(空数组
-      // 表示"确认没有指令",见 stringifyUserContent 的注释),所以键在时只认
-      // 起点为 0 的真实指令范围;键不在(旧数据 / 非 Composer 生产者)才退回
-      // 首字符启发式。
       const reconcileSlashRanges = (() => {
         if (typeof reconcilePersistContent !== 'string') return undefined;
         if (!reconcilePersistContent.startsWith('{')) return undefined;
@@ -1542,8 +1513,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withPlanReconcile = planReconcile
         ? prependNoteToWireUserMessage(withHandoff as HandoffWireMessage, planReconcile.note)
         : withHandoff;
-      // 目标状态说明:用户的普通新轮次与自动任务轮次都要带上,模型才不会照着历史继续
-      // 吐裁决块、承诺自动续跑。原生命令必须留在消息开头,同手机说明的占位规则。
       const goalInactiveNote =
         (isOrdinaryUserTurn || soForReconcile.origin?.kind === 'scheduler') &&
         shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
@@ -1553,8 +1522,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(withPlanReconcile as HandoffWireMessage, goalInactiveNote)
         : withPlanReconcile;
       const so = (outgoingSendOpts ?? {}) as MakerSendOptions;
-      // 消息来源说明(任务 / 伙伴 / 插件 / 共享任务成员):读落库 agentMeta 同一份主机
-      // 盖章数据,只进 wire payload。排队 → 事务这条路只在这里加一次(coordinator 不加)。
       const messageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
         ? buildWireMessageSourceNote(
             {
@@ -1566,6 +1533,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             {
               visibleText: reconcilePersistText,
               autoResume: soForReconcile.persistUserMessage?.autoResume === true,
+              silentTurn: soForReconcile.persistUserMessage?.silentInput === true,
+              sendToSession: sess.sendToSessionHint,
             },
           )
         : null;
@@ -1573,18 +1542,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? ((await deps.readReplyQuoteNote?.(sessionId, typeof reconcilePersistContent === 'string' ? reconcilePersistContent : undefined).catch(() => null)) ?? null)
         : null;
       const withReplyQuoteNote = replyQuoteNote
-        ? prependNoteToWireUserMessage(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote)
+        ? await prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)
         : withGoalInactiveNote;
       const withSourceNote = messageSourceNote
         ? prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)
         : withReplyQuoteNote;
-      // 客户端说明(远程设备):同样只进 wire payload,落库/显示内容(persistUserMessage.content)
-      // 不含它。位置在交接段**之前** —— 交接正文自带「以下是用户的新消息」结束标记,
-      // 排在它后面会让说明插到那句话之后(顺序推导同 agentHandoff.composeForkOriginHandoff:
-      // 元信息在前、交接正文在后、由交接自带的标记统一收尾)。
-      // 设备来源只认主机盖章的 so.sourceDevice(排队项透传,或直连 IPC 边界按 async
-      // context 盖章);没有设备信息时沿用旧的手机判据(直连走 deps 注入的 async context,
-      // 排队走 so.fromMobileClient)。
       const sourceDevice = readWireSourceDevice(so.sourceDevice);
       const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
       const mobileClientNote = allowsEnvironmentNotes
@@ -1594,32 +1556,28 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             legacyMobile: deps.isMobileClientInvoke?.() === true || so.fromMobileClient === true,
           })
         : null;
-      // 个人版制作任务说明:与手机说明同层、同占位规则(原生命令必须留在消息开头)。
       const taskSource = await deps.readTaskSource?.(sessionId);
       const cindyMakeNote =
         taskSource === 'cindy-make' &&
         allowsEnvironmentNotes
           ? buildCindyMakeTaskNote()
           : null;
-      const uiLanguageNote = allowsEnvironmentNotes
-        ? buildUiLanguageErrorNote(turnUiLanguageFromSendOpts(so, getResolvedMainLocale()), {
-            classicalStyle: turnClassicalStyleFromSendOpts(so, getMainClassicalStyle()),
+      const uiLanguage = allowsEnvironmentNotes
+        ? turnUiLanguageFromSendOpts(so, deps.getResolvedMainLocale()) : null;
+      const uiLanguageNote = allowsEnvironmentNotes && uiLanguage
+        ? buildUiLanguageErrorNote(uiLanguage, {
+            classicalStyle: turnClassicalStyleFromSendOpts(so, deps.getMainClassicalStyle()),
           })
         : null;
-      // 这三段是"环境说明":同一原生上下文里内容没变就不重复发(wireNoteMemory)。交接首条
-      // (原生上下文刚重建)整体重发;只有引擎接受后才记为已发送。斜杠命令轮次本来就不带
-      // 说明,也不改写记忆——它不代表模型已经看过新的环境。
       const botThreadNote = allowsEnvironmentNotes
         ? ((await deps.readBotThreadNote?.(sessionId).catch(() => null)) ?? null)
         : null;
       const repeatableNotes: RepeatableWireNotes = {
         'side-chat': allowsEnvironmentNotes && taskSource === 'side-chat'
           ? SIDE_CHAT_CONTEXT : null,
-        'bot-thread': botThreadNote,
-        'task-delivery': allowsEnvironmentNotes ? await deps.readTaskDeliveryNote?.(sessionId) ?? null : null,
+        'bot-thread': botThreadNote ? JSON.stringify([botThreadNote.text, botThreadNote.imageUrls]) : null,
         'client-environment': mobileClientNote,
         'cindy-make': cindyMakeNote,
-        'ui-language': uiLanguageNote,
       };
       const wireNotePlan = allowsEnvironmentNotes
         ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null }) ?? null)
@@ -1631,20 +1589,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withCindyMakeNote = plannedNotes['cindy-make']
         ? prependNoteToWireUserMessage(withMobileNote as HandoffWireMessage, plannedNotes['cindy-make'])
         : withMobileNote;
-      let outgoing = plannedNotes['ui-language']
-        ? prependNoteToWireUserMessage(withCindyMakeNote as HandoffWireMessage, plannedNotes['ui-language'])
+      let outgoing = uiLanguageNote
+        ? prependNoteToWireUserMessage(withCindyMakeNote as HandoffWireMessage, uiLanguageNote)
         : withCindyMakeNote;
       if (plannedNotes['side-chat']) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['side-chat']);
       }
-      if (plannedNotes['task-delivery']) {
-        outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['task-delivery']);
+      if (plannedNotes['bot-thread'] && botThreadNote) {
+        outgoing = await prependPrivateChatContext(outgoing as HandoffWireMessage, botThreadNote, sessionId, deps.prepareSendUserMessage);
       }
-      if (plannedNotes['bot-thread']) {
-        outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['bot-thread']);
-      }
-      // The note belongs to the message that closed the card. A native command (a slash input) keeps its
-      // first characters, so it carries no note and the note is dropped rather than left for the next message.
       const pendingOwnerNote = deps.readInputHandoffOwnerNote?.(sessionId) ?? null;
       const inputHandoffOwnerNote = allowsEnvironmentNotes ? pendingOwnerNote : null;
       if (pendingOwnerNote && !allowsEnvironmentNotes) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
@@ -1652,10 +1605,45 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, inputHandoffOwnerNote);
       }
       const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
-        ? await mcpAppModelContext(sessionId)
+        ? await deps.readMcpAppModelContext(sessionId)
         : undefined;
       if (appContext?.text) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, appContext.text);
+      }
+      outgoing = attachSessionReferenceReadNoteToWireMessage(
+        outgoing as HandoffWireMessage,
+        {
+          sessionReadHint: sess.sessionReadHint,
+          disabled: so.toolsDisabled === true,
+        },
+      );
+      let runtimeContext = recovery?.runtimeContext;
+      if (allowsEnvironmentNotes) {
+        try {
+          const pending = !recovery ? deps.composeRuntimeContext?.(sessionId,
+            () => runtimePluginInputText(so[AUTO_REVIEW_SOURCE_CONTENT] ?? so[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message), so.signal) : undefined;
+          if (pending) so.onRuntimePreparation?.();
+          if (pending) runtimeContext = await pending;
+          if (runtimeContext) outgoing = appendRuntimePluginContext(outgoing as HandoffWireMessage, runtimeContext);
+        } catch (error) {
+          await cleanupRejectedMaterialization();
+          if (so.signal?.aborted) {
+            return toCompatibleMakerSendResult(toDesktopSessionDispatchOutcome(
+              { accepted: false, reason: 'cancelled-before-dispatch' },
+              { source: 'maker-ipc', context: `SEND/${sessionId}/runtime-context` },
+            ));
+          }
+          if (!(error instanceof RuntimePluginControlError)) throw error;
+          const code = error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' : 'PLUGIN_TURN_BLOCKED';
+          return toCompatibleMakerSendResult(createHostSendFailure(code, 'The selected runtime plugin stopped this reply.'));
+        }
+      }
+      if (sess.agentKind === 'acp') {
+        outgoing = defusePluginEngineWireEnvelope(
+          outgoing as HandoffWireMessage,
+          normalized as HandoffWireMessage,
+          sess.getPluginEngineCommandNames?.(),
+        );
       }
       const assertAppCurrent = so[MCP_APP_MESSAGE_GUARD] || appContext?.text
         ? async () => {
@@ -1665,34 +1653,27 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : undefined;
       const meta = await deps.getSessionMeta(sessionId).catch(() => null);
       let persistUserMessage = readPersistUserMessageOption(so);
-      const trustedDesktopQueueReceipt = readTrustedDesktopQueueReceipt(persistUserMessage);
-      const directDesktopContext =
-        trustedDesktopQueueReceipt !== undefined &&
-        trustedDesktopQueueReceipt.clientId === persistUserMessage?.clientId &&
-        trustedDesktopQueueReceipt.persistedContent === persistUserMessage?.content &&
-        persistUserMessage.agentFacingWireContent !== undefined &&
-        extractIpcUserMessageText(persistUserMessage.agentFacingWireContent) === trustedDesktopQueueReceipt.text &&
-        !containsManagedAttachment(persistUserMessage?.content) &&
-        !containsManagedAttachment(persistUserMessage.agentFacingWireContent) &&
-        !persistUserMessage?.autoResume &&
-        !so.origin &&
-        !so.fromMobileClient
-          ? { origin: { kind: 'desktop' as const }, rawChannelText: trustedDesktopQueueReceipt.text }
-          : undefined;
+      const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
+        ? await (await import('../hook-control/taskCards.js')).prepareFeishuCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
+        : undefined;
+      const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
+        .flatMap(row => {
+          const parsed = readPersistUserMessageOption({ persistUserMessage: row });
+          return parsed ? [parsed] : [];
+        });
+      const persistedBatchRows = new Set<string>();
+      const headBatchClientId = persistUserMessage?.clientId;
+      const directDesktopContext = readDesktopQueueSendContext(persistUserMessage, so);
       const mainOwnedSendContext = so[MAIN_OWNED_SEND_CONTEXT] ?? directDesktopContext;
-      // Capture before handoff, reconciliation and mobile notes. Identity-bearing channels
-      // still use MAIN_OWNED_SEND_CONTEXT.rawChannelText in core; do not mint owner identity.
       const trustedUserText = typeof so[AUTO_REVIEW_SOURCE_CONTENT] === 'string'
         ? so[AUTO_REVIEW_SOURCE_CONTENT] as string
         : mainOwnedSendContext?.origin.kind === 'desktop' ? mainOwnedSendContext.rawChannelText : undefined;
       const autoReviewSourceContent = so[AUTO_REVIEW_SOURCE_CONTENT]
         ?? (typeof normalized === 'string' ? normalized : normalized.content) as UserMessage['content'];
       let restoredAutoReviewIntent = so[AUTO_REVIEW_USER_INTENT];
-      // The coordinator's scheduled continuation is not a new user message. Restore
-      // the owning task's authored requests at dispatch, including later revocations.
-      // Never use the agent-authored schedule prompt as evidence of permission.
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
-      const expectedScheduledModes = so.origin?.kind === 'scheduler' ? routinePermissionSnapshot(undefined, {
+      const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
+      const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
         planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
       }) : null;
@@ -1702,15 +1683,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (!current || deps.getSession(sessionId) !== sess
           || current.permissionMode !== expectedScheduledModes?.permissionMode
           || current.planMode !== expectedScheduledModes?.planMode) {
+          recovery?.onScheduledModesChanged();
           throwIpcError('PRECONDITION_FAILED', 'Scheduled task modes changed before vendor dispatch');
         }
       };
-      const scheduledOrigin = so.origin?.kind === 'scheduler' ? so.origin : undefined;
       const resolveScheduledIntent = scheduledOrigin ? async () => {
-        // A queued teammate routine is reviewed against its own instruction, exactly as
-        // when it dispatches directly; never against unrelated main-task chat.
         const routineIntent = teammateRoutineReviewIntent(scheduledOrigin.scheduleId, reconcilePersistText);
-        let history: AutoReviewHistoryMessage[] = [];
+        let history: AutoReviewHistory = [];
         if (routineIntent === undefined) {
           try {
             history = await deps.readAutoReviewHistory?.(sessionId) ?? [];
@@ -1730,7 +1709,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && isOrdinaryUserTurn && trustedUserText !== undefined
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
-        let history: AutoReviewHistoryMessage[] = [];
+        let history: AutoReviewHistory = [];
         try {
           history = await deps.readAutoReviewHistory?.(sessionId) ?? [];
         } catch {
@@ -1804,13 +1783,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
         staleUserMessageRewound = true;
         try {
-          await deps.rewindPersistedUserMessageAfterClear?.(
-            sessionId,
-            persistedUserMessage.clientId,
-          );
+          for (const clientId of new Set([persistedUserMessage.clientId, ...persistedBatchRows])) {
+            await deps.rewindPersistedUserMessageAfterClear?.(sessionId, clientId);
+          }
         } catch (err) {
-          // The send is already stale; cleanup remains best-effort and must not
-          // turn a clear race into a duplicate retry prompt.
           deps.log.warn('send: stale user row rewind after clear failed', {
             sessionId,
             clientId: persistedUserMessage.clientId,
@@ -1822,59 +1798,76 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let directPreDispatchHookStarted = false;
       let userPromptPreviewSessionId: string | null = null;
       let userPromptPreviewClientId: string | null = null;
+      const userPromptPreviewClientIds: string[] = [];
+      const reconnectInput = requestedSendOpts.reconnectRecovery;
+      const reconnect = !recovery && createOpts && persistUserMessage && reconnectInput
+        && reconnectInput.canCapture?.(sess) !== false
+        ? deps.captureSharedReconnectRecovery?.(sess) : undefined;
+      const sendEvidence = recovery?.observeSend?.evidence
+        ?? (reconnect && reconnectInput?.onUndispatchedFailure ? { handedToTransport: false } : undefined);
+      const replacementEvidence: SharedReconnectSendEvidence = { handedToTransport: false };
+      let replacementDispatched = false;
+      let reconnectDisposed = false;
+      const disposeReconnect = () => {
+        if (reconnectDisposed) return;
+        reconnectDisposed = true;
+        reconnect?.dispose();
+      };
+      let completion: { result: DesktopMakerSendResult } | { error: unknown };
+      let originalFailure: { error: unknown } | undefined;
       try {
         let cindyLearnInvocation: CindyLearnInvocationGrant | null = null;
-        // Every Cindy harness consumes this exact-path pin at its provider
-        // boundary: Codex sends a structured Skill item, Pi validates the live
-        // command provenance, and Claude expands the attested file directly.
         if (persistUserMessage && deps.captureCindyLearnInvocation) {
           try {
-            // Capture before Session.send: onAccepted persists this exact snapshot,
-            // and the provider cannot start until that durable write completes.
             cindyLearnInvocation = await deps.captureCindyLearnInvocation(
               sess,
               persistUserMessage.content,
               extractIpcUserMessageText(normalized),
             );
           } catch (err) {
-            // The message may still run as a normal Skill invocation, but the
-            // privileged Learn host must fail closed without a dispatch snapshot.
             deps.log.warn('send: Learn Skill winner capture failed', {
               sessionId,
               err: err instanceof Error ? err.message : String(err),
             });
           }
         }
-        // Capture on the executor immediately before vendor code. sess.send may
-        // synchronously publish the continuation's new started marker before it
-        // resolves, so the old-turn ack must use this strictly earlier value.
         const interruptedAckAt = Math.max(0, Date.now() - 1);
         const retryTranscriptUserEntryId = sess.agentKind === 'pi' && so.retryUserClientId
           ? await deps.readPiUserEntry?.(sessionId, so.retryUserClientId)
           : undefined;
-        // Automatic cache replay replaces the native user entry without adding
-        // another Cindy row. Keep later manual Retry attached to the active entry.
         const transcriptUserClientId = persistUserMessage?.clientId
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
-        // Other-task mail is the only non-scheduler turn whose reply IM relays (channelTurnSignal).
-        const sendResult = await withChannelTurnSource(sess.id, channelTurnSourceFor(
-          persistUserMessage?.origin,
-          persistUserMessage?.botTaskCoordination !== undefined,
-        ), () => sess.send(outgoing as never, {
+        const beforeProviderStart = deps.beforeProviderStart
+          ? async () => {
+              so.signal?.throwIfAborted();
+              await assertAppCurrent?.();
+              await deps.beforeProviderStart!(sessionId, finalFenceSendOpts);
+              so.signal?.throwIfAborted();
+              await assertAppCurrent?.();
+            }
+          : assertAppCurrent;
+        const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
+          if (!so.feishuGuestScope) return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
+          const imSession = getImMaker().getSession(sessionId);
+          if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
+          const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
+          return withImTurnPermissions({ session: imSession, policy }, dispatch);
+        };
+        const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
+          ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
-          ...(assertAppCurrent
+          ...(beforeProviderStart ? { beforeProviderStart } : {}),
+          ...(assertAppCurrent || deps.assertQuotaContinuation
             ? {
-                beforeProviderStart: assertAppCurrent,
                 resolveAutoReviewUserIntent: async () => {
                   const intent = resolveScheduledIntent
                     ? await resolveScheduledIntent()
                     : restoredAutoReviewIntent ?? (so[MCP_APP_MESSAGE_GUARD]
                       ? restoreAutoReviewUserIntent([])
                       : undefined);
-                  // Session awaits this existing authorization hook after all
-                  // preparation (including vision), immediately before dispatch.
                   if (scheduledOrigin) await deps.assertScheduledDispatchRoute?.(sessionId);
-                  await assertAppCurrent();
+                  await assertAppCurrent?.();
+                  await deps.assertQuotaContinuation?.(sessionId, finalFenceSendOpts);
                   return intent;
                 },
               }
@@ -1906,17 +1899,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ...(so.toolsDisabled === true ? { toolsDisabled: true } : {}),
           turnAttemptToken: so.turnAttemptToken,
           signal: so.signal,
+          [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
           [PI_CACHE_RECOVERY_EXPECTATION]: so[PI_CACHE_RECOVERY_EXPECTATION],
-          ...(so.onVendorTurnReserved ? { onTurnReserved: so.onVendorTurnReserved } : {}),
-          // scheduler 排队消息:origin 打到本轮 turnOrigin(IM 转播识别自动 turn),
-          // 与 runner 直发路径的 session.send({ origin }) 语义对齐。
-          ...(so.origin ? { origin: so.origin } : {}),
+          ...(so[MODEL_REQUEST_CONTROL] ? { [MODEL_REQUEST_CONTROL]: so[MODEL_REQUEST_CONTROL] } : {}),
+          onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
+            persistUserMessage?.origin,
+            persistUserMessage?.botTaskCoordination !== undefined,
+          ), so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
+          origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
           ...(mainOwnedSendContext
             ? { [MAIN_OWNED_SEND_CONTEXT]: mainOwnedSendContext }
             : {}),
-          // 本条消息的计划意图快照(点击发送/入队瞬间的勾选,排队行透传)。对已
-          // 存活会话是权威——排队期间用户改勾选不影响已排队行,反向也不误消耗
-          // (语义见 maker-core SendOptions.planMode;undefined = 旧的消耗武装态)。
           ...(typeof (createOpts as { planMode?: unknown } | undefined)?.planMode === 'boolean'
             ? { planMode: (createOpts as { planMode: boolean }).planMode }
             : {}),
@@ -1939,8 +1932,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                       });
                     }
                   } catch (err) {
-                    // provider 已接受 prompt；关联补丁失败只能降级为 legacy 恢复，不能
-                    // 把发送结果翻成 rejected，避免 UI 重发同一条消息。
                     deps.log.warn('send: Pi transcript entry link failed (non-fatal)', {
                       sessionId,
                       clientId: transcriptUserClientId,
@@ -1953,7 +1944,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             : {}),
           onAccepted: persistUserMessage
             ? async (signal) => {
-                persistUserMessage.onPersisting?.();
+              for (const row of [persistUserMessage, ...additionalPersistRows]) {
+                const persistUserMessage = row;
+                const rowAuthoredText = Object.hasOwn(row, AUTO_REVIEW_SOURCE_CONTENT)
+                  ? row[AUTO_REVIEW_SOURCE_CONTENT] ?? readDesktopQueueSendContext(row, so)?.rawChannelText
+                  : additionalPersistRows.length > 0
+                    ? readDesktopQueueSendContext(row, so)?.rawChannelText
+                    : trustedUserText;
+                if (!recovery) persistUserMessage.onPersisting?.();
                 if (!persistUserMessage.botTaskCoordination) {
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
                     source: 'maker_send:onPersisting',
@@ -1961,34 +1959,40 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   });
                   userPromptPreviewSessionId = sessionId;
                   userPromptPreviewClientId = persistUserMessage.clientId;
+                  userPromptPreviewClientIds.push(userPromptPreviewClientId);
                 }
                 try {
-                  await deps.createDbMessage(
+                  if (!recovery) {
+                    const dispatchRoute = deps.readDispatchRoute?.(
+                      sess,
+                      (persistUserMessage.origin ?? so.origin)?.kind === 'scheduler',
+                    );
+                    await deps.createDbMessage(
                     sessionId,
                     {
                       clientId: persistUserMessage.clientId,
                       role: 'user',
                       content: persistUserMessage.content,
                       agentMeta: {
+                        ...(dispatchRoute ? { dispatchRoute } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
-                        // 来源标签数据(只用于归属展示,不是权限判据)。
+                        ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
-                        uuid: so.messageUuid,
+                        ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),
+                        ...(additionalPersistRows.length ? { queuedBatchHeadClientId: headBatchClientId } : {}),
                         ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
                           ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
-                          : so.origin?.kind === 'scheduler'
+                          : scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
                           : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
                             ? { autoReviewUserText: { kind: 'delegated-continuation' } }
-                          : trustedUserText !== undefined ? { autoReviewUserText: trustedUserText } : {}),
+                          : rowAuthoredText !== undefined ? { autoReviewUserText: rowAuthoredText } : {}),
                         sdkSessionId: persistUserMessage.sdkSessionId,
                         ...(persistUserMessage.delivery
                           ? { delivery: persistUserMessage.delivery }
                           : {}),
-                        // 自动补发的续跑指令:renderer 隐藏气泡 + 渲染「已重新连接」活动行,
-                        // 同时也是 host 跳过额度充值的判据(见 register 的 createDbMessage)。
                         ...(persistUserMessage.autoResume ? { autoResume: true } : {}),
                         ...(persistUserMessage.autoResumeInfo
                           ? { autoResumeInfo: persistUserMessage.autoResumeInfo }
@@ -1999,19 +2003,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.agentFacingWireContent
                           ? { agentFacingWireContent: persistUserMessage.agentFacingWireContent }
                           : {}),
-                        ...(cindyLearnInvocation
+                        ...(cindyLearnInvocation && !additionalPersistRows.includes(row)
                           ? { cindyLearnInvocation }
                           : {}),
-                        // 队列来源写入 agentMeta,不发给 maker-core。Orca 只在 persist
-                        // 上;scheduler 直发可能只在 sendOpts.origin 上。
                         ...((persistUserMessage.origin ?? so.origin)
                           ? { origin: persistUserMessage.origin ?? so.origin }
                           : {}),
                       },
                     },
-                    persistUserMessage.shouldBroadcast ||
+                    reconnect || persistUserMessage.shouldBroadcast ||
                       persistUserMessage.expectedClearBoundaryMs !== undefined
                       ? {
+                          ...(reconnect ? { ownReconnectRecoverySignal: reconnect.signal } : {}),
                           ...(persistUserMessage.shouldBroadcast
                             ? { shouldBroadcast: persistUserMessage.shouldBroadcast }
                             : {}),
@@ -2023,43 +2026,67 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         }
                       : undefined,
                   );
+                  }
                 } catch (err) {
                   persistUserMessage.onPersistFailed?.();
                   throw err;
                 }
                 userMessagePersisted = true;
+                persistedBatchRows.add(persistUserMessage.clientId);
                 await rewindPersistedUserMessageAfterClearIfStale();
-                // onPersisted 里可能挂着排队 orca 消息的 accepted 副作用(置 running /
-                // autoBridgePending), 必须 await 完再放行 turn(同直发路径语义)。
                 await persistUserMessage.onPersisted?.(signal);
+              }
               }
             : directPreDispatchHook ? async (signal) => {
                 await directPreDispatchHook(sessionId, signal);
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
+            const original = so.directSessionRecovery;
+            if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
+              || original.planMode !== sess.stablePlanModeState?.enabled)) {
+              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before direct session recovery');
+            }
             if (persistUserMessage?.shouldBroadcast && !persistUserMessage.shouldBroadcast()) {
               throwIpcError(
                 'PRECONDITION_FAILED',
                 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded',
               );
             }
-            deps.assertBeforeVendorDispatch?.(sessionId, finalFenceSendOpts);
+            deps.assertBeforeVendorDispatch?.(sessionId, finalFenceSendOpts, !!scheduledOrigin);
+            const batchAttempt = requestedSendOpts[QUEUED_TURN_BATCH_ATTEMPT];
+            if (batchAttempt) batchAttempt.handedToVendor = true;
+            recovery?.onDispatching();
             if (persistUserMessage?.clientId) {
               deps.onModelDispatched?.(sessionId, persistUserMessage.clientId);
+              for (const row of additionalPersistRows) deps.onModelDispatched?.(sessionId, row.clientId);
             }
+            if (startCardReply) cancelCardReply = startCardReply(sess);
+            cancelQuestionReply = activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess, persistUserMessage?.clientId) || undefined;
             dispatchProductTurn?.();
-            if (userPromptPreviewSessionId) {
-              deps.dispatchUserPromptPreview?.(
-                userPromptPreviewSessionId,
-                userPromptPreviewClientId ?? undefined,
-              );
+            const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
+              (!!persistUserMessage?.clientId && !so.origin && !so.fromMobileClient);
+            if (!persistUserMessage?.autoResume && desktopUser) deps.onUserProviderDispatch?.(sess.id);
+            if (sess.agentKind === 'pi' && so.origin?.kind !== 'scheduler' && !persistUserMessage?.autoResume &&
+                (mainOwnedSendContext ? ['desktop', 'im'].includes(mainOwnedSendContext.origin.kind) : !!persistUserMessage?.clientId)) {
+              deps.onManualPiDispatch?.(sess.id);
             }
+            if (userPromptPreviewSessionId) {
+              for (const clientId of userPromptPreviewClientIds) deps.dispatchUserPromptPreview?.(userPromptPreviewSessionId, clientId);
+            }
+            providerDispatchStarted = true;
           },
         }));
+        const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
+          : reconnect ? reconnect.captureOffer(send, sendEvidence) : send());
+        if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;
+        if (sendResult.accepted) recovery?.onDispatched?.();
         if (inputHandoffOwnerNote && sendResult.accepted) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
         sendAccepted = sendResult.accepted;
+        const batchAttempt = requestedSendOpts[QUEUED_TURN_BATCH_ATTEMPT];
+        if (batchAttempt && sendAccepted) batchAttempt.accepted = true;
         if (sendAccepted) {
           appContext?.consume();
           cleanupAfterAcceptance?.();
@@ -2068,34 +2095,22 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           await rewindPersistedUserMessageAfterClearIfStale();
           await cleanupRejectedMaterialization();
         }
-        // Ordinary input (queued, direct, or remote) also replaces the previous
-        // interruption. onAccepted alone is insufficient: dispatch can still be
-        // cancelled before the vendor actually starts.
         if (sendResult.accepted) {
           try {
             await deps.ackInterruptedTurnDispatched?.(sessionId, interruptedAckAt);
           } catch (err) {
-            // Dispatch is irreversible; marker persistence remains best-effort
-            // and cannot turn an accepted send into a renderer-visible failure.
             deps.log.warn('send: interrupted-turn dispatch ack failed', {
               sessionId,
               err: err instanceof Error ? err.message : String(err),
             });
           }
         }
-        if (pendingHandoff && sendResult.accepted) {
-          // 只有跨过不可逆 dispatch 边界才消费;未派发保留 pending 下次重试。
+        if (fullPendingHandoff && sendResult.accepted) {
           deps.consumePendingHandoff?.(sessionId);
         }
-        // 环境说明同样只在引擎接受后记为已发送;被拒 / 抛错时下次照常重发。
         if (sendResult.accepted) wireNotePlan?.commit();
         if (workdirRecoveryNote && sendResult.accepted) {
           deps.consumeWorkingDirectoryRecoveryNote?.(sessionId, workdirRecoveryNote);
-        }
-        // 只消费构造本次说明时读到的那一代;交接首条已带账本时同样消费。发送期间新来的
-        // 压缩边界代次不同,留给下一次发送。
-        if (workingMemoryRefresh && sendResult.accepted) {
-          deps.consumeWorkingMemoryRefresh?.(sessionId, workingMemoryRefresh.generation);
         }
         if (planReconcile?.sealedTurnId && sendResult.accepted) {
           try {
@@ -2110,11 +2125,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
         if (userPromptPreviewSessionId && userPromptPreviewClientId) {
           if (sendResult.accepted) {
-            deps.commitUserPromptPreview?.(userPromptPreviewSessionId, userPromptPreviewClientId);
+            for (const clientId of userPromptPreviewClientIds) deps.commitUserPromptPreview?.(userPromptPreviewSessionId, clientId);
           } else {
-            deps.rollbackUserPromptPreview?.(
+            for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
               userPromptPreviewSessionId,
-              userPromptPreviewClientId,
+              clientId,
               'maker_send:not-dispatched',
             );
           }
@@ -2122,32 +2137,220 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (directPreDispatchHookStarted && !sendResult.accepted) {
           deps.onUndispatchedDirectUserTurn?.(sessionId);
         }
-        return toCompatibleMakerSendResult(
+        completion = { result: toCompatibleMakerSendResult(
           toDesktopSessionDispatchOutcome(sendResult, {
             source: 'maker-ipc',
             context: `SEND/${sessionId}/send`,
           }),
-        );
-      } catch (err) {
+        ) };
+      } catch (error) {
+        const err = sendEvidence?.failure?.kind === 'unconfirmed' ? sendEvidence.failure.error : error;
+        const latestSession = deps.getSession(sessionId);
+        const canRebuildClosedSession =
+          !recovery &&
+          !closingRetry &&
+          Boolean(createOpts) &&
+          !userMessagePersisted &&
+          !providerDispatchStarted &&
+          !sendEvidence?.handedToTransport &&
+          sendEvidence?.failure?.kind !== 'unconfirmed' &&
+          !sendAccepted &&
+          !requestedSendOpts.signal?.aborted &&
+          isSessionUnavailableError(err) &&
+          (!latestSession ||
+            latestSession !== sess ||
+            isClosingOrClosedSession(latestSession) ||
+            latestSession.getStatus?.() === 'error');
+        if (canRebuildClosedSession) {
+          deps.log.info('send: active session began closing before dispatch; rebuilding once', { sessionId });
+          if (userPromptPreviewSessionId && userPromptPreviewClientId) {
+            for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
+              userPromptPreviewSessionId,
+              clientId,
+              'maker_send:failed-before-dispatch',
+            );
+          }
+          if (directPreDispatchHookStarted) {
+            deps.onUndispatchedDirectUserTurn?.(sessionId);
+          }
+          disposeReconnect();
+          const rebuilt = await rebuildClosingOrErrorSession(
+            sessionId,
+            createOpts,
+            requestedSendOpts.signal,
+            'closing-retry',
+            async () => {
+              await rewindPersistedUserMessageAfterClearIfStale();
+              await cleanupRejectedMaterialization();
+            },
+          );
+          if (rebuilt.kind === 'failure') return rebuilt.result;
+          return dispatch(
+            rebuilt.session,
+            message,
+            requestedSendOpts,
+            sessionId,
+            createOpts,
+            dispatchProductTurn,
+            undefined,
+            retryHandoff,
+            true,
+          );
+        }
         if (!sendAccepted) {
           await rewindPersistedUserMessageAfterClearIfStale();
           await cleanupRejectedMaterialization();
         }
         if (userPromptPreviewSessionId && userPromptPreviewClientId) {
-          deps.rollbackUserPromptPreview?.(
+          for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
             userPromptPreviewSessionId,
-            userPromptPreviewClientId,
+            clientId,
             'maker_send:failed-before-dispatch',
           );
         }
         if (directPreDispatchHookStarted) {
           deps.onUndispatchedDirectUserTurn?.(sessionId);
         }
-        if (deps.isSessionRunningError(err)) {
+        completion = { error: err };
+        if (reconnect && reconnectInput && sess.agentDeviceId && !sendAccepted && userMessagePersisted && persistUserMessage) {
+          originalFailure = { error: err };
+          const shareDeviceId = sess.agentDeviceId;
+          const schedulerRunSignal = reconnectInput.schedulerRunSignal;
+          const attempt = async () => {
+            const offer = sendEvidence?.handedToTransport ? undefined : reconnect.takeOffer(err);
+            if (!offer) {
+              deps.log.warn('send: remote agent switch credential abandoned', {
+                sessionId, reason: 'no-credential',
+              });
+              throw err;
+            }
+            const cancelledBeforeDispatch = () => toCompatibleMakerSendResult(toDesktopSessionDispatchOutcome(
+              { accepted: false, reason: 'cancelled-before-dispatch' },
+              { source: 'maker-ipc', context: `SEND/${sessionId}/shared-reconnect` },
+            ));
+            const abandoned = reconnectInput.signal.aborted || schedulerRunSignal?.aborted ? 'input-cancelled'
+              : requestedSendOpts.signal?.aborted ? 'stop'
+                : !reconnectInput.isCurrent() ? 'new-input'
+                  : !reconnect.isCurrent() ? 'share-unavailable' : null;
+            if (abandoned) {
+              deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: abandoned });
+              if (schedulerRunSignal?.aborted) return cancelledBeforeDispatch();
+              reconnectInput.signal.throwIfAborted();
+              throw err;
+            }
+            const assertCurrent = () => {
+              requestedSendOpts.signal?.throwIfAborted();
+              schedulerRunSignal?.throwIfAborted();
+              if (!reconnectInput.isCurrent() || !reconnect.isCurrent()) throw err;
+            };
+            const runId = so.origin?.kind === 'scheduler' ? so.origin.runId : undefined;
+            let replacementSettled = false;
+            let scheduledModesChanged = false;
+            let replacementDispatching = false;
+            let replacement: MakerSendTransactionSession | undefined;
+            let stopped: true | undefined;
+            let failure = err;
+            deps.onSharedReconnectClaimed?.(sessionId, persistUserMessage.clientId);
+            try {
+              requestedSendOpts.onUndispatchedRetry?.();
+              const closed = await reconnect.close().catch((error: unknown) => {
+                deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-failed' });
+                throw error;
+              });
+              if (closed) {
+                assertCurrent();
+                const replacementOpts = schedulerRunSignal ? {
+                  ...so,
+                  signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal,
+                } : so;
+                const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
+                  {
+                    error: err, clientId: persistUserMessage.clientId, shareDeviceId,
+                    signal: AbortSignal.any([
+                      reconnectInput.signal, reconnect.signal,
+                      ...(schedulerRunSignal ? [schedulerRunSignal] : []),
+                      ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
+                    ]),
+                    runtimeContext, offer, assertCurrent,
+                    onReplacementSession: session => { replacement = session; },
+                    onScheduledModesChanged: () => { scheduledModesChanged = true; },
+                    onDispatching: () => { replacementDispatching = true; },
+                    onDispatched: () => { replacementDispatched = true; },
+                    ...(sendEvidence ? { observeSend: {
+                      evidence: replacementEvidence,
+                      run: send => reconnect.captureOffer(send, replacementEvidence, true),
+                    } } : {}),
+                    expectedClearBoundaryMs: persistUserMessage.expectedClearBoundaryMs,
+                  });
+                const status = replacement?.getStatus?.();
+                const replacementLive = replacement != null && !replacement.hasStartedClosing?.()
+                  && status !== 'closed' && status !== 'error';
+                if (replacementResult.accepted) {
+                  replacementSettled = replacementLive && deps.getSession(sessionId) === replacement;
+                  if (!replacementSettled) {
+                    failure = new Error('Replacement session ended after dispatch without a terminal result');
+                  }
+                } else if (replacementResult.reason === 'cancelled-before-dispatch' && reconnectInput.wasStopped?.()) {
+                  stopped = true;
+                }
+                return replacementResult;
+              }
+              deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-not-closed' });
+              if (runId && (reconnectInput.wasStopped?.() || schedulerRunSignal?.aborted)) throw err;
+            } catch (error) {
+              if (error instanceof TurnDispatchUnconfirmedError) {
+                failure = error;
+                throw error;
+              }
+              if (runId && !replacementDispatching) {
+                if (schedulerRunSignal?.aborted) return cancelledBeforeDispatch();
+                if (reconnectInput.wasStopped?.()) {
+                  stopped = true;
+                  return cancelledBeforeDispatch();
+                }
+              }
+              if (error instanceof SnapshotOperationDeadlineError) failure = error;
+              reconnectInput.signal.throwIfAborted();
+              throw error;
+            } finally {
+              if (runId && !schedulerRunSignal?.aborted && !replacementSettled && (stopped || !scheduledModesChanged)) {
+                deps.onSharedReconnectFailed?.(sessionId, runId, failure, stopped);
+              }
+              deps.onSharedReconnectFinished?.(sessionId, persistUserMessage.clientId);
+            }
+            return undefined;
+          };
+          const outcome = await attempt().then(
+            result => ({ ok: true as const, result }),
+            error => ({ ok: false as const, error }),
+          );
+          if (!outcome.ok) completion = { error: outcome.error };
+          else if (outcome.result !== undefined) completion = { result: outcome.result };
+          else if (deps.isSessionRunningError(err)) {
+            throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
+          }
+        } else if (deps.isSessionRunningError(err)) {
           throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
         }
-        throw err;
+      } finally {
+        if (!sendAccepted) {
+          try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
+        }
+        disposeReconnect();
       }
-    },
-  };
+
+      if (reconnect && reconnectInput?.onUndispatchedFailure && sendEvidence && userMessagePersisted
+        && !sendAccepted && !replacementDispatched && !('result' in completion && completion.result.accepted)
+        && !reconnectInput.signal.aborted && !requestedSendOpts.signal?.aborted
+        && !reconnectInput.schedulerRunSignal?.aborted && !reconnectInput.wasStopped?.() && reconnectInput.isCurrent()
+        && [sendEvidence, replacementEvidence].every(evidence => !evidence.handedToTransport
+          || evidence.failure?.kind === 'not-written' || evidence.failure?.kind === 'rejected')) {
+        reconnectInput.onUndispatchedFailure();
+        if (originalFailure) throw originalFailure.error;
+        if (sendEvidence.failure) throw sendEvidence.failure.error;
+        if ('result' in completion && !completion.result.accepted) throw new Error(completion.result.outcome.message);
+      }
+      if ('error' in completion) throw completion.error;
+      return completion.result;
+  }
 }

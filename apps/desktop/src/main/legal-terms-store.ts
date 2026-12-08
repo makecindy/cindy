@@ -1,0 +1,58 @@
+import { app } from 'electron';
+import path from 'node:path';
+
+import { LEGAL_TERMS_VERSION } from '../shared/legalTermsVersion';
+import { desktopMakerLogger } from './maker-host/logger-adapter.js';
+import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
+
+const log = desktopMakerLogger.child('legal-terms-store');
+
+export interface LegalTermsConsent {
+  acceptedVersion: string | null;
+}
+
+const DEFAULTS: LegalTermsConsent = { acceptedVersion: null };
+
+const store = createOverrideSettingsFile<LegalTermsConsent>({
+  filePath: () => path.join(app.getPath('userData'), 'legal-terms-consent.json'),
+  defaults: DEFAULTS,
+  normalize: (raw) => {
+    if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
+    const value = (raw as Record<string, unknown>).acceptedVersion;
+    return {
+      acceptedVersion: typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : null,
+    };
+  },
+  log,
+  label: 'legal-terms',
+  maxBytes: 4096,
+  preserveUnreadableFile: true,
+});
+
+let acceptedThisSession: string | null = null;
+
+export function readLegalTermsConsentStatus(): 'current' | 'outdated' | 'unknown' {
+  if (acceptedThisSession === LEGAL_TERMS_VERSION) return 'current';
+  const { acceptedVersion } = store.read();
+  if (store.isUnreadable()) return 'unknown';
+  return acceptedVersion === LEGAL_TERMS_VERSION ? 'current' : 'outdated';
+}
+
+export function acceptCurrentLegalTerms(): void {
+  acceptedThisSession = LEGAL_TERMS_VERSION;
+  try {
+    if (!store.isUnreadable() && store.read().acceptedVersion === LEGAL_TERMS_VERSION) return;
+    store.writePatch({ acceptedVersion: LEGAL_TERMS_VERSION });
+    log.info('legal terms accepted', { version: LEGAL_TERMS_VERSION });
+  } catch (err) {
+    log.warn('persist legal terms consent failed; treating as accepted for this session', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export const __testing = {
+  resetSession(): void {
+    acceptedThisSession = null;
+  },
+};

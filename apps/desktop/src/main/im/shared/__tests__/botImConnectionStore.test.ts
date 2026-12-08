@@ -13,7 +13,11 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
 vi.mock('../../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
 }));
-vi.mock('../../../appSessionState.js', () => ({ activeOwnerScopeKey: () => h.owner, isAppSessionBoundaryPending: () => false }));
+vi.mock('../../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
+  activeOwnerScopeKey: () => h.owner,
+  isAppSessionBoundaryPending: () => false,
+}));
 
 import {
   addBotImConnectionRecord,
@@ -23,6 +27,7 @@ import {
   readBotImConnection,
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
+  setBotImConnectionDiscordChannelAccess,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from '../botImConnectionStore';
@@ -105,7 +110,6 @@ describe('bot im connection store', () => {
     });
     await setBotImConnectionGroupActivation('111111111111', '-1002', 'always');
     expect(readBotImConnection('111111111111')?.groupActivation).toEqual({ '-1001': 'always', '-1002': 'always' });
-    // mention 是缺省: 清掉这一项, 全空时整个字段不落盘。
     await setBotImConnectionGroupActivation('111111111111', '-1001', 'mention');
     expect(readBotImConnection('111111111111')?.groupActivation).toEqual({ '-1002': 'always' });
     await setBotImConnectionGroupActivation('111111111111', '-1002', 'mention');
@@ -129,8 +133,50 @@ describe('bot im connection store', () => {
     expect(readBotImConnection('222222222222')?.groupActivation).toEqual({ '-1': 'always' });
   });
 
-  // 用户明确要求只归档列表、不归档 session。既有存储测试没有行级显示偏好。
-  // 最小输入一条连接、两个任务行；unit 走真实文件入口验证并发合并、持久化与账号隔离。
+  it('keeps a Discord channel allowlist only on Discord records, drops junk ids, and treats missing as closed', async () => {
+    const guildId = '200000000000000001';
+    const channelId = '300000000000000001';
+    await addBotImConnectionRecord({ botId: 'bot-a', channel: 'telegram' }, { id: () => '111111111111' });
+    fs.writeFileSync(
+      file(),
+      JSON.stringify({
+        connections: {
+          '333333333333': {
+            botId: 'bot-a', channel: 'discord', createdAt: 5, botContextId: '9',
+            discordChannelAccess: { channels: [{ guildId, channelId, allowMembers: true }, { guildId: 'x', channelId }] },
+          },
+          '444444444444': {
+            botId: 'bot-a', channel: 'telegram', createdAt: 5, botContextId: '9',
+            discordChannelAccess: { channels: [{ guildId, channelId }] },
+          },
+          '555555555555': { botId: 'bot-a', channel: 'discord', createdAt: 5, botContextId: '9' },
+        },
+      }),
+    );
+    expect(readBotImConnection('333333333333')?.discordChannelAccess).toEqual({
+      channels: [{ guildId, channelId, allowMembers: true }],
+    });
+    expect(readBotImConnection('444444444444')?.discordChannelAccess).toBeUndefined();
+    expect(readBotImConnection('555555555555')?.discordChannelAccess).toBeUndefined();
+
+    expect((await setBotImConnectionDiscordChannelAccess('555555555555', { channels: [{ guildId, channelId }] }))?.discordChannelAccess)
+      .toEqual({ channels: [{ guildId, channelId }] });
+    expect(
+      (await setBotImConnectionDiscordChannelAccess('555555555555', {
+        channels: [{ guildId, channelId }],
+        guilds: [{ guildId, enabled: false, mode: 'selected' }, { guildId: '200000000000000002', enabled: true, mode: 'all', allowMembers: true }],
+      }))?.discordChannelAccess,
+    ).toEqual({
+      channels: [],
+      guilds: [
+        { guildId, enabled: false, mode: 'selected', savedChannels: [{ channelId }] },
+        { guildId: '200000000000000002', enabled: true, mode: 'all', allowMembers: true },
+      ],
+    });
+    expect(await setBotImConnectionDiscordChannelAccess('444444444444', { channels: [{ guildId, channelId }] })).toBeNull();
+    expect(await setBotImConnectionDiscordChannelAccess('nope', { channels: [] })).toBeNull();
+  });
+
   it('persists row archives atomically per connection without changing its binding', async () => {
     const record = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' }, { id: () => 'aaaaaaaaaaaa' });
     await Promise.all([archiveBotImTaskRow(record, 'session-main'), archiveBotImTaskRow(record, 'session-topic')]);
@@ -150,8 +196,6 @@ describe('bot im connection store', () => {
     expect(listBotImConnections()).toEqual([]);
   });
 
-  // PR #6899 review: accumulated archive markers must not consume the shared
-  // connection settings budget. Exercise the real file writer, not a mock.
   it.each(['count', 'bytes'] as const)('reserves connection settings space when archive %s capacity is reached', async (limit) => {
     const first = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' }, { id: () => 'aaaaaaaaaaaa' });
     const second = await addBotImConnectionRecord({ botId: 'bot-b', channel: 'telegram' }, { id: () => 'bbbbbbbbbbbb' });
@@ -196,7 +240,6 @@ describe('bot im connection store', () => {
     const document = JSON.parse(fs.readFileSync(file(), 'utf8'));
     document.connections[record.id].archivedTaskRows = { obsolete: 1, rearchived: 2, dormant: 1 };
     fs.writeFileSync(file(), JSON.stringify(document));
-    // The runtime observed cutoff=1 before another writer rearchived this row.
     await archiveBotImTaskRow(record, 'new-session', [{ connection: record, cutoffs: { obsolete: 1, rearchived: 1 } }]);
     expect(readBotImConnection(record.id)?.archivedTaskRows).toEqual({
       rearchived: 2, dormant: 1, 'new-session': expect.any(Number),
@@ -214,9 +257,6 @@ describe('bot im connection store', () => {
     expect(readBotImConnection(second.id)?.archivedTaskRows?.['new-session']).toEqual(expect.any(Number));
   });
 
-  // Codex review: timestamp-only CAS cannot distinguish two archives in one ms.
-  // Real file entry points must retain a newer marker and atomically pair its anchor;
-  // previous tests only varied timestamps. Unit tier uses an isolated temporary file.
   it('preserves a same-millisecond rearchive while reclaiming an older observation', async () => {
     const at = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(at);

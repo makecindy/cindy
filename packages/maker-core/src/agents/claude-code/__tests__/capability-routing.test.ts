@@ -14,8 +14,9 @@ import {
   buildClaudeSkillOverrides,
   mergeClaudeHookSets,
   CLAUDE_ASK_USER_QUESTION_TOOL_NAME,
-  CINDY_ASK_OWNER_TOOL_NAME,
+  CINDY_INPUT_HANDOFF_TOOL_NAME,
   CINDY_ASYNC_QUESTION_TOOL_NAME,
+  CINDY_MANAGE_QUESTIONS_TOOL_NAME,
   CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON,
   ORCA_SEND_TO_LEAD_TOOL_NAME,
 } from '../capability-routing.js';
@@ -54,7 +55,7 @@ describe('Claude Orca caller provenance', () => {
     expect(buildClaudeRemoteOrcaCallerGuards(false)).toEqual([]);
   });
 
-  it.each([CLAUDE_ASK_USER_QUESTION_TOOL_NAME, CINDY_ASK_OWNER_TOOL_NAME, CINDY_ASYNC_QUESTION_TOOL_NAME])('allows only the root to ask using %s', async (toolName) => {
+  it.each([CINDY_MANAGE_QUESTIONS_TOOL_NAME, CLAUDE_ASK_USER_QUESTION_TOOL_NAME, CINDY_INPUT_HANDOFF_TOOL_NAME, CINDY_ASYNC_QUESTION_TOOL_NAME])('allows only the root to ask using %s', async (toolName) => {
     const hook = buildClaudeAskUserQuestionCallerProvenanceHooks().PreToolUse?.find((entry) => entry.matcher === toolName)?.hooks[0];
     if (!hook) throw new Error('expected AskUserQuestion caller provenance hook');
     const input = {
@@ -82,6 +83,11 @@ describe('Claude Orca caller provenance', () => {
 
   it('serializes the native AskUserQuestion root-only guard for remote Claude', () => {
     expect(buildClaudeRemoteRootOnlyToolGuards()).toEqual([{
+      toolNamePrefix: CINDY_MANAGE_QUESTIONS_TOOL_NAME,
+      sourceServerId: 'cindy_helper',
+      invocation: 'root-only',
+      denialMessage: CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON,
+    }, {
       toolNamePrefix: CINDY_ASYNC_QUESTION_TOOL_NAME,
       sourceServerId: 'cindy_helper',
       invocation: 'root-only',
@@ -92,7 +98,7 @@ describe('Claude Orca caller provenance', () => {
       invocation: 'root-only',
       denialMessage: CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON,
     }, {
-      toolNamePrefix: CINDY_ASK_OWNER_TOOL_NAME,
+      toolNamePrefix: CINDY_INPUT_HANDOFF_TOOL_NAME,
       sourceServerId: 'cindy_helper',
       invocation: 'root-only',
       denialMessage: CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON,
@@ -222,8 +228,6 @@ describe('Claude disabled built-in surfaces', () => {
     expect(buildClaudeDeniedMcpServers(undefined)).toEqual([]);
   });
 
-  // A user-mcp route names the user's own registration on purpose (cua-driver →
-  // cindy_computer); it is applied only as a denied server, never narrowed.
   it('applies a user-mcp route only as a disabled server', () => {
     const userRoute = (invocation: 'disabled' | 'explicit-only' | 'auto') => ({
       overrides: [{

@@ -1,15 +1,3 @@
-/**
- * xdt-helper/session_import.ts —— 任务导入（control 类，本机）。
- *
- * 与「设置 → 任务导入」同一个实现：扫描这台电脑上其他 AI 编程工具的任务（只读），
- * 按候选 key 在后台导入，查进度与结果。导入只复制，不改动原工具的任何记录。
- *
- * host 注入 sessionImport 回调后注册三个工具：
- *   - scan_importable_sessions：列出可导入的任务（可按来源、项目、关键词筛选，带分页上限）；
- *   - import_sessions：开始导入一批候选 key，立即返回进度标识；
- *   - get_session_import_status：查导入进度与逐项结果（导入后的任务 id、能否直接续做、问题）。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -49,6 +37,7 @@ export interface SessionImportItemView {
   status: string;
   mode: string | null;
   harness: string | null;
+  harnessLabel?: string | null;
   issue: string | null;
   sessionId: string | null;
   messagesWritten: number;
@@ -97,6 +86,7 @@ function summarizeJob(job: SessionImportJobView): Record<string, unknown> {
       status: it.status,
       continue_mode: it.mode,
       harness: it.harness,
+      ...(it.harnessLabel ? { harness_label: it.harnessLabel } : {}),
       issue: it.issue,
       session_id: it.sessionId,
       messages_written: it.messagesWritten,
@@ -109,11 +99,11 @@ export function registerSessionImportTools(registry: XdtHelperToolRegistry, deps
     name: 'scan_importable_sessions',
     category: 'control',
     description:
-      `列出这台电脑上其他 AI 编程工具（Claude Code、Codex、Pi、OpenCode、Gemini CLI、Cursor、Qwen Code、Kimi Code、Factory、WorkBuddy、DeepSeek Harness）里可以导入 ${BRAND_NAME} 继续做的任务。` +
+      `列出这台电脑上其他 AI 编程工具（Claude Code、Codex、Pi、Antigravity、OpenCode、Gemini CLI、Cursor、GitHub Copilot、Cline、Roo Code、Kilo Code、Goose、Amp、Qwen Code、Kimi Code、Factory、WorkBuddy / CodeBuddy、DeepSeek Harness，以及 T3 Code、Orca、Paseo 等编排工具）里可以导入 ${BRAND_NAME} 继续做的任务。` +
       '只读扫描，不写任何数据。默认不列 Cindy 自己运行过的、临时文件夹里的、Agent 内部会话和已导入的，数量见 hidden_counts；include_hidden 可把前两类也列出来。' +
       '结果按更新时间倒序，用 key 调 import_sessions。' + SCOPE,
     inputShape: {
-      source: z.string().optional().describe('只看某个来源（claude / codex / pi / opencode / gemini / cursor / qwen / kimi / factory / workbuddy / deepseek）'),
+      source: z.string().optional().describe('只看某个来源（claude / codex / pi / antigravity / opencode / gemini / cursor / copilot / cline / roocode / kilocode / goose / amp / qwen / kimi / factory / workbuddy / deepseek / t3 / orca / paseo）'),
       project_dir: z.string().optional().describe('只看这个项目文件夹（worktree 归到主仓库）'),
       query: z.string().optional().describe('按标题或文件夹关键词过滤'),
       include_hidden: z.boolean().optional().describe('同时列出 Cindy 自己运行过的与临时文件夹里的任务'),
@@ -121,6 +111,9 @@ export function registerSessionImportTools(registry: XdtHelperToolRegistry, deps
       limit: z.number().int().min(1).max(MAX_LIST).optional().describe(`最多返回条数，默认 50，最多 ${MAX_LIST}`),
     },
     handler: async ({ source, project_dir, query, include_hidden, force, limit }) => {
+      if (deps.getSessionContext().hostCaller?.kind === 'plugin') {
+        return errorPayload('UNSUPPORTED_CAPABILITY', '插件不支持扫描其他 AI 工具的历史。');
+      }
       let scan: SessionImportScanView;
       try {
         scan = await deps.callbacks.scan({ force: force === true });
@@ -171,6 +164,9 @@ export function registerSessionImportTools(registry: XdtHelperToolRegistry, deps
         .describe('scan_importable_sessions 返回的 key'),
     },
     handler: async ({ keys }) => {
+      if (deps.getSessionContext().hostCaller?.kind === 'plugin') {
+        return errorPayload('UNSUPPORTED_CAPABILITY', '插件不支持导入其他 AI 工具的历史。');
+      }
       if (!deps.getSessionContext().sessionId) {
         return errorPayload('NO_SESSION_CONTEXT', `本次调用没有绑定 ${BRAND_NAME} 任务，无法导入。`);
       }
@@ -193,6 +189,9 @@ export function registerSessionImportTools(registry: XdtHelperToolRegistry, deps
       request_id: z.string().min(1).optional().describe('import_sessions 返回的 request_id'),
     },
     handler: async ({ request_id }) => {
+      if (deps.getSessionContext().hostCaller?.kind === 'plugin') {
+        return errorPayload('UNSUPPORTED_CAPABILITY', '插件不支持查询其他 AI 工具历史的导入状态。');
+      }
       try {
         const job = await deps.callbacks.status(request_id ?? null);
         if (!job) return errorPayload('NOT_FOUND', '没有找到这次导入（可能已超过 7 天被清理）。');

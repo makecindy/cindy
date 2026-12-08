@@ -45,35 +45,27 @@ export async function openMacFullDiskAccessSettings(
   return opened.success === true;
 }
 
-/**
- * First-enable consent. On macOS the copy names Full Disk Access; the
- * System Settings pane opens only after the dedicated follow-up action,
- * and only if a source-profile probe says we cannot read it yet.
- */
 export async function confirmEnableRealProfile(options: {
   platform: string | undefined;
   t: Translate;
   confirm?: (opts: ConfirmOptions) => Promise<boolean>;
   openExternal: OpenExternal;
   onOpenSettingsFailed?: (result: unknown) => void;
-  hasDiskAccess?: () => Promise<boolean>;
+  canReadSourceProfile?: () => Promise<boolean | undefined>;
 }): Promise<boolean> {
   const confirmed = options.confirm
     ? await options.confirm(realProfileEnableConfirmOptions(options.platform, options.t))
     : true;
   if (!confirmed) return false;
   if (isMacFullDiskAccessPlatform(options.platform)) {
-    const granted = options.hasDiskAccess
-      ? await options.hasDiskAccess().catch(() => false)
-      : false;
-    if (!granted) {
+    const readable = await options.canReadSourceProfile?.().catch(() => undefined);
+    if (readable === false) {
       await guideFullDiskAccessAfterReadDenied(options);
     }
   }
   return true;
 }
 
-/** Fail-closed recovery when a later snapshot hits TCC. */
 export async function guideFullDiskAccessAfterReadDenied(options: {
   platform: string | undefined;
   t: Translate;

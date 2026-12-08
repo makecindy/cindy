@@ -1,11 +1,7 @@
-/**
- * accepted 回调 runner 的错误分流。
- *
- * 这个回调跑在 vendor dispatch **之前**,是排队方唯一能拦下派发的时机。默认吞掉异常是
- * 刻意的(副作用失败不该毁掉一次已受理的 turn),但"取消这次派发"必须能穿透 —— 否则调度
- * 心跳明明已顺延/终止,prompt 却脱离 run 继续执行并烧 token(review #944 第十一轮 P1)。
- */
+import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import { describe, expect, it, vi } from 'vitest';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { createQueuedAcceptedCallbacks } from '../queuedAcceptedCallbacks.js';
 
 import {
   AcceptedCallbackDispatchCancelled,
@@ -16,6 +12,78 @@ import {
 function createLog() {
   return { warn: vi.fn() };
 }
+
+describe('queued acceptance settlement', () => {
+  const item: AgentInputQueuedMessage = {
+    clientId: 'queued', text: 'continue', persistedContent: 'continue',
+    model: 'test', effort: '', permissionMode: 'ask', workingDir: '/tmp',
+    chatMessage: { clientId: 'queued', role: 'user', content: 'continue' },
+    createOpts: { agentKind: 'claude-code', model: 'test', workingDir: '/tmp' },
+  };
+  const sendOpts = { persistUserMessage: { clientId: item.clientId, content: item.text, delivery: 'turn' as const } };
+
+  it('commits accepted side effects once only after dispatch succeeds', async () => {
+    const callbacks = createQueuedAcceptedCallbacks();
+    const events: string[] = [];
+    callbacks.register(item.clientId, () => { events.push('accepted'); },
+      () => { events.push('rollback'); }, () => { events.push('commit'); });
+    await callbacks.run('s', item);
+    expect(events).toEqual(['accepted']);
+    const outcome = { kind: 'session-dispatch' as const, source: 'orca', dispatched: true as const };
+    await callbacks.settle('s', sendOpts, outcome);
+    await callbacks.settle('s', sendOpts, outcome);
+    await callbacks.rollback('s', item.clientId);
+    expect(events).toEqual(['accepted', 'commit']);
+  });
+
+  it('rolls back a cancelled acceptance once and never commits it', async () => {
+    const callbacks = createQueuedAcceptedCallbacks();
+    const rollback = vi.fn();
+    const commit = vi.fn();
+    const cancelled = new AcceptedCallbackDispatchCancelled('delivery revoked');
+    callbacks.register(item.clientId, () => { throw cancelled; }, rollback, commit);
+    await expect(callbacks.run('s', item)).rejects.toBe(cancelled);
+    await callbacks.settle('s', sendOpts, { kind: 'session-dispatch', source: 'orca', dispatched: false,
+      reason: 'cancelled-before-dispatch', message: 'delivery revoked', context: 'test' });
+    await callbacks.rollback('s', item.clientId);
+    expect(rollback).toHaveBeenCalledExactlyOnceWith('cancelled-before-dispatch');
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('unwinds every accepted row in reverse order and commits each retry once', async () => {
+    const callbacks = createQueuedAcceptedCallbacks();
+    const second = { ...item, clientId: 'tail' };
+    const options = { ...sendOpts, [QUEUED_TURN_BATCH]: [{ ...sendOpts.persistUserMessage!, clientId: second.clientId }] };
+    const events: string[] = [];
+    for (const row of [item, second]) callbacks.register(row.clientId,
+      () => { events.push('accept:' + row.clientId); },
+      () => { events.push('rollback:' + row.clientId); },
+      () => { events.push('commit:' + row.clientId); });
+    for (const row of [item, second]) await callbacks.run('s', row);
+    await callbacks.settle('s', options, { kind: 'session-dispatch', source: 'orca', dispatched: false,
+      reason: 'cancelled-before-dispatch', message: 'cancelled', context: 'test' });
+    for (const row of [item, second]) await callbacks.run('s', row);
+    const outcome = { kind: 'session-dispatch' as const, source: 'orca', dispatched: true as const };
+    await callbacks.settle('s', options, outcome);
+    await callbacks.settle('s', options, outcome);
+    expect(events).toEqual([
+      'accept:' + item.clientId, 'accept:tail', 'rollback:tail', 'rollback:' + item.clientId,
+      'accept:' + item.clientId, 'accept:tail', 'commit:tail', 'commit:' + item.clientId,
+    ]);
+  });
+
+  it('discarding an unaccepted item has no accepted, commit or rollback side effects', async () => {
+    const callbacks = createQueuedAcceptedCallbacks();
+    const accepted = vi.fn(), rollback = vi.fn(), commit = vi.fn();
+    callbacks.register(item.clientId, accepted, rollback, commit);
+    callbacks.discard(item.clientId);
+    await callbacks.run('s', item);
+    await callbacks.rollback('s', item.clientId);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(rollback).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+});
 
 describe('runAcceptedCallback', () => {
   it('普通副作用失败只记日志,不拦派发', async () => {

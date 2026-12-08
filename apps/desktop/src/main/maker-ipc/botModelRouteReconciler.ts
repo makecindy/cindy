@@ -1,13 +1,13 @@
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
-import { ScheduledModelSelectionBusyError } from './scheduledModelSelection';
+import { BotRouteWaitingForIdleError, ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { AgentKind } from '@cindy/maker-core';
+import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 
 interface RuntimeRoute {
   agentDeviceId?: string | null;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   model: string;
   providerId: string | null;
   effort: string | null;
@@ -18,9 +18,12 @@ interface BotRouteState {
   chain: BotModelRoute[];
   current: RuntimeRoute;
   hasRuntimeOverride: boolean;
+  isReadOnlyCopy?: () => boolean;
+  hasTaskChoice?: boolean;
   scheduledModelBaseline?: string | null;
   followsCindyDefault?: boolean;
   next?: RuntimeRoute;
+  modelGroupsSignature?: string;
 }
 
 interface RouteApplyOptions {
@@ -28,8 +31,10 @@ interface RouteApplyOptions {
 }
 
 function configuredKey(state: BotRouteState, chain = state.chain): string {
-  // Restore defaults is a configuration change even when its routes are equal.
-  return JSON.stringify([chain, state.followsCindyDefault === true]);
+  return JSON.stringify(state.modelGroupsSignature === undefined
+    ? [chain, state.followsCindyDefault === true]
+    : [chain.map((route) => (route.modelGroup ? { modelGroup: route.modelGroup } : route)),
+      state.followsCindyDefault === true, state.modelGroupsSignature]);
 }
 
 function configuredRoute(
@@ -39,12 +44,10 @@ function configuredRoute(
 ): RuntimeRoute | null {
   const key = configuredKey(state, chain);
   const isDraftChange = JSON.stringify(chain) !== JSON.stringify(state.chain);
-  // An automation owns its temporary route until ordinary input restores it.
-  // This also applies to companions following Cindy defaults and after restart.
   if (!isDraftChange && parseScheduledModelBaseline(state.scheduledModelBaseline) && (previous === undefined || previous === key)) return null;
-  // Following defaults must not undo a working fallback on every send. Only a
-  // changed chain or an explicit save should supersede the accepted route.
   if (!isDraftChange && state.hasRuntimeOverride && (previous === undefined || previous === key)) return null;
+  if (!isDraftChange && previous === configuredKey(state, [])) return null;
+  if (!isDraftChange && previous === key) return null;
   const primary = chain[0];
   if (!primary) return null;
   return {
@@ -68,10 +71,9 @@ function savedRuntimeRoute(state: BotRouteState): RuntimeRoute | null {
 
 function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
   return a.agentKind === b.agentKind && a.model === b.model && a.providerId === b.providerId
-    && a.effort === b.effort && a.fastMode === b.fastMode && (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null);
+    && (a.effort || null) === (b.effort || null) && a.fastMode === b.fastMode && (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null);
 }
 
-/** Apply through both runtime switch paths before retiring recovery state. */
 export function createBotModelRouteApplier(deps: {
   stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute): Promise<RuntimeRoute | void>;
   isIdle(sessionId: string): boolean;
@@ -80,11 +82,19 @@ export function createBotModelRouteApplier(deps: {
   onApplied(sessionId: string): Promise<void>;
 }) {
   return async (sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute> => {
+    if (current.agentKind === 'acp' && route.agentKind === 'acp'
+      && current.providerId === route.providerId
+      && (current.agentDeviceId ?? null) === (route.agentDeviceId ?? null)
+      && !deps.isIdle(sessionId)) {
+      throw new BotRouteWaitingForIdleError(() => deps.isIdle(sessionId));
+    }
     const resolved = await deps.stage(sessionId, route, current) ?? route;
-    if (deps.isIdle(sessionId)) await deps.applyPendingSwitch(sessionId);
-    // Same-Harness choices wait in runtime control, not the Harness registry.
-    // Staging alone must not retire the durable recovery marker.
+    const attemptedAtIdle = deps.isIdle(sessionId);
+    if (attemptedAtIdle) await deps.applyPendingSwitch(sessionId);
     if (deps.hasPendingSwitch(sessionId) || getSessionRuntimeControlSnapshot(sessionId).pending) {
+      if (!attemptedAtIdle || !deps.isIdle(sessionId)) {
+        throw new BotRouteWaitingForIdleError(() => deps.isIdle(sessionId));
+      }
       throw new ScheduledModelSelectionBusyError('Saved companion route is still pending');
     }
     if (!options?.preserveScheduledBaseline) await deps.onApplied(sessionId);
@@ -92,28 +102,41 @@ export function createBotModelRouteApplier(deps: {
   };
 }
 
-/** Apply the permanent profile through ordinary Session model/switch controls.
- * Fallback and Agent choices remain effective until the configured chain changes.
- * Background tasks keep their frozen route; the reader selects canonical tasks only.
- */
 export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
   read(sessionId: string, purpose: 'apply' | 'preview'): Promise<BotRouteState | null>;
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
-  /** Returns a group only when its committed member matches the actual session route. */
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
-  /** An accepted permanent choice supersedes temporary preferences, even without a switch. */
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
+  applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
+  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean }):
+    Promise<{ route: RuntimeRoute; commit(): void } | null>;
 }) {
   let owner: string | undefined;
   const configured = new Map<string, string>();
   const revisions = new Map<string, number>();
   const inFlight = new Map<string, Promise<void>>();
-  const resolveConfiguredRoute = async (sessionId: string, state: BotRouteState, previous: string | undefined, chain = state.chain) => {
-    const route = configuredRoute(state, previous, chain);
-    // A committed member is the saved group choice in execution, not a model
-    // change. Preserve it after failover/reopen; explicit saves and drafts win.
+  const withModelGroupPick = async (
+    route: RuntimeRoute | null,
+    chain: readonly BotModelRoute[],
+    picked?: (commit: () => void) => void,
+  ): Promise<RuntimeRoute | null> => {
+    const groupId = chain[0]?.modelGroup;
+    if (!route || !groupId || !deps.pickModelGroup) return route;
+    const pick = await deps.pickModelGroup(groupId, route, { dryRun: !picked });
+    if (!pick) return route;
+    picked?.(pick.commit);
+    return pick.route;
+  };
+  const resolveConfiguredRoute = async (
+    sessionId: string,
+    state: BotRouteState,
+    previous: string | undefined,
+    chain = state.chain,
+    picked?: (commit: () => void) => void,
+  ) => {
+    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, picked);
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
       || JSON.stringify(chain) !== JSON.stringify(state.chain) || sameRoute(route, state.current)) return route;
     const current = state.current;
@@ -144,22 +167,35 @@ export function createBotModelRouteReconciler(deps: {
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (!state) {
-          // Paused profiles are absent from the apply reader. Retain the last
-          // known chain (or explicit-save marker) so resume can detect changes.
           return;
         }
-        if (!state.chain.length) {
-          // A temporary loss of model visibility must not erase that baseline.
-          throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
-        }
         const key = configuredKey(state);
-        const previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
+        let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
           ? '' : configured.get(sessionId);
-        const route = await resolveConfiguredRoute(sessionId, state, previous);
+        let appliedRouteUnavailable = false;
+        if (previous === undefined && deps.applied) {
+          try {
+            previous = await deps.applied.get(sessionId);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+            appliedRouteUnavailable = true;
+          }
+        }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        if (!state.chain.length) {
+          if (state.hasTaskChoice || previous === key) return;
+          throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
+        }
+        if (appliedRouteUnavailable) return;
+        let commitPick: (() => void) | undefined;
+        const route = await resolveConfiguredRoute(sessionId, state, previous, undefined, (commit) => { commitPick = commit; });
+        if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
+        if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        if (state.isReadOnlyCopy?.()) return;
         if (!route) {
           configured.set(sessionId, key);
+          await deps.applied?.set(sessionId, key).catch(() => {});
           return;
         }
         const current = state.current;
@@ -168,26 +204,23 @@ export function createBotModelRouteReconciler(deps: {
           if (needsApply) await deps.apply(sessionId, route, current);
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
-          // Only a durable save or profileChanged's explicit marker supersedes the scope.
-          // Ordinary IM preparation can switch routes before automation restore.
           if (previous === '') {
             const accepted = await deps.onSelectionAccepted?.(sessionId, state.scheduledModelBaseline);
-            if (accepted === false) continue; // A newer durable save won the compare-and-set.
+            if (accepted === false) continue;
           }
         } catch (error) {
-          // A failed obsolete selection must not discard a newer explicit save.
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
           throw error;
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        commitPick?.();
         configured.set(sessionId, key);
+        await deps.applied?.set(sessionId, key).catch(() => {});
         return;
       }
     };
-    // Read inside the ordinary send lock. An already-locked sender must not
-    // await an outside reconcile that is itself queued behind this sender.
     if (sessionLockHeld) return run();
     const operation = deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
     inFlight.set(sessionId, operation);
@@ -204,9 +237,15 @@ export function createBotModelRouteReconciler(deps: {
   };
   return Object.assign(reconcile, {
     invalidate,
-    /** Called under the send lock only after the frozen route is unavailable.
-     * Resolve the real saved profile (including routine/location choices), never
-     * the session row that may still contain the automation's temporary route. */
+    async acceptTaskChoice(sessionId: string): Promise<void> {
+      const epoch = syncOwner();
+      const state = await deps.read(sessionId, 'apply');
+      if (!state || deps.ownerEpoch() !== epoch) return;
+      if (!state.chain.length && state.hasTaskChoice && state.next && !sameRoute(state.next, state.current)) return;
+      const key = configuredKey(state);
+      configured.set(sessionId, key);
+      await deps.applied?.set(sessionId, key).catch(() => {});
+    },
     async recoverUnavailableBaseline(sessionId: string, expectedBaseline: string): Promise<boolean> {
       const epoch = syncOwner();
       const revision = revisions.get(sessionId) ?? 0;
@@ -223,11 +262,11 @@ export function createBotModelRouteReconciler(deps: {
       if (state.scheduledModelBaseline !== expectedBaseline || !baseline || baseline.pendingBotProfileVersion) {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
-      const route = configuredRoute(state, '');
-      if (!route || !deps.onSelectionAccepted) return false;
+      let commitPick: (() => void) | undefined;
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, (commit) => { commitPick = commit; });
+      assertCurrent();
+      if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       const key = configuredKey(state);
-      // Even an equal route must pass validation and the runtime switch boundary.
-      // Unconditional onApplied cleanup would race a newer durable recovery record.
       const resolved = await deps.apply(sessionId, route, state.current, { preserveScheduledBaseline: true }) ?? route;
       assertCurrent();
       const latest = await deps.read(sessionId, 'apply');
@@ -237,8 +276,6 @@ export function createBotModelRouteReconciler(deps: {
       }
       const directRouteReady = (resolved.providerId === null || latest.current.providerId === resolved.providerId)
         && (latest.current.agentDeviceId ?? null) === (resolved.agentDeviceId ?? null);
-      // applyNow may select a group member after staging returned the group entry.
-      // Accept only a binding verified against the actual member, for this saved group.
       const group = !directRouteReady ? await deps.readAppliedGroup?.(sessionId) : null;
       assertCurrent();
       const groupRouteReady = group != null && group.providerId === route.providerId
@@ -251,26 +288,33 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery cleanup');
       }
       assertCurrent();
+      commitPick?.();
       configured.set(sessionId, key);
       return true;
     },
-    /** Explicit saves invalidate fallback even before the first send. A newer
-     * save during an in-flight switch is reread before this promise settles. */
     profileChanged(sessionId: string): Promise<void> {
       invalidate(sessionId);
       return reconcile(sessionId);
     },
-    /** Read-only preview: sharing the send decision must not consume a profile change. */
     async preview(sessionId: string, draftChain?: BotModelRoute[]): Promise<RuntimeRoute | null> {
       const epoch = syncOwner();
       await inFlight.get(sessionId);
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
       if (!state?.chain.length) return null;
+      let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
+        ? '' : configured.get(sessionId);
+      if (previous === undefined && deps.applied) {
+        try {
+          previous = await deps.applied.get(sessionId);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+          previous = configuredKey(state);
+        }
+      }
       const route = await resolveConfiguredRoute(
         sessionId, state,
-        parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
-          ? '' : configured.get(sessionId),
+        previous,
         draftChain ? normalizeBotModelChain(draftChain) : undefined,
       );
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');

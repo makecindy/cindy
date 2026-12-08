@@ -1,3 +1,5 @@
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -10,6 +12,7 @@ import { getMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { useSideChatCount } from '../session/useSideChatCount';
 import { summarizeSessionOverview } from '../session/sessionOverview';
 import { projectMobileSessionActions } from '../session/sessionActionProjection';
+import { sessionNavigationTitleMaxWidth } from '../platform/chrome/navigationTitleWidth';
 import type { RemoteSession } from '../session/types';
 
 const summaryStore = vi.hoisted(() => ({
@@ -32,9 +35,6 @@ vi.mock('expo-router', () => ({ useFocusEffect: (callback: () => (() => void) | 
   React.useEffect(() => focused ? callback() : undefined, [focused, callback]);
 } }));
 
-// Unit: new picker lifecycle. A native close callback arrives after visible=false;
-// selection must survive that render, but not a reopen or a different task's load.
-// Execute production hooks; only native presentation and theme are substituted.
 const source = ts.createSourceFile('SideChatsSheet.tsx', readFileSync(resolve(process.cwd(), 'src/session/SideChatsSheet.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const component = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SideChatsSheet');
 if (!component) throw new Error('SideChatsSheet production component is missing');
@@ -45,6 +45,10 @@ const bindings = {
   React, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
   useRef: React.useRef, useState: React.useState, useTranslation: () => ({ t: translate }),
   View: native, Text: native, ActivityIndicator: () => null, Platform: { OS: 'android' },
+  Pressable: ({ children, testID, disabled, onPress, accessibilityLabel }: any) => (
+    <button data-testid={testID} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{children}</button>
+  ),
+  X: () => null, iconSize: { sm: 16 }, iconStroke: { regular: 1.5 }, radius: { container: 12 },
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), makeStyles: () => ({}),
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }), useWindowDimensions: () => ({ height: 800 }),
   computeContextSheetSnapHeights: () => ({}), SheetSurface: native,
@@ -59,13 +63,6 @@ const Picker = new Function(...Object.keys(bindings), compiled)(...Object.values
 const main = { id: 'main', status: 'active' };
 const child = { id: 'child', source: 'side-chat', parentSessionId: main.id, status: 'active' };
 
-// PR #6529 CI regression: the old guard required an exact Worker-only predicate,
-// so adding side chats failed CI even though the header behaved correctly.
-// Existing picker tests do not render the header. Unit tier: execute the real
-// action projection, header and buttons; substitute platform/title rendering. The minimal
-// matrix is an ordinary task, a Worker and a side chat with a working directory.
-// Both native-title branches must receive detailsOnly; Android must hide the
-// desktop/files buttons while keeping the details action usable.
 const headerSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton', 'sessionHeaderActionIcon'];
 const headerCode = headerFunctions.map(name => {
@@ -79,16 +76,20 @@ if (!actionIds) throw new Error('Missing header action IDs');
 const headerPlatform = { OS: 'android' };
 const icon = () => null;
 const nativeActions = vi.fn((_props: unknown) => null);
+const nativeTitle = vi.fn((_props: unknown) => null);
 const toolbar = Object.assign(native, { View: native });
 const headerBindings = {
-  ...bindings, summarizeSessionOverview, projectMobileSessionActions, Platform: headerPlatform,
+  sessionNavigationTitleMaxWidth,
+  resolveProjectNotificationsMuted,
+  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, summarizeSessionOverview, projectMobileSessionActions, Platform: headerPlatform,
   Pressable: native,
   useAdaptiveWindow: () => ({ width: 400, height: 800, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
   Stack: { Screen: () => null, Toolbar: toolbar },
   compactSessionHeaderNotice: () => null, useDoubleTap: () => undefined,
   useSystemNavigationBack: () => false, ScreenBackButton: () => null,
   SystemNavigationBack: () => null, SessionHeaderNativeBack: () => null,
-  SessionHeaderNativeTitle: () => null, SessionHeaderNativeActions: nativeActions,
+  SessionHeaderNativeTitle: nativeTitle, SessionHeaderNativeActions: nativeActions,
+  SessionStackHeader: (props: unknown) => { nativeTitle(props); return nativeActions(props); },
   TaskTagDots: () => null, QuietSyncIndicator: () => null,
   Monitor: icon, Folder: icon, List: icon, Search: icon, Ellipsis: icon,
   spacing: { lg: 16, sm: 8, xs: 4 }, navigationChrome: { target: 44 }, iconSize: {}, iconStroke: {},
@@ -101,6 +102,21 @@ const compiledHeader = ts.transpileModule(`${actionIds.getText(headerSource)}\n$
 const Header = new Function(...Object.keys(headerBindings), compiledHeader)(...Object.values(headerBindings));
 
 describe('Worker and side-chat task headers', () => {
+  it.each([false, true])('keeps tags and their action current (system header: %s)', horizontalSystemHeader => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    headerPlatform.OS = 'ios';
+    const root = createRoot(document.createElement('div'));
+    const tags = [{ id: 'tag', name: 'Tag', color: 'red' }];
+    const onOpenSettings = vi.fn();
+    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', messageCount: 1,
+      currentSession: { id: 'task', status: 'active', workingDir: '/repo', tags } };
+    try {
+      act(() => root.render(<Header {...props} />));
+      expect(nativeTitle.mock.lastCall![0]).toMatchObject({ tags, onTagsPress: onOpenSettings });
+      act(() => root.render(<Header {...props} isDeviceAccessRevoked />));
+      expect(nativeTitle.mock.lastCall![0]).toMatchObject({ tags: undefined });
+    } finally { act(() => root.unmount()); }
+  });
   it.each([
     ['android', false], ['ios', false], ['ios', true],
   ] as const)('keeps details available and hides unrelated task tools on %s (system header: %s)', (platform, horizontalSystemHeader) => {
@@ -133,9 +149,6 @@ describe('Worker and side-chat task headers', () => {
 });
 
 describe('side chat picker', () => {
-  // Unit, PR #6529: generic task menus can archive a side chat. Previous picker
-  // cases only had active rows; an archived child must remain selectable while
-  // deleted/foreign children remain absent, including after the native close.
   it('keeps archived children selectable and labels their status', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const archived = { ...child, id: 'archived', status: 'archived' };
@@ -161,6 +174,42 @@ describe('side chat picker', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it.each([
+    { entry: 'offline parent', session: main, cachedParent: null, remoteAvailable: false, canRecover: true },
+    { entry: 'offline child with cached parent', session: child, cachedParent: main, remoteAvailable: false, canRecover: true },
+    { entry: 'offline child without cached parent', session: child, cachedParent: null, remoteAvailable: false, canRecover: false },
+    { entry: 'online child after host failure', session: child, cachedParent: main, remoteAvailable: true, canRecover: true },
+  ])('opens the picker from $entry without depending on a host reply', async ({ session, cachedParent, remoteAvailable, canRecover }) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div'), root = createRoot(host);
+    const maker = {
+      listSideChats: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+      getSession: vi.fn().mockRejectedValue(new Error('OFFLINE')),
+    };
+    const draft = { ...child, id: 'saved-draft', pendingLocalCreation: true };
+    const readPending = vi.fn(async () => [draft]);
+    const onClose = vi.fn(), onSelect = vi.fn();
+    try {
+      await act(async () => root.render(<Picker visible session={session} cachedParent={cachedParent}
+        maker={maker} remoteAvailable={remoteAvailable} onClose={onClose} onSelect={onSelect}
+        onCreate={async () => null} readPending={readPending} />));
+      const draftEntry = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.saved-draft"]');
+      if (canRecover) {
+        expect(readPending).toHaveBeenCalledExactlyOnceWith(main, new Set());
+        act(() => draftEntry!.click());
+        expect(onClose).toHaveBeenCalledOnce();
+        act(() => sheet.props.onClosed());
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(draft);
+      } else {
+        expect(draftEntry).toBeNull();
+        expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(true);
+        expect(readPending).not.toHaveBeenCalled();
+      }
+      expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+      expect(maker.getSession).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+    } finally { act(() => root.unmount()); }
+  });
+
   it('navigates once after native dismissal; reopening cancels an old selection', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement('div'), root = createRoot(host);
@@ -183,6 +232,24 @@ describe('side chat picker', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('opens the new child while the existing follow-ups are still loading', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div'), root = createRoot(host);
+    let finish!: (rows: typeof child[]) => void;
+    const maker = { listSideChats: () => new Promise<typeof child[]>(resolve => { finish = resolve; }), getSession: vi.fn() };
+    const onCreate = vi.fn(async () => child), onSelect = vi.fn(), onClose = vi.fn();
+    try {
+      await act(async () => root.render(<Picker visible session={main} maker={maker} onClose={onClose} onSelect={onSelect} onCreate={onCreate} />));
+      const button = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')!;
+      await act(async () => { button.click(); button.click(); });
+      expect(onCreate).toHaveBeenCalledExactlyOnceWith(main);
+      expect(onClose).toHaveBeenCalledOnce();
+      act(() => sheet.props.onClosed());
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(child);
+      await act(async () => finish([]));
+    } finally { act(() => root.unmount()); }
+  });
+
   it('ignores a previous task list that completes after switching tasks', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement('div'), root = createRoot(host);
@@ -196,22 +263,109 @@ describe('side chat picker', () => {
       expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(false);
     } finally { act(() => root.unmount()); }
   });
+
+  it('closes a non-current follow-up row in place and keeps the picker open', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const second = { ...child, id: 'child-2' };
+    const maker = {
+      listSideChats: vi.fn(async () => [child, second]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : id === child.id ? child : second),
+    };
+    const onClose = vi.fn();
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      expect(host.querySelector('[data-testid="session.sideChat.close.child"]')).not.toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(child, undefined);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('defers store removal until onClosed when closing the currently open side chat from the picker', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const onClose = vi.fn();
+    const commitRemoval = vi.fn();
+    const onCloseSideChat = vi.fn(async (_row: unknown, opts?: { deferCommit?: (fn: () => void) => void }) => {
+      opts?.deferCommit?.(commitRemoval);
+      return 'closed' as const;
+    });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={child} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(commitRemoval).not.toHaveBeenCalled();
+      act(() => sheet.props.onClosed());
+      expect(commitRemoval).toHaveBeenCalledOnce();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('keeps the row and shows closeFailed when closing a follow-up fails', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const onCloseSideChat = vi.fn(async () => { throw new Error('NETWORK'); });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
+      expect(host.textContent).toContain('session.sideChat.closeFailed');
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('allows closing an offline pending draft directly from the picker', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const draft = { ...child, id: 'offline-draft', pendingLocalCreation: true };
+    const maker = {
+      listSideChats: vi.fn(),
+      getSession: vi.fn(),
+    };
+    const onCloseSideChat = vi.fn(async () => 'closed' as const);
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <Picker visible session={main} maker={maker} remoteAvailable={false} readPending={async () => [draft]}
+          onClose={() => {}} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.offline-draft"]')!.click());
+      expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(draft, undefined);
+      expect(host.querySelector('[data-testid="session.sideChat.open.offline-draft"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
 });
 
-// Unit: the low-frequency summary must reflect the host list (including unseen
-// children), disappear after the last deletion, and never leak a late count to
-// a different task. Picker-only coverage above does not exercise this query.
 describe('side chat summary count', () => {
-  function mount(maker: Parameters<typeof useSideChatCount>[0]['maker']) {
+  function mount(
+    maker: Parameters<typeof useSideChatCount>[0]['maker'],
+    readPendingIds?: Parameters<typeof useSideChatCount>[0]['readPendingIds'],
+    subscribePending?: Parameters<typeof useSideChatCount>[0]['subscribePending'],
+  ) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     summaryStore.rows = [];
     const host = document.createElement('div'), root = createRoot(host);
-    const Probe = (props: { sessionId: string; enabled: boolean; refreshKey: string }) =>
-      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner() })}</output>;
+    const Probe = (props: { sessionId: string; enabled: boolean; remoteAvailable: boolean; refreshKey: string }) =>
+      <output>{useSideChatCount({ ...props, deviceId: 'device', maker, owner: getMobileAuthOwner(), readPendingIds, subscribePending })}</output>;
     return {
       count: () => Number(host.textContent),
-      render: async ({ sessionId = 'main', enabled = true, focused = true, refreshKey = '' } = {}) => act(async () => {
-        root.render(<Focus.Provider value={focused}><Probe sessionId={sessionId} enabled={enabled} refreshKey={refreshKey} /></Focus.Provider>);
+      render: async ({ sessionId = 'main', enabled = true, remoteAvailable = true, focused = true, refreshKey = '' } = {}) => act(async () => {
+        root.render(<Focus.Provider value={focused}><Probe sessionId={sessionId} enabled={enabled} remoteAvailable={remoteAvailable} refreshKey={refreshKey} /></Focus.Provider>);
       }),
       close: () => act(() => root.unmount()),
     };
@@ -245,8 +399,6 @@ describe('side chat summary count', () => {
       listSideChats.mockResolvedValue([child]);
       await notify([{ ...child, deviceLinkDeviceId: 'device' }]);
       expect(ui.count()).toBe(1);
-      // Archiving keeps the child discoverable; deleting that archived child
-      // must still refresh membership without requiring a screen refocus.
       await notify([{ ...child, status: 'archived', deviceLinkDeviceId: 'device' }]);
       expect(ui.count()).toBe(1);
       listSideChats.mockResolvedValue([]);
@@ -256,9 +408,6 @@ describe('side chat summary count', () => {
     expect(summaryStore.listeners.size).toBe(0);
   });
 
-  // Regression: sessions:created carries only an id, and side chats are excluded
-  // from the ordinary list. The existing membership tests cannot see this event.
-  // remoteSessionStore.test.ts covers push -> per-device reseed dispatch.
   it('refreshes unseen children from a device reseed while the parent stays focused', async () => {
     const listSideChats = vi.fn(async () => [] as { id: string }[]);
     const ui = mount({ listSideChats });
@@ -298,5 +447,107 @@ describe('side chat summary count', () => {
   it('leaves the optional entry absent on an older host without list support', async () => {
     const ui = mount({ listSideChats: async () => { throw new Error('CHANNEL_NOT_ALLOWED'); } });
     try { await ui.render(); expect(ui.count()).toBe(0); } finally { ui.close(); }
+  });
+
+  it('counts persisted pending drafts, deduplicates host IDs, and skips stale draft reads', async () => {
+    const pending: Array<(rows: { id: string }[]) => void> = [];
+    const readPendingIds = vi.fn(async (hostIds?: ReadonlySet<string>) =>
+      ['draft-only', child.id].filter(id => !hostIds?.has(id)));
+    const ui = mount({ listSideChats: () => new Promise(resolve => pending.push(resolve)) }, readPendingIds);
+    try {
+      await ui.render();
+      await act(async () => pending[0]!([]));
+      expect(ui.count()).toBe(2);
+      await ui.render({ refreshKey: 'confirmed' });
+      await act(async () => pending[1]!([child]));
+      expect(ui.count()).toBe(2);
+      readPendingIds.mockClear();
+      await ui.render({ sessionId: 'other' });
+      await ui.render({ sessionId: 'other', refreshKey: 'newer' });
+      await act(async () => pending[2]!([]));
+      expect(readPendingIds).not.toHaveBeenCalled();
+    } finally { ui.close(); }
+  });
+
+  it.each([false, true])('shows saved drafts without confirmed host IDs (remoteAvailable=%s)', async remoteAvailable => {
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const readPendingIds = vi.fn(async () => ['draft-only']);
+    const ui = mount({ listSideChats }, readPendingIds);
+    try {
+      await ui.render({ remoteAvailable });
+      expect(ui.count()).toBe(1);
+      expect(listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
+      expect(readPendingIds).toHaveBeenCalledExactlyOnceWith(undefined);
+      listSideChats.mockResolvedValue([child]);
+      await ui.render({ refreshKey: 'reconnected' });
+      expect(ui.count()).toBe(2);
+    } finally { ui.close(); }
+  });
+
+  it('keeps known follow-ups on refresh failure until the host confirms an empty list', async () => {
+    const listSideChats = vi.fn().mockResolvedValue([child]);
+    const readPendingIds = vi.fn(async (): Promise<string[]> => []);
+    const ui = mount({ listSideChats }, readPendingIds);
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(1);
+
+      listSideChats.mockRejectedValue(new Error('TIMEOUT'));
+      await ui.render({ refreshKey: 'timeout' });
+      expect(ui.count()).toBe(1);
+      expect(readPendingIds).toHaveBeenLastCalledWith(undefined);
+
+      readPendingIds.mockResolvedValue([child.id, 'local-draft']);
+      await ui.render({ remoteAvailable: false });
+      expect(ui.count()).toBe(2);
+      expect(listSideChats).toHaveBeenCalledTimes(2);
+
+      readPendingIds.mockResolvedValue([]);
+      listSideChats.mockResolvedValue([]);
+      await ui.render({ refreshKey: 'reconnected' });
+      expect(ui.count()).toBe(0);
+      expect(readPendingIds).toHaveBeenLastCalledWith(new Set());
+    } finally { ui.close(); }
+  });
+
+  it('matches side-chat membership and pending drafts on a re-linked stale shard via canonicalDeviceId', async () => {
+    const listSideChats = vi.fn(async () => [] as { id: string }[]);
+    const ui = mount({ listSideChats });
+    const notify = async (rows: any[]) => act(async () => {
+      summaryStore.rows = rows; summaryStore.listeners.forEach(listener => listener());
+    });
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(0);
+      await notify([{
+        ...child,
+        id: 'pending-relinked',
+        pendingLocalCreation: true,
+        deviceLinkDeviceId: 'old-device',
+        canonicalDeviceId: 'device',
+      }]);
+      expect(listSideChats).toHaveBeenCalledTimes(2);
+      expect(ui.count()).toBe(1);
+    } finally {
+      summaryStore.rows = [];
+      ui.close();
+    }
+  });
+
+  it('refreshes offline draft counts immediately when subscribePending fires', async () => {
+    let pendingIds = ['offline-draft'];
+    const listeners = new Set<() => void>();
+    const ui = mount(
+      { listSideChats: vi.fn() },
+      vi.fn(async () => pendingIds),
+      (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    );
+    try {
+      await ui.render({ remoteAvailable: false });
+      expect(ui.count()).toBe(1);
+      pendingIds = [];
+      await act(async () => { listeners.forEach((listener) => listener()); });
+      expect(ui.count()).toBe(0);
+    } finally { ui.close(); }
   });
 });

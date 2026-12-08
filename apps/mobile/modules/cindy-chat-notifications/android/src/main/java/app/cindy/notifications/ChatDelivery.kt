@@ -20,15 +20,39 @@ import expo.modules.notifications.notifications.model.NotificationBehaviorRecord
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Only actor/message IDs persist. Credentials and notification bodies never enter this store. */
 object ChatDelivery {
   private const val STORE = "cindy-chat-notification-ids"
+  @Synchronized fun owner(context: Context, owner: String) {
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    if (prefs.getString("owner", "") != owner) prefs.edit().clear().putString("owner", owner).apply()
+  }
   @Synchronized fun identity(context: Context, actor: String) {
     val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
-    if (prefs.getString("actor", "") != actor) prefs.edit().clear().putString("actor", actor).apply()
+    if (prefs.getString("actor", "") != actor) {
+      val owner = prefs.getString("owner", "") ?: ""
+      prefs.edit().clear().putString("owner", owner).putString("actor", actor).apply()
+    }
+  }
+  @Synchronized fun taskIdentity(context: Context, user: String) {
+    val prefs = context.getSharedPreferences("cindy-task-notification-ids", Context.MODE_PRIVATE)
+    if (prefs.getString("user", "") != user) prefs.edit().clear().putString("user", user).apply()
   }
   @Synchronized fun receive(context: Context, data: Map<String, String>) {
-    val body = try { JSONObject(data["body"] ?: "{}") } catch (_: Exception) { return }
+    var body = try { JSONObject(data["body"] ?: "{}") } catch (_: Exception) { return }
+    val display = data.toMutableMap()
+    if (body.optString("deepLink").startsWith("cindy://agent-net-notification")) {
+      val decoded = try {
+        Class.forName("app.cindy.agentnet.AgentNetNotifications")
+          .getMethod("open", Context::class.java, String::class.java).invoke(null, context, body.getString("deepLink")) as? String
+      } catch (_: Exception) { null } ?: return
+      body = try { JSONObject(decoded) } catch (_: Exception) { return }
+      display["title"] = body.optString("title", "Cindy")
+      display["message"] = body.optString("body")
+      display["tag"] = body.optString("collapseId")
+      display["body"] = body.toString()
+    }
+    body.optJSONObject("taskActivity")?.let { TaskBadgeDelivery.apply(context, it) }
+    if (body.optString("category") == "task-badge") return
     if (body.optString("category") == "chat-message") {
       val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val actor = prefs.getString("actor", "") ?: ""
@@ -42,7 +66,22 @@ object ChatDelivery {
       next.put(id)
       prefs.edit().putString("ids", next.toString()).apply()
     }
-    val display = data.toMutableMap()
+    if (body.optString("category") in listOf("session-done", "session-error", "session-needs-reply")) {
+      val prefs = context.getSharedPreferences("cindy-task-notification-ids", Context.MODE_PRIVATE)
+      val user = prefs.getString("user", "") ?: ""
+      if (body.has("recipientId") && (user.isEmpty() || body.optString("recipientId") != user)) return
+      val id = body.optString("notificationId")
+      if (id.isNotEmpty()) {
+        if (!id.matches(Regex("[a-fA-F0-9-]{36}"))) return
+        val ids = try { JSONArray(prefs.getString("ids", "[]")) } catch (_: Exception) { JSONArray() }
+        if ((0 until ids.length()).any { ids.optString(it) == id }) return
+        val next = JSONArray()
+        for (i in maxOf(0, ids.length() - 255) until ids.length()) next.put(ids.getString(i))
+        next.put(id); prefs.edit().putString("ids", next.toString()).apply()
+      }
+    }
+    body.optString("notificationId").takeIf { it.matches(Regex("[a-fA-F0-9-]{36}")) }?.let { display["tag"] = it }
+    if (body.has("taskActivity")) { display.remove("badge"); display.remove("notification_count") }
     if (!context.getSharedPreferences("cindy-chat-background", Context.MODE_PRIVATE).getBoolean("preview", true)) {
       body.remove("sender"); body.remove("senderName"); body.remove("body")
       display["body"] = body.toString(); display["message"] = ""
@@ -55,13 +94,13 @@ class ChatFirebaseService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) = ChatDelivery.receive(this, remoteMessage.data)
 }
 
-/** Keep Expo's pending-intent, cold-start response and foreground suppression contracts. */
 class ChatNotificationsService : NotificationsService() {
   override fun getPresentationDelegate(context: Context): PresentationDelegate = object : ExpoPresentationDelegate(context) {
     override suspend fun createNotification(notification: Notification, notificationBehavior: NotificationBehaviorRecord?): android.app.Notification {
       val original = super.createNotification(notification, notificationBehavior)
       val content = notification.notificationRequest.content
       val data = content.body ?: return original
+      if (data.has("taskActivity")) TaskBadgeDelivery.currentCount(context)?.let { original.number = it }
       val chat = data.optString("category") == "chat-message"
       val sender = data.optJSONObject("sender")
       if (!chat && (data.optString("category") !in listOf("session-done", "session-error", "session-needs-reply") || sender == null)) return original
@@ -102,12 +141,11 @@ private fun avatar(context: Context, data: JSONObject?, name: String): Bitmap {
       if (bounds.outWidth in 1..128 && bounds.outHeight in 1..128) {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
       }
-    } catch (_: Exception) { /* readable identity fallback */ }
+    } catch (_: Exception) { }
   }
   val bitmap = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(bitmap)
   val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-  // Native system notification identity placeholder, independent of application themes.
   val colors = context.obtainStyledAttributes(intArrayOf(android.R.attr.colorBackground, android.R.attr.textColorPrimary))
   paint.color = colors.getColor(0, android.graphics.Color.TRANSPARENT); canvas.drawCircle(40f,40f,40f,paint)
   paint.color = colors.getColor(1, android.graphics.Color.TRANSPARENT); colors.recycle()

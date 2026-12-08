@@ -1,35 +1,21 @@
 import { Button } from '@/components/ui/button';
-/**
- * TerminalTabBody —— terminal tab 的 TabBody。
- *
- * 生命周期：
- *   1. 首次 mount：从 xtermPool 拿 Terminal 实例 → `terminal.open(slot)` → fit
- *      → state.created === false → IPC create PTY → patchState({ created: true })
- *      之后再次 mount(用户切回此 tab)只重挂 DOM + 重新 fit + focus，不重建 PTY
- *   2. 用户输入 → xterm onData → IPC.terminal.write(id, data)
- *   3. PTY 输出 → main 推 terminal:data event → 自己按 id filter → terminal.write(chunk)
- *   4. PTY 退出 → state.exited 填上 → 渲染 overlay (退出码 + Restart 按钮)
- *      点 Restart → IPC.terminal.restart(id) → 清 state.exited
- *   5. unmount(切走 / 整个 RSB 关）：仅离开 DOM，xterm 实例和 PTY 都保活
- *   6. 真正销毁(关 tab 触发 plugin.onBeforeClose)：disposeXterm + IPC.terminal.dispose
- *
- * resize：ResizeObserver 监听 slot 尺寸 → fitAddon.fit() → 拿 cols/rows → IPC.terminal.resize
- *
- * 错误显示：create / restart 失败 → 在 overlay 上显示 i18n 错误文案;不阻断 UI(用户可重试)
- */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { RotateCw, AlertTriangle, ServerOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
+import { extractIpcError } from '@/utils/ipcError';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, receiveXtermData, receiveXtermExit, recoverHostXterm, restoreHostXterm, type XtermEntry } from './lib/xtermPool';
+import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
 import type {
+  TerminalCreateResult,
   TerminalDataEvent,
   TerminalExitEvent,
+  TerminalReplayPage,
 } from '../../../../../shared/terminal-bridge';
 import type { TerminalState } from './index';
 
@@ -37,19 +23,16 @@ interface Props {
   state: TerminalState;
   ctx: TabKindHostContext;
   active?: boolean;
-  /** Keep the PTY at its last usable dimensions while the sidebar is collapsed. */
   shellVisible?: boolean;
 }
 
 interface RuntimeError {
-  /** i18n key,渲染时 t() 一下。 */
   i18nKey: string;
   detail: string;
+  retry?: 'attach' | 'replay';
 }
 
 export function TerminalTabBody({ state, ctx, active, shellVisible = true }: Props) {
-  // The PTY IPC always executes on this Desktop instance. Remote workdirs must
-  // fail closed, including while device-link ownership is still unresolved.
   const isLocalSession = ctx.remoteHostId === null && ctx.deviceLinkDeviceId === null;
   if (!isLocalSession) return <RemoteTerminalUnavailable />;
 
@@ -80,32 +63,54 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
   const slotRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef<XtermEntry | null>(null);
+  const attachRequestRef = useRef<{
+    entry: XtermEntry;
+    revision: XtermEntry['ptyAttachmentRevision'];
+  } | null>(null);
   const fontControllerRef = useRef<ReturnType<typeof createTerminalFontController> | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
-  /** xterm onData 的 disposer,unmount 时解订阅避免内存泄漏。 */
   const onDataDisposerRef = useRef<{ dispose(): void } | null>(null);
-  /** 标记本组件实例是否还活着,异步 callback 里检查。 */
   const aliveRef = useRef(true);
   const shellVisibleRef = useRef(shellVisible);
   shellVisibleRef.current = shellVisible;
+  const [exited, setRuntimeExit] = useState(() => getXtermExit(tabId) ?? state.exited);
+  const [attachmentPending, setAttachmentPending] = useState(false);
 
   const [runtimeError, setRuntimeError] = useState<RuntimeError | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const visible = shellVisible && active !== false;
+  const suspended = exited !== null && !restarting && !attachmentPending && !visible;
 
-  // ─── 1. xterm DOM 挂载 + IPC data/exit 订阅 ───
-  // 用 useLayoutEffect 确保 paint 前 DOM 已经 attach,避免首帧空白
+  const recoverOutput = useCallback(async (entry: XtermEntry, replay?: Promise<TerminalReplayPage | undefined>) => {
+    const revision = entry.ptyAttachmentRevision;
+    const generation = entry.output?.generation;
+    const restoring = entry.needsHostRestore;
+    const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
+    const previousExit = getXtermExit(tabId);
+    try {
+      const page = await (replay ?? recoverHostXterm(tabId, entry));
+      if (!page || !isCurrent() || (entry.output && entry.output.generation !== page.generation)) return;
+      const exit = getXtermExit(tabId);
+      if (page.session && (restoring || generation !== page.generation)) reconcilePtySize(entry, tabId, page.session);
+      setRuntimeExit(exit);
+      if (exit !== previousExit) patchState({ exited: exit });
+      setRuntimeError(error => error?.retry === 'replay' ? null : error);
+    } catch (error) {
+      if (isCurrent()) setRuntimeError(parseReplayError(error));
+    }
+  }, [tabId, patchState]);
+
+  useLayoutEffect(() => onXtermExit(tabId, setRuntimeExit), [tabId]);
+
   useLayoutEffect(() => {
     aliveRef.current = true;
     const slot = slotRef.current;
-    if (!slot) return;
+    if (!slot || suspended) return;
 
     const entry = getOrCreateXterm(tabId);
     entryRef.current = entry;
 
-    // 首次 open 把 xterm DOM 绑到 slot。之后 mount(同 tab 切走再切回)需要把
-    // xterm 内部的 root element 重新 append 到当前 slot —— xterm 自己不维护
-    // pool DOM,我们手动处理。
     const rootEl = (entry.terminal.element as HTMLElement | undefined);
     if (rootEl && rootEl.parentElement !== slot) {
       slot.appendChild(rootEl);
@@ -113,23 +118,28 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       entry.terminal.open(slot);
     }
 
-    // 订阅 xterm 用户输入 → 推给 main
     onDataDisposerRef.current = entry.terminal.onData((data: string) => {
+      if (entry.needsHostRestore) return;
       void window.electronAPI.terminal.write(tabId, data).catch((err) => {
         console.warn('[terminal] write failed', err);
       });
     });
 
-    // 订阅 main 推过来的 PTY 输出 / 退出,按 tabId filter
+    const observeReplay = (replay: Promise<TerminalReplayPage | undefined>) => { void recoverOutput(entry, replay); };
     const offData = window.electronAPI.terminal.onData((evt: unknown) => {
       const data = evt as TerminalDataEvent;
       if (!aliveRef.current || data.id !== tabId) return;
-      entry.terminal.write(data.chunk);
+      receiveXtermData(entry, data, observeReplay);
     });
     const offExit = window.electronAPI.terminal.onExit((evt: unknown) => {
       const ex = evt as TerminalExitEvent;
-      if (!aliveRef.current || ex.id !== tabId) return;
+      if (!aliveRef.current || ex.id !== tabId || !receiveXtermExit(entry, ex, observeReplay)) return;
+      setRuntimeExit(ex.exit);
       patchState({ exited: ex.exit });
+    });
+    const offRecover = window.electronAPI.terminal.onRecover?.(({ id }) => {
+      if (!aliveRef.current || id !== tabId) return;
+      void recoverOutput(entry);
     });
 
     fontControllerRef.current = createTerminalFontController(
@@ -138,8 +148,12 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       () => fitAndPushSize(entry, tabId, slot),
     );
 
-    // 折叠侧栏或隐藏页签时保留最后可用尺寸，恢复可见后再测量。
     if (activeRef.current !== false && shellVisibleRef.current) fitNow(entry, slot);
+    void entry.restored?.then(() => {
+      if (aliveRef.current && entryRef.current === entry && activeRef.current !== false && shellVisibleRef.current) {
+        fitAndPushSize(entry, tabId, slot);
+      }
+    });
 
     return () => {
       aliveRef.current = false;
@@ -149,71 +163,80 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       onDataDisposerRef.current = null;
       offData();
       offExit();
-      // xterm 实例和 PTY 都保活,这里仅 detach DOM 不 dispose
+      offRecover?.();
+      entryRef.current = null;
+      detachXterm(tabId);
     };
-  }, [tabId, patchState]);
+  }, [tabId, patchState, recoverOutput, suspended]);
 
-  // Font changes are independent from the DOM/PTY lifecycle and never focus the terminal.
   useEffect(() => {
     fontControllerRef.current?.update({ terminalFamily, terminalSize });
-  }, [terminalFamily, terminalSize, tabId, patchState]);
+  }, [terminalFamily, terminalSize, tabId, patchState, suspended]);
 
-  // ─── 2. PTY 创建 / 跨窗口 re-attach ───
-  // 两种进入条件:
-  //   a) state.created === false:首次创建 PTY
-  //   b) state.created === true 但本 renderer 的 xterm entry 从未 attach 过
-  //      (entry.ptyAttached === false):侧边栏宿主在"内嵌 ↔ 独立子窗口"间迁移,
-  //      PTY 在 main 仍活着但输出 sink 绑在旧窗口的 webContents 上。
-  //      ptyManager.create 是幂等 attach、可换 owner —— 再调一次把 sink 切到本窗口,
-  //      输入输出即恢复(xterm scrollback 是 per-renderer 的,迁移后丢失可接受)。
-  useEffect(() => {
-    if (restarting) return;
+  const attach = useCallback(() => {
+    if (!visible || restarting) return;
     const entry = entryRef.current;
     if (!entry) return;
-    if (state.created && entry.ptyAttached) return;
+    if (entry.ptyAttached) return;
+    const restoring = entry.needsHostRestore;
+    const revision = entry.ptyAttachmentRevision;
+    const pending = attachRequestRef.current;
+    if (pending?.entry === entry && pending.revision === revision) return;
+
+    const request = { entry, revision };
+    attachRequestRef.current = request;
+    setAttachmentPending(true);
+    const isCurrent = () => attachRequestRef.current === request
+      && entryRef.current === entry && entry.ptyAttachmentRevision === revision;
     const isReattach = state.created;
-    let cancelled = false;
+    const previousExit = getXtermExit(tabId);
     const { cols, rows } = entry.lastSize;
     const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
-    void window.electronAPI.terminal
-      .create({
-        id: tabId,
-        cwd: fallbackCwd,
-        cols,
-        rows,
-        // 不传 shellPref → main 端读取 Settings 中持久化的默认 shell。
+    const attachment = restoring
+      ? restoreHostXterm(tabId, entry).then(page => page && {
+        ...page.session, generation: page.generation, replayFailure: undefined,
       })
+      : attachXterm({ id: tabId, cwd: fallbackCwd, cols, rows });
+    void attachment
       .then((result) => {
-        if (cancelled || !aliveRef.current) return;
+        if (!result || !isCurrent() || (result.generation && entry.output?.generation !== result.generation)) return;
         entry.ptyAttached = true;
-        // A font can finish loading while create is in flight. Ensure the PTY
-        // receives the final dimensions even if the earlier resize arrived too soon.
-        if (entry.lastSize.cols !== cols || entry.lastSize.rows !== rows) {
-          void window.electronAPI.terminal
-            .resize(tabId, entry.lastSize.cols, entry.lastSize.rows)
-            .catch(() => undefined);
+        let currentExit = getXtermExit(tabId);
+        if (!result.generation && currentExit === previousExit) {
+          setXtermExit(tabId, null);
+          currentExit = null;
         }
-        // re-attach 路径不重复 patchState —— 持久化字段没变,写一遍只是无谓 IPC。
-        if (!isReattach) {
+        setRuntimeExit(currentExit);
+        reconcilePtySize(entry, tabId, result.generation ? result : { cols, rows });
+        if (!isReattach || result.generation && (Boolean(currentExit) !== Boolean(state.exited)
+          || currentExit?.code !== state.exited?.code || currentExit?.signal !== state.exited?.signal
+          || result.shellDisplayName && result.shellDisplayName !== state.shellDisplayName)) {
           patchState({
             created: true,
-            shellId: result.shellId,
-            shellDisplayName: result.shellDisplayName,
-            exited: null,
+            ...(result.shellId ? { shellId: result.shellId, shellDisplayName: result.shellDisplayName } : {}),
+            exited: currentExit,
           });
         }
-        setRuntimeError(null);
+        setRuntimeError(result.replayFailure ? parseReplayError(result.replayFailure.error) : null);
       })
       .catch((err: unknown) => {
-        if (cancelled || !aliveRef.current) return;
-        setRuntimeError(parseError(err));
+        if (!isCurrent()) return;
+        if (previousExit && /terminal session already exists \(exited\)/.test(String(err))) {
+          entry.ptyAttached = true;
+          setRuntimeError(null);
+        } else {
+          setRuntimeError(restoring ? parseReplayError(err) : { ...parseError(err), retry: 'attach' });
+        }
+      })
+      .finally(() => {
+        if (attachRequestRef.current !== request) return;
+        attachRequestRef.current = null;
+        if (aliveRef.current) setAttachmentPending(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [state.created, restarting, tabId, workdir, patchState]);
+  }, [visible, state.created, state.exited, state.shellDisplayName, restarting, tabId, workdir, patchState]);
 
-  // ─── 3. ResizeObserver → fit → IPC resize ───
+  useEffect(() => { attach(); }, [attach, exited]);
+
   useEffect(() => {
     const slot = slotRef.current;
     if (!slot) return;
@@ -226,12 +249,10 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     return () => ro.disconnect();
   }, [tabId]);
 
-  // ─── 4. active 切换时 fit + focus(避免后台 layout 抖动)───
   useEffect(() => {
     if (!active || !shellVisible) return;
     const entry = entryRef.current;
     if (!entry) return;
-    // 切到本 tab 时 fit 一下,因为后台 tab 的 layout 可能没跟上侧栏宽度变化
     const frame = requestAnimationFrame(() => {
       const slot = slotRef.current;
       if (!aliveRef.current || entryRef.current !== entry || !shellVisibleRef.current || activeRef.current === false || !slot || !hasSize(slot)) return;
@@ -241,46 +262,52 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     return () => cancelAnimationFrame(frame);
   }, [active, shellVisible, tabId]);
 
-  // ─── 5. Restart 按钮 handler ───
+  const awaitingExitConfirmation = attachmentPending
+    && (entryRef.current?.needsHostRestore || !getXtermExit(tabId));
+
   const onRestart = useCallback(async () => {
-    if (restarting) return;
+    if (restarting || awaitingExitConfirmation) return;
     const entry = entryRef.current;
+    const revision = entry?.ptyAttachmentRevision;
+    const isCurrent = () => aliveRef.current && entryRef.current === entry && entry?.ptyAttachmentRevision === revision;
     setRestarting(true);
     setRuntimeError(null);
     try {
-      const result = await window.electronAPI.terminal.restart(tabId);
-      if (!aliveRef.current) return;
-      // The exited PTY ignored font-driven resizes. Restart uses its old grid,
-      // so resend the latest usable size even when the renderer has not changed.
-      // Do not measure a hidden or collapsed panel just to synchronize restart.
-      if (entry && entryRef.current === entry) {
-        const { cols, rows } = entry.lastSize;
-        if (Number.isFinite(cols) && Number.isFinite(rows) && cols > 0 && rows > 0) {
-          void window.electronAPI.terminal.resize(tabId, cols, rows).catch(() => undefined);
-        }
-      }
+      const result = await restartXterm({
+        id: tabId,
+        cwd: workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/',
+        ...entry?.lastSize,
+      });
+      if (!isCurrent() || (result.generation && entry?.output?.generation !== result.generation)) return;
+      const currentExit = getXtermExit(tabId);
+      setRuntimeExit(currentExit);
+      if (entry) reconcilePtySize(entry, tabId, result);
       patchState({
         created: true,
         shellId: result.shellId,
         shellDisplayName: result.shellDisplayName,
-        exited: null,
+        exited: currentExit,
       });
-      // xterm 自身的 scrollback 保留;新 PTY 输出会继续 append
+      if (result.replayFailure) setRuntimeError(parseReplayError(result.replayFailure.error));
     } catch (err) {
-      if (!aliveRef.current) return;
-      setRuntimeError(parseError(err));
+      if (!isCurrent()) return;
+      if (entry?.ptyAttached && entry.output?.generation && !extractIpcError(err)) {
+        setRuntimeError(parseReplayError(err));
+        await recoverOutput(entry);
+      } else {
+        setRuntimeError(parseError(err));
+      }
     } finally {
       if (aliveRef.current) setRestarting(false);
     }
-  }, [restarting, tabId, patchState]);
+  }, [restarting, awaitingExitConfirmation, tabId, workdir, patchState, recoverOutput]);
 
-  // 渲染:slot 撑满,exited / runtimeError 在上面叠一层 overlay
   return (
-    <div className="relative h-full w-full bg-[#1c1c1c]">
+    <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
       <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />
-      {state.exited != null && !runtimeError && (
+      {exited != null && !runtimeError && !awaitingExitConfirmation && (
         <ExitedOverlay
-          exit={state.exited}
+          exit={exited}
           restarting={restarting}
           onRestart={onRestart}
           t={t}
@@ -289,8 +316,12 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       {runtimeError != null && (
         <ErrorOverlay
           message={t(runtimeError.i18nKey, { detail: runtimeError.detail })}
-          restarting={restarting}
-          onRetry={onRestart}
+          restarting={restarting || attachmentPending}
+          onRetry={runtimeError.retry === 'attach' ? attach : runtimeError.retry === 'replay' ? () => {
+            const entry = entryRef.current;
+            if (entry) void recoverOutput(entry);
+          } : onRestart}
+          retry={Boolean(runtimeError.retry)}
           t={t}
         />
       )}
@@ -298,24 +329,34 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   );
 }
 
-// ───────── helpers ─────────
-
 function hasSize(slot: HTMLElement): boolean {
   return slot.clientWidth > 0 && slot.clientHeight > 0;
 }
 
 function fitNow(entry: XtermEntry, slot: HTMLElement): void {
-  if (!hasSize(slot)) return;
+  if (entry.restored || !hasSize(slot)) return;
   try {
     entry.fitAddon.fit();
     entry.lastSize = { cols: entry.terminal.cols, rows: entry.terminal.rows };
   } catch {
-    /* slot 可能还没尺寸,忽略 */
   }
 }
 
+function reconcilePtySize(
+  entry: XtermEntry,
+  tabId: string,
+  actual: Pick<TerminalCreateResult, 'cols' | 'rows'> & { replayFailure?: unknown },
+): void {
+  const { cols, rows } = entry.lastSize;
+  if (!entry.ptyAttached || getXtermExit(tabId)
+    || (actual.replayFailure && (actual.cols === undefined || actual.rows === undefined))
+    || !Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1
+    || (cols === actual.cols && rows === actual.rows)) return;
+  void window.electronAPI.terminal.resize(tabId, cols, rows).catch(() => undefined);
+}
+
 function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): void {
-  if (!hasSize(slot)) return;
+  if (entry.restored || !hasSize(slot)) return;
   try {
     entry.fitAddon.fit();
   } catch {
@@ -326,10 +367,8 @@ function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): vo
   if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1) return;
   if (cols === entry.lastSize.cols && rows === entry.lastSize.rows) return;
   entry.lastSize = { cols, rows };
-  // create/reattach will reconcile these dimensions once it has an owner.
   if (!entry.ptyAttached) return;
   void window.electronAPI.terminal.resize(tabId, cols, rows).catch(() => {
-    /* 已 disposed 的 session 静默忽略 */
   });
 }
 
@@ -344,6 +383,11 @@ function parseError(err: unknown): RuntimeError {
   return { i18nKey: 'rightSidebar.terminal.spawnFailed', detail: message };
 }
 
+function parseReplayError(error: unknown): RuntimeError {
+  if (extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND') return parseError(error);
+  return { i18nKey: 'rightSidebar.terminal.restoreFailed', detail: '', retry: 'replay' };
+}
+
 function ExitedOverlay({
   exit,
   restarting,
@@ -355,7 +399,8 @@ function ExitedOverlay({
   onRestart: () => void;
   t: ReturnType<typeof useTranslation>['t'];
 }) {
-  const message = exit.signal
+  const hasTerminationSignal = exit.signal !== null && exit.signal !== '0';
+  const message = hasTerminationSignal
     ? t('rightSidebar.terminal.processKilled', { signal: exit.signal })
     : t('rightSidebar.terminal.processExited', { code: exit.code ?? 0 });
   return (
@@ -383,17 +428,19 @@ function ErrorOverlay({
   message,
   restarting,
   onRetry,
+  retry,
   t,
 }: {
   message: string;
   restarting: boolean;
   onRetry: () => void;
+  retry: boolean;
   t: ReturnType<typeof useTranslation>['t'];
 }) {
   return (
     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
       <div className="pointer-events-auto flex max-w-[90%] flex-col items-center gap-2 rounded-xl border border-white/15 bg-black/80 px-4 py-3 text-sm text-white shadow-[shadow:var(--shadow-menu)] backdrop-blur">
-        <div className="flex items-center gap-2 text-red-300">
+        <div className="flex items-center gap-2 text-[var(--error-flat)]">
           <AlertTriangle size={14} />
           <span>{message}</span>
         </div>
@@ -407,7 +454,7 @@ function ErrorOverlay({
           disabled={restarting}
         >
           <Spinner icon={RotateCw} size={12} spinning={restarting} />
-          {t('rightSidebar.terminal.restart')}
+          {t(retry ? 'commonUi.retry' : 'rightSidebar.terminal.restart')}
         </Button>
       </div>
     </div>

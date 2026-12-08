@@ -1,13 +1,15 @@
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
-import { download, DownloadError } from '../downloader/index.js';
+import { createDownloader, DownloadError, type DownloadOptions } from '../downloader/index.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { pluginObjectUrlAllowed, pluginObjectUrlOptions } from './objectUrlPolicy.js';
 
-/** Plugin policy only; transport, timeouts, byte limits and hashing are shared. */
+const download = createDownloader();
+
 export async function downloadVerifiedPlugin(
   url: string,
   expected: { sizeBytes: number; sha256: string },
   targetPath: string,
+  progress?: Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>,
 ): Promise<void> {
   if (
     !Number.isSafeInteger(expected.sizeBytes) ||
@@ -29,8 +31,9 @@ export async function downloadVerifiedPlugin(
       redirect: 'error',
       resume: false,
       existingTarget: 'error',
-      retry: { maxAttempts: 1 },
+      retry: { maxAttempts: 3 },
       timeout: { connectMs: 60_000, idleMs: 60_000, totalMs: 120_000 },
+      ...progress,
     });
   } catch (error) {
     if (error instanceof DownloadError) {

@@ -1,11 +1,5 @@
-/**
- * 无壁纸时采用用户的桌面模糊数值；以下为没有桌面覆盖状态的主题默认值。
- * E4D 毛玻璃 vibrancy 配置(R1 audit,用户裁决透壁纸 2026-07-17)。
- * 仅 CINDY family 启用 macOS vibrancy + 透明底(透出桌面壁纸);其他 family 恢复
- * 不透明。Windows 11 CINDY family 启用 Electron backgroundMaterial;Windows 10/Linux
- * 回退不透明。
- */
 import type { BrowserWindow } from 'electron';
+import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
 import { createLogger } from './logger.js';
 import {
   CINDY_ACRYLIC_WINDOW_BACKING,
@@ -29,10 +23,9 @@ export interface ResolveVibrancyConfigOptions {
   getSystemVersion?: () => string;
   wallpaperCovered?: boolean;
   desktopBlur?: number | null;
+  gpuFallback?: boolean;
 }
 
-// Coverage belongs to the rendered window, not the shared wallpaper selection:
-// another window may still be loading its canvas. Never persist this display state.
 const wallpaperCoveredWindows = new WeakSet<BrowserWindow>();
 const desktopBlurWindows = new WeakMap<BrowserWindow, number>();
 
@@ -79,9 +72,88 @@ function parseWindowsBuild(systemVersion: string | null): number | null {
   return Number.isFinite(build) ? build : null;
 }
 
-function isWindows11(options?: ResolveVibrancyConfigOptions): boolean {
+const WINDOWS_SYSTEM_BACKDROP_MIN_BUILD = 22621;
+
+function supportsWindowsSystemBackdrop(options?: ResolveVibrancyConfigOptions): boolean {
   const build = parseWindowsBuild(readWindowsSystemVersion(options));
-  return build !== null && build >= 22000;
+  return build !== null && build >= WINDOWS_SYSTEM_BACKDROP_MIN_BUILD;
+}
+
+const windowsTransparentWindows = new WeakSet<BrowserWindow>();
+
+export function markWindowsTransparentWindow(win: BrowserWindow): void {
+  windowsTransparentWindows.add(win);
+}
+
+export function isWindowsTransparentWindow(win: BrowserWindow): boolean {
+  return windowsTransparentWindows.has(win);
+}
+
+export function needsWindowsTransparentWindow(config: VibrancyConfig): boolean {
+  return config.backgroundMaterial === 'none' && config.backgroundColor === '#00000000';
+}
+
+export function resolveWindowsWindowTransparent(
+  creationConfig: VibrancyConfig,
+  rememberedNeed: boolean | undefined,
+): boolean {
+  return rememberedNeed === true || needsWindowsTransparentWindow(creationConfig);
+}
+
+export function fitWindowsBackdropToWindow(
+  config: VibrancyConfig,
+  windowIsTransparent: boolean,
+  isDark: boolean,
+  options?: ResolveVibrancyConfigOptions,
+): VibrancyConfig {
+  if (windowIsTransparent || !needsWindowsTransparentWindow(config)) return config;
+  if (!supportsWindowsSystemBackdrop(options)) {
+    return { ...config, backgroundColor: opaqueSurfaceColor(isDark) };
+  }
+  return { ...config, backgroundMaterial: 'acrylic' };
+}
+
+function opaqueSurfaceColor(isDark: boolean): string {
+  return isDark ? '#1f1f1e' : '#f8f8f6';
+}
+
+const macTransparentWindows = new WeakSet<BrowserWindow>();
+
+export function markMacTransparentWindow(win: BrowserWindow): void {
+  macTransparentWindows.add(win);
+}
+
+export function isMacTransparentWindow(win: BrowserWindow): boolean {
+  return macTransparentWindows.has(win);
+}
+
+export function needsMacTransparentWindow(config: VibrancyConfig): boolean {
+  return (
+    config.desktopBlurRadius !== undefined ||
+    (config.vibrancy === null && config.backgroundColor === '#00000000')
+  );
+}
+
+export function resolveMacWindowTransparent(
+  creationConfig: VibrancyConfig,
+  rememberedNeed: boolean | undefined,
+): boolean {
+  return rememberedNeed === true || needsMacTransparentWindow(creationConfig);
+}
+
+export function fitMacBackdropToWindow(
+  config: VibrancyConfig,
+  windowIsTransparent: boolean,
+): VibrancyConfig {
+  if (windowIsTransparent || !needsMacTransparentWindow(config)) return config;
+  const fitted: VibrancyConfig = {
+    vibrancy: config.vibrancy ?? 'under-window',
+    backgroundColor: config.backgroundColor,
+  };
+  if (config.backgroundMaterial !== undefined) {
+    fitted.backgroundMaterial = config.backgroundMaterial;
+  }
+  return fitted;
 }
 
 function resolveBackdropMaterial(): WindowsBackdropMaterial {
@@ -103,6 +175,15 @@ export function resolveVibrancyConfig(
   platform: string,
   options?: ResolveVibrancyConfigOptions,
 ): VibrancyConfig {
+  const opaqueBg = opaqueSurfaceColor(isDark);
+  const gpuFallback = options?.gpuFallback ?? isHardwareAccelerationDisabled();
+  if (gpuFallback) {
+    return {
+      vibrancy: null,
+      backgroundColor: opaqueBg,
+      ...(platform === 'win32' ? { backgroundMaterial: 'none' as const } : {}),
+    };
+  }
   if (!options?.wallpaperCovered && typeof options?.desktopBlur === 'number') {
     return {
       vibrancy: platform === 'darwin' && options.desktopBlur ? 'under-window' : null,
@@ -111,16 +192,13 @@ export function resolveVibrancyConfig(
       ...(platform === 'darwin' && familyId === 'cindy'
         ? { sidebarMaterial: isDark ? 'dark' as const : 'light' as const } : {}),
       ...(platform === 'win32' ? {
-        backgroundMaterial: options.desktopBlur && (parseWindowsBuild(readWindowsSystemVersion(options)) ?? 0) >= 22621
+        backgroundMaterial: options.desktopBlur && supportsWindowsSystemBackdrop(options)
           ? 'acrylic' : 'none',
       } : {}),
     };
   }
   const isCindy = familyId === 'cindy' && !options?.wallpaperCovered;
-  const opaqueBg = isDark ? '#1f1f1e' : '#f8f8f6';
   if (platform === 'darwin') {
-    // 材质 A/B 旋钮(dev 调参用):XDT_VIBRANCY_MATERIAL=sidebar|hud|under-window|fullscreen-ui|
-    // popover|menu|none('none'=无材质纯透明,壁纸不模糊直透)。缺省 'hud'(用户实测定稿,2026-07-19 回写)。
     const material = process.env.XDT_VIBRANCY_MATERIAL || 'hud';
     return {
       vibrancy: isCindy && material !== 'none' ? material : null,
@@ -128,18 +206,15 @@ export function resolveVibrancyConfig(
     };
   }
   if (platform === 'win32') {
-    if (isCindy && isWindows11(options)) {
+    if (isCindy && supportsWindowsSystemBackdrop(options)) {
       const backgroundMaterial = resolveBackdropMaterial();
       return {
         vibrancy: null,
-        // Acrylic 的原生 backing 直接带侧栏染色，左栏稳态不再重复叠 CSS tint。
-        // live resize 全程保持同一材质；连续尺寸变化交给 Renderer 的 CSS 布局处理。
         backgroundColor: resolveWindowsBackdropColor(backgroundMaterial, isDark),
         backgroundMaterial,
       };
     }
     return { vibrancy: null, backgroundColor: opaqueBg, backgroundMaterial: 'none' };
   }
-  // Linux:无 vibrancy,不透明底
   return { vibrancy: null, backgroundColor: opaqueBg };
 }

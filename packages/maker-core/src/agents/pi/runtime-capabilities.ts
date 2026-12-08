@@ -32,19 +32,21 @@ function boundedString(value: unknown, maxLength: number): string | undefined {
 function parseSourceInfo(value: unknown): PiRuntimeCommandSourceInfo | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).some((key) => !['path', 'scope', 'baseDir', 'source', 'origin'].includes(key))) return undefined;
+  if (Object.keys(raw).some((key) => !['path', 'scope', 'baseDir', 'source', 'origin', 'changelogPath'].includes(key))) return undefined;
   for (const key of ['path', 'scope', 'baseDir', 'source', 'origin'] as const) {
     if (Object.hasOwn(raw, key) && !boundedString(raw[key], MAX_SOURCE_INFO_VALUE_LENGTH)) {
       return undefined;
     }
   }
+  if (Object.hasOwn(raw, 'changelogPath') && (
+    typeof raw.changelogPath !== 'string'
+    || raw.changelogPath.length > MAX_SOURCE_INFO_VALUE_LENGTH
+  )) return undefined;
   const path = boundedString(raw.path, MAX_SOURCE_INFO_VALUE_LENGTH);
   const scope = boundedString(raw.scope, MAX_SOURCE_INFO_VALUE_LENGTH);
   const baseDir = boundedString(raw.baseDir, MAX_SOURCE_INFO_VALUE_LENGTH);
   const source = boundedString(raw.source, MAX_SOURCE_INFO_VALUE_LENGTH);
   const origin = boundedString(raw.origin, MAX_SOURCE_INFO_VALUE_LENGTH);
-  // A sourceInfo object with no recognized provenance is not trustworthy enough
-  // to mark the command catalog loaded.
   if (!path && !scope && !baseDir && !source) return undefined;
   return {
     ...(path ? { path } : {}),
@@ -55,7 +57,6 @@ function parseSourceInfo(value: unknown): PiRuntimeCommandSourceInfo | undefined
   };
 }
 
-/** Conservative parser for Pi's get_commands `data.commands` payload. */
 export function parsePiRuntimeCommands(data: unknown): RuntimeCommandParseResult {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return { ok: false };
   const rawData = data as Record<string, unknown>;
@@ -116,12 +117,6 @@ function commandSourcePaths(sourceInfo: PiRuntimeCommandSourceInfo): string[] {
   return values;
 }
 
-/**
- * Mark only commands whose Pi-owned provenance points inside an enabled
- * Cindy-managed package root. The result is later used both by the palette and
- * by the prompt escape boundary; static filenames alone never authorize an
- * extension command.
- */
 export function identifyManagedPiPackageCommandNames(
   commands: readonly PiRuntimeCommand[],
   packageRoots: readonly string[],
@@ -136,10 +131,6 @@ export function identifyManagedPiPackageCommandNames(
     provenance.push(managed);
     provenanceByName.set(command.name, provenance);
   }
-  // Pi may legitimately expose an Extension command and a Prompt with the
-  // same name. Authorize that name only when every colliding catalog entry is
-  // from a managed package; mixed provenance could dispatch a Cindy internal
-  // or user command instead of the package command shown in the menu.
   return [...provenanceByName.entries()].flatMap(([name, provenance]) => (
     provenance.length > 0 && provenance.every(Boolean) ? [name] : []
   ));
@@ -188,11 +179,6 @@ function piSkillCommandMatchesPinnedPath(command: PiRuntimeCommand, skillFile: s
   ));
 }
 
-/**
- * Bind one Host-attested invocation to Pi's frozen runtime catalog. Pi only
- * executes Skills through /skill:name, so normalize Cindy's aliases after
- * proving that the sole runtime winner has the same physical SKILL.md path.
- */
 export function preparePinnedPiSkillInvocation(
   text: string,
   pinnedSkill: { readonly name: string; readonly path: string },
@@ -216,10 +202,6 @@ export function preparePinnedPiSkillInvocation(
   return `/${winners[0]!.name}${invocation[2] ?? ''}`;
 }
 
-/**
- * Freeze the managed-skill roster passed to one runtime and attach a command
- * name only when that runtime's own catalog proves an unambiguous loaded match.
- */
 export function snapshotManagedPiPackageSkills(
   skills: readonly { path: string; name: string; description?: string }[],
   commands: readonly PiRuntimeCommand[],
@@ -242,8 +224,7 @@ export function snapshotManagedPiPackageSkills(
 }
 
 function classifyExplicitRpcFailure(raw: string): Pick<PiRuntimeCapabilityError, 'code' | 'message'> {
-  const text = raw.toLowerCase();
-  if (text.includes('unknown command') || text.includes('unsupported') || text.includes('not supported')) {
+  if (raw.trim().toLowerCase() === 'unknown command: get_commands') {
     return { code: 'unsupported', message: 'Pi does not support runtime command discovery' };
   }
   return { code: 'rpc_failed', message: 'Pi runtime command discovery was rejected' };
@@ -356,4 +337,38 @@ export async function capturePiRuntimeCapabilityManifest(
     const failure = classifyTransportFailure(error instanceof Error ? error.message : 'rpc failed');
     return errorManifest(identity, generation, stage, failure, statusForFailureCode(failure.code));
   }
+}
+
+export const PI_RUNTIME_CAPABILITY_RETRY_DELAYS_MS = [4_000, 10_000, 20_000] as const;
+
+export async function capturePiRuntimeCapabilitiesWithRetry(
+  requester: Parameters<typeof capturePiRuntimeCapabilityManifest>[0],
+  identity: { sessionId?: string; sdkSessionId?: string },
+  generation: number,
+  stage: PiRuntimeCapabilityErrorStage,
+  opts: {
+    retryDelaysMs?: readonly number[];
+    sleep?: (delayMs: number) => Promise<void>;
+    isCurrent?: () => boolean;
+    onAttemptFailed?: (manifest: PiRuntimeCapabilityManifest, attempt: number, isFinalAttempt: boolean) => void;
+  } = {},
+): Promise<PiRuntimeCapabilityManifest> {
+  const retryDelaysMs = opts.retryDelaysMs ?? PI_RUNTIME_CAPABILITY_RETRY_DELAYS_MS;
+  const sleep = opts.sleep
+    ?? ((delayMs: number) => new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, delayMs);
+      timer.unref?.();
+    }));
+  let manifest = await capturePiRuntimeCapabilityManifest(requester, identity, generation, stage);
+  let attempt = 0;
+  while (manifest.status !== 'loaded') {
+    attempt += 1;
+    const isFinalAttempt = attempt > retryDelaysMs.length;
+    opts.onAttemptFailed?.(manifest, attempt, isFinalAttempt);
+    if (isFinalAttempt || (opts.isCurrent && !opts.isCurrent())) return manifest;
+    await sleep(retryDelaysMs[attempt - 1]!);
+    if (opts.isCurrent && !opts.isCurrent()) return manifest;
+    manifest = await capturePiRuntimeCapabilityManifest(requester, identity, generation, stage);
+  }
+  return manifest;
 }

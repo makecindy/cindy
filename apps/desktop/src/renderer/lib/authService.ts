@@ -1,4 +1,8 @@
 import type { AuthFlowState } from '@cindy/auth-client';
+import {
+  readHostUnavailableReason,
+  type HostUnavailable,
+} from '../../shared/hostStartFailure';
 import type {
   DesktopAccountDeletionAvailabilityResult,
   DesktopAccountDeletionChallenge,
@@ -12,10 +16,8 @@ import type {
 } from '../../shared/authIpc';
 export type { DesktopSavedAccount } from '../../shared/authIpc';
 import type { Effort } from '@/lib/userPreferences.types';
+import { createLogger } from '@/lib/logger';
 
-/** Renderer-safe projection of the authenticated auth-server membership. */
-// role 已随 /api/user/me、/api/me 退役；isCanary 改由 main 进程从专用
-// feature-flags 端点读取，并作为 AuthState 独立字段投影，不进入 renderer User。
 export interface User {
   id: string;
   name: string;
@@ -27,10 +29,10 @@ export interface User {
   membershipRole: 'owner' | 'admin' | 'member';
   orgId: string | null;
   orgName: string | null;
-  /** 组织稳定标识(access token orgSlug claim,main 出口解码注入);个人身份或旧 token 为 null。 */
   orgSlug: string | null;
-  /** 企业 logo(auth console 组织设置上传);个人身份或未设置为 null。 */
   orgLogoUrl: string | null;
+  tapdbChargeAlias?: string;
+  tapdbUsageAlias?: string;
   passportId: string;
 }
 
@@ -39,7 +41,6 @@ export interface AuthState {
   mode: 'signed-out' | 'local' | 'cloud';
   dataOwnerId: string | null;
   ownerGeneration: number;
-  /** Main marks the transient signed-out projection while an owner boundary is pending. */
   ownerBoundaryPending?: boolean;
   canEnterApp: boolean;
   isAuthenticated: boolean;
@@ -47,18 +48,25 @@ export interface AuthState {
   deviceId: string;
   hasAccountDeletionReceipt: boolean;
   accountDeletionRestored: boolean;
-  /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687);恢复后自动回 false。 */
   credentialStoreUnavailable: boolean;
+  hostUnavailable?: HostUnavailable;
 }
 
-export interface AuthService {
+export type AuthStateSource = 'initialize' | 'push' | 'snapshot';
+
+export interface AuthStateObserver {
+  getSnapshot(): AuthState | null;
+  onAuthStateChange(callback: (state: AuthState, source: AuthStateSource) => void): () => void;
+}
+
+export interface AuthService extends AuthStateObserver {
   initialize(): Promise<AuthState>;
   getLoginState(): Promise<DesktopLoginActionResult>;
   dispatchLoginAction(action: DesktopLoginAction): Promise<DesktopLoginActionResult>;
   logout(): Promise<void>;
   listAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount(accountKey: string): Promise<void>;
+  switchAccount(accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void>;
   beginAddAccount(): Promise<DesktopLoginActionResult>;
   cancelAddAccount(): Promise<void>;
   enterLocalMode(): Promise<AuthState>;
@@ -69,48 +77,88 @@ export interface AuthService {
   getAccountDeletionStatus(): Promise<DesktopAccountDeletionStatusResult>;
   clearAccountDeletionReceipt(): Promise<void>;
   consumeAccountDeletionRestoredNotice(): Promise<boolean>;
-  onAuthStateChange(callback: (state: AuthState) => void): () => void;
   dispose(): void;
 }
 
-/** Thin IPC wrapper. Tokens and transient login tickets never enter the renderer. */
+const log = createLogger('auth-service');
+let rendererService: AuthService | null = null;
+
+function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.authInitialize>>): AuthState {
+  return {
+    user: raw.user as User | null,
+    mode: raw.mode,
+    dataOwnerId: raw.dataOwnerId,
+    ownerGeneration: raw.ownerGeneration,
+    ownerBoundaryPending: raw.ownerBoundaryPending === true,
+    canEnterApp: raw.canEnterApp,
+    isAuthenticated: raw.isAuthenticated,
+    isCanary: raw.isCanary === true,
+    deviceId: raw.deviceId,
+    hasAccountDeletionReceipt: raw.hasAccountDeletionReceipt === true,
+    accountDeletionRestored: raw.accountDeletionRestored === true,
+    credentialStoreUnavailable: raw.credentialStoreUnavailable === true,
+    ...hostUnavailableField(raw),
+  };
+}
+
+function hostUnavailableField(raw: { hostUnavailable?: unknown }): { hostUnavailable?: HostUnavailable } {
+  const reason = readHostUnavailableReason(raw);
+  return reason ? { hostUnavailable: { reason } } : {};
+}
+
 export function createAuthService(): AuthService {
-  const listeners = new Set<(state: AuthState) => void>();
+  if (rendererService) return rendererService;
+  const listeners = new Set<(state: AuthState, source: AuthStateSource) => void>();
+  let snapshot: AuthState | null = null;
+  let initializeTask: Promise<AuthState> | null = null;
+  let version = 0;
+  let disposed = false;
+  const accept = (raw: Parameters<typeof normalizeAuthState>[0], source: 'push' | 'initialize') => {
+    const state = normalizeAuthState(raw);
+    if (disposed) return state;
+    snapshot = state;
+    version += 1;
+    log.info('accepted auth state', {
+      source,
+      mode: state.mode,
+      pending: state.ownerBoundaryPending,
+      generation: state.ownerGeneration,
+    });
+    listeners.forEach((listener) => listener(state, source));
+    return state;
+  };
   const unsubscribeIpc = window.electronAPI.onAuthStateChange((rawState) => {
-    const normalized: AuthState = {
-      user: rawState.user as User | null,
-      mode: rawState.mode,
-      dataOwnerId: rawState.dataOwnerId,
-      ownerGeneration: rawState.ownerGeneration,
-      ownerBoundaryPending: rawState.ownerBoundaryPending === true,
-      canEnterApp: rawState.canEnterApp,
-      isAuthenticated: rawState.isAuthenticated,
-      isCanary: rawState.isCanary === true,
-      deviceId: rawState.deviceId,
-      hasAccountDeletionReceipt: rawState.hasAccountDeletionReceipt === true,
-      accountDeletionRestored: rawState.accountDeletionRestored === true,
-      credentialStoreUnavailable: rawState.credentialStoreUnavailable === true,
-    };
-    listeners.forEach((listener) => listener(normalized));
+    accept(rawState, 'push');
   });
 
-  return {
-    async initialize(): Promise<AuthState> {
-      const raw = await window.electronAPI.authInitialize();
-      return {
-        user: raw.user as User | null,
-        mode: raw.mode,
-        dataOwnerId: raw.dataOwnerId,
-        ownerGeneration: raw.ownerGeneration,
-        ownerBoundaryPending: raw.ownerBoundaryPending === true,
-        canEnterApp: raw.canEnterApp,
-        isAuthenticated: raw.isAuthenticated,
-        isCanary: raw.isCanary === true,
-        deviceId: raw.deviceId,
-        hasAccountDeletionReceipt: raw.hasAccountDeletionReceipt === true,
-        accountDeletionRestored: raw.accountDeletionRestored === true,
-        credentialStoreUnavailable: raw.credentialStoreUnavailable === true,
-      };
+  rendererService = {
+    initialize(): Promise<AuthState> {
+      if (!initializeTask) {
+        const startVersion = version;
+        const startedAt = performance.now();
+        log.info('initialize requested');
+        initializeTask = (async () => {
+          const raw = await window.electronAPI.authInitialize();
+          if (version !== startVersion && snapshot
+            && !(raw.ownerGeneration > snapshot.ownerGeneration)) {
+            log.info('discarded stale initialize response');
+            return snapshot;
+          }
+          log.info('initialize returned', { elapsedMs: Math.round(performance.now() - startedAt) });
+          return accept(raw, 'initialize');
+        })();
+      }
+      return initializeTask.then(
+        (state) => snapshot ?? state,
+        (error: unknown) => {
+          if (snapshot) return snapshot;
+          throw error;
+        },
+      );
+    },
+
+    getSnapshot() {
+      return snapshot;
     },
 
     getLoginState(): Promise<DesktopLoginActionResult> {
@@ -133,8 +181,10 @@ export function createAuthService(): AuthService {
       return window.electronAPI.authSyncAccounts();
     },
 
-    switchAccount(accountKey) {
-      return window.electronAPI.authSwitchAccount(accountKey);
+    switchAccount(accountKey, options) {
+      return options === undefined
+        ? window.electronAPI.authSwitchAccount(accountKey)
+        : window.electronAPI.authSwitchAccount(accountKey, options);
     },
 
     beginAddAccount() {
@@ -172,16 +222,21 @@ export function createAuthService(): AuthService {
       return window.electronAPI.authConsumeAccountDeletionRestoredNotice();
     },
 
-    onAuthStateChange(callback: (state: AuthState) => void): () => void {
+    onAuthStateChange(callback: (state: AuthState, source: AuthStateSource) => void): () => void {
       listeners.add(callback);
+      if (snapshot) callback(snapshot, 'snapshot');
       return () => listeners.delete(callback);
     },
 
     dispose(): void {
+      if (disposed) return;
+      disposed = true;
       unsubscribeIpc();
       listeners.clear();
+      rendererService = null;
     },
   };
+  return rendererService;
 }
 
 export type {

@@ -1,10 +1,13 @@
 import type { AgentKind } from '@cindy/maker-core';
+import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 import type { OrcaWorkerProviderRoutingContext } from '../orcaWorkerCreationService';
 import {
   resolveSendToSessionCreateRoute,
   resolveSendToSessionExecutionConfig,
+  resolveSendToSessionPluginEngineConfig,
   type SendToSessionRoutingSnapshot,
 } from '../sendToSessionExecutionConfig';
 
@@ -281,7 +284,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
   });
 
   it('keeps an explicit effort for a custom model whose capabilities were never declared (#5535)', () => {
-    // 自定义来源只填了 id/name:目录与路由快照都没有档位声明,[] 只是占位,不是 valid: none。
     const undeclared = { id: 'custom/step-5-preview', efforts: [], defaultEffort: null, effortsUnknown: true };
     const routing: OrcaWorkerProviderRoutingContext = {
       availability: {
@@ -314,7 +316,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
       },
     });
 
-    // 明确无档位(已声明空表,无 effortsUnknown)仍按原规则拒绝显式档位。
     const declaredNone = { id: 'custom/no-reasoning', efforts: [], defaultEffort: null };
     expect(resolveSendToSessionExecutionConfig({
       source: { agentKind: 'claude-code', model: declaredNone.id, fastMode: false, providerId: 'custom-anthropic' },
@@ -390,7 +391,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
         effort: 'xhigh',
         fastMode: true,
       },
-      // 模拟跨 provider 拍平表首见条目缺少 xhigh/Fast；实际默认路由支持。
       availableModels: [{
         id: 'gpt-5.6-sol',
         efforts: ['high'],
@@ -405,8 +405,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
     });
   });
 
-  // Unit regression: flattened model metadata may belong to a different account.
-  // Existing Fast/effort coverage did not exercise Ultrafast or inherited speed.
   it.each([true, false])('uses the selected account Ultrafast entitlement (%s)', (entitled) => {
     const model = 'gpt-5.6-sol';
     const routing = providerRouting();
@@ -452,12 +450,8 @@ describe('resolveSendToSessionExecutionConfig', () => {
   });
 });
 
-// #9195: send_to_session create 的 agent_device_id。生产入口是 register.ts create 分支调用的
-// resolveSendToSessionCreateRoute；它的结果直接决定 openSession 的 agentDeviceId 与模型来源，
-// 失败结果让 create 分支在建任务前返回。
 describe('resolveSendToSessionCreateRoute', () => {
   const SELF = 'self-device';
-  // 另一台电脑：同一个模型由那台的订阅提供，来源需要显式写入。
   const deviceSnapshot = (models: string[] = ['claude-fable-5']): SendToSessionRoutingSnapshot => ({
     availableModels: available('claude-code').filter((model) => models.includes(model.id)),
     providerRouting: {
@@ -484,6 +478,29 @@ describe('resolveSendToSessionCreateRoute', () => {
       hasCindyAiApiKey: true,
     })),
     readDeviceRouting: vi.fn((_deviceId: string, _agentKind: AgentKind) => device()),
+  });
+
+  it('pins the initial config to an available local connection without fallback', async () => {
+    const deps = routingDeps();
+    const snapshot = await deps.readLocalRouting('claude-code');
+    const catalog = snapshot.providerRouting.availability;
+    const second = { id: 'second', name: 'Secondary', models: ['claude-fable-5'] };
+    deps.readLocalRouting.mockResolvedValue({ ...snapshot, providerRouting: {
+      ...snapshot.providerRouting, availability: { ...catalog, 'claude-code': [...catalog['claude-code'], second] },
+    } });
+    const request = { source: fableSource(), sourceAgentDeviceId: null, sourceIsSsh: false };
+    const overrides = { providerId: second.id };
+    expect(await resolveSendToSessionCreateRoute(request, deps))
+      .toMatchObject({ ok: true, config: { providerId: 'anthropic' } });
+    expect(await resolveSendToSessionCreateRoute({ ...request, overrides }, deps))
+      .toMatchObject({ ok: true, config: { providerId: second.id } });
+    for (const invalid of [{ providerId: 'offline' }, { ...overrides, model: 'claude-opus-fast' }]) {
+      expect(await resolveSendToSessionCreateRoute({ ...request, overrides: invalid }, deps))
+        .toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    }
+    expect(await resolveSendToSessionCreateRoute({ ...request, sourceAgentDeviceId: 'device-b', overrides }, deps))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(deps.readDeviceRouting).not.toHaveBeenCalled();
   });
 
   it('SC1: 指定另一台电脑 → 位置为那台，沿用来源模型 id，来源按那台的供应商解析', async () => {
@@ -541,8 +558,6 @@ describe('resolveSendToSessionCreateRoute', () => {
       errorCode: 'INVALID_ARGS',
     },
     {
-      // "local" 到宿主是 null；SSH 来源的 Agent 在 SSH 主机上，显式本机位置同样要拒绝，
-      // 否则位置被当成未变、沿用 SSH 来源的模型与供应商在本机建任务。
       name: 'SSH 来源显式 "local"',
       params: { sourceIsSsh: true, requestedAgentDeviceId: null },
       device: async () => deviceSnapshot(),
@@ -579,5 +594,396 @@ describe('resolveSendToSessionCreateRoute', () => {
       source: fableSource(), sourceAgentDeviceId: 'device-a', sourceIsSsh: false,
       overrides: { effort: 'high' },
     }, deps)).rejects.toThrow('device offline');
+  });
+
+  describe('plugin engines (agent_kind="acp")', () => {
+    const AGY_PROVIDER = 'acp-plugin:antigravity:antigravity';
+    const DSH_PROVIDER = 'acp-plugin:_ns__local__dsh-acp:dsh';
+    const agyEngine = (patch: Partial<PluginEngineView> = {}): PluginEngineView => ({
+      key: 'antigravity:antigravity',
+      providerId: AGY_PROVIDER,
+      ghostId: 'antigravity',
+      harnessId: 'antigravity',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+        { id: 'gemini-no-levels', displayName: 'No Levels' },
+      ],
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'acceptEdits', displayName: 'Accept edits' },
+        { id: 'auto', displayName: 'Auto' },
+        { id: 'plan', displayName: 'Plan' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      defaultPermissionMode: 'default',
+      ...patch,
+    });
+    const dshEngine = (patch: Partial<PluginEngineView> = {}): PluginEngineView => ({
+      key: '_ns__local__dsh-acp:dsh',
+      providerId: DSH_PROVIDER,
+      ghostId: '_ns__local__dsh-acp',
+      harnessId: 'dsh',
+      name: 'DeepSeek Harness',
+      availability: { state: 'available' },
+      models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['low', 'high', 'max'] }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Ask' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      defaultPermissionMode: 'ask',
+      ...patch,
+    });
+
+    const pluginDeps = (opts: {
+      local?: PluginEngineView[];
+      remote?: () => Promise<PluginEngineView[]>;
+    } = {}) => ({
+      ...routingDeps(),
+      readLocalPluginEngines: vi.fn(() => opts.local ?? [agyEngine(), dshEngine()]),
+      readDevicePluginEngines: vi.fn(opts.remote ?? (async () => [agyEngine()])),
+    });
+
+    it('resolves built-in → local plugin engine with explicit model & effort and clears inherited Fast', async () => {
+      const deps = pluginDeps();
+      const result = await resolveSendToSessionCreateRoute({
+        source: { ...sourceFor('codex'), fastMode: true, permissionMode: 'ask' },
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: {
+          agentKind: 'acp',
+          providerId: AGY_PROVIDER,
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+        },
+      }, deps);
+      expect(result).toEqual({
+        ok: true,
+        agentDeviceId: null,
+        config: {
+          agentKind: 'acp',
+          providerId: AGY_PROVIDER,
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          fastMode: false,
+          permissionMode: 'default',
+        },
+      });
+      expect(deps.readLocalRouting).not.toHaveBeenCalled();
+    });
+
+    it('defaults model to "default" when switching from built-in to acp without specifying model, and uses saved effort', async () => {
+      const deps = pluginDeps({
+        local: [agyEngine({ modelEfforts: { 'gemini-4-neon': 'xhigh' } })],
+      });
+      const defaultModel = await resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'acp', providerId: AGY_PROVIDER },
+      }, deps);
+      expect(defaultModel).toMatchObject({
+        ok: true,
+        config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'default', effort: undefined, fastMode: false },
+      });
+
+      const savedEffort = await resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+      }, deps);
+      expect(savedEffort).toMatchObject({
+        ok: true,
+        config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'xhigh', fastMode: false },
+      });
+    });
+
+    it('allows a plugin-engine source to change model/effort on the same engine or switch to another engine', async () => {
+      const deps = pluginDeps();
+      const acpSource = {
+        agentKind: 'acp' as const,
+        providerId: AGY_PROVIDER,
+        model: 'gemini-4-neon',
+        effort: 'medium' as const,
+        fastMode: false as const,
+        permissionMode: 'bypassPermissions' as const,
+      };
+      expect(await resolveSendToSessionCreateRoute({
+        source: acpSource,
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { effort: 'xhigh' },
+      }, deps)).toMatchObject({
+        ok: true,
+        config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'xhigh', permissionMode: 'bypassPermissions' },
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: { ...acpSource, permissionMode: 'acceptEdits' as const },
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'acp', providerId: DSH_PROVIDER, model: 'deepseek-v4', effort: 'max' },
+      }, deps)).toMatchObject({
+        ok: true,
+        config: { agentKind: 'acp', providerId: DSH_PROVIDER, model: 'deepseek-v4', effort: 'max', permissionMode: 'ask' },
+      });
+    });
+
+    it('switches from a plugin engine to a built-in engine and preserves explicit-route providers (BYOM)', async () => {
+      const deps = pluginDeps();
+      const routing = providerRouting({ pi: 'local-pi' });
+      routing.availability.pi.push({
+        id: 'local-pi',
+        name: 'Local Pi',
+        models: ['pi-model'],
+        fastModels: ['pi-model'],
+        effortMetaByModel: { 'pi-model': { efforts: ['high', 'max'], defaultEffort: 'max' } },
+        requiresExplicitRoute: true,
+      });
+      deps.readLocalRouting.mockResolvedValueOnce({
+        availableModels: available('pi'),
+        providerRouting: routing,
+        hasCindyAiApiKey: true,
+      });
+      const acpSource = {
+        agentKind: 'acp' as const,
+        providerId: AGY_PROVIDER,
+        model: 'gemini-4-neon',
+        effort: 'xhigh' as const,
+        fastMode: false as const,
+      };
+      expect(await resolveSendToSessionCreateRoute({
+        source: acpSource,
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'pi', model: 'pi-model', effort: 'max' },
+      }, deps)).toEqual({
+        ok: true,
+        agentDeviceId: null,
+        config: { agentKind: 'pi', model: 'pi-model', effort: 'max', fastMode: false, providerId: 'local-pi' },
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: acpSource,
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        overrides: { agentKind: 'codex' },
+      }, deps)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    });
+
+    it('resolves remote computer and shared plugin engines via provider_device_id', async () => {
+      for (const targetLocation of ['device-b', 'share:s1'] as const) {
+        const deps = pluginDeps();
+        const result = await resolveSendToSessionCreateRoute({
+          source: fableSource(),
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          requestedAgentDeviceId: targetLocation,
+          overrides: {
+            agentKind: 'acp',
+            providerId: AGY_PROVIDER,
+            model: 'gemini-4-neon',
+            effort: 'xhigh',
+          },
+        }, deps);
+        expect(result).toMatchObject({
+          ok: true,
+          agentDeviceId: targetLocation,
+          config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'xhigh', fastMode: false },
+        });
+        expect(deps.readDevicePluginEngines).toHaveBeenCalledWith(targetLocation);
+        expect(deps.readLocalPluginEngines).not.toHaveBeenCalled();
+      }
+    });
+
+    it('preserves the source model and effort when a plugin-engine task only changes provider_device_id', async () => {
+      const acpSource = {
+        agentKind: 'acp' as const,
+        providerId: AGY_PROVIDER,
+        model: 'gemini-4-neon',
+        effort: 'xhigh' as const,
+        fastMode: false as const,
+        permissionMode: 'bypassPermissions' as const,
+      };
+      const remoteOnlyLocation = pluginDeps({
+        remote: async () => [agyEngine({ defaultModelAllowed: false })],
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: acpSource,
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        requestedAgentDeviceId: 'device-b',
+      }, remoteOnlyLocation)).toEqual({
+        ok: true,
+        agentDeviceId: 'device-b',
+        config: {
+          agentKind: 'acp',
+          providerId: AGY_PROVIDER,
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          fastMode: false,
+          permissionMode: 'bypassPermissions',
+        },
+      });
+
+      const backToLocal = pluginDeps({
+        local: [agyEngine({
+          models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'high'] }],
+          modelEfforts: { 'gemini-4-neon': 'high' },
+        })],
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: acpSource,
+        sourceAgentDeviceId: 'device-a',
+        sourceIsSsh: false,
+        requestedAgentDeviceId: null,
+      }, backToLocal)).toMatchObject({
+        ok: true,
+        agentDeviceId: null,
+        config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'high' },
+      });
+
+      for (const remoteModels of [[{ id: 'gemini-no-levels', displayName: 'No Levels' }], []]) {
+        const missingOnTarget = pluginDeps({
+          remote: async () => [agyEngine({ models: remoteModels })],
+        });
+        expect(await resolveSendToSessionCreateRoute({
+          source: acpSource,
+          sourceAgentDeviceId: null,
+          sourceIsSsh: false,
+          requestedAgentDeviceId: 'device-b',
+        }, missingOnTarget)).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+      }
+
+      const switchedEngine = pluginDeps({
+        remote: async () => [dshEngine()],
+      });
+      expect(await resolveSendToSessionCreateRoute({
+        source: acpSource,
+        sourceAgentDeviceId: null,
+        sourceIsSsh: false,
+        requestedAgentDeviceId: 'device-b',
+        overrides: { agentKind: 'acp', providerId: DSH_PROVIDER },
+      }, switchedEngine)).toMatchObject({
+        ok: true,
+        agentDeviceId: 'device-b',
+        config: { agentKind: 'acp', providerId: DSH_PROVIDER, model: 'default', effort: undefined },
+      });
+    });
+
+    it.each([
+      {
+        name: 'missing provider_id when switching from built-in',
+        overrides: { agentKind: 'acp' as const, model: 'gemini-4-neon' },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'non-acp provider_id with agent_kind=acp',
+        overrides: { agentKind: 'acp' as const, providerId: 'anthropic', model: 'gemini-4-neon' },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'acp provider_id without agent_kind=acp from built-in source',
+        overrides: { providerId: AGY_PROVIDER },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'explicit fast=true on plugin engine',
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon', fastMode: true },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'unsupported effort level (ultra) on plugin engine model',
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'ultra' as const },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'effort on model without levels',
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-no-levels', effort: 'high' as const },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'unknown model id',
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'neon-typo' },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'engine not installed / removed',
+        overrides: { agentKind: 'acp' as const, providerId: 'acp-plugin:missing:eng', model: 'default' },
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      },
+      {
+        name: 'engine suspended in Settings',
+        local: [agyEngine({ suspended: true })],
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      },
+      {
+        name: 'engine unavailable',
+        local: [agyEngine({ availability: { state: 'unavailable', message: 'CLI missing' } })],
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      },
+      {
+        name: 'model disabled in Settings',
+        local: [agyEngine({
+          models: [{ id: 'gemini-no-levels', displayName: 'No Levels' }],
+          disabledModels: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+          defaultModelAllowed: false,
+        })],
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      },
+      {
+        name: 'default model disallowed when some models are off/restricted',
+        local: [agyEngine({ defaultModelAllowed: false })],
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER },
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      },
+      {
+        name: 'SSH source requesting plugin engine',
+        sourceIsSsh: true,
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'raw shared-task peer location',
+        requestedAgentDeviceId: sharedTaskGuestPeer('t1', 'm1', 'd1'),
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'raw provider-share wire peer location',
+        requestedAgentDeviceId: providerShareGuestPeer('s1', 'm1', 'd1'),
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'INVALID_ARGS',
+      },
+      {
+        name: 'remote computer unreachable',
+        requestedAgentDeviceId: 'device-b',
+        remote: async () => { throw new Error('offline'); },
+        overrides: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, model: 'gemini-4-neon' },
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      },
+    ])('rejects $name with $errorCode', async ({ local, remote, sourceIsSsh, requestedAgentDeviceId, overrides, errorCode }) => {
+      const result = await resolveSendToSessionCreateRoute({
+        source: fableSource(),
+        sourceAgentDeviceId: null,
+        sourceIsSsh: sourceIsSsh ?? false,
+        ...(requestedAgentDeviceId !== undefined ? { requestedAgentDeviceId } : {}),
+        overrides,
+      }, pluginDeps({ local, remote }));
+      expect(result).toMatchObject({ ok: false, errorCode });
+    });
+
+    it('rejects empty/whitespace model in direct plugin-engine helper', () => {
+      expect(resolveSendToSessionPluginEngineConfig({
+        source: fableSource(),
+        overrides: { agentKind: 'acp', providerId: AGY_PROVIDER, model: '   ' },
+        engines: [agyEngine()],
+        agentDeviceId: null,
+        locationChanged: false,
+      })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    });
   });
 });

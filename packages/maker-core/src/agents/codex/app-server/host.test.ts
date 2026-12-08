@@ -4,12 +4,10 @@ import { AppServerHost, CodexNativeInitializationStoppedError } from './host.js'
 import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
 
-/** 任何请求都永不回应的 transport — 模拟远端 daemon bootstrap 挂死 / SSH 通道无响应。 */
 class HangingTransport implements Transport {
   private readonly closeHandlers = new Set<CloseHandler>();
 
   async writeLine(_line: string): Promise<void> {
-    // 请求照收, 永远不回 response → initialize 挂起。
   }
 
   onLine(_handler: LineHandler): () => void {
@@ -30,7 +28,6 @@ class HangingTransport implements Transport {
   }
 }
 
-/** 所有请求延迟 respondDelayMs 回应的 transport — initialize 最终能完成。 */
 class DelayedTransport implements Transport {
   private readonly lineHandlers = new Set<LineHandler>();
   private readonly closeHandlers = new Set<CloseHandler>();
@@ -39,7 +36,7 @@ class DelayedTransport implements Transport {
 
   async writeLine(line: string): Promise<void> {
     const msg = JSON.parse(line) as { id?: unknown };
-    if (msg.id == null) return; // notification (initialized 等), 无 response
+    if (msg.id == null) return;
     setTimeout(() => {
       const result = {
         userAgent: 'mock-codex/test',
@@ -153,6 +150,49 @@ class NotificationTransport implements Transport {
   }
 }
 
+it('keeps missing or mismatched startup catalog evidence unconfirmed until a new process starts', async () => {
+  let configured: string | null | undefined = '/custom.json';
+  const pinned = { kind: 'pinned', catalogPath: '/fixed.json', extraArgs: ['-c', 'model_catalog_json="/fixed.json"'] } as const;
+  const prepare = vi.fn<NonNullable<ConstructorParameters<typeof AppServerHost>[0]['prepareNativeRequestCatalog']>>()
+    .mockRejectedValueOnce(new Error('cannot write catalog'))
+    .mockResolvedValue({ kind: 'default' })
+    .mockResolvedValueOnce({ kind: 'default' })
+    .mockResolvedValueOnce({ kind: 'default' })
+    .mockResolvedValueOnce({ ...pinned, extraArgs: [...pinned.extraArgs] });
+  const createTransport = vi.fn((_model?: string, args?: string[]) => new NotificationTransport(method =>
+    method === 'config/read' ? { config: { model_catalog_json: args ? pinned.catalogPath : configured } } : undefined));
+  const host = new AppServerHost({ prepareNativeRequestCatalog: prepare, createTransport,
+    logger, clientInfo: { name: 'test', version: '0' } });
+  try {
+    await host.ensureStarted();
+    configured = null;
+    await expect(host.request('config/read')).resolves.toEqual({ config: { model_catalog_json: null } });
+    expect(host.getNativeRequestCatalog()).toEqual({ kind: 'unconfirmed' });
+    await host.shutdown();
+
+    for (const value of [undefined, '/foreign.json']) {
+      configured = value;
+      await host.ensureStarted();
+      expect(host.getNativeRequestCatalog()).toEqual({ kind: 'unconfirmed' });
+      await host.shutdown();
+    }
+
+    await host.ensureStarted();
+    expect(host.getNativeRequestCatalog()).toEqual(pinned);
+    expect(createTransport).toHaveBeenLastCalledWith(undefined, pinned.extraArgs);
+    await host.shutdown();
+    expect(host.getNativeRequestCatalog()).toEqual({ kind: 'unconfirmed' });
+
+    configured = null;
+    await host.ensureStarted();
+    expect(host.getNativeRequestCatalog()).toEqual({ kind: 'default' });
+    expect(createTransport).toHaveBeenLastCalledWith(undefined);
+    expect(prepare).toHaveBeenCalledTimes(5);
+  } finally {
+    await host.retire();
+  }
+});
+
 describe('concrete writer candidate proof', () => {
   it.each(['request', 'notification', 'subscription'])('retains %s evidence until confirmed process exit', async (source) => {
     const transports: NotificationTransport[] = [];
@@ -177,7 +217,6 @@ describe('concrete writer candidate proof', () => {
       expect(host.writerCandidate).toBeNull();
       await host.ensureStarted();
       expect(host.writerCandidate).toBeNull();
-      // A late old notification cannot turn the replacement into an old writer.
       transports[0].emit({ method: 'thread/started', params: { thread: { id: 'source' } } });
       expect(host.writerCandidate).toBeNull();
       await host.request('thread/start');
@@ -223,6 +262,418 @@ describe('AppServerHost isolated account lifecycle', () => {
 });
 
 describe('AppServerHost assistant text delta routing', () => {
+  it.each(['thread/start', 'thread/fork', 'thread/resume'] as const)('keeps %s proof current across a startup shutdown', async method => {
+    const oldTransport = new NotificationTransport();
+    const transport = new NotificationTransport();
+    const createTransport = vi.fn().mockReturnValueOnce(oldTransport).mockReturnValue(transport);
+    const host = new AppServerHost({ createTransport, logger, clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    await host.ensureStarted();
+    let releaseStartup!: () => void;
+    const startupGate = new Promise<void>(resolve => { releaseStartup = resolve; });
+    let markPreparing!: () => void;
+    const preparing = new Promise<void>(resolve => { markPreparing = resolve; });
+    const ensureStarted = host.ensureStarted.bind(host);
+    vi.spyOn(host, 'ensureStarted').mockImplementationOnce(async () => { markPreparing(); await startupGate; return ensureStarted(); });
+    let markWritten!: () => void;
+    const written = new Promise<void>(resolve => { markWritten = resolve; });
+    const write = transport.writeLine.bind(transport);
+    vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+      if (JSON.parse(line).method === method) { transport.lines.push(line); markWritten(); return; }
+      await write(line);
+    });
+    vi.useFakeTimers();
+    const owner = {};
+    try {
+      const pending = host.request(method, { threadId: 'startup-owner' }, { threadOwner: owner, timeoutMs: 50 }).catch(error => error);
+      await preparing;
+      await host.shutdown();
+      releaseStartup();
+      if (method !== 'thread/resume') await written;
+      await vi.advanceTimersByTimeAsync(50);
+      const error = await pending;
+      if (method === 'thread/resume') {
+        expect(error).toMatchObject({ message: expect.stringMatching(/superseded/) });
+        await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+      } else await expect(host.releaseUncommittedThreadOwner(owner)).rejects.toThrow(/unconfirmed|awaiting host exit/);
+    } finally { releaseStartup(); await host.shutdown(); vi.useRealTimers(); }
+  });
+
+  it.each(['thread/start', 'thread/fork'] as const)('invalidates old proof before %s acquisition outcomes', async method => {
+    for (const outcome of ['accepted', 'rejected', 'before-dispatch', 'timeout', 'write-failed'] as const) {
+      const transport = new NotificationTransport();
+      const host = new AppServerHost({ createTransport: () => transport, logger,
+        clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+      const owner = {};
+      const write = transport.writeLine.bind(transport);
+      let writtenId: unknown;
+      let markWritten!: () => void;
+      const written = new Promise<void>(resolve => { markWritten = resolve; });
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'thread/resume') {
+          transport.emit({ id: msg.id, error: { code: -32600, message: 'no rollout found for thread id old-thread' } }); return;
+        }
+        if (msg.method === method) {
+          transport.lines.push(line); writtenId = msg.id; markWritten();
+          if (outcome === 'timeout') return;
+          if (outcome === 'write-failed') throw new Error('fixture native write failed');
+          if (outcome === 'rejected') transport.emit({ id: msg.id, error: { code: -32000, message: 'fixture acquisition rejected' } });
+          else transport.emit({ id: msg.id, result: { thread: { id: 'new-thread' } } });
+          return;
+        }
+        await write(line);
+      });
+      try {
+        await expect(host.request('thread/resume', { threadId: 'old-thread' }, { threadOwner: owner })).rejects.toThrow('no rollout');
+        await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+        vi.useFakeTimers();
+        const acquisition = host.request(method, {}, { threadOwner: owner, timeoutMs: 50,
+          beforeDispatch: () => { if (outcome === 'before-dispatch') throw new Error('fixture cancelled before write'); },
+        }).catch(error => error);
+        if (outcome === 'timeout') { await written; await vi.advanceTimersByTimeAsync(50); }
+        await acquisition;
+        if (outcome === 'timeout' || outcome === 'write-failed') {
+          await expect(host.releaseUncommittedThreadOwner(owner)).rejects.toThrow(/unconfirmed|awaiting host exit/);
+          transport.emit({ id: writtenId, result: { thread: { id: 'late-thread' } } });
+          await expect(host.releaseUncommittedThreadOwner(owner)).rejects.toThrow(/unconfirmed|awaiting host exit/);
+        } else await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+        await host.shutdown();
+        await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+      } finally { await host.shutdown(); vi.useRealTimers(); }
+    }
+  });
+
+  it.each([false, true])('settles rejected startup proof with same live owner=%s', async sameOwner => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    const oldOwner = {};
+    try {
+      await host.request('thread/resume', { threadId: 'rejected-proof' }, { threadOwner: oldOwner });
+      const subscription = host.subscribeThread('rejected-proof', {}, oldOwner);
+      const owner = sameOwner ? oldOwner : {};
+      let confirmed = false;
+      const proof = host.whenThreadOwnerReleased(owner).then(() => { confirmed = true; });
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'thread/resume') {
+          transport.emit({ id: msg.id, error: { code: -32000, message: 'fixture resume rejected' } }); return;
+        }
+        await write(line);
+      });
+      await expect(host.request('thread/resume', { threadId: 'rejected-proof' }, { threadOwner: owner })).rejects.toThrow('fixture resume rejected');
+      await Promise.resolve();
+      expect(confirmed).toBe(!sameOwner);
+      if (!sameOwner) await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+      await subscription.release();
+      await proof;
+    } finally { await host.shutdown(); }
+  });
+
+  it.each([false, true])('unloads a failed replacement after predecessor release (same owner=%s)', async sameOwner => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    try {
+      const oldOwner = {};
+      await host.request('thread/resume', { threadId: 'released-predecessor' }, { threadOwner: oldOwner });
+      const subscription = host.subscribeThread('released-predecessor', {}, oldOwner);
+      let markWritten!: () => void;
+      const written = new Promise<void>(resolve => { markWritten = resolve; });
+      const write = transport.writeLine.bind(transport);
+      let heldId: unknown;
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'thread/unsubscribe' && heldId === undefined) {
+          heldId = msg.id; transport.lines.push(line); markWritten(); return;
+        }
+        await write(line);
+      });
+      const released = subscription.release();
+      await written;
+      const owner = sameOwner ? oldOwner : {};
+      const replacement = host.request('thread/resume', { threadId: 'released-predecessor' }, { threadOwner: owner });
+      transport.emit({ id: heldId, result: { status: 'unsubscribed' } });
+      await released;
+      await replacement;
+      await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+      expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe')).toHaveLength(2);
+    } finally { await host.shutdown(); }
+  });
+
+  it('confirms discarded startup owners only after actual shutdown completes', async () => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    const owner = {};
+    const lateOwner = {};
+    await host.request('thread/resume', { threadId: 'shutdown-late-observer' }, { threadOwner: lateOwner });
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>(resolve => { releaseClose = resolve; });
+    const close = transport.close.bind(transport);
+    vi.spyOn(transport, 'close').mockImplementation(async reason => { await closeGate; await close(reason); });
+    const write = transport.writeLine.bind(transport);
+    let markWritten!: () => void;
+    const written = new Promise<void>(resolve => { markWritten = resolve; });
+    vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+      if (JSON.parse(line).method === 'thread/resume') { transport.lines.push(line); markWritten(); return; }
+      await write(line);
+    });
+    const pending = host.request('thread/resume', { threadId: 'shutdown-pending' }, { threadOwner: owner }).catch(error => error);
+    await written;
+    const shutdown = host.shutdown();
+    let released = false;
+    const proof = host.whenThreadOwnerReleased(owner).then(() => { released = true; });
+    try {
+      await Promise.resolve();
+      expect(released).toBe(false);
+      await expect(host.releaseUncommittedThreadOwner(lateOwner)).rejects.toThrow('awaiting host exit');
+      releaseClose();
+      await shutdown;
+      await pending;
+      await expect(host.releaseUncommittedThreadOwner(owner)).resolves.toBe(true);
+      await expect(host.releaseUncommittedThreadOwner(lateOwner)).resolves.toBe(true);
+      await proof;
+      expect(released).toBe(true);
+      await host.whenThreadOwnerReleased(owner);
+      await host.whenThreadOwnerReleased(lateOwner);
+    } finally { releaseClose(); await host.shutdown(); }
+  });
+
+  it('R6 keeps cleanup reachable after a resumed replacement fails before subscription', async () => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    try {
+      const oldOwner = {};
+      await host.request('thread/resume', { threadId: 'post-resume-failure' }, { threadOwner: oldOwner });
+      const subscription = host.subscribeThread('post-resume-failure', {}, oldOwner);
+      const replacementOwner = {};
+      await expect((async () => {
+        await host.request('thread/resume', { threadId: 'post-resume-failure' }, { threadOwner: replacementOwner });
+        throw new Error('fixture post-resume startup failed');
+      })()).rejects.toThrow('fixture post-resume startup failed');
+      await host.releaseUncommittedThreadOwner(replacementOwner);
+      await subscription.release();
+      expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe'))
+        .toHaveLength(1);
+    } finally { await host.shutdown(); }
+  });
+  it('R6 reports a deferred unsubscribe failure to the original release caller', async () => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    try {
+      const oldOwner = {};
+      await host.request('thread/resume', { threadId: 'deferred-failure' }, { threadOwner: oldOwner });
+      const subscription = host.subscribeThread('deferred-failure', {}, oldOwner);
+      let markWritten!: () => void;
+      const written = new Promise<void>(resolve => { markWritten = resolve; });
+      let resumeId: unknown;
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'thread/resume') { resumeId = msg.id; markWritten(); return; }
+        if (msg.method === 'thread/unsubscribe') {
+          transport.emit({ id: msg.id, error: { code: -32000, message: 'fixture unsubscribe rejected' } }); return;
+        }
+        return write(line);
+      });
+      const replacement = host.request('thread/resume', { threadId: 'deferred-failure' }, { threadOwner: {} });
+      const replacementResult = replacement.catch(error => error);
+      await written;
+      const releaseResult = subscription.release().then(() => ({ ok: true }), error => ({ ok: false, error }));
+      transport.emit({ id: resumeId, error: { code: -32000, message: 'fixture replacement rejected' } });
+      await replacementResult;
+      expect(await releaseResult).toMatchObject({ ok: false, error: expect.any(Error) });
+    } finally { await host.shutdown(); }
+  });
+  it.each(['live', 'released', 'late-cleanup', 'newer', 'rejected-newer', 'newer-first', 'same-owner-newer'] as const)(
+    'settles a rejected replacement with %s ownership', async phase => {
+      const transport = new NotificationTransport();
+      const host = new AppServerHost({ createTransport: () => transport, logger,
+        clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+      try {
+        const oldOwner = {};
+        await host.request('thread/resume', { threadId: 'rejected-replacement' }, { threadOwner: oldOwner });
+        const oldSubscription = phase === 'late-cleanup' ? null : host.subscribeThread('rejected-replacement', {}, oldOwner);
+        const oldClaim = host.captureThreadResumeOwnership('rejected-replacement');
+        const requests: unknown[] = [];
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+          const msg = JSON.parse(line);
+          if (msg.method === 'thread/resume') { requests.push(msg.id); return; }
+          return write(line);
+        });
+        const replacementOwner = {};
+        const replacement = host.request('thread/resume', { threadId: 'rejected-replacement' }, { threadOwner: replacementOwner });
+        const rejected = expect(replacement).rejects.toThrow('fixture replacement rejected');
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        const earlyRelease = phase === 'released' ? oldSubscription!.release()
+          : phase === 'late-cleanup' ? host.unsubscribeThread('rejected-replacement', oldClaim) : null;
+        void earlyRelease?.catch(() => {});
+        const hasNewer = phase === 'newer' || phase === 'rejected-newer' || phase === 'newer-first' || phase === 'same-owner-newer';
+        const newerOwner = phase === 'same-owner-newer' ? replacementOwner : {};
+        const newer = hasNewer ? host.request('thread/resume', { threadId: 'rejected-replacement' },
+          { threadOwner: newerOwner }) : null;
+        const newerResult = newer?.catch(error => error);
+        if (newer) await vi.waitFor(() => expect(requests).toHaveLength(2));
+        if (phase === 'newer-first') {
+          transport.emit({ id: requests[1], error: { code: -32000, message: 'newer replacement rejected' } });
+          await newerResult;
+        }
+        transport.emit({ id: requests[0], error: { code: -32000, message: 'fixture replacement rejected' } });
+        await rejected;
+        if (newer && phase !== 'newer-first') {
+          transport.emit(phase === 'rejected-newer'
+            ? { id: requests[1], error: { code: -32000, message: 'newer replacement rejected' } }
+            : { id: requests[1], result: {} });
+          await newerResult;
+          if (phase !== 'rejected-newer') host.subscribeThread('rejected-replacement', {}, newerOwner);
+        }
+        await earlyRelease;
+        await oldSubscription?.release();
+        const adopted = phase === 'newer' || phase === 'same-owner-newer';
+        expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe'))
+          .toHaveLength(adopted ? 0 : 1);
+        await host.request('turn/start', { threadId: 'healthy-peer', input: [] });
+      } finally { await host.shutdown(); }
+    });
+  it.each(['timeout', 'not-dispatched'] as const)('uses dispatch proof rather than treating %s as native rejection', async phase => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    try {
+      const oldOwner = {};
+      await host.request('thread/resume', { threadId: 'uncertain-replacement' }, { threadOwner: oldOwner });
+      const subscription = host.subscribeThread('uncertain-replacement', {}, oldOwner);
+      let markWritten!: () => void;
+      const written = new Promise<void>(resolve => { markWritten = resolve; });
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        if (JSON.parse(line).method === 'thread/resume') { markWritten(); return; }
+        return write(line);
+      });
+      if (phase === 'timeout') vi.useFakeTimers();
+      const replacementOwner = {};
+      const replacement = host.request('thread/resume', { threadId: 'uncertain-replacement' }, {
+        threadOwner: replacementOwner, timeoutMs: 50,
+        beforeDispatch: () => { if (phase === 'not-dispatched') throw new Error('fixture dispatch cancelled'); },
+      });
+      const rejected = expect(replacement).rejects.toThrow(phase === 'timeout' ? /timed out/ : 'fixture dispatch cancelled');
+      if (phase === 'timeout') {
+        await written;
+        const release = expect(subscription.release()).rejects.toThrow(/unconfirmed/);
+        await vi.advanceTimersByTimeAsync(50);
+        await release;
+      }
+      await rejected;
+      if (phase !== 'timeout') {
+        await expect(host.releaseUncommittedThreadOwner(replacementOwner)).resolves.toBe(true);
+        await host.whenThreadOwnerReleased(replacementOwner);
+        await subscription.release();
+      }
+      expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe'))
+        .toHaveLength(phase === 'timeout' ? 0 : 1);
+    } finally { await host.shutdown(); vi.useRealTimers(); }
+  });
+  it('bounds a release waiting for an uncommitted replacement and permits confirmed handoff', async () => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger, threadUnsubscribeTimeoutMs: 50,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    try {
+      const oldOwner = {};
+      await host.request('thread/resume', { threadId: 'bounded-release' }, { threadOwner: oldOwner });
+      const old = host.subscribeThread('bounded-release', {}, oldOwner);
+      let written!: () => void;
+      const dispatched = new Promise<void>(resolve => { written = resolve; });
+      let resumeId: unknown;
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'thread/resume') { resumeId = msg.id; written(); return; }
+        return write(line);
+      });
+      vi.useFakeTimers();
+      const owner = {};
+      const replacement = host.request('thread/resume', { threadId: 'bounded-release' }, { threadOwner: owner });
+      await dispatched;
+      const release = expect(old.release()).rejects.toThrow('cleanup timed out waiting');
+      await vi.advanceTimersByTimeAsync(50);
+      await release;
+      transport.emit({ id: resumeId, result: {} });
+      await replacement;
+      const committed = host.subscribeThread('bounded-release', {}, owner);
+      await old.release();
+      expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe')).toHaveLength(0);
+      await committed.release();
+    } finally { await host.shutdown(); vi.useRealTimers(); }
+  });
+  it.each(['profile', 'daemon', 'failed', 'subscribe-after'] as const)(
+    'releases the same owner after a %s resume', async phase => {
+      const transport = new NotificationTransport();
+      const host = new AppServerHost({ createTransport: () => transport, logger,
+        clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+      const threadOwner = {};
+      try {
+        await host.ensureStarted();
+        if (phase !== 'daemon') await host.request('thread/resume', { threadId: 'same-handle' }, { threadOwner });
+        const subscription = phase === 'subscribe-after' ? null : host.subscribeThread('same-handle', {}, threadOwner);
+        if (phase === 'failed') {
+          const write = transport.writeLine.bind(transport);
+          vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+            const msg = JSON.parse(line);
+            if (msg.method !== 'thread/resume') return write(line);
+            transport.emit({ id: msg.id, error: { code: -32000, message: 'fixture resume rejected' } });
+          });
+          await expect(host.request('thread/resume', { threadId: 'same-handle' }, { threadOwner })).rejects.toThrow('fixture resume rejected');
+        } else await host.request('thread/resume', { threadId: 'same-handle' }, { threadOwner });
+        const active = subscription ?? host.subscribeThread('same-handle', {}, threadOwner);
+        await active.release();
+        expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe'))
+          .toEqual([expect.objectContaining({ params: { threadId: 'same-handle' } })]);
+        expect(host.activeSubscriptions).toBe(0);
+      } finally { await host.shutdown(); }
+    });
+  it.each(['pending', 'pending-release', 'subscribed', 'unclaimed'] as const)('fences late cleanup with a %s replacement', async phase => {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({ createTransport: () => transport, logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' } });
+    try {
+      await host.request('thread/resume', { threadId: 'recovering-thread' });
+      const oldSubscription = phase === 'pending-release' ? host.subscribeThread('recovering-thread', {}) : null;
+      const ownsResume = host.captureThreadResumeOwnership('recovering-thread');
+      let written!: () => void;
+      const dispatched = new Promise<void>(resolve => { written = resolve; });
+      let pendingId: unknown;
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'thread/resume') {
+          pendingId = msg.id; written(); return;
+        }
+        return write(line);
+      });
+      const replacement = phase === 'unclaimed' ? null : host.request('thread/resume', { threadId: 'recovering-thread' }, { threadOwner: {} });
+      void replacement?.catch(() => {});
+      if (replacement) await dispatched;
+      if (phase === 'subscribed') {
+        transport.emit({ id: pendingId, result: {} });
+        await replacement;
+        host.subscribeThread('recovering-thread', {});
+      }
+      const cleanup = oldSubscription ? oldSubscription.release() : host.unsubscribeThread('recovering-thread', ownsResume);
+      expect(transport.lines.map(line => JSON.parse(line)).filter(msg => msg.method === 'thread/unsubscribe'))
+        .toHaveLength(phase === 'unclaimed' ? 1 : 0);
+      if (phase === 'pending' || phase === 'pending-release') {
+        transport.emit({ id: pendingId, result: {} }); await replacement;
+        host.subscribeThread('recovering-thread', {});
+      }
+      await cleanup;
+      await host.request('turn/start', { threadId: 'healthy-peer', input: [] });
+    } finally { await host.shutdown(); }
+  });
   it('subscribes to dedicated agentMessage deltas and routes them to the owning thread', async () => {
     const transport = new NotificationTransport();
     const host = new AppServerHost({
@@ -257,9 +708,6 @@ describe('AppServerHost assistant text delta routing', () => {
   });
 });
 
-// 保护: account/rateLimits/updated 按 limitId 去重后, 不变的快照不再重复广播 (原先每
-// ~3.5s 一条 account_usage), 但内容变化仍立即下发, 且晚到的 subscriber 仍能经 replay
-// 立即拿到当前配额 (Codex chip 冷启动依赖它)。
 describe('AppServerHost account rate limit fan-out', () => {
   it('drops only consecutive duplicate snapshots (keeping bucket order) and still replays the latest to late subscribers', async () => {
     const transport = new NotificationTransport();
@@ -298,7 +746,6 @@ describe('AppServerHost account rate limit fan-out', () => {
     ]);
     expect(early).toHaveBeenCalledTimes(4);
 
-    // 无 limitId 的稀疏更新不去重, 且仅在它是最新一条时才排在回放最后。
     const sparse = { method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: 1 } } } };
     transport.emit(sparse);
     transport.emit(sparse);
@@ -385,8 +832,6 @@ describe('AppServerHost custom Provider subagent policy', () => {
 });
 
 describe('AppServerHost shutdown completion', () => {
-  // A provider change must not kill another task, overlap native writers, or
-  // restart an unchanged route. The native integration test covers turn output.
   it('changes the process provider only after releasing subscriptions and confirming exit', async () => {
     const transport = new NotificationTransport();
     const createTransport = vi.fn().mockReturnValueOnce(transport).mockImplementation(() => new NotificationTransport());
@@ -535,13 +980,15 @@ describe('AppServerHost MCP readiness', () => {
   });
 
   it('retries a negative tool probe instead of permanently caching it', async () => {
+    const probeTimeoutMs = 10;
     let available = false;
+    const publishedTools = vi.fn(() => available ? { js: {} } : {});
     const transport = new NotificationTransport((method) => (
       method === 'mcpServerStatus/list'
         ? {
             data: [{
               name: 'node_repl',
-              tools: available ? { js: {} } : {},
+              tools: publishedTools(),
               authStatus: 'notApplicable',
             }],
             nextCursor: null,
@@ -552,14 +999,27 @@ describe('AppServerHost MCP readiness', () => {
       createTransport: () => transport,
       logger,
       clientInfo: { name: 'cindy-test', version: '0.0.0' },
-      codexBrowserUseStartupTimeoutMs: 10,
+      codexBrowserUseStartupTimeoutMs: probeTimeoutMs,
     });
 
-    await expect(host.waitForMcpTool('node_repl', 'js')).resolves.toBe(false);
-    available = true;
-    await expect(host.waitForMcpTool('node_repl', 'js')).resolves.toBe(true);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const initialProbe = host.waitForMcpTool('node_repl', 'js');
+      await vi.advanceTimersByTimeAsync(probeTimeoutMs);
+      await expect(initialProbe).resolves.toBe(false);
+      expect(publishedTools).toHaveBeenCalledOnce();
+      expect(publishedTools).toHaveReturnedWith({});
 
-    await host.shutdown();
+      available = true;
+      const retry = host.waitForMcpTool('node_repl', 'js');
+      await vi.advanceTimersByTimeAsync(probeTimeoutMs);
+      await expect(retry).resolves.toBe(true);
+      expect(publishedTools).toHaveBeenCalledTimes(2);
+      expect(publishedTools).toHaveNthReturnedWith(2, { js: {} });
+    } finally {
+      vi.useRealTimers();
+      await host.shutdown();
+    }
   });
 
   it('re-probes MCP readiness after the app-server respawns', async () => {
@@ -726,8 +1186,6 @@ describe('AppServerHost.request startup timeout', () => {
   });
 
   it('bounds a hung ensureStarted by the caller-provided timeoutMs (greptile R6 P1)', async () => {
-    // 冷启动 / transport 重建时 ensureStarted 本身也可能永不返回 — 调用方显式
-    // 给的 timeoutMs 必须同样覆盖启动路径, 否则「关键 RPC 加超时」形同虚设。
     const host = new AppServerHost({
       createTransport: () => new HangingTransport(),
       logger,
@@ -742,8 +1200,6 @@ describe('AppServerHost.request startup timeout', () => {
   });
 
   it('keeps the in-flight bootstrap reusable for a later request after a startup timeout', async () => {
-    // 超时只截断本次等待 — bootstrap 仍在后台继续 (startPromise 保留),
-    // 后续 request 直接复用, 不重新 spawn。
     const createTransport = vi.fn(() => new DelayedTransport(60));
     const host = new AppServerHost({
       createTransport,
@@ -755,7 +1211,6 @@ describe('AppServerHost.request startup timeout', () => {
       /app-server startup.*timed out/,
     );
 
-    // 后台 bootstrap (60ms) 完成后, 同一个 startPromise 直接可用。
     await expect(host.request('turn/start', {}, { timeoutMs: 1_000 })).resolves.toMatchObject({
       userAgent: 'mock-codex/test',
     });
@@ -766,11 +1221,6 @@ describe('AppServerHost.request startup timeout', () => {
 
   it('treats timeoutMs as an overall deadline across startup + request (copilot R9)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    // timeoutMs 不是「startup 一次 + request 再一次」的双重施加: startup 用掉
-    // 的预算要从 request 里扣, 最坏等待仍是 1× timeoutMs — 否则 60s 关键 RPC
-    // 在冷启动路径上最坏拖到 ~120s, UI 长时间卡 generating。
-    // fake clock 下 DelayedTransport(40): startup 精确用掉 40ms,
-    // 50ms overall deadline 只剩 10ms 给 request; 若误变成 2× 语义则要到 90ms。
     const host = new AppServerHost({
       createTransport: () => new DelayedTransport(40),
       logger,
@@ -814,8 +1264,6 @@ describe('AppServerHost.ensureStartedWithTimeout', () => {
   });
 
   it('rejects when startup hangs past the budget and keeps the shared bootstrap reusable (codex R13 P1)', async () => {
-    // startSession 的 initialize 直调与 request() 的 startup deadline 同款语义:
-    // 超时只截断本次等待, startPromise 后台继续, 后续调用直接复用不重新 spawn。
     const createTransport = vi.fn(() => new DelayedTransport(60));
     const host = new AppServerHost({
       createTransport,
@@ -827,7 +1275,6 @@ describe('AppServerHost.ensureStartedWithTimeout', () => {
       'app-server startup (for startSession initialize) timed out after 20ms',
     );
 
-    // 后台 bootstrap (60ms) 完成后, 同一个 startPromise 直接可用。
     await expect(host.ensureStartedWithTimeout(1_000, 'startSession initialize')).resolves.toMatchObject({
       userAgent: 'mock-codex/test',
     });
@@ -908,8 +1355,6 @@ describe('AppServerHost descendant thread routing', () => {
     });
     await host.ensureStarted();
 
-    // Cross-thread notifications can arrive out of lineage order. Both starts are
-    // buffered under their own child ids because the root has not subscribed yet.
     transport.emit({
       method: 'thread/started',
       params: {
@@ -953,9 +1398,6 @@ describe('AppServerHost descendant thread routing', () => {
   });
 
   it('registerDescendantLineage routes child notifications without any thread/started (codex 0.145)', async () => {
-    // 0.145 只对显式 thread/start / fork RPC 发 thread/started;spawn 出的子线程
-    // 只有 item / turn / tokenUsage 通知。血缘必须能由 Cindy 侧(从 spawn item)
-    // 主动登记,否则这些通知全部在 TTL 缓冲里过期,子代理卡永久转圈。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -971,7 +1413,6 @@ describe('AppServerHost descendant thread routing', () => {
       descendantThreadStarted,
     });
 
-    // 早到:子线程通知先于 spawn item 被处理,落进 TTL 缓冲。
     transport.emit({
       method: 'turn/started',
       params: { threadId: 'child-thread', turn: { id: 'turn-1' } },
@@ -979,7 +1420,6 @@ describe('AppServerHost descendant thread routing', () => {
 
     host.registerDescendantLineage('child-thread', 'root-thread');
 
-    // 缓冲的早到通知按序补投,后续通知实时路由;全程没有任何 thread/started。
     transport.emit({
       method: 'turn/completed',
       params: { threadId: 'child-thread', turn: { id: 'turn-1', status: 'completed' } },
@@ -997,8 +1437,6 @@ describe('AppServerHost descendant thread routing', () => {
       { threadId: 'child-thread', turn: { id: 'turn-1', status: 'completed' } },
     );
 
-    // 血缘重复:新版 codex 补发同一条边的 thread/started 不重复建边、不重放缓冲,
-    // 但通知本身仍要转发——它携带的 thread.model 是实际模型的唯一观测入口(codex review)。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread', model: 'gpt-5.6-terra' } },
@@ -1022,8 +1460,6 @@ describe('AppServerHost descendant thread routing', () => {
     });
     await host.ensureStarted();
 
-    // Root subscription is late. The child metadata and lifecycle arrive first,
-    // then the root spawn item is buffered under the root id.
     transport.emit({
       method: 'thread/started',
       params: {
@@ -1085,14 +1521,12 @@ describe('AppServerHost descendant thread routing', () => {
       descendantThreadStarted,
     });
 
-    // 孙线程的 thread/started(新版 codex 才会发)先到,此时子线程尚无血缘,缓冲。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'grandchild-thread', parentThreadId: 'child-thread' } },
     });
     expect(descendantThreadStarted).not.toHaveBeenCalled();
 
-    // 子线程血缘由 spawn item 路径登记 → 缓冲中的孙线程血缘应被递归重建。
     host.registerDescendantLineage('child-thread', 'root-thread');
     expect(descendantThreadStarted).toHaveBeenCalledWith({
       thread: { id: 'grandchild-thread', parentThreadId: 'child-thread' },
@@ -1270,8 +1704,6 @@ describe('AppServerHost descendant thread routing', () => {
     const subscription = host.subscribeThread('root-thread', { mcpServerElicitation });
     const initialLineCount = transport.lines.length;
 
-    // The request is dispatched asynchronously. Emit the lineage notification
-    // immediately afterwards to reproduce the observed cross-message race.
     transport.emit({
       id: 'early-elicitation',
       method: 'mcpServer/elicitation/request',
@@ -1497,7 +1929,6 @@ describe('AppServerHost descendant thread routing', () => {
     const initialLineCount = transport.lines.length;
     for (const request of requests) transport.emit(request);
 
-    // The parent spawn is known, but not yet accepted by turn reconciliation.
     host.reserveDescendantLineage('child-thread', 'root-thread');
     await Promise.resolve();
     expect(transport.lines).toHaveLength(initialLineCount);
@@ -1636,14 +2067,11 @@ describe('AppServerHost descendant notification routing', () => {
       ['grandchild-thread', 'turn/completed', grandchildTurn.params],
       ['child-thread', 'turn/diff/updated', childDiff.params],
     ]);
-    // 关键隔离:子线程事件绝不能进主线程 handler —— 否则子代理的 exec 会被渲染成
-    // 主会话自己的工具调用,并污染主 turn 的 usage 与状态机。
     expect(itemStarted).not.toHaveBeenCalled();
     expect(tokenUsageUpdated).not.toHaveBeenCalled();
     expect(turnCompleted).not.toHaveBeenCalled();
     expect(turnDiffUpdated).not.toHaveBeenCalled();
 
-    // 主线程自己的同名事件照旧走主通道。
     transport.emit({
       method: 'item/started',
       params: { threadId: 'root-thread', turnId: 'turn-r1', item: { id: 'i-2', type: 'commandExecution' } },
@@ -1660,14 +2088,12 @@ describe('AppServerHost descendant notification routing', () => {
     await subscription.release();
     transport.emit(childItem);
     expect(descendantNotification).toHaveBeenCalledTimes(4);
-    // thread/started 只走专用的 descendantThreadStarted,不重复出现在本通道。
     expect(descendantNotification.mock.calls.some(([, method]) => method === 'thread/started')).toBe(false);
 
     await host.shutdown();
   });
 
   it('keeps buffering notifications for threads with no known lineage', async () => {
-    // 未知线程仍走 TTL 缓冲(解 subscribe 竞争);只有血缘已知的子线程才就地收口。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -1693,9 +2119,6 @@ describe('AppServerHost descendant notification routing', () => {
 });
 describe('AppServerHost buffered descendant notification replay', () => {
   it('replays a child thread\'s pre-subscribe item/usage/turn notifications in arrival order', async () => {
-    // thread/started 与该 child 的 item / usage / turn 全部早于 root 的 subscribeThread 到达时,
-    // 它们分别缓存在 **child id** 下。root 侧的 drain 只排空 root id 的队列,这些永远排不到 →
-    // 早期工具数、token 丢失,漏掉 turn/completed 还会让卡片永久停在 running(codex review)。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -1704,7 +2127,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
     });
     await host.ensureStarted();
 
-    // 订阅之前:child 与 grandchild 的血缘 + 各自的业务通知全部先到。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread' } },
@@ -1742,9 +2164,7 @@ describe('AppServerHost buffered descendant notification replay', () => {
       itemStarted,
     });
 
-    // 血缘照旧重建(child + grandchild)。
     expect(descendantThreadStarted).toHaveBeenCalledTimes(2);
-    // 关键:child 的三条业务通知按到达顺序补投,grandchild 的也补投。
     expect(descendantNotification.mock.calls).toEqual([
       ['child-thread', 'item/started', childItem.params],
       ['child-thread', 'thread/tokenUsage/updated', childUsage.params],
@@ -1755,11 +2175,9 @@ describe('AppServerHost buffered descendant notification replay', () => {
         { threadId: 'grandchild-thread', turnId: 't2', item: { id: 'i-2', type: 'mcpToolCall' } },
       ],
     ]);
-    // thread/started 不进本通道(有专用 handler),也不得重复投递业务通知到主线程通道。
     expect(descendantNotification.mock.calls.some(([, method]) => method === 'thread/started')).toBe(false);
     expect(itemStarted).not.toHaveBeenCalled();
 
-    // 补投过一次后不再重复:同一批不会因后续血缘重建被投第二遍。
     descendantNotification.mockClear();
     transport.emit({
       method: 'thread/started',
@@ -1772,10 +2190,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
   });
 
   it('rescans buffered lineage when a live thread/started unlocks an already-buffered grandchild', async () => {
-    // 与上一例的区别:root **已经订阅**,而孙线程的 thread/started 先于父线程到达。此时孙的
-    // 血缘无从判断 → 连同它的业务通知一起缓存在孙自己的 id 下。父线程随后建立血缘时,原实现
-    // 只排空父线程那一条队列(而且按契约跳过 thread/started),不再扫待解析的后代血缘 →
-    // 孙线程的 tool / token / 终态通知一直烂在缓冲区,卡片漏计并可能持续显示运行中(review)。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -1793,7 +2207,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
       itemStarted,
     });
 
-    // 逆序:孙先到(父线程此刻还没有血缘),连它的业务通知一起被缓冲。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'grandchild-thread', parentThreadId: 'child-thread' } },
@@ -1811,7 +2224,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
     expect(descendantThreadStarted).not.toHaveBeenCalled();
     expect(descendantNotification).not.toHaveBeenCalled();
 
-    // 父线程血缘到达:必须顺带把孙线程解锁并补投它的缓冲通知。
     transport.emit({
       method: 'thread/started',
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread' } },
@@ -1822,10 +2234,8 @@ describe('AppServerHost buffered descendant notification replay', () => {
       ['grandchild-thread', 'item/started', grandchildItem.params],
       ['grandchild-thread', 'turn/completed', grandchildTurnEnd.params],
     ]);
-    // 后代通知不得漏进主线程通道(否则子代理的工具会被渲染成主会话自己的调用)。
     expect(itemStarted).not.toHaveBeenCalled();
 
-    // 孙线程血缘已建立:它之后的通知直接走 descendant 通道,不再进缓冲。
     descendantNotification.mockClear();
     transport.emit({
       method: 'item/started',
@@ -1838,7 +2248,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
   });
 
   it('resolves a deep buffered lineage chain from a single live thread/started', async () => {
-    // 三代逆序:曾孙 → 孙 全部先到,最后才到子线程对 root 的血缘。一次重建要沿链解开。
     const transport = new NotificationTransport();
     const host = new AppServerHost({
       createTransport: () => transport,
@@ -1873,7 +2282,6 @@ describe('AppServerHost buffered descendant notification replay', () => {
       params: { thread: { id: 'child-thread', parentThreadId: 'root-thread' } },
     });
 
-    // child + grandchild + great-grandchild 三代血缘全部建立,曾孙的工具通知补投到位。
     expect(descendantThreadStarted).toHaveBeenCalledTimes(3);
     expect(descendantNotification.mock.calls).toEqual([
       [
@@ -1885,5 +2293,150 @@ describe('AppServerHost buffered descendant notification replay', () => {
 
     await subscription.release();
     await host.shutdown();
+  });
+});
+
+describe('AppServerHost oversized notifications', () => {
+  const bulk = 'x'.repeat(16 * 1024 * 1024 + 1);
+
+  async function startWithSubscriber() {
+    const transport = new NotificationTransport();
+    const host = new AppServerHost({
+      createTransport: () => transport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+    });
+    await host.ensureStarted();
+    const handlers = {
+      turnDiffUpdated: vi.fn(),
+      itemCompleted: vi.fn(),
+      itemOmitted: vi.fn(),
+      turnCompleted: vi.fn(),
+      hostForcedRetire: vi.fn(),
+    };
+    const subscription = host.subscribeThread('root-thread', handlers);
+    return { transport, host, handlers, subscription };
+  }
+
+  it('routes an oversized cumulative diff as an omitted diff without retiring the host', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+
+    transport.emit({
+      method: 'turn/diff/updated',
+      params: { threadId: 'root-thread', turnId: 'turn-1', diff: bulk },
+    });
+    transport.emit({
+      method: 'turn/completed',
+      params: { threadId: 'root-thread', turn: { id: 'turn-1', status: 'completed' } },
+    });
+
+    expect(handlers.turnDiffUpdated).toHaveBeenCalledWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      diff: '',
+      cindyOmitted: 'oversized',
+    });
+    expect(handlers.turnCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+    expect(host.writerCandidate).not.toBeNull();
+
+    await subscription.release();
+    await host.shutdown();
+  });
+
+  it('routes an oversized item as an omitted item instead of dropping it silently', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+
+    transport.emit({
+      method: 'item/completed',
+      params: {
+        item: { type: 'fileChange', id: 'patch-1', changes: [{ path: 'data.json', diff: bulk }] },
+        threadId: 'root-thread',
+        turnId: 'turn-1',
+      },
+    });
+    transport.emit({
+      method: 'item/completed',
+      params: { item: { type: 'agentMessage', id: 'msg-1', text: 'done' }, threadId: 'root-thread', turnId: 'turn-1' },
+    });
+
+    expect(handlers.itemOmitted).toHaveBeenCalledWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      phase: 'completed',
+      item: { id: 'patch-1', type: 'fileChange' },
+    });
+    expect(handlers.itemCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.itemCompleted.mock.calls[0]?.[0]).toMatchObject({ item: { id: 'msg-1' } });
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+
+    await subscription.release();
+    await host.shutdown();
+  });
+
+  it('still retires the host when an oversized item cannot be routed to its turn', async () => {
+    const { transport, handlers } = await startWithSubscriber();
+
+    transport.emit({
+      method: 'item/completed',
+      params: { item: { type: 'fileChange', id: 'patch-1', changes: [{ path: 'data.json', diff: bulk }] } },
+    });
+
+    expect(handlers.itemOmitted).not.toHaveBeenCalled();
+    expect(handlers.hostForcedRetire).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers an oversized terminal turn without its items instead of retiring the host', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+
+    transport.emit({
+      method: 'turn/completed',
+      params: {
+        threadId: 'root-thread',
+        turn: {
+          id: 'turn-1',
+          items: [{ type: 'fileChange', id: 'patch-1', changes: [{ path: 'data.json', diff: bulk }] }],
+          itemsView: 'full',
+          status: 'completed',
+          error: null,
+          startedAt: 1,
+          completedAt: 2,
+          durationMs: 1000,
+        },
+      },
+    });
+
+    expect(handlers.turnCompleted).toHaveBeenCalledWith({
+      threadId: 'root-thread',
+      turn: {
+        id: 'turn-1',
+        items: [],
+        itemsView: 'notLoaded',
+        status: 'completed',
+        error: null,
+        startedAt: 1,
+        completedAt: 2,
+        durationMs: 1000,
+      },
+    });
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+
+    await subscription.release();
+    await host.shutdown();
+  });
+
+  it('still retires the host when an oversized terminal turn has no readable status', async () => {
+    const { transport, handlers } = await startWithSubscriber();
+
+    transport.emit({
+      method: 'turn/completed',
+      params: { threadId: 'root-thread', turn: { id: 'turn-1', status: 'completed', bulk } },
+    });
+
+    expect(handlers.turnCompleted).not.toHaveBeenCalled();
+    expect(handlers.hostForcedRetire).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire.mock.calls[0]?.[0]).toMatchObject({
+      reason: expect.stringContaining('exceeds maxLineBytes'),
+    });
   });
 });

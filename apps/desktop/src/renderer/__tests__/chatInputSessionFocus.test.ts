@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT } from '../../shared/workLouderCodex';
+import { createSidebarTaskPublisher } from '../features/cc-agent/lib/sidebarTaskPublication';
 
 const chatInputSource = readFileSync(
   resolve(__dirname, '..', 'components', 'new-chat', 'ChatInput.tsx'),
@@ -80,13 +81,33 @@ describe('ChatInput session switch focus contract', () => {
     expect(firstMountHydrationBlock).toContain("editor.commands.focus('end');");
   });
 
+  it.each([
+    [false, false, 'route-owner', true, false],
+    [false, true, 'route-owner', true, false],
+    [true, false, 'route-owner', true, true],
+    [true, true, 'route-owner', true, true],
+    [true, false, 'sidebar-embedded', true, false],
+    [true, false, 'split-pane', true, false],
+    [true, false, 'route-owner', false, false],
+  ])('hardware ownership with focus=%s route=%s mode=%s visible=%s is %s',
+    (paneFocused, ownsRoute, navigationMode, viewVisible, expected) => {
+      const predicate = extractBetween(sessionViewSource,
+        'const ownsHardwareTaskActions =', 'const isMac =');
+      expect(runInNewContext(
+        '(function () { ' + predicate + '; return ownsHardwareTaskActions; })()',
+        { paneFocused, ownsRoute, navigationMode, viewVisible, sessionId: 'companion-chat' },
+      )).toBe(expected);
+    },
+  );
+
   it('enables storageKey refocus for routed session and new-draft views', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
+      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
     );
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
+    expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(
-      'ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}',
+      'ownsHardwareComposerActions={ownsHardwareTaskActions}',
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
@@ -123,8 +144,8 @@ describe('ChatInput session switch focus contract', () => {
   it('lets only the route-owned session update the shared project scope', () => {
     const projectScopeEffect = extractBetween(
       sessionViewSource,
-      '// Keep lastWorkingDir in sync',
-      '// (订阅 desktop-command-triggered',
+      '}, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);',
+      'const pendingSendRef = useRef<{',
     );
 
     expect(projectScopeEffect).toContain('if (!ownsRoute) return;');
@@ -145,7 +166,7 @@ describe('ChatInput session switch focus contract', () => {
   it('wires local send locking through the behavior-tested focus restore hook', () => {
     const localSendLockBlock = extractBetween(
       chatInputSource,
-      '// Local/SSH lock the live composer only while the click-time document',
+      'const lockCurrentComposer =',
       'try {\n        let serializedContent',
     );
 
@@ -204,7 +225,7 @@ describe('ChatInput session switch focus contract', () => {
       'finishAgentSendDispatch();',
     );
     const worktreeSendBlock = extractBetween(
-      newMakerDraftRouteSource,
+      newMakerDraftRouteSource.slice(newMakerDraftRouteSource.indexOf('if (!isRemoteProjectDraft && wt.enabled && wt.baseRepo)')),
       'const accepted = await makerChatStore.sendMessage(',
       'worktreeCreationStore.clear(newSession.id);',
     );
@@ -212,8 +233,11 @@ describe('ChatInput session switch focus contract', () => {
     expect(chatInputSource).toContain('findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)');
     expect(chatInputSource).toContain('onAccepted: markRecentPluginUsage');
     expect(successfulSendBlock).toContain('markRecentPluginUsage();');
-    // 本机首条 / worktree 首条 / 远程普通首条直接发送 / 远程视图交接 四处受理点。
-    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(4);
+    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(10);
+    expect(newMakerDraftRouteSource).toContain('if (accepted) opts?.onAccepted?.();\n              else restoreEngineFirstMessageDraft();');
+    expect(newMakerDraftRouteSource).toContain(
+      'if (accepted) {\n                remoteProjectsStore.clearCreationPreview(remoteSessionId);\n                opts?.onAccepted?.();\n                return;\n              }',
+    );
     expect(worktreeSendBlock).toContain('if (accepted) {');
     expect(worktreeSendBlock).toContain('opts?.onAccepted?.();');
     expect(worktreeSendBlock).toContain(
@@ -222,14 +246,19 @@ describe('ChatInput session switch focus contract', () => {
   });
 
   it('clears the live composer before awaiting local or remote send', () => {
+    const restoreHelperStart = chatInputSource.indexOf(
+      'const restoreRemoteComposerAndRelease = () => {',
+    );
+    expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClear = chatInputSource.indexOf(
-      '// Click-time composer must disappear before any await that can surface',
+      'if (sourceSessionId) {',
+      restoreHelperStart,
     );
     const clearCall = chatInputSource.indexOf('clearSentComposer();', optimisticClear);
     const onSend = chatInputSource.indexOf('result = await onSend(', optimisticClear);
     const failedRestore = chatInputSource.indexOf('restoreRemoteComposerAndRelease();', onSend);
 
-    expect(optimisticClear).toBeGreaterThanOrEqual(0);
+    expect(optimisticClear).toBeGreaterThan(restoreHelperStart);
     expect(clearCall).toBeGreaterThan(optimisticClear);
     expect(onSend).toBeGreaterThan(clearCall);
     expect(failedRestore).toBeGreaterThan(onSend);
@@ -239,11 +268,18 @@ describe('ChatInput session switch focus contract', () => {
   });
 
   it('keeps send and settings locked after optimistic clear while allowing typing', () => {
-    const unlockAfterClear = extractBetween(
-      chatInputSource,
-      '// Click-time composer must disappear before any await that can surface',
-      'result = await onSend(',
+    const restoreHelperStart = chatInputSource.indexOf(
+      'const restoreRemoteComposerAndRelease = () => {',
     );
+    expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
+    const optimisticClearStart = chatInputSource.indexOf(
+      'if (sourceSessionId) {',
+      restoreHelperStart,
+    );
+    const onSendStart = chatInputSource.indexOf('result = await onSend(', optimisticClearStart);
+    expect(optimisticClearStart).toBeGreaterThan(restoreHelperStart);
+    expect(onSendStart).toBeGreaterThan(optimisticClearStart);
+    const unlockAfterClear = chatInputSource.slice(optimisticClearStart, onSendStart);
     expect(unlockAfterClear).toContain('dispatchSendClearedKeysRef.current.add(sendInFlightKey);');
     expect(unlockAfterClear).toContain('setAllowTypeDuringSend(true);');
     expect(unlockAfterClear.indexOf('dispatchSendClearedKeysRef.current.add(sendInFlightKey);')).toBeLessThan(
@@ -315,19 +351,21 @@ describe('ChatInput session switch focus contract', () => {
     const transitionBegin = chatInputSource.indexOf(
       'makerChatStore.beginRemoteOptimisticComposerTransition(',
     );
+    const restoreHelperStart = chatInputSource.indexOf(
+      'const restoreRemoteComposerAndRelease = () => {',
+    );
+    expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClear = chatInputSource.indexOf(
-      '// Click-time composer must disappear before any await that can surface',
+      'if (sourceSessionId) {',
+      restoreHelperStart,
     );
     const frozenReferenceHydration = chatInputSource.search(
       /agentReferences\s*=\s*await resolveSerializedSessionMessageReferencesForSend\(agentReferences\);/,
     );
     const onSend = chatInputSource.indexOf('result = await onSend(', optimisticClear);
     const failedRestore = chatInputSource.indexOf('restoreRemoteComposerAndRelease();', onSend);
-    const restoreAndReleaseBlock = extractBetween(
-      chatInputSource,
-      'const restoreRemoteComposerAndRelease = () => {',
-      '// Click-time composer must disappear before any await that can surface',
-    );
+    expect(optimisticClear).toBeGreaterThan(restoreHelperStart);
+    const restoreAndReleaseBlock = chatInputSource.slice(restoreHelperStart, optimisticClear);
 
     expect(chatInputSource).toContain('deviceLinkDeviceId && sourceSessionId');
     expect(transitionBegin).toBeGreaterThanOrEqual(0);
@@ -406,8 +444,6 @@ describe('ChatInput session switch focus contract', () => {
     expect(pluginPageSource).toContain(
       'window.electronAPI.ghosts.onRecentUsageChanged(({ ids }) => {',
     );
-    // Ranking runs over the (searched) installed set, not the raw ghost list, and feeds
-    // recent-use + unread signals into the shared pure sorter.
     expect(pluginPageSource).toMatch(/sortInstalledForDisplay\(searchedInstalledItems, \{/);
     expect(pluginPageSource).toContain('recentIds: recentGhostIds');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(ghosts');
@@ -440,10 +476,9 @@ it.each([
     if (special === 'duplicate-first') remoteRows[0].id = 'local-0';
     const visible = makeRows(archived, 'archived', 'archived');
     const publishTasks = vi.fn().mockResolvedValue(undefined);
-    // 编译并执行真实发布回调，隔离侧栏组件依赖，检查实际传给 publishTasks 的载荷。
     const callback = extractBetween(
       sidebarUpperSource,
-      'const publishSidebarTasks = useCallback(',
+      'const publishSidebarTasks = useStableCallback(',
       '  useEffect(() => {',
     );
     runInNewContext(
@@ -460,8 +495,9 @@ it.each([
               ? [special]
               : visible.map((row) => row.id),
         isSecondaryWindow: () => false,
-        useCallback: (publish: () => void) => publish,
-        publishedTaskKeyRef: { current: '' },
+        useStableCallback: (publish: () => void) => publish,
+        taskPublisherRef: { current: null },
+        createSidebarTaskPublisher,
         WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT,
         window: { electronAPI: { workLouderCodex: { publishTasks } } },
       },

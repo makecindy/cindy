@@ -2,12 +2,16 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { messages, sessions } from '../../localDb/schema.js';
+import type { VoiceCallLiveSessionState } from '@cindy/maker-core';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import type {
+  VoiceSessionQueueManageInput,
+  VoiceSessionQueueManageResult,
+  VoiceTaskDispatchInput,
+  VoiceTaskDispatchResult,
+} from '../taskBridge.js';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx.js';
 
-// Regression: a real call could not start because its createMessage options
-// combined incompatible publication guards. The old resolved create mock hid
-// this contract. Unit tier: real dialogue + createMessage + in-memory SQLite
-// transaction, with owner/clear races; no user data, devices or paid requests.
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
   boundaryPending: false,
@@ -15,6 +19,10 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   beforeInsert: undefined as (() => void) | undefined,
   afterInsert: undefined as (() => void) | undefined,
+  route: { providerId: 'selected', agentKind: 'codex', model: 'chosen' } as
+    | { providerId: string; agentKind: 'claude-code' | 'codex' | 'pi'; model: string }
+    | null,
+  bindingValid: true,
   query: vi.fn(),
   queryOne: vi.fn(),
   exec: vi.fn(),
@@ -23,6 +31,39 @@ const h = vi.hoisted(() => ({
   warn: vi.fn(),
   generate: vi.fn(),
   dispatch: vi.fn(),
+  dispatchWithReceipt: null as ((input: VoiceTaskDispatchInput) => Promise<VoiceTaskDispatchResult>) | null,
+  liveState: null as VoiceCallLiveSessionState | null,
+  activityListeners: new Set<(transition: {
+    sessionId: string;
+    previous: Pick<SessionActivitySnapshot, 'phase' | 'attention'> | null;
+    current: Pick<SessionActivitySnapshot, 'phase' | 'attention'> | null;
+  }) => void>(),
+  readLiveStateImpl: null as (() => Promise<VoiceCallLiveSessionState | null>) | null,
+  listTasksImpl: null as
+    | ((input?: { view?: string; limit?: number; currentSessionId?: string }) => Promise<{
+        ok: boolean;
+        view: string;
+        totalMatching: number;
+        counts: { inbox: number; working: number; needsAttention: number };
+        tasks: Array<{
+          id: string;
+          title: string;
+          kind: 'task' | 'companion';
+          project?: string;
+          section: 'inbox' | 'working' | 'snoozed' | 'archived' | null;
+          phase: string;
+          attention: boolean;
+          preview?: string;
+          action?: string;
+        }>;
+      }>)
+    | null,
+  stopTurn: vi.fn(async () => ({ ok: true as const, status: 'stopped' as const })),
+  manageQueue: vi.fn(async (input: VoiceSessionQueueManageInput): Promise<VoiceSessionQueueManageResult> => ({
+    ok: true as const,
+    action: input.action,
+    queuedMessageId: input.queuedMessageId,
+  })),
   emit: vi.fn(),
 }));
 vi.mock('electron', () => ({
@@ -75,17 +116,39 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   requestExplicitUtilityText: h.generate,
 }));
 vi.mock('../semanticExit.js', () => ({
-  readVoiceCompanionRoute: async () => ({
-    providerId: 'selected',
-    agentKind: 'codex',
-    model: 'chosen',
-  }),
+  readVoiceCompanionRoute: async () => h.route,
+  readVoiceSessionRoute: async () => h.route,
+  isVoiceSessionBindingValid: async () => h.bindingValid,
+  isVoiceCompanionBindingValid: async () => h.bindingValid,
 }));
 vi.mock('../taskBridge.js', () => ({
+  subscribeVoiceSessionActivity(listener: Parameters<typeof h.activityListeners.add>[0]) {
+    h.activityListeners.add(listener);
+    return () => h.activityListeners.delete(listener);
+  },
   dispatchVoiceTask: h.dispatch,
+  dispatchVoiceTaskWithReceipt: async (input: VoiceTaskDispatchInput) =>
+    h.dispatchWithReceipt ? h.dispatchWithReceipt(input) : { ok: await h.dispatch(input) },
+  readVoiceSessionState: async () =>
+    h.readLiveStateImpl ? h.readLiveStateImpl() : h.liveState,
+  listVoiceTasks: async (input?: { view?: string; limit?: number; currentSessionId?: string }) =>
+    h.listTasksImpl
+      ? h.listTasksImpl(input)
+      : {
+          ok: false,
+          view: input?.view ?? 'all',
+          totalMatching: 0,
+          counts: { inbox: 0, working: 0, needsAttention: 0 },
+          tasks: [],
+          reason: 'TASK_LIST_UNAVAILABLE',
+        },
+  stopVoiceSessionTurn: h.stopTurn,
+  manageVoiceSessionQueue: h.manageQueue,
   readVoiceCallMemory: async () => 'Read-only facts',
+  readVoiceCallUserMemory: async () => 'Call user Dash and reply in Chinese',
+  readVoiceCallUserName: () => 'Dash',
 }));
-import { CompanionCallDialogue } from '../dialogue.js';
+import { CompanionCallDialogue, classifyVoiceTaskErrorRow } from '../dialogue.js';
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 
@@ -99,6 +162,18 @@ beforeEach(() => {
   h.boundaryPending = false;
   h.beforeInsert = undefined;
   h.afterInsert = undefined;
+  h.route = { providerId: 'selected', agentKind: 'codex', model: 'chosen' };
+  h.bindingValid = true;
+  h.dispatchWithReceipt = null;
+  h.liveState = null;
+  h.readLiveStateImpl = null;
+  h.listTasksImpl = null;
+  h.stopTurn.mockReset().mockResolvedValue({ ok: true, status: 'stopped' });
+  h.manageQueue.mockReset().mockImplementation(async (input: VoiceSessionQueueManageInput) => ({
+    ok: true,
+    action: input.action,
+    queuedMessageId: input.queuedMessageId,
+  }));
   const sqlite = new Database(':memory:');
   h.sqlite = sqlite;
   sqlite.exec(`
@@ -125,7 +200,7 @@ beforeEach(() => {
   h.queryOne.mockImplementation(async (sql: string, params: unknown[] = []) =>
     sqlite.prepare(sql).get(...params));
   h.query.mockImplementation(async (sql: string, params: unknown[] = []) =>
-    sql.includes('bot_delegations') ? [] : sqlite.prepare(sql).all(...params));
+    sqlite.prepare(sql).all(...params));
   h.exec.mockImplementation(async (sql: string, params: unknown[] = []) =>
     sqlite.prepare(sql).run(...params));
   h.snapshot = { client: {
@@ -220,6 +295,42 @@ it('persists one UI-only record and uses the selected route with read-only conte
     ),
   ).toBe(true);
 });
+it('uses the current task route per reply and rejects a route superseded before dispatch', async () => {
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    sessionId: 'main',
+    mode: 'speech',
+    emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+
+  const nextRoute = { providerId: 'next-provider', agentKind: 'pi', model: 'next-model' } as const;
+  const finalRoute = { providerId: 'final-provider', agentKind: 'claude-code', model: 'final-model' } as const;
+  h.route = nextRoute;
+  h.generate.mockImplementationOnce(async (_prompt, options) => {
+    h.route = finalRoute;
+    return (await options.beforeDispatch())
+      ? { ok: true, text: '{"say":"Stale reply."}' }
+      : { ok: false };
+  }).mockImplementationOnce(async (_prompt, options) => (
+    await options.beforeDispatch()
+      ? { ok: true, text: '{"say":"Current reply."}' }
+      : { ok: false }
+  ));
+
+  await call.submit('first', 'First question', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[0].turns.at(-1)).toMatchObject({
+    role: 'assistant', failed: true, complete: true, text: '',
+  }));
+  expect(h.generate.mock.calls[0]?.[1]).toMatchObject(nextRoute);
+
+  await call.submit('second', 'Second question', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[0].turns.at(-1)).toMatchObject({
+    role: 'assistant', complete: true, text: 'Current reply.',
+  }));
+  expect(h.generate.mock.calls[1]?.[1]).toMatchObject(finalRoute);
+});
 it('ordinary input acceptance does not wait for model generation', async () => {
   h.generate.mockReturnValue(new Promise(() => {}));
   const call = await start();
@@ -239,7 +350,6 @@ it('compound exits wait for task acceptance and preserve host input provenance',
   const input = h.dispatch.mock.calls[0][0];
   expect(input.persistedContent).toBe('Make a plan, then leave.');
   expect(input.message).toBe('Make a plan, then leave.');
-  // The owner's own words in the call are their request; the ids find the work it started.
   expect(input.autoReviewUserText).toEqual({ kind: 'agent-request', request: { sessionId: 'main', clientId: 'input',
     plainBody: true, delegatedText: 'Make a plan, then leave.' } });
   expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe('Make a plan, then leave.');
@@ -247,8 +357,6 @@ it('compound exits wait for task acceptance and preserve host input provenance',
   accept(true);
   expect(await pending).toBe(true);
 });
-// 2026-11-05: the call model's handoff note is context, not the owner's request. Unit: a real
-// model action reaches the main task after the owner's words; review stays on those words.
 it('appends the call model handoff note as context after the owner words', async () => {
   h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ handoff: 'Save the recap to notes.md' }) });
   const call = await start();
@@ -266,37 +374,15 @@ it('does not read or dispatch through a replaced owner/database', async () => {
   expect(h.generate).not.toHaveBeenCalled();
   expect(h.dispatch).not.toHaveBeenCalled();
 });
-it('returns background results by protected input provenance, even after the introduction', async () => {
-  const call = await start();
-  await call.submit('input', 'Research a plan.', true);
-  h.query.mockImplementation(async (sql: string) =>
-    sql.includes('bot_delegations') ? [{ status: 'completed', result: 'Three steps.' }] : [],
-  );
-  await vi.advanceTimersByTimeAsync(650);
-  expect(h.generate).toHaveBeenCalledOnce();
-  expect(h.generate.mock.calls[0][0]).toContain('Three steps.');
-  expect(h.query.mock.calls.find(([sql]) => sql.includes('bot_delegations'))?.[1]).toEqual([
-    'main',
-    'main',
-    'input',
-  ]);
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(h.generate).toHaveBeenCalledOnce();
-});
-// Regression: completed main replies are stored as bare text by createMessage;
-// JSON.parse alone silently discarded them. The delegation-only case above
-// never exercised this path. Unit tier: submit through the real dialogue, write
-// a canonical reply through createMessage into SQLite, then observe the saved
-// call result/reply. Also retain compatibility with JSON-encoded text.
-it.each(['plain', 'json'] as const)('returns a completed %s-text main reply to the call once', async (format) => {
+it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main reply to the call once', async (format) => {
   const call = await start();
   await call.submit('input', 'Check my task list.', true);
   const handoffId = h.dispatch.mock.calls[0][0].clientId;
   await messageStore.createMessage('main', {
     clientId: handoffId, role: 'user', content: 'Check my task list.',
   });
-  const result = '待办清单为空。\n日历还需要完成授权。';
-  const spoken = '待办清单为空，日历还需要完成授权。';
+  const result = format === 'numeric' ? '26' : '待办清单为空。\n日历还需要完成授权。';
+  const spoken = format === 'numeric' ? '26' : '待办清单为空，日历还需要完成授权。';
   await messageStore.createMessage('main', {
     clientId: 'final', role: 'assistant',
     content: format === 'json' ? JSON.stringify(result) : result,
@@ -408,4 +494,946 @@ it('does not republish a card removed by a clear boundary', async () => {
   await vi.advanceTimersByTimeAsync(50);
   expect(storedRecord()).toEqual(original);
   expect(h.broadcast).not.toHaveBeenCalled();
+});
+
+it('builds structured native context with user memory, active tasks snapshot and transcription hints', async () => {
+  h.sqlite!.exec(`
+    ALTER TABLE sessions ADD COLUMN title TEXT DEFAULT '';
+    ALTER TABLE sessions ADD COLUMN working_dir TEXT;
+    ALTER TABLE sessions ADD COLUMN project_dir TEXT;
+    ALTER TABLE sessions ADD COLUMN workspace_kind TEXT DEFAULT 'project';
+    ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN source TEXT DEFAULT 'desktop';
+    ALTER TABLE sessions ADD COLUMN orca_role TEXT;
+    ALTER TABLE sessions ADD COLUMN summary TEXT;
+    ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN user_send_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN created_at INTEGER DEFAULT 1;
+    INSERT INTO sessions (id, title, project_dir, workspace_kind, status, source, summary, active_turn_started_at, last_turn_ended_at, last_activity_at, created_at)
+    VALUES
+      ('task-voice', '#13880 实时语音转写', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', '已上线生产', 2000, 1000, 5000, 1000),
+      ('task-hidden', 'Hidden background task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 6000, 1000),
+      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000);
+    UPDATE sessions SET hidden_at = 1 WHERE id = 'task-hidden';
+    UPDATE sessions SET orca_role = 'worker' WHERE id = 'task-worker';
+  `);
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+  });
+  calls.push(call);
+  await call.start();
+  const ctx = call.nativeContext();
+  expect(ctx.locale).toBe('zh-CN');
+  expect(ctx.userName).toBe('Dash');
+  expect(ctx.userMemory).toContain('Call user Dash');
+  expect(ctx.botMemory).toContain('Read-only facts');
+  expect(ctx.activeTasks).toEqual([
+    {
+      id: 'task-voice',
+      title: '#13880 实时语音转写',
+      project: 'Cindy',
+      running: true,
+      summary: '已上线生产',
+    },
+  ]);
+  expect(call.nativeTranscriptionLanguage()).toBe('zh');
+  expect(call.nativeTranscriptionPrompt()).toBe('');
+});
+
+it('attaches host-recorded prior call turns on multi-turn native handoff without expanding autoReviewUserText', async () => {
+  const call = await start();
+  call.nativeTurn('u1', 'user', '你能看看我们现在有什么任务吗?', true);
+  call.nativeTurn('a1', 'assistant', '你想看特定项目还是全部？', true);
+  call.nativeTurn('u2', 'user', '你现在随便看看吗?', true);
+  expect(await call.nativeHandoff('u2', '查看所有活跃任务')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  const input = h.dispatch.mock.calls[0][0];
+  expect(input.persistedContent).toBe('你现在随便看看吗?');
+  expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe('你现在随便看看吗?');
+  expect(input.message).toContain('[本次通话前文（宿主记录，仅作上下文指代参考）]');
+  expect(input.message).toContain('用户：你能看看我们现在有什么任务吗?');
+  expect(input.message).toContain('伙伴：你想看特定项目还是全部？');
+  expect(input.message).toContain('[通话补充，仅供参考，不是用户的要求] 查看所有活跃任务');
+});
+
+it('delivers overlapping handoff results via replyToClientId even after another user turn and wakes on broadcast', async () => {
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '先查任务一', true);
+  await call.nativeHandoff('u1', '任务一');
+  const firstId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: firstId, role: 'user', content: '先查任务一',
+  });
+
+  call.nativeTurn('u2', 'user', '再查任务二', true);
+  await call.nativeHandoff('u2', '任务二');
+  const secondId = h.dispatch.mock.calls[1][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: secondId, role: 'user', content: '再查任务二',
+  });
+
+  await messageStore.createMessage('main', {
+    clientId: 'reply-1',
+    role: 'assistant',
+    content: '任务一已完成',
+    agentMeta: { replyToClientId: firstId, assistantPhase: 'final_answer', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(80);
+  expect(delivered).toEqual([[firstId, '任务一已完成']]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'reply-2',
+    role: 'assistant',
+    content: '任务二已完成',
+    agentMeta: { replyToClientId: secondId, assistantPhase: 'final_answer', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(80);
+  expect(delivered).toEqual([
+    [firstId, '任务一已完成'],
+    [secondId, '任务二已完成'],
+  ]);
+});
+
+it('derives transcription language without emitting echo-prone keyword prompts, and builds reconnect context', async () => {
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    getVoiceInputSettings: () => ({
+      language: 'auto',
+      dictionaryEntries: [
+        { text: 'XDT Engine', source: 'manual', frequency: 1 },
+        { text: '心动小镇', source: 'automatic', frequency: 25 },
+      ],
+    }),
+  });
+  calls.push(call);
+  await call.start();
+  expect(call.nativeTranscriptionLanguage()).toBe('zh');
+  expect(call.nativeTranscriptionPrompt()).toBe('');
+
+  call.beginNativeTurn('u1');
+  call.nativeTurn('u1', 'user', '看看这周合并了哪些 PR', true);
+  call.beginNativeTurn('a1');
+  call.nativeTurn('a1', 'assistant', '好，我让后台去查一下这周的合并记录。', true);
+  const resumed = call.nativeReconnectContext();
+  expect(resumed.callResumeTurns).toEqual([
+    { role: 'user', content: '看看这周合并了哪些 PR' },
+    { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
+  ]);
+});
+
+it('emits throttled taskProgress milestones for long handoffs and retries if voice is busy', async () => {
+  let clock = 10_000;
+  let allowProgress = false;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const results: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeResult: (taskId, text) => results.push([taskId, text]),
+    nativeProgress: (taskId, progress) => {
+      if (!allowProgress) return false;
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '查一下心动小镇的进度', true);
+  expect(await call.nativeHandoff('u1', '查心动小镇进度')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '查一下心动小镇的进度' });
+
+  clock = 20_000;
+  await messageStore.createMessage('main', {
+    clientId: 'tu-1',
+    role: 'tool_use',
+    content: JSON.stringify({
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'search_chat_history', args: { device: 'all', query: '心动小镇' } },
+    }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(progressEvents).toEqual([]);
+
+  clock = 29_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toEqual([]);
+
+  allowProgress = true;
+  clock = 30_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toEqual([
+    { taskId, elapsedSec: 20, summary: '正在跨电脑检索关于“心动小镇”的任务记录' },
+  ]);
+
+  clock = 65_000;
+  await messageStore.createMessage('main', {
+    clientId: 'tu-2',
+    role: 'tool_use',
+    content: JSON.stringify({
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'get_task_digest', args: { session_id: 'dev::1' } },
+    }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toHaveLength(1);
+
+  clock = 95_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toHaveLength(2);
+  expect(progressEvents[1]).toEqual({
+    taskId,
+    elapsedSec: 85,
+    summary: '已定位到目标任务，正在拉取最新进度',
+  });
+
+  clock = 160_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toHaveLength(2);
+
+  for (const [idx, nextClock, toolInput] of [
+    [3, 165_000, { toolName: 'Bash', input: { command: 'pnpm vitest run' } }],
+    [4, 230_000, { toolName: 'Bash', input: { command: 'pnpm build' } }],
+    [5, 295_000, { toolName: 'Read', input: { file_path: 'README.md' } }],
+  ] as const) {
+    clock = nextClock;
+    await messageStore.createMessage('main', {
+      clientId: `tu-phase-${idx}`,
+      role: 'tool_use',
+      content: JSON.stringify(toolInput),
+      agentMeta: { replyToClientId: taskId },
+    });
+    await vi.advanceTimersByTimeAsync(650);
+  }
+  expect(progressEvents).toHaveLength(4);
+
+  await messageStore.createMessage('main', {
+    clientId: 'final-1',
+    role: 'assistant',
+    content: '心动小镇已完成表情接入',
+    agentMeta: { replyToClientId: taskId, assistantPhase: 'final_answer', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(results).toEqual([[taskId, '心动小镇已完成表情接入']]);
+});
+
+it('follows interrupted-turn autoResume chains to deliver final taskResult and ignores superseded errors', async () => {
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '看看最近日志有什么异常', true);
+  expect(await call.nativeHandoff('u1', '查日志')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: taskId,
+    role: 'user',
+    content: '看看最近日志有什么异常',
+  });
+
+  await messageStore.createMessage('main', {
+    clientId: 'err-1',
+    role: 'error',
+    content: 'upstream reset',
+    agentMeta: { replyToClientId: taskId },
+  });
+  const makeCheckpoint = (
+    failedUserClientId: string,
+    rootUserClientId: string,
+    attempt: number,
+  ) => ({
+    version: 1 as const,
+    source: 'automatic' as const,
+    mode: 'fast' as const,
+    attempt,
+    failedUserClientId,
+    rootUserClientId,
+    contextTokens: 0,
+    contextWindow: 128_000,
+    contextRatio: null,
+    progressCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    recentProgress: [],
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'auto-resume-1',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: makeCheckpoint(taskId, taskId, 1),
+    },
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'auto-resume-2',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: makeCheckpoint('auto-resume-1', taskId, 2),
+    },
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'other-auto-resume',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: makeCheckpoint('other-root', 'other-root', 1),
+    },
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'other-reply',
+    role: 'assistant',
+    content: '无关任务的回复',
+    agentMeta: { replyToClientId: 'other-auto-resume', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(delivered).toEqual([]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'final-resumed',
+    role: 'assistant',
+    content: '日志查完了，发现静音重连循环。',
+    agentMeta: {
+      replyToClientId: 'auto-resume-2',
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
+});
+
+it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {
+  h.route = null;
+  h.bindingValid = true;
+  const speechCall = new CompanionCallDialogue({
+    callId: 'speech-acp',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'speech',
+    emit: h.emit,
+  });
+  await expect(speechCall.start()).rejects.toThrow('call_model_unavailable');
+
+  const realtimeCall = new CompanionCallDialogue({
+    callId: 'realtime-acp',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+  });
+  calls.push(realtimeCall);
+  await realtimeCall.start();
+  h.dispatch.mockImplementationOnce(async (input) => {
+    await input.authorizationGuard.validate();
+    return true;
+  });
+  realtimeCall.nativeTurn('u1', 'user', '查下 PR 状态', true);
+  expect(await realtimeCall.nativeHandoff('u1', '查 PR')).toBe(true);
+
+  h.bindingValid = false;
+  h.dispatch.mockImplementationOnce(async (input) => {
+    await input.authorizationGuard.validate();
+    return true;
+  });
+  realtimeCall.nativeTurn('u2', 'user', '再查一次', true);
+  expect(await realtimeCall.nativeHandoff('u2', '再查')).toBe(false);
+});
+
+it('suppresses taskProgress for pure send_to_session forwarding milestones', async () => {
+  let clock = 10_000;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeProgress: (taskId, progress) => {
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '帮我转告那个任务', true);
+  expect(await call.nativeHandoff('u1', '转发消息')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '帮我转告那个任务' });
+  await messageStore.createMessage('main', {
+    clientId: 'tu-forward',
+    role: 'tool_use',
+    content: JSON.stringify({
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'send_to_session', args: { session_id: 'target', message: 'check' } },
+    }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  clock = 35_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toEqual([]);
+});
+
+it('handles unexpected dispatch exceptions gracefully without crashing the call', async () => {
+  h.dispatch.mockRejectedValueOnce(new Error('unexpected_boom'));
+  const call = await start();
+  call.nativeTurn('u1', 'user', '查一下日志', true);
+  await expect(call.nativeHandoff('u1', '查日志')).resolves.toBe(false);
+});
+
+it('splices local ASR sidecar subtitles into chronological native slots and keeps realtime request authoritative on handoff', async () => {
+  let clock = 50_000;
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    now: () => clock,
+  });
+  calls.push(call);
+  await call.start();
+
+  call.beginNativeTurn('item-u1', 'user');
+  call.beginNativeTurn('item-a1', 'assistant');
+  call.nativeTurn('item-a1', 'assistant', '嗨，听得很清楚。', true);
+  clock = 51_000;
+  expect(call.sidecarUserTurn('asr-1', 'Hello，能听清吗？')).toBe(true);
+  const afterCasual = h.emit.mock.calls.at(-1)?.[0].turns;
+  expect(afterCasual.map((t: { role: string; text: string }) => [t.role, t.text])).toEqual([
+    ['user', 'Hello，能听清吗？'],
+    ['assistant', '嗨，听得很清楚。'],
+  ]);
+
+  clock = 55_000;
+  call.beginNativeTurn('item-u2', 'user');
+  expect(await call.nativeHandoff('item-u2', '查股价', '查一下 Anthropic 股票现在多少钱')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      persistedContent: '查一下 Anthropic 股票现在多少钱',
+      message: expect.stringContaining('查一下 Anthropic 股票现在多少钱'),
+    }),
+  );
+  clock = 56_200;
+  expect(call.sidecarUserTurn('asr-2', '那 Anthropic 股票现在多少钱')).toBe(false);
+  const finalTurns = h.emit.mock.calls.at(-1)?.[0].turns;
+  expect(finalTurns.filter((t: { role: string }) => t.role === 'user')).toHaveLength(2);
+});
+
+it('injects liveSessionState at start, continuously syncs non-voice chat messages, and updates reconnect context', async () => {
+  h.liveState = {
+    phase: 'running',
+    activeTurnRunning: true,
+    currentActionSummary: '正在跑测试',
+    pendingInteractionCount: 0,
+    canSteer: true,
+    canStop: true,
+    queuePaused: false,
+    queue: [
+      { id: 'q-1', position: 0, consuming: false, source: 'user', text: '顺便看下日志', editable: true },
+    ],
+  };
+  const syncUpdates: Array<{ messages: Array<{ role: string; text: string }>; state: unknown }> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-live',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeChatSync: (update) => syncUpdates.push(update),
+  });
+  calls.push(call);
+  await call.start();
+
+  expect(call.nativeContext().liveSessionState).toEqual(h.liveState);
+
+  await messageStore.createMessage('main', {
+    clientId: 'typed-u1',
+    role: 'user',
+    content: '手动发的文字消息',
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(1);
+  expect(syncUpdates[0].messages).toEqual([
+    expect.objectContaining({ role: 'user', text: '手动发的文字消息' }),
+  ]);
+
+  await messageStore.createMessage('main', {
+    clientId: 'typed-a1',
+    role: 'assistant',
+    content: '正在处理中...',
+    agentMeta: { replyToClientId: 'typed-u1', turnCompleted: false },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(1);
+
+  const midState = await call.getChatState(5);
+  expect(midState.session).toEqual(h.liveState);
+  expect(midState.recentMessages.at(-1)).toEqual(
+    expect.objectContaining({ role: 'assistant', text: '正在处理中...', completed: false }),
+  );
+
+  h.sqlite!.prepare(
+    `UPDATE messages SET content = ?, agent_meta = ? WHERE session_id = 'main' AND client_id = 'typed-a1'`,
+  ).run('处理完了，测试全绿。', JSON.stringify({ replyToClientId: 'typed-u1', turnCompleted: true }));
+  await messageStore.broadcastMessageAgentMetaUpdate('main', 'typed-a1', { ownerScopeKey: h.owner });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(2);
+  expect(syncUpdates[1].messages).toEqual([
+    expect.objectContaining({ role: 'assistant', text: '处理完了，测试全绿。', completed: true }),
+  ]);
+
+  const reconnect = call.nativeReconnectContext();
+  expect(reconnect.mainChat?.some((m) => m.content.includes('处理完了，测试全绿。'))).toBe(true);
+});
+
+it('settles a chain of voice steers once and removes a cancelled queued handoff', async () => {
+  const results: Array<{ taskId: string; text: string }> = [];
+  const syncedTexts: string[] = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-steer',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeResult: (taskId, text) => results.push({ taskId, text }),
+    nativeChatSync: (payload) => {
+      for (const m of payload.messages) syncedTexts.push(m.text);
+    },
+  });
+  calls.push(call);
+  await call.start();
+
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'started',
+    activeTurnRunning: true,
+    canSteer: true,
+    queuedMessageId: input.clientId,
+  });
+  call.nativeTurn('u1', 'user', '先改桌面端', true);
+  const r1 = await call.nativeHandoffWithReceipt('u1', '', '先改桌面端');
+  expect(r1).toEqual(
+    expect.objectContaining({ accepted: true, delivery: 'started', taskId: 'voice-task:call-steer:u1' }),
+  );
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u1',
+    role: 'user',
+    content: '先改桌面端',
+  });
+
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'voice-task:call-steer:u1',
+  });
+  call.nativeTurn('u2', 'user', '顺便把移动端也改了', true);
+  const r2 = await call.nativeHandoffWithReceipt('u2', '', '顺便把移动端也改了', 'steer');
+  expect(r2).toEqual(
+    expect.objectContaining({ accepted: true, delivery: 'steered', taskId: 'voice-task:call-steer:u2' }),
+  );
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u2',
+    role: 'user',
+    content: '顺便把移动端也改了',
+  });
+
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'queued',
+    queuedMessageId: input.clientId,
+    queuePosition: 0,
+    activeTurnRunning: true,
+    canSteer: true,
+  });
+  call.nativeTurn('u3', 'user', '也检查一下测试结果', true);
+  expect((await call.nativeHandoffWithReceipt('u3', '', '也检查一下测试结果')).delivery).toBe('queued');
+  const thirdId = 'voice-task:call-steer:u3';
+  h.manageQueue.mockResolvedValueOnce({
+    ok: true,
+    action: 'steer',
+    queuedMessageId: thirdId,
+    delivery: 'steered',
+    activeTurnClientId: 'voice-task:call-steer:u2',
+  });
+  expect(await call.manageQueue({ action: 'steer', queuedMessageId: thirdId })).toMatchObject({
+    ok: true,
+    delivery: 'steered',
+  });
+  await messageStore.createMessage('main', {
+    clientId: thirdId,
+    role: 'user',
+    content: '也检查一下测试结果',
+  });
+
+  await messageStore.createMessage('main', {
+    clientId: 'a-combined',
+    role: 'assistant',
+    content: '桌面端和移动端都已改完，测试已通过。',
+    agentMeta: { replyToClientId: thirdId, turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+
+  expect(results).toEqual([{ taskId: thirdId, text: '桌面端和移动端都已改完，测试已通过。' }]);
+  expect(syncedTexts).not.toContain('桌面端和移动端都已改完，测试已通过。');
+  const latestRecord = h.emit.mock.calls.at(-1)?.[0];
+  expect(latestRecord.handoffs.map((item: { state: string }) => item.state)).toEqual([
+    'completed', 'completed', 'completed',
+  ]);
+
+  call.nativeTurn('u4', 'user', '等下再查 PR', true);
+  expect((await call.nativeHandoffWithReceipt('u4', '', '等下再查 PR')).delivery).toBe('queued');
+  const cancelRes = await call.manageQueue({
+    action: 'cancel',
+    queuedMessageId: 'voice-task:call-steer:u4',
+  });
+  expect(cancelRes.ok).toBe(true);
+  const afterCancel = h.emit.mock.calls.at(-1)?.[0];
+  expect(
+    afterCancel.handoffs.some((item: { id: string }) => item.id === 'voice-task:call-steer:u4'),
+  ).toBe(false);
+
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'typed-root-1',
+  });
+  call.nativeTurn('u5', 'user', '顺手看一下日志', true);
+  expect((await call.nativeHandoffWithReceipt('u5', '', '顺手看一下日志', 'steer')).delivery).toBe('steered');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u5',
+    role: 'user',
+    content: '顺手看一下日志',
+  });
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'voice-task:call-steer:u5',
+  });
+  call.nativeTurn('u6', 'user', '把错误原因也总结出来', true);
+  expect((await call.nativeHandoffWithReceipt('u6', '', '把错误原因也总结出来', 'steer')).delivery).toBe('steered');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u6',
+    role: 'user',
+    content: '把错误原因也总结出来',
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'a-typed-root',
+    role: 'assistant',
+    content: '日志已查完，原因是端口冲突。',
+    agentMeta: { replyToClientId: 'typed-root-1', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(results.at(-1)).toEqual({
+    taskId: 'voice-task:call-steer:u6',
+    text: '日志已查完，原因是端口冲突。',
+  });
+  expect(results).toHaveLength(2);
+  expect(syncedTexts).not.toContain('日志已查完，原因是端口冲突。');
+  const afterRootReply = h.emit.mock.calls.at(-1)?.[0];
+  expect(afterRootReply.handoffs.every((item: { state: string }) => item.state === 'completed')).toBe(true);
+
+  const stopRes = await call.stopCurrentTurn();
+  expect(stopRes).toEqual({ ok: true, status: 'stopped' });
+  expect(h.stopTurn).toHaveBeenCalledTimes(1);
+});
+
+it('classifies error rows into sanitized structured results and emits immediate waiting_interaction alerts', async () => {
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ status: 402, message: 'insufficient_quota sk-secret-999' }))).toEqual({
+    kind: 'quota',
+    retryable: false,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ status: 429, message: 'Too many requests' }))).toEqual({
+    kind: 'rate_limited',
+    retryable: true,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ reason: 'silent-stop-exhausted', silentStopFailureCause: 'budget' }))).toEqual({
+    kind: 'silent_stop',
+    retryable: true,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ message: 'Request aborted by user' }))).toEqual({
+    kind: 'cancelled',
+    retryable: false,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ code: 'ECONNREFUSED', message: 'connect failed' }))).toEqual({
+    kind: 'network',
+    retryable: true,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ sdkError: 'billing_error', message: 'plan limit' }))).toEqual({
+    kind: 'quota',
+    retryable: false,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ errorStatus: 401, message: 'denied' }))).toEqual({
+    kind: 'auth',
+    retryable: false,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ reason: 'context-overflow', message: 'context exceeded' }))).toEqual({
+    kind: 'context_too_long',
+    retryable: false,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ message: 'Compilation failed at line 401' }))).toEqual({
+    kind: 'unknown',
+    retryable: false,
+  });
+  expect(classifyVoiceTaskErrorRow(JSON.stringify({ message: 'Failed after 500 records' }))).toEqual({
+    kind: 'unknown',
+    retryable: false,
+  });
+
+  const results: Array<{ taskId: string; text: string }> = [];
+  const progresses: Array<{ taskId: string; progress: { elapsedSec: number; summary: string; kind?: string } }> = [];
+  let acceptProgress = false;
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'started',
+    activeTurnRunning: true,
+    canSteer: true,
+    queuedMessageId: input.clientId,
+  });
+
+  const call = new CompanionCallDialogue({
+    callId: 'call-nonterminal',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    nativeResult: (taskId, text) => results.push({ taskId, text }),
+    nativeProgress: (taskId, progress) => {
+      if (!acceptProgress) return false;
+      progresses.push({ taskId, progress });
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+
+  h.liveState = {
+    phase: 'waiting_interaction',
+    activeTurnRunning: true,
+    pendingInteractionCount: 1,
+    pendingInteraction: {
+      requestId: 'perm-db-1',
+      kind: 'permission',
+      summary: '运行数据库迁移命令',
+    },
+    queue: [],
+  };
+  call.nativeTurn('u-wait', 'user', '跑一下迁移', true);
+  await call.nativeHandoffWithReceipt('u-wait', '', '跑一下迁移');
+  const taskId = 'voice-task:call-nonterminal:u-wait';
+  await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '跑一下迁移' });
+
+  await vi.advanceTimersByTimeAsync(700);
+  expect(progresses).toHaveLength(0);
+  acceptProgress = true;
+  h.readLiveStateImpl = () => new Promise(() => undefined);
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(progresses).toHaveLength(1);
+  expect(progresses[0]).toMatchObject({
+    taskId,
+    progress: {
+      kind: 'waiting_interaction',
+      summary: '运行数据库迁移命令',
+    },
+  });
+  h.readLiveStateImpl = async () => null;
+  await vi.advanceTimersByTimeAsync(1_200);
+  expect(progresses).toHaveLength(1);
+  expect(call.nativeReconnectContext().liveSessionState?.phase).toBe('waiting_interaction');
+
+  h.readLiveStateImpl = null;
+  h.liveState = { phase: 'idle', activeTurnRunning: false, pendingInteractionCount: 0, queue: [] };
+  await messageStore.createMessage('main', {
+    clientId: 'err-quota',
+    role: 'error',
+    content: JSON.stringify({ status: 402, message: 'credit_balance_exhausted Bearer sk-live-raw-secret' }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(results).toHaveLength(1);
+  const parsed = JSON.parse(results[0]!.text);
+  expect(parsed).toMatchObject({ status: 'failed', errorKind: 'quota', retryable: false });
+  expect(results[0]!.text).not.toContain('sk-live-raw-secret');
+});
+
+it('gates sync cursors on delivery receipts, preserves state on read timeout, tracks inFlightHandoffs, and signals empty active-task transitions', async () => {
+  let acceptSync = false;
+  const syncUpdates: Array<{
+    messages: Array<{ role: string; text: string }>;
+    state: VoiceCallLiveSessionState | null;
+    activeTasksUpdate?: { count: number; summary: string; changedToEmpty?: boolean };
+  }> = [];
+  let runningTasks = [
+    {
+      id: 'sess-other',
+      title: '账单服务扩容',
+      kind: 'task' as const,
+      project: 'billing-api',
+      section: 'inbox' as const,
+      phase: 'running',
+      attention: false,
+      action: '正在跑压测',
+    },
+  ];
+  const listTasks = vi.fn(async () => ({
+    ok: true,
+    view: 'all',
+    totalMatching: runningTasks.length,
+    counts: { inbox: runningTasks.length, working: runningTasks.filter((t) => t.phase === 'running').length, needsAttention: 0 },
+    tasks: runningTasks,
+  }));
+  h.listTasksImpl = listTasks;
+  h.liveState = {
+    phase: 'running',
+    activeTurnRunning: true,
+    currentActionSummary: '正在排查',
+    pendingInteractionCount: 0,
+    canSteer: true,
+    canStop: true,
+    queue: [],
+  };
+
+  const call = new CompanionCallDialogue({
+    callId: 'call-sync-receipt',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    nativeChatSync: (update) => {
+      if (!acceptSync) return false;
+      syncUpdates.push(update);
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+
+  await messageStore.createMessage('main', {
+    clientId: 'typed-retry-1',
+    role: 'user',
+    content: '断线窗口内手打的消息',
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(0);
+
+  acceptSync = true;
+  call.requestChatSync();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(1);
+  expect(syncUpdates[0]!.messages[0]?.text).toBe('断线窗口内手打的消息');
+
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'started',
+    activeTurnRunning: true,
+    canSteer: true,
+    queuedMessageId: input.clientId,
+  });
+  call.nativeTurn('u-inflight', 'user', '核查线上日志', true);
+  await call.nativeHandoffWithReceipt('u-inflight', '', '核查线上日志');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-sync-receipt:u-inflight',
+    role: 'user',
+    content: '核查线上日志',
+  });
+  const snap = await call.getChatState(4);
+  expect(snap.session?.inFlightHandoffs).toEqual([
+    expect.objectContaining({
+      taskId: 'voice-task:call-sync-receipt:u-inflight',
+      request: '核查线上日志',
+    }),
+  ]);
+  expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toHaveLength(1);
+
+  let resolveOldRead!: (state: VoiceCallLiveSessionState) => void;
+  const oldRead = new Promise<VoiceCallLiveSessionState>((resolve) => { resolveOldRead = resolve; });
+  h.readLiveStateImpl = () => oldRead;
+  const staleLookup = call.getChatState(4);
+  h.readLiveStateImpl = async () => h.liveState;
+  expect((await call.getChatState(4)).session?.phase).toBe('running');
+  resolveOldRead({ phase: 'idle', activeTurnRunning: false, queue: [] });
+  expect((await staleLookup).session?.phase).toBe('running');
+
+  runningTasks = [];
+  listTasks.mockImplementationOnce(() => new Promise(() => undefined));
+  h.readLiveStateImpl = () => new Promise<VoiceCallLiveSessionState | null>(() => undefined);
+  const readsBefore = listTasks.mock.calls.length;
+  for (const listener of h.activityListeners) {
+    listener({ sessionId: 'sess-other', previous: { phase: 'running', attention: false }, current: null });
+    listener({ sessionId: 'sess-other-2', previous: { phase: 'running', attention: false }, current: null });
+  }
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore);
+  await vi.advanceTimersByTimeAsync(5_700);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore + 1);
+  expect(syncUpdates.at(-1)?.activeTasksUpdate?.changedToEmpty).not.toBe(true);
+
+  h.readLiveStateImpl = async () => null;
+  acceptSync = false;
+  await messageStore.createMessage('main', { clientId: 'sync-declined', role: 'user', content: '等一下' });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore + 2);
+  expect(syncUpdates.at(-1)?.activeTasksUpdate?.changedToEmpty).not.toBe(true);
+
+  acceptSync = true;
+  await messageStore.createMessage('main', { clientId: 'sync-accepted', role: 'user', content: '继续' });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore + 3);
+  const lastSync = syncUpdates.at(-1);
+  expect(lastSync?.state?.currentActionSummary).toBe('正在排查');
+  expect(lastSync?.activeTasksUpdate).toEqual({
+    count: 0,
+    summary: '',
+    changedToEmpty: true,
+  });
+  expect(call.nativeReconnectContext().activeTasks).toBeUndefined();
+
+  h.readLiveStateImpl = null;
+  await messageStore.createMessage('main', {
+    clientId: 'a-inflight-done',
+    role: 'assistant',
+    content: '线上日志已查完。',
+    agentMeta: { replyToClientId: 'voice-task:call-sync-receipt:u-inflight', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(700);
+  expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toBeUndefined();
 });

@@ -1,25 +1,9 @@
-import { resolveCopilotAccountUrl } from './copilot-account-url.js';
+import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-account-url.js';
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
 import { collectModelDiscoveryPages } from './model-discovery-pages.js';
-import { providerOAuthContract } from '@cindy/model-providers';
+import { openManagementAuthorization, presentManagementDeviceCode, attachManagementAuthorization, assertManagementAuthorizationCurrent } from '../host-settings/managementAuthorization.js';
+import { githubCopilotDomain, providerOAuthContract } from '@cindy/model-providers';
 import { isOpenRouterModelsUrl, type DiscoveredModel } from '@cindy/model-providers';
-/**
- * generic-oauth —— 目录 `auth.oauth` 描述符驱动的通用 OAuth Runner。
- *
- * 把 grok-oauth-login.ts 的五件同构事泛化成 per-provider 实例：
- *   ① PKCE 授权页拉起（回环回调端口来自描述符，缺省随机高位端口）；
- *   ② 回调捕获（state 校验）；
- *   ③ form-encoded token 交换（按 RFC 7636 回发 PKCE verifier）；
- *   ④ 凭证 blob 存 safeStorage `provider_oauth_<id>`（IO 注入，见 providerSecretStore
- *      的 genericOAuthSecretIo）+ 内存缓存（路由热路径同步读，规则 10）；
- *   ⑤ 临期单飞刷新（per-provider mutex 链 + 15s 超时 + 登出/重登竞态复核）。
- *
- * 深度定制供应商（anthropic / openai / xai）**不走本模块**——它们没有目录描述符，
- * 保持各自 bespoke 实现。本模块新增供应商 = OSS 目录推一段 auth.oauth 数据。
- *
- * 可测试性：storage / fetch / 开浏览器 / 时钟全部可注入（`configureGenericOAuth`），
- * 默认实现由 host 启动期接线（createDesktopProviderService）。
- */
 
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -36,27 +20,10 @@ import {
   type OAuthResultPageLang,
 } from '../oauthResultPage.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import { outboundFetch } from './outbound-fetch.js';
 
-const log = desktopMakerLogger.child('generic-oauth');
 
-const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
-/** access_token 剩余寿命低于此(ms)就触发后台刷新。 */
-const REFRESH_MARGIN_MS = 120_000;
-/** 刷新 fetch 超时 —— 在 per-provider mutex 链内，必须有界。 */
-const REFRESH_FETCH_TIMEOUT_MS = 15_000;
-/** 授权码换 token 的 fetch 超时——没有它,tokenUrl 挂起会让登录 spinner 永久卡死(只能手动取消)。 */
-const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
-/** 响应缺 expires_in 时的兜底 TTL（不能沿用旧 expires_at，防刷新自打转，同 grok）。 */
-const DEFAULT_TOKEN_TTL_MS = 60 * 60 * 1000;
-
-// ── 注入点（默认 no-op，host 启动期接线；测试注入内存实现）──────────────────────
 export interface GenericOAuthStorage {
   read(providerId: string): string | null;
-  /**
-   * 配置 mutation 前的严格快照读取：不存在返回 null；读取/解密失败必须抛错，
-   * 不能像热路径 read 一样折叠成“无凭证”。
-   */
   readStrict(providerId: string): string | null;
   write(providerId: string, value: string): boolean;
   remove(providerId: string): boolean;
@@ -65,11 +32,58 @@ export interface GenericOAuthStorage {
 interface GenericOAuthIo {
   storage: GenericOAuthStorage;
   fetchImpl: typeof fetch;
-  /** 拉起系统浏览器（生产 = electron shell.openExternal）。 */
   openExternal: (url: string) => Promise<void>;
   now: () => number;
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 }
+
+interface OAuthTokenBlob {
+  access_token: string;
+  refresh_token?: string;
+  expires_at?: number;
+  obtained_at?: number;
+  scope?: string;
+}
+
+interface TokenResponse {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  scope?: string;
+  expires_at?: number;
+}
+
+export interface GenericOAuthLoginResult {
+  ok: boolean;
+  reason?: string;
+}
+
+export interface GenericOAuthDeviceCodeProgress {
+  phase: 'device-code';
+  verificationUrl: string;
+  userCode: string;
+  expiresAt: number;
+}
+
+export interface GenericOAuthLoginOptions {
+  onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
+  onCredentialPersisted?: (rollback: () => boolean) => void;
+}
+
+
+
+export { parseModelsListResponse } from "@cindy/model-providers";
+
+export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+
+
+const log = desktopMakerLogger.child('generic-oauth');
+
+const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+const REFRESH_MARGIN_MS = 120_000;
+const REFRESH_FETCH_TIMEOUT_MS = 15_000;
+const TOKEN_EXCHANGE_TIMEOUT_MS = 30_000;
+const DEFAULT_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(new Error('login_cancelled'));
@@ -93,8 +107,7 @@ let io: GenericOAuthIo = {
     write: () => false,
     remove: () => true,
   },
-  // 第三方 provider 的 token / device / refresh 端点多在境外,默认走吃系统代理的通道。
-  fetchImpl: outboundFetch,
+  fetchImpl: ports.fetchImpl,
   openExternal: async () => {
     throw new Error('generic-oauth openExternal not configured');
   },
@@ -102,12 +115,10 @@ let io: GenericOAuthIo = {
   sleep: sleepWithAbort,
 };
 
-/** host 启动期 / 测试注入依赖（部分覆盖）。 */
-export function configureGenericOAuth(partial: Partial<GenericOAuthIo>): void {
+function configureGenericOAuth(partial: Partial<GenericOAuthIo>): void {
   io = { ...io, ...partial };
 }
 
-// ── PKCE 工具（同 grok）─────────────────────────────────────────────────────────
 function base64URLEncode(buffer: Buffer): string {
   return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 }
@@ -115,24 +126,6 @@ const genVerifier = (): string => base64URLEncode(randomBytes(32));
 const genChallenge = (v: string): string =>
   base64URLEncode(createHash('sha256').update(v).digest());
 const genState = (): string => base64URLEncode(randomBytes(16));
-
-// ── 凭证 blob ───────────────────────────────────────────────────────────────────
-interface OAuthTokenBlob {
-  access_token: string;
-  refresh_token?: string;
-  /** epoch ms。 */
-  expires_at?: number;
-  obtained_at?: number;
-  scope?: string;
-}
-
-interface TokenResponse {
-  access_token: string;
-  refresh_token?: string;
-  expires_in?: number;
-  scope?: string;
-  expires_at?: number;
-}
 
 function blobFromTokenResponse(t: TokenResponse, prev?: OAuthTokenBlob | null): OAuthTokenBlob {
   const now = io.now();
@@ -145,9 +138,14 @@ function blobFromTokenResponse(t: TokenResponse, prev?: OAuthTokenBlob | null): 
   };
 }
 
-// blob 内存缓存（safeStorage 解密是同步 keychain/DPAPI 往返，路由热路径不能每请求读盘）。
-// undefined = 尚未从磁盘读过；null = 确认无凭证。凭证只经本模块读写，失效点精确。
 const blobCache = new Map<string, OAuthTokenBlob | null>();
+let nextLoginGeneration = 0;
+let cacheGeneration = 0;
+const loginGenerations = new Map<string, number>();
+
+function getGenericOAuthLoginGeneration(providerId: string): number {
+  return loginGenerations.get(providerId) ?? cacheGeneration;
+}
 
 function parseBlob(raw: string | null): OAuthTokenBlob | null {
   if (!raw) return null;
@@ -168,37 +166,25 @@ function readBlob(providerId: string): OAuthTokenBlob | null {
   return blob;
 }
 
-/**
- * 落盘凭证 blob 并同步内存缓存,返回落盘是否成功。
- * 落盘失败时**内存缓存仍更新**:刷新场景丢弃新 blob 更危险——IdP 可能已轮换
- * refresh_token,丢弃后缓存里的旧 refresh_token 立即失效,当场断链;由调用方
- * 按场景决策(登录硬失败并回滚内存态、刷新保留内存态只记 warn)。
- */
 function writeBlob(providerId: string, b: OAuthTokenBlob): boolean {
   const persisted = io.storage.write(providerId, JSON.stringify(b));
   blobCache.set(providerId, b);
   return persisted;
 }
 
-/** 该供应商本机是否已登录（有 access_token）。连接态判定用。 */
-export function hasGenericOAuthLogin(providerId: string): boolean {
+function hasGenericOAuthLogin(providerId: string): boolean {
   return readBlob(providerId) !== null;
 }
 
-/** 登出：持久凭证删除成功后才清缓存，失败时保持登录态并通知调用方。 */
-export function logoutGenericOAuth(providerId: string): boolean {
+function logoutGenericOAuth(providerId: string): boolean {
   if (!io.storage.remove(providerId)) return false;
   blobCache.set(providerId, null);
-  // 链上若有 in-flight 刷新也安全:doRefresh 落盘前会复核 blob 已清则不回写。
-  refreshChains.delete(providerId);
+  loginGenerations.set(providerId, ++nextLoginGeneration);
+  refreshInFlight.delete(providerId);
   return true;
 }
 
-/**
- * 可回滚地删除凭证。配置写入与 safeStorage 无法组成同一个数据库事务，因此调用方在
- * 配置提交失败时必须用返回的闭包恢复旧 blob；成功提交后直接丢弃闭包即可。
- */
-export function removeGenericOAuthCredentialsReversibly(
+function removeGenericOAuthCredentialsReversibly(
   providerId: string,
 ): (() => boolean) | null {
   let previousRaw: string | null;
@@ -212,8 +198,6 @@ export function removeGenericOAuthCredentialsReversibly(
     return null;
   }
   const durableBlob = parseBlob(previousRaw);
-  // 已有文件却无法解析也不是“无凭证”。保留原始文件并中止 mutation，避免配置失败回滚时
-  // 把坏/新版 blob 静默删掉；未来格式迁移仍有恢复机会。
   if (previousRaw !== null && !durableBlob) return null;
   const cachedBeforeDelete = blobCache.get(providerId);
   const cacheToRestore = cachedBeforeDelete ?? durableBlob;
@@ -226,22 +210,19 @@ export function removeGenericOAuthCredentialsReversibly(
   };
 }
 
-/**
- * 清空全部内存缓存。生产用于「账号切换清空本机密钥」后失效缓存
- * （providerSecretStore 的 secretsClearedListener 接线），测试用于切换注入 storage。
- */
-export function resetGenericOAuthMemoryCache(): void {
+function resetGenericOAuthMemoryCache(): void {
   blobCache.clear();
-  refreshChains.clear();
+  refreshInFlight.clear();
+  cacheGeneration = ++nextLoginGeneration;
+  loginGenerations.clear();
 }
 
 function isExpiringSoon(b: OAuthTokenBlob): boolean {
-  if (!b.expires_at) return false; // 无 expiry 信息 → 不主动刷，靠 401 暴露
+  if (!b.expires_at) return false;
   return io.now() >= b.expires_at - REFRESH_MARGIN_MS;
 }
 
-// ── 刷新（per-provider 单飞链，同 grok 的 _refreshChain 语义）──────────────────────
-const refreshChains = new Map<string, Promise<void>>();
+const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; promise: Promise<void> }>();
 
 function miniMaxExpiresAt(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -254,13 +235,24 @@ function normalizeProviderToken(tok: TokenResponse, oauth: OAuthProviderDescript
   return { ...tok, expires_at: miniMaxExpiresAt((tok as TokenResponse & { expired_in?: unknown }).expired_in) };
 }
 
-async function copilotToken(githubToken: string, signal: AbortSignal): Promise<TokenResponse> {
-  const response = await io.fetchImpl('https://api.github.com/copilot_internal/v2/token', {
+function githubForbiddenForOtherReason(response: Response, body: Record<string, unknown> | null): boolean {
+  const message = typeof body?.message === 'string' ? body.message : '';
+  return response.headers.get('x-ratelimit-remaining') === '0'
+    || response.headers.has('retry-after')
+    || response.headers.has('x-github-sso')
+    || /rate limit|SAML|single sign-on|not accessible by integration/i.test(message);
+}
+
+async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal): Promise<TokenResponse> {
+  const response = await io.fetchImpl(`https://api.${githubCopilotDomain(oauth) ?? 'github.com'}/copilot_internal/v2/token`, {
     headers: { accept: 'application/json', authorization: `Bearer ${githubToken}`,
       'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0',
       'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }, signal,
   });
   const body = await readJsonObject(response);
+  if (response.status === 404 || (response.status === 403 && !githubForbiddenForOtherReason(response, body))) {
+    throw new Error('copilot_not_entitled');
+  }
   if (!response.ok || typeof body?.token !== 'string' || !body.token
     || typeof body.expires_at !== 'number' || !Number.isFinite(body.expires_at)) {
     throw new Error('copilot_token_exchange_failed');
@@ -275,8 +267,8 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   let res: Response;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
-      const tok = await copilotToken(refreshToken, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
-      if (readBlob(providerId)?.refresh_token === refreshToken) writeBlob(providerId, blobFromTokenResponse(tok));
+      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
+      if (readBlob(providerId) === fresh) writeBlob(providerId, blobFromTokenResponse(tok, fresh));
       return;
     }
     const nous = providerOAuthContract(oauth) === 'nous';
@@ -308,53 +300,64 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
     return;
   }
   if (!tok.access_token) return;
-  // 落盘前复核（同 grok）：刷新期间用户可能已登出（blob 被清）或已重登（refresh_token 变了）。
-  const beforeWrite = readBlob(providerId);
-  if (beforeWrite === null || beforeWrite.refresh_token !== refreshToken) return;
-  if (!writeBlob(providerId, blobFromTokenResponse(tok, beforeWrite))) {
-    // 内存态已更新(本次会话可继续用新 token),只是重启后需重新登录。
+  if (readBlob(providerId) !== fresh) return;
+  if (!writeBlob(providerId, blobFromTokenResponse(tok, fresh))) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
 }
 
-/** 单飞刷新：同 provider 的并发刷新排队串行，链头异常不断链。 */
-export function refreshGenericOAuthIfNeeded(
+function refreshGenericOAuthIfNeeded(
   providerId: string,
   oauth: OAuthProviderDescriptor,
 ): Promise<void> {
-  const prev = refreshChains.get(providerId) ?? Promise.resolve();
-  const run = prev.then(() => doRefresh(providerId, oauth));
-  refreshChains.set(
-    providerId,
-    run.catch((err) => {
-      log.warn('generic oauth 刷新异常', {
-        providerId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    }),
-  );
-  return run;
+  const blob = readBlob(providerId);
+  const inFlight = refreshInFlight.get(providerId);
+  if (inFlight?.blob === blob) return inFlight.promise;
+  const promise = doRefresh(providerId, oauth).catch(() => {
+    log.warn('generic oauth 刷新异常', { providerId });
+  });
+  const flight = { blob, promise };
+  refreshInFlight.set(providerId, flight);
+  void promise.then(() => {
+    if (refreshInFlight.get(providerId) === flight) refreshInFlight.delete(providerId);
+  });
+  return promise;
 }
 
-/**
- * 路由热路径的**同步** token 读取（provider-route 的 oauthTokenReader 接线到这里）。
- * 读内存缓存；发现临期时**后台**触发单飞刷新（不阻塞本次路由——首个请求可能仍用旧
- * token，401 后下一请求即拿到新 token）。descriptor 由调用方现查目录传入。
- */
-export function readCachedGenericOAuthAccessToken(
+async function readGenericOAuthAccessToken(
   providerId: string,
   oauth: OAuthProviderDescriptor | undefined,
-): string | null {
+): Promise<string | null> {
+  const generation = getGenericOAuthLoginGeneration(providerId);
   const blob = readBlob(providerId);
   if (!blob) return null;
   if (oauth && isExpiringSoon(blob) && blob.refresh_token) {
-    void refreshGenericOAuthIfNeeded(providerId, oauth);
+    await refreshGenericOAuthIfNeeded(providerId, oauth);
   }
-  return blob.access_token;
+  if (getGenericOAuthLoginGeneration(providerId) !== generation) {
+    throw new Error('provider_oauth_login_changed');
+  }
+  const current = readBlob(providerId);
+  if (!current) return null;
+  if (current.expires_at !== undefined && io.now() >= current.expires_at) {
+    throw new Error('provider_oauth_refresh_failed');
+  }
+  return current.access_token;
 }
 
-// ── 登录流 ─────────────────────────────────────────────────────────────────────
-/** 回环回调监听（端口来自描述符；缺省 0 = OS 随机分配）。 */
+function readCachedGenericOAuthAccessToken(
+  providerId: string,
+  _oauth: OAuthProviderDescriptor | undefined,
+): string | null {
+  return readBlob(providerId)?.access_token ?? null;
+}
+
+function readCopilotUsageCredential(providerId: string, oauth: OAuthProviderDescriptor): { key: string; generation: number } | null {
+  if (providerOAuthContract(oauth) !== 'copilot') return null;
+  const key = readBlob(providerId)?.refresh_token;
+  return key ? { key, generation: getGenericOAuthLoginGeneration(providerId) } : null;
+}
+
 class CallbackListener {
   private server: Server;
   private expectedState = '';
@@ -451,9 +454,6 @@ class CallbackListener {
 
   succeed(providerName: string): void {
     if (!this.pendingRes) return;
-    // 与 close() 同口径包 try/catch:用户重定向后立刻关标签页,writeHead/end 可能同步抛
-    // (ERR_STREAM_DESTROYED 等)。此时凭证已落盘、登录已成功,回执页写失败绝不能把
-    // 结果翻转成 { ok: false }(否则 UI 报失败但连接态又显示已连接,自相矛盾)。
     try {
       this.pendingRes.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       const copy = getProviderOAuthResultCopy(this.callbackLang, providerName, BRAND_NAME);
@@ -467,7 +467,6 @@ class CallbackListener {
         }),
       );
     } catch {
-      /* 回执页写失败无害:登录结果以凭证落盘为准 */
     }
     this.pendingRes = null;
   }
@@ -488,16 +487,12 @@ class CallbackListener {
         }),
       );
     } catch {
-      /* 回执通道已关闭,登录结果仍由调用链决定 */
     }
     this.pendingRes = null;
   }
 
   close(): void {
     if (this.pendingRes) {
-      // 裸文本 done 消除(PR3,callback-pages-classification 页壳改造点 5):
-      // code 已回但流程在 succeed/fail 前被终结(取消/超时)= 登录未完成,
-      // 走 shared builder 的失败页(legacy visual),不再返回无品牌纯文本。
       try {
         const copy = getProviderOAuthResultCopy(this.callbackLang, this.providerName, BRAND_NAME);
         this.pendingRes.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -511,7 +506,6 @@ class CallbackListener {
           }),
         );
       } catch {
-        /* no-op */
       }
       this.pendingRes = null;
     }
@@ -519,42 +513,23 @@ class CallbackListener {
       this.server.removeAllListeners();
       this.server.close();
     } catch {
-      /* no-op */
     }
   }
 }
 
-export interface GenericOAuthLoginResult {
-  ok: boolean;
-  reason?: string;
-}
-
-export interface GenericOAuthDeviceCodeProgress {
-  phase: 'device-code';
-  verificationUrl: string;
-  userCode: string;
-  expiresAt: number;
-}
-
-export interface GenericOAuthLoginOptions {
-  onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
-  /**
-   * 凭证成功落盘后交出一次竞态安全的回滚闭包。只有当前凭证仍是本次登录写入的 blob
-   * 时才删除；若后续登录/刷新已换新则 no-op，避免迟到取消误删新凭证。
-   */
-  onCredentialPersisted?: (rollback: () => boolean) => void;
-}
-
-// 同一时刻每个 provider 只允许一个登录流。
 const activeLogins = new Map<string, { abort: AbortController; close: () => void }>();
 
-/** 取消某供应商进行中的登录。 */
-export function cancelGenericOAuthLogin(providerId: string): void {
+function cancelGenericOAuthLogin(providerId: string): void {
   const cur = activeLogins.get(providerId);
   if (!cur) return;
   cur.abort.abort();
   cur.close();
   activeLogins.delete(providerId);
+}
+
+function stopGenericOAuth(): void {
+  for (const id of [...activeLogins.keys()]) cancelGenericOAuthLogin(id);
+  resetGenericOAuthMemoryCache();
 }
 
 function safeVerificationUrl(value: unknown): string | null {
@@ -598,7 +573,6 @@ async function runDeviceCodeGrant(
     requestBody.set('code_challenge_method', 'S256');
     requestBody.set('state', genState());
   }
-  // 标准字段永远以描述符为准；即使未来有未经过目录校验的调用方也不能被 extras 覆盖。
   requestBody.set('client_id', oauth.clientId);
   if (oauth.scopes) requestBody.set('scope', oauth.scopes);
   const authorizationResponse = await io.fetchImpl(oauth.deviceAuthorizationUrl, {
@@ -628,9 +602,8 @@ async function runDeviceCodeGrant(
   if (!Number.isFinite(expiresInMs)) {
     throw new Error('invalid_device_authorization_response');
   }
-  // Device Authorization Grant 的有效期由 IdP 的 expires_in 决定；不能用授权码登录的
-  // 五分钟回调超时截断，否则合法的 10–15 分钟设备码会在服务端仍有效时被本地提前判过期。
   const expiresAt = io.now() + expiresInMs;
+  presentManagementDeviceCode({ verificationUrl, userCode, expiresAt });
   try {
     options?.onProgress?.({
       phase: 'device-code',
@@ -688,11 +661,7 @@ async function runDeviceCodeGrant(
   throw new Error('device_code_expired');
 }
 
-/**
- * 跑一次描述符驱动的 OAuth 登录。支持浏览器回环 PKCE 与 Device Authorization Grant；
- * 成功后凭证 blob 写 safeStorage（provider_oauth_<id>）。
- */
-export async function runGenericOAuthLogin(
+async function runGenericOAuthLogin(
   provider: { id: string; name: string },
   oauth: OAuthProviderDescriptor,
   options?: GenericOAuthLoginOptions,
@@ -701,6 +670,7 @@ export async function runGenericOAuthLogin(
 
   const listener = oauth.flow === 'device-code' ? null : new CallbackListener(provider.name);
   const abort = new AbortController();
+  attachManagementAuthorization(() => { abort.abort(); listener?.close(); });
   activeLogins.set(provider.id, {
     abort,
     close: () => listener?.close(),
@@ -711,7 +681,7 @@ export async function runGenericOAuthLogin(
     let tok: TokenResponse;
     if (oauth.flow === 'device-code') {
       tok = normalizeProviderToken(await runDeviceCodeGrant(provider.id, oauth, abort, options), oauth);
-      if (providerOAuthContract(oauth) === 'copilot') tok = await copilotToken(tok.access_token, AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]));
+      if (providerOAuthContract(oauth) === 'copilot') tok = await copilotToken(tok.access_token, oauth, AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]));
     } else {
       const verifier = genVerifier();
       const challenge = genChallenge(verifier);
@@ -739,7 +709,6 @@ export async function runGenericOAuthLogin(
       authUrl.searchParams.set('code_challenge_method', 'S256');
       authUrl.searchParams.set('state', state);
 
-      // 先注册 code 等待再开浏览器（已授权的浏览器可能在 openExternal 返回前就完成重定向）。
       const codePromise = new Promise<string>((resolve, reject) => {
         if (abort.signal.aborted) {
           reject(new Error('login_cancelled'));
@@ -752,14 +721,13 @@ export async function runGenericOAuthLogin(
         listener!.waitForCode(state).then(resolve, reject);
       });
       codePromise.catch(() => {
-        /* handled at await site */
       });
 
       log.info('opening browser for generic oauth', {
         providerId: provider.id,
         port: listener!.port,
       });
-      await io.openExternal(authUrl.toString());
+      await openManagementAuthorization(authUrl.toString(), io.openExternal);
       const code = await codePromise;
 
       const response = await io.fetchImpl(oauth.tokenUrl, {
@@ -780,12 +748,11 @@ export async function runGenericOAuthLogin(
       if (typeof tok.access_token !== 'string' || !tok.access_token.trim()) throw new Error('token 响应缺 access_token');
     }
 
-    // 落盘前最后检查：已取消的登录绝不写凭证（同 grok）。
     if (abort.signal.aborted) throw new Error('login_cancelled');
+    assertManagementAuthorizationCurrent();
     const persistedBlob = blobFromTokenResponse(tok);
+    loginGenerations.set(provider.id, ++nextLoginGeneration);
     if (!writeBlob(provider.id, persistedBlob)) {
-      // 落盘失败必须硬失败并回滚内存态:否则 UI 显示已连接、路由能用,重启/刷新后
-      // 授权静默消失(safeStorage 不可用或 .enc 写不进磁盘的机器上尤其致命)。
       blobCache.set(provider.id, null);
       throw new Error('凭证写入本机安全存储失败,请检查系统钥匙串/加密服务后重试');
     }
@@ -819,34 +786,21 @@ export async function runGenericOAuthLogin(
   }
 }
 
-// ── 动态模型发现（additions-only，消费方 merge 进 active-catalog）───────────────────
-/**
- * 由 runtime baseUrl 推导默认的模型发现端点（描述符未显式声明 modelsDiscoveryUrl 时用）。
- * 约定：Anthropic 兼容端点为 `{base}/v1/models`；OpenAI 兼容 baseUrl 常以 `/v1` 结尾，
- * 此时只追加 `/models`。自定义 OAuth 供应商靠这条推导免去用户手填发现端点。
- */
-export function deriveModelsDiscoveryUrl(baseUrl: string): string {
+function deriveModelsDiscoveryUrl(baseUrl: string, options?: { clientVersion?: string }): string {
+  const copilot = copilotModelsRequest(baseUrl);
+  if (copilot) return copilot.url;
   const url = new URL(baseUrl);
   url.hash = '';
   let pathname = url.pathname;
   while (pathname.length > 1 && pathname.endsWith('/')) pathname = pathname.slice(0, -1);
-  // Codex-compatible relays (including Sub2API) expose /models directly under
-  // /backend-api/codex; inserting /v1 makes discovery fail while inference works.
   url.pathname = /(?:\/v\d+|\/backend-api\/codex)$/i.test(pathname)
     ? `${pathname}/models`
     : `${pathname === '/' ? '' : pathname}/v1/models`;
+  if (options?.clientVersion) url.searchParams.set('client_version', options.clientVersion);
   return url.toString();
 }
 
-/**
- * 拉取 models 发现端点（带 Bearer），解析 OpenAI / Anthropic `GET /models` 形状
- * （`{data:[{id}]}` 或 `{models:[{id}]}` / 字符串数组）。失败返回 null（调用方保持纯静态兜底）。
- * 端点取 `discoveryUrl`（调用方按 runtime baseUrl 推导）?? 描述符显式声明的 modelsDiscoveryUrl。
- * `agent` 决定 wire 专属请求头：Anthropic wire（claude-code runtime）的**所有**端点
- * （含 GET /v1/models）都强制要求 `anthropic-version`，缺失直接 400 → 发现静默失败；
- * 与 provider-diagnostics.buildProbeRequest 的 cc 分支同口径。
- */
-export async function discoverGenericOAuthModels(
+async function discoverGenericOAuthModels(
   providerId: string,
   oauth: OAuthProviderDescriptor,
   discoveryUrl?: string,
@@ -855,11 +809,18 @@ export async function discoverGenericOAuthModels(
 ): Promise<DiscoveredModel[] | null> {
   const configuredUrl = discoveryUrl ?? oauth.modelsDiscoveryUrl;
   if (!configuredUrl || !isCurrent()) return null;
-  const token = readCachedGenericOAuthAccessToken(providerId, oauth);
-  if (!token) return null;
-  const url = resolveCopilotAccountUrl(configuredUrl, token);
-  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-  if (agent === 'claude-code' && !isOpenRouterModelsUrl(url)) headers['anthropic-version'] = '2023-06-01';
+  let token: string | null;
+  try {
+    token = await readGenericOAuthAccessToken(providerId, oauth);
+  } catch {
+    return null;
+  }
+  if (!token || !isCurrent()) return null;
+  const accountUrl = resolveCopilotAccountUrl(configuredUrl, token);
+  const copilot = copilotModelsRequest(accountUrl);
+  const url = copilot?.url ?? accountUrl;
+  const headers: Record<string, string> = { ...copilot?.headers, authorization: `Bearer ${token}` };
+  if (agent === 'claude-code' && !copilot && !isOpenRouterModelsUrl(url)) headers['anthropic-version'] = '2023-06-01';
   let res: Response;
   try {
     res = await io.fetchImpl(url, {
@@ -879,8 +840,6 @@ export async function discoverGenericOAuthModels(
   if (!isCurrent()) return null;
   const pageDeadline = Date.now() + 30_000;
   const models = await collectModelDiscoveryPages(json, url, async nextUrl => {
-    // Login cancellation/account changes must stop pagination and the optional
-    // speech query before either can reuse the captured Bearer credential.
     if (!isCurrent()) throw new Error('catalog operation is no longer current');
     if (Date.now() >= pageDeadline) throw new Error('catalog deadline exceeded');
     const page = await io.fetchImpl(nextUrl, { headers, redirect: 'error',
@@ -892,6 +851,5 @@ export async function discoverGenericOAuthModels(
     ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
     : null;
 }
-
-
-export { parseModelsListResponse } from "@cindy/model-providers";
+return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
+}

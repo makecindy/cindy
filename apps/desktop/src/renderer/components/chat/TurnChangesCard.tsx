@@ -1,6 +1,6 @@
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Button } from '@/components/ui/button';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -28,7 +28,7 @@ import type { TurnChangeFileSummary, TurnChangeSetSummary } from '../../../share
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
-import { isHtmlFilePath } from './useOpenWithMenu';
+import { isHtmlFilePath } from './messageLinkActions';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
 
 const MAX_VISIBLE_FILES = 3;
@@ -78,7 +78,7 @@ function TurnChangeFileRow({
         <span className="min-w-0 flex-1 truncate text-13 text-[var(--text-primary)]">
           {file.path}
         </span>
-        <span className="shrink-0 whitespace-nowrap font-mono text-12 tabular-nums">
+        <span className="shrink-0 whitespace-nowrap text-12 tabular-nums">
           {file.additions > 0 && (
             <span className="text-[var(--diff-add-fg)]">+{file.additions}</span>
           )}{' '}
@@ -100,7 +100,7 @@ function TurnChangeFileRow({
   );
 }
 
-export function TurnChangesCard({
+export const TurnChangesCard = memo(function TurnChangesCard({
   renderItemKey,
   sessionId,
   changeSet,
@@ -140,8 +140,6 @@ export function TurnChangesCard({
     setApplying(false);
   }, [changeSet.id]);
 
-  // 内嵌在 RSB(协同 worker 面板)里时把 review tab 开到宿主(lead)的可见桶;
-  // 主实例 hostSessionId 为 null,openTurnReview 落到本会话桶,行为不变。
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
     void openTurnReview(sessionId, [changeSet.id], {
@@ -182,8 +180,6 @@ export function TurnChangesCard({
       notifyApplied();
     } catch (error) {
       if (!current()) return;
-      // A lost response does not prove the host failed to write. Reconcile once;
-      // never replay the mutation. Reconnect also refreshes the cards.
       if (deviceId) {
         try {
           const summaries = await turnChangeReadApiFor(deviceId).listTurnChangeSets(sessionId);
@@ -197,7 +193,7 @@ export function TurnChangesCard({
               return;
             }
           }
-        } catch { /* Reconnect refresh in useTurnChangeSets remains authoritative. */ }
+        } catch { }
       }
       if (!current()) return;
       const code = extractIpcError(error)?.code;
@@ -229,9 +225,7 @@ export function TurnChangesCard({
               : t('chat.turnChanges.partialTitle')}
           </div>
           {files.length > 0 && (
-            // 零文件卡的语义是「发生了变更但没录下内容」,+0 −0 会被误读成
-            // 「没有变化」,所以增删统计只在录到文件时显示。
-            <div className="mt-0.5 font-mono text-12 tabular-nums">
+            <div className="mt-0.5 text-12 tabular-nums">
               <span className="text-[var(--diff-add-fg)]">+{changeSet.additions}</span>{' '}
               <span className="text-[var(--diff-del-fg)]">-{changeSet.deletions}</span>
             </div>
@@ -272,7 +266,9 @@ export function TurnChangesCard({
               onClick={() => void applyTurnChange()}
             >
               {applying ? (
-                <LoaderCircle size={15} className="animate-spin" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <LoaderCircle size={15} />
+                </span>
               ) : workspaceState === 'undone' ? (
                 <Redo2 size={15} />
               ) : (
@@ -282,8 +278,6 @@ export function TurnChangesCard({
             </Button>
           )}
           {files.length > 0 && (
-            // 零文件卡没有可展示的 diff,审查面板必然为空;这类卡只承担
-            // 「有变更但未记录」的警示职责,不提供死路入口。
             <Button variant="secondary" size="md" compact type="button" onClick={() => openReview()}>
               {t('chat.turnChanges.review')}
             </Button>
@@ -344,4 +338,4 @@ export function TurnChangesCard({
       )}
     </section>
   );
-}
+});

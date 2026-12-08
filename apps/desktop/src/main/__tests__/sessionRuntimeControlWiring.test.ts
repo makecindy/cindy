@@ -1,11 +1,31 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import type { Session } from '@cindy/maker-core';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { finalizeAppliedSessionModelChoice } from '../localDb/sessionModelChoice';
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../renderer/components/new-chat/effortChangeQueue';
 import { supportsSubscriptionFastPolicy, type ProviderView } from '@cindy/model-providers';
 import { withFastModePolicy } from '../../../../../packages/maker-core/src/agents/shared/fast-mode-policy';
 import { commitRuntimeAxisAfterPersistence } from '../maker-ipc/runtimeSelectionAxes';
+import { createDbClientForHandle } from '../localDb/client/createDbClientForHandle';
+import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
+import * as schema from '../localDb/schema';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../maker-ipc/agent-input-coordinator';
+import {
+  createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
+  isUnsupportedRequestOptionErrorData,
+} from '../maker-ipc/contextOverflowRollover';
+import {
+  claimContextRecoveryTerminal, deferContextRecoveryTerminal, settleContextRecoveryTerminal,
+  type ContextRecoveryTerminalPorts,
+} from '../maker-ipc/contextRecoveryTerminal';
+import { isTerminalTurnErrorEvent } from '../maker-ipc/sessionTurnActivityTracker';
+import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { throwIpcError } from '../utils/ipcValidate';
 
 const mainRoot = resolve(__dirname, '..');
 const bootstrapSource = readFileSync(resolve(mainRoot, 'bootstrap-electron.ts'), 'utf8').replace(
@@ -16,16 +36,44 @@ const registerSource = readFileSync(resolve(mainRoot, 'maker-ipc/register.ts'), 
   /\r\n?/g,
   '\n',
 );
+const hostRuntimeSelectionSource = readFileSync(
+  resolve(mainRoot, '../../../host/src/agent/runtime-selection.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimePluginTaskBindingsSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/runtimePluginTaskBindings.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimeWriterSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/sessionControlRuntimeWriter.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimeControlSettlementSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/pendingSessionRuntimeControlSettlement.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
+const pendingCredentialSwitchAssemblySource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/pendingCredentialSwitchAssembly.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 const coldPiRehydrationSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/coldPiRehydration.ts'),
   'utf8',
 );
+const coldPiRehydrationBindingSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/coldPiRehydrationBinding.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const agentSwitchDepsCoreSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/agentSwitchDepsCore.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 const coldPiRehydrationFailureSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/coldPiRehydrationFailure.ts'),
   'utf8',
 );
 const runtimeControlSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionRuntimeControl.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimeProjectionSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/sessionRuntimeProjection.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
 const deviceLinkHostSource = readFileSync(
@@ -36,7 +84,57 @@ const makerSendSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/makerSendTransaction.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
+const queuedInputOriginSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/queuedInputOrigin.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimeFallbackSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/sessionRuntimeFallback.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const autoResumeHooksSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/interruptedTurnAutoResumeHooks.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const modelSwitchGateInputSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/modelSwitchGateInput.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 
+const runtimeSelectionApplySource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/sessionRuntimeSelectionApply.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimeSelectionLandingSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/sessionRuntimeSelectionLanding.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const runtimeAxisSettingsSource = readFileSync(
+  resolve(mainRoot, 'maker-ipc/sessionRuntimeAxisSettings.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+function movedHandlerBody(factory: string, params: string): string {
+  const start = runtimeAxisSettingsSource.indexOf(`export function ${factory}(`);
+  const head = `  return async (${params}) => {\n`;
+  const open = runtimeAxisSettingsSource.indexOf(head, start) + head.length;
+  const close = runtimeAxisSettingsSource.indexOf('\n  };\n}\n', open);
+  expect(start).toBeGreaterThan(-1);
+  expect(close).toBeGreaterThan(open);
+  return runtimeAxisSettingsSource.slice(open, close);
+}
+const registerWithAxisBodiesSource = registerSource
+  .replace('    return handleSetSessionEffort(sessionId, effort, taskChoice);',
+    movedHandlerBody('createSetSessionEffort', 'sessionId: unknown, effort: unknown, taskChoice = false'))
+  .replace('      return handleSetSessionFastMode(sessionId, requestedSpeed);',
+    movedHandlerBody('createSetSessionFastMode', 'sessionId: unknown, requestedSpeed: unknown'))
+  .replace('      return handleSetSessionThinkingEnabled(sessionId, enabled);',
+    movedHandlerBody('createSetSessionThinkingEnabled', 'sessionId: unknown, enabled: unknown'));
+const registerWithRuntimeSelectionSource = `${registerSource}\n${runtimeSelectionApplySource}\n${runtimeSelectionLandingSource}`;
+function setModelSource(): string {
+  return handlerBody(runtimeSelectionApplySource, 'const handleSetModel = async (', '  return handleSetModel;')
+    + handlerBody(registerSource, 'const handleSetModel = createHandleSetModel(', 'const recoverRemoteRuntimeAxisPersistence')
+    + handlerBody(runtimeSelectionLandingSource, 'export function createRecoverRenamedSessionModelOnSend(', '\n}\n');
+}
 function handlerBody(source: string, channel: string, nextChannel: string): string {
   const start = source.indexOf(channel);
   const end = source.indexOf(nextChannel, start + channel.length);
@@ -45,14 +143,8 @@ function handlerBody(source: string, channel: string, nextChannel: string): stri
   return source.slice(start, end);
 }
 
-// Run the production axis closures without importing the Electron bootstrap.
-// Guard tier: verifies the lifecycle/persistence contract shared by Desktop and
-// Device Link. The previous tests only checked that terminal guards existed;
-// an archived row plus a remote effort/Fast write is the minimal regression.
 const axisHandlers = new Map<string, string>();
 const registerAst = ts.createSourceFile('register.ts', registerSource, ts.ScriptTarget.Latest, true);
-// Compile only the production predicate; importing its runtime module here
-// would load the entire harness dependency chain into this fast guard suite.
 const switchAst = ts.createSourceFile('sessionAgentSwitchHandler.ts', readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionAgentSwitchHandler.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const userIntentPredicate = switchAst.statements.find((node): node is ts.FunctionDeclaration =>
@@ -61,19 +153,160 @@ const isUserPendingAgentSwitchIntent = new Function(ts.transpileModule(
   `return (intent) => ${userIntentPredicate.body!.getText(switchAst)};`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText)();
-function collectAxisHandlers(node: ts.Node): void {
+function collectAxisHandlers(node: ts.Node, ast: ts.SourceFile = registerAst): void {
   if (ts.isVariableDeclaration(node) && node.initializer &&
-      ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis'].includes(node.name.getText(registerAst))) {
-    axisHandlers.set(node.name.getText(registerAst), ts.transpileModule(
-      `return ${node.initializer.getText(registerAst)};`,
+      ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis',
+        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode', 'updateRouteEffort',
+        'settleAppliedModelChoice'].includes(node.name.getText(ast))) {
+    axisHandlers.set(node.name.getText(ast), ts.transpileModule(
+      `return ${node.initializer.getText(ast)};`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText);
   }
-  ts.forEachChild(node, collectAxisHandlers);
+  ts.forEachChild(node, child => collectAxisHandlers(child, ast));
 }
 collectAxisHandlers(registerAst);
-// Cross-file persistence contract: the real Renderer adapter must leave the
-// decision to Main even before its pending-intent projection reaches this UI.
+const runtimeAxisSettingsAst = ts.createSourceFile('sessionRuntimeAxisSettings.ts', runtimeAxisSettingsSource, ts.ScriptTarget.Latest, true);
+collectAxisHandlers(runtimeAxisSettingsAst, runtimeAxisSettingsAst);
+
+it.each([
+  { state: 'pending', handled: true, writes: true },
+  { state: 'settled', handled: true, writes: true },
+  { state: 'receipt', handled: true, writes: true },
+  { state: 'legacy-receipt', handled: true, writes: true },
+  { state: 'receipt-default', handled: true, writes: false },
+  { state: 'receipt-superseded', handled: false, writes: false },
+  { state: 'receipt-clear-race', handled: false, writes: false },
+  { state: 'receipt-credential', handled: false, writes: false },
+  { state: 'receipt-scheduled', handled: false, writes: false },
+  { state: 'receipt-mismatch', handled: false, writes: false },
+  { state: 'receipt-removed', handled: false, writes: false },
+  { state: 'receipt-deleted', handled: false, writes: false },
+  { state: 'default', handled: true, writes: false },
+  { state: 'manual', handled: false, writes: false },
+  { state: 'detached', handled: false, writes: false },
+  { state: 'mismatch', handled: false, writes: false },
+  { state: 'removed', handled: false, writes: false },
+  { state: 'scheduled', handled: false, writes: false },
+] as const)('routes an effort reset in the $state state without changing speed or location', async ({ state, handled, writes }) => {
+  const selection = { type: 'route', id: 'chosen-route' };
+  const axes = { location: { agentDeviceId: 'agent-device' }, fastMode: 'ultrafast' };
+  const binding = { selection, pickedKey: 'chosen-model', taskEffort: state !== 'default', taskEffortLevel: 'high' };
+  const receipt = {
+    selection: state === 'receipt-removed' ? { ...selection, id: 'removed-route' } : selection,
+    pickedKey: state === 'receipt-mismatch' ? 'older-model' : binding.pickedKey,
+    ...(state === 'legacy-receipt' ? {} : { options: { taskEffort: state !== 'receipt-default', taskEffortLevel: 'high' } }) };
+  const choice = state === 'pending' ? { kind: 'route', selection, options: { ...axes, effort: 'high', taskEffort: true } }
+    : state.includes('receipt') ? { kind: 'applied', binding: receipt }
+    : state === 'manual' ? { kind: 'manual' }
+    : state === 'detached' ? { kind: 'applied', binding: null }
+    : null;
+  const row = {
+    status: state === 'receipt-deleted' ? 'deleted' : 'active',
+    pendingModelChoice: state === 'receipt-superseded' ? 'newer-revision' : choice ? 'revision' : null,
+    agentDeviceId: axes.location.agentDeviceId, fastMode: axes.fastMode,
+    scheduledModelBaseline: state.endsWith('scheduled') ? 'baseline' : null,
+  };
+  const store = { read: vi.fn(async () => choice && { choice, raw: 'revision' }), write: vi.fn(async () => {}),
+    clear: vi.fn(async () => state !== 'receipt-clear-race') };
+  const assertCurrent = vi.fn();
+  let liveBinding: typeof binding | null = binding;
+  const persistBinding = vi.fn((_id: string, applied: typeof receipt | null) => {
+    liveBinding = applied ? { ...binding, taskEffort: applied.options?.taskEffort ?? binding.taskEffort } : null;
+  });
+  const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
+  const ports = {
+    pendingCredentialSwitchHolder: { has: () => state === 'receipt-credential' },
+    readSettledRouteEffortTarget: async () => row,
+    peekModelGroupSessionBinding: () => liveBinding,
+    targetMatchesPickedKey: (key: string) => key === binding.pickedKey && state !== 'mismatch',
+    findModelGroupRoute: (_config: unknown, target: typeof selection) =>
+      state === 'removed' || target.id === 'removed-route' ? undefined : {},
+    readModelGroupsConfigForSelected: () => ({}), modelChoiceStore: store, throwIpcError,
+  };
+  const settle = new Function('modelChoiceStore', 'persistAppliedModelGroupBinding', 'finalizeAppliedSessionModelChoice',
+    'captureSessionRuntimeControlOwnerEpoch', 'sessionRuntimeControlOwnerEpochMatches',
+    axisHandlers.get('settleAppliedModelChoice')!)(store, persistBinding, finalizeAppliedSessionModelChoice, () => 1, () => true);
+  const updateEffort = new Function('updateDeferredRouteAxes', 'settleAppliedModelChoice', ...Object.keys(ports),
+    axisHandlers.get('updateRouteEffort')!)(updateAxes, settle, ...Object.values(ports));
+  if (state === 'receipt-default') {
+    await expect(updateEffort('session', 'xhigh', assertCurrent)).resolves.toBe(false);
+    expect(store.clear).toHaveBeenCalledExactlyOnceWith('session', 'revision');
+    expect(liveBinding?.taskEffort).toBe(false);
+    liveBinding = { ...binding, taskEffort: true, taskEffortLevel: 'xhigh' };
+    store.read.mockResolvedValue(null);
+    row.pendingModelChoice = null;
+    await expect(updateEffort('session', '', assertCurrent)).resolves.toBe(true);
+    expect(store.write).toHaveBeenCalledExactlyOnceWith('session', { kind: 'route', selection, options: axes }, null);
+    expect(persistBinding).toHaveBeenCalledOnce();
+    return;
+  }
+  if (state === 'receipt-superseded' || state === 'receipt-clear-race') {
+    await expect(updateEffort('session', 'xhigh', assertCurrent)).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+    if (state === 'receipt-superseded') {
+      await expect(updateEffort('session', '', assertCurrent)).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+      expect(persistBinding).not.toHaveBeenCalled();
+      expect(store.clear).not.toHaveBeenCalled();
+    }
+    expect(store.write).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(updateEffort('session', '', assertCurrent)).resolves.toBe(handled);
+  if (writes) {
+    expect(assertCurrent).toHaveBeenCalledBefore(store.write);
+    expect(store.write).toHaveBeenCalledExactlyOnceWith('session', { kind: 'route', selection, options: axes }, state === 'pending' ? 'revision' : null);
+  } else {
+    expect(store.write).not.toHaveBeenCalled();
+  }
+  if (state === 'receipt' || state === 'legacy-receipt') {
+    expect(persistBinding).toHaveBeenCalledWith('session', receipt);
+    expect(persistBinding).toHaveBeenCalledBefore(store.clear);
+    expect(store.clear).toHaveBeenCalledBefore(store.write);
+  } else {
+    if (!handled) await expect(updateEffort('session', 'xhigh', assertCurrent)).resolves.toBe(false);
+    expect(persistBinding).not.toHaveBeenCalled();
+    expect(store.clear).not.toHaveBeenCalled();
+    if (!handled) expect(store.write).not.toHaveBeenCalled();
+  }
+});
+
+it.each([
+  { requested: 'ultrafast', supported: 'ultrafast', allowed: true, expected: 'ultrafast' },
+  { requested: 'ultrafast', supported: undefined, allowed: true, expected: undefined },
+  { requested: 'ultrafast', supported: 'ultrafast', allowed: false, expected: false },
+  { requested: true, supported: true, allowed: true, expected: true },
+  { requested: true, supported: undefined, allowed: true, expected: false },
+  { requested: false, supported: undefined, allowed: true, expected: false },
+] as const)('validates $requested against the deferred route before saving $expected', async ({ requested, supported, allowed, expected }) => {
+  const selection = { type: 'route', id: 'next-route' };
+  const options = { effort: 'high', taskEffort: true, fastMode: true, location: { agentDeviceId: null } };
+  const choice = { kind: 'route', selection, options };
+  const target = { providerId: 'next-source', fastMode: supported };
+  const store = { read: vi.fn(async () => ({ choice, raw: 'revision' })), write: vi.fn(async () => {}) };
+  const resolveRoute = vi.fn(async () => ({ outcome: 'routed', route: target }));
+  const isFastAllowed = vi.fn(() => allowed);
+  const assertCurrent = vi.fn();
+  const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
+  const updateFast = new Function('updateDeferredRouteAxes', 'desktopModelGroupRuntime', 'throwIpcError',
+    axisHandlers.get('updateDeferredRouteFastMode')!)(updateAxes, { resolver: { resolve: resolveRoute } },
+    (code: string) => { throw new Error(code); });
+  const result = updateFast('session', requested, assertCurrent, isFastAllowed, 'ssh-host');
+  if (expected === undefined) {
+    await expect(result).rejects.toThrow('PRECONDITION_FAILED');
+    expect(store.write).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toBe(true);
+    expect(assertCurrent).toHaveBeenCalledBefore(store.write);
+    expect(store.write).toHaveBeenCalledWith('session', { ...choice, options: { ...options, fastMode: expected } }, 'revision');
+  }
+  if (requested) {
+    expect(resolveRoute).toHaveBeenCalledWith({ selection, dryRun: true, cachedQuota: true, passiveQuota: true,
+      sshHostId: 'ssh-host', location: options.location, context: { effort: 'high', taskEffort: true, fastMode: requested } });
+    expect(isFastAllowed).toHaveBeenCalledWith(target);
+  } else {
+    expect(resolveRoute).not.toHaveBeenCalled();
+  }
+});
 const rendererStoreAst = ts.createSourceFile('store.ts', readFileSync(
   resolve(mainRoot, '../renderer/lib/makerChatStore.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const rendererInputAst = ts.createSourceFile('ChatInput.tsx', readFileSync(
@@ -92,7 +325,7 @@ describe.each([
   ['applyEffort', 'persistEffort', 'effort', 'high'],
   ['applyFastMode', 'persistFastMode', 'fastMode', true],
 ] as const)('archived settings: %s', (handler, persistName, field, value) => {
-  function setup(status: 'archived' | 'deleted', remote = true) {
+  function setup(status: 'archived' | 'deleted', remote = true, deferredRoute = false, effort = 'high', taskChoice = deferredRoute) {
     const row = { status, effort: 'low', fastMode: false } as Record<string, unknown>;
     const pending = new Map();
     const persist = vi.fn(async () => { row[field] = value; });
@@ -100,13 +333,15 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
-      sessionId: 'archived-task', effort: 'high', enabled: true,
+      sessionId: 'archived-task', effort, enabled: true, taskChoice,
+      updateRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
+      updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
       readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
       getSessionProvider: () => 'next-provider',
+      getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
-      // These archived fixtures have no saved automation model scope.
       updateSavedScheduledAxis: vi.fn(async () => false),
       updateScheduledPreference: vi.fn(async () => {}),
       assertOwnerCurrent: vi.fn(), assertSharedTaskCurrent: { admit: vi.fn() },
@@ -127,7 +362,9 @@ describe.each([
     const stagePendingUserRuntimeAxis = new Function(...Object.keys(bindings), axisHandlers.get('stagePendingUserRuntimeAxis')!)(...Object.values(bindings));
     const runBindings = { ...bindings, [persistName]: persistAxis, stagePendingUserRuntimeAxis };
     const run = new Function(...Object.keys(runBindings), axisHandlers.get(handler)!)(...Object.values(runBindings));
-    return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged };
+    return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged,
+      updateRouteEffort: bindings.updateRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort,
+      updateDeferredRouteFastMode: bindings.updateDeferredRouteFastMode };
   }
 
   it('acknowledges the saved axis while the task stays archived and the runtime stays untouched', async () => {
@@ -135,6 +372,33 @@ describe.each([
     await expect(h.run()).resolves.toBe(h.response);
     expect(h.row).toMatchObject({ status: 'archived', [field]: value });
     expect(h.persist).toHaveBeenCalledOnce();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyEffort')('leaves the old binding and model unchanged when the deferred route takes the user effort', async () => {
+    const h = setup('archived', true, true);
+    await expect(h.run()).resolves.toBe(h.response);
+    expect(h.updateRouteEffort).toHaveBeenCalledWith('archived-task', 'high', expect.any(Function));
+    expect(h.rememberTaskEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyEffort').each([false, true])('does not forward a route reset to a manual model choice (pending=%s)', async (pending) => {
+    const h = setup('archived', true, false, '', true);
+    if (pending) h.pending.set('archived-task', { targetAgentKind: 'codex', model: 'next-model', providerId: 'next-provider' });
+    await expect(h.run()).rejects.toThrow('PRECONDITION_FAILED');
+    expect(h.changed).not.toHaveBeenCalled();
+    expect(h.updateRouteEffort).toHaveBeenCalledTimes(pending ? 0 : 1);
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyFastMode')('leaves the running model unchanged when the deferred route takes the requested speed', async () => {
+    const h = setup('archived', true, true);
+    await expect(h.run()).resolves.toBe(h.response);
+    expect(h.updateDeferredRouteFastMode).toHaveBeenCalledWith('archived-task', true, expect.any(Function), expect.any(Function), undefined);
+    expect(h.persist).not.toHaveBeenCalled();
     expect(h.getSession).not.toHaveBeenCalled();
   });
 
@@ -147,7 +411,10 @@ describe.each([
     };
     h.pending.set('archived-task', intent);
     await h.run();
-    expect(h.pending.get('archived-task')).toEqual({ ...intent, [field]: value });
+    expect(h.pending.get('archived-task')).toEqual({
+      ...intent, [field]: value,
+      ...(kind === 'same-agent' ? { credentialSelectionAxes: { effort: true, fastMode: true } } : {}),
+    });
     if (kind !== 'same-agent') expect(h.changed).toHaveBeenCalledWith('archived-task',
       expect.objectContaining({ model: 'next-model', [field]: value }));
     expect(h.row).toMatchObject({ status: 'archived', effort: 'low', fastMode: false });
@@ -189,7 +456,7 @@ describe.each([
     const bindings = { sessionService: { update: h.persist }, window: { electronAPI: { maker: {
       setEffort: h.run, setFastMode: h.run,
     } } }, log: { warn: vi.fn() }, getStickySessionDeviceId: () => undefined, setState: vi.fn(),
-      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn() };
+      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn(), isPendingManagedRoute: false };
     if (field === 'fastMode') await compile(fastSetter.getText(rendererStoreAst), bindings)('archived-task', true);
     else {
       const coordinator = createEffortChangeCoordinator();
@@ -199,7 +466,7 @@ describe.each([
     if (hasIntent) {
       expect(h.pending.get('archived-task')).toMatchObject({ [field]: value });
       expect(h.persist).not.toHaveBeenCalled();
-      h.pending.clear(); // restart before send loses only the volatile selection
+      h.pending.clear();
       expect(h.row).toEqual({ status: 'archived', effort: 'low', fastMode: false });
     } else {
       expect(h.persist).toHaveBeenCalledOnce();
@@ -209,10 +476,6 @@ describe.each([
   });
 });
 
-// Review R11: run the production IPC closure with the real runtime policy
-// wrapper. Policy-only tests cannot catch an IPC branch that bypasses it.
-// Guard tier shares this file's compiled Electron closure fixture; the minimal
-// sequence is deny -> allow -> explicit enable on an active Claude task.
 describe('active Claude subscription Fast setting', () => {
   it.each([
     { id: 'anthropic', auth: { method: 'oauth', native: 'claude' } },
@@ -247,7 +510,8 @@ describe('active Claude subscription Fast setting', () => {
       resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => ({ ...patch }),
       recordUserSessionRuntimeAxisMutation: vi.fn(), setSessionFastMode: vi.fn(),
       maker: { getSession: () => ({ agentKind: 'claude-code', setFastMode: handle.setFastMode, getFastMode: handle.getFastMode }) },
-      persistFastMode, commitRuntimeAxisAfterPersistence, pendingCredentialSwitchHolder: null,
+      updateDeferredRouteFastMode: async () => false,
+      persistFastMode, commitRuntimeAxisAfterPersistence, getPendingCredentialSwitchHolder: () => null,
       remoteResponse: undefined, log: { debug: vi.fn() },
     };
     const run = new Function(...Object.keys(bindings), axisHandlers.get('applyFastMode')!)(...Object.values(bindings));
@@ -257,7 +521,7 @@ describe('active Claude subscription Fast setting', () => {
       expect(handle.getFastMode!()).toBe(false);
       allowed = true;
       await enforce();
-      expect(handle.getFastMode!()).toBe(false); // relaxation alone must never enable
+      expect(handle.getFastMode!()).toBe(false);
       onFastModeChanged.mockClear();
       await run();
       expect(persistFastMode).toHaveBeenCalledOnce();
@@ -279,7 +543,7 @@ describe('session runtime control wiring', () => {
     const body = handlerBody(
       bootstrapSource,
       "mainWindow.once('ready-to-show'",
-      'void runComputerUseSmokeIfRequested();',
+      'void runComputerUseSmokeIfRequested(',
     );
     const shown = body.indexOf('showMainWindowAndRestoreFullscreen(');
     const badge = body.indexOf('refreshWindowsAppBadge();');
@@ -297,8 +561,8 @@ describe('session runtime control wiring', () => {
       'ipcMain.handle(MAKER_INVOKE.GET_NEW_MAKER_DEFAULTS',
     );
     expect(capabilities).toContain('supportsModelWindowSwitchGuard: true');
-    // Controllers only offer moving a controlled Orca Lead / local Worker's Agent when this is declared.
     expect(capabilities).toContain('supportsOrcaAgentRelocation: true');
+    expect(capabilities).toContain('supportsOrcaRemoteWorkerAgentRelocation: true');
   });
 
   it('authenticates Desktop package-command entry points before minting Main context', () => {
@@ -313,11 +577,8 @@ describe('session runtime control wiring', () => {
     expect(registerSource).toContain('persisted?.autoResume === true');
     expect(registerSource).toContain('persisted?.origin !== undefined');
 
-    const steerDispatch = handlerBody(
-      registerSource,
-      'const steerToAgentAccepted = async (',
-      'registerMakerSessionSendHandler(',
-    );
+    const steerDispatch = readFileSync(resolve(mainRoot, 'maker-ipc/makerSteerTransaction.ts'), 'utf8');
+    expect(registerSource).toContain('const steerToAgentAccepted = createMakerSteerTransaction(');
     expect(steerDispatch).toContain('[MAIN_OWNED_SEND_CONTEXT]: so[MAIN_OWNED_SEND_CONTEXT]');
     expect(registerSource).toContain('trustedDesktopSteerText.run(queued.text, runSteer)');
     expect(registerSource).toContain(
@@ -332,13 +593,14 @@ describe('session runtime control wiring', () => {
       expect(body).toContain('if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);');
       expect(body).toContain('stampTrustedDesktopQueuedOrigin(');
     }
-    expect(makerSendSource).toContain('clientId: explicitUserItem.clientId');
-    expect(makerSendSource).toContain('persistedContent: explicitUserItem.persistedContent');
-    expect(makerSendSource).toContain(
+    expect(queuedInputOriginSource).toContain('clientId: explicitUserItem.clientId');
+    expect(queuedInputOriginSource).toContain('persistedContent: explicitUserItem.persistedContent');
+    expect(queuedInputOriginSource).toContain(
       'if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem',
     );
     expect(makerSendSource).toContain('TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT');
-    expect(registerSource).toContain(
+    expect(registerSource).toContain('broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,');
+    expect(runtimePluginTaskBindingsSource).toContain(
       'onUserMessageRewritten: (sessionId, item, info) => (revokeTrustedDesktopQueueOrigin(item)',
     );
     const updateText = handlerBody(
@@ -443,39 +705,45 @@ describe('session runtime control wiring', () => {
     const body = handlerBody(
       bootstrapSource,
       'setAppSessionCommitBoundaryHook(() => {',
-      '// ── Custom protocol registration',
+      'protocol.registerSchemesAsPrivileged([',
     );
     expect(body).toContain('sidebarTabWindowsController.destroyAllWindows();');
     expect(body.indexOf('clearAllSessionAttention();')).toBeGreaterThan(-1);
     expect(body.indexOf('clearAllSessionAttention();')).toBeLessThan(
       body.indexOf('authManager.setStableOwnerPostCommitTask('),
     );
-    expect(body).toContain('clearAllSessionProviders();');
-    expect(body).toContain('clearAllSessionRuntimeAxes();');
-    expect(body.indexOf('clearAllSessionProviders();')).toBeLessThan(
-      body.indexOf('clearAllSessionRuntimeControlStates();'),
-    );
-    expect(body.indexOf('clearAllSessionRuntimeAxes();')).toBeLessThan(
-      body.indexOf('clearAllSessionRuntimeControlStates();'),
-    );
-    expect(body.indexOf('clearAllSessionRuntimeControlStates();')).toBeLessThan(
+    expect(body).toContain('clearOwnerScopedSessionRuntimeSelection();');
+    expect(body.indexOf('clearOwnerScopedSessionRuntimeSelection();')).toBeLessThan(
       body.indexOf('authManager.setStableOwnerPostCommitTask('),
     );
-    expect(registerSource).toContain('effort: resolveRetainedRuntimeEffort({');
-    expect(registerSource).toContain('targetModelHasFixedEffort,');
-    expect(registerSource).toContain(
+    const sharedClear = handlerBody(
+      readFileSync(resolve(mainRoot, 'maker-ipc/sessionRuntimeControl.ts'), 'utf8').replace(/\r\n/g, '\n'),
+      'export function clearOwnerScopedSessionRuntimeSelection(): void {',
+      '\n}\n',
+    );
+    expect(sharedClear).toContain('clearAllSessionProviders();');
+    expect(sharedClear).toContain('clearAllSessionRuntimeAxes();');
+    expect(sharedClear.indexOf('clearAllSessionProviders();')).toBeLessThan(
+      sharedClear.indexOf('clearAllSessionRuntimeControlStates();'),
+    );
+    expect(sharedClear.indexOf('clearAllSessionRuntimeAxes();')).toBeLessThan(
+      sharedClear.indexOf('clearAllSessionRuntimeControlStates();'),
+    );
+    expect(registerWithRuntimeSelectionSource).toContain('effort: resolveRetainedRuntimeEffort({');
+    expect(registerWithRuntimeSelectionSource).toContain('targetModelHasFixedEffort,');
+    expect(registerWithRuntimeSelectionSource).toContain(
       'fastMode: retainedSession.getFastMode() ?? previousRuntime.fastMode',
     );
   });
 
   it('serializes user effort and Fast mutations with model route changes', () => {
     const effort = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'ipcMain.handle(MAKER_INVOKE.SET_EFFORT',
       'MAKER_INVOKE.SET_PERMISSION_MODE',
     );
     const fast = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'MAKER_INVOKE.SET_FAST_MODE',
       'MAKER_INVOKE.SET_THINKING_ENABLED',
     );
@@ -506,7 +774,7 @@ describe('session runtime control wiring', () => {
     const writableDirs = handlerBody(
       registerSource,
       'MAKER_INVOKE.SET_WRITABLE_DIRS',
-      '// ── Memory 控制',
+      'MAKER_INVOKE.MEMORY_GET',
     );
 
     expect(grantUpdate).toContain('withSendToSessionLock(sessionId');
@@ -552,6 +820,8 @@ describe('session runtime control wiring', () => {
     expect(syncLibrary).toContain(
       '!remote && grantRoot && sessionId === focused ? grantRoot : null',
     );
+    expect(syncLibrary).toContain('queueLibraryReadonlyExtraDirSync(grantRoot, focused)');
+    expect(syncLibrary.slice(syncLibrary.indexOf('const run = async'))).not.toContain('getFocusedGhostSessionId()');
     expect(syncLibrary).toContain("return 'superseded'");
     expect(syncLibrary).not.toContain("throw new Error('library extraDirs sync superseded')");
     expect(syncLibrary).toContain(
@@ -583,8 +853,6 @@ describe('session runtime control wiring', () => {
       'export function applyDirectoryGrants(',
       'export async function applyLibraryReadonlyExtraDir(',
     );
-    // Execute the actual injected callback: writable rollback must always stop
-    // immediately, while only a running remote read-only grant can wait.
     const terminateExpression = grantUpdate.match(/terminate:\s*(\(\) => \([\s\S]*?\)),\n\s*\}\);/)?.[1];
     expect(terminateExpression).toBeDefined();
     const sessionId = 'directory-rollback';
@@ -602,11 +870,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('guards local user model changes before parsing input while preserving trusted internal paths', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const ingress = setModel.indexOf('registerSessionSetModelHandler(makerSessionRegistry, {');
     expect(ingress).toBeGreaterThan(-1);
     expect(setModel.slice(0, ingress)).not.toContain('assertTrustedAppRendererEvent(');
@@ -624,11 +888,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('passes user null effort through catalog normalization before model side effects', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const confirmation = setModel.indexOf('const confirmedContextWindow =');
     const selectionValidation = setModel.indexOf('!isSupportedRuntimeEffort(selectionEffort)');
     const axisResolution = setModel.indexOf('const axes = resolveSessionRuntimeAxes({');
@@ -643,8 +903,6 @@ describe('session runtime control wiring', () => {
     expect(setModel).not.toContain(
       "selectionEffort === null &&\n            (internalOptions.source !== 'user' ||\n              isDeviceLinkInvoke() ||\n              confirmedContextWindow !== undefined)",
     );
-    // #7449: a null wire axis must reach catalog normalization, otherwise the
-    // pending selection fails again on every queued-send retry.
     expect(setModel).not.toContain('`effort "null" is unavailable for model "${model}"`');
     expect(axisResolution).toBeGreaterThan(selectionValidation);
     expect(axisResolution).toBeLessThan(prepare);
@@ -655,17 +913,10 @@ describe('session runtime control wiring', () => {
   });
 
   it('validates atomic user axes against the selected catalog model before side effects', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const axisValidation = setModel.indexOf('if (atomicSelection) {');
     expect(axisValidation).toBeGreaterThan(-1);
     expect(setModel).not.toContain("if (internalOptions.source !== 'user' && atomicSelection)");
-    // 用户 picker 选择按显式能力校验; 配置跟随(configStaged)带的是任务已有的
-    // 档位/Fast(Fast 根本不在渠道默认里), 不是用户对目标模型的显式选择 ——
-    // 目标模型不支持时轴收敛而不是拒(PR #5155 review P2)。
     expect(setModel).toContain(
       'effortExplicit:\n            (internalOptions.source === \'user\' && internalOptions.configStaged !== true) ||\n            internalOptions.effortExplicit === true',
     );
@@ -674,18 +925,18 @@ describe('session runtime control wiring', () => {
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
     const persistRoute = handlerBody(
-      registerSource,
+      pendingCredentialSwitchAssemblySource,
       'persistRoute: async (sessionId, route) => {',
       'logger: log,',
     );
     const resolveAxes = persistRoute.indexOf('const axes = resolveSessionRuntimeAxes({');
     const persist = persistRoute.indexOf(
-      'await pendingDb.drizzle.update(sessions).set(patch)',
+      'const result = ports.settlementPermit ? update.run() : await update.run();',
       resolveAxes,
     );
     const commitEffort = persistRoute.indexOf('setSessionEffort(sessionId, finalEffort);', persist);
@@ -695,7 +946,7 @@ describe('session runtime control wiring', () => {
     );
     const broadcast = persistRoute.indexOf('broadcastSessionPatched(sessionId, patch);', persist);
 
-    expect(persistRoute).toContain('const [desiredRow] = await pendingDb');
+    expect(persistRoute).toContain('const desiredRow = await readCredentialTaskSettings(pendingDb, sessionId);');
     expect(persistRoute).toContain('assertPendingOwner();');
     expect(persistRoute).toContain('const restoringPreviousRoute =');
     expect(persistRoute).toContain('let finalEffort = restoringPreviousRoute && route.effort');
@@ -712,17 +963,13 @@ describe('session runtime control wiring', () => {
   });
 
   it('commits device-link atomic axes before a rebuilt queue can wake', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const selectionStart = setModel.indexOf('const selectionToCommit = atomicSelection;');
     const applyAxes = setModel.indexOf('await applyRuntimeSelectionAxesWithRecovery({');
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -752,24 +999,16 @@ describe('session runtime control wiring', () => {
   });
 
   it('persists a send-time renamed model inside the shared route transaction', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
 
   it('uses current runtime window facts but still requires a verified target before rebuilding', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const verifiedWindowOnly = setModel.indexOf(
       'targetContextWindow = verifiedTargetWindow ?? undefined;',
     );
@@ -827,16 +1066,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('restores the cold-session source provider before window evaluation even when the switch names a target provider (#3996)', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
-    // 目标 provider(用户要切去的来源)与源会话 provider(窗口评估所需身份)是两个
-    // 独立事实。冷会话内存未 hydrate 时,即使请求显式携带目标 provider,也必须先从
-    // DB 恢复源 provider,否则 currentProviderId 为 null,源模型窗口按全局 modelId
-    // 反查,同名模型跨 provider 时不确定 → fail-closed 误报
-    // MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN(#3996)。
+    const setModel = setModelSource();
     expect(setModel).not.toContain(
       'if (requestedProviderId === undefined && !hasSessionProvider(sessionId)) {',
     );
@@ -844,19 +1074,18 @@ describe('session runtime control wiring', () => {
     const restore = setModel.indexOf('if (!hasSessionProvider(sessionId)) {');
     const hydrate = setModel.indexOf('hydrateSessionProvider(sessionId, persistedProviderId);');
     const current = setModel.indexOf('const currentProviderId = internalOptions.previousPiRoute');
-    const catalogCurrent = setModel.indexOf('const catalogCurrentWindow =');
+    const catalogCurrent = setModel.indexOf('const switchWindows = resolveModelSwitchWindows({');
     expect(requested).toBeGreaterThan(-1);
     expect(restore).toBeGreaterThan(requested);
     expect(hydrate).toBeGreaterThan(restore);
     expect(current).toBeGreaterThan(hydrate);
-    // 恢复出的源 provider 必须先于源窗口解析被消费;目标窗口仍由目标 provider 解析。
     expect(catalogCurrent).toBeGreaterThan(current);
-    expect(setModel).toContain(
-      'lookupVerifiedContextWindow(\n          resolveRouteWindow,\n          model,\n          targetRouteProviderId,',
+    expect(setModel).toContain('currentRuntimeModel, currentProviderId, piPreview, liveCurrentWindow,');
+    expect(modelSwitchGateInputSource).toContain('const catalogCurrentWindow =');
+    expect(modelSwitchGateInputSource).toContain(
+      'lookupVerifiedContextWindow(\n    resolveRouteWindow,\n    model,\n    targetRouteProviderId,',
     );
     expect(setModel).toContain('const targetProviderId =');
-    // 停用轴准入只依赖目标路由,源 provider 的 DB 查询失败不能跳过准入
-    // (只能放弃独占 pin 重裁决,#3996 review)。
     expect(setModel).not.toContain('? await assertModelRouteUsable(');
     const admission = setModel.indexOf('await assertModelRouteUsable(');
     const rerouteApply = setModel.indexOf('resolveExclusiveSetModelReroute(');
@@ -865,11 +1094,13 @@ describe('session runtime control wiring', () => {
   });
 
   it('projects rebuilt zero usage and the verified window after the runtime is closed', () => {
-    const commitRebuild = handlerBody(
-      registerSource,
-      'commitRebuild: async (sessionId, handoff, meta, signal) => {',
-      'setPendingHandoff: (sessionId, handoff, expectedGeneration)',
-    );
+    const coreSource = readFileSync(resolve(mainRoot, 'maker-ipc/contextRecoveryAssembly.ts'), 'utf8').replace(/\r\n?/g, '\n');
+    const coreAst = ts.createSourceFile('contextRecoveryAssembly.ts', coreSource, ts.ScriptTarget.Latest, true);
+    const core = coreAst.statements.find((node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === 'commitContextRecoveryWithPorts');
+    if (!core) throw new Error('Shared context rebuild coordination is missing');
+    const commitRebuild = core.body!.getText(coreAst).replace(/\bports\./g, '');
+    expect(registerSource).toContain('commitContextRecoveryWithPorts({');
     const query = commitRebuild.indexOf('contextWindow: sessions.contextWindow,');
     const commit = commitRebuild.indexOf('commitContextRebuild(sessionId, handoff, meta)');
     const cancellation = commitRebuild.indexOf('signal?.throwIfAborted();');
@@ -888,36 +1119,32 @@ describe('session runtime control wiring', () => {
     expect(commitRebuild).toContain("log.warn('context rebuild card creation failed after commit'");
     expect(commitRebuild).toContain('try {\n        await createDbMessage(\n          sessionId,');
 
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
-    expect(setModel).toContain("typeof runtimeStatus.contextTokens === 'number'");
-    expect(setModel).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const setModel = setModelSource();
+    expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
+    expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
+    expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const projectFinalWindow = setModel.indexOf(
-      '// commitRebuild first projects zero usage against the still-authoritative',
+      'if (modelWindowRebuilt && targetContextWindow) {',
+      persistFinalRoute,
     );
     expect(persistFinalRoute).toBeGreaterThan(-1);
     expect(projectFinalWindow).toBeGreaterThan(persistFinalRoute);
-    expect(setModel.slice(projectFinalWindow)).toContain('contextTokens: 0,');
-    expect(setModel.slice(projectFinalWindow)).toContain('contextWindow: targetContextWindow,');
+    const projectFinalWindowBlock = setModel.slice(
+      projectFinalWindow,
+      setModel.indexOf('\n          }', projectFinalWindow),
+    );
+    expect(projectFinalWindowBlock).toContain('broadcastSessionPatched(');
+    expect(projectFinalWindowBlock).toContain('contextTokens: 0,');
+    expect(projectFinalWindowBlock).toContain('contextWindow: targetContextWindow,');
+    expect(projectFinalWindowBlock).toContain('routeProjectionOwnerScope,');
     expect(setModel).toContain(
       'const routeProjectionOwnerScope = captureDataOwnerBroadcastScope();',
     );
   });
 
   it('omits effort from the DB patch for fixed-effort models (sessions.effort NOT NULL)', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
-    // 固定 effort 模型(efforts.length === 0)的运行时语义是 effort: null,但
-    // sessions.effort 列是 NOT NULL——把 null 写进 DB patch 会让整个模型切换被
-    // NOT NULL 约束炸掉(issue #3691)。持久化 patch 必须省略该字段,内存 store
-    // 照常清 null,重启后按目标模型能力重新归一化。
+    const setModel = setModelSource();
     const atomicPatch = setModel.indexOf(
       'if (atomicSelection) {',
       setModel.indexOf('const patch: Record<string, unknown>'),
@@ -931,9 +1158,6 @@ describe('session runtime control wiring', () => {
   });
 
   it('normalizes hydrated effort to the current model capability on restart', () => {
-    // 重启后 DB 行里的 effort 是历史值;bootstrapSession hydrate 必须按当前模型
-    // 能力归一化(固定 effort → null,可调 → 兼容档),否则旧值会作为
-    // reasoningEffort 打给不支持的模型被 provider 拒绝(Greptile P1)。
     expect(registerSource).toContain(
       'resolveCompatibleSessionRuntimeEffort(hydrateModel, efRow?.effort ?? null)',
     );
@@ -941,12 +1165,12 @@ describe('session runtime control wiring', () => {
 
   it('commits user effort and Fast state only after the live runtime call succeeds', () => {
     const effort = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'ipcMain.handle(MAKER_INVOKE.SET_EFFORT',
       'MAKER_INVOKE.SET_PERMISSION_MODE',
     );
     const fast = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'MAKER_INVOKE.SET_FAST_MODE',
       'MAKER_INVOKE.SET_THINKING_ENABLED',
     );
@@ -971,9 +1195,9 @@ describe('session runtime control wiring', () => {
 
   it('cancels and publishes a deferred runtime mutation after settlement fails', () => {
     const settlement = handlerBody(
-      registerSource,
+      runtimeControlSettlementSource,
       'const settlePendingSessionRuntimeControl =',
-      'settlePendingSessionRuntimeControlHolder = settlePendingSessionRuntimeControl;',
+      'return settlePendingSessionRuntimeControl;',
     );
     const catchBlock = settlement.slice(settlement.indexOf('} catch (error) {'));
 
@@ -995,12 +1219,12 @@ describe('session runtime control wiring', () => {
 
   it('drops in-flight effort and Fast mutations after an owner boundary', () => {
     const effort = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'ipcMain.handle(MAKER_INVOKE.SET_EFFORT',
       'MAKER_INVOKE.SET_PERMISSION_MODE',
     );
     const fast = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'MAKER_INVOKE.SET_FAST_MODE',
       'MAKER_INVOKE.SET_THINKING_ENABLED',
     );
@@ -1013,20 +1237,13 @@ describe('session runtime control wiring', () => {
         body.indexOf('return await apply'),
       );
     }
-    expect(registerSource).toContain(
+    expect(`${registerSource}\n${runtimeAxisSettingsSource}`).toContain(
       'if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) return;',
     );
   });
 
-  // Guard tier: archive/delete and settings share the route lock. A picker may
-  // stage an archived task, but automatic changes and send-time application must
-  // still stop before recreating runtime state. The old guard rejected all three.
   it('allows only user picker staging on archived tasks inside the shared route lock', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const terminalGuard = setModel.indexOf("runtimeStatus.status !== 'active'");
     expect(terminalGuard).toBeGreaterThan(setModel.indexOf('const applyLocked = async () => {'));
     expect(terminalGuard).toBeLessThan(setModel.indexOf('acceptSessionRuntimeMutation({'));
@@ -1043,17 +1260,17 @@ describe('session runtime control wiring', () => {
   });
 
   it('stages user routes before every runtime mutation and prevents remote persistence of the source route', () => {
-    const body = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
-    const stage = body.indexOf('agentSwitchPending.set(sessionId, intent)');
+    const body = setModelSource();
+    const stage = body.search(/agentSwitchPending\.set\(sessionId, intent, \{\s*beforeMutation: internalOptions\.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,?\s*\}\)/);
     expect(stage).toBeGreaterThan(body.indexOf('assertModelRouteUsable('));
     expect(stage).toBeGreaterThan(body.indexOf('resolveSessionRuntimeAxes('));
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
     expect(stage).toBeLessThan(body.indexOf('applyRuntimeSetModelChange({'));
-    const early = body.slice(body.indexOf('// A picker click'), body.indexOf('const axisPatch:'));
+    const earlyStart = body.indexOf(
+      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+    );
+    expect(earlyStart).toBeGreaterThan(-1);
+    const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
     expect(early).toContain('!internalOptions.applyingUserSelectionOnSend');
     expect(early).toContain('pendingUntilSend: true');
     expect(early).toContain('markRemoteSettingPersistedInsideHandler(response)');
@@ -1065,23 +1282,18 @@ describe('session runtime control wiring', () => {
   });
 
   it('carries the Pi thinking intent through every staged selection replay', () => {
-    const body = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
+    const body = setModelSource();
+    const earlyStart = body.indexOf(
+      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
     );
-    const early = body.slice(body.indexOf('// A picker click'), body.indexOf('const axisPatch:'));
-    // 点选暂存：intent 必须带上思考意图，否则发送时回放会丢档位。
+    expect(earlyStart).toBeGreaterThan(-1);
+    const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
     expect(early).toContain('{ thinking: atomicSelection.thinking }');
-    // 发送回放 / deferred 结算另两条重建链也不能丢。
-    expect(registerSource).toContain('{ thinking: intent.thinking }');
-    expect(registerSource).toContain('{ thinking: pending.thinking }');
+    expect(registerWithRuntimeSelectionSource).toContain('{ thinking: intent.thinking }');
+    expect(runtimeControlSettlementSource).toContain('{ thinking: pending.thinking }');
     expect(
-      registerSource.split('{ thinking: atomicSelection.thinking }').length,
+      registerWithRuntimeSelectionSource.split('{ thinking: atomicSelection.thinking }').length,
     ).toBeGreaterThanOrEqual(3);
-    // 回合中延期（deferLockedSelection）的两条登记都要暂存思考意图：只靠结算侧回放
-    // pending.thinking 不够，登记时不写就恒为 undefined，原症状会在「回合中切模」
-    // 场景原样复现。
     const defer = body.slice(
       body.indexOf('const deferLockedSelection = async () =>'),
       body.indexOf('if (runtimeStatus.remoteHostId && isSessionInTurn(sessionId)) {'),
@@ -1091,15 +1303,15 @@ describe('session runtime control wiring', () => {
     expect(
       defer.split('{ thinking: atomicSelection.thinking }').length - 1,
     ).toBeGreaterThanOrEqual(2);
-    // 非 Pi 引擎绝不能收到 thinkingEnabled（只有 Pi 的 set_model 会消费它）。
-    expect(registerSource).toContain(
+    expect(registerWithRuntimeSelectionSource).toContain(
       "runtimeAgentKind === 'pi' && atomicSelection?.thinking !== undefined",
     );
-    // 提交写入镜像后同步本机 renderer 记忆：renderer 的全量快照才会带上该选择，
-    // 镜像里的钉子得以撤销（否则会长期压住被控端后来的显式改动）。
-    const rememberThinking = registerSource.slice(
-      registerSource.indexOf('rememberThinkingIntent: ({'),
-      registerSource.indexOf('bootstrapSwitchedSession: async (sessionId, opts)'),
+    expect(handlerBody(registerSource, 'const agentSwitchDeps:', 'bootstrapSwitchedSession:'))
+      .toContain('rememberThinkingIntent: createRememberThinkingIntent({ broadcastToAllWindows }),');
+    const rememberThinking = handlerBody(
+      agentSwitchDepsCoreSource,
+      'export function createRememberThinkingIntent(',
+      '\n  };\n}',
     );
     expect(rememberThinking).toContain(
       'setThinkingEnabledInMemory(agentKind, providerId, model, thinking)',
@@ -1108,7 +1320,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('only relinks retained cross-host writers without rewriting native history', () => {
-    const body = handlerBody(registerSource, 'const handleSetModel = async (', 'const recoverRemoteRuntimeAxisPersistence');
+    const body = setModelSource();
     expect(body).toContain('requiresCodexThreadRelink: () => maker.requiresCodexThreadHostTransfer(');
     expect(body).toContain('...(canTransferThread ? {');
     expect(body).toContain('relinkCodexProviderThread(');
@@ -1119,24 +1331,26 @@ describe('session runtime control wiring', () => {
     expect(body).not.toContain('prepareNativeSessionRecovery(');
     expect(body).toContain('codexAuthInjection: getCodexProxyAuthInjectionState()');
     expect(body).toContain('confirmedTargetPressure:');
+    expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
+    expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
+    expect(hostRuntimeSelectionSource).toContain(
+      "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
+    );
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
-    expect(registerSource).toContain(
+    expect(runtimeSelectionLandingSource).toContain(
       'sessionLockHeld: true, applyingUserSelectionOnSend: applyNow',
     );
   });
 
-  // Regression: desktop persisted effort before the rejected runtime IPC, while
-  // Mobile rejected the whole action. Archived axes must acknowledge persistence
-  // without restoring the runtime stores cleared by archive cleanup.
   it('saves archived effort and Fast without recreating runtime state, and rejects deleted tasks', () => {
     const effort = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'ipcMain.handle(MAKER_INVOKE.SET_EFFORT',
       'MAKER_INVOKE.SET_PERMISSION_MODE',
     );
     const fast = handlerBody(
-      registerSource,
+      registerWithAxisBodiesSource,
       'MAKER_INVOKE.SET_FAST_MODE',
       'MAKER_INVOKE.SET_THINKING_ENABLED',
     );
@@ -1169,9 +1383,9 @@ describe('session runtime control wiring', () => {
       'export function wireSessionToIpc',
     );
     const terminalCleanup = handlerBody(
-      registerSource,
-      'setSessionRuntimeCleanup((sessionId) => {',
-      'disposePiPackagesChangedBroadcast?.();',
+      runtimeProjectionSource,
+      'export function createSessionRuntimeCleanup(',
+      '\n}\n',
     );
 
     expect(closeBoundary).not.toContain('clearSessionRuntimeControlState(session.id);');
@@ -1185,35 +1399,32 @@ describe('session runtime control wiring', () => {
     expect(registerSource).toContain(
       'const pendingSessionRuntimeFallbackRebuilds = new WeakMap<Session, number>();',
     );
-    expect(registerSource).toContain(
+    expect(runtimeFallbackSource).toContain(
       'pendingSessionRuntimeFallbackRebuilds.set(runtimeSession, attemptToken);',
     );
-    expect(registerSource).toContain(
+    expect(autoResumeHooksSource).toContain(
       'pendingSessionRuntimeFallbackRebuilds.delete(fallbackRebuildSession);',
     );
     expect(registerSource).toContain(
       'shouldPreserveSessionRuntimeFallbackAutoResume(session, closeReason)',
     );
     expect(registerSource).toContain('autoResumeBookkeeping.hasLiveSchedule(session.id, attemptToken)');
-    expect(registerSource).toContain(
-      'decision.episodeAttempt,\n                decision.attemptToken,',
+    expect(autoResumeHooksSource).toContain(
+      'decision.episodeAttempt,\n                  decision.attemptToken,',
     );
-    expect(registerSource).toContain('isRemoteModelSwitchRouteChangeError(error)');
-    expect(registerSource).toContain(
+    expect(runtimeFallbackSource).toContain('isRemoteModelSwitchRouteChangeError(error)');
+    expect(runtimeFallbackSource).toContain(
       'automatic session runtime fallback rebuilding frozen remote route',
     );
-    expect(registerSource).toContain(
+    expect(runtimeFallbackSource).toContain(
       'await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));',
     );
-    expect(registerSource).toContain('result = await applyCandidate();');
+    expect(runtimeFallbackSource).toContain('result = await applyCandidate();');
   });
 
   it('fails closed when non-UI runtime selection requires model-window confirmation', () => {
-    const setRuntime = handlerBody(
-      registerSource,
-      'setSessionRuntime: async ({ targetSessionId, expectedGeneration, patch, beforeMutation }) => {',
-      'assertExternalInputAllowed: assertReviewExternalInputAllowed,',
-    );
+    expect(registerSource).toContain('setSessionRuntime: createSessionControlRuntimeWriter({');
+    const setRuntime = runtimeWriterSource;
     const setRuntimeGuard = setRuntime.indexOf(
       'if (runtimeSelectionRequiresModelWindowConfirmation(response))',
     );
@@ -1230,10 +1441,11 @@ describe('session runtime control wiring', () => {
       'runtime selection was not changed',
     );
 
+    expect(registerSource).toContain('const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({');
     const fallback = handlerBody(
-      registerSource,
-      'const maybeApplySessionRuntimeFallback = async (',
-      'const sessionControlService = createSessionControlService({',
+      runtimeFallbackSource,
+      'export function createSessionRuntimeFallback',
+      '\n}\n',
     );
     const fallbackGuard = fallback.indexOf(
       'if (runtimeSelectionRequiresModelWindowConfirmation(result))',
@@ -1251,11 +1463,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('fences atomic model axis settlement after an owner boundary', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     expect(setModel).toContain('const assertRuntimeOwnerCurrent = (): void => {');
     expect(setModel).toContain('assertCanCommit: assertRuntimeOwnerCurrent,');
 
@@ -1280,42 +1488,44 @@ describe('session runtime control wiring', () => {
   });
 
   it('clears fixed-effort overrides from lazy bootstrap and the bridge effort store', () => {
-    expect(registerSource).toContain('o.effort = runtimeOverride.effort ?? undefined;');
-    expect(registerSource).toContain('setSessionEffort(session.id, runtimeOverride.effort);');
-    expect(registerSource).toContain('setSessionEffort(sessionId, selectionToCommit.effort);');
+    expect(registerSource).toContain('const runtimeOverride = applySessionRuntimeOverrideForStart(o, groupDecidesSource);');
+    expect(runtimeControlSource).toContain('o.effort = runtimeOverride.effort ?? undefined;');
+    expect(registerWithRuntimeSelectionSource).toContain('setSessionEffort(session.id, runtimeOverride.effort);');
+    expect(registerWithRuntimeSelectionSource).toContain('setSessionEffort(sessionId, selectionToCommit.effort);');
   });
 
   it('keeps explicit provider null and fixed-effort null through runtime settlement', () => {
-    expect(registerSource).toMatch(
+    expect(registerWithRuntimeSelectionSource).toMatch(
       /effectiveProviderId === null\s*\? null\s*: \(normalizeSessionProviderId\(effectiveProviderId\) \?\? currentProviderId\)/,
     );
-    expect(registerSource).toContain('effort: pending.profile.effort,');
-    expect(registerSource).toContain('effort: selected.effort, fastMode: selected.fastMode');
-    expect(registerSource).toContain('effort: next.effort, fastMode: next.fastMode');
+    expect(runtimeControlSettlementSource).toContain('effort: pending.profile.effort,');
+    expect(registerWithRuntimeSelectionSource).toContain('effort: selected.effort, fastMode: selected.fastMode');
+    expect(runtimeWriterSource).toContain('effort: next.effort, fastMode: next.fastMode');
   });
 
   it('projects runtime state into shared session snapshots and patch notifications', () => {
-    expect(registerSource).toContain('setSessionRuntimeProjector((session) =>');
-    expect(registerSource).toContain('setSessionRuntimeCleanup((sessionId) =>');
+    expect(registerSource).toContain('setSessionRuntimeProjector(createSessionRuntimeProjector({');
+    expect(runtimeProjectionSource).toContain('  return (session) => {');
+    expect(registerSource).toContain('setSessionRuntimeCleanup(createSessionRuntimeCleanup({');
     expect(registerSource).toContain('broadcastSessionRuntimeProjection(sessionId');
-    expect(registerSource).toContain('projectSessionRuntimeControl(session.id');
+    expect(runtimeProjectionSource).toContain('projectSessionRuntimeControl(session.id');
     expect(runtimeControlSource).toContain('runtimeEffective: effective');
     expect(runtimeControlSource).toContain('runtimePending: control.pending');
     expect(runtimeControlSource).toContain("effort: effective.effort ?? '',");
   });
-  // persists Pi runtime-verified windows without catalog replacement: covered by the executable sessionEventPipeline tests.
 
   it('counts fallback eligibility across the whole interrupted-turn episode', () => {
-    expect(registerSource).toContain(
-      'decision.episodeAttempt,\n                decision.attemptToken,',
+    expect(autoResumeHooksSource).toContain(
+      'decision.episodeAttempt,\n                  decision.attemptToken,',
     );
   });
 
   it('records failed fallback routes without allowing stale owner work to mutate state', () => {
+    expect(registerSource).toContain('const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({');
     const fallback = handlerBody(
-      registerSource,
-      'const maybeApplySessionRuntimeFallback = async (',
-      'const sessionControlService = createSessionControlService({',
+      runtimeFallbackSource,
+      'export function createSessionRuntimeFallback',
+      '\n}\n',
     );
     expect(fallback).toContain(
       'const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();',
@@ -1326,23 +1536,25 @@ describe('session runtime control wiring', () => {
     expect(fallback).toContain('await withSendToSessionLock(sessionId, async () => {');
     expect(fallback).toContain("if (runtimeStatus?.status !== 'active') return;");
     expect(fallback).toContain('recordFailedSessionRuntimeFallbackCandidate(');
-    expect(fallback).toContain('profiles.control.generation,');
   });
 
   it('rehydrates a cold Pi runtime before model-window assessment', () => {
-    const rehydrate = handlerBody(
+    expect(handlerBody(
       registerSource,
-      'const rehydrateColdPiRuntimeForWindowVerification = createColdPiRehydrationForWindowVerification({',
+      'const rehydrateColdPiRuntimeForWindowVerification = createColdPiRehydrationBinding({',
       'const agentSwitchDeps:',
+    )).toContain('readSessionExtraDirsFromDb, bootstrapSession,');
+    const rehydrate = handlerBody(
+      coldPiRehydrationBindingSource,
+      'const rehydrateColdPiRuntimeForWindowVerification = createColdPiRehydrationForWindowVerification({',
+      '  return rehydrateColdPiRuntimeForWindowVerification;',
     );
     const rolloverWiring = handlerBody(
       registerSource,
       'contextOverflowRolloverHolder = createContextOverflowRollover({',
-      'const pendingCredentialSwitchService = new PendingCredentialSwitchService({',
+      'const pendingCredentialSwitchService = createPendingCredentialSwitchService({',
     );
 
-    // The flow itself lives in coldPiRehydration.ts so its failure paths can be executed
-    // in unit tests (#5508); register.ts only wires DB, probe and bootstrap into it.
     expect(coldPiRehydrationSource).toContain("row.agentKind !== 'pi'");
     expect(rehydrate).toContain('resumeSessionId: row.sdkSessionId');
     expect(rehydrate).toContain('bootstrapSession: (createOpts) => bootstrapSession(createOpts)');
@@ -1350,26 +1562,18 @@ describe('session runtime control wiring', () => {
     expect(rehydrate).not.toContain('.send(');
     expect(rolloverWiring).toContain('rehydrateColdPiRuntimeForWindowVerification,');
 
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const rehydrateCall = setModel.indexOf(
       'await rehydrateColdPiRuntimeForWindowVerification(sessionId)',
     );
     const apply = setModel.indexOf('await applyRuntimeSetModelChange({');
     expect(rehydrateCall).toBeGreaterThan(-1);
     expect(rehydrateCall).toBeLessThan(apply);
-    // The user-facing message is assembled by the diagnostics helper (#5508); the
-    // established prefix still lives there so copy and remote clients keep matching.
     expect(setModel).toContain('reportColdPiRehydrationFailure(');
     expect(coldPiRehydrationFailureSource).toContain('Pi current runtime could not be verified');
   });
 
   it('surfaces why a cold Pi rehydration failed instead of swallowing the error (#5508)', () => {
-    // Every fail-closed branch carries a category (executed for real in
-    // coldPiRehydration.test.ts); probe/lookup/options/bootstrap stages keep their cause.
     for (const category of ['session-row-missing', 'not-local-pi', 'native-session-missing', 'working-dir-missing']) {
       expect(coldPiRehydrationSource).toMatch(new RegExp(`new ColdPiRehydrationError\\(\\s*'${category}'`));
     }
@@ -1379,29 +1583,18 @@ describe('session runtime control wiring', () => {
     expect(coldPiRehydrationSource).not.toContain('throw new Error(');
     expect(coldPiRehydrationSource).toContain('{ cause: error }');
 
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const rehydrateCall = setModel.indexOf('await rehydrateColdPiRuntimeForWindowVerification(sessionId)');
     const catchBlock = setModel.slice(rehydrateCall, setModel.indexOf('rehydratedColdPiRuntime = liveSessionBeforeRouteChange;'));
     expect(catchBlock).toContain('} catch (error) {');
     expect(catchBlock).not.toContain('} catch {');
-    // Only the "not live after bootstrap" case still goes through the fail-closed
-    // reporter, which logs the full reason and throws the IPC error with a safe detail.
-    // The rehydration catch itself degrades and continues (dead stored route must not
-    // dead-lock the session); the full reason stays in the main log.
     expect(catchBlock.match(/reportColdPiRehydrationFailure\(/g)).toHaveLength(1);
     expect(catchBlock).toContain("new ColdPiRehydrationError('runtime-not-live'");
     expect(catchBlock).toContain('log,');
     expect(catchBlock).toContain('throwIpcError,');
     expect(catchBlock).toContain("coldPiRehydrationOutcome === 'fail-closed'");
-    // The error code and fail-closed outcome remain only for the non-degrade branch.
     expect(catchBlock.match(/localModelWindowSwitchErrorCode\('MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN'\)/g)).toHaveLength(1);
 
-    // Raw reasons (which may carry local paths or stderr) stay in the main log; the IPC
-    // message only carries the category and the name/code-based detail.
     const fieldsStart = coldPiRehydrationFailureSource.indexOf('function logColdPiRehydrationFields(');
     expect(fieldsStart).toBeGreaterThan(-1);
     const fields = coldPiRehydrationFailureSource.slice(fieldsStart);
@@ -1421,15 +1614,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('keeps the model switch alive when cold Pi rehydration fails (dead stored route)', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
-    // 存量 BYOM 路由已死（provider 被删/不再提供该模型）时冷启动 bootstrap 必然
-    // fail-closed 失败；恢复失败若拒绝切模，发送与切模互相锁死（会话永久卡死）。
-    // catch 必须降级：只记日志，并与「跳过核实」同款语义置位，让目标路由由下一次
-    // 发送懒创建；闸门对未知当前窗口 fail-open 放行热切。
+    const setModel = setModelSource();
     const rehydrateCall = setModel.indexOf('await rehydrateColdPiRuntimeForWindowVerification(sessionId)');
     const postRehydrate = setModel.indexOf(
       'liveSessionBeforeRouteChange = maker.getSession(sessionId);',
@@ -1446,27 +1631,16 @@ describe('session runtime control wiring', () => {
   });
 
   it('skips the cold Pi window rehydration when the live usage leaves the target headroom', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
-    // 冷启动核实(2~3s)必须经预检：目标窗口对**已知占用**有余量时不再拉起运行时，
-    // 路由照常落定、下一次发送按目标窗口懒重建；danger/overflow 仍走原核实路径。
+    const setModel = setModelSource();
     const pressurePreflight = setModel.indexOf('shouldSkipColdPiWindowRehydration({');
     const rehydrate = setModel.indexOf(
       'await rehydrateColdPiRuntimeForWindowVerification(sessionId)',
     );
     expect(pressurePreflight).toBeGreaterThan(-1);
     expect(pressurePreflight).toBeLessThan(rehydrate);
-    // 占用只能取 runtime 关闭时固化的 live 读数：sessions.context_tokens 可能因
-    // 中断 / 崩溃低报，拿它判「有余量」会绕过缩窗交接（Greptile P1）。
     const liveUsageRead = setModel.indexOf('getSessionLastLiveUsage(sessionId)');
     expect(liveUsageRead).toBeGreaterThan(-1);
     expect(liveUsageRead).toBeLessThan(pressurePreflight);
-    // 预算必须在预检之前读到，且预检比较的目标窗口必须带预算：否则小预算任务会拿
-    // 目录默认大窗证明「有余量」，跳过冷启动核实和切换后的最终窗口校验，既有上下文
-    // 直接落进过载窗口（Greptile P1，2026-09-22）。
     const budgetRead = setModel.indexOf('await readStoredSessionContextWindowBudget(sessionId)');
     const targetWindowResolve = setModel.indexOf('const coldPiTargetContextWindow');
     expect(budgetRead).toBeGreaterThan(-1);
@@ -1475,13 +1649,11 @@ describe('session runtime control wiring', () => {
     expect(
       setModel.slice(targetWindowResolve, pressurePreflight).includes('sessionContextWindowBudget'),
     ).toBe(true);
-    // 预算只读一次，预检与后续的缩窗闸门共用同一个值（同一锁内不可能变化）。
     expect(
       setModel.split('await readStoredSessionContextWindowBudget(sessionId)').length - 1,
     ).toBe(1);
     expect(setModel).toContain('set-model: skipped cold Pi window verification');
     expect(setModel).toContain('coldPiRouteWithoutLiveWindowCheck = true;');
-    // 终态活进程核验必须同步跳过，否则只是换成 'Pi target runtime could not be verified'。
     const finalBlockStart = setModel.indexOf('const piSessionAfterRouteChange =');
     const finalVerification = setModel.indexOf(
       'Pi target runtime could not be verified',
@@ -1492,7 +1664,6 @@ describe('session runtime control wiring', () => {
     expect(setModel.slice(finalBlockStart, finalVerification)).toContain(
       '!coldPiRouteWithoutLiveWindowCheck',
     );
-    // 固化点：每个会话关闭时先记 live 用量，再走关闭清理。
     const closeCaptureLine = 'rememberSessionLastLiveUsage(session.id, session.getUsageSnapshot?.());';
     const closeCapture = registerSource.indexOf(closeCaptureLine);
     const closeHook = registerSource.indexOf(
@@ -1505,11 +1676,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('closes a cold Pi runtime when route persistence fails after rehydrate', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const rehydrate = setModel.indexOf(
       'await rehydrateColdPiRuntimeForWindowVerification(sessionId)',
     );
@@ -1517,7 +1684,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(
@@ -1554,11 +1721,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('rejects only remote rebuild pressure before applying the runtime model', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
 
     expect(setModel).not.toContain('CONTROLLER_CAPABILITY_MODEL_WINDOW_CONFIRMATION_V1');
     expect(deviceLinkHostSource).not.toContain(
@@ -1573,7 +1736,7 @@ describe('session runtime control wiring', () => {
     expect(gate).toBeGreaterThan(-1);
     expect(setModel).toContain("modelSwitchPlan.outcome === 'reject'");
     expect(setModel.replace(/\s+/g, ' ')).toContain(
-      'isRemote: !!runtimeStatus.remoteHostId || (!internalOptions.applyingUserSelectionOnSend && isDeviceLinkInvoke())',
+      "isRemote: !!runtimeStatus.remoteHostId || modelSelectionOrigin === 'scoped' || (!ownerWindowRebuild && !internalOptions.applyingUserSelectionOnSend && isDeviceLinkInvoke())",
     );
     expect(remotePressureRejection).toBeGreaterThan(gate);
     expect(remotePressureRejection).toBeLessThan(apply);
@@ -1584,15 +1747,15 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain(
       "runtimeAgentKind !== 'pi' &&\n          confirmedContextWindow !== targetContextWindow",
     );
+    expect(setModel).toContain("'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',");
+    expect(setModel).toContain(
+      'confirmed context window ${confirmedContextWindow} does not match the verified target window ${targetContextWindow ?? \'unknown\'} for model "${model}"',
+    );
     expect(setModel).not.toContain('confirmedContextWindow > targetContextWindow');
   });
 
   it('fails closed before switching a busy or unverifiable cold remote Pi runtime', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const apply = setModel.indexOf('await applyRuntimeSetModelChange({');
 
     expect(setModel.indexOf('return deferLockedSelection()')).toBeLessThan(apply);
@@ -1608,12 +1771,22 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('coldPiRouteWithoutLiveWindowCheck = true');
   });
 
+  it('names the failing check when the remote owner window gate refuses a selection', () => {
+    const setModel = setModelSource();
+    const gate = setModel.indexOf('describeModelWindowGateFailure({');
+    const refusal = setModel.indexOf('model window gate refused the runtime selection');
+
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(setModel.indexOf('await applyRuntimeSetModelChange({'));
+    expect(refusal).toBeGreaterThan(gate);
+    expect(setModel).toContain("'Pi final context window could not be verified'");
+    expect(setModel).toContain("'target context window or current usage could not be verified'");
+    expect(setModel).toContain('(${windowGateFailure.category}: ${windowGateFailure.detail}); runtime selection was not changed`');
+    expect(setModel).not.toMatch(/could not be verified; runtime selection was not changed'/);
+  });
+
   it('switches and verifies Pi before deciding whether the actual window needs rebuild', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const apply = setModel.indexOf('await applyRuntimeSetModelChange({');
     const closeRecovery = setModel.indexOf('const closeRejectedPiRuntime =');
     const finalWindow = setModel.indexOf('const finalPiWindow =');
@@ -1678,11 +1851,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('refreshes model-only context snapshots against the retained target provider route', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const refreshStart = setModel.indexOf(
       'if (!response.deferred) {\n          try {\n            const currentAgentKind =',
     );
@@ -1700,11 +1869,7 @@ describe('session runtime control wiring', () => {
   });
 
   it('commits runtime control before best-effort context bookkeeping', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     const runtimeCommit = setModel.indexOf('let generation: number;');
     const contextSnapshot = setModel.indexOf('await recordSessionContextSnapshot(');
     expect(runtimeCommit).toBeGreaterThan(-1);
@@ -1728,9 +1893,9 @@ describe('session runtime control wiring', () => {
 
   it('retries deferred selection with the confirmed window instead of dropping it', () => {
     const settle = handlerBody(
-      registerSource,
+      runtimeControlSettlementSource,
       'const settlePendingSessionRuntimeControl =',
-      'settlePendingSessionRuntimeControlHolder = settlePendingSessionRuntimeControl;',
+      'return settlePendingSessionRuntimeControl;',
     );
 
     expect(settle).toContain('if (!pending) return;');
@@ -1742,26 +1907,22 @@ describe('session runtime control wiring', () => {
   });
 
   it('composes later partial runtime changes on the accepted pending profile', () => {
-    expect(registerSource).toContain(
+    expect(runtimeWriterSource).toContain(
       'const routeExplicit = patch.model !== undefined || patch.providerId !== undefined;',
     );
-    expect(registerSource).toContain(
-      'const mergeBase = routeExplicit\n        ? (profiles.control.pending?.profile ?? profiles.effective)\n        : profiles.effective;',
+    expect(runtimeWriterSource).toContain(
+      'const mergeBase = routeExplicit\n      ? (profiles.control.pending?.profile ?? profiles.effective)\n      : profiles.effective;',
     );
-    expect(registerSource).toContain('mergeSessionRuntimeProfilePatch(mergeBase, patch)');
-    expect(registerSource).toContain('routeExplicit,');
-    expect(registerSource).toContain('effectiveProfile: profiles.effective,');
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    expect(runtimeWriterSource).toContain('mergeSessionRuntimeProfilePatch(mergeBase, patch)');
+    expect(runtimeWriterSource).toContain('routeExplicit,');
+    expect(runtimeWriterSource).toContain('effectiveProfile: profiles.effective,');
+    const setModel = setModelSource();
     expect(setModel).toContain(
       'if (internalOptions.deferWhileRunning && isSessionInTurn(sessionId))',
     );
     expect(setModel).toContain('deferSessionRuntimeAxisMutation({');
     expect(setModel).toContain('pendingPatch: pendingAxisPatch');
-    expect(registerSource).toContain('routeExplicit: isPendingSessionRuntimeRouteExplicit(');
+    expect(runtimeControlSettlementSource).toContain('routeExplicit: isPendingSessionRuntimeRouteExplicit(');
     expect(setModel).toMatch(/const result(?::[^;\n]+)? = routeExplicit\s*\? await applyRuntimeSetModelChange\(/);
     expect(setModel).toContain('acceptSessionRuntimeAxisMutation({');
     expect(setModel).toContain("runtimeAgentKind !== 'pi' &&");
@@ -1772,27 +1933,368 @@ describe('session runtime control wiring', () => {
   });
 
   it('defers in-turn selections with the clicked effort/Fast snapshot', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     expect(setModel).toContain('buildDeferredRuntimeSelectionProfile({');
     expect(setModel).toContain('atomicSelection,');
-    expect(registerSource).toContain('nextDeferredModelWindowRetry(');
+    expect(runtimeControlSettlementSource).toContain('nextDeferredModelWindowRetry(');
   });
 
   it('rebuilds live Orca Workers for model routes while preserving effort-only hot updates', () => {
-    const setModel = handlerBody(
-      registerSource,
-      'const handleSetModel = async (',
-      'const recoverRemoteRuntimeAxisPersistence',
-    );
+    const setModel = setModelSource();
     expect(setModel).toContain("runtimeStatus.orcaRole === 'worker'");
     expect(setModel).toContain('forceSessionRebuild:');
     expect(setModel).toContain('rebuildLiveOrcaWorker ||');
     expect(setModel).toContain(
       'if (!internalOptions.applyingPiCredentialPending && (rebuildLiveOrcaWorker || modelWindowRebuilt || atomicSelection ||',
     );
+  });
+});
+
+const WIRING_START = 'prepareScheduledModelPreferencesHolder = async';
+const WIRING_ANCHOR = 'scheduledSessionBootstrapHolder = createScheduledSessionBootstrap(';
+const WIRING_END = 'let recoverRenamedSessionModelOnSend';
+
+describe('scheduled session bootstrap wiring', () => {
+  function wiringBlock(): string {
+    const start = registerSource.indexOf(WIRING_START);
+    expect(start).toBeGreaterThan(-1);
+    const end = registerSource.indexOf(WIRING_END, start);
+    expect(end).toBeGreaterThan(start);
+    return registerSource.slice(start, end);
+  }
+
+  it('builds the automation bootstrap holder from the per-fire factory', () => {
+    expect(wiringBlock()).toContain(WIRING_ANCHOR);
+  });
+
+  it('forwards the owner assertion into the startup funnel', () => {
+    expect(wiringBlock()).toContain(
+      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess)',
+    );
+  });
+
+  it('never snapshots the data owner for automations at registration time', () => {
+    expect(wiringBlock()).not.toContain('captureDataOwnerBroadcastScope');
+  });
+});
+
+async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => unknown>>(bindings: Record<string, unknown>) {
+  let rowReader: ts.VariableStatement | undefined;
+  let assembly: ts.ExpressionStatement | undefined;
+  let hintReader: ts.FunctionDeclaration | undefined;
+  function visit(node: ts.Node): void {
+    if (ts.isVariableStatement(node) && node.declarationList.declarations.some(d => d.name.getText(registerAst) === 'readContextRecoverySession')) rowReader = node;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'confirmedSendToSessionHint') hintReader = node;
+    if (ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression)
+      && node.expression.left.getText(registerAst) === 'contextOverflowRolloverHolder') assembly = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(registerAst);
+  if (!rowReader || !assembly || !hintReader) throw new Error('Desktop recovery assembly is missing');
+  const code = ts.transpileModule(`let contextOverflowRolloverHolder;\n${rowReader.getText(registerAst)}\n${hintReader.getText(registerAst)}\n${assembly.getText(registerAst)}\nreturn contextOverflowRolloverHolder;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, removeComments: true } }).outputText;
+  for (const statement of registerAst.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named) || statement.importClause?.isTypeOnly) continue;
+    for (const spec of named.elements) {
+      const name = spec.name.text;
+      if (spec.isTypeOnly || name in bindings || !new RegExp(`\\b${name}\\b`).test(code)) continue;
+      const file = resolve(mainRoot, 'maker-ipc', statement.moduleSpecifier.text).replace(/\.js$/, '.ts');
+      const imported = await import(/* @vite-ignore */ file);
+      bindings[name] = imported[spec.propertyName?.text ?? name];
+    }
+  }
+  return new Function(...Object.keys(bindings), code)(...Object.values(bindings)) as Result;
+}
+
+function recoveryFixture() {
+  const order: string[] = [];
+  let current = true;
+  const row = { status: 'active', source: 'desktop', botRole: 'canonical', botStatus: 'active',
+    botHiddenAt: null, botLinkArchivedAt: null, agentKind: 'codex', workingDir: '/fixture',
+    model: 'm', providerId: 'p', clearedAt: null, contextWindow: 1000, remoteHostId: null };
+  const query = { from: () => query, leftJoin: () => query, where: () => query,
+    limit: vi.fn(async () => { order.push('read'); return [row]; }) };
+  const db = { clientEpoch: 1, client: { drizzle: { select: () => query } } };
+  const coordinator = { clearError: vi.fn(() => { order.push('clear'); return { status: 'idle' }; }),
+    hasPendingQueuedWork: vi.fn(() => false), getInputAbortSignal: () => new AbortController().signal };
+  const pendingSwitch = new Map<string, unknown>();
+  const bindings: Record<string, unknown> = {
+    agentSwitchPending: { get: (sessionId: string) => pendingSwitch.get(sessionId) },
+    createContextOverflowRollover: (deps: unknown) => deps,
+    getDbClient: () => db.client, getCurrentDbClientSnapshot: () => ({ ...db }),
+    captureDataOwnerBroadcastScope: () => 'owner', isDataOwnerBroadcastScopeCurrent: () => current,
+    sessions: new Proxy({}, { get: (_t, key) => key }), botSessionLinks: {}, botProfiles: {}, eq: vi.fn(),
+    maker: { getSession: vi.fn(), closeSession: vi.fn() },
+    log: { info: vi.fn(), warn: vi.fn(() => { order.push('warn'); }) },
+    isHeadlessGhostSetupTurn: () => false, bindingStore: { findByTarget: () => null },
+    needsSubscriptionAccountHandoff: vi.fn(), remoteBackgroundInvoke: vi.fn(),
+    dbToMakerEngineKind: (x: unknown) => x,
+    applySessionRuntimeOverrideForStart: vi.fn(), readProviderGroupBinding: vi.fn(),
+    readCodexThreadStorageReadOnly: vi.fn(async () => ({ rolloutPath: '/fixture/history' })),
+    classifyCodexHistoryOversized: vi.fn(async () => 'healthy'),
+    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
+    resolveConfiguredContextWindow: vi.fn(), resolveDesktopHandoffWindow: vi.fn(async () => null),
+    listMessagesForAgentHandoff: vi.fn(),
+    listBotRecallSessionIds: vi.fn(), COMPANION_SESSION_IDS_LIMIT: 10,
+    findLatestUserMessageForRebuild: vi.fn(), findLatestContextRebuildMeta: vi.fn(),
+    rehydrateColdPiRuntimeForWindowVerification: vi.fn(), drainPersistQueue: vi.fn(),
+    commitContextRebuild: vi.fn(async () => { order.push('commit'); return { updatedAt: 123 }; }),
+    broadcastSessionPatched: vi.fn(() => { order.push('project'); }),
+    createDbMessage: vi.fn(async () => { order.push('card'); throw new Error('card unavailable'); }),
+    createId: () => 'id', agentHandoffPending: { set: vi.fn(), readGeneration: () => 1 },
+    enqueueDurableWrite: vi.fn(), broadcastMessageRow: vi.fn(),
+    agentInputCoordinatorHolder: coordinator, wireNoteMemory: { reset: vi.fn(() => { order.push('reset'); }) },
+    readPiNativeCompatOverride: vi.fn(), recordPiNativeCompatOverride: vi.fn(),
+    buildCreateOptsWithStderr: (x: unknown) => x,
+    readSessionExtraDirsFromDb: vi.fn(async () => []), directoryGrantsForRuntime: vi.fn(),
+    readSessionWritableDirsFromDb: vi.fn(async () => []), readAutoReviewHistory: vi.fn(async () => []),
+    restoreAutoReviewUserIntent: vi.fn(() => 'authored-intent'), canContinueContextRecovery: () => true,
+    persistedUserContentToWireMessage: (x: unknown) => x, readAutoReviewUserText: () => 'author',
+    sendToAgentAcceptedUnlocked: vi.fn(async () => { order.push('send'); return { accepted: true }; }),
+    PI_CACHE_RECOVERY_EXPECTATION: Symbol('compat'), INHERITED_CAPABILITY_SELECTION: Symbol('capabilities'),
+    AUTO_REVIEW_SOURCE_CONTENT: Symbol('source'), AUTO_REVIEW_USER_INTENT: Symbol('intent'),
+    app: { getPath: () => '/fixture/profile' },
+    withCindyMakeProjectUse: async (_profile: unknown, _dir: unknown, send: () => unknown) => {
+      order.push('project-use'); return send();
+    },
+    withSendToSessionLock: vi.fn(), withRehydrateCloseSuppressed: vi.fn(),
+  };
+  return { bindings, row, order, db, coordinator, pendingSwitch, setCurrent: (value: boolean) => { current = value; } };
+}
+
+describe('local-application visible task host', () => {
+  it('opens a local-application task without a send_to_session route', async () => {
+    let call: ts.ExpressionStatement | undefined;
+    const visit = (node: ts.Node): void => {
+      if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+        && node.expression.expression.getText(registerAst) === 'installLocalAgentVisibleSessionHost') call = node;
+      ts.forEachChild(node, visit);
+    };
+    visit(registerAst);
+    if (!call) throw new Error('local-application host registration is missing');
+    const code = ts.transpileModule(call.getText(registerAst),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+    let factory: ((localMaker: unknown) => { open(opts: Record<string, unknown>): Promise<Record<string, unknown>> }) | undefined;
+    const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active', sdkSessionId: null }] };
+    const bindings: Record<string, unknown> = {
+      installLocalAgentVisibleSessionHost: (f: typeof factory) => { factory = f; },
+      activeOwnerScopeKey: () => 'owner', throwIpcError: (code: string) => { throw new Error(code); }, t: (key: string) => key,
+      withSendToSessionLock: (_id: string, run: () => unknown) => run(),
+      getDbClient: () => ({ drizzle: { select: () => query } }), sessions: {}, eq: vi.fn(),
+      persistSessionFields: vi.fn(async () => {}), wireSessionToIpc: vi.fn(), broadcastSessionCreated: vi.fn(),
+      agentHandoffPending: { consume: vi.fn() },
+      resolveAgentSendToSessionHint, options: { supportsRemoteSessionHandoff: true },
+    };
+    new Function(...Object.keys(bindings), code)(...Object.values(bindings));
+    const session: Record<string, unknown> = { id: 'local', close: vi.fn() };
+    const localMaker = { getSession: () => undefined, createSession: vi.fn(async () => session) };
+    const opened = await factory!(localMaker).open({ id: 'local', agentKind: 'claude-code', providerId: 'p' });
+    expect(opened).toBe(session);
+    expect(opened.sendToSessionHint).toBeUndefined();
+  });
+});
+
+describe('Desktop recovery assembly ordering and fences', () => {
+  it.each(['current', 'instance removed', 'generation advanced'] as const)(
+    'hands off a claimed oversized terminal without attributing a stale turn (%s)',
+    async (mode) => {
+      const h = recoveryFixture();
+      const sessionId = 'oversized-register-binding';
+      const sqlite = new Database(':memory:');
+      const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+      const errorData = { message: 'prompt is too long', reason: 'context-overflow', isTerminal: true };
+      let generation = 3;
+      let running = false;
+      const binding = { id: sessionId, instanceId: 'fixture-instance', getTurnGeneration: () => generation };
+      let live: typeof binding | undefined = binding;
+      const readBinding = vi.fn(() => live);
+      const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (_id, _message, _opts, sendOpts) => {
+        sendOpts.onVendorTurnReserved?.(generation);
+        await sendOpts.persistUserMessage?.onPersisted?.();
+        running = true;
+        return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
+      });
+      const coordinator = new AgentInputCoordinator({
+        sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
+        isTurnRunning: () => running, getTurnGeneration: () => generation,
+        getTurnSessionIdentity: () => binding, hasPendingInteraction: () => false,
+        getAgentKind: () => 'claude-code', getSdkSessionId: async () => undefined,
+        createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+      });
+      function queue(clientId: string, text: string) {
+        const item: AgentInputQueuedMessage = {
+          clientId, text, persistedContent: text, model: 'fixture', effort: 'medium',
+          permissionMode: 'default', workingDir: '/fixture',
+          chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt: '2026-01-01T00:00:00Z' },
+          createOpts: { agentKind: 'claude-code', workingDir: '/fixture', model: 'fixture', effort: 'medium',
+            permissionMode: 'default', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+        };
+        coordinator.enqueue(sessionId, item);
+      }
+      sqlite.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+        CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+          tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER);
+        INSERT INTO sessions VALUES ('${sessionId}', 'active', NULL);
+        INSERT INTO messages VALUES ('original-row', '${sessionId}', 'original', 'user', '"first"',
+          NULL, '{}', NULL, NULL, 100);`);
+      const writes: Promise<unknown>[] = [];
+      const clearError = vi.spyOn(coordinator, 'clearError');
+      Object.assign(h.bindings, {
+        agentInputCoordinatorHolder: coordinator, createContextOverflowRollover,
+        sessionBindings: { getSession: readBinding },
+        enqueueDurableWrite: (_label: string, write: (scope: null) => Promise<unknown>) => {
+          const pending = Promise.resolve().then(() => write(null));
+          writes.push(pending);
+          return pending;
+        },
+        withSendToSessionLock: (_id: string, work: () => Promise<boolean>) => work(),
+      });
+      setCurrentDbClient(client, 'fixture-owner');
+      try {
+        const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
+        const tryRecover = vi.spyOn(rollover, 'tryRecover');
+        queue('original', 'first');
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        queue('next', 'second');
+        expect(coordinator.hasPendingQueuedWork(sessionId)).toBe(true);
+        const event = { type: 'error' as const, data: errorData,
+          sessionInstanceId: binding.instanceId, sessionTurnGeneration: generation };
+        const activeInputId = coordinator.getActiveInputClientId(sessionId, generation);
+        expect(activeInputId).toBe('original');
+        running = false;
+        coordinator.onTurnEvent(sessionId, 'error', errorData.message, errorData, event);
+        expect(coordinator.getProjection(sessionId).recovery?.kind).toBe('active-turn');
+        const ports: ContextRecoveryTerminalPorts = {
+          getRollover: () => rollover, getSuppressedBroadcasts: () => new Map(),
+          isTerminalTurnErrorEvent, isContextOverflowErrorData, isOversizedHistoryErrorData,
+          isUnsupportedRequestOptionErrorData, reserveTurnErrorPersistId: vi.fn(),
+          releaseReservedTurnErrorPersistId: vi.fn(), onTurnErrorEvent: vi.fn(),
+          broadcastToAllWindows: vi.fn(), handleAgentIslandEventAfterBroadcast: vi.fn(),
+          eventChannel: () => 'maker:event', log: { warn: vi.fn() },
+        };
+        const input = {
+          session: binding as unknown as Session, event, attributedEvent: event, broadcastEvent: event,
+          isPlannedUpgradeClose: false, isRemoteAuthRetry: false, isGatewayProxyTokenRecovery: false,
+          autoResumeSuppressesPersist: false, inputClientId: activeInputId ?? undefined,
+          persistId: undefined, eventAgentMeta: null,
+        };
+        const claim = claimContextRecoveryTerminal(ports, input);
+        expect(claim).toBe('claimed');
+        expect(deferContextRecoveryTerminal(ports, input, claim, () => {
+          if (mode === 'instance removed') live = undefined;
+          if (mode === 'generation advanced') generation += 1;
+        })).toBe(true);
+        expect(settleContextRecoveryTerminal(ports, input, claim, vi.fn())).toBe(true);
+        expect(tryRecover).toHaveBeenCalledExactlyOnceWith(sessionId, errorData,
+          { instanceId: binding.instanceId, generation: 3, inputClientId: 'original' });
+        expect(await tryRecover.mock.results[0].value).toBe(true);
+        expect(readBinding).toHaveBeenCalledExactlyOnceWith(sessionId);
+        expect(readBinding).toHaveBeenCalledBefore(clearError);
+        expect(coordinator.getProjection(sessionId).recovery).toBeNull();
+        expect(h.bindings.drainPersistQueue).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(send.mock.calls.map(([, message]) => typeof message === 'string' ? message : message.content))
+          .toEqual(['first', 'second']);
+        await Promise.all(writes);
+        expect(sqlite.prepare("SELECT json_extract(agent_meta, '$.inputNotice') AS notice FROM messages").get())
+          .toEqual({ notice: mode === 'current' ? 'oversized-input-skipped' : null });
+        expect(h.bindings.broadcastMessageRow).toHaveBeenCalledTimes(mode === 'current' ? 1 : 0);
+        expect(ports.onTurnErrorEvent).not.toHaveBeenCalled();
+      } finally {
+        running = false;
+        coordinator.onTurnEvent(sessionId, 'done');
+        clearCurrentDbClient(client);
+        sqlite.close();
+      }
+    },
+  );
+
+  it('projects a send_to_session route only from the live session that will receive the message', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    const hint = { agentKind: 'claude-code', supportsRemote: true };
+    (h.bindings.maker as { getSession: ReturnType<typeof vi.fn> }).getSession.mockReturnValue({ sendToSessionHint: hint });
+    expect(deps.sendToSessionHint('s')).toBe(hint);
+    h.pendingSwitch.set('s', { targetAgentKind: 'acp' });
+    expect(deps.sendToSessionHint('s')).toBeUndefined();
+    expect(deps.sendToSessionHint('s', 'live')).toBe(hint);
+    h.pendingSwitch.set('s', { targetAgentKind: 'pi' });
+    expect(deps.sendToSessionHint('s')).toBeUndefined();
+    h.pendingSwitch.set('s', { targetAgentKind: 'claude-code', sameAgentSelection: true });
+    expect(deps.sendToSessionHint('s')).toBe(hint);
+    expect(registerSource).toMatch(/new AgentInputCoordinator\(\{\s*sendToSessionHint: confirmedSendToSessionHint,/);
+  });
+
+  it('reads an active companion role only while its link and profile are active', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    expect(await deps.getSessionRow('s')).toMatchObject({ botRole: 'canonical' });
+    h.row.botStatus = 'inactive';
+    expect(await deps.getSessionRow('s')).toMatchObject({ botRole: null });
+  });
+
+  it('classifies only the recorded history and refuses an owner change across inspection', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    expect(await deps.classifyCodexHistory('thread')).toBe('healthy');
+    h.setCurrent(false);
+    await expect(deps.classifyCodexHistory('thread')).rejects.toThrow('owner changed');
+    h.setCurrent(true);
+    (h.bindings.readCodexThreadStorageReadOnly as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    expect(await deps.classifyCodexHistory('thread')).toBe('unknown');
+  });
+
+  it('commits before zero-usage projection and tolerates a derived card failure', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    await deps.commitRebuild('s', 'handoff', { reason: 'context-overflow', sourceUserClientId: 'u' });
+    expect(h.order).toEqual(['read', 'commit', 'project', 'card', 'warn']);
+    expect(h.bindings.broadcastSessionPatched).toHaveBeenCalledWith('s', expect.objectContaining({
+      sdkSessionId: null, contextTokens: 0, contextWindow: 1000,
+    }), 'owner');
+    h.order.length = 0; h.setCurrent(false);
+    await expect(deps.commitRebuild('s', 'handoff', {})).rejects.toThrow('owner changed before commit');
+    expect(h.order).toEqual(['read']);
+    h.setCurrent(true);
+    (h.bindings.commitContextRebuild as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      h.order.push('commit'); h.db.clientEpoch++; return { updatedAt: 123 };
+    });
+    await expect(deps.commitRebuild('s', 'handoff', {})).rejects.toThrow('owner changed after commit');
+    expect(h.order).toEqual(['read', 'read', 'commit']);
+  });
+
+  it.each(['rebuild', 'rebuild-during-pre-send-auto-resume', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    if (entry === 'rebuild') {
+      expect(deps.onRebuilt('s')).toBeUndefined();
+      expect(h.order).toEqual(['clear', 'reset']);
+    } else if (entry === 'rebuild-during-pre-send-auto-resume') {
+      (h.coordinator as Record<string, unknown>).hasInFlightPreSendAutoResume = vi.fn(() => true);
+      expect(deps.onRebuilt('s')).toBeUndefined();
+      expect(h.order).toEqual(['reset']);
+    } else {
+      expect((deps.getRecoveryAbortSignal('s') as AbortSignal).aborted).toBe(false);
+      h.coordinator.hasPendingQueuedWork.mockReturnValue(true);
+      const signal = deps.getRecoveryAbortSignal('s');
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect((signal as AbortSignal).aborted).toBe(true);
+      expect(h.order).toEqual(['clear']);
+    }
+  });
+
+  it('rechecks continuation ownership before sending and preserves authored recovery intent', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    const recovery = { continueFromHistory: true, sourceUserContent: 'author', sourceUserClientId: 'u',
+      sourceCapabilitySelectionText: 'capability', signal: new AbortController().signal };
+    expect(await deps.replayUserMessage('s', 'continue', undefined, recovery)).toEqual({ accepted: true });
+    expect(h.order).toEqual(['read', 'read', 'project-use', 'send']);
+    const send = h.bindings.sendToAgentAcceptedUnlocked as ReturnType<typeof vi.fn>;
+    const opts = send.mock.calls[0][3];
+    expect(opts[h.bindings.AUTO_REVIEW_SOURCE_CONTENT as symbol]).toBe('author');
+    expect(opts[h.bindings.AUTO_REVIEW_USER_INTENT as symbol]).toBe('authored-intent');
+    h.row.status = 'archived';
+    expect(await deps.replayUserMessage('s', 'continue', undefined, recovery)).toEqual({ accepted: false });
+    expect(send).toHaveBeenCalledTimes(1);
+    const cancelled = new AbortController(); cancelled.abort();
+    expect(await deps.replayUserMessage('s', 'continue', undefined, { signal: cancelled.signal })).toEqual({ accepted: false });
   });
 });

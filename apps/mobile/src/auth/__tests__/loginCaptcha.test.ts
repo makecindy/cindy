@@ -7,13 +7,6 @@ import {
   withLoginCaptchaTheme,
 } from '@/auth/loginCaptchaUrl';
 
-/**
- * 登录人机验证(captcha)移动端测试:
- *  - parseCaptchaWebViewMessage 纯函数(WebView postMessage 回传契约);
- *  - AuthContext 发码前置闸接线(静态源码断言——AuthContext.tsx 整模块依赖
- *    expo/RN 运行时,node vitest 不宜加载,与 loginScenarioHarness 同款模式)。
- */
-
 describe('parseCaptchaWebViewMessage(挑战页 postMessage 回传契约)', () => {
   it('解析 ok/err,拒绝越界与非本契约消息', () => {
     expect(
@@ -26,7 +19,6 @@ describe('parseCaptchaWebViewMessage(挑战页 postMessage 回传契约)', () =>
         JSON.stringify({ type: 'cindy-captcha', ok: false, code: 'expired' }),
       ),
     ).toEqual({ ok: false, code: 'expired' });
-    // 越界 token(>2048)/ 空 token 拒
     expect(
       parseCaptchaWebViewMessage(
         JSON.stringify({ type: 'cindy-captcha', ok: true, token: 'a'.repeat(2049) }),
@@ -35,13 +27,11 @@ describe('parseCaptchaWebViewMessage(挑战页 postMessage 回传契约)', () =>
     expect(
       parseCaptchaWebViewMessage(JSON.stringify({ type: 'cindy-captcha', ok: true, token: '' })),
     ).toBeNull();
-    // 非本契约 type / 非 JSON / 缺 ok
     expect(
       parseCaptchaWebViewMessage(JSON.stringify({ type: 'other', ok: true, token: 't' })),
     ).toBeNull();
     expect(parseCaptchaWebViewMessage('not-json')).toBeNull();
     expect(parseCaptchaWebViewMessage(JSON.stringify({ type: 'cindy-captcha' }))).toBeNull();
-    // 失败缺 code → 收敛 unknown
     expect(
       parseCaptchaWebViewMessage(JSON.stringify({ type: 'cindy-captcha', ok: false })),
     ).toEqual({ ok: false, code: 'unknown' });

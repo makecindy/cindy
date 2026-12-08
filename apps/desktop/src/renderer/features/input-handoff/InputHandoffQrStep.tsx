@@ -1,12 +1,3 @@
-/**
- * 代输入 scan-to-sign-in on a computer: the QR code on the target window,
- * large enough to scan with a phone held up to this screen. The code arrives
- * with the sealed picture of the current revision (never in the snapshot) and
- * lives only in this component, which the dialog mounts once per revision; a
- * refreshed code is a new revision. A click on the code clicks the same spot
- * on the code in the window (for example "click to refresh" on an expired one).
- */
-
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Copy, ExternalLink, ImageDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -29,7 +20,6 @@ export interface InputHandoffQrStepProps {
   onError: (message: string | null) => void;
 }
 
-/** The code's pixels as PNG for the clipboard (the clipboard takes PNG images only). */
 async function pngOf(img: HTMLImageElement): Promise<Blob> {
   const canvas = document.createElement('canvas');
   canvas.width = img.naturalWidth;
@@ -56,7 +46,6 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
     onError(null);
     try {
       const session = await openInputHandoffPicture(sessionId, inputHandoffPresentation(snapshot));
-      // Closed while it loaded: end the exchange instead of leaving it open on the computer.
       if (!alive.current || !session.picture.qr) {
         session.close();
         setState('failed');
@@ -84,8 +73,7 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
   const tap = async (event: MouseEvent<HTMLButtonElement>) => {
     const session = opened.current;
     const rect = image.current?.getBoundingClientRect();
-    // An agent's screenshot is not a window: there is nothing on screen to tap.
-    if (snapshot.agentPicture || !session || !rect || rect.width <= 0 || rect.height <= 0 || state !== 'shown') return;
+    if (snapshot.accountVerification || snapshot.agentPicture || !session || !rect || rect.width <= 0 || rect.height <= 0 || state !== 'shown') return;
     opened.current = null;
     setState('sending');
     const clamp = (n: number) => Math.min(1, Math.max(0, n));
@@ -105,7 +93,6 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
     }
   };
 
-  // Each exchange answers once: after a failed tap, open a fresh one so the code works again.
   function retry(message: string) {
     if (!alive.current) return;
     void load();
@@ -114,7 +101,6 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
 
   const qr = picture?.qr ?? null;
   const link = qr ? inputHandoffQrLink(qr) : null;
-  // This computer opens web links only; an app link (weixin://…) is for the phone that scans the code.
   const openable = link?.web ? link : null;
   const copyText = () => {
     if (!qr) return;
@@ -143,7 +129,7 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
   const disabled = busy || inputBlocked || state !== 'shown';
   return (
     <div className="flex flex-col items-center gap-3">
-      <div className="flex size-[240px] items-center justify-center overflow-hidden rounded-[12px] border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+      <div className={`flex items-center justify-center overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] ${snapshot.accountVerification ? 'aspect-square w-[min(240px,40vh,100%)]' : 'size-[240px]'}`}>
         {src && (state === 'shown' || state === 'sending') ? (
           <button
             type="button"
@@ -151,7 +137,7 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
             disabled={disabled}
             aria-label={t('inputHandoff.qr.alt')}
             data-testid="input-handoff-qr-code"
-            onClick={(event) => void tap(event)}
+            onClick={(event) => snapshot.accountVerification ? open() : void tap(event)}
           >
             <img
               ref={image}
@@ -177,20 +163,18 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
           </p>
         )}
       </div>
-      {/* An agent's screenshot does not continue by itself; the dialog header says to hand back. */}
-      {!snapshot.agentPicture && (
+      {!snapshot.agentPicture && !snapshot.accountVerification && (
         <p className="max-w-[360px] text-center text-12 leading-relaxed text-[var(--text-secondary)]">
           {t(openable ? 'inputHandoff.qr.hintLink' : 'inputHandoff.qr.hint')}
         </p>
       )}
-      {/* Opening the link here comes first: many codes open an app straight from the browser. */}
       {openable && (
-        <Button type="button" size="lg" variant="cta" palette="confirmation" className="w-full" disabled={disabled} onClick={open}>
+        <Button type="button" size="lg" variant="cta" palette="confirmation" compact title={t('inputHandoff.qr.open', { site: openable.site })} className="w-full min-w-0" disabled={disabled} onClick={open}>
           <ExternalLink size={14} aria-hidden />
-          {t('inputHandoff.qr.open', { site: openable.site })}
+          <span className="min-w-0 truncate">{t('inputHandoff.qr.open', { site: openable.site })}</span>
         </Button>
       )}
-      <div className="flex flex-wrap justify-center gap-2">
+      {!snapshot.accountVerification && <div className="flex flex-wrap justify-center gap-2">
         <Button type="button" size="sm" variant="secondary" disabled={disabled} onClick={copyImage}>
           <ImageDown size={13} aria-hidden />
           {t('inputHandoff.qr.copyImage')}
@@ -199,7 +183,7 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
           <Copy size={13} aria-hidden />
           {t(link ? 'inputHandoff.qr.copyLink' : 'inputHandoff.qr.copyText')}
         </Button>
-      </div>
+      </div>}
       {notice && (
         <p role="status" className="text-center text-12 text-[var(--text-secondary)]">
           {notice}

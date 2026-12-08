@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({ dir: '', handle: vi.fn(), touch: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => h.dir }, protocol: { handle: h.handle } }));
 vi.mock('../ledger', () => ({ touchBlob: h.touch }));
 import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
-import { openClientWallpaperVideo } from '../blobStore';
+import { openClientWallpaperVideo } from '../blobStore.desktop';
 
 const hash = 'a'.repeat(64);
 const url = `cindy-media://client-wallpaper/${hash}.mp4`;
@@ -98,7 +98,6 @@ describe('client wallpaper video protocol streaming', () => {
     async (range) => {
       fs.truncateSync(filePath, 100 * 1024 * 1024);
       const response = await handler(new Request(url, { headers: range ? { Range: range } : {} }));
-      // Let the queues fill without consuming: an open range must not preload 100 MiB.
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(streams[0].bytesRead).toBeLessThanOrEqual(3 * 64 * 1024);
       await response.body!.cancel();

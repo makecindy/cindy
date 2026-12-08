@@ -17,7 +17,6 @@ vi.mock('@/features/right-sidebar/plugins/resource-usage/ResourceUsageBody', () 
 }));
 
 vi.mock('@/components/title-bar/WindowControls', () => ({
-  // #3183: 暴露 onClose 触发,验证标题栏 X 走资源窗口专用关闭通道
   WindowControls: ({ onClose }: { onClose?: () => void }) => (
     <button data-testid="window-controls" onClick={onClose} />
   ),
@@ -25,11 +24,7 @@ vi.mock('@/components/title-bar/WindowControls', () => ({
 
 vi.mock('@/hooks/useTheme', () => ({ ThemeProvider: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('@/hooks/useFontSettings', () => ({ FontSettingsProvider: ({ children }: React.PropsWithChildren) => children }));
-const { setLocale } = vi.hoisted(() => ({ setLocale: vi.fn() }));
-vi.mock('@/hooks/useLocale', () => ({
-  LocaleProvider: ({ children }: React.PropsWithChildren) => children,
-  useLocale: () => ({ effectiveLocale: 'en', setLocale }),
-}));
+vi.mock('@/i18n', () => ({ i18n: { changeLanguage: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ ConfirmDialogProvider: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('@/components/ui/toast', () => ({ ToastContainer: () => null }));
 vi.mock('@/hooks/useAppShortcut', () => ({ useAppShortcut: vi.fn() }));
@@ -58,7 +53,7 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
     resourceBodyProps = null;
     samplingListener = null;
     localeListener = null;
-    setLocale.mockClear();
+    localStorage.clear();
     rendererReady.mockClear();
     presentationReady.mockClear();
     resourceClose.mockClear();
@@ -91,7 +86,6 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
     expect(screen.getByText('titleBar.menuItems.resourceUsage')).toBeTruthy();
   });
 
-  // The window has no native backdrop bridge, so with no wallpaper it must stay opaque.
   it('does not enter the desktop background mode when no wallpaper is chosen', () => {
     const electronAPI = window.electronAPI as unknown as Record<string, unknown>;
     Object.defineProperty(window, 'electronAPI', {
@@ -130,20 +124,19 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
     expect(resourceBodyProps).toMatchObject({ active: false, shellVisible: false });
   });
 
-  it('applies locale changes received while the window is prewarmed', async () => {
+  it.each(['zh-CN', 'system'])('updates the prewarmed display and preserves %s', async preference => {
+    localStorage.setItem('language', preference);
+    const publish = vi.fn().mockResolvedValue({ ok: true });
+    Object.assign(window.electronAPI, { preferredSystemLocale: 'zh-CN', setApplicationMenuLocale: publish });
     render(<ResourceUsageWindowRoot />);
-
-    await act(async () => localeListener?.('zh-CN'));
-
-    expect(setLocale).toHaveBeenCalledWith('zh-CN');
-  });
-
-  it('ignores a same-locale broadcast to avoid an IPC feedback loop', async () => {
-    render(<ResourceUsageWindowRoot />);
+    expect(document.documentElement.lang).toBe('zh-CN');
 
     await act(async () => localeListener?.('en'));
 
-    expect(setLocale).not.toHaveBeenCalled();
+    expect(document.documentElement.lang).toBe('en');
+    expect(localStorage.getItem('language')).toBe(preference);
+    expect(publish).not.toHaveBeenCalled();
+    expect(rendererReady).toHaveBeenCalledOnce();
   });
 
   it('clears and remounts window controls when the reusable window is hidden', async () => {
@@ -177,8 +170,6 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
       screen.getByTestId('window-controls').click();
     });
 
-    // 必须走 resourceUsageWindow.close(controller 隐藏窗口 + 焦点回归主窗口),
-    // 而不是通用 windowClose,否则用户点 X 后看起来"回不去"。
     expect(resourceClose).toHaveBeenCalledOnce();
   });
 

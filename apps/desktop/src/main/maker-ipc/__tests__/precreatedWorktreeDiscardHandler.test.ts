@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { parsePrecreatedWorktreePreserveReasonFromMessage } from '../../../shared/remotePrecreatedWorktreeLedger';
 import {
   registerPrecreatedWorktreeDiscardHandler,
   WORKTREE_DISCARD_PRECREATED_CHANNEL,
@@ -237,5 +238,50 @@ describe('worktree:discard-precreated IPC handler', () => {
         path: '/repo/.cindy-worktrees/one',
       }),
     ).resolves.toEqual({ discarded: true });
+  });
+
+  it('encodes structured preserve reasons into PRECONDITION_FAILED, maps lock contention to in-progress, and reclaims orphaned leases', async () => {
+    const harness = new IpcHarness();
+    const discardByRecoveryKey = vi.fn(async () => ({
+      status: 'preserved' as const,
+      reason: 'dirty' as const,
+    }));
+    const deps = createDeps({ discardByRecoveryKey });
+    registerPrecreatedWorktreeDiscardHandler(harness, deps);
+
+    const dirtyErr = await harness
+      .invoke(WORKTREE_DISCARD_PRECREATED_CHANNEL, {
+        sessionId: 'session-1',
+        recoveryKey: 'recovery-key-123456',
+      })
+      .catch((err: unknown) => err) as Error & { code?: string };
+
+    expect(dirtyErr.code).toBe('PRECONDITION_FAILED');
+    expect(parsePrecreatedWorktreePreserveReasonFromMessage(dirtyErr.message)).toBe('dirty');
+    expect(discardByRecoveryKey).toHaveBeenCalledWith(
+      'session-1',
+      'recovery-key-123456',
+      expect.objectContaining({ reclaimOrphanedRuntimeLeases: true }),
+    );
+
+    const busyHarness = new IpcHarness();
+    registerPrecreatedWorktreeDiscardHandler(
+      busyHarness,
+      createDeps({
+        withSessionLock: vi.fn(async () => {
+          throw new Error('Worktree creation or cancellation is still in progress');
+        }),
+      }),
+    );
+
+    const busyErr = await busyHarness
+      .invoke(WORKTREE_DISCARD_PRECREATED_CHANNEL, {
+        sessionId: 'session-1',
+        recoveryKey: 'recovery-key-123456',
+      })
+      .catch((err: unknown) => err) as Error & { code?: string };
+
+    expect(busyErr.code).toBe('PRECONDITION_FAILED');
+    expect(parsePrecreatedWorktreePreserveReasonFromMessage(busyErr.message)).toBe('in-progress');
   });
 });

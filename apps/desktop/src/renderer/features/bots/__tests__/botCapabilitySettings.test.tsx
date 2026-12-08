@@ -19,7 +19,6 @@ vi.mock('../botStore', () => ({
   subscribeBotGlobalModel: () => () => {},
 }));
 vi.mock('@/lib/sessionService', () => ({ get: async () => ({ agentKind: 'pi' }) }));
-// The Skill pages render Markdown; these tests cover the list.
 vi.mock('../BotSkillPage', () => ({ BotSkillPage: (props: NonNullable<typeof h.skillPage>) => { h.skillPage = props; return null; } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: h.confirm }) }));
 vi.mock('@/components/ui/toast', () => ({ toast: { error: vi.fn() } }));
@@ -66,7 +65,6 @@ describe('controlled capability page lifetime', () => {
     await waitFor(() => expect(view.getByText('整理工作周报')).toBeTruthy());
     const checkbox = view.getByRole('switch', { name: '整理工作周报' }) as HTMLButtonElement;
     expect(checkbox.getAttribute('aria-checked') === 'true').toBe(true);
-    // A learned Skill can be turned off from the list; the files stay.
     fireEvent.click(checkbox);
     await waitFor(() => expect(h.setEnabled).toHaveBeenCalledExactlyOnceWith('bot-1', 'weekly-report', false));
     view.rerender(<BotCapabilitySettings {...props} expanded={false} />);
@@ -133,7 +131,6 @@ it.each([
     fireEvent.click(checkbox);
     expect(onChange).toHaveBeenCalledExactlyOnceWith('skill', ['agent-ops']);
   }
-  // Rendering must leave the discovery catalog intact for other consumers.
   expect(discovered).toHaveLength(3);
   expect(listAgentSkills).toHaveBeenCalledOnce();
 });
@@ -239,29 +236,26 @@ it('offers turning on an unavailable tool and keeps tool settings in the group h
   expect(view.queryByRole('switch', { name: 'Computer' })).toBeNull();
 });
 
-it('turns a system Skill off for this teammate without touching shared references', async () => {
+it('offers no capability selection for a V2 teammate', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
-    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
+      listSkills: async () => [{ slug: 'hand-off', name: 'hand-off', enabled: true }],
+    } },
     maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
-      listAgentSkills: async () => ({ success: true, skills: [] }), plugins: { list: async () => [] } },
+      listAgentSkills: async () => ({ success: true, skills: [{ name: 'agent-ops', enabled: true }] }),
+      plugins: { list: async () => [{ id: 'browser', name: 'Browser', available: true }] } },
   } });
-  const onChange = vi.fn();
-  const onSystemSkillChange = vi.fn();
-  const view = render(<BotCapabilitySettings expanded onSystemSkillChange={onSystemSkillChange}
+  const view = render(<BotCapabilitySettings expanded
     bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
-    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [],
-      systemSkillsOff: ['routine'] } as unknown as BotProfile['capabilities']}
-    skills={[]} onChange={onChange} />);
-  const todo = view.getByRole('switch', { name: 'bots.capabilities.system.items.todo.name' });
-  const routine = view.getByRole('switch', { name: 'bots.capabilities.system.items.routine.name' });
-  expect(todo.getAttribute('aria-checked')).toBe('true');
-  expect(routine.getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(todo);
-  expect(onSystemSkillChange).toHaveBeenCalledExactlyOnceWith('todo', false);
-  expect(onChange).not.toHaveBeenCalled();
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [], projectMode: true } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />);
+  expect(await view.findByRole('switch', { name: 'hand-off' })).toBeTruthy();
+  await waitFor(() => expect(h.list).toHaveBeenCalled());
+  expect(view.queryByRole('switch', { name: 'Browser' })).toBeNull();
+  expect(view.queryByRole('switch', { name: 'agent-ops' })).toBeNull();
+  expect(view.queryByText('bots.capabilities.core.name')).toBeNull();
 });
 
-// Greptile #8330: back and closing settings must not silently drop an edited learned Skill.
 it('asks before leaving a learned Skill editor with unsaved changes', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
@@ -291,4 +285,34 @@ it('asks before leaving a learned Skill editor with unsaved changes', async () =
   expect(await backRef.current!()).toBe(true);
   await waitFor(() => expect(h.skillPage?.view.editing).toBe(false));
   expect(h.confirm).toHaveBeenCalledTimes(3);
+});
+
+ it('shows official skills as inherited and keeps personal skills selectable', async () => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
+      listAgentSkills: async () => ({ success: true, skills: [
+        { name: 'PR', cindyOfficial: true, enabled: true },
+        { name: 'Disabled official', cindyOfficial: true, enabled: false },
+        { name: 'Personal', enabled: true },
+        { name: 'PR', enabled: true },
+      ] }), plugins: { list: async () => [] },
+    },
+  } });
+  const onChange = vi.fn();
+  const view = render(<BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={onChange} />);
+  await waitFor(() => expect(view.getByRole('switch', { name: 'PR' })).toBeTruthy());
+  const official = view.getByRole('switch', { name: 'PR' }) as HTMLButtonElement;
+  expect(official.disabled).toBe(true);
+  expect(official.getAttribute('aria-checked')).toBe('true');
+  expect(view.getAllByRole('switch', { name: 'PR' })).toHaveLength(1);
+  expect(view.getAllByText('bots.capabilities.officialInherited')).toHaveLength(2);
+  expect(view.getByRole('switch', { name: 'Disabled official' }).getAttribute('aria-checked')).toBe('false');
+  const personal = view.getByRole('switch', { name: 'Personal' }) as HTMLButtonElement;
+  expect(personal.disabled).toBe(false);
+  fireEvent.click(personal);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith('skill', ['Personal']);
 });

@@ -2,13 +2,15 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: vi.fn() }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Brain', 'Camera', 'Clock3', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'Settings2', 'Sparkles'].map(key => [key, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'Clock3', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles'].map(key => [key, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.account }) }));
+vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Remote reason' }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/device-link/remoteResources', async original => ({ ...await original<object>(), invokeRemoteResourceAction: (...args: unknown[]) => h.invoke(...args) }));
 vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: 'input' }));
@@ -37,12 +39,11 @@ vi.mock('@/session/CompanionImportSheet', async () => {
   } };
 });
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: string) => JSON.parse(v || '[]'), CompanionModelChain: (p: any) => { h.model = p; if (!p.single) h.primary = p; return null; }, CompanionModelPicker: (p: any) => { h.picker = p; return null; } }));
+vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
 import { CompanionProfileSheet, CompanionCreateSheet } from '@/session/CompanionProfileSheet';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
 const panel = { id: 'profile', values: { name: 'Cindy' }, action: { id: 'grant', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] } };
-import { CompanionFollowUpInvitation } from '@/session/CompanionFollowUpInvitation';
-import { parseCompanionProfileData } from '@/session/companionProfileData';
 let root: Root | undefined;
 async function render() { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online: true, onClose: h.close, onClosed: h.closed, onDeleted: h.deleted, onOpenSearch() {} }))); }
 beforeEach(() => { vi.clearAllMocks(); h.account = 1; h.read.mockResolvedValue({ resource, panels: [panel, { ...panel, id: 'models', values: { modelChain: '[]', followsDefault: false }, action: { id: 'model-grant', fields: [{ id: 'modelChain', kind: 'multiline' }, { id: 'followsDefault', kind: 'toggle' }] } }] }); h.invoke.mockResolvedValue({ effects: [] }); });
@@ -74,7 +75,6 @@ it('asks to discard a conflicted draft on back instead of ignoring the gesture',
   const discard = vi.mocked(Alert.alert).mock.calls[0][2]!.find(button => button.style === 'destructive')!;
   await act(async () => discard.onPress!());
   expect(h.view.page).toBe('home'); expect(h.close).not.toHaveBeenCalled();
-  // The discarded draft gives way to the newer copy already read, not the stale one.
   await act(async () => h.view.onOpen('profile'));
   expect(h.view.values.name).toBe('Desktop edit'); expect(h.view.conflict).toBe(false);
 });
@@ -127,23 +127,6 @@ it.each([false, true])('retains an unchanged primary selection on a legacy host 
   expect(h.view.page).toBe('home');
 });
 
-it('does not mistake a task edit for primary recovery support on a legacy host', async () => {
-  const primary = { harness: 'pi', model: 'saved', providerId: 'provider', effort: '', fastMode: false };
-  const values = { modelChain: JSON.stringify([primary]), followsDefault: false,
-    taskFollowsPrimary: true, taskModel: JSON.stringify([primary]) };
-  h.read.mockResolvedValue({ resource, panels: [{ ...panel, id: 'models', values,
-    action: { id: 'model-grant', fields: Object.keys(values).map(id => ({ id, kind: 'text' })) } }] });
-  await render(); await act(async () => h.view.onOpen('models'));
-  await act(async () => h.model.onPick(0));
-  await act(async () => h.view.onClosed());
-  await act(async () => h.picker.onSelect({ ...primary, model: 'task-only' }));
-  await act(async () => h.picker.onClose()); await act(async () => h.picker.onClosed());
-  // The primary is still the configured route; selecting it explicitly must not be acknowledged.
-  await act(async () => h.primary.onChange({ ...h.view.values }));
-  await act(async () => h.view.onSubmit(h.view.panel));
-  expect(h.invoke).not.toHaveBeenCalled(); expect(h.view.dirty).toBe(true);
-});
-
 it('still saves an actual primary change to a legacy host', async () => {
   const primary = { harness: 'pi', model: 'saved', providerId: 'provider', effort: '', fastMode: false };
   const values = { modelChain: JSON.stringify([primary]), followsDefault: false };
@@ -157,24 +140,22 @@ it('still saves an actual primary change to a legacy host', async () => {
   expect(h.view.dirty).toBe(false);
 });
 
-it('keeps the primary route while choosing a task model with a different harness', async () => {
+it('hides an older host\'s retired task model and saves only the primary change', async () => {
   const primary = { harness: 'claude', model: 'claude-opus-5-5', providerId: 'anthropic', effort: 'medium', fastMode: false };
-  const task = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai:account', effort: 'high', fastMode: true };
+  const next = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai:account', effort: 'high', fastMode: true };
+  h.model = {}; h.primary = {};
   h.read.mockResolvedValue({ resource, panels: [{ ...panel, id: 'models',
-    values: { modelChain: JSON.stringify([primary]), followsDefault: false, taskFollowsPrimary: true, taskModel: JSON.stringify([primary]) },
+    values: { modelChain: JSON.stringify([primary]), followsDefault: false, taskFollowsPrimary: false, taskModel: JSON.stringify([next]) },
     action: { id: 'model-grant', fields: ['modelChain', 'followsDefault', 'taskModel', 'taskFollowsPrimary'].map(id => ({ id, kind: 'text' })) } }] });
   await render(); await act(async () => h.view.onOpen('models'));
-  expect(h.model.single).toBe(true); expect(h.model.values.followsDefault).toBe(true);
+  expect(h.model).toBe(h.primary);
   await act(async () => h.model.onPick(0));
   await act(async () => h.view.onClosed());
-  await act(async () => h.picker.onSelect(task));
+  await act(async () => h.picker.onSelect(next));
   await act(async () => h.picker.onClose()); await act(async () => h.picker.onClosed());
-  expect(JSON.parse(h.view.values.modelChain)).toEqual([primary]);
-  expect(JSON.parse(h.view.values.taskModel)).toEqual([task]);
-  expect(h.view.values.taskFollowsPrimary).toBe(false);
   await act(async () => h.view.onSubmit(h.view.panel));
   expect(h.invoke).toHaveBeenCalledWith(expect.anything(), { deviceId: 'host', deviceName: 'Mac' }, expect.objectContaining({
-    actionId: 'model-grant', input: { taskModel: JSON.stringify([task]), taskFollowsPrimary: false },
+    actionId: 'model-grant', input: { modelChain: JSON.stringify([next]), followsDefault: false },
   }), 'en');
 });
 it('ignores a late save response after changing accounts', async () => {
@@ -254,15 +235,33 @@ it('reopens the host link on refresh and keeps the unsaved draft', async () => {
   expect(h.view.dirty).toBe(true);
 });
 
-it('leaves a deleted teammate only after the native sheet closes', async () => {
+it('dismisses after a successful delete and passes the Host receipt to the list', async () => {
   await render();
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
   await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
-  expect(h.view.deleted).toBe(true);
-  expect(h.deleted).not.toHaveBeenCalled();
-  await act(async () => h.view.onClose());
   expect(h.close).toHaveBeenCalledOnce();
+  expect(h.deleted).not.toHaveBeenCalled();
   await act(async () => h.view.onClosed());
   expect(h.deleted).toHaveBeenCalledOnce();
+  const { Alert } = await import('react-native');
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
+});
+
+it.each([
+  ['changed buddy', new Error('[PRECONDITION_FAILED] the buddy changed'), 'deleteFailed', 'Remote reason'],
+  ['wrong name', new Error('[INVALID_PARAMS] the full buddy name is required'), 'deleteFailed', 'Remote reason'],
+  ['unknown result', new Error('[REMOTE_RESULT_UNKNOWN] the receipt was lost'), 'deleteUnconfirmed', 'devices.companionProfile.deleteReceiptMissing'],
+  ['in-flight timeout', Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'the receipt was lost'), { inFlight: true }),
+    'deleteUnconfirmed', 'devices.companionProfile.deleteReceiptMissing'],
+])('explains %s without leaving or retrying', async (_scenario, error, title, reason) => {
+  await render();
+  h.invoke.mockRejectedValueOnce(error);
+  await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
+  const { Alert } = await import('react-native');
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(`devices.companionProfile.${title}`,
+    `${reason}\n\ndevices.companionProfile.deleteCheckList`);
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.close).not.toHaveBeenCalled();
 });
 
 const memoryForm = { id: 'memory', values: { memory: true, userContext: 'Prefers tea' }, action: { id: 'memory-grant', label: 'Save', fields: [{ id: 'memory', label: 'Remember', kind: 'toggle' }, { id: 'userContext', label: 'About me', kind: 'multiline' }] } };
@@ -303,7 +302,6 @@ it('explains a rename collision instead of an ambiguous save failure', async () 
   expect(h.view.error).toBe(true);
   expect(h.view.errorLabel).toBe('devices.companionProfile.nameTaken');
   expect(h.view.values.name).toBe('Aster');
-  // The next attempt starts without the stale collision notice.
   await act(async () => h.view.onChange({ name: 'Aster 2' }));
   await act(async () => h.view.onSubmit(h.view.panel));
   expect(h.view.errorLabel).toBeUndefined();
@@ -340,14 +338,12 @@ it('resends the exact unconfirmed teammate and only unlocks edits after a host r
   await act(async () => h.create.onChange({ ...h.create.values, name: 'Nova' }));
   h.invoke.mockRejectedValueOnce(new Error('TIMEOUT'));
   await act(async () => h.create.onSubmit());
-  // The host may already hold Nova under this request: an edit now would be silently dropped.
   expect(h.create.locked).toBe(true);
   await act(async () => h.create.onChange({ ...h.create.values, name: 'Nova 2' }));
   expect(h.create.values.name).toBe('Nova');
   h.invoke.mockRejectedValueOnce(new Error('[INVALID_PARAMS] Invalid teammate editor input'));
   await act(async () => h.create.onSubmit());
   expect(h.invoke.mock.calls[1][2].input).toEqual(h.invoke.mock.calls[0][2].input);
-  // A rejection proves nothing was created; the user can correct the form.
   expect(h.create.locked).toBe(false);
   await act(async () => h.create.onChange({ ...h.create.values, name: 'Nova 2' }));
   expect(h.create.values.name).toBe('Nova 2');
@@ -367,7 +363,6 @@ it('blocks a duplicate name before submitting and keeps the form after a failed 
   expect(h.create.duplicate).toBe(false);
   h.invoke.mockRejectedValueOnce(new Error('[ALREADY_EXISTS] hidden teammate'));
   await act(async () => h.create.onSubmit());
-  // The host can still reject names this list does not show; the form stays for a new name.
   expect(h.create.nameTaken).toBe(true); expect(h.create.error).toBe(true);
   expect(h.create.panel).toBeDefined(); expect(h.create.values.name).toBe('Nova');
   cache.writeRemoteCollectionCache(':1', 'teammates', []);
@@ -411,28 +406,6 @@ it.each([undefined, JSON.stringify([{ harness: 'pi', model: 'default', providerI
   },
 );
 
-// Invitation reads do not authorize a model run. Only a button sends the opaque host action.
-it.each([true, false])('mobile follow-up invitation saves the explicit choice, enable=%s', async enable => {
-  const ref = { collectionId: 'teammates', kind: 'bot', id: 'settings:cindy-default/follow-up' };
-  const raw = { ref, revision: '1', display: { title: 'Follow up' }, links: [],
-    blocks: [{ id: 'follow-up', primitive: 'form', fallbackMarkdown: 'Reads summaries on the teammate computer; uses model allowance.',
-      data: { actionId: 'enable-grant', values: { enabled: false }, invitationAvailable: true, operationActions: { dismiss: 'dismiss-grant' } } }],
-    actions: [{ id: 'enable-grant', label: 'Follow up', fields: [{ id: 'enabled', kind: 'toggle', label: 'Enabled' }] }, { id: 'dismiss-grant', label: 'Not now' }],
-  };
-  h.read.mockResolvedValue(parseCompanionProfileData(raw, ref));
-  const container = document.createElement('div'); root = createRoot(container);
-  await act(async () => root!.render(<CompanionFollowUpInvitation deviceId="host" deviceName="Mac" botId="cindy-default" />));
-  expect(h.invoke).not.toHaveBeenCalled();
-  expect(container.textContent).toContain(raw.blocks[0].fallbackMarkdown);
-  const buttons = container.querySelectorAll('button'); expect(buttons).toHaveLength(2);
-  await act(async () => buttons[enable ? 1 : 0].click());
-  expect(h.invoke).toHaveBeenCalledWith(expect.any(Function), { deviceId: 'host', deviceName: 'Mac' }, {
-    collectionId: 'teammates', resourceRef: ref, actionId: enable ? 'enable-grant' : 'dismiss-grant', input: enable ? { enabled: true } : {},
-  }, 'en');
-  expect(container.querySelectorAll('button')).toHaveLength(0);
-});
-
-// Both platform views share dismissal/navigation: no resource binding may follow an IM task.
 it('opens the original IM task on its computer after the settings sheet closes', async () => {
   await render();
   await act(async () => h.view.channels.props.onOpenTask('channel-original'));
@@ -441,4 +414,18 @@ it('opens the original IM task on its computer after the settings sheet closes',
   await act(async () => h.view.onClosed());
   expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'channel-original', deviceId: 'host' } });
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('opens per-buddy wallpaper settings after dismissing the sheet without requiring the host', async () => {
+  await render();
+  expect(h.view.wallpaperValue).toBe('settings.appearance.wallpaper.followApp');
+  expect(typeof h.view.onOpenWallpaper).toBe('function');
+  await act(async () => h.view.onOpenWallpaper());
+  expect(h.close).toHaveBeenCalledOnce();
+  expect(h.push).not.toHaveBeenCalled();
+  await act(async () => h.view.onClosed());
+  expect(h.push).toHaveBeenCalledWith({
+    pathname: '/settings/wallpaper',
+    params: { companionKey: 'remote:host:bot', companionName: 'Cindy' },
+  });
 });

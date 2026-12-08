@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution, BotGroupOutboxStorageRequest, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
+import type { BotGroupOutboxChanged, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution, BotGroupOutboxStorageRequest, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 
 vi.mock('../../../../main/appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: null, generation: 0 }),
   isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '', onAppSessionInvalidated: () => () => {} }));
 vi.mock('../../../../main/localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../../../main/cindy-media/blobStore.js', () => ({ parseBlobUrl: () => null }));
+vi.mock('../../../../main/cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: () => null }));
 vi.mock('../../../../main/cindy-media/ledger.js', () => ({}));
 import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxStorage';
 import * as atomic from '../../../../main/utils/atomicWriteFile';
@@ -25,6 +25,7 @@ import {
   BOT_GROUP_GONE_RETRY_MS,
   beginBotGroupTimelineRead,
   botGroupSendSignature,
+  discardFailedBotGroupSend,
   discardBotGroupOutbox,
   editBotGroupSend,
   enqueueBotGroupSend,
@@ -43,7 +44,6 @@ import {
 } from '../botGroupOutbox';
 
 const mocks = vi.hoisted(() => ({
-  /** Data owner account (null = an auth boundary's fence); `generation` moves on same-owner repairs. */
   owner: 1 as number | null,
   generation: 0,
   send: vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(),
@@ -55,10 +55,12 @@ const mocks = vi.hoisted(() => ({
   listListeners: new Set<() => void>(),
   storage: undefined as undefined | ((request: BotGroupOutboxStorageRequest) => Promise<BotGroupOutboxStoredEntry[]>),
   command: undefined as undefined | ((request: BotGroupOutboxCommandRequest) => Promise<BotGroupOutboxCommandResult>),
+  onOutboxChanged: undefined as undefined | ((callback: (event: BotGroupOutboxChanged) => void) => () => void),
   mainSend: undefined as undefined | ((input: BotGroupSendInput, execution?: BotGroupOutboxExecution) => Promise<BotGroupSendResult>),
 }));
 
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ dataOwnerId: mocks.owner === null ? null : `account-${mocks.owner}`, generation: mocks.generation }),
   isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string | null; generation: number }) =>
     owner.dataOwnerId === (mocks.owner === null ? null : `account-${mocks.owner}`) && owner.generation === mocks.generation,
@@ -66,7 +68,8 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
 vi.mock('../botGroupStore', () => ({
   botGroupApi: () => ({ sendBotGroupMessage: (input: BotGroupSendInput, execution?: BotGroupOutboxExecution) =>
     mocks.mainSend ? mocks.mainSend(input, execution) : mocks.send(input),
-    getBotGroup: mocks.getBotGroup, botGroupOutbox: mocks.storage, botGroupOutboxCommand: mocks.command }),
+    getBotGroup: mocks.getBotGroup, botGroupOutbox: mocks.storage, botGroupOutboxCommand: mocks.command,
+    onBotGroupOutboxChanged: mocks.onOutboxChanged }),
   getBotGroupListSnapshot: () => mocks.list,
   subscribeBotGroups: (listener: () => void) => {
     mocks.listListeners.add(listener);
@@ -74,7 +77,6 @@ vi.mock('../botGroupStore', () => ({
   },
 }));
 
-/** The sidebar list re-read: these groups exist for the account. */
 function listGroups(ids: string[]) {
   mocks.list = { groups: ids.map((id) => ({ id })), loaded: true };
   for (const listener of [...mocks.listListeners]) listener();
@@ -92,7 +94,6 @@ vi.mock('@/lib/chatAttachmentStageCleanup', () => ({
   cleanupStagedChatAttachmentFiles: (files: unknown) => mocks.cleanupStaged(files),
 }));
 
-/** A send main has not answered yet; the test decides when and how. */
 function deferred() {
   let resolve!: (result: BotGroupSendResult) => void;
   let reject!: (error: unknown) => void;
@@ -103,7 +104,6 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-/** A draft as the composer builds it; `input` fields and draft fields override separately. */
 function draft(
   input: Partial<BotGroupOutboxSendInput> = {},
   overrides: Partial<Omit<BotGroupOutboxDraft, 'input'>> = {},
@@ -167,6 +167,7 @@ beforeEach(() => {
   mocks.generation = 0;
   mocks.storage = undefined;
   mocks.command = undefined;
+  mocks.onOutboxChanged = undefined;
   mocks.mainSend = undefined;
   mocks.send.mockReset();
   mocks.materialize.mockReset().mockImplementation(async (files: readonly AttachedFile[]) => [...files]);
@@ -195,7 +196,6 @@ describe('botGroupOutbox', () => {
     enqueueBotGroupSend(draft({ clientId: 'c2', text: '二' }));
     expect(visible('g1', [])).toEqual(['c1:sending', 'c2:sending']);
     await flush();
-    // The second waits for the first, so the server sees them in the order they were sent.
     expect(mocks.send).toHaveBeenCalledTimes(1);
     expect(mocks.send.mock.calls[0]![0]).toMatchObject({ groupId: 'g1', clientId: 'c1', text: '一' });
 
@@ -213,8 +213,6 @@ describe('botGroupOutbox', () => {
     enqueueBotGroupSend(draft());
     await flush();
 
-    // A push re-read lands before main answers: the copy after the baseline stands in for it,
-    // while the earlier message with the same text does not.
     const real = msg({ id: 'm9', sequence: 4, content: '你好' });
     const reread = [msg({ id: 'old', sequence: 3, content: '你好' }), real];
     noteBotGroupTimeline('g1', reread, beginBotGroupTimelineRead());
@@ -224,7 +222,6 @@ describe('botGroupOutbox', () => {
     pending.resolve({ ok: true, messageId: 'm9' });
     await flush();
     expect(visible('g1', reread)).toEqual([]);
-    // The same receipt id read again (a duplicate push) settles the entry for good.
     const read = beginBotGroupTimelineRead();
     noteBotGroupTimeline('g1', reread, read);
     noteBotGroupTimeline('g1', reread, read);
@@ -242,11 +239,9 @@ describe('botGroupOutbox', () => {
     first.resolve({ ok: true, messageId: 'm1' });
     await flush();
 
-    // m1 belongs to c1's receipt; c2 (same text, now in flight) must stay visible.
     const timeline = [msg({ id: 'm1', sequence: 1, content: '好' })];
     noteBotGroupTimeline('g1', timeline, beginBotGroupTimelineRead());
     expect(visible('g1', timeline)).toEqual(['c2:sending']);
-    // A queued message is never matched, nor a message from someone else.
     expect(visible('g1', [...timeline, msg({ id: 'x', sequence: 2, content: '好', isSelf: false })])).toEqual(['c2:sending']);
 
     second.resolve({ ok: true, messageId: 'm2' });
@@ -264,10 +259,8 @@ describe('botGroupOutbox', () => {
     const early = beginBotGroupTimelineRead();
     pending.resolve({ ok: true, messageId: 'm1' });
     await flush();
-    // A read that started before the receipt cannot speak for it.
     noteBotGroupTimeline('g1', [], early);
     expect(getBotGroupOutbox('g1').map((entry) => entry.status)).toEqual(['sent']);
-    // One that started after it can: the message is in history even when pushed off the page.
     noteBotGroupTimeline('g1', [msg({ id: 'later', sequence: 50, isSelf: false })], beginBotGroupTimelineRead());
     expect(getBotGroupOutbox('g1')).toEqual([]);
   });
@@ -282,7 +275,6 @@ describe('botGroupOutbox', () => {
     expect(restore).toHaveBeenCalledTimes(1);
     expect(notifyFailed).toHaveBeenCalledWith('bots.groupChat.composer.sendFailed');
     expect(getBotGroupOutbox('g1').map((entry) => entry.status)).toEqual(['failed']);
-    // Nothing is sent again on its own.
     await flush();
     expect(mocks.send).toHaveBeenCalledTimes(1);
 
@@ -295,7 +287,6 @@ describe('botGroupOutbox', () => {
     expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['keep', 'keep', 'keep']);
     expect(getBotGroupOutbox('g1').map((entry) => entry.status)).toEqual(['sent']);
 
-    // An empty composer takes the next failure back; the bubble goes away.
     restore.mockReturnValue(true);
     mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'MENTION_UNAVAILABLE', message: '' });
     enqueueBotGroupSend(draft({ clientId: 'back' }));
@@ -318,7 +309,6 @@ describe('botGroupOutbox', () => {
       await flush();
       expect(mocks.send).toHaveBeenCalledTimes(1);
     }
-    // A failure that may pass later stays retryable.
     mocks.send.mockReset().mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
     enqueueBotGroupSend(draft({ clientId: 'later' }));
     await flush();
@@ -346,7 +336,6 @@ describe('botGroupOutbox', () => {
     enqueueBotGroupSend(draft({ groupId: 'g1', clientId: 'a' }));
     enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'b' }));
     await flush();
-    // Groups do not queue behind each other.
     expect(mocks.send).toHaveBeenCalledTimes(2);
     g1.resolve({ ok: false, errorCode: 'INTERNAL', message: '' });
     await flush();
@@ -398,7 +387,6 @@ describe('botGroupOutbox', () => {
   });
 
   it('sends the whole input it was given, first time and on 重试, without dropping fields it does not know', async () => {
-    // A field a later composer feature adds (here a stand-in) must survive the outbox untouched.
     const extra = { replyTo: { messageId: 'root-1' } } as unknown as Partial<BotGroupOutboxSendInput>;
     mocks.send
       .mockResolvedValueOnce({ ok: false, errorCode: 'INTERNAL', message: '' })
@@ -437,7 +425,6 @@ describe('botGroupOutbox', () => {
     const local = (id: string, name: string): BotGroupAttachment => ({
       id, name, category: 'image', mimeType: 'image/png', size: 1, url: `cindy-media://blobs/${id}.png`, path: '/tmp/' + name,
     });
-    /** A server copy not downloaded yet keeps id and name only. */
     const placeholder = (id: string, name: string): BotGroupAttachment => ({
       id, name, category: 'image', mimeType: 'image/png', size: 1, url: null, path: null,
     });
@@ -445,7 +432,6 @@ describe('botGroupOutbox', () => {
 
     it('keeps each local preview until its server copy is usable, under the server id, in send order', () => {
       const mine = [local('l1', 'a.png'), local('l2', 'b.png')];
-      // The server keeps the order the files were sent in.
       expect(mergeBotGroupLocalAttachments([placeholder('s1', 'a.png'), placeholder('s2', 'b.png')], mine)).toEqual([
         { ...mine[0], id: 's1' },
         { ...mine[1], id: 's2' },
@@ -454,9 +440,7 @@ describe('botGroupOutbox', () => {
         usable('s1', 'a.png'),
         { ...mine[1], id: 's2' },
       ]);
-      // Main leaves a copy out until it downloads: never show it missing or twice.
       expect(mergeBotGroupLocalAttachments([usable('s2', 'b.png')], mine)).toEqual([mine[0], usable('s2', 'b.png')]);
-      // A burned-in image may come back renamed; equal counts pair the rest in order.
       expect(mergeBotGroupLocalAttachments([usable('s1', 'a-annotated.png'), usable('s2', 'b.png')], mine)).toEqual([
         usable('s1', 'a-annotated.png'),
         usable('s2', 'b.png'),
@@ -474,7 +458,6 @@ describe('botGroupOutbox', () => {
       const loading = [msg({ id: 'm1', sequence: 1, attachments: [placeholder('s1', 'a.png')] })];
       expect(project('g1', loading)).toEqual({ pending: [], localAttachments: new Map([['m1', shownLocal]]), replacements: new Map([['m1', 'c1']]) });
       noteBotGroupTimeline('g1', loading, beginBotGroupTimelineRead());
-      // The entry is settled, the preview stays with the message.
       expect(getBotGroupOutbox('g1')).toEqual([]);
       expect(project('g1', loading).localAttachments.get('m1')).toEqual(shownLocal);
 
@@ -491,7 +474,6 @@ describe('botGroupOutbox', () => {
       noteBotGroupTimeline('g1', [msg({ id: 'm1', sequence: 1, attachments: [placeholder('s1', 'a.png')] })], beginBotGroupTimelineRead());
       expect(getBotGroupOutboxPreviews('g1').size).toBe(1);
 
-      // Deleted on another device: the tombstone has no attachments, and the preview goes with it.
       noteBotGroupTimeline('g1', [msg({ id: 'm1', sequence: 1, deleted: true, attachments: [] })], beginBotGroupTimelineRead());
       expect(getBotGroupOutboxPreviews('g1').size).toBe(0);
     });
@@ -503,7 +485,6 @@ describe('botGroupOutbox', () => {
       enqueueBotGroupSend(draft({ text: '先发的', clientId: 'a' }));
       enqueueBotGroupSend(draft({ text: '后发的', clientId: 'b' }));
       await flush();
-      // Both were sent on the same timeline; the copy of the first lands before its receipt.
       const projected = project('g1', [msg({ id: 'm1', sequence: 1, content: '先发的' })]);
       expect(projected.pending.map((entry) => [entry.input.clientId, entry.after])).toEqual([['b', 1]]);
     });
@@ -523,12 +504,10 @@ describe('botGroupOutbox', () => {
     });
 
     it('never swaps two files with the same name, whether the server lists all of them or not yet', () => {
-      // Two different photo.png; the first was drawn on, so its burned-in copy is renamed.
       const mine = [local('l1', 'photo-annotated.png'), local('l2', 'photo.png')];
       expect(mergeBotGroupLocalAttachments(
         [placeholder('s1', 'photo-annotated.png'), usable('s2', 'photo.png')], mine,
       )).toEqual([{ ...mine[0], id: 's1' }, usable('s2', 'photo.png')]);
-      // Copies listed one by one as they download.
       expect(mergeBotGroupLocalAttachments([usable('s2', 'photo.png')], mine)).toEqual([mine[0], usable('s2', 'photo.png')]);
       expect(mergeBotGroupLocalAttachments([usable('s1', 'photo-annotated.png')], mine)).toEqual([
         usable('s1', 'photo-annotated.png'), mine[1],
@@ -536,15 +515,11 @@ describe('botGroupOutbox', () => {
     });
 
     it('keeps the local previews of files that share a name until every copy is listed', () => {
-      // Two different photo.png and a.png; downloads finish in any order.
       const mine = [local('l1', 'photo.png'), local('l2', 'photo.png'), local('l3', 'a.png')];
-      // Only the second photo.png is in: which one it is cannot be told, so neither is replaced.
       expect(mergeBotGroupLocalAttachments([usable('s2', 'photo.png')], mine)).toEqual(mine);
-      // A unique name still pairs on its own.
       expect(mergeBotGroupLocalAttachments([usable('s2', 'photo.png'), usable('s3', 'a.png')], mine)).toEqual([
         mine[0], mine[1], usable('s3', 'a.png'),
       ]);
-      // Every copy listed: the send order decides.
       expect(mergeBotGroupLocalAttachments([usable('s1', 'photo.png'), usable('s2', 'photo.png'), usable('s3', 'a.png')], mine)).toEqual([
         usable('s1', 'photo.png'), usable('s2', 'photo.png'), usable('s3', 'a.png'),
       ]);
@@ -595,14 +570,12 @@ describe('botGroupOutbox', () => {
     it('never sends a queued message whose early burn failed until 重试', async () => {
       const slow = deferred();
       mocks.send.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ ok: true, messageId: 'm2' });
-      // The early burn fails; a second burn would succeed.
       mocks.materialize.mockRejectedValueOnce(new Error('burn')).mockResolvedValue([burned]);
       enqueueBotGroupSend(draft({ clientId: 'first' }));
       enqueueBotGroupSend(draft({ clientId: 'drawn' }, { files: [original] }));
       await flush();
       slow.resolve({ ok: true, messageId: 'm1' });
       await flush();
-      // Its turn came: the failure is the message's, not a cue to burn again on its own.
       expect(getBotGroupOutbox('g1').find((entry) => entry.input.clientId === 'drawn')?.status).toBe('failed');
       expect(mocks.send).toHaveBeenCalledTimes(1);
       expect(mocks.materialize).toHaveBeenCalledTimes(1);
@@ -699,12 +672,9 @@ describe('botGroupOutbox', () => {
 
       mocks.owner = 2;
       expect(getBotGroupOutbox('g1')).toEqual([]);
-      // Not yet submitted: the outbox owns them and releases them now. The one in flight is main's.
       expect(released().sort()).toEqual(['failed', 'queued']);
-      // The in-flight send went out after all: its file stays with the message.
       inFlight.resolve({ ok: true, messageId: 'm-late' });
       await flush();
-      // Nothing is sent under the new account, and nothing more is released.
       expect(mocks.send).toHaveBeenCalledTimes(3);
       expect(released().sort()).toEqual(['failed', 'queued']);
     });
@@ -724,7 +694,6 @@ describe('botGroupOutbox', () => {
       finishBurn([drawn]);
       await flush();
       expect(released().sort()).toEqual(['drawn', 'flying']);
-      // The burn finished under the new account: the old message is never sent.
       expect(mocks.send).toHaveBeenCalledTimes(1);
     });
 
@@ -736,7 +705,6 @@ describe('botGroupOutbox', () => {
       enqueueBotGroupSend(draft({ clientId: 'queued' }, { files: [shot] }));
       await flush();
       expect(mocks.protectedUrls).toEqual(['cindy-media://blobs/queued.png']);
-      // Nothing calls into the outbox after the switch: the queue itself notices it.
       mocks.owner = 2;
       inFlight.resolve({ ok: true, messageId: 'm-late' });
       await flush();
@@ -757,7 +725,6 @@ describe('botGroupOutbox', () => {
       enqueueBotGroupSend(draft({ groupId: 'kept', clientId: 'other' }, { files: [staged('other')] }));
       await flush();
       mocks.send.mockReturnValue(new Promise(() => undefined));
-      // `kept` is missing from the list too (e.g. a legacy id), but still reads fine: untouched.
       goneGroup();
       await flush();
       expect(mocks.getBotGroup.mock.calls.map(([groupId]) => groupId).sort()).toEqual(['gone', 'kept']);
@@ -778,7 +745,6 @@ describe('botGroupOutbox', () => {
       goneGroup();
       await flush();
       expect(getBotGroupOutbox('gone')).toEqual([]);
-      // Main may still be reading the file and deciding: nothing is cleaned up before it answers.
       expect(mocks.cleanupStaged).not.toHaveBeenCalled();
       late.resolve(answer);
       await flush();
@@ -808,7 +774,6 @@ describe('botGroupOutbox', () => {
       goneGroup();
       await flush();
       expect(getBotGroupOutbox('gone')).toEqual([]);
-      // Submission has started (it owns the files): not released yet, not sent yet.
       expect(mocks.cleanupStaged).not.toHaveBeenCalled();
       finishBurn([{ ...drawn, annotated: true } as AttachedFile]);
       await flush();
@@ -876,7 +841,6 @@ describe('botGroupOutbox', () => {
       await flush();
       expect(getBotGroupOutbox('g1')).toHaveLength(1);
       expect(mocks.cleanupStaged).not.toHaveBeenCalled();
-      // Listed groups are never re-read.
       mocks.getBotGroup.mockClear();
       listGroups(['g1']);
       await flush();
@@ -895,7 +859,6 @@ describe('botGroupOutbox', () => {
       enqueueBotGroupSend(draft({ clientId: 'flying' }, { files: [staged('flying')] }));
       enqueueBotGroupSend(draft({ clientId: 'queued' }, { files: [staged('queued')] }));
       await flush();
-      // A repair keeps the account and moves the generation; an auth boundary publishes null for a moment.
       mocks.generation += 1;
       expect(getBotGroupOutbox('g1').map((entry) => entry.input.clientId)).toEqual(['failed', 'flying', 'queued']);
       mocks.owner = null;
@@ -959,7 +922,6 @@ describe('botGroupOutbox', () => {
           .mockResolvedValueOnce({ ok: false, errorCode: 'NOT_FOUND', message: '' });
         listGroups([]);
         await vi.advanceTimersByTimeAsync(0);
-        // Same account, repaired generation while the read was out.
         mocks.generation += 1;
         answer({ ok: false, errorCode: 'NOT_FOUND', message: '' });
         await vi.advanceTimersByTimeAsync(0);
@@ -974,12 +936,13 @@ describe('botGroupOutbox', () => {
   });
 });
 
-function coordinatedBridge(retain: (entry: unknown) => Promise<() => Promise<void>> = async () => async () => {}) {
+function coordinatedBridge(retain: (entry: unknown) => Promise<() => Promise<void>> = async () => async () => {},
+  publish?: (event: BotGroupOutboxChanged) => void) {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-outbox-bridge-'));
   tempRoots.push(root);
   const owner = () => ({ dataOwnerId: mocks.owner === null ? null : `account-${mocks.owner}`, generation: mocks.generation });
   const main = createBotGroupOutboxStorage({ currentOwner: owner, boundaryPending: () => mocks.owner === null,
-    ownerRoot: () => path.join(root, String(mocks.owner)), retain: entry => retain(entry), release: async () => {} });
+    ownerRoot: () => path.join(root, String(mocks.owner)), retain: entry => retain(entry), release: async () => {}, publish });
   const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
   mocks.storage = request => main.access(request);
   mocks.command = request => main.command(sender, request);
@@ -987,8 +950,168 @@ function coordinatedBridge(retain: (entry: unknown) => Promise<() => Promise<voi
   return { main, sender, owner, snapshot: () => main.command(sender, { action: 'snapshot', owner: owner() }) };
 }
 
-// Unit regression: a restart between local enqueue and the HTTP response used to lose
-// ownership. The production outbox must save first, then restore the same clientId FIFO.
+it('opens a parent-adopted row without claiming or sending until the user retries', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-adopted-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const embedded = createBotGroupOutboxStorage(ports);
+  const stored = (clientId: string): BotGroupOutboxStoredEntry => ({
+    ...draft({ clientId }), status: 'sending', attachments: [], createdAt: 1, after: 0,
+  });
+  await embedded.access({ action: 'put', owner, entry: stored('adopted') });
+  const { entries: [adopted] } = await embedded.command(sender, { action: 'snapshot', owner });
+  expect(adopted).toMatchObject({ coordinated: true });
+  expect(adopted?.enqueueOperationId).toBeUndefined();
+  await embedded.access({ action: 'put', owner, entry: { ...stored('broken'), status: 'failed', retryable: false } });
+
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  const command = vi.fn((request: BotGroupOutboxCommandRequest) => host.command(sender, request));
+  mocks.command = command;
+  mocks.storage = request => host.access(request);
+  mocks.mainSend = (input, execution) => host.send(sender, input, execution, mocks.send);
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'receipt' });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')).toHaveLength(2));
+    expect(command.mock.calls.map(([request]) => request.action)).toEqual(['snapshot']);
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    await enqueueBotGroupSend(draft({ clientId: 'later' }));
+    await vi.waitFor(() => expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['later']));
+    const restore = vi.fn(() => true);
+    const stopComposer = registerBotGroupComposer('g1', { restore, notifyFailed: () => {} });
+    try {
+      expect(await editBotGroupSend('g1', 'broken')).toBe(true);
+      expect(restore).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ clientId: 'broken' }) }));
+      const broken = getBotGroupOutbox('g1').find(entry => entry.input.clientId === 'broken')!;
+      await discardFailedBotGroupSend(broken, owner);
+      expect(getBotGroupOutbox('g1').some(entry => entry.input.clientId === 'broken')).toBe(false);
+    } finally { stopComposer(); }
+
+    retryBotGroupSend('g1', 'adopted');
+    await vi.waitFor(() => expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['later', 'adopted']));
+    expect(command.mock.calls.filter(([request]) => request.action === 'enqueue')).toHaveLength(2);
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps a submitted failure idle on mount and sends exactly once after manual retry', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-failed-submission-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const embedded = createBotGroupOutboxStorage(ports);
+  for (const [clientId, retryable] of [['retryable', true], ['permanent', false]] as const) {
+    const { entry } = await embedded.command(sender, {
+      owner, action: 'enqueue', enqueueOperationId: clientId,
+      entry: { ...draft({ clientId }), status: 'sending', attachments: [], createdAt: 1, after: 0 },
+    });
+    const { execution } = await embedded.command(sender, {
+      owner, action: 'claim', groupId: 'g1', clientId, entryRevision: entry?.entryRevision,
+    });
+    await embedded.command(sender, { owner, action: 'fail', execution: execution!, retryable, errorKey: 'fixture' });
+  }
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  const command = vi.fn((request: BotGroupOutboxCommandRequest) => host.command(sender, request));
+  mocks.command = command;
+  mocks.storage = request => host.access(request);
+  mocks.mainSend = (input, execution) => host.send(sender, input, execution, mocks.send);
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'receipt' });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')).toHaveLength(2));
+    expect(command.mock.calls.map(([request]) => request.action)).toEqual(['snapshot']);
+    expect(mocks.send).not.toHaveBeenCalled();
+    await enqueueBotGroupSend(draft({ clientId: 'next' }));
+    await vi.waitFor(() => expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['next']));
+    const permanent = getBotGroupOutbox('g1').find(entry => entry.input.clientId === 'permanent')!;
+    await discardFailedBotGroupSend(permanent, owner);
+    retryBotGroupSend('g1', 'retryable');
+    await vi.waitFor(() => expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['next', 'retryable']));
+    expect(command.mock.calls.map(([request]) => request.action)).toContain('retry');
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps a single optimistic message during a 429 cooldown and hands it off to the one server echo', async () => {
+  vi.useFakeTimers();
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  const bridge = coordinatedBridge(undefined, event => deliver?.(event));
+  await bridge.snapshot();
+  const retryAt = Date.now() + 7_300;
+  const input = draft();
+  const receipt = deferred();
+  const targetSend = vi.fn<() => Promise<BotGroupSendResult>>()
+    .mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: 'limited', retryAt, postRateLimited: true })
+    .mockReturnValueOnce(receipt.promise);
+  mocks.send.mockImplementation(async entry => entry.groupId === 'slow-group'
+    ? { ok: true, messageId: 'slow-receipt' } : targetSend());
+  const targetCalls = () => mocks.send.mock.calls.filter(([entry]) => entry.groupId === 'g1');
+  const emptyTimeline = { ok: true, group: { messages: [] } };
+  let finishRead!: (timeline: typeof emptyTimeline) => void;
+  const slowRead = new Promise<typeof emptyTimeline>(resolve => { finishRead = resolve; });
+  mocks.getBotGroup.mockImplementation(groupId => groupId === 'slow-group' ? slowRead : Promise.resolve(emptyTimeline));
+  const stop = startBotGroupOutbox();
+  try {
+    await enqueueBotGroupSend(draft({ groupId: 'slow-group', clientId: 'slow' }));
+    await vi.advanceTimersByTimeAsync(0);
+    events.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('slow-group');
+
+    await enqueueBotGroupSend(input);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(targetCalls()).toEqual([[input.input]]);
+    expect(visible('g1', [])).toEqual(['c1:sending']);
+    expect((await bridge.snapshot()).entries.find(row => row.input.groupId === 'g1')).toMatchObject({ status: 'sending', retryAt });
+
+    events.dispatchEvent(new Event('focus'));
+    deliver?.(await bridge.snapshot());
+    noteBotGroupTimeline('g1', [], beginBotGroupTimelineRead());
+    retryBotGroupSend('g1', 'c1');
+    await vi.advanceTimersByTimeAsync(7_299);
+    expect(targetCalls()).toEqual([[input.input]]);
+    expect(visible('g1', [])).toEqual(['c1:sending']);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(targetCalls()).toEqual([[input.input], [input.input]]);
+    events.dispatchEvent(new Event('online'));
+    deliver?.(await bridge.snapshot());
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(targetCalls()).toHaveLength(2);
+    expect(visible('g1', [])).toEqual(['c1:sending']);
+
+    receipt.resolve({ ok: true, messageId: 'server-c1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c1:sent']);
+    const echo = msg({ id: 'server-c1', sequence: 1, isSelf: true });
+    expect(project('g1', [echo])).toMatchObject({ pending: [], replacements: new Map([['server-c1', 'c1']]) });
+    noteBotGroupTimeline('g1', [echo], beginBotGroupTimelineRead());
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(targetCalls()).toHaveLength(2);
+  } finally {
+    stop(); finishRead(emptyTimeline); vi.unstubAllGlobals(); vi.useRealTimers();
+  }
+});
+
 it.each(['group', 'direct'] as const)('durably restores %s sends and reconciles both receipt pages without deleting pending entries', async kind => {
   vi.useFakeTimers();
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-renderer-outbox-'));
@@ -1011,7 +1134,7 @@ it.each(['group', 'direct'] as const)('durably restores %s sends and reconciles 
   expect(await saved()).toHaveLength(2);
   resetBotGroupOutboxForTests();
   main = makeMain();
-  await saved(); // Load real filesystem state before advancing recovery timers.
+  await saved();
   mocks.send.mockImplementation(async input => ({ ok: true, messageId: `server-${input.clientId}` }));
   mocks.getBotGroup.mockImplementation(async (_id, options) => kind === 'direct' && options?.conversationKind !== 'direct'
     ? { ok: false, errorCode: 'NOT_FOUND' } : { ok: true, group: { messages: [] } });
@@ -1022,19 +1145,20 @@ it.each(['group', 'direct'] as const)('durably restores %s sends and reconciles 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['first', 'first', 'second']);
     expect(getBotGroupOutbox('g1').map(row => row.status)).toEqual(['sent', 'sent']);
-    // Direct chats need not appear in the group list. Its absence must use the
-    // same direct read contract rather than erase valid receipts as NOT_FOUND.
     listGroups([]);
     await vi.advanceTimersByTimeAsync(0);
     expect(getBotGroupOutbox('g1')).toHaveLength(2);
     noteBotGroupTimeline('g1', [msg({ id: 'unrelated', sequence: 20 })], beginBotGroupTimelineRead());
     expect(await saved()).toHaveLength(2);
     mocks.getBotGroup.mockImplementation(async (_id, options) => kind === 'direct' && options?.conversationKind !== 'direct'
-      ? { ok: false, errorCode: 'NOT_FOUND' } : ({ ok: true, group: options?.beforeSequence
-      ? { messages: [msg({ id: 'server-first', sequence: 1 }), msg({ id: 'server-second', sequence: 2 })], hasMoreBefore: false }
-      : { messages: [msg({ id: 'newer', sequence: 20 })], hasMoreBefore: true } }));
+      ? { ok: false, errorCode: 'NOT_FOUND' } : ({ ok: true, group: options?.beforeSequence === 20 && kind === 'group'
+      ? { messages: [], hasMoreBefore: true, pageOldestSequence: 10 }
+      : options?.beforeSequence
+        ? { messages: [msg({ id: 'server-first', sequence: 1 }), msg({ id: 'server-second', sequence: 2 })], hasMoreBefore: false }
+        : { messages: [msg({ id: 'newer', sequence: 20 })], hasMoreBefore: true } }));
     await vi.advanceTimersByTimeAsync(5_000);
     expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 20, ...conversation });
+    if (kind === 'group') expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 10 });
     expect(await saved()).toHaveLength(0);
   } finally { stop(); vi.unstubAllGlobals(); vi.useRealTimers(); rmSync(root, { recursive: true, force: true }); }
 });
@@ -1195,4 +1319,321 @@ it('preserves the losing edit snapshot and source when another window consumes t
   expect(losing).toMatchObject({ draft: '我的未发送正文', editSource: source, enqueueOperationId: 'my-operation' });
   expect((await bridge.snapshot()).entries.map(row => row.input.clientId)).toEqual(['other']);
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
+});
+
+it('stops background outbox polling on PERMISSION_DENIED and resumes if a later push succeeds', async () => {
+  vi.useFakeTimers();
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  let denied = true;
+  const actions: string[] = [];
+  mocks.command = vi.fn(async request => {
+    actions.push(request.action);
+    if (denied) throw new Error("Error invoking remote method 'maker:bot-group:outbox-command': Error: [PERMISSION_DENIED] 此操作仅限 Cindy 完整应用窗口");
+    return { ok: true as const, owner: request.owner, instanceId: 'main', revision: 1, entries: [] };
+  });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    events.dispatchEvent(new Event('online'));
+    events.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    const stop2 = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions).toEqual(['snapshot', 'snapshot']);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(actions).toEqual(['snapshot', 'snapshot']);
+
+      denied = false;
+      deliver?.({ owner: { dataOwnerId: 'account-1', generation: 0 }, instanceId: 'main', revision: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions).toEqual(['snapshot', 'snapshot', 'snapshot']);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(actions).toEqual(['snapshot', 'snapshot', 'snapshot', 'snapshot']);
+    } finally {
+      stop2();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions.at(-1)).toBe('release');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('recovers a rejected outbox snapshot when same-owner auth arrives in flight: %s', async authInFlight => {
+  vi.useFakeTimers();
+  let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId: string; ownerGeneration: number }) => void) | undefined;
+  const events = Object.assign(new EventTarget(), { electronAPI: {
+    onAuthStateChange: (callback: NonNullable<typeof authChanged>) => { authChanged = callback; },
+  } });
+  vi.stubGlobal('window', events);
+  const bridge = coordinatedBridge();
+  const command = mocks.command!;
+  let rejectSnapshot!: (error: Error) => void;
+  const snapshot = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSnapshot = reject; }))
+    .mockImplementation(command);
+  mocks.command = request => request.action === 'snapshot' ? snapshot(request) : command(request);
+  await bridge.main.command(bridge.sender, { action: 'enqueue', owner: { dataOwnerId: 'account-1', generation: 0 }, enqueueOperationId: 'queued-before-auth', entry: {
+    ...draft(), createdAt: Date.now(), status: 'sending', after: 0, attachments: [],
+  } });
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'sent-after-auth' });
+  const stop = startBotGroupOutbox();
+  const authenticated = { isAuthenticated: true, dataOwnerId: 'account-1', ownerGeneration: 0 };
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    if (authInFlight) authChanged?.(authenticated);
+    rejectSnapshot(new Error('AUTH_REQUIRED'));
+    await vi.advanceTimersByTimeAsync(0);
+    if (!authInFlight) {
+      authChanged?.({ ...authenticated, ownerGeneration: 1 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(snapshot).toHaveBeenCalledTimes(1);
+      expect(mocks.send).not.toHaveBeenCalled();
+      authChanged?.(authenticated);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'sent-after-auth' });
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('pauses background send retries and receipt reconciliation on AUTH_REQUIRED and resumes on auth restore', async () => {
+  vi.useFakeTimers();
+  let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) | undefined;
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  const events = new EventTarget();
+  Object.defineProperty(events, 'electronAPI', {
+    configurable: true,
+    value: {
+      onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
+        authChanged = cb;
+        return () => { if (authChanged === cb) authChanged = undefined; };
+      },
+    },
+  });
+  vi.stubGlobal('window', events);
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  coordinatedBridge(undefined, event => deliver?.(event));
+  let sendState: 'auth-required' | 'ok' = 'auth-required';
+  let getState: 'auth-required' | 'ok' = 'auth-required';
+  mocks.send.mockImplementation(async (input: BotGroupSendInput): Promise<BotGroupSendResult> => {
+    if (sendState === 'auth-required') return { ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' };
+    return { ok: true, messageId: `m-${input.clientId}` };
+  });
+  mocks.getBotGroup.mockImplementation(async () => {
+    if (getState === 'auth-required') return { ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' };
+    return {
+      ok: true,
+      group: {
+        messages: [{ id: 'm-c1', sequence: 1, kind: 'message', authorKind: 'user', content: '你好', attachments: [] }],
+        hasMoreBefore: false,
+      },
+    };
+  });
+
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await enqueueBotGroupSend(draft({ clientId: 'c1' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'other-account', ownerGeneration: 0 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+
+    sendState = 'ok';
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-1', ownerGeneration: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'm-c1' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const reconcileCalls = mocks.getBotGroup.mock.calls.length;
+    expect(reconcileCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(reconcileCalls);
+
+    getState = 'ok';
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-1', ownerGeneration: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(reconcileCalls + 1);
+    expect(getBotGroupOutbox('g1')).toEqual([]);
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('stops verifyGroupGone retries on AUTH_REQUIRED without discarding the outbox', async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+    mocks.getBotGroup.mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+    await enqueueBotGroupSend(draft({ clientId: 'c-auth' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupOutbox('g1')).toHaveLength(1);
+
+    listGroups([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+
+    for (const delay of BOT_GROUP_GONE_RETRY_MS) {
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+    expect(getBotGroupOutbox('g1')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('resumes outbox polling on manual retry rate-limit after overlapping lifecycle unmount', async () => {
+  vi.useFakeTimers();
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  coordinatedBridge(undefined, event => deliver?.(event));
+  let sendAttempt = 0;
+  mocks.send.mockImplementation(async () => {
+    sendAttempt += 1;
+    if (sendAttempt === 1) return { ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' };
+    if (sendAttempt === 2) {
+      return { ok: false, errorCode: 'SERVICE_ERROR', message: 'limited', retryAt: Date.now() + 8_000, postRateLimited: true };
+    }
+    return { ok: true, messageId: 'm-recovered' };
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [], hasMoreBefore: false } });
+
+  const stop1 = startBotGroupOutbox();
+  const stop2 = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    stop2();
+    await enqueueBotGroupSend(draft({ clientId: 'c-manual' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+
+    retryBotGroupSend('g1', 'c-manual');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.send).toHaveBeenCalledTimes(3);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'm-recovered' });
+  } finally {
+    stop1();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('resumes a 429-then-AUTH_REQUIRED FIFO queue on auth recovery while honoring unexpired cooldowns', async () => {
+  vi.useFakeTimers();
+  let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) | undefined;
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  const events = new EventTarget();
+  Object.defineProperty(events, 'electronAPI', {
+    configurable: true,
+    value: {
+      onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
+        authChanged = cb;
+        return () => { if (authChanged === cb) authChanged = undefined; };
+      },
+    },
+  });
+  vi.stubGlobal('window', events);
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  coordinatedBridge(undefined, event => deliver?.(event));
+
+  let c1Attempt = 0;
+  let g2Attempt = 0;
+  const sentOrder: string[] = [];
+  mocks.send.mockImplementation(async (input: BotGroupSendInput): Promise<BotGroupSendResult> => {
+    if (input.groupId === 'g1' && input.clientId === 'c1') {
+      c1Attempt += 1;
+      if (c1Attempt === 1) {
+        return { ok: false, errorCode: 'SERVICE_ERROR', message: 'limited', retryAt: Date.now() + 8_000, postRateLimited: true };
+      }
+      if (c1Attempt === 2) {
+        return { ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' };
+      }
+    }
+    if (input.groupId === 'g2' && input.clientId === 'g2-c1') {
+      g2Attempt += 1;
+      if (g2Attempt === 1) {
+        return { ok: false, errorCode: 'SERVICE_ERROR', message: 'limited', retryAt: Date.now() + 12_000, postRateLimited: true };
+      }
+    }
+    sentOrder.push(`${input.groupId}:${input.clientId}`);
+    return { ok: true, messageId: `m-${input.clientId}` };
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [], hasMoreBefore: false } });
+
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await enqueueBotGroupSend(draft({ groupId: 'g1', clientId: 'c1', text: 'first' }));
+    await enqueueBotGroupSend(draft({ groupId: 'g1', clientId: 'c2', text: 'second' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c1Attempt).toBe(1);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sending' });
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    await enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'g2-c1', text: 'other room' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(g2Attempt).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(c1Attempt).toBe(2);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: true });
+    expect(sentOrder).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(c1Attempt).toBe(2);
+    expect(g2Attempt).toBe(1);
+
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-1', ownerGeneration: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c1Attempt).toBe(3);
+    expect(sentOrder).toEqual(['g1:c1', 'g1:c2']);
+    expect(g2Attempt).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(g2Attempt).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(g2Attempt).toBe(2);
+    expect(sentOrder).toEqual(['g1:c1', 'g1:c2', 'g2:g2-c1']);
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

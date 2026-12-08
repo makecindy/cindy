@@ -38,7 +38,35 @@ export function GitSafetySection() {
   }, [reset, saving, t]);
 
   return (
-    <SettingsSection title={t('settings.gitSafety.title')}>
+    <GitSafetySectionView
+      mode={mode}
+      isCustomized={isCustomized}
+      saving={saving}
+      handleModeChange={handleModeChange}
+      handleReset={handleReset}
+    />
+  );
+}
+
+export function GitSafetySectionView({
+  mode,
+  isCustomized,
+  saving,
+  handleModeChange,
+  handleReset,
+  headingStatus,
+}: {
+  mode: GitSafetyMode;
+  isCustomized: boolean;
+  saving: boolean;
+  handleModeChange: (next: GitSafetyMode) => void;
+  handleReset: () => void;
+  headingStatus?: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <SettingsSection title={t('settings.gitSafety.title')} action={headingStatus}>
       <SettingsCard>
         <SettingsRow
           className="cindy-segmented-row"
@@ -46,6 +74,7 @@ export function GitSafetySection() {
           hint={t(gitSafetySettings.autoSnapshotTitle.descriptionKey)}
           trailing={
             <div className="cindy-segmented-row-actions">
+              <DefaultOverrideControls isCustomized={isCustomized} disabled={saving} onReset={handleReset} />
               <SegmentedControl data-setting-id={gitSafetySettings.autoSnapshotTitle.id}
                 value={mode}
                 onValueChange={handleModeChange}
@@ -53,7 +82,6 @@ export function GitSafetySection() {
                 aria-label={t('settings.gitSafety.modeAria')}
                 options={gitSafetySettings.autoSnapshotTitle.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
               />
-              <DefaultOverrideControls isCustomized={isCustomized} disabled={saving} onReset={handleReset} />
             </div>
           }
         />

@@ -1,14 +1,11 @@
 #!/usr/bin/env node
-/**
- * Internal TTY-preserving runner for restart-desktop-remote.mjs.
- * Electron writes the ready status; this runner records an early pnpm/Forge exit.
- */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { withoutInheritedCliProxyBridgeEnv } from './shared/cli-proxy-bridge-env.mjs';
 import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocation.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,12 +16,7 @@ if (mode !== 'remote' && mode !== 'local') {
 }
 
 const devScript = mode === 'local' ? 'dev:desktop' : 'dev:desktop:remote';
-// The restart pipeline opens a fresh Windows cmd.exe. That environment does
-// not always carry npm_execpath, and may carry a stale one, so the path is
-// validated before use; resolvePnpmInvocation then decides how to execute it
-// (JS entry via node, native binary directly, command wrapper through PATH),
-// and falls back to PATH/PATHEXT resolution when nothing usable is left.
-const invocation = resolvePnpmInvocation([devScript], {
+const invocation = resolvePnpmInvocation([devScript, ...process.argv.slice(3)], {
   npmExecPath: usablePnpmExecPath(process.env.npm_execpath, fs.existsSync),
 });
 const { command, args } = invocation;
@@ -37,14 +29,16 @@ const restartedRequestIds = new Set();
 startChild();
 
 function startChild() {
+  const childEnv = {
+    ...withoutInheritedCliProxyBridgeEnv(process.env),
+    COREPACK_ENABLE_AUTO_PIN: '0',
+    XDT_DESKTOP_DEV_RELAUNCH_SIGNAL_FILE: relaunchSignalPath,
+    ...(invocation.env ?? {}),
+  };
+  delete childEnv.CINDY_DEV_TERMINAL_SPAWNED;
   const child = spawn(command, args, {
     cwd: rootDir,
-    env: {
-      ...process.env,
-      COREPACK_ENABLE_AUTO_PIN: '0',
-      XDT_DESKTOP_DEV_RELAUNCH_SIGNAL_FILE: relaunchSignalPath,
-      ...(invocation.env ?? {}),
-    },
+    env: childEnv,
     stdio: 'inherit',
     windowsHide: false,
     shell: invocation.shell,

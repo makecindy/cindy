@@ -4,9 +4,12 @@
   "openInstallFailedTitle": "安裝連結未能開啟",
   "openInstallFailedBody": "請手動錄下安裝地址，於 Safari 中開啟。",
   "bundleAvailableBody": "新版已至，須取下並安裝整包更新。",
+  "testFlightAvailableBody": "TestFlight 有新版（{{version}}），請往 TestFlight 更新。",
   "releaseNotes": "\n所更諸事：\n{{notes}}",
   "forcedTitle": "須更新",
   "goUpdate": "更新",
+  "openTestFlight": "赴 TestFlight",
+  "openAppStore": "赴 App Store",
   "newVersionTitle": "新版已至",
   "later": "少頃",
   "upToDateTitle": "已是最新",
@@ -36,5 +39,17 @@
     "cancel": "罷更新",
     "browser": "改以瀏覽器取下",
     "browserFailed": "取下連結未能開啟，請稍後再試。"
+  },
+  "notice": {
+    "updatedTitle": "已更至新版",
+    "changelogTitle": "更新志",
+    "gotIt": "知曉",
+    "expand": "展",
+    "collapse": "收",
+    "loading": "方載更新志…",
+    "empty": "尚無更新志",
+    "loadFailedTitle": "更新志未能載入",
+    "loadFailedBody": "請察網路後再試。",
+    "retry": "再試"
   }
 }

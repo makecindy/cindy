@@ -130,9 +130,6 @@ afterEach(() => {
 afterAll(() => { fs.rmSync(tempRoot, { recursive: true, force: true }); });
 
 describe('shared startup policy through the real binary preparation chain', () => {
-  // Public index -> cache -> original installer. Windows has an .exe entrypoint;
-  // Linux can start from a system CLI. Existing tests had no background/next-start
-  // handoff. Tier: unit, real local archives with a fake network.
   it.each(['darwin', 'win32', 'linux'] as const)('adopts a background Codex download on the next %s startup while keeping the running path unchanged', async platform => {
     await reloadBinaries(platform);
     const version = newerStableVersion(PINNED_CODEX_VERSION);
@@ -171,9 +168,20 @@ describe('shared startup policy through the real binary preparation chain', () =
   it.each(['darwin', 'win32', 'linux'] as const)('reuses managed runtimes by default on %s after fetching manifest', async (platform) => {
     await reloadBinaries(platform);
     for (const kind of ['claude-code', 'codex', 'pi'] as const) {
+      await expect(binaries.prepare(kind, { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: false });
       const binaryPath = installManaged(kind);
+      await expect(binaries.prepare(kind, { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: binaryPath });
+    }
+    expect(mocks.fetchManifest).not.toHaveBeenCalled();
+    for (const kind of ['claude-code', 'codex', 'pi'] as const) {
+      const binaryPath = binaries.getReadyBinaryPath(kind);
       await expect(binaries.peekNeedsDownload(kind)).resolves.toBe(false);
       await expect(binaries.prepare(kind, quiet)).resolves.toMatchObject({ ready: true, path: binaryPath });
+    }
+    if (platform === 'linux') {
+      const newer = writeExecutable(path.join(tempRoot, 'offline-system-claude'), newerStableVersion(PINNED_CLAUDE_VERSION));
+      mocks.systemCommands.set('claude', newer);
+      await expect(binaries.prepare('claude-code', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: newer });
     }
     expect(mocks.fetchManifest).toHaveBeenCalled();
     expect(mocks.download).not.toHaveBeenCalled();
@@ -196,8 +204,6 @@ describe('shared startup policy through the real binary preparation chain', () =
     expect(mocks.download).toHaveBeenCalledTimes(2);
   });
 
-  // Migration regression: older app updaters write an unscoped marker. With no
-  // prepared download, the next startup must keep usable runtimes, not fetch them.
   it('consumes an old application-update marker without forcing any runtime download', async () => {
     const paths = new Map((['claude-code', 'codex', 'pi'] as const).map(kind => [kind, installManaged(kind)]));
     writeStartupBinaryUpdateMarker(mocks.userDataDir, '2.0.0');
@@ -288,17 +294,20 @@ describe('explicit Pi selection on startup', () => {
     mocks.remoteManifest = null;
     await expect(binaries.prepare('pi', quiet)).resolves.toMatchObject({ ready: false, error: 'manifest_failed' });
     expect(binaries.getReadyBinaryPath('pi')).toBeUndefined();
+    mocks.fetchManifest.mockClear();
+    await expect(binaries.prepare('pi', { ...quiet, localOnly: true }))
+      .resolves.toMatchObject({ ready: true, path: selected, downloaded: false });
+    expect(binaries.getReadyBinaryPath('pi')).toBe(selected);
+    expect(mocks.fetchManifest).not.toHaveBeenCalled();
     mocks.remoteManifest = releaseManifest();
     await expect(binaries.prepare('pi', quiet)).resolves.toMatchObject({ ready: true, path: selected });
     fs.unlinkSync(selected);
-    await expect(binaries.prepare('pi', quiet)).resolves.toMatchObject({ ready: false, error: 'pi_selection_invalid' });
+    await expect(binaries.prepare('pi', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: false, error: 'pi_selection_invalid' });
     expect(binaries.getReadyBinaryPath('pi')).toBeUndefined();
   });
 });
 
 describe('Linux local discovery before any update download', () => {
-  // Independent review of #7435: a valid private CLI can differ from the new app's
-  // bundled pin. A corrupt optional cache must not route it through pin-only repair.
   it('keeps an already usable private Linux Claude when a newer prepared archive is corrupt', async () => {
     await reloadBinaries('linux');
     const current = newerStableVersion(PINNED_CLAUDE_VERSION);
@@ -326,8 +335,6 @@ describe('Linux local discovery before any update download', () => {
     expect(fs.readFileSync(localPath, 'utf8')).toBe(`${current} (Claude Code)`);
   });
 
-  // #7435: a completed cache must not silently downgrade a user-managed Claude.
-  // Public prefetch -> prepare, one newer system CLI and one older archive. Unit.
   it('keeps a newer Linux system Claude when an older background download is complete', async () => {
     await reloadBinaries('linux');
     const target = newerStableVersion(PINNED_CLAUDE_VERSION);

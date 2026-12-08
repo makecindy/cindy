@@ -5,7 +5,7 @@ import type { MessageReadAloud } from '@/components/chat/MessageReadAloudContext
 import { toast } from '@/lib/toast';
 import { MessageReadAloudController } from './MessageReadAloudController';
 import { PcmSpeechPlayer } from './PcmSpeechPlayer';
-import { resolveVoiceConfiguration } from './voiceConfiguration';
+import { readSpeechPlaybackConfiguration } from './voiceConfiguration';
 import { speechText } from './VoiceReplyTracker';
 
 const canRead = (text: string) => Boolean(speechText(text));
@@ -26,7 +26,7 @@ export function useMessageReadAloud(options: {
     () =>
       new MessageReadAloudController({
         api,
-        botId: options.botId ?? '',
+        botId: options.botId,
         sessionId: options.sessionId,
         player: () => new PcmSpeechPlayer(() => {}),
       }),
@@ -38,11 +38,7 @@ export function useMessageReadAloud(options: {
   const enabled = options.enabled && Boolean(api?.startPlayback);
 
   const loadSelection = useCallback(async () => {
-    const [models, preference] = await Promise.all([api.models(), api.preference(options.botId!)]);
-    // A message action must use an already chosen route, never silently pick the first model.
-    if (!preference.selection) return undefined;
-    const { selection, protocol } = resolveVoiceConfiguration(models, preference.selection);
-    return protocol && selection ? selection : undefined;
+    return readSpeechPlaybackConfiguration(api, options.botId);
   }, [api, options.botId]);
 
   useEffect(() => {
@@ -160,7 +156,6 @@ export function useMessageReadAloud(options: {
   const stopForVoiceMode = useCallback(async () => {
     const version = scopeVersion.current;
     await controller.stop();
-    // A pending handover must not reopen capture after navigation, suspend or account change.
     return version === scopeVersion.current && ownerValid.current;
   }, [controller]);
   return { value, stopForVoiceMode };

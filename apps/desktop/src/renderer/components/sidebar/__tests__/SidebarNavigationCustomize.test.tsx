@@ -13,10 +13,11 @@ import {
   setSidebarNavigationPrefs,
 } from '../sidebarNavigationPrefs';
 
-type MainViewMock = { ghostId: string; instanceId: string; title: string; icon: 'globe' };
+type MainViewMock = { defaultAtTop?: boolean; ghostId: string; instanceId: string; title: string; icon: 'globe' };
 const OWNER = 'owner-1';
 const PREFS_KEY = `sidebar-navigation:v2.owner.${OWNER}`;
 const mainViewsMock = vi.hoisted(() => ({
+  declared: undefined as MainViewMock[] | undefined,
   routeCapable: [] as MainViewMock[],
   sidebarVisible: [] as MainViewMock[],
 }));
@@ -29,7 +30,7 @@ const SITES: MainViewMock = { ghostId: 'xd-sites', instanceId: 'xd-sites', title
 
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({
-    declared: mainViewsMock.routeCapable,
+    declared: mainViewsMock.declared ?? mainViewsMock.routeCapable,
     routeCapable: mainViewsMock.routeCapable,
     sidebarVisible: mainViewsMock.sidebarVisible,
   }),
@@ -41,8 +42,6 @@ vi.mock('@/cindy-brain/mainViewVisibilityStore', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner-1' }) }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
-// SortableJS needs real pointer geometry; jsdom cannot drive it. Capture the list
-// props so tests can assert the drag contract and replay a finished drag.
 const sortableMock = vi.hoisted(() => ({
   props: null as null | { onReorder: (ids: string[]) => void; filter?: string },
 }));
@@ -78,6 +77,7 @@ beforeEach(() => {
   localStorage.clear();
   navigationTesting.resetArrivals();
   navigationTesting.resetPrefsCache();
+  mainViewsMock.declared = undefined;
   mainViewsMock.routeCapable = [];
   mainViewsMock.sidebarVisible = [];
   visibilityMock.write.mockClear();
@@ -98,8 +98,7 @@ function order(): string[] {
 describe('sidebar navigation customization', () => {
   it('applies a finished drag and saves only explicit overrides', () => {
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    // Rows drag from anywhere except the checkbox, which stays a plain toggle.
-    expect(sortableMock.props?.filter).toBe("[role='checkbox']");
+    expect(sortableMock.props?.filter).toBe("input[type='checkbox']");
     act(() => sortableMock.props!.onReorder(['plugins', 'search', 'automations']));
     expect(order()).toEqual([
       'sidebar.navigation.items.plugins',
@@ -143,11 +142,36 @@ describe('sidebar navigation customization', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('full');
     });
-    setSidebarNavigationPrefs(OWNER, {
+    expect(setSidebarNavigationPrefs(OWNER, {
       order: [...defaults().order],
       visible: ['automations', 'plugins'],
-    });
+    })).toBe(false);
     expect(getSidebarNavigationPrefs(OWNER).visible).not.toContain('search');
+    const next = getSidebarNavigationPrefs(OWNER, ['app:organization']);
+    expect(next.visible).not.toContain('search');
+    expect(next.appsAtTop).toEqual(['app:organization']);
+  });
+
+  it('reprojects new defaults from one storage read and reuses the same snapshot', () => {
+    navigationTesting.resetPrefsCache();
+    const reads = vi.spyOn(Storage.prototype, 'getItem');
+    expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
+    const next = getSidebarNavigationPrefs(OWNER, ['app:organization']);
+    expect(next.appsAtTop).toEqual(['app:organization']);
+    expect(getSidebarNavigationPrefs(OWNER, ['app:organization'])).toBe(next);
+    expect(reads.mock.calls.filter(([key]) => key === PREFS_KEY)).toHaveLength(1);
+  });
+
+  it('invalidates only the owner named by an encoded storage event', () => {
+    const other = 'other:account';
+    const otherKey = 'sidebar-navigation:v2.owner.other%3Aaccount';
+    const current = getSidebarNavigationPrefs(OWNER);
+    const before = getSidebarNavigationPrefs(other);
+    localStorage.setItem(otherKey, JSON.stringify({ visibility: { search: false } }));
+    window.dispatchEvent(new StorageEvent('storage', { key: otherKey }));
+    expect(getSidebarNavigationPrefs(other)).not.toBe(before);
+    expect(getSidebarNavigationPrefs(other).visible).not.toContain('search');
+    expect(getSidebarNavigationPrefs(OWNER)).toBe(current);
   });
 
   it('clears overrides when resetting to the product defaults', () => {
@@ -216,15 +240,14 @@ describe('sidebar navigation customization', () => {
       '站点',
     ]);
     const sites = screen.getByRole('checkbox', { name: '站点' });
-    expect(sites.getAttribute('aria-checked')).toBe('true');
+    expect((sites as HTMLInputElement).checked).toBe(true);
     fireEvent.click(sites);
-    expect(sites.getAttribute('aria-checked')).toBe('false');
+    expect((sites as HTMLInputElement).checked).toBe(false);
     fireEvent.keyDown(
       screen.getByRole('button', { name: 'sidebar.navigation.customize.reorder: 站点' }),
       { key: 'ArrowUp' },
     );
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
-    // Unchecking only moves the plugin into More; its own sidebar switch is untouched.
     expect(visibilityMock.write).not.toHaveBeenCalled();
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
@@ -239,9 +262,7 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    expect(screen.getByRole('checkbox', { name: '站点' }).getAttribute('aria-checked')).toBe(
-      'false',
-    );
+    expect((screen.getByRole('checkbox', { name: '站点' }) as HTMLInputElement).checked).toBe(false);
   });
   it.each([
     { label: 'short', namespace: 'acme' },
@@ -256,8 +277,8 @@ describe('sidebar navigation customization', () => {
     setSidebarNavigationPrefs(OWNER, { order: [...savedOrder], visible: [...defaults().visible],
       appsAtTop: ['app:_root__xd-sites'] });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    expect(screen.getByRole('checkbox', { name: 'Root sites' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('checkbox', { name: 'Enterprise sites' }).getAttribute('aria-checked')).toBe('false');
+    expect((screen.getByRole('checkbox', { name: 'Root sites' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'Enterprise sites' }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Root sites' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Enterprise sites' }));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
@@ -290,20 +311,15 @@ describe('sidebar navigation customization', () => {
       appsAtTop: ['app:xd-sites', 'app:off'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    expect(screen.getByRole('checkbox', { name: '站点' }).getAttribute('aria-checked')).toBe(
-      'true',
-    );
+    expect((screen.getByRole('checkbox', { name: '站点' }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
-    expect(screen.getByRole('checkbox', { name: '站点' }).getAttribute('aria-checked')).toBe(
-      'false',
-    );
+    expect((screen.getByRole('checkbox', { name: '站点' }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
       order: ['automations', 'plugins', 'search'],
       visible: ['automations', 'plugins', 'search'],
       appsAtTop: [],
     });
-    // No overrides remain, so later product defaults keep applying.
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
   });
 
@@ -320,30 +336,29 @@ describe('sidebar navigation customization', () => {
   it('toggles from anywhere in the row except the drag handle', () => {
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     const plugins = screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' });
-    expect(plugins.getAttribute('aria-checked')).toBe('true');
+    expect((plugins as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByText('sidebar.navigation.items.plugins'));
-    expect(plugins.getAttribute('aria-checked')).toBe('false');
+    expect((plugins as HTMLInputElement).checked).toBe(false);
     fireEvent.click(plugins.parentElement!);
-    expect(plugins.getAttribute('aria-checked')).toBe('true');
+    expect((plugins as HTMLInputElement).checked).toBe(true);
     fireEvent.click(plugins);
-    expect(plugins.getAttribute('aria-checked')).toBe('false');
+    expect((plugins as HTMLInputElement).checked).toBe(false);
     fireEvent.click(
       screen.getByRole('button', {
         name: 'sidebar.navigation.customize.reorder: sidebar.navigation.items.plugins',
       }),
     );
-    expect(plugins.getAttribute('aria-checked')).toBe('false');
+    expect((plugins as HTMLInputElement).checked).toBe(false);
   });
   it('shows each entry with the icon it uses in the sidebar', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    const rowOf = (name: string) => screen.getByRole('checkbox', { name }).parentElement!;
+    const rowOf = (name: string) => screen.getByRole('checkbox', { name }).closest('div')!;
     expect(
       rowOf('sidebar.navigation.items.automations').querySelector('.lucide-timer'),
     ).not.toBeNull();
     expect(rowOf('sidebar.navigation.items.plugins').querySelector('.lucide-plug')).not.toBeNull();
-    // Teammates are a sidebar section of their own now, not a customizable entry.
     expect(screen.queryByRole('checkbox', { name: 'sidebar.navigation.items.bots' })).toBeNull();
     expect(rowOf('sidebar.navigation.items.search').querySelector('.lucide-search')).not.toBeNull();
     expect(rowOf('站点').querySelector('.lucide-globe')).not.toBeNull();
@@ -359,10 +374,8 @@ describe('sidebar navigation customization', () => {
       appsAtTop: [],
     });
     expect(localStorage.getItem('sidebar-navigation:v2.owner.owner-2')).toBeNull();
-    // A fresh window reads each account's layout back from its own key.
     navigationTesting.resetPrefsCache();
     expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['search']);
-    // Without an account the defaults apply and nothing is written.
     setSidebarNavigationPrefs(null, { order: [...defaults().order], visible: [] });
     expect(getSidebarNavigationPrefs(null).visible).toEqual([...defaults().visible]);
   });
@@ -432,7 +445,6 @@ describe('sidebar navigation customization', () => {
   it('records nothing until the installed roster is known', () => {
     reconcileSidebarAppArrivals(OWNER, [], false);
     expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
-    // The real roster arriving afterwards is the first run: existing plugins stay at the top.
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
     expect(getSidebarKnownApps(OWNER)).toEqual(['xd-sites']);
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual(['app:xd-sites']);
@@ -442,7 +454,6 @@ describe('sidebar navigation customization', () => {
     reconcileSidebarAppArrivals(OWNER, [], true);
     expect(getSidebarKnownApps(OWNER)).toEqual([]);
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
-    // No placement is written: plugins default to More.
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
     expect(getSidebarKnownApps(OWNER)).toEqual(['xd-sites']);
   });
@@ -460,11 +471,148 @@ describe('sidebar navigation customization', () => {
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
     expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
     setItem.mockRestore();
-    // Once storage accepts the placement, the same first run is recorded.
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
     expect(getSidebarKnownApps(OWNER)).toEqual(['xd-sites']);
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({
       'app:xd-sites': true,
     });
   });
+});
+
+it.each(['joined', 'promoted', 'joined after reset', 'promoted after reset'] as const)(
+  'follows a default plugin %s without freezing its placement', change => {
+    const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization' };
+    const afterReset = change.endsWith('after reset');
+    if (change.startsWith('promoted')) mainViewsMock.sidebarVisible = [org];
+    const view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+    if (afterReset) {
+      fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+    }
+    mainViewsMock.sidebarVisible = [{ ...org, defaultAtTop: true }];
+    view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Organization' });
+    expect(checkbox.checked).toBe(true);
+    if (!afterReset) {
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(false);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+    expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual(
+      afterReset ? {} : { visibility: { 'app:_ns__acme__helper': false } },
+    );
+  },
+);
+
+it('follows organization defaults, stores both override directions, and resets hidden overrides', () => {
+  const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization', defaultAtTop: true };
+  const root = { ...SITES, instanceId: '_root__helper', title: 'Public' };
+  mainViewsMock.sidebarVisible = [org, root];
+  const done = vi.fn();
+  const mount = () => render(<SidebarNavigationCustomize onDone={done} />);
+  let view = mount();
+  expect((screen.getByRole('checkbox', { name: 'Organization' }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({ 'app:_ns__acme__helper': false });
+  view.unmount(); view = mount();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({ 'app:_root__helper': true });
+  view.unmount();
+  mainViewsMock.sidebarVisible = [org];
+  view = mount();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({ 'app:_root__helper': true, 'app:_ns__acme__helper': false });
+  view.unmount(); view = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  expect((screen.getByRole('checkbox', { name: 'Organization' }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+  view.unmount(); view = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({ 'app:_ns__acme__helper': false });
+});
+
+it('preserves pending plugin toggles that leave sidebarVisible and avoids writing false for untouched hidden defaults', () => {
+  const plain = { ...SITES, instanceId: '_root__helper', title: 'Public' };
+  const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization', defaultAtTop: true };
+  const hiddenOrg = { ...SITES, instanceId: '_ns__acme__hidden', title: 'HiddenOrg', defaultAtTop: true };
+
+  setSidebarNavigationPrefs(OWNER, {
+    order: [...defaults().order],
+    visible: [...defaults().visible],
+    appsAtTop: ['app:_root__helper'],
+  });
+  mainViewsMock.routeCapable = [plain, hiddenOrg];
+  mainViewsMock.sidebarVisible = [plain];
+  let view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public' }));
+  mainViewsMock.sidebarVisible = [];
+  view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+  view.unmount();
+
+  mainViewsMock.routeCapable = [org, hiddenOrg];
+  mainViewsMock.sidebarVisible = [org];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  mainViewsMock.sidebarVisible = [];
+  view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  mainViewsMock.routeCapable = [hiddenOrg];
+  mainViewsMock.sidebarVisible = [];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { search: false, 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+  view.unmount();
+
+  const disabledOrg = { ...SITES, instanceId: '_ns__acme__disabled', title: 'DisabledOrg', defaultAtTop: true };
+  mainViewsMock.declared = [org, disabledOrg];
+  mainViewsMock.routeCapable = [org];
+  mainViewsMock.sidebarVisible = [org];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  mainViewsMock.routeCapable = [];
+  mainViewsMock.sidebarVisible = [];
+  view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  mainViewsMock.declared = [disabledOrg];
+  mainViewsMock.routeCapable = [];
+  mainViewsMock.sidebarVisible = [];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { search: false, 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
 });

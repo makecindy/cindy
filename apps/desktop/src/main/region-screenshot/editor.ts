@@ -3,22 +3,22 @@ import { randomUUID } from 'node:crypto';
 import { activeOwnerScopeKey } from '../appSessionState';
 import path from 'node:path';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller';
-import { getResolvedMainLocale, t } from '../i18n';
+import { getResolvedMainLocale, t } from '../i18n.desktop';
 import type { SupportedLocale } from '../../shared/locale';
 import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPreference, writeScreenshotTranslationPreference } from './translationPreferences';
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { createScreenshotPageWindow } from './pageWindow';
-import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotBitmap, type RegionScreenshotBegin } from '../../shared/regionScreenshot';
+import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotBitmap, type RegionScreenshotBegin, type RegionScreenshotComposeTarget } from '../../shared/regionScreenshot';
 import type { RegionScreenshotResult } from './session';
 
 interface EditorDocument {
   ownerScope: string;
+  composerTarget: RegionScreenshotComposeTarget | null;
   payload: RegionScreenshotBegin;
   display: Display;
   selection: RegionRect;
 }
 
-/** Ordinary auxiliary window: hidden prewarm/reuse and bounded recovery use the shared controller. */
 export class ScreenshotEditor {
   private window: BrowserWindow | null = null;
   private ready = false;
@@ -43,7 +43,6 @@ export class ScreenshotEditor {
         return window;
       },
       prewarmWork: false,
-      // Minimizing or switching a macOS Space must retain the current image and annotations.
       pauseWhenHidden: false,
       activityChannel: C.ACTIVITY,
       isOpenSender: (sender) => sender === this.window?.webContents,
@@ -71,13 +70,18 @@ export class ScreenshotEditor {
     }
   }
 
-  open(image: RegionScreenshotBitmap, display: Display, selection: RegionRect, ownerScope = activeOwnerScopeKey()): boolean {
-    // Do not overwrite an unfinished image if another capture reaches Edit.
+  open(
+    image: RegionScreenshotBitmap,
+    display: Display,
+    selection: RegionRect,
+    ownerScope = activeOwnerScopeKey(),
+    composerTarget: RegionScreenshotComposeTarget | null = null,
+  ): boolean {
     if (this.document) return false;
     this.controller.prewarm();
     const window = this.window;
     if (!window || window.isDestroyed()) return false;
-    this.document = { display, selection, ownerScope, payload: {
+    this.document = { display, selection, ownerScope, composerTarget, payload: {
       token: randomUUID(), locale: getResolvedMainLocale(),
       translationPreference: readScreenshotTranslationPreference(),
       viewport: { width: image.width, height: image.height }, scaleFactor: 1,
@@ -145,11 +149,10 @@ export class ScreenshotEditor {
       if (!bitmap || bitmap.width !== doc.payload.frame.width || bitmap.height !== doc.payload.frame.height) return false;
       const image = nativeImage.createFromBitmap(Buffer.from(bitmap.data.buffer, bitmap.data.byteOffset, bitmap.data.byteLength), { width: bitmap.width, height: bitmap.height, scaleFactor: 1 });
       if (image.isEmpty()) return false;
-      // A retained editor may still have the locale from its original BEGIN payload.
       const target = action === 'translate'
         ? resolveScreenshotTranslationLanguage(readScreenshotTranslationPreference(), getResolvedMainLocale()) : undefined;
       this.close();
-      this.onResult({ action, image, display: doc.display, selection: doc.selection, ownerScope: doc.ownerScope, ...(target ? { translationLanguage: target } : {}) });
+      this.onResult({ action, image, display: doc.display, selection: doc.selection, ownerScope: doc.ownerScope, composerTarget: doc.composerTarget, ...(target ? { translationLanguage: target } : {}) });
       return true;
     });
   }

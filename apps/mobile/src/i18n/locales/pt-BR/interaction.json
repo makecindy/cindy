@@ -1,5 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "De “",
+    "metaSuffix": "” · Depurados",
+    "recordingInfo": "Só dados de conexão/áudio, sem chats. Até {{mb}} MB, {{days}} dias.",
+    "recordingStatus": "Registrando · {{size}}",
+    "reproduceHint": "Reproduza o problema e volte para tocar em “Reproduzido, enviar”",
+    "estimateSize": "Cerca de {{size}} KB",
+    "recent": "Últimos 30 min",
+    "all": "Tudo ({{days}} dias)",
+    "reproducedUpload": "Reproduzido, enviar",
+    "autoClose": "Parar o registro automaticamente após 24 horas",
+    "noUpload": "Não enviar",
+    "noThanks": "Agora não",
+    "enable": "Ativar registro",
+    "upload": "Enviar",
+    "working": "Preparando…",
+    "uploading": "Enviando…",
+    "sending": "Enviando à tarefa…",
+    "failed": "Não foi possível concluir. Tente novamente.",
+    "retry": "Tentar novamente",
+    "messageRecent": "Registros de diagnóstico do celular (últimos 30 minutos)",
+    "messageAll": "Registros de diagnóstico do celular (todos os registros)",
+    "messageSinceEnabled": "Registros de diagnóstico do celular (desde o início do registro)",
+    "fileName": "Registros de diagnóstico do celular {{time}}.ndjson.gz"
+  },
   "permission": {
+    "install": "Instalar",
+    "installSourceUnverified": "Este computador não informou o repositório deste marketplace personalizado, então não dá para instalar pelo celular. Você pode atualizar a Cindy nesse computador, atualizar este marketplace e pedir ao Agent para tentar de novo; aqui você só pode recusar. Para instalar, confirme no computador.",
     "mcpComplete": "Concluído",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -29,6 +56,13 @@
       "description": "O acesso total desativa o sandbox do espaço de trabalho e dispensa aprovações de rotina. {{appName}} pode modificar arquivos fora do espaço de trabalho e executar comandos de rede sem perguntar; operações de alto risco integradas ainda exigirão confirmação.",
       "confirm": "Ativar acesso total",
       "cancel": "Manter permissões atuais"
+    },
+    "description": {
+      "default": "Você aprova as ações quando necessário.",
+      "acceptEdits": "Edições de arquivos são permitidas diretamente; você aprova outras ações quando necessário.",
+      "auto": "Um modelo de IA aprova as ações, o que pode exigir mais espera; você confirma quando necessário.",
+      "bypass": "Ações rotineiras são permitidas diretamente, incluindo arquivos fora do espaço de trabalho e comandos de rede.",
+      "plan": "Analisa e planeja sem alterar arquivos."
     }
   },
   "planMode": {
@@ -36,6 +70,12 @@
     "exit": "Sair do modo de planejamento"
   },
   "panel": {
+    "recommended": "Recomendado",
+    "recommendedOption": "{{label}} (Recomendado)",
+    "questionUnanswered": "Sem resposta",
+    "questionWithdrawn": "Não precisa mais de resposta",
+    "withdrawnDraft": "Esta pergunta não precisa mais de resposta.\n{{reason}}\nSeu rascunho foi mantido e pode ser enviado como complemento.",
+    "sendSupplement": "Enviar complemento",
     "readOnlyKind": "Pendente",
     "readOnlyTitle": "Aguardando confirmação no seu computador",
     "pendingRequests": "Solicitações pendentes",
@@ -77,7 +117,7 @@
     "submitAnswerAccessibility": "Enviar resposta",
     "next": "Próximo",
     "answerRequired": "Selecione ou digite uma resposta para continuar.",
-    "submit": "Enviar",
+    "submit": "Enviar resposta",
     "sendAndContinue": "Enviar e continuar",
     "closeAnswer": "Fechar",
     "planReviewTitle": "Revisar o plano do Claude",
@@ -107,7 +147,22 @@
       "tooShort": "Digite pelo menos {{count}} caracteres.",
       "tooLong": "Digite no máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Pulada",
+    "answeredByCollaborator": "Respondido por outro membro",
+    "answeredByCollaboratorNamed": "Respondido por {{name}}",
+    "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder agora",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar resposta",
+    "followUpDisclaimer": "Esta pergunta expirou. Sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+    "answeredByOwner": "Respondido pelo proprietário",
+    "closeAllAsync": "Fechar tudo",
+    "jumpToSourceImages": "Ver imagens relacionadas",
+    "jumpToSourceContext": "Ir para a pergunta original",
+    "followedUpBelow": "Respondido abaixo",
+    "followUpSending": "Enviando resposta…",
+    "addFollowUp": "Complementar"
   },
   "kinds": {
     "permission": {
@@ -123,7 +178,7 @@
       "label": "Plano"
     },
     "issue_confirm": {
-      "title": "O problema precisa de confirmação",
+      "title": "A Issue precisa de confirmação",
       "label": "Issue"
     },
     "rename_sessions_confirm": {
@@ -142,15 +197,20 @@
       "title": "A solicitação remota precisa de atenção",
       "label": "Solicitação"
     },
+    "phone_diagnostics": {
+      "title": "Registros de diagnóstico do celular",
+      "label": "Diagnóstico"
+    },
     "input_handoff": {
-      "title": "Transferência de controle de entrada necessária",
-      "label": "Transferência de controle de entrada"
+      "title": "Entrada manual necessária",
+      "label": "Entrada manual"
     }
   },
   "rewind": {
     "readError": "Não foi possível ler a prévia da reversão. Sincronize e tente novamente.",
     "noFilesNote": "Nenhuma alteração nos arquivos do projeto foi detectada após esta mensagem. Continuar removerá a conversa posterior.",
     "conversationOnlyNote": "Não é possível restaurar os arquivos do projeto porque não há um ponto de restauração do Git disponível. Continuar removerá a conversa após esta mensagem; os arquivos não voltarão ao estado anterior.",
+    "queuedBatchMessages": "Estas mensagens do mesmo turno serão retiradas juntas:",
     "gitSafetyDisabledNote": "Os pontos de restauração de segurança do Git estão desativados, então não é possível restaurar os arquivos do projeto. Ative-os nas Configurações do seu computador; continuar removerá a conversa após esta mensagem.",
     "moreFiles": "Mais {{count}} arquivos",
     "stats": "{{count}} arquivos · +{{insertions}} / -{{deletions}} linhas",
@@ -182,6 +242,18 @@
     "fromLead": "Mensagem do Lead",
     "fromWorkerNamed": "Mensagem do Worker “{{role}}”",
     "fromWorker": "Mensagem do Worker",
+    "fromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} relatórios de Worker",
+      "task": "Outra tarefa",
+      "autoDone": "Devolvido automaticamente quando o Worker terminou",
+      "autoFailed": "O Worker parou com um erro · devolvido automaticamente",
+      "openTask": "Abrir tarefa",
+      "expand": "Ver mensagem completa",
+      "collapse": "Recolher"
+    },
     "emptyMessageBody": "(Mensagem vazia)"
   },
   "contextSheet": {
@@ -193,13 +265,14 @@
       "complete": "Concluído",
       "budgetLimited": "Limite atingido",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Serviço do modelo ocupado"
+      "capacityLimited": "Serviço do modelo ocupado",
+      "networkWaiting": "Aguardando rede"
     },
     "goalLabel": "Objetivo",
     "goalObjectiveAccessibility": "Conteúdo do objetivo",
     "goalPlaceholder": "O que você quer alcançar? O Agent continua trabalhando nesse objetivo até concluí-lo ou atingir um limite.",
     "advancedSettings": "Configurações avançadas",
-    "limitsHint": "Se não forem alterados, serão usados os limites padrão do computador remoto; o objetivo para automaticamente quando qualquer limite é atingido e pode ser interrompido manualmente a qualquer momento; \"Ilimitado\" significa que nenhum limite foi definido.",
+    "limitsHint": "Se não forem alterados, serão usados os limites padrão do computador remoto; o objetivo para automaticamente quando qualquer limite é atingido e pode ser interrompido manualmente a qualquer momento; “Ilimitado” significa que nenhum limite foi definido.",
     "maxTurns": "Máximo de turnos",
     "tokenBudget": "Limite de tokens",
     "noProgressLimit": "Limite sem progresso",
@@ -218,10 +291,11 @@
     "enablePhotoPermission": "Ativar acesso às fotos",
     "enable": "Ativar",
     "icloudTimeout": "A foto ainda está sendo baixada do iCloud e o tempo limite foi excedido. Verifique sua rede e tente novamente.",
-    "photoNotReadable": "Não é possível ler esta foto agora (talvez o download do iCloud ainda não tenha terminado). Tente novamente mais tarde."
+    "photoNotReadable": "Não é possível ler esta foto agora (talvez o download do iCloud ainda não tenha terminado). Tente novamente mais tarde.",
+    "goalNetworkHint": "A rede ou o proxy está temporariamente indisponível — o objetivo será retomado automaticamente ao reconectar"
   },
   "pluginSetup": {
-    "remoteDesktop": "Abrir aplicativo de computador",
+    "remoteDesktop": "Abrir área de trabalho remota",
     "completeOnDesktop": "Use a área de trabalho remota para concluir a configuração no computador. O login, a autorização e as credenciais permanecem nesse computador; este cartão é atualizado automaticamente.",
     "chooseOne": "Escolha um método de configuração",
     "progress": "{{satisfied}}/{{total}} concluídos",
@@ -261,6 +335,7 @@
     "inlineFormActionGeneric": "Insira uma configuração no seu computador"
   },
   "inputHandoff": {
+    "refreshVerification": "Atualizar código QR",
     "originWarning": {
       "insecure": "Esta página não usa uma conexão segura. O que você inserir pode ser lido por outras pessoas.",
       "ip-address": "Esta página usa um endereço IP em vez de um domínio. Verifique se é o site esperado.",
@@ -278,17 +353,17 @@
     },
     "terminal": {
       "succeeded": "Controle devolvido ao Agent.",
-      "cancelled": "Transferência de controle de entrada cancelada.",
-      "failed": "Transferência de controle de entrada encerrada.",
-      "expired": "Transferência de controle de entrada encerrada por tempo de espera excedido."
+      "cancelled": "Entrada manual cancelada.",
+      "failed": "Entrada manual encerrada.",
+      "expired": "Entrada manual encerrada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a tela deste computador. Permita o acesso do Cindy em Acessibilidade nas Configurações do Sistema.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controle da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar alguns apps, adicione este também.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler esta tela. Você pode concluir esta etapa no computador host e devolver o controle ao Agent.",
       "action_failed": "Essa ação não teve efeito. Verifique a tela e tente novamente.",
-      "timeout": "Transferência de controle de entrada encerrada por tempo de espera excedido.",
-      "unsupported": "Este computador ainda não oferece transferência de entrada.",
+      "timeout": "Entrada manual encerrada por tempo de espera excedido.",
+      "unsupported": "Este computador ainda não oferece entrada manual.",
       "origin_changed": "A página mudou antes que Cindy pudesse preenchê-la, então nada foi inserido. Verifique a página atual e tente novamente.",
       "picture_unavailable": "Não foi possível mostrar esta etapa como imagem. Permita que Cindy grave a tela nas Configurações do Sistema e verifique se a janela não está minimizada.",
       "screen_locked": "A tela deste computador está bloqueada (a suspensão da tela também a bloqueia). Ative e desbloqueie a tela e peça ao Agent para tentar novamente.",
@@ -335,11 +410,11 @@
       "donePhone_other": "O proprietário concluiu {{count}} etapas de entrada em um celular",
       "doneElsewhere_one": "O proprietário concluiu {{count}} etapa de entrada em outro dispositivo",
       "doneElsewhere_other": "O proprietário concluiu {{count}} etapas de entrada em outro dispositivo",
-      "done": "Transferência de entrada concluída",
+      "done": "Entrada manual concluída",
       "nothingToFill": "Nada para digitar; controle devolvido ao Agent",
-      "cancelled": "Transferência de entrada cancelada",
-      "expired": "O tempo da transferência de entrada esgotou",
-      "failed": "A transferência de entrada não foi concluída",
+      "cancelled": "Entrada manual cancelada",
+      "expired": "O tempo da entrada manual esgotou",
+      "failed": "A entrada manual não foi concluída",
       "doneOn_many": "O proprietário concluiu {{count}} etapas de entrada em {{device}}",
       "doneHost_many": "O proprietário concluiu {{count}} etapas de entrada no computador host",
       "donePhone_many": "O proprietário concluiu {{count}} etapas de entrada em um celular",
@@ -419,7 +494,7 @@
       "singleSelect": "Selecione uma resposta ou insira outra resposta.",
       "emptyTitle": "Nenhuma pergunta específica",
       "emptyDetail": "Você pode enviar uma resposta vazia para que o computador continue.",
-      "waiting": "Agent está aguardando confirmação"
+      "waiting": "O Agent está aguardando confirmação"
     },
     "plan": {
       "outlineCount": "{{count}} seções",
@@ -454,5 +529,39 @@
       "ghost_id": "Plugin",
       "tool": "Ferramenta"
     }
+  },
+  "issueConfirm": {
+    "title": "Confirmar envio de feedback para {{appName}}",
+    "typeBug": "Bug",
+    "typeFeature": "Recurso",
+    "titleLabel": "Título",
+    "bodyLabel": "Corpo (Markdown)",
+    "privacyHint": "O título e o corpo da issue serão públicos e poderão aparecer em buscas ou ser armazenados em cache. A ocultação automática de dados cobre apenas alguns padrões comuns e não consegue detectar todos os contextos sensíveis.",
+    "relatedLogsHint": "Este envio inclui os logs do cliente relacionados exibidos acima. Eles são filtrados, têm dados sensíveis ocultados e tamanho limitado antes da publicação.",
+    "privacyConfirm": "Revisei o conteúdo público acima e ele não contém informações pessoais, de conversas ou comerciais que devam permanecer privadas",
+    "submissionMethodLabel": "Identidade do envio",
+    "identityGithubUser": "Minha conta do GitHub @{{login}}",
+    "identityGithubUserHint": "Você será o autor no GitHub e poderá editar ou fechar esta issue no GitHub",
+    "identityPlatform": "Bot oficial do Cindy @{{login}} (padrão)",
+    "identityPlatformHint": "Não é necessário configurar uma conta do GitHub. O bot oficial cria a issue, e você pode adicionar uma atribuição pública no corpo",
+    "publicNameLabel": "Atribuição pública",
+    "publicNameHint": "Esta atribuição aparecerá publicamente no corpo da issue",
+    "anonymous": "Anônimo",
+    "useAnonymous": "Usar atribuição anônima",
+    "envLine": "Ambiente do cliente que está enviando (anexado automaticamente no envio): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · Idioma da interface {{uiLanguage}}",
+    "runtimeLine": "Harness {{harness}} · ID do modelo {{modelId}} (esta sessão)",
+    "regionLine": "Região da compilação: {{region}}",
+    "regionCodeCn": "CN",
+    "regionCodeDev": "Dev",
+    "submit": "Enviar feedback",
+    "cancel": "Cancelar",
+    "previewLabel": "GitHub · Feedback público",
+    "edit": "Editar",
+    "doneEditing": "Concluir edição",
+    "publicSubmit": "Enviar publicamente",
+    "publicationNotice": "O conteúdo e seu nome ficarão públicos no GitHub.",
+    "attribution": "Por {{name}}",
+    "environment": "Ambiente incluído",
+    "identitySettings": "Nome e conta"
   }
 }

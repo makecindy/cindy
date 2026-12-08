@@ -2,9 +2,10 @@ import { getModel, type ProviderView } from "@cindy/model-providers/registry";
 import type { AgentKind } from "@cindy/model-providers/types";
 import { matchCodexBucketForModel } from "@cindy/maker-shared/codex-usage-buckets";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
+import { isShortQuotaWindow } from "@cindy/maker-shared/quota-pool-math";
 import type { MobileModelPricingMap } from "@/device-link/mobileMakerTransport";
+import { isMobileSourceRouteProviderId } from "./sourceRouteProviders";
 
-/** Desktop priceTierOf: standard USD output price; discounts do not change the tier. */
 export function mobileCostMarks(
   provider: ProviderView | undefined,
   model: string,
@@ -22,6 +23,7 @@ export function mobileCostMarks(
 }
 export type QuotaSource = "codex" | "claude" | "xai";
 export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
+  if (isMobileSourceRouteProviderId(p.id)) return null;
   if (
     !p.connected ||
     p.suspended ||
@@ -30,8 +32,8 @@ export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
     (p.access && p.access.kind !== "subscription")
   )
     return null;
-  if (p.id === "openai" || p.auth.native === "codex") return "codex";
-  if (p.auth.native === "claude") return "claude";
+  if (p.id === "openai" || p.auth.native === "codex" || p.subscriptionPool === "openai") return "codex";
+  if (p.auth.native === "claude" || p.subscriptionPool === "anthropic") return "claude";
   if (p.auth.native === "xai") return "xai";
   if (p.source !== "builtin") return null;
   return p.id === "anthropic" ? "claude" : p.id === "xai" ? "xai" : null;
@@ -40,8 +42,18 @@ const WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
 export interface MobileWeeklyQuota {
   remaining: number;
   resetsAt: number | null;
-  /** Known window length for capping the countdown; null when resetsAt may not be weekly (xAI). */
   windowMinutes: number | null;
+  cycleRemaining?: number;
+  cycleResetsAt?: number | null;
+  shortThrottled?: boolean;
+}
+
+export function mobileCycleQuota(
+  quota: Pick<MobileWeeklyQuota, "remaining" | "resetsAt" | "cycleRemaining" | "cycleResetsAt" | "shortThrottled">,
+): { remaining: number; resetsAt: number | null } {
+  return quota.shortThrottled
+    ? { remaining: quota.cycleRemaining ?? quota.remaining, resetsAt: quota.cycleResetsAt ?? null }
+    : { remaining: quota.remaining, resetsAt: quota.resetsAt };
 }
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -56,6 +68,9 @@ export function mobileWeeklyQuota(
   const data = object(raw);
   let used: unknown;
   let resets: unknown;
+  let shortUsed: unknown;
+  let shortResets: unknown;
+  let shortWindowMinutes: number | null = null;
   let windowMinutes: number | null = WEEKLY_WINDOW_MINUTES;
   if (source === "codex") {
     const snapshot = data as unknown as MobileCodexRateLimitsResult;
@@ -70,12 +85,22 @@ export function mobileWeeklyQuota(
     const window = [bucket?.primary, bucket?.secondary].find(
       (w) => w?.windowMinutes === 10080,
     );
+    const shortWin = [bucket?.primary, bucket?.secondary].find(
+      (w) => typeof w?.windowMinutes === "number" && isShortQuotaWindow({ windowMinutes: w.windowMinutes }),
+    );
     used = window?.usedPercent;
     resets = window?.resetsAt;
+    shortUsed = shortWin?.usedPercent;
+    shortResets = shortWin?.resetsAt;
+    shortWindowMinutes = shortWin?.windowMinutes ?? null;
   } else if (source === "claude") {
     const window = object(data.sevenDay);
+    const shortWin = object(data.fiveHour);
     used = window.utilization;
     resets = window.resetsAt;
+    shortUsed = shortWin.utilization;
+    shortResets = shortWin.resetsAt;
+    shortWindowMinutes = 300;
   } else {
     if (
       typeof data.updatedAt !== "number" ||
@@ -86,7 +111,6 @@ export function mobileWeeklyQuota(
       return null;
     used = data.creditUsagePercent;
     resets = data.resetsAt;
-    // resetsAt may fall back to a non-weekly period end.
     windowMinutes = null;
   }
   if (typeof used !== "number" || !Number.isFinite(used)) return null;
@@ -95,18 +119,31 @@ export function mobileWeeklyQuota(
       ? resets
       : null;
   if (resetsAt !== null && resetsAt * 1000 <= now) return null;
+  const weeklyRemaining = Math.round(Math.max(0, Math.min(100, 100 - used)));
+  if (typeof shortUsed === "number" && Number.isFinite(shortUsed)) {
+    const shortResetsAt =
+      typeof shortResets === "number" && Number.isFinite(shortResets) && shortResets > 0
+        ? shortResets
+        : null;
+    if (shortResetsAt === null || shortResetsAt * 1000 > now) {
+      if (shortUsed >= 100 && weeklyRemaining > 0) {
+        return {
+          remaining: 0,
+          resetsAt: shortResetsAt ?? resetsAt,
+          windowMinutes: shortWindowMinutes ?? windowMinutes,
+          cycleRemaining: weeklyRemaining,
+          cycleResetsAt: resetsAt,
+          shortThrottled: true,
+        };
+      }
+    }
+  }
   return {
-    remaining: Math.round(Math.max(0, Math.min(100, 100 - used))),
+    remaining: weeklyRemaining,
     resetsAt,
     windowMinutes,
   };
 }
-/**
- * Match Desktop compactQuotaCountdown: one unit, rounded up; expired stays unknown.
- * A known windowMinutes caps the countdown: right after a reset, server rounding or
- * clock skew can put resetsAt slightly past now + window, and rounding up would read
- * "8d" for a 7-day window.
- */
 export type QuotaTimeUnit = 'day' | 'hour' | 'minute' | 'second';
 export function quotaCountdown(reset: number, now: number, unitLabel: (unit: QuotaTimeUnit) => string = unit => ({day:'d',hour:'h',minute:'m',second:'s'})[unit], windowMinutes?: number | null): string | null {
   if (!Number.isFinite(reset) || reset <= 0) return null;
@@ -121,14 +158,38 @@ export function quotaCountdown(reset: number, now: number, unitLabel: (unit: Quo
   return `${Math.max(1, Math.ceil(remaining / 1000))}${unitLabel("second")}`;
 }
 
-/** The host's connection name and public identity, never the controller's account. */
-export function mobileProviderAccountTitle(provider: ProviderView): string {
+const GENERATED_SUBSCRIPTION_BRANDS = ['OpenAI', 'Anthropic', 'Claude', 'xAI', 'Grok'] as const;
+const CANONICAL_BRAND_BY_LOWER: Readonly<Record<string, (typeof GENERATED_SUBSCRIPTION_BRANDS)[number]>> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  claude: 'Claude',
+  xai: 'xAI',
+  grok: 'Grok',
+};
+const GENERATED_EMAIL_NAME_PATTERN = /^(openai|anthropic|claude|xai|grok)\s*·\s*\S+@\S+(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i;
+
+export function subscriptionProviderContainerName(
+  provider: Pick<ProviderView, 'id' | 'name' | 'customName' | 'openAiAccount' | 'subscriptionAccount'>,
+): string {
+  const trimmed = provider.name?.trim() || provider.id || '';
+  if (!trimmed) return '';
+  if (provider.customName === true && provider.id !== 'xd') return trimmed;
+  const emailMatch = GENERATED_EMAIL_NAME_PATTERN.exec(trimmed);
+  if (emailMatch) {
+    return CANONICAL_BRAND_BY_LOWER[emailMatch[1]!.toLowerCase()] ?? trimmed;
+  }
+  return trimmed;
+}
+
+export function mobileProviderAccountTitle(provider: ProviderView, accountIdentity?: string): string {
   const name = provider.name || provider.id;
-  const identity = provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim();
+  const identity = accountIdentity ?? (provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim());
   if (!identity || name === identity) return name;
   const base = name.replace(/ \(\d+\)$/, '');
   if (base.endsWith(` · ${identity}`)) return name;
   const separator = base.indexOf(' · ');
   if (separator >= 0 && base.length === 50 && `${base.slice(0, separator)} · ${identity}`.slice(0, 50) === base) return name;
-  return `${name} · ${identity}`;
+  const container = subscriptionProviderContainerName(provider);
+  if (!container || identity === container) return identity;
+  return `${container} · ${identity}`;
 }

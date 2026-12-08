@@ -5,17 +5,30 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createTrustedBundledIdMatcher,
   fingerprintDirContent,
   isTrustedBuiltinSeedSource,
   PROVISIONING_STATE_FILE,
   provisionBuiltinGhosts,
   readBuiltinTombstones,
+  readBuiltinSeededIds,
   recordBuiltinTombstone,
   renameBuiltinTombstone,
 } from '../builtinGhostProvisioner.js';
 import { isGhostInstallLockHeld } from '../ghostInstallLock.js';
+import { builtinSeedStoreInstall, isRetainedSeedMarketTarget } from '../builtinSeedStoreInstall.js';
+import { GhostManager, CINDY_OFFICIAL_GHOST_TRUST } from '../GhostManager.js';
+import { createGhostInstallReceipt, GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
+import { classifyNamespaceMigration, readNamespaceMigrationMarketRecord } from '../pluginNamespaceMigration.js';
+import { PluginMarketLedger } from '../../plugin-market/ledger.js';
+import { validateGhostManifest, ghostInstallApprovalToken } from '../../../shared/ghost.js';
+import { writeTestCindyPackage } from './cindyPackageFixture.js';
+import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath, emptyPluginInstanceRegistry } from '../pluginInstanceRegistry.js';
+import { pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
+import { createHash } from 'node:crypto';
 
 const tempDirs: string[] = [];
+const managers: GhostManager[] = [];
 
 async function makeTempDir(): Promise<string> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-builtin-locale-'));
@@ -24,10 +37,361 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  for (const manager of managers.splice(0)) manager.disposeNotificationIndex();
   vi.restoreAllMocks();
   await Promise.all(
     tempDirs.splice(0).map((dir) => fs.promises.rm(dir, { recursive: true, force: true })),
   );
+});
+
+describe('builtin provisioning physical market identity', () => {
+  async function legacySeed(enabled = true) {
+    const root = fs.realpathSync.native(await makeTempDir());
+    const repoRoot = path.join(root, 'installed');
+    const seedRoot = path.join(root, 'seeds');
+    const seedDir = await writeMinimalSeed(seedRoot, 'builtin-test');
+    const installedDir = await writeMinimalSeed(repoRoot, 'builtin-test');
+    if (!enabled) fs.writeFileSync(path.join(installedDir, '.disabled'), '');
+    const ledger = new PluginMarketLedger(path.join(root, 'market', 'ledger.v1.json'));
+    const manager = new GhostManager({ getRootDir: () => repoRoot,
+      isTrustedBundledId: id => id === 'builtin-test',
+      isTrustedBundledSource: (id, source) => id === 'builtin-test' && path.resolve(source) === seedDir });
+    managers.push(manager);
+    return { root, repoRoot, seedRoot, seedDir, installedDir, ledger, manager };
+  }
+
+  it.each([true, false])('recovers a pre-receipt seed without changing enabled=%s', async enabled => {
+    const { repoRoot, seedRoot, seedDir, installedDir: fixtureInstalledDir, ledger, manager } = await legacySeed(enabled);
+    await manager.migrateLegacyApprovalsOnce();
+    await manager.runExclusiveMutation(async mutation => {
+      const outcome = await provisionBuiltinGhosts({ seedRootDirs: [seedRoot], repoRootDir: repoRoot,
+        storeInstall: (id, dir, source) => builtinSeedStoreInstall(id, dir, { rootDir: repoRoot, manager, ledger, seedDir: source }),
+        publishSeed: (id, dir, options) => mutation.publishTrustedBundledSeed(id, dir, options) });
+      expect(outcome.retryPending).not.toBe(true);
+      expect(outcome.approved.map(manifest => manifest.id)).toEqual(['builtin-test']);
+      for (const manifest of outcome.approved) {
+        await mutation.approveTrustedBundledInstall(manifest, enabled, { sourceDir: seedDir });
+      }
+    });
+    expect(manager.list()[0]).toMatchObject({ enabled, namespace: null, namespaceState: 'confirmed',
+      instanceKey: 'builtin-test', approval: { state: 'approved' } });
+    expect(fs.readFileSync(path.join(fixtureInstalledDir, 'main.js'), 'utf8')).toBe('// brain');
+  });
+
+  it.each(['different-bytes', 'organization', 'unreadable-ledger'])('preserves legacy approval without claiming root for %s', async reason => {
+    const { root, repoRoot, seedRoot, installedDir, ledger, manager } = await legacySeed();
+    if (reason === 'different-bytes') fs.writeFileSync(path.join(installedDir, 'main.js'), '// older installed version');
+    if (reason === 'organization') ledger.upsertInstallation({
+      pluginId: `c${'a'.repeat(24)}`, ghostId: 'builtin-test', namespace: 'xd', releaseId: 'release-1',
+      version: '1.0.0', sha256: 'b'.repeat(64), scope: 'organization', organizationId: 'org-1',
+      source: 'market', installed: true, updatedAt: '2026-11-16T00:00:00.000Z' });
+    if (reason === 'unreadable-ledger') {
+      fs.mkdirSync(path.join(root, 'market'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'market', 'ledger.v1.json'), '{broken');
+    }
+    await manager.migrateLegacyApprovalsOnce();
+    const before = manager.readApprovedInstallReceipt('builtin-test');
+    const outcome = await provisionBuiltinGhosts({ seedRootDirs: [seedRoot], repoRootDir: repoRoot,
+      storeInstall: (id, dir, source) => builtinSeedStoreInstall(id, dir, { rootDir: repoRoot, manager, ledger, seedDir: source }) });
+    expect(outcome.approved).toEqual([]);
+    expect(outcome.updated).toEqual([]);
+    expect(outcome.retryPending).toBe(true);
+    expect(manager.readApprovedInstallReceipt('builtin-test')).toEqual(before);
+    expect(manager.list()[0]).toMatchObject({ enabled: true, namespaceState: 'pending', approval: { state: 'approved' } });
+    expect(manager.approvedInstallEvidence('builtin-test')?.packageSha256).toBeNull();
+  });
+
+  async function harness(namespace: string | null = 'xd', relId = 'builtin-test') {
+    const root = fs.realpathSync.native(await makeTempDir());
+    const repoRoot = path.join(root, 'installed');
+    const stateRoot = path.join(root, 'installed-install-state');
+    const seedRoot = path.join(root, 'seeds');
+    const seedDir = await writeMinimalSeed(seedRoot, 'builtin-test');
+    const installedDir = await writeMinimalSeed(path.dirname(path.join(repoRoot, ...relId.split('/'))), 'builtin-test');
+    await fs.promises.writeFile(path.join(installedDir, 'main.js'), '// market content');
+    const manifestBytes = fs.readFileSync(path.join(installedDir, 'ghost.json'));
+    const validated = validateGhostManifest(JSON.parse(manifestBytes.toString('utf8')));
+    if (!validated.ok) throw new Error(validated.reason);
+    const receipt = createGhostInstallReceipt({ manifest: validated.manifest, localeResources: {},
+      enabled: false, trust: CINDY_OFFICIAL_GHOST_TRUST, skillContentSha256: {},
+      packageSha256: 'b'.repeat(64), namespace });
+    const receipts = new GhostInstallReceiptStore(() => stateRoot);
+    await receipts.write(receipt, { relId });
+    const ledger = new PluginMarketLedger(path.join(root, 'market', 'ledger.v1.json'));
+    ledger.upsertInstallation({ pluginId: `c${'a'.repeat(24)}`, ghostId: 'builtin-test',
+      namespace, releaseId: 'release-1', version: '1.0.0', sha256: 'b'.repeat(64),
+      scope: namespace === null ? 'public' : 'organization', organizationId: namespace === null ? null : 'org-1',
+      source: 'market', installed: true, updatedAt: '2026-11-13T00:00:00.000Z',
+      rawManifestSha256: createHash('sha256').update(manifestBytes).digest('hex') });
+    const registry = emptyPluginInstanceRegistry();
+    registry.instances[pluginInstallStoragePart(relId)] = { instanceKey: pluginInstallStoragePart(relId),
+      contentRelId: relId, ghostId: 'builtin-test', namespace, namespaceState: 'confirmed',
+      pluginId: `c${'a'.repeat(24)}`, source: 'market', receiptRevision: receipt.revision,
+      packageSha256: receipt.packageSha256!, active: true };
+    const registryStore = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(stateRoot));
+    registryStore.write(registry);
+    const manager: GhostManager = new GhostManager({ getRootDir: () => repoRoot,
+      isTrustedBundledId: id => id === 'builtin-test' && fs.existsSync(seedDir),
+      wasBuiltinSeeded: id => readBuiltinSeededIds(repoRoot).includes(id),
+      classifyPendingNamespace: (ghostId, marketSyncCompleted = false) => classifyNamespaceMigration({
+        ghostId, marketSyncCompleted, builtin: ghostId === 'builtin-test' && fs.existsSync(seedDir),
+        installOrigin: manager.readApprovedInstallOriginStrict(ghostId),
+        marketRecord: readNamespaceMigrationMarketRecord(() => {
+          const found = ledger.lookupInstallationsForNamespaceMigration(ghostId);
+          if (found.kind === 'invalid') throw new Error('invalid ledger');
+          return found.kind === 'found' ? found.records : [];
+        }),
+        currentOrganization: { organizationId: 'org-1', orgSlug: 'xd', pluginPrefix: 'xd' },
+      }),
+      isTrustedBundledSource: (id, source) => id === 'builtin-test' && path.resolve(source) === seedDir,
+      readUnconfirmedConfirmationEvidence: instance => ({
+        marketRecords: [{ namespace, organizationId: 'org-1', scope: 'organization',
+          packageSha256: ledger.installationForAuthorization({ ghostId: instance.ghostId, namespace })?.sha256 }],
+        currentOrganization: { organizationId: 'org-1', orgSlug: 'xd' }, packageSha256: instance.packageSha256,
+      }),
+    });
+    managers.push(manager);
+    fs.writeFileSync(path.join(repoRoot, PROVISIONING_STATE_FILE), JSON.stringify({ removed: [], seeded: ['builtin-test'] }));
+    const deps = { seedRootDirs: [seedRoot], repoRootDir: repoRoot,
+      storeInstall: (id: string, dir: string, source?: string) => builtinSeedStoreInstall(id, dir, { rootDir: repoRoot, manager, ledger, seedDir: source }) };
+    return { ...deps, deps, seedRoot, seedDir, repoRoot, installedDir, stateRoot, registryStore, registry, manager, ledger, receipt, receipts, relId };
+  }
+
+  it.each(['0.9.0', '1.0.0', 'not-semver', '2.0.0'])('preserves a legacy organization install against seed %s', async version => {
+    const fixture = await harness();
+    const seed = JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8'));
+    fs.writeFileSync(path.join(fixture.seedDir, 'ghost.json'), JSON.stringify({ ...seed, version }));
+    const before = fixture.receipts.read(fixture.relId);
+    expect((await provisionBuiltinGhosts(fixture.deps)).updated).toEqual([]);
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
+    expect(fixture.receipts.read(fixture.relId)).toEqual(before);
+    expect(fixture.manager.list()).toEqual([expect.objectContaining({ instanceKey: 'builtin-test', namespace: 'xd',
+      namespaceState: 'confirmed', enabled: false, approval: expect.objectContaining({ state: 'approved', revision: fixture.receipt.revision }) })]);
+    expect((await provisionBuiltinGhosts(fixture.deps)).approved).toEqual([]);
+  });
+
+  it.each(['audience', 'orphan'])('does not reclaim a legacy organization install after %s changes', async mode => {
+    const fixture = await harness();
+    if (mode === 'audience') fs.writeFileSync(path.join(fixture.seedRoot, 'provisioning.json'),
+      JSON.stringify({ ghosts: { 'builtin-test': { audience: { userIds: ['someone-else'] } } } }));
+    else {
+      await writeMinimalSeed(fixture.seedRoot, 'another-seed');
+      fs.renameSync(fixture.seedDir, path.join(path.dirname(fixture.seedRoot), 'withdrawn-seed'));
+    }
+    expect((await provisionBuiltinGhosts(fixture.deps)).removed).toEqual([]);
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
+    expect(fixture.receipts.read(fixture.relId)).toMatchObject({ state: 'approved', receipt: { namespace: 'xd', enabled: false } });
+  });
+
+  it('keeps new-layout organization bytes separate while a newer root seed updates', async () => {
+    const fixture = await harness(null, '_ns/_root/builtin-test');
+    const orgDir = await writeMinimalSeed(path.join(fixture.repoRoot, '_ns', 'xd'), 'builtin-test');
+    fs.writeFileSync(path.join(orgDir, 'main.js'), '// independent organization');
+    const seed = JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8'));
+    fs.writeFileSync(path.join(fixture.seedDir, 'ghost.json'), JSON.stringify({ ...seed, version: '2.0.0' }));
+    expect((await provisionBuiltinGhosts(fixture.deps)).updated).toHaveLength(1);
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// brain');
+    expect(fs.readFileSync(path.join(orgDir, 'main.js'), 'utf8')).toBe('// independent organization');
+  });
+
+  it.each(['ledger', 'binding', 'pending'])('keeps bytes and approval when %s evidence is unavailable', async failure => {
+    const fixture = await harness();
+    if (failure === 'ledger') fs.writeFileSync(path.join(path.dirname(fixture.stateRoot), 'market', 'ledger.v1.json'), '{broken');
+    else {
+      const instance = fixture.registry.instances['builtin-test']!;
+      if (failure === 'binding') instance.pluginId = `c${'c'.repeat(24)}`;
+      else instance.namespaceState = 'pending';
+      fixture.registryStore.write(fixture.registry);
+    }
+    const outcome = await provisionBuiltinGhosts(fixture.deps);
+    expect(outcome.updated).toEqual([]);
+    expect(outcome.approved).toEqual([]);
+    expect(outcome.retryPending).toBe(true);
+    expect(fixture.receipts.read(fixture.relId)).toMatchObject({ state: 'approved', receipt: { revision: fixture.receipt.revision } });
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
+  });
+
+  it.each(['update', 'reapprove', 'disable-carry', 'approval-failure', 'audience', 'orphan'])('targets only the coexisting root during %s', async action => {
+    const fixture = await harness();
+    const rootRelId = '_ns/_root/builtin-test';
+    const rootDir = await writeMinimalSeed(path.join(fixture.repoRoot, '_ns', '_root'), 'builtin-test');
+    const rootManifest = validateGhostManifest(JSON.parse(fs.readFileSync(path.join(rootDir, 'ghost.json'), 'utf8')));
+    if (!rootManifest.ok) throw new Error(rootManifest.reason);
+    await fixture.receipts.write(createGhostInstallReceipt({ manifest: rootManifest.manifest,
+      localeResources: {}, enabled: true, trust: CINDY_OFFICIAL_GHOST_TRUST, skillContentSha256: {},
+      namespace: null, packageSha256: (await fingerprintDirContent(rootDir)).hash }), { relId: rootRelId });
+    fixture.manager.list();
+    const orgBefore = fixture.receipts.read(fixture.relId);
+    if (action === 'update') {
+      const seed = JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8'));
+      fs.writeFileSync(path.join(fixture.seedDir, 'ghost.json'), JSON.stringify({ ...seed, version: '2.0.0' }));
+    } else if (action === 'audience') {
+      fs.writeFileSync(path.join(fixture.seedRoot, 'provisioning.json'),
+        JSON.stringify({ ghosts: { 'builtin-test': { audience: { userIds: ['someone-else'] } } } }));
+    } else if (action === 'orphan') {
+      await writeMinimalSeed(fixture.seedRoot, 'another-seed');
+      fs.renameSync(fixture.seedDir, path.join(path.dirname(fixture.seedRoot), 'withdrawn-seed'));
+    }
+    await fixture.manager.runExclusiveMutation(async mutation => {
+      const outcome = await provisionBuiltinGhosts({ ...fixture.deps,
+        beforeReplace: async (_id, relId) => { await mutation.removeInstallApproval(relId); },
+        beforeRemove: async (_id, relId) => {
+          const result = await mutation.uninstall(relId, { notify: false, recordBuiltinTombstone: false });
+          if ('rejection' in result) throw new Error(result.rejection.reason);
+        },
+        publishSeed: (id, dir, options) => mutation.publishTrustedBundledSeed(id, dir, options) });
+      if (action === 'approval-failure') {
+        const manifest = outcome.approved.find(candidate => candidate.id === 'builtin-test')!;
+        const installedRelId = outcome.approvedInstallRelIds[manifest.id];
+        await expect(mutation.approveTrustedBundledInstall(manifest, true, {
+          sourceDir: rootDir, installedRelId })).rejects.toThrow('mutable installed directory');
+        await mutation.removeInstallApproval(installedRelId);
+        expect(fixture.manager.readApprovedInstallReceipt(rootRelId)).toBeNull();
+      } else if (action !== 'audience' && action !== 'orphan') {
+        expect(outcome.approved.map(manifest => manifest.id)).toContain('builtin-test');
+        for (const manifest of outcome.approved) {
+          const installedRelId = outcome.approvedInstallRelIds[manifest.id];
+          if (action === 'disable-carry') mutation.writeDisabledMarker(installedRelId);
+          await mutation.approveTrustedBundledInstall(manifest, !fs.existsSync(path.join(rootDir, '.disabled')), {
+            sourceDir: outcome.approvedSourceDirs[manifest.id], installedRelId });
+        }
+        expect(fixture.manager.list().find(ghost => ghost.instanceKey === '_root__builtin-test')).toMatchObject({
+          enabled: action !== 'disable-carry', namespace: null, namespaceState: 'confirmed',
+          manifest: { version: action === 'update' ? '2.0.0' : '1.0.0' }, approval: { state: 'approved' } });
+      } else {
+        expect(outcome.removed).toContain('builtin-test');
+        expect(fs.existsSync(rootDir)).toBe(false);
+        expect(fixture.receipts.read(rootRelId).state).toBe('legacy-unapproved');
+      }
+    });
+    expect(fixture.receipts.read(fixture.relId)).toEqual(orgBefore);
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
+    expect(fixture.manager.list().find(ghost => ghost.instanceKey === 'builtin-test')).toMatchObject({
+      enabled: false, namespace: 'xd', namespaceState: 'confirmed', approval: { state: 'approved' } });
+  });
+
+  it.each(['_ns/xd/builtin-test', '_ns/_root/another-plugin'])('rejects mismatched bundled target %s', async installedRelId => {
+    const fixture = await harness();
+    const validated = validateGhostManifest(JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8')));
+    if (!validated.ok) throw new Error(validated.reason);
+    const before = fixture.receipts.read(fixture.relId);
+    await fixture.manager.runExclusiveMutation(async mutation => {
+      await expect(mutation.publishTrustedBundledSeed('builtin-test', fixture.seedDir,
+        { disabled: false, installedRelId })).rejects.toThrow('matching legacy or root installation');
+      await expect(mutation.approveTrustedBundledInstall(validated.manifest, true,
+        { sourceDir: fixture.seedDir, installedRelId })).rejects.toThrow('matching legacy or root installation');
+    });
+    expect(fixture.receipts.read(fixture.relId)).toEqual(before);
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
+  });
+
+  it.each([
+    ['absent', 'replace'], ['uninstalled', 'replace'],
+    ['absent', 'audience'], ['uninstalled', 'audience'],
+    ['absent', 'orphan'], ['uninstalled', 'orphan'],
+  ])('preserves pending identity with %s ledger during %s', async (ledgerState, action) => {
+    const fixture = await harness();
+    const legacyReceipt = { ...fixture.receipt, enabled: true };
+    delete legacyReceipt.namespace;
+    await fixture.receipts.write(legacyReceipt, { relId: fixture.relId });
+    Object.assign(fixture.registry.instances['builtin-test']!, {
+      namespace: null, namespaceState: 'pending', source: 'legacy', pluginId: null,
+    });
+    fixture.registryStore.write(fixture.registry);
+    if (ledgerState === 'absent') {
+      await fs.promises.unlink(path.join(path.dirname(fixture.stateRoot), 'market', 'ledger.v1.json'));
+    } else {
+      const record = fixture.ledger.installationForAuthorization({ ghostId: 'builtin-test', namespace: 'xd' })!;
+      fixture.ledger.upsertInstallation({ ...record, installed: false });
+    }
+    if (action === 'audience') fs.writeFileSync(path.join(fixture.seedRoot, 'provisioning.json'),
+      JSON.stringify({ ghosts: { 'builtin-test': { audience: { userIds: ['someone-else'] } } } }));
+    if (action === 'orphan') {
+      await writeMinimalSeed(fixture.seedRoot, 'another-seed');
+      fs.renameSync(fixture.seedDir, path.join(path.dirname(fixture.seedRoot), 'withdrawn-seed'));
+    }
+    const before = fixture.receipts.read(fixture.relId);
+    await fixture.manager.reconcilePendingRootNamespaces(false);
+    await fixture.manager.reconcilePendingRootNamespaces(true);
+    const outcome = await provisionBuiltinGhosts(fixture.deps);
+    expect(outcome.updated.map(item => item.id)).not.toContain('builtin-test');
+    expect(outcome.approved.map(item => item.id)).not.toContain('builtin-test');
+    expect(outcome.removed).not.toContain('builtin-test');
+    expect(outcome.retryPending).toBe(true);
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
+    expect(fixture.receipts.read(fixture.relId)).toEqual(before);
+    expect(fixture.manager.list().find(ghost => ghost.manifest.id === 'builtin-test')).toMatchObject({ enabled: true, namespaceState: 'pending',
+      approval: { state: 'approved', revision: legacyReceipt.revision } });
+    expect(fixture.manager.readInstanceForContent(fixture.relId)).toMatchObject({
+      namespace: null, namespaceState: 'pending', instanceKey: 'builtin-test',
+    });
+  });
+
+  it('migrates an approved pre-namespace seed and updates it without changing its storage key or enabled state', async () => {
+    const fixture = await harness(null);
+    const legacyReceipt = { ...fixture.receipt, enabled: true,
+      packageSha256: (await fingerprintDirContent(fixture.installedDir)).hash };
+    delete legacyReceipt.namespace;
+    await fixture.receipts.write(legacyReceipt, { relId: fixture.relId });
+    Object.assign(fixture.registry.instances['builtin-test']!, {
+      namespace: null, namespaceState: 'pending', source: 'legacy', pluginId: null,
+    });
+    fixture.registryStore.write(fixture.registry);
+    await fs.promises.unlink(path.join(path.dirname(fixture.stateRoot), 'market', 'ledger.v1.json'));
+    await fixture.manager.reconcilePendingRootNamespaces(false);
+    expect(fixture.manager.list()[0]).toMatchObject({ namespace: null, namespaceState: 'confirmed',
+      instanceKey: 'builtin-test', enabled: true });
+    const seed = JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8'));
+    fs.writeFileSync(path.join(fixture.seedDir, 'ghost.json'), JSON.stringify({ ...seed, version: '2.0.0' }));
+    await fixture.manager.runExclusiveMutation(async mutation => {
+      const outcome = await provisionBuiltinGhosts({ ...fixture.deps,
+        publishSeed: (id, dir, options) => mutation.publishTrustedBundledSeed(id, dir, options) });
+      expect(outcome.updated.map(item => item.id)).toEqual(['builtin-test']);
+      for (const manifest of outcome.approved) {
+        await mutation.approveTrustedBundledInstall(manifest, true, { sourceDir: fixture.seedDir });
+      }
+    });
+    expect(fixture.manager.list()[0]).toMatchObject({ namespace: null, namespaceState: 'confirmed',
+      instanceKey: 'builtin-test', enabled: true, manifest: { version: '2.0.0' }, approval: { state: 'approved' } });
+  });
+
+  it.each(['restore', 'wrong-source', 'changed-bytes'])('a retained organization overwritten by a root seed: %s', async mode => {
+    const fixture = await harness();
+    fixture.manager.list();
+    const seed = validateGhostManifest(JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8')));
+    if (!seed.ok) throw new Error('bad seed fixture');
+    await fixture.manager.runExclusiveMutation(async mutation => {
+      await mutation.publishTrustedBundledSeed('builtin-test', fixture.seedDir, { disabled: true });
+      await mutation.approveTrustedBundledInstall(seed.manifest, false, { sourceDir: fixture.seedDir });
+    });
+    const [overwritten] = fixture.manager.list();
+    expect(overwritten).toMatchObject({ namespace: 'xd', namespaceState: 'unconfirmed', enabled: false });
+    const record = fixture.ledger.installationForAuthorization({ ghostId: 'builtin-test', namespace: 'xd' })!;
+    expect(isRetainedSeedMarketTarget(overwritten!, record, fixture.manager)).toBe(true);
+    expect((await provisionBuiltinGhosts(fixture.deps)).approved).toEqual([]);
+    const packageFile = await writeTestCindyPackage(path.join(fixture.repoRoot, '..', 'restore.cindy'),
+      JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8')), { 'main.js': '// restored market' });
+    const inspected = await fixture.manager.inspect(packageFile, 'stored-release');
+    if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+    if (mode === 'changed-bytes') fs.writeFileSync(path.join(fixture.installedDir, 'main.js'), '// changed after approval');
+    const result = await fixture.manager.update(packageFile, {
+      namespace: 'xd', expectedInstalledInstanceId: 'builtin-test', manifestSource: 'stored-release',
+      expectedInstalledApproval: ghostInstallApprovalToken(overwritten!.approval),
+      expectedPackageSha256: inspected.packageSha256,
+      seededMarketRecovery: { pluginId: mode === 'wrong-source' ? 'another-plugin' : record.pluginId, sourceDir: fixture.seedDir },
+    });
+    if (mode !== 'restore') {
+      expect(result).toMatchObject({ rejection: { code: 'state-changed' } });
+      expect(fixture.receipts.read(fixture.relId)).toMatchObject({ state: 'approved', receipt: { namespace: null } });
+      return;
+    }
+    if ('rejection' in result) throw new Error(result.rejection.reason);
+    expect(result.ghost).toMatchObject({ dir: fixture.installedDir, instanceKey: 'builtin-test', enabled: false });
+    fixture.ledger.upsertInstallation({ ...record, sha256: inspected.packageSha256 });
+    const confirmed = await fixture.manager.confirmUpdatedInstanceNamespace(result.ghost);
+    expect(confirmed).toMatchObject({ namespace: 'xd', namespaceState: 'confirmed', instanceKey: 'builtin-test', enabled: false });
+    expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// restored market');
+  });
 });
 
 async function writeMinimalSeed(seedRoot: string, id: string): Promise<string> {
@@ -342,7 +706,6 @@ describe('builtin seed source boundary', () => {
 });
 
 describe('fingerprintDirContent', () => {
-  /** 建链接;该环境无权限时返回 false 让调用方跳过(判定逻辑与其他平台同源)。 */
   async function tryLink(target: string, linkPath: string): Promise<boolean> {
     try {
       await fs.promises.symlink(
@@ -371,19 +734,11 @@ describe('fingerprintDirContent', () => {
     if (!(await tryLink(outside, path.join(installed, 'linked')))) return;
 
     const after = await fingerprintDirContent(installed);
-    // 类型状态独立于哈希:内容哈希不变(链接没有内容),但状态位翻过来。
     expect(after.hasNonRegularEntry).toBe(true);
     expect(after.hash).toBe(before.hash);
   });
 
   it('keeps type out of the hash so a sentinel-valued regular file stays distinguishable', async () => {
-    // **这是契约/文档用例,不是回归用例**:它无法表达修复前的状态(那时没有
-    // hasNonRegularEntry 字段,代码都编译不过),已实测在"sentinel 进哈希 + 有状态位"
-    // 的混合态下同样会绿。真正的回归点是本文件下面那条端到端用例
-    // (`re-seeds when a seed file was replaced by a link...`)—— 判据落在 provisioner
-    // 的决策上,才能在旧实现下变红。
-    // 这里只钉住契约:类型信息不掺进字节流,所以"内容恰为 sentinel 的普通文件"与
-    // "同名链接"始终可区分。
     const root = await makeTempDir();
     const withFile = path.join(root, 'with-file');
     const withLink = path.join(root, 'with-link');
@@ -399,7 +754,6 @@ describe('fingerprintDirContent', () => {
     const linkSide = await fingerprintDirContent(withLink);
     expect(fileSide.hasNonRegularEntry).toBe(false);
     expect(linkSide.hasNonRegularEntry).toBe(true);
-    // 即便两侧哈希相同也不会被误判为一致 —— 判定还要看类型状态。
     expect(
       fileSide.hash === linkSide.hash &&
         fileSide.hasNonRegularEntry === linkSide.hasNonRegularEntry,
@@ -407,8 +761,6 @@ describe('fingerprintDirContent', () => {
   });
 
   it('matches identical link-free directories under the v2 encoding', async () => {
-    // 同一套 v2 编码下，内容相同的普通目录必须得到相同指纹；这个用例不主张与旧版
-    // 摘要兼容（v2 framing 本来就会主动改变旧摘要）。
     const root = await makeTempDir();
     const a = path.join(root, 'a');
     const b = path.join(root, 'b');
@@ -427,10 +779,6 @@ describe('fingerprintDirContent', () => {
 
 describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', () => {
   it('re-seeds when a seed file was replaced by a link, even if its bytes could spoof a hash sentinel', async () => {
-    // 决定性用例:判定必须落在 provisioner 的**决策**上,而不是指纹结构上。
-    // 把非普通条目当 sentinel 喂进哈希的实现里,种子文件 `entry` 内容恰为该 sentinel
-    // 时,同名链接与它的摘要完全相等(已实测),于是安装目录被判成"逐字节一致"而跳过
-    // 重新播种 —— 目录永远修不回来,随后批准又必然失败,插件卡在不可用。
     const root = await makeTempDir();
     const seedRoot = path.join(root, 'seeds');
     const repoRoot = path.join(root, 'installed');
@@ -454,11 +802,9 @@ describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', (
     for (const dir of [seedDir, installedDir]) {
       await fs.promises.writeFile(path.join(dir, 'ghost.json'), manifest);
       await fs.promises.writeFile(path.join(dir, 'main.js'), '// brain');
-      // 内容刻意等于旧实现的 sentinel 字符串。
       await fs.promises.writeFile(path.join(dir, 'entry'), 'non-regular');
     }
 
-    // 安装侧把这个普通文件换成同名链接。
     await fs.promises.rm(path.join(installedDir, 'entry'));
     try {
       await fs.promises.symlink(
@@ -467,7 +813,7 @@ describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', (
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     } catch {
-      return; // 该环境建不了链接(无权限),跳过;判定逻辑与其他平台同源。
+      return;
     }
 
     const beforeReplace = vi.fn();
@@ -479,18 +825,14 @@ describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', (
     });
 
     expect(outcome.updated.map((m) => m.id)).toContain('linked-seed');
-    expect(beforeReplace).toHaveBeenCalledWith('linked-seed');
+    expect(beforeReplace).toHaveBeenCalledWith('linked-seed', 'linked-seed');
     expect(outcome.skipped).not.toContain('linked-seed');
-    // 重新播种后安装目录回到随包字节:链接消失,普通文件回来。
     expect((await fs.promises.lstat(path.join(installedDir, 'entry'))).isFile()).toBe(true);
   });
 });
 
 describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新播种', () => {
   it('re-seeds when a dot-named link was planted, even though dot entries stay out of the hash', async () => {
-    // 回归点:指纹跳过点开头条目(`.disabled` 是用户状态不是内容),上一版对它们
-    // 直接 continue —— 于是名为 `.x` 的链接既不进指纹也不翻类型状态位,安装目录被
-    // 塞进链接却判成"与种子逐字节相同"而跳过播种。现在类型判定排在点开头过滤之前。
     const root = await makeTempDir();
     const seedRoot = path.join(root, 'seeds');
     const repoRoot = path.join(root, 'installed');
@@ -514,7 +856,6 @@ describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新�
       await fs.promises.writeFile(path.join(dir, 'ghost.json'), manifest);
       await fs.promises.writeFile(path.join(dir, 'main.js'), '// brain');
     }
-    // 内容字节完全一致,唯一差别是安装侧多了一条点开头链接。
     try {
       await fs.promises.symlink(
         outside,
@@ -522,7 +863,7 @@ describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新�
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     } catch {
-      return; // 该环境建不了链接(无权限),跳过;判定逻辑与其他平台同源。
+      return;
     }
 
     const outcome = await provisionBuiltinGhosts({
@@ -533,7 +874,6 @@ describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新�
 
     expect(outcome.updated.map((m) => m.id)).toContain('dotlink');
     expect(outcome.skipped).not.toContain('dotlink');
-    // 重新播种后链接消失(点开头条目不随种子复制),下一轮启动即判一致、不再反复播种。
     expect(fs.existsSync(path.join(installedDir, '.sneaky'))).toBe(false);
   });
 });
@@ -666,7 +1006,6 @@ describe('builtinGhostProvisioner locale validation', () => {
     });
 
     await fs.promises.writeFile(path.join(repoRoot, 'cindy-github', '.disabled'), '');
-    // level 看似正确但其余必填字段缺失：GhostManager 会把它判坏，播种器也必须自愈。
     await fs.promises.writeFile(trustPath, JSON.stringify({ level: 'cindy-official' }));
     const second = await provisionBuiltinGhosts({
       seedRootDirs: [seedRoot],
@@ -689,14 +1028,6 @@ describe('builtinGhostProvisioner locale validation', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：provisionBuiltinGhosts 对同 id 商店安装的处理——已装字节是否被种子覆盖、
-//   写在哪个目录、seeded 台账是否摘除、孤儿回收是否删掉商店安装。
-// - 规则依据：种子与商店按版本取新、相同取商店（2026-11）；新布局商店安装位于 `_ns/_root/<id>`。
-// - 现有覆盖缺口：既有用例只覆盖旧布局 `<id>` 和不看版本的指纹覆盖。
-// - 最小失败输入：`_ns/_root/<id>` 已装商店 1.0.0、种子 1.0.0（旧逻辑当作未装并覆盖）；
-//   种子 2.0.0（旧逻辑在根目录另装一份、丢掉 `.disabled`）；种子消失的台账 id 有商店安装（旧逻辑删除）。
-// - tier：unit（临时目录 + 注入的商店事实）。
 describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
   async function setVersion(dir: string, version: string): Promise<void> {
     const file = path.join(dir, 'ghost.json');
@@ -753,7 +1084,7 @@ describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
 
     expect(outcome.updated.map((m) => m.id)).toEqual(['builtin-test']);
     expect(outcome.installed).toEqual([]);
-    expect(beforeReplace).toHaveBeenCalledWith('builtin-test');
+    expect(beforeReplace).toHaveBeenCalledWith('builtin-test', '_ns/_root/builtin-test');
     expect(await fs.promises.readFile(path.join(storeDir, 'main.js'), 'utf8')).toBe('// brain');
     expect(fs.existsSync(path.join(storeDir, '.disabled'))).toBe(true);
     expect(fs.existsSync(path.join(repoRoot, 'builtin-test'))).toBe(false);
@@ -806,7 +1137,6 @@ describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
     expect(fs.existsSync(path.join(storeDir, 'ghost.json'))).toBe(true);
     expect(readSeeded(repoRoot)).toEqual(['other-seed']);
   });
-  // 补充依据：Codex review（#9078）——商店账本记录损坏时，lookup 抛错，孤儿回收不能把商店安装当种子删掉。
   it('商店账本读不了时本轮不删除种子已撤的台账 id，并保持可重试', async () => {
     const { seedRoot, repoRoot, storeDir } = await storeInstalledLayout('2.0.0');
     await provisionBuiltinGhosts({
@@ -833,5 +1163,112 @@ describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
     expect(beforeRemove).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(storeDir, 'ghost.json'))).toBe(true);
     expect(readSeeded(repoRoot)).toContain('builtin-test');
+  });
+});
+
+describe('createTrustedBundledIdMatcher', () => {
+  it('caches the seed id set per root list in packaged mode, keeps scan matcher lazy, and refreshes when roots change', async () => {
+    const rootA = path.join(await makeTempDir(), 'seeds-a');
+    const rootB = path.join(await makeTempDir(), 'seeds-b');
+    await writeMinimalSeed(rootA, 'seed-alpha');
+    await writeMinimalSeed(rootB, 'seed-beta');
+
+    let roots = [rootA];
+    const matcher = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => roots,
+      isPackaged: () => true,
+    });
+
+    const lazyReaddirSpy = vi.spyOn(fs, 'readdirSync');
+    const lazyLstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      matcher.createScanMatcher();
+      expect(lazyReaddirSpy).not.toHaveBeenCalled();
+      expect(lazyLstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lazyReaddirSpy.mockRestore();
+      lazyLstatSpy.mockRestore();
+    }
+
+    expect(matcher.isTrusted('seed-alpha')).toBe(true);
+    expect(matcher.isTrusted('seed-beta')).toBe(false);
+    expect(matcher.isTrusted('../escape')).toBe(false);
+
+    const readdirSpy = vi.spyOn(fs, 'readdirSync');
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      const scanMatcher = matcher.createScanMatcher();
+      for (let index = 0; index < 10; index += 1) {
+        expect(matcher.isTrusted('seed-alpha')).toBe(true);
+        expect(matcher.isTrusted('unknown-id')).toBe(false);
+        expect(scanMatcher('seed-alpha')).toBe(true);
+      }
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(lstatSpy).not.toHaveBeenCalled();
+
+      roots = [rootB];
+      expect(matcher.isTrusted('seed-alpha')).toBe(false);
+      expect(matcher.isTrusted('seed-beta')).toBe(true);
+      expect(readdirSpy).toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('does not permanently cache a partial seed set when packaged scan hits a transient non-ENOENT I/O error', async () => {
+    const seedRoot = path.join(await makeTempDir(), 'packaged-transient');
+    await writeMinimalSeed(seedRoot, 'seed-alpha');
+    const matcher = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => [seedRoot],
+      isPackaged: () => true,
+    });
+
+    const origReaddir = fs.readdirSync.bind(fs);
+    let failOnce = true;
+    const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike, opts?: unknown) => {
+      if (failOnce && path.resolve(String(target)) === path.resolve(seedRoot)) {
+        failOnce = false;
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+      return (origReaddir as (...a: unknown[]) => unknown)(target, opts);
+    }) as never);
+    try {
+      expect(matcher.isTrusted('seed-alpha')).toBe(false);
+      expect(matcher.isTrusted('seed-alpha')).toBe(true);
+      readdirSpy.mockClear();
+      expect(matcher.isTrusted('seed-alpha')).toBe(true);
+      expect(readdirSpy).not.toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('reads live disk changes in dev mode while deduplicating within one scan matcher', async () => {
+    const seedRoot = path.join(await makeTempDir(), 'dev-seeds');
+    await writeMinimalSeed(seedRoot, 'seed-one');
+    const matcher = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => [seedRoot],
+      isPackaged: () => false,
+    });
+
+    expect(matcher.isTrusted('seed-one')).toBe(true);
+    expect(matcher.isTrusted('seed-two')).toBe(false);
+
+    await writeMinimalSeed(seedRoot, 'seed-two');
+    expect(matcher.isTrusted('seed-two')).toBe(true);
+    await fs.promises.rm(path.join(seedRoot, 'seed-one'), { recursive: true, force: true });
+    expect(matcher.isTrusted('seed-one')).toBe(false);
+
+    const readdirSpy = vi.spyOn(fs, 'readdirSync');
+    try {
+      const scanMatcher = matcher.createScanMatcher();
+      expect(scanMatcher('seed-two')).toBe(true);
+      expect(scanMatcher('seed-one')).toBe(false);
+      expect(scanMatcher('seed-three')).toBe(false);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 });

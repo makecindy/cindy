@@ -8,9 +8,8 @@ export type SharedTaskHostCommand =
   | { action: 'invite' | 'close'; sharedTaskId: string }
   | { action: 'remove'; sharedTaskId: string; memberId: string };
 export type SharedTaskAccountCommand =
-  /** `fresh`: Desktop-local hint to skip Main's short list reuse after an external event. */
   | { action: 'list'; fresh?: true }
-  | { action: 'owned' }
+  | { action: 'owned'; fresh?: true }
   | { action: 'close'; sharedTaskId?: string; all?: true }
   | { action: 'get' | 'leave'; sharedTaskId: string }
   | { action: 'join'; invitation: string; displayName: string };
@@ -19,18 +18,22 @@ export interface SharedTaskHostState {
   detail: SharedTaskDetail | null;
 }
 
-export interface SharedTaskListItem extends SharedTaskIdentity { title: string; revision: number }
-/** Items this profile hosts carry the local flag so the window can label this device. */
+export interface SharedTaskListItem extends SharedTaskIdentity {
+  title: string;
+  revision: number;
+  sessionSource?: string | null;
+}
+export type SharedTaskListing = SharedTaskListItem[] & { unavailableSharedTaskIds?: readonly string[]; authorityIncomplete?: true };
 export type SharedTaskOwnedItem = SharedTaskListItem & { local: boolean };
 export interface SharedTaskCloseResult { closed: string[]; failed: { sharedTaskId: string }[] }
 export interface SharedTaskDetail extends SharedTaskSnapshot {
   readonly title: string;
+  readonly sessionSource?: string | null;
   readonly memberLabels: readonly { memberId: string; displayName: string; joinedAt: number | null }[];
 }
 export interface SharedTaskApiOptions {
-  /** Use Desktop serverApiFetch / Mobile apiFetch; no independent auth or retry stack. */
-  request(path: string, options: { method: 'GET' | 'POST'; body?: unknown; isCurrent(): boolean }): Promise<unknown>;
-  /** Captures account AND region generation; false rejects late success after logout/switch. */
+  request(path: string, options: { method: 'GET' | 'POST'; body?: unknown; isCurrent(): boolean;
+    observeResponse?(value: unknown): void }): Promise<unknown>;
   captureScope(): { isCurrent(): boolean };
 }
 
@@ -48,8 +51,6 @@ function label(value: unknown): string {
 }
 function sharedTaskTitle(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) throw new Error('Invalid sharedTask title');
-  // The server currently accepts at most 128 UTF-16 code units. Shared-task
-  // metadata is a bounded projection; keep the local session title untouched.
   const title = value.trim();
   let end = Math.min(title.length, 128);
   if (end < title.length && /[\uD800-\uDBFF]/.test(title[end - 1] ?? '') && /[\uDC00-\uDFFF]/.test(title[end] ?? '')) end--;
@@ -67,45 +68,101 @@ function matching(value: unknown, expected: string): string {
   if (id(value) !== expected) throw new Error('SharedTask response scope mismatch');
   return expected;
 }
+function optionalSessionSource(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > 64 || /[\u0000-\u001f\u007f]/.test(value)) {
+    return undefined;
+  }
+  return value;
+}
+function isInvalidParamsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; message?: unknown };
+  if (record.code === 'INVALID_PARAMS') return true;
+  return typeof record.message === 'string' && /\[INVALID_PARAMS\]/.test(record.message);
+}
 
 export class SharedTaskScopeChangedError extends Error {
   constructor() { super('SharedTask account or region changed'); this.name = 'SharedTaskScopeChangedError'; }
 }
 
-/** Management API only; never authorizes full-device IPC or enables a legacy relay. */
 export function createSharedTaskApi(options: SharedTaskApiOptions) {
   async function request(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, observe?: (value: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
     const scope = options.captureScope();
     if (!scope.isCurrent()) throw new SharedTaskScopeChangedError();
+    let observed = false;
+    const observeResponse = observe ? (value: unknown) => { observe(row(value)); observed = true; } : undefined;
     const value = await options.request(`/api/device-link/shared-tasks${path}`, {
       method, ...(body === undefined ? {} : { body }), isCurrent: () => scope.isCurrent(),
+      ...(observeResponse ? { observeResponse } : {}),
     });
     const parsed = row(value);
-    // Creation cleanup must learn the committed ID even after an auth boundary.
-    // This observer is host-owned bookkeeping, never a success delivery to UI.
-    observe?.(parsed);
+    if (!observed) observe?.(parsed);
     if (!scope.isCurrent()) throw new SharedTaskScopeChangedError();
     return parsed;
   }
   const route = (sharedTaskId: string) => `/${encodeURIComponent(id(sharedTaskId))}`;
   return {
-    async create(sessionId: string, title: string, observeCommitted?: (sharedTaskId: string) => void) {
-      const value = await request('', 'POST', { sessionId: id(sessionId), title: sharedTaskTitle(title) }, (value) => {
+    async create(
+      sessionId: string,
+      title: string,
+      observeCommitted?: (sharedTaskId: string) => void,
+      createOptions?: { sessionSource?: string | null },
+    ) {
+      const normalizedSessionId = id(sessionId);
+      const normalizedTitle = sharedTaskTitle(title);
+      const sessionSource = optionalSessionSource(createOptions?.sessionSource);
+      const observe = (value: Record<string, unknown>) => {
         observeCommitted?.(id(value.sharedTaskId));
-      });
+      };
+      let value: Record<string, unknown>;
+      try {
+        value = await request(
+          '',
+          'POST',
+          {
+            sessionId: normalizedSessionId,
+            title: normalizedTitle,
+            ...(sessionSource !== undefined ? { sessionSource } : {}),
+          },
+          observe,
+        );
+      } catch (error) {
+        if (sessionSource === undefined || !isInvalidParamsError(error)) throw error;
+        value = await request(
+          '',
+          'POST',
+          { sessionId: normalizedSessionId, title: normalizedTitle },
+          observe,
+        );
+      }
       return { sharedTaskId: id(value.sharedTaskId), revision: integer(value.revision) };
     },
-    async list(): Promise<SharedTaskListItem[]> {
+    async list(): Promise<SharedTaskListing> {
       const value = await request('');
       const seen = new Set<string>();
-      return array(value.sharedTasks, 10_000).map((item) => {
+      const result: SharedTaskListing = array(value.sharedTasks, 10_000).map((item) => {
         const value = row(item);
         const sharedTaskId = id(value.sharedTaskId);
         if (seen.has(sharedTaskId)) throw new Error('Duplicate sharedTask');
         seen.add(sharedTaskId);
-        return { sharedTaskId, sessionId: id(value.sessionId), ownerAccountId: id(value.ownerAccountId),
-          hostDeviceId: sharedTaskDeviceId(value.hostDeviceId), title: label(value.title), revision: integer(value.revision) };
+        const sessionSource = optionalSessionSource(value.sessionSource);
+        return {
+          sharedTaskId,
+          sessionId: id(value.sessionId),
+          ownerAccountId: id(value.ownerAccountId),
+          hostDeviceId: sharedTaskDeviceId(value.hostDeviceId),
+          title: label(value.title),
+          revision: integer(value.revision),
+          ...(sessionSource !== undefined ? { sessionSource } : {}),
+        };
       });
+      if (value.unavailableSharedTaskIds !== undefined) Object.defineProperty(result, 'unavailableSharedTaskIds', {
+        value: Object.freeze(array(value.unavailableSharedTaskIds, 10_000).map(id)), enumerable: false,
+      });
+      if (value.authorityIncomplete === true) Object.defineProperty(result, 'authorityIncomplete', { value: true, enumerable: false });
+      return result;
     },
     async get(sharedTaskId: string): Promise<SharedTaskDetail> {
       const value = await request(route(sharedTaskId));
@@ -116,7 +173,13 @@ export function createSharedTaskApi(options: SharedTaskApiOptions) {
         return Object.freeze({ memberId: id(member.memberId), displayName: label(member.displayName),
           joinedAt: member.joinedAt === null ? null : integer(member.joinedAt, 0) });
       });
-      return Object.freeze({ ...snapshot, title: label(value.title), memberLabels: Object.freeze(memberLabels) });
+      const sessionSource = optionalSessionSource(value.sessionSource);
+      return Object.freeze({
+        ...snapshot,
+        title: label(value.title),
+        ...(sessionSource !== undefined ? { sessionSource } : {}),
+        memberLabels: Object.freeze(memberLabels),
+      });
     },
     async invite(sharedTaskId: string) {
       const value = await request(`${route(sharedTaskId)}/invites`, 'POST', {});

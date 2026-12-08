@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assignMarkdownGalleryOccurrences,
   extractCachedRenderedMarkdownImageTargets,
+  extractMarkdownGalleryImages,
   extractRenderedMarkdownImageTargets,
   type MarkdownImageTargetCache,
 } from '../markdownImageTargets';
+import { replyImages } from '../replyGalleryImages';
 
 describe('extractRenderedMarkdownImageTargets', () => {
   it('collects rendered images and ignores Markdown literals that render as code or raw HTML', () => {
@@ -45,16 +48,20 @@ describe('extractRenderedMarkdownImageTargets', () => {
     ).toEqual([url, `${url}/after-inline-code`, `${url}/raw-img`]);
   });
 
-  it('counts a bare-space local image as rendered, as IM delivery does, but not inside code', () => {
-    // 2026-11-03: the chat showed only the tool-result card for this reply while IM sent raw text.
-    const local = '/Users/me/Library/Application Support/Cindy/generated_images/design.png';
+  it('finds a bare-space local image across emphasis nodes without scanning code or HTML', () => {
+    const local = '/Users/me/Library/Application Support/Cindy/generated_images/_draft_.png';
+    const example = local.replace('_draft_', '_example_');
     expect(
       extractRenderedMarkdownImageTargets([
         `Design: ![Credits mockup](${local})`,
-        `\`![inline code](${local})\``,
+        `\`![inline code](${example})\``,
         '```',
-        `![fenced](${local})`,
+        `![fenced](${example})`,
         '```',
+        '',
+        '<div>',
+        `![raw HTML](${example})`,
+        '</div>',
       ].join('\n')),
     ).toEqual([local]);
   });
@@ -64,6 +71,16 @@ describe('extractRenderedMarkdownImageTargets', () => {
     expect(extractRenderedMarkdownImageTargets(`Design &amp; preview: ![pic](${local})`)).toEqual([local]);
     expect(extractRenderedMarkdownImageTargets(`\\![example](${local})`)).toEqual([]);
     expect(extractRenderedMarkdownImageTargets(`*note* then ![pic](${local}) &lt;done&gt;`)).toEqual([local]);
+  });
+
+  it('keeps original gallery positions after parsing pasted list indentation', () => {
+    const child = '![Child](</tmp/child shot.png>)';
+    const later = '![Later](</tmp/later shot.png>)';
+    const markdown = `• Parent\r\n\r\n\u2003◦ ${child}\r\n\r\n${later}`;
+    expect(extractMarkdownGalleryImages(markdown)).toEqual([
+      { target: '/tmp/child shot.png', offset: markdown.indexOf(child) },
+      { target: '/tmp/later shot.png', offset: markdown.indexOf(later) },
+    ]);
   });
 
   it('reuses completed-message results and invalidates them when content changes', () => {
@@ -101,5 +118,62 @@ describe('extractRenderedMarkdownImageTargets', () => {
         '![video](cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp4)',
       ),
     ).toEqual([]);
+  });
+
+  it('extracts images inside carousel fences in document order while skipping nested carousels', () => {
+    const md = [
+      '![Cover](./cover.png)',
+      '',
+      '````carousel',
+      '![Dark](/tmp/01-dark.png)',
+      '<!-- slide -->',
+      '![Light](/tmp/01-light.png)',
+      '````',
+      '',
+      '![Footer](./footer.png)',
+    ].join('\n');
+
+    expect(extractRenderedMarkdownImageTargets(md)).toEqual([
+      './cover.png',
+      '/tmp/01-dark.png',
+      '/tmp/01-light.png',
+      './footer.png',
+    ]);
+    const gallery = extractMarkdownGalleryImages(md);
+    expect(gallery.map((g) => g.target)).toEqual([
+      './cover.png',
+      '/tmp/01-dark.png',
+      '/tmp/01-light.png',
+      './footer.png',
+    ]);
+    expect(gallery[1].sectionSuffix).toContain('carousel:');
+    expect(gallery[2].sectionSuffix).toContain('carousel:');
+    expect(gallery[1].sectionSuffix).not.toBe(gallery[2].sectionSuffix);
+  });
+
+  it('assigns carousel slide sections and isolated occurrence counts for duplicate images in chat replies', () => {
+    const md = [
+      '````carousel',
+      '![First](/tmp/same.png)',
+      '<!-- slide -->',
+      '![Second](/tmp/same.png)',
+      '````',
+      '',
+      '![After](/tmp/same.png)',
+    ].join('\n');
+
+    const refs = replyImages(md, 'msg-1');
+    expect(refs).toHaveLength(3);
+    expect(refs[0].section).toContain('\u0000carousel:0:0');
+    expect(refs[0].occurrence).toBe(0);
+    expect(refs[1].section).toContain('\u0000carousel:0:1');
+    expect(refs[1].occurrence).toBe(0);
+    expect(refs[2].section).not.toContain('\u0000carousel:');
+    expect(refs[2].occurrence).toBe(0);
+    expect(assignMarkdownGalleryOccurrences(extractMarkdownGalleryImages(md), 'doc')).toEqual([
+      { target: '/tmp/same.png', section: 'doc\u0000carousel:0:0', occurrence: 0 },
+      { target: '/tmp/same.png', section: 'doc\u0000carousel:0:1', occurrence: 0 },
+      { target: '/tmp/same.png', section: 'doc', occurrence: 0 },
+    ]);
   });
 });

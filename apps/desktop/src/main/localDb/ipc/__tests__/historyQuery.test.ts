@@ -42,6 +42,16 @@ function setup() {
   };
 }
 describe('remote history query handler', () => {
+  it('serves the same account directory schema on the source computer', async () => {
+    const s = setup();
+    const listTeammates = vi.fn(async () => ({ ok: true as const, page: {
+      items: [{ id: 'paused' }], nextCursor: null, hasMore: false,
+    } }));
+    const execute = createHistoryQueryHandler({ listSessions: s.listSessions, searchChatHistory: s.searchChatHistory, listTeammates });
+    expect(await execute({ tool: 'list_teammates', args: {} })).toMatchObject({ ok: true, teammates: [{ id: 'paused' }] });
+    await expect(execute({ tool: 'list_teammates', args: { device: 'all' } })).rejects.toThrow('cannot forward');
+    expect(listTeammates).toHaveBeenCalledOnce();
+  });
   it('preserves listing filters and source cursor with the same MCP schema', async () => {
     const s = setup();
     const first = await s.execute({
@@ -143,6 +153,22 @@ describe('remote history query handler', () => {
         () => handler({}, {}),
       ),
     ).rejects.toThrow('authorized device link');
+  });
+  it('returns the full validation schema to each history query controller', async () => {
+    registerHistoryQueryIpc();
+    const handler = handlers.get(DL_HISTORY_QUERY_CHANNEL)!;
+    for (const controllerDeviceId of ['synthetic-a', 'synthetic-b']) {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId, channel: DL_HISTORY_QUERY_CHANNEL },
+        () => handler({}, { tool: 'list_sessions', args: { limit: 1001 } }),
+      );
+      expect(result).toMatchObject({
+        ok: false, errorCode: 'INVALID_ARGS', data: {
+          schema: { type: 'object', properties: { limit: { maximum: 1000 }, cursor: expect.anything() } },
+        },
+      });
+    }
+    expect(listSessionsForHistory).not.toHaveBeenCalled();
   });
   it('forces source-side visibility on both readers without accepting an override from the wire', async () => {
     vi.mocked(listSessionsForHistory).mockResolvedValue({

@@ -144,8 +144,6 @@ describe('MCP App result delivery authorization', () => {
       expect(acknowledged).toBe(true);
       await expect(ack).resolves.toEqual({});
       expect(f.callTool).toHaveBeenCalledOnce();
-      // Beyond both controllers' ordinary invoke windows, the View and original
-      // tool request remain live. No retry, replay, or link reset is needed.
       await vi.advanceTimersByTimeAsync(35_000);
       expect(f.callTool).toHaveBeenCalledOnce();
       await expect(f.host.assertViewAuthorized(caller, 'task', view.viewId)).resolves.toBeUndefined();
@@ -223,7 +221,6 @@ describe('MCP App result delivery authorization', () => {
     await vi.waitFor(() => expect(kind === 'result' ? f.sendResult : f.sendCancelled).toHaveBeenCalledOnce());
     expect(f.dispose).toHaveBeenCalledExactlyOnceWith(closing.viewId);
     await expect(f.host.assertViewAuthorized(peer.caller, 'task', peer.viewId)).resolves.toBeUndefined();
-    // Reopened callers also receive the successfully persisted completion.
     const reopened = await open(f.host, 'renderer:reopened');
     await initialize(f.host, reopened);
     await vi.waitFor(() => expect(kind === 'result' ? f.sendResult : f.sendCancelled).toHaveBeenCalledTimes(2));
@@ -250,7 +247,6 @@ describe('MCP App result delivery authorization', () => {
     let rejected = false;
     const poll = expect(f.host.poll(view.caller, 'task', view.viewId, view.after))
       .rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE').then(() => { rejected = true; });
-    // assertCurrentView resumes first, then removal wins before transport.poll.
     await Promise.resolve().then(() => f.host.releaseCaller(view.caller));
     await vi.advanceTimersByTimeAsync(0);
     expect(rejected).toBe(true);
@@ -269,7 +265,6 @@ describe('MCP App result delivery authorization', () => {
         f.host.poll(local.caller, 'task', local.viewId, local.after),
       ).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
 
-      // readCard/writeCard reject cleared, rewound or deleted cards through the same contract.
       f.cards.delete('card');
       await expect(
         f.host.updateResult('task', 'card', { ...f.card, ...completion(kind) }),
@@ -311,7 +306,6 @@ describe('MCP App result delivery authorization', () => {
       await initialize(f.host, view);
       f.writeCard.mockImplementationOnce(async (_sessionId, clientId, record) => {
         f.cards.set(clientId, record);
-        // Revocation can race with the persistence completion.
         f.cards.delete(clientId);
       });
       await expect(
@@ -360,8 +354,6 @@ describe('MCP App result delivery authorization', () => {
   );
 });
 
-// 4429338500: Controller sequencing relies on the production operation receipt,
-// not a transport send acknowledgment. Await only that receipt before replacing.
 it('acknowledges initialized after the Host has recognized its document', async () => {
   const f = fixture();
   const view = await open(f.host, 'device:phone');

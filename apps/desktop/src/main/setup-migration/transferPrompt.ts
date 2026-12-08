@@ -1,12 +1,8 @@
-/**
- * The question the other computer asks before copying keys or authorizing an SSH key for a new
- * computer (docs/product-rules/new-device-setup-migration.md). Native dialog on that computer's own
- * screen: it cannot be answered remotely through this request, and closes itself (as a refusal)
- * when nobody answers in time.
- */
-import { dialog, type BrowserWindow } from 'electron';
+import { Notification, dialog, type BrowserWindow } from 'electron';
 
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 import type { SetupTransferPrompt } from './transfer.js';
 
 const MAX_LINES = 12;
@@ -34,6 +30,9 @@ export function setupTransferPromptText(prompt: SetupTransferPrompt): { message:
       : '';
     sections.push(`${t('setupMigration.transfer.prompt.ssh')}\n${bulletList(prompt.ssh.hosts)}${fingerprint}`);
   }
+  if (prompt.skills && prompt.skills.length > 0) {
+    sections.push(`${t('setupMigration.transfer.prompt.skills')}\n${bulletList(prompt.skills)}`);
+  }
   sections.push(fill(t('setupMigration.transfer.prompt.code'), { code: prompt.code }));
   sections.push(t('setupMigration.transfer.prompt.notice'));
   return {
@@ -52,10 +51,21 @@ export async function confirmSetupTransfer(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const window = parent && !parent.isDestroyed() ? parent : null;
+    const wasFocused = Boolean(window && !window.isMinimized() && window.isFocused());
     if (window) {
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
+    }
+    try {
+      if (!wasFocused && !isLocalPrivacyScreenActive() && Notification.isSupported()) {
+        const notice = new Notification({
+          title: t('setupMigration.transfer.prompt.title'),
+          body: `${message} (${prompt.code})`,
+        });
+        showLocalDesktopNotification(notice);
+      }
+    } catch {
     }
     const options = {
       type: 'warning' as const,

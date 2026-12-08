@@ -8,7 +8,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { SettingsRow } from '@/components/ui/settings-rows';
 
-/** 正式版布局恢复入口：复用 main 的原子 reset + broadcast，不另存 renderer 状态。 */
 export function LayoutResetControl() {
   const setting = useSettingDefinition(additionalSettings.layout);
   const { t } = useTranslation();
@@ -40,7 +39,7 @@ export function LayoutResetControl() {
         <Button
           {...setting.controlProps}
           variant="secondary"
-          size="md"
+          size="sm"
           compact
           loading={resetting}
           type="button"

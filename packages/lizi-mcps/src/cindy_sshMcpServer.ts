@@ -1,29 +1,8 @@
-/**
- * cindy_sshMcpServer.ts
- * ---------------------------------------------------------------------------
- * In-process MCP server exposing xdt-maker's built-in SSH remote-host
- * capability (desktop ConnectionPool) to cc / codex agents. Mirrors the shape
- * of `cindy_schedulerMcpServer.ts`：
- *
- *  - server only exposes two entry tools: `list_tools` / `call_tool`
- *  - fine-grained tools live in ssh/*.ts and register on a registry
- *
- * 定位：用户说"帮我 ssh 到某台机器做某事"时，agent 通过本工具集在**已配置**
- * 主机上直接执行命令——复用已配好的 alias / ssh-agent / key（当前直连，
- * 不支持 ProxyJump 跳板：ConnectionPool 既有限制，远程会话同样如此），
- * 不手拼 ssh 命令行、远端不安装任何东西。与「远程会话」（远端 bootstrap
- * agent 对聊）互补，二者互不替代。
- *
- * 硬规则：
- *  - 只通过 deps.getPool() / deps.ensureReady() 操作，不 import
- *    @cindy/maker-remote-ssh（连接生命周期归 desktop main 管）
- *  - 错误 payload / 日志不携带 command 原文（见 ssh/exec.ts 头注释）
- */
-
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { jsonObjectArg } from './json-object-arg.js';
 
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { SshToolRegistry } from './ssh/registry.js';
 import { errorPayload } from './ssh/_shared.js';
 import {
@@ -34,7 +13,8 @@ import {
   registerSshListHostsTool,
   registerSshReloadConfigTool,
 } from './ssh/index.js';
-import type { SshMcpDeps } from './types.js';
+import type { LiziMcpSessionContext, SshMcpDeps } from './types.js';
+import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
 
 const D_LIST_TOOLS =
   '探索 cindy_ssh 可用工具（渐进式发现入口）。不传 category → 返回所有类目+每个类目工具数量。' +
@@ -138,17 +118,9 @@ function registerCallToolEntry(
   );
 }
 
-// ── Factory ────────────────────────────────────────────────────────────────
+function createSshRegistry(deps: SshMcpDeps, feedback?: InvalidArgsFeedback): SshToolRegistry {
+  const registry = new SshToolRegistry(feedback);
 
-export function createSshMcpServer(deps: SshMcpDeps): McpServer {
-  const server = new McpServer({
-    name: 'cindy_ssh',
-    version: '1.0.0',
-  });
-
-  const registry = new SshToolRegistry();
-
-  // 注册顺序 = list_tools 里的位次。读优先 → 写在后。
   registerSshListHostsTool(registry, deps);
   registerSshHostStatusTool(registry, deps);
   registerSshExecTool(registry, deps);
@@ -156,8 +128,41 @@ export function createSshMcpServer(deps: SshMcpDeps): McpServer {
   registerSshReloadConfigTool(registry, deps);
   registerSshManageHostTools(registry, deps);
 
+  return registry;
+}
+
+function buildSshHostTools(
+  registry: SshToolRegistry,
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => {
+      const tool = registry.get(name);
+      return tool ? { name: tool.name, category: tool.category } : undefined;
+    },
+    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    close,
+  };
+}
+
+export function createSshHostTools(
+  deps: SshMcpDeps,
+  getContext: () => LiziMcpSessionContext | undefined,
+): HostToolRuntime {
+  return buildSshHostTools(createSshRegistry(deps, new InvalidArgsFeedback(getContext)), async () => {});
+}
+
+export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
+  const server = new McpServer({
+    name: 'cindy_ssh',
+    version: '1.0.0',
+  });
+
+  const registry = createSshRegistry(deps);
+
   registerListToolsEntry(server, registry);
   registerCallToolEntry(server, registry);
 
-  return server;
+  return Object.assign(server, { hostTools: buildSshHostTools(registry, () => server.close()) });
 }

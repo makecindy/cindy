@@ -1,3 +1,4 @@
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useState } from 'react';
 import { ctx, mountPage } from '../../ui-page/harness';
 import { BotGroupTimelineItem } from '../../../src/renderer/features/bots/BotGroupTimelineItem';
@@ -7,17 +8,19 @@ const names = ['PR 管理', 'Engineering Delivery Teammate', 'Search Ads Review'
 const initial: BotGroupPlanView = {
   id: 'queue', kind: 'talk', status: ctx.case === 'stopped' ? 'stopped' : ctx.case === 'waiting' ? 'waiting' : 'running',
   supportsPendingSkip: ctx.case !== 'legacy',
-  organizerBotId: 'bot-0', organizerName: names[0], currentStep: 1, canManage: ctx.case !== 'viewer',
+  organizerBotId: 'bot-0', organizerName: names[0], currentStep: 1, canStop: true, canManage: ctx.case !== 'viewer',
   workDir: null, branch: null, createdAt: 1, updatedAt: 1,
-  steps: names.map((botName, position) => ({ position, botId: `bot-${position}`, botName, task: '',
+  steps: names.map((botName, position) => ({ position, canStop: ctx.case !== 'legacy' && ctx.case !== 'viewer', botId: `bot-${position}`, botName, task: '',
     status: position === 0 ? 'done' : position === 1 ? ctx.case === 'waiting' ? 'done' : 'running' : 'pending',
+    ...(position === 0 && ctx.case === 'no-reply' ? { resultMessageId: null } : {}),
+    ...(position === 0 && ctx.case !== 'no-reply' && ctx.case !== 'legacy' ? { resultMessageId: 'answered-0' } : {}),
     ...(position === 1 && ctx.case !== 'legacy' ? { executionId: 'queued-attempt', executionStatus: ctx.case === 'running' ? 'running' : 'queued' } : {}),
   })),
 };
 function Fixture() {
   const [plan, setPlan] = useState(initial);
   const [pending, setPending] = useState<'edit' | null>(ctx.case === 'busy' ? 'edit' : null);
-  return <main className="p-4"><BotGroupTimelineItem plan={plan} members={[]}
+  return <main className="p-4"><BotGroupTimelineItem pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} plan={plan} members={[]}
     message={{ id: 'queue-message', sequence: 1, kind: 'plan', authorKind: 'bot',
       authorBotId: 'bot-0', authorName: names[0], content: '', mentions: { all: false, botIds: [] },
       noticeCode: null, planId: plan.id, files: [], attachments: [], createdAt: 1 }}
@@ -27,7 +30,6 @@ function Fixture() {
     onEditStep={(_planId, step, action) => {
       if (action !== 'skip') throw new Error('Unexpected command');
       setPending('edit');
-      // Fixture-only receipt. Production scheduling and races are covered by server integration tests.
       setTimeout(() => {
         const steps = plan.steps.map(s => s.position === step.position
           ? { ...s, status: 'skipped' as const, executionId: undefined, executionStatus: undefined } : s);

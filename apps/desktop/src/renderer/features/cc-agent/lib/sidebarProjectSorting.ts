@@ -10,9 +10,6 @@ import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore'
 import { sessionCreatedMs } from './dateSessionGrouping';
 import { projectKeyComparisonKey, withProjectSessions, type ProjectNode } from './projectGrouping';
 
-/**
- * 有状态上下文的项目面板沿用主列表优先级；其它调用保留既有顺序。
- */
 export function sortSessionsForSidebar(
   sessions: readonly Session[],
   sortBy: FilterSortBy,

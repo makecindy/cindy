@@ -5,13 +5,12 @@ import IOKit.graphics
 import Security
 import Darwin
 import Vision
+import LocalAuthentication
 
 #if !DESKTOP_INPUT_TEST
-// This guard precedes every entrypoint, including selection and permission UI.
 guard let inputCaller = DesktopInputCaller.authenticate() else { exit(77) }
 #endif
 
-// Both one-shot and persistent queries recheck the OS session on every read.
 func clipboardCounter(portable: Bool) -> String {
   let session = CGSessionCopyCurrentDictionary() as? [String: Any]
   guard let session = session, !(session["CGSSessionScreenIsLocked"] as? Bool ?? false) else { return "unavailable" }
@@ -20,7 +19,6 @@ func clipboardCounter(portable: Bool) -> String {
 }
 #if !DESKTOP_INPUT_TEST
 if CommandLine.arguments == [CommandLine.arguments[0], "--clipboard-counter"] {
-  // Bounded input and idle exit also release the process if Main disappears.
   var bytes: [UInt8] = []
   while true {
     var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
@@ -43,7 +41,6 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--clipboard-counter"] {
   }
 }
 #endif
-// Expose only the clipboard change counter, never clipboard content on stdout.
 if CommandLine.arguments.count == 2 && ["--clipboard-version", "--clipboard-content-version"].contains(CommandLine.arguments[1]) {
   let value = clipboardCounter(portable: CommandLine.arguments[1] == "--clipboard-content-version")
   if value == "unavailable" { exit(2) }
@@ -51,8 +48,6 @@ if CommandLine.arguments.count == 2 && ["--clipboard-version", "--clipboard-cont
   print(value); exit(0)
 }
 
-// Read the actual accessibility selection instead of attributing arbitrary
-// background pasteboard changes to a copy shortcut.
 if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-content-selection"].contains(CommandLine.arguments[1]) {
   let session = CGSessionCopyCurrentDictionary() as? [String: Any]
   guard let session = session, !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
@@ -72,7 +67,6 @@ if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-co
   let nonText = CommandLine.arguments[1] == "--clipboard-content-selection"
     && selectionResult == .attributeUnsupported
     && ["AXImage", "AXButton", "AXGroup", "AXScrollArea", "AXList", "AXTable", "AXOutline", "AXRow", "AXCell"].contains(role as? String ?? "")
-  // A confirmed empty selection is different from a failed accessibility read.
   guard selectionResult == .success || selectionResult == .noValue || nonText else { exit(2) }
   let selectionText: String? = (selectionResult == .noValue || nonText) ? "" : raw as? String
   guard let text = selectionText, text.utf16.count <= 16384,
@@ -87,9 +81,6 @@ if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-co
   print(json); exit(0)
 }
 
-// Display configuration is a separate one-shot command; it does not acquire
-// input ownership or require Accessibility permission. Only enumerated modes
-// can be applied, and changes last for the login session (not permanently).
 if CommandLine.arguments.count >= 3 && ["--display-modes", "--display-mode"].contains(CommandLine.arguments[1]) {
   guard let display = UInt32(CommandLine.arguments[2]), CGDisplayIsOnline(display) != 0,
     let modes = CGDisplayCopyAllDisplayModes(display, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode],
@@ -121,10 +112,7 @@ if CommandLine.arguments.count >= 3 && ["--display-modes", "--display-mode"].con
   print("ready"); exit(0)
 }
 
-// A private event source keeps remote modifiers separate from physical keyboard state.
 let source = CGEventSource(stateID: .privateState)
-// Never post events from this source: posted F11/arrow flags accumulate in
-// a source's state table and must not become defaults for the next letter.
 let keyMetadataSource = CGEventSource(stateID: .privateState)
 var keys = Set<CGKeyCode>()
 var buttons = Set<Int>()
@@ -152,9 +140,6 @@ func flags() -> CGEventFlags {
   return result
 }
 func configureKeyFlags(_ event: CGEvent, _ code: CGKeyCode, _ down: Bool) {
-  // Quartz adds intrinsic flags for function keys, arrows and modifier sides.
-  // Replace only our managed modifiers; dropping the intrinsic flags prevents
-  // system shortcuts such as F11 and Control-Up from matching.
   let metadata = CGEvent(keyboardEventSource: keyMetadataSource, virtualKey: code, keyDown: down)
   var nativeFlags = metadata?.flags ?? []
   nativeFlags.subtract([.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskAlphaShift])
@@ -165,10 +150,22 @@ func makeKeyEvent(_ code: CGKeyCode, _ down: Bool) -> CGEvent? {
   if let event = event { configureKeyFlags(event, code, down) }
   return event
 }
+var inputTargetPid: pid_t?
+let pointerEventTypes: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+  .otherMouseDown, .otherMouseUp, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+func deliver(_ event: CGEvent?) {
+  guard let event = event else { return }
+  guard let pid = inputTargetPid else { event.post(tap: .cghidEventTap); return }
+  if !pointerEventTypes.contains(event.type) { event.postToPid(pid) }
+}
+func targetIsFrontmost(_ pid: pid_t) -> Bool {
+  let app = AXUIElementCreateApplication(pid)
+  AXUIElementSetMessagingTimeout(app, 0.3)
+  return handoffBool(app, kAXFrontmostAttribute) == true
+}
 func key(_ code: CGKeyCode, _ down: Bool) {
   if down { keys.insert(code) } else { keys.remove(code) }
-  makeKeyEvent(code, down)?.post(tap: .cghidEventTap)
-  // Give WindowServer time to observe modifier transitions before the next key.
+  deliver(makeKeyEvent(code, down))
   usleep(8000)
 }
 func mouse(_ button: Int, _ down: Bool) {
@@ -183,17 +180,12 @@ func mouse(_ button: Int, _ down: Bool) {
   let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: b)
   event?.setIntegerValueField(.mouseEventClickState, value: clickCount)
   event?.flags = flags()
-  event?.post(tap: .cghidEventTap)
+  deliver(event)
 }
 func releaseAll() {
   for b in Array(buttons) { mouse(b, false) }
   for k in Array(keys) { key(k, false) }
 }
-// ── 代输入 live view: input reaches only one window of one app ──
-// Started with `--window <CGWindowID> <pid>`. Pointer positions arrive as 0–1
-// fractions of that window and follow it if it moves; a press or hover must land
-// where the window is on top, a drag stays inside it, and releases always land.
-// Keys and text go only while the app is focused, never to system shortcuts.
 struct HandoffConfine { let window: CGWindowID; let pid: Int32 }
 var confine: HandoffConfine?
 func confineFrame(_ c: HandoffConfine) -> CGRect? {
@@ -204,19 +196,15 @@ func confineFrame(_ c: HandoffConfine) -> CGRect? {
     let bounds = CGRect(dictionaryRepresentation: raw), bounds.width >= 1, bounds.height >= 1 else { return nil }
   return bounds
 }
-/** The app taking keyboard input right now, read live (a CLI tool's NSWorkspace can lag). */
 func confineFocusedPid() -> Int32? {
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.3)
-  guard let app = handoffElement(handoffAttr(system, kAXFocusedApplicationAttribute)) else { return nil }
+  guard let app = handoffElement(handoffAttr(system, kAXFocusedApplicationAttribute)) else {
+    return inputTargetPid.flatMap { targetIsFrontmost($0) ? $0 : nil }
+  }
   var pid: Int32 = 0
   return AXUIElementGetPid(app, &pid) == .success ? pid : nil
 }
-/**
- * Keys go to the focused window of the focused app. Only the confined window
- * itself may take them: another window of the same app (another browser
- * window) is refused, whatever the live view shows.
- */
 func confineFocusedWindow(_ c: HandoffConfine) -> Bool {
   guard confineFocusedPid() == c.pid, let bounds = confineFrame(c) else { return false }
   let app = AXUIElementCreateApplication(c.pid)
@@ -230,7 +218,6 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   case "move", "button":
     let up = event["kind"] as? String == "button" && event["down"] as? Bool == false
     guard let frame = confineFrame(c) else {
-      // The window is gone: only let go of what is held, where it is.
       return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
     }
     guard let x = event["x"] as? Double, let y = event["y"] as? Double, x.isFinite, y.isFinite else { return nil }
@@ -274,32 +261,119 @@ func applyEvent(_ event: [String: Any]) {
       let b = buttons.contains(0) ? 0 : buttons.contains(2) ? 2 : buttons.contains(1) ? 1 : -1
       let type: CGEventType = b == 0 ? .leftMouseDragged : b == 2 ? .rightMouseDragged : b == 1 ? .otherMouseDragged : .mouseMoved
       let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: b == 2 ? .right : b == 1 ? .center : .left)
-      e?.flags = flags(); e?.post(tap: .cghidEventTap)
+      e?.flags = flags(); deliver(e)
     }
   } else if kind == "key", let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool {
     key(native, down)
   } else if kind == "scroll", let dy = event["dy"] as? Double, let dx = event["dx"] as? Double {
-    CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -Int32(dy), wheel2: -Int32(dx), wheel3: 0)?.post(tap: .cghidEventTap)
+    deliver(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -Int32(dy), wheel2: -Int32(dx), wheel3: 0))
   } else if kind == "text", let text = event["text"] as? String {
-    // Character boundaries prevent splitting a UTF-16 surrogate pair.
     for character in text.prefix(4096) {
       var units = Array(String(character).utf16)
       for down in [true, false] {
         let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
         e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-        e?.post(tap: .cghidEventTap)
+        deliver(e)
       }
     }
   }
 }
 
-// Armed -> draining -> confirming. Draining lets the input helper release its
-// pressed keys/buttons before Main opens a dialog; confirming rejects injection.
-// Held initiating keys/buttons are consumed through release (including repeats).
+struct PointerNotice {
+  static let interval = 2.0
+  private var lastAt = -Double.infinity
+  static func isMove(_ type: CGEventType) -> Bool {
+    [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged].contains(type)
+  }
+  mutating func due(_ now: Double) -> Bool {
+    if now - lastAt < Self.interval { return false }
+    lastAt = now
+    return true
+  }
+}
+
+enum PrivacyExtraEvent {
+  static let systemDefined: UInt32 = 14
+  static let rotate: UInt32 = 18
+  static let beginGesture: UInt32 = 19
+  static let endGesture: UInt32 = 20
+  static let gesture: UInt32 = 29
+  static let magnify: UInt32 = 30
+  static let swipe: UInt32 = 31
+  static let smartMagnify: UInt32 = 32
+  static let quickLook: UInt32 = 33
+  static let pressure: UInt32 = 34
+  static let gestureTypeField = CGEventField(rawValue: 110)!
+  static let auxControlSubtype: Int16 = 8
+  static let auxKeyDownState: Int = 0x0A
+
+  static let gestureRawValues: Set<UInt32> = [
+    rotate, beginGesture, endGesture, gesture, magnify, swipe, smartMagnify, quickLook, pressure,
+  ]
+  static let allRawValues: [UInt32] = [
+    systemDefined, rotate, beginGesture, endGesture, gesture, magnify, swipe, smartMagnify, quickLook, pressure,
+  ]
+
+  static func isGesture(_ rawType: UInt32) -> Bool {
+    gestureRawValues.contains(rawType)
+  }
+
+  static func classify(
+    rawType: UInt32,
+    gestureType: Int64 = 0,
+    systemSubtype: Int16 = 0,
+    systemData1: Int = 0
+  ) -> (swallow: Bool, trigger: Bool) {
+    if rawType == systemDefined {
+      guard systemSubtype == auxControlSubtype else { return (false, false) }
+      let keyState = (systemData1 & 0xFF00) >> 8
+      return (true, keyState == auxKeyDownState)
+    }
+    switch rawType {
+    case beginGesture, endGesture:
+      return (true, false)
+    case rotate, magnify, swipe, smartMagnify, quickLook, pressure:
+      return (true, true)
+    case gesture:
+      let active = gestureType != 0 && gestureType != 1 && gestureType != 2 && gestureType != 6
+      return (true, active)
+    default:
+      return (false, false)
+    }
+  }
+}
+
+func privacyEventMask() -> CGEventMask {
+  let standard: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
+    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
+    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+  var mask = standard.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+  for raw in PrivacyExtraEvent.allRawValues {
+    mask |= (CGEventMask(1) << UInt64(raw))
+  }
+  return mask
+}
+
+func isPhysicalPrivacyEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
+  if event.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return false }
+  let raw = type.rawValue
+  if PrivacyExtraEvent.isGesture(raw) || raw == PrivacyExtraEvent.systemDefined { return true }
+  return event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+}
+
 struct PrivacyInputGate {
   var phase = 0
   var swallowed = Set<Int64>()
-  mutating func consume(physical: Bool, press: Int64?, down: Bool, trigger: Bool, scroll: Bool = false) -> (Bool, Bool) {
+  var pointer = PointerNotice()
+  var tap: CFMachPort?
+  mutating func consume(
+    physical: Bool,
+    press: Int64?,
+    down: Bool,
+    trigger: Bool,
+    scroll: Bool = false,
+    swallowPassive: Bool = false
+  ) -> (Bool, Bool) {
     if !physical { return (phase == 2, false) }
     if scroll {
       let notify = phase == 0
@@ -319,14 +393,13 @@ struct PrivacyInputGate {
       if let press = press, down { swallowed.insert(press) }
       return (true, false)
     }
+    if swallowPassive && phase != 2 {
+      return (true, false)
+    }
     return (false, false)
   }
 }
 
-/// Away guard: which physical input at a covered Mac means "someone is here". Only a
-/// deliberate press counts. Releases, pointer drift, Caps Lock and a stray scroll tick
-/// are swallowed without locking: idle mice, wireless receivers and some keypads emit
-/// these on their own (2026-11-06 previews locked within 0.1 s of covering).
 struct AwayInputGate {
   static let scrollPoints = 30.0
   private var scrollSum = 0.0
@@ -336,7 +409,6 @@ struct AwayInputGate {
     case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
       return true
     case .flagsChanged:
-      // A modifier going down; releases and Caps Lock carry none of these.
       return !flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate]).isEmpty
     case .scrollWheel:
       if now - scrollStart > 1 { scrollStart = now; scrollSum = 0 }
@@ -347,11 +419,6 @@ struct AwayInputGate {
     }
   }
 }
-
-// MARK: - Input handoff (代输入)
-// One JSON request on stdin, one JSON reply on stdout. Owner values arrive only
-// on stdin and are never printed. Text fields only report whether they contain
-// text; secure fields never report a value or length.
 
 let handoffMaxWalked = 6000
 let handoffMaxEmitted = 1500
@@ -400,7 +467,6 @@ func handoffElement(_ raw: CFTypeRef?) -> AXUIElement? {
 func handoffIsSecure(_ element: AXUIElement) -> Bool {
   handoffString(element, kAXSubroleAttribute) == "AXSecureTextField"
 }
-/** Identity checked before acting: structure and labels only, never values. */
 func handoffFingerprint(_ element: AXUIElement) -> String {
   let titleElement = handoffElement(handoffAttr(element, kAXTitleUIElementAttribute))
   return [
@@ -414,29 +480,35 @@ func handoffFingerprint(_ element: AXUIElement) -> String {
 }
 func handoffPrepare(_ app: AXUIElement) {
   AXUIElementSetMessagingTimeout(app, 0.5)
-  // Electron only builds its web accessibility tree for assistive clients. Browsers do not know this one: see handoffExposePage.
   AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 }
-/** Asks a browser to build its page for accessibility, or to stop. Costs the browser, so it is not left on: the caller takes it back. */
 func handoffExposePage(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 0.5)
   let on = request["on"] as? Bool ?? false
   let attribute = "AXEnhancedUserInterface"
-  // Already as asked (another assistive tool, say): not this request's to change, or to take back later.
   if (handoffBool(app, attribute) ?? false) == on { return ["changed": false] }
   AXUIElementSetAttributeValue(app, attribute as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
-  // Chrome takes the value yet answers with an error code: only reading it back tells.
   return ["changed": (handoffBool(app, attribute) ?? false) == on]
 }
-func handoffWindows(_ app: AXUIElement) -> [AXUIElement] {
-  guard let raw = handoffAttr(app, kAXWindowsAttribute), let windows = raw as? [AXUIElement] else { return [] }
-  return windows
+func handoffWindows(_ app: AXUIElement) -> (windows: [AXUIElement], error: AXError) {
+  var raw: CFTypeRef?
+  let error = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw)
+  return (error == .success ? (raw as? [AXUIElement] ?? []) : [], error)
 }
 func handoffResolveWindow(_ app: AXUIElement, _ request: [String: Any]) -> (AXUIElement, Int)? {
-  let windows = handoffWindows(app)
+  let windows = handoffWindows(app).windows
   if let spec = request["window"] as? [String: Any] {
+    if let id = spec["windowId"] as? Int {
+      var pid: pid_t = 0
+      guard AXUIElementGetPid(app, &pid) == .success else { return nil }
+      let ids = handoffWindowIdentities(pid, windows)
+      let matches = ids.indices.filter { ids[$0] == id }
+      guard matches.count == 1 else { return nil }
+      let index = matches[0]
+      return (windows[index], index)
+    }
     let title = spec["title"] as? String
     if let index = spec["index"] as? Int, index >= 0, index < windows.count,
       title == nil || handoffString(windows[index], kAXTitleAttribute) ?? "" == title! { return (windows[index], index) }
@@ -504,7 +576,6 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   if handoffBool(element, kAXExpandedAttribute) == true { node["expanded"] = true }
   return node
 }
-/** Menu items already exposed under a pop-up (web selects) without opening it. */
 func handoffMenuItems(_ element: AXUIElement, limit: Int) -> [String] {
   var result: [String] = []
   var stack: [(AXUIElement, Int)] = handoffChildren(element).map { ($0, 0) }
@@ -530,6 +601,7 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
   let (window, index) = resolved
   var nodes: [[String: Any]] = []
   var walked = 0
+  var depthTruncated = false
   var stack: [(AXUIElement, String, Int, Bool)] = handoffChildren(window).enumerated().reversed().map { ($0.element, String($0.offset), 1, false) }
   while case let (element, ref, depth, inAlert)? = stack.popLast() {
     walked += 1
@@ -537,9 +609,11 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
     let node = handoffNode(element, ref: ref, depth: depth, inAlert: inAlert)
     if let node = node { nodes.append(node) }
     let role = node?["role"] as? String
-    // Interactive leaves: their children are presentation details or menu items read above.
     if ["AXButton", "AXTextField", "AXTextArea", "AXPopUpButton", "AXComboBox", "AXStaticText", "AXCheckBox", "AXRadioButton", "AXSearchField", "AXMenuItem"].contains(role ?? "") { continue }
-    if depth >= handoffMaxDepth { continue }
+    if depth >= handoffMaxDepth {
+      if !handoffChildren(element).isEmpty { depthTruncated = true }
+      continue
+    }
     let alert = inAlert || node?["alert"] as? Bool == true
     let children = handoffChildren(element)
     for (offset, child) in children.enumerated().reversed() { stack.append((child, "\(ref).\(offset)", depth + 1, alert)) }
@@ -549,18 +623,13 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
     "frontmost": NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
     "window": ["index": index, "title": handoffString(window, kAXTitleAttribute) ?? "",
                "frame": handoffFrame(window) ?? [], "modal": handoffBool(window, kAXModalAttribute) ?? false] as [String: Any],
-    "nodes": nodes, "truncated": walked > handoffMaxWalked || nodes.count >= handoffMaxEmitted,
+    "nodes": nodes, "truncated": depthTruncated || walked > handoffMaxWalked || nodes.count >= handoffMaxEmitted,
   ]
   if let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)), handoffIsSecure(focused) {
     result["secureFocused"] = true
   }
   return result
 }
-/**
- * Whether the agent's next keystrokes would land in a password field: the
- * element at a screen point (top-left origin) of this app, or the app's
- * focused element. Reads roles only, never values.
- */
 func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
   guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) }),
     NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
@@ -573,7 +642,6 @@ func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
   } else {
     element = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute))
   }
-  // A secure field may report an inner text element at the point; check two parents.
   var current = element
   for _ in 0..<3 {
     guard let candidate = current else { break }
@@ -585,35 +653,48 @@ func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
 func handoffWindowList(_ request: [String: Any] = [:]) -> [String: Any] {
   var pids = Set<Int32>()
   if let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-    for info in infos where (info[kCGWindowLayer as String] as? Int) == 0 {
+    for info in infos {
       if let pid = info[kCGWindowOwnerPID as String] as? Int32 { pids.insert(pid) }
     }
   }
-  // An app with only minimized windows has nothing on screen (macOS may even report it hidden), yet the step may wait in one of them.
   let onScreen = pids
+  let targetPid = (request["targetPid"] as? Int).flatMap { Int32(exactly: $0) }
   if request["background"] as? Bool == true {
-    for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
-      pids.insert(running.processIdentifier)
+    if let targetPid = targetPid {
+      pids = [targetPid]
+    } else {
+      for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+        pids.insert(running.processIdentifier)
+      }
     }
   }
+  let chosenAppsOnly = !CGPreflightPostEventAccess() && controlsAllApps() == false
+  let windowInfos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
   var apps: [[String: Any]] = []
   for pid in pids {
-    guard let running = NSRunningApplication(processIdentifier: pid), running.activationPolicy == .regular else { continue }
+    guard let running = NSRunningApplication(processIdentifier: pid) else { continue }
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, 0.3)
-    let focused = handoffElement(handoffAttr(element, kAXFocusedWindowAttribute))
-    let windows = handoffWindows(element).enumerated().map { offset, window -> [String: Any] in
-      ["index": offset, "title": handoffString(window, kAXTitleAttribute) ?? "",
-       "frame": handoffFrame(window) ?? [], "focused": focused.map { CFEqual($0, window) } ?? false,
+    let read = handoffWindows(element)
+    if targetPid == pid && read.error == .cannotComplete { return ["error": "unavailable"] }
+    let controlDenied = chosenAppsOnly && read.error == .apiDisabled
+    let focused = read.windows.isEmpty ? nil : handoffElement(handoffAttr(element, kAXFocusedWindowAttribute))
+    let frames = read.windows.map { handoffFrame($0) ?? [] }
+    let ids = handoffWindowIdentities(pid, frames, windowInfos)
+    let windows = read.windows.enumerated().map { offset, window -> [String: Any] in
+      var entry: [String: Any] = ["index": offset, "title": handoffString(window, kAXTitleAttribute) ?? "",
+       "frame": frames[offset], "focused": focused.map { CFEqual($0, window) } ?? false,
        "minimized": handoffBool(window, kAXMinimizedAttribute) ?? false]
+      if let id = ids[offset] { entry["windowId"] = id }
+      return entry
     }
-    // Without `background`, an app is listed only while it has something on screen. With it, every
-    // app is, even with no window at all: that is how a closed last window is told from a hidden one.
+    if running.activationPolicy != .regular && windows.isEmpty && !controlDenied { continue }
     if request["background"] as? Bool != true && !onScreen.contains(pid) { continue }
-    apps.append(["pid": Int(pid), "app": running.localizedName ?? "", "bundleId": running.bundleIdentifier ?? "",
-                 "windows": windows])
+    var app: [String: Any] = ["pid": Int(pid), "app": running.localizedName ?? "",
+                              "bundleId": running.bundleIdentifier ?? "", "windows": windows]
+    if controlDenied { app["controlDenied"] = true }
+    apps.append(app)
   }
-  // Read fresh (see handoffFrontPid): NSWorkspace can name another app in this short-lived process.
   return ["frontmost": Int(handoffFrontPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0), "apps": apps]
 }
 let handoffSource = CGEventSource(stateID: .privateState)
@@ -621,12 +702,10 @@ func handoffKey(_ code: CGKeyCode, flags: CGEventFlags = []) {
   for down in [true, false] {
     let event = CGEvent(keyboardEventSource: handoffSource, virtualKey: code, keyDown: down)
     event?.flags = flags
-    event?.post(tap: .cghidEventTap)
+    deliver(event)
     usleep(6000)
   }
 }
-/// Typed keys travel through the window server's queue, while an accessibility press reaches the
-/// app at once: give the queue time to drain so a press right after cannot overtake the last keys.
 func handoffTypeAndSettle(_ text: String) {
   handoffType(text)
   usleep(useconds_t(min(1_500_000, 300_000 + 10_000 * text.count)))
@@ -636,10 +715,11 @@ func handoffType(_ text: String) {
     var units = Array(String(character).utf16)
     for down in [true, false] {
       let event = CGEvent(keyboardEventSource: handoffSource, virtualKey: 0, keyDown: down)
+      event?.flags = []
       event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-      event?.post(tap: .cghidEventTap)
+      deliver(event)
+      usleep(10000)
     }
-    usleep(4000)
   }
 }
 func handoffClick(_ frame: [Double]) {
@@ -648,7 +728,7 @@ func handoffClick(_ frame: [Double]) {
   for type in [CGEventType.leftMouseDown, .leftMouseUp] {
     let event = CGEvent(mouseEventSource: handoffSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
     event?.setIntegerValueField(.mouseEventClickState, value: 1)
-    event?.post(tap: .cghidEventTap)
+    deliver(event)
     usleep(20000)
   }
 }
@@ -656,9 +736,8 @@ func handoffFocused(_ app: AXUIElement, is element: AXUIElement) -> Bool {
   guard let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)) else { return false }
   return CFEqual(focused, element)
 }
-/// The app that takes typed keys right now, read fresh from accessibility: this short-lived
-/// process never runs its event loop, so NSWorkspace's frontmost app goes stale inside it.
 func handoffFrontPid() -> Int32? {
+  if let pid = inputTargetPid { return targetIsFrontmost(pid) ? pid : nil }
   let system = AXUIElementCreateSystemWide()
   for _ in 0..<3 {
     if let focused = handoffElement(handoffAttr(system, kAXFocusedApplicationAttribute)) {
@@ -677,7 +756,6 @@ func handoffWaitFront(_ pid: Int32, _ seconds: Double) -> Bool {
   }
   return true
 }
-/// A minimized window draws nothing and takes no input: bring it back and let the Dock animation finish.
 func handoffRestore(_ window: AXUIElement) {
   guard handoffBool(window, kAXMinimizedAttribute) == true else { return }
   AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
@@ -685,7 +763,6 @@ func handoffRestore(_ window: AXUIElement) {
   while handoffBool(window, kAXMinimizedAttribute) == true && Date() < deadline { usleep(40000) }
   usleep(300000)
 }
-/// Bring the window forward. Reports whether its app now takes keys: typing must never go anywhere else.
 @discardableResult
 func handoffActivate(_ pid: Int32, _ window: AXUIElement) -> Bool {
   handoffRestore(window)
@@ -697,21 +774,18 @@ func handoffActivate(_ pid: Int32, _ window: AXUIElement) -> Bool {
   AXUIElementPerformAction(window, kAXRaiseAction as CFString)
   AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
   if front || handoffWaitFront(pid, 0.6) { return true }
-  // macOS may refuse to bring another app forward for a background helper. A click on the window's
-  // own title bar still does, as the owner's click would; only when that spot is the bare window.
   guard let frame = handoffFrame(window), frame[2] > 60, frame[3] > 30 else { return false }
   let point = CGPoint(x: frame[0] + frame[2] / 2, y: frame[1] + 8)
   var hit: AXUIElement?
-  guard handoffOwnsPoint(pid, point),
+  guard inputTargetPid == nil, handoffOwnsPoint(pid, point),
     AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(point.x), Float(point.y), &hit) == .success,
     let spot = hit, ["AXWindow", "AXStaticText"].contains(handoffString(spot, kAXRoleAttribute) ?? "")
   else { return false }
   handoffClick([point.x - 0.5, point.y - 0.5, 1, 1])
   return handoffWaitFront(pid, 1.0)
 }
-/// A synthesized click lands on whatever is on top there: only click where this app's window is.
 func handoffClickOwned(_ pid: Int32, _ frame: [Double]) -> Bool {
-  guard frame.count == 4, handoffOwnsPoint(pid, CGPoint(x: frame[0] + frame[2] / 2, y: frame[1] + frame[3] / 2)) else { return false }
+  guard inputTargetPid == nil, frame.count == 4, handoffOwnsPoint(pid, CGPoint(x: frame[0] + frame[2] / 2, y: frame[1] + frame[3] / 2)) else { return false }
   handoffClick(frame)
   return true
 }
@@ -744,21 +818,36 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
   case "text":
     guard let value = request["value"] as? String, value.utf16.count <= 4096 else { return ["error": "invalid"] }
     let secure = handoffIsSecure(element)
-    if !secure, AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success,
-      (handoffAttr(element, kAXValueAttribute) as? String) == value {
-      _ = handoffFocus(app, element)
-      return ["ok": true, "method": "set"]
+    let codeCell = !secure && value.unicodeScalars.count == 1 && request["allowFocusAdvance"] as? Bool == true
+    if !codeCell, AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success {
+      if secure {
+        for attempt in 0..<11 {
+          guard let count = handoffAttr(element, kAXNumberOfCharactersAttribute) as? NSNumber else {
+            return ["ok": true, "method": "set", "unverified": true]
+          }
+          if count.intValue == value.utf16.count { return ["ok": true, "method": "set"] }
+          if attempt < 10 { usleep(100000) }
+        }
+        return ["error": "verify_failed"]
+      }
+      if (handoffAttr(element, kAXValueAttribute) as? String) == value {
+        _ = handoffFocus(app, element)
+        return ["ok": true, "method": "set"]
+      }
     }
-    // Keys go to whichever app is in front: never type unless it is this one.
     guard front, handoffFocus(app, element), handoffFrontPid() == pid else { return ["error": "focus_failed"] }
-    handoffKey(0, flags: .maskCommand) // select all
-    handoffKey(51) // delete
+    handoffKey(0, flags: .maskCommand)
+    if !codeCell { handoffKey(51) }
+    usleep(100000)
     guard handoffFocused(app, is: element), handoffFrontPid() == pid else { return ["error": "focus_failed"] }
     handoffTypeAndSettle(value)
-    guard handoffFocused(app, is: element) else { return ["error": "focus_lost"] }
+    if !handoffFocused(app, is: element) {
+      guard codeCell, handoffFrontPid() == pid else { return ["error": "focus_lost"] }
+      return ["ok": true, "method": "typed", "unverified": true]
+    }
     if secure {
       if let count = handoffAttr(element, kAXNumberOfCharactersAttribute) as? NSNumber {
-        return count.intValue == value.count ? ["ok": true, "method": "typed"] : ["error": "verify_failed"]
+        return count.intValue == value.utf16.count ? ["ok": true, "method": "typed"] : ["error": "verify_failed"]
       }
       return ["ok": true, "method": "typed", "unverified": true]
     }
@@ -775,7 +864,6 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
     return ["error": "invalid"]
   }
 }
-// ── Screenshot steps: a step the owner answers on a picture of the window ──
 let handoffEditableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
 func handoffPid(_ request: [String: Any]) -> Int32? {
   request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) })
@@ -789,40 +877,59 @@ func handoffSameFrame(_ a: [Double]?, _ b: [Double]) -> Bool {
   guard let a = a, a.count == 4, b.count == 4 else { return false }
   return zip(a, b).allSatisfy { abs($0 - $1) <= 1 }
 }
-/** Bring the window to the front so it can be photographed, and report where it is. */
 func handoffRaise(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
   handoffPrepare(app)
   guard let window = handoffResolveWindow(app, request)?.0 else { return ["error": "target_gone"] }
-  // Whether the app now takes keys: macOS may refuse a background helper, and the owner must be told.
   let activated = handoffActivate(pid, window)
   usleep(180000)
   guard let frame = handoffFrame(window), frame[2] > 0, frame[3] > 0 else { return ["error": "target_gone"] }
   var result: [String: Any] = ["frame": frame, "activated": activated]
-  if let id = handoffWindowID(pid, frame) { result["windowId"] = Int(id) }
+  let boundID = (request["window"] as? [String: Any])?["windowId"] as? Int
+  if let id = handoffWindowID(pid, frame, boundID: boundID) { result["windowId"] = Int(id) }
   return result
 }
-/** The window server's id for this app's window at this frame, for a live view of just that window. */
-func handoffWindowID(_ pid: Int32, _ frame: [Double]) -> CGWindowID? {
+func handoffWindowIdentities(_ pid: Int32, _ frames: [[Double]], _ infos: [[String: Any]]) -> [Int?] {
+  let candidates = frames.map { frame -> [Int] in
+    guard frame.count == 4, frame.allSatisfy({ $0.isFinite }), frame[2] > 0, frame[3] > 0 else { return [] }
+    return infos.compactMap { info -> Int? in
+      guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
+        (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+        let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
+        handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
+        let id = info[kCGWindowNumber as String] as? Int, id > 0, id <= Int(UInt32.max) else { return nil }
+      return id
+    }
+  }
+  return candidates.map { matches in
+    guard matches.count == 1, let id = matches.first,
+      candidates.filter({ $0.contains(id) }).count == 1 else { return nil }
+    return id
+  }
+}
+func handoffWindowIdentities(_ pid: Int32, _ windows: [AXUIElement]) -> [Int?] {
+  let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  return handoffWindowIdentities(pid, windows.map { handoffFrame($0) ?? [] }, infos)
+}
+func handoffWindowID(_ pid: Int32, _ frame: [Double], boundID: Int? = nil) -> CGWindowID? {
   guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
   else { return nil }
-  for info in infos where (info[kCGWindowLayer as String] as? Int) == 0 && (info[kCGWindowOwnerPID as String] as? Int32) == pid {
+  for info in infos where (info[kCGWindowOwnerPID as String] as? Int32) == pid {
     guard let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
       handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
-      let id = info[kCGWindowNumber as String] as? Int, id > 0 else { continue }
+      let id = info[kCGWindowNumber as String] as? Int, id > 0,
+      boundID.map({ $0 == id }) ?? ((info[kCGWindowLayer as String] as? Int) == 0) else { continue }
     return CGWindowID(id)
   }
   return nil
 }
-/** The window-server id of the app's window at this frame, without bringing it forward (watching a code). */
 func handoffWindowIDFor(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil,
     let frame = request["frame"] as? [Double], frame.count == 4, frame.allSatisfy({ $0.isFinite }) else { return ["error": "target_gone"] }
-  guard let id = handoffWindowID(pid, frame) else { return ["error": "target_gone"] }
+  guard let id = handoffWindowID(pid, frame, boundID: request["windowId"] as? Int) else { return ["error": "target_gone"] }
   return ["windowId": Int(id)]
 }
-/** Whether the app's focused element takes typing, and whether it is a password field. Roles only. */
 func handoffFocusedField(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
@@ -832,7 +939,6 @@ func handoffFocusedField(_ request: [String: Any]) -> [String: Any] {
   let editable = secure || handoffEditableRoles.contains(handoffString(focused, kAXRoleAttribute) ?? "")
   return ["editable": editable, "secure": secure]
 }
-/** The frontmost on-screen window under a point belongs to this app (a click there reaches it). */
 func handoffOwnsPoint(_ pid: Int32, _ point: CGPoint) -> Bool {
   guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
   for info in infos {
@@ -843,11 +949,6 @@ func handoffOwnsPoint(_ pid: Int32, _ point: CGPoint) -> Bool {
   }
   return false
 }
-/**
- * Owner input on a screenshot step. The window must still be where it was
- * photographed; a tap must land inside it and on top; typing goes to the
- * focused field only, and a password goes only into a password field.
- */
 func handoffPointer(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
@@ -863,6 +964,7 @@ func handoffPointer(_ request: [String: Any]) -> [String: Any] {
       CGRect(x: area[0], y: area[1], width: area[2], height: area[3]).contains(CGPoint(x: point[0], y: point[1]))
     else { return ["error": "invalid"] }
     let target = CGPoint(x: point[0], y: point[1])
+    guard inputTargetPid == nil else { return ["error": "action_failed"] }
     guard handoffOwnsPoint(pid, target) else { return ["error": "covered"] }
     handoffClick([target.x - 0.5, target.y - 0.5, 1, 1])
     return ["ok": true]
@@ -872,7 +974,6 @@ func handoffPointer(_ request: [String: Any]) -> [String: Any] {
     let secure = handoffIsSecure(focused)
     let wantsSecure = request["secure"] as? Bool ?? false
     guard secure || handoffEditableRoles.contains(handoffString(focused, kAXRoleAttribute) ?? "") else { return ["error": "focus_failed"] }
-    // A password typed for a password field never lands in a visible one, and the reverse.
     guard secure == wantsSecure else { return ["error": "moved"] }
     guard front, handoffFrontPid() == pid else { return ["error": "focus_failed"] }
     handoffTypeAndSettle(value)
@@ -887,9 +988,6 @@ func handoffRespond(_ value: [String: Any]) -> Never {
   print(json); fflush(stdout); exit(0)
 }
 
-/// 代输入 scan-to-sign-in: the QR codes in one photographed window, with what
-/// each says and where it sits (fractions of the picture, top-left origin).
-/// The picture arrives in memory and is never written anywhere.
 func handoffDetectQr(_ data: Data) -> [[String: Any]] {
   guard let source = CGImageSourceCreateWithData(data as CFData, nil),
     let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return [] }
@@ -907,14 +1005,42 @@ func handoffDetectQr(_ data: Data) -> [[String: Any]] {
   return found
 }
 
+func appControlConstant(_ name: String) -> CFString? {
+  guard let handle = dlopen(nil, RTLD_NOW), let symbol = dlsym(handle, name) else { return nil }
+  return symbol.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee?.takeUnretainedValue()
+}
+func appControlAllowed(_ bundleId: String?) -> Bool? {
+  guard let key = appControlConstant("kAXTrustedCheckOptionTargetBundleIdentifier"),
+    let allApps = appControlConstant("kAXTrustedCheckTargetAllApplications") else { return nil }
+  let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false,
+    key as String: (bundleId ?? allApps as String)] as CFDictionary
+  return AXIsProcessTrustedWithOptions(options)
+}
+func controlsAllApps() -> Bool? { appControlAllowed(nil) }
+
 #if !DESKTOP_INPUT_TEST
+func desktopInputAuthorized() -> Bool {
+  AXIsProcessTrusted() && CGPreflightPostEventAccess()
+}
+var inputTargetBundle: String?
+func selectInputTarget(_ pid: Int32) -> Bool {
+  guard !CGPreflightPostEventAccess(), AXIsProcessTrusted(), controlsAllApps() == false else { return true }
+  guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+    appControlAllowed(bundle) == true else { return false }
+  inputTargetPid = pid
+  inputTargetBundle = bundle
+  return true
+}
 if CommandLine.arguments.contains("--check") {
-  print(AXIsProcessTrusted() ? "ready" : "permission"); exit(0)
+  let postEvents = CommandLine.arguments.contains("--post-events")
+  let granted = postEvents ? desktopInputAuthorized() : AXIsProcessTrusted()
+  if !granted && postEvents && CommandLine.arguments.contains("--scope")
+    && AXIsProcessTrusted() && controlsAllApps() == false {
+    print("chosen-apps"); exit(0)
+  }
+  print(granted ? "ready" : "permission"); exit(0)
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--handoff-qr"] {
-  // One photographed window (JPEG) on stdin: its byte length on a line, then the bytes. Main keeps
-  // stdin open (closing it would fail the caller check), so the length marks the end. The reply says
-  // only what QR codes it shows.
   let limit = 24 << 20
   var header: [UInt8] = []
   while header.count <= 12 {
@@ -933,8 +1059,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff-qr"] {
     if count <= 0 { break }
     data.append(chunk, count: count)
   }
-  guard data.count == length, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-    !(session["CGSSessionScreenIsLocked"] as? Bool ?? false) else { handoffRespond(["error": "unavailable"]) }
+  guard data.count == length else { handoffRespond(["error": "unavailable"]) }
   handoffRespond(["codes": handoffDetectQr(data)])
 }
 if CommandLine.arguments.contains("--lock-state") {
@@ -944,7 +1069,9 @@ if CommandLine.arguments.contains("--lock-state") {
 }
 if CommandLine.arguments.contains("--request-permission") {
   let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-  print(AXIsProcessTrustedWithOptions(options) ? "ready" : "permission"); exit(0)
+  guard AXIsProcessTrustedWithOptions(options) else { print("permission"); exit(0) }
+  let granted = !CommandLine.arguments.contains("--post-events") || CGPreflightPostEventAccess() || CGRequestPostEventAccess()
+  print(granted ? "ready" : "permission"); exit(0)
 }
 func ownedConsoleSession() -> [String: Any]? {
   guard let state = CGSessionCopyCurrentDictionary() as? [String: Any],
@@ -953,31 +1080,85 @@ func ownedConsoleSession() -> [String: Any]? {
     state[kCGSessionLoginDoneKey as String] as? Bool == true else { return nil }
   return state
 }
-/// Locks this user's own console session and waits until the OS reports it.
-/// `requireCaller` is false only for the away guard's orphan path: once Main is
-/// gone the only remaining action is locking, which never needs Main's authority.
-func lockOwnedSession(requireCaller: Bool) -> Bool {
-  guard let state = ownedConsoleSession(), !requireCaller || inputCaller.code() != nil else { return false }
-  if state["CGSSessionScreenIsLocked"] as? Bool == true { return true }
-  guard AXIsProcessTrusted(), ownedConsoleSession() != nil else { return false }
-  // Fixed system lock shortcut. No password, shell command or caller-provided key.
+enum SessionLockFailure: String {
+  case session
+  case caller
+  case permission
+  case timeout
+}
+func systemLockScreen() -> (@convention(c) () -> Int32)? {
+  guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+    let symbol = dlsym(handle, "SACLockScreenImmediate") else { return nil }
+  return unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)
+}
+func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
+  func awaitLock(_ seconds: TimeInterval) -> SessionLockFailure? {
+    let deadline = Date().addingTimeInterval(seconds)
+    repeat {
+      guard let current = ownedConsoleSession() else { return .session }
+      guard !requireCaller || inputCaller.code() != nil else { return .caller }
+      if current["CGSSessionScreenIsLocked"] as? Bool == true { return nil }
+      usleep(50_000)
+    } while Date() < deadline
+    return .timeout
+  }
+  let initial = awaitLock(0)
+  if initial != .timeout { return initial }
+  let system = systemLockScreen()
+  if let lockNow = system {
+    _ = lockNow()
+    let failure = awaitLock(1.5)
+    if failure != .timeout { return failure }
+  }
+  guard AXIsProcessTrusted() else { return system == nil ? .permission : .timeout }
   key(59, true); key(55, true); key(12, true)
   key(12, false); key(55, false); key(59, false)
-  let deadline = Date().addingTimeInterval(3)
-  while Date() < deadline {
-    guard let current = ownedConsoleSession(), !requireCaller || inputCaller.code() != nil else { return false }
-    if current["CGSSessionScreenIsLocked"] as? Bool == true { return true }
-    usleep(50_000)
-  }
-  return false
+  return awaitLock(3)
 }
-if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-screen" {
-  if lockOwnedSession(requireCaller: true) { print("locked"); exit(0) }
+if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-owner" {
+  guard inputCaller.code() != nil, ownedConsoleSession() != nil else { print("unavailable"); exit(2) }
+  let context = LAContext()
+  var problem: NSError?
+  guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
+    print("unavailable"); exit(0)
+  }
+  let reason = String(CommandLine.arguments[2].prefix(200))
+  context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
+    print(success ? "verified" : "denied"); fflush(stdout); exit(0)
+  }
+  RunLoop.main.run()
   exit(2)
 }
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-screen" {
+  if let failure = lockOwnedSession(requireCaller: true) {
+    print("lock-failed \(failure.rawValue)"); exit(2)
+  }
+  print("locked"); exit(0)
+}
 guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--editable-at" {
+  guard let session = ownedConsoleSession(), !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
+    let x = Float(CommandLine.arguments[2]), let y = Float(CommandLine.arguments[3]),
+    x.isFinite, y.isFinite else { exit(2) }
+  let system = AXUIElementCreateSystemWide()
+  AXUIElementSetMessagingTimeout(system, 0.25)
+  var hit: AXUIElement?
+  guard AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success else { exit(2) }
+  for _ in 0..<5 {
+    guard let element = hit, handoffBool(element, kAXEnabledAttribute) != false else { break }
+    let role = handoffString(element, kAXRoleAttribute) ?? ""
+    if handoffEditableRoles.contains(role) || handoffIsSecure(element) {
+      let focused = handoffElement(handoffAttr(system, kAXFocusedUIElementAttribute))
+      let editable = (handoffBool(element, "AXEditable") != false) &&
+        (focused.map { CFEqual($0, element) } == true || handoffBool(element, kAXFocusedAttribute) == true)
+      print(editable ? "editable" : "other"); exit(0)
+    }
+    if ["AXButton", "AXLink", "AXWindow", "AXWebArea"].contains(role) { break }
+    hit = handoffElement(handoffAttr(element, kAXParentAttribute))
+  }
+  print("other"); exit(0)
+}
 if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
-  // A single bounded request; values stay on stdin and are never echoed.
   var bytes: [UInt8] = []
   while bytes.count <= 65536 {
     var byte: UInt8 = 0
@@ -988,8 +1169,8 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   guard bytes.count <= 65536, let request = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any],
     let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { handoffRespond(["error": "unavailable"]) }
   bytes.withUnsafeMutableBufferPointer { buffer in for i in buffer.indices { buffer[i] = 0 } }
-  // A locked screen is never read or typed into; the owner unlocks the computer first.
   if session["CGSSessionScreenIsLocked"] as? Bool ?? false { handoffRespond(["error": "locked"]) }
+  if let pid = handoffPid(request), !selectInputTarget(pid) { handoffRespond(["error": "permission"]) }
   switch request["op"] as? String {
   case "windows": handoffRespond(handoffWindowList(request))
   case "snapshot": handoffRespond(handoffSnapshot(request))
@@ -1004,36 +1185,59 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   }
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
-  var heartbeat = Date()
+  var heartbeat = ProcessInfo.processInfo.systemUptime
   var previousApp: NSRunningApplication?
-  let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
-    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
-    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
-  let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-  // Context remains alive on this run loop until process exit; callbacks never
-  // wait on stdin, Main or network and never print event contents.
+  let mask = privacyEventMask()
   let context = UnsafeMutablePointer<PrivacyInputGate>.allocate(capacity: 1)
   context.initialize(to: PrivacyInputGate())
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
+      let state = info!.assumingMemoryBound(to: PrivacyInputGate.self)
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let tap = state.pointee.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
         print("error"); fflush(stdout); exit(2)
       }
-      let state = info!.assumingMemoryBound(to: PrivacyInputGate.self)
-      let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
-        && event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+      let physical = isPhysicalPrivacyEvent(type, event)
+      let rawType = type.rawValue
+      if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
+        if !physical { return state.pointee.phase == 2 ? nil : Unmanaged.passUnretained(event) }
+        let nsEvent = rawType == PrivacyExtraEvent.systemDefined ? NSEvent(cgEvent: event) : nil
+        let gestureType = rawType == PrivacyExtraEvent.gesture
+          ? event.getIntegerValueField(PrivacyExtraEvent.gestureTypeField) : 0
+        let (swallow, trigger) = PrivacyExtraEvent.classify(
+          rawType: rawType,
+          gestureType: gestureType,
+          systemSubtype: nsEvent?.subtype.rawValue ?? 0,
+          systemData1: nsEvent?.data1 ?? 0
+        )
+        guard swallow else { return Unmanaged.passUnretained(event) }
+        if trigger {
+          let notify = state.pointee.phase == 0
+          if notify { state.pointee.phase = 1; print("local-input"); fflush(stdout) }
+        }
+        return nil
+      }
       let key = type == .keyDown || type == .keyUp
       let mouseDown = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(type)
       let mouseUp = [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(type)
       let press: Int64? = key ? event.getIntegerValueField(.keyboardEventKeycode)
         : (mouseDown || mouseUp ? 100000 + event.getIntegerValueField(.mouseEventButtonNumber) : nil)
       let (consume, notify) = state.pointee.consume(physical: physical, press: press,
-        down: type == .keyDown || mouseDown, trigger: type == .keyDown || mouseDown || type == .flagsChanged, scroll: type == .scrollWheel)
+        down: type == .keyDown || mouseDown, trigger: type == .keyDown || mouseDown || type == .flagsChanged,
+        scroll: type == .scrollWheel, swallowPassive: PointerNotice.isMove(type))
       if notify { print("local-input"); fflush(stdout) }
+      else if physical && PointerNotice.isMove(type)
+        && state.pointee.pointer.due(ProcessInfo.processInfo.systemUptime) {
+        print("pointer"); fflush(stdout)
+      }
       return consume ? nil : Unmanaged.passUnretained(event)
     }, userInfo: context), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
       print("error"); fflush(stdout); exit(2)
     }
+  context.pointee.tap = tap
   CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
   CGEvent.tapEnable(tap: tap, enable: true)
   print("ready"); fflush(stdout)
@@ -1041,7 +1245,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
     while let command = readLine() {
       guard command.utf8.count <= 16 else { exit(2) }
       DispatchQueue.main.async {
-        heartbeat = Date()
+        heartbeat = ProcessInfo.processInfo.systemUptime
         switch command {
         case "ping": break
         case "confirm":
@@ -1055,50 +1259,40 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
         }
       }
     }
-    exit(0) // Process exit removes the tap, even if Main died with a dialog up.
+    exit(0)
   }
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if Date().timeIntervalSince(heartbeat) > 5 || inputCaller.code() == nil || !AXIsProcessTrusted() { exit(2) }
+    if ProcessInfo.processInfo.systemUptime - heartbeat > 30 || inputCaller.code() == nil
+      || !AXIsProcessTrusted() { exit(2) }
   }
   timer.resume()
   CFRunLoopRun()
   exit(0)
 }
-// Away guard (Settings → Keep working while away): Main shows the privacy masks
-// while an Agent works and nobody is at this Mac. Physical input is consumed and
-// becomes the real system lock, so the owner unlocks with Touch ID or password;
-// injected Agent input passes. Losing Main (EOF, missed heartbeat, dead parent)
-// locks as well, so a crashed Cindy never leaves an unlocked desktop behind.
-// All state lives on the main queue; only fixed words cross stdout.
 final class AwayGuard {
   var tap: CFMachPort?
   var gate = AwayInputGate()
-  private var ended = false
-  private let lockSession: () -> Bool
-  init(lockSession: @escaping () -> Bool) { self.lockSession = lockSession }
-  /// `reason` is a fixed word for Main's log; it never carries event contents.
+  var pointer = PointerNotice()
+  private(set) var ended = false
+  private let lockSession: () -> SessionLockFailure?
+  init(lockSession: @escaping () -> SessionLockFailure?) { self.lockSession = lockSession }
   func finish(lock: Bool, reason: String) {
     if ended { return }
     ended = true
     if lock { print("reason \(reason)"); fflush(stdout) }
     DispatchQueue.global().async { [self] in
       if !lock { print("released"); fflush(stdout); exit(0) }
-      guard lockSession() else { print("lock-failed"); fflush(stdout); exit(3) }
-      // The lock screen owns input now; never hold the owner's keys or clicks after unlock.
+      if let failure = lockSession() { print("lock-failed \(failure.rawValue)"); fflush(stdout); exit(3) }
       DispatchQueue.main.sync { if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) } }
       print("locked"); fflush(stdout); exit(0)
     }
   }
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
-  // Locking is the only action left once Main is gone; it never needs Main's authority.
   let away = AwayGuard(lockSession: { lockOwnedSession(requireCaller: false) })
-  // A dead Main closes our stdout; writing the status word must not kill us before
-  // the lock (2026-11-06: a force-quit Cindy left the desktop uncovered and unlocked).
   signal(SIGPIPE, SIG_IGN)
-  // Being terminated along with Cindy also ends in the lock, never in an open desktop.
   var terminations: [DispatchSourceSignal] = []
   for number in [SIGTERM, SIGHUP, SIGINT] {
     signal(number, SIG_IGN)
@@ -1107,26 +1301,43 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     source.resume()
     terminations.append(source)
   }
-  var heartbeat = Date()
-  let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
-    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
-    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
-  let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+  let mask = privacyEventMask()
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
       let away = Unmanaged<AwayGuard>.fromOpaque(info!).takeUnretainedValue()
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if away.ended { return Unmanaged.passUnretained(event) }
+        if let tap = away.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
         away.finish(lock: true, reason: "tap-disabled")
         return Unmanaged.passUnretained(event)
       }
-      let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
-        && event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+      let physical = isPhysicalPrivacyEvent(type, event)
       if !physical { return Unmanaged.passUnretained(event) }
-      // Physical input never reaches the apps behind the cover; only a deliberate press
-      // turns into the lock (see AwayInputGate).
+      let rawType = type.rawValue
+      if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
+        let nsEvent = rawType == PrivacyExtraEvent.systemDefined ? NSEvent(cgEvent: event) : nil
+        let gestureType = rawType == PrivacyExtraEvent.gesture
+          ? event.getIntegerValueField(PrivacyExtraEvent.gestureTypeField) : 0
+        let (swallow, trigger) = PrivacyExtraEvent.classify(
+          rawType: rawType,
+          gestureType: gestureType,
+          systemSubtype: nsEvent?.subtype.rawValue ?? 0,
+          systemData1: nsEvent?.data1 ?? 0
+        )
+        guard swallow else { return Unmanaged.passUnretained(event) }
+        if trigger {
+          away.finish(lock: true, reason: rawType == PrivacyExtraEvent.systemDefined ? "key" : "gesture")
+        }
+        return nil
+      }
       let scroll = Double(abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
         + abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)))
-      if away.gate.isPresence(type, flags: event.flags, scroll: scroll, now: ProcessInfo.processInfo.systemUptime) {
+      let now = ProcessInfo.processInfo.systemUptime
+      if PointerNotice.isMove(type) && away.pointer.due(now) { print("pointer"); fflush(stdout) }
+      if away.gate.isPresence(type, flags: event.flags, scroll: scroll, now: now) {
         let reason = type == .scrollWheel ? "scroll" : type == .flagsChanged ? "modifier"
           : type == .keyDown ? "key" : "click"
         away.finish(lock: true, reason: reason)
@@ -1142,12 +1353,10 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
   DispatchQueue.global().async {
     while let command = readLine() {
       DispatchQueue.main.async {
-        heartbeat = Date()
         switch command {
         case "ping": break
         case "release": away.finish(lock: false, reason: "")
         case "lock": away.finish(lock: true, reason: "requested")
-        // Anything unexpected ends in the safe state.
         default: away.finish(lock: true, reason: "command")
         }
       }
@@ -1157,7 +1366,6 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
   let timer = DispatchSource.makeTimerSource(queue: .main)
   timer.schedule(deadline: .now() + 1, repeating: 1)
   timer.setEventHandler {
-    if Date().timeIntervalSince(heartbeat) > 5 { away.finish(lock: true, reason: "heartbeat") }
     if inputCaller.code() == nil { away.finish(lock: true, reason: "main-gone") }
   }
   timer.resume()
@@ -1169,13 +1377,18 @@ if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--window" {
     let pid = Int32(CommandLine.arguments[3]), pid > 0 else { exit(2) }
   confine = HandoffConfine(window: window, pid: pid)
 }
+guard CGPreflightPostEventAccess() || (confine.map { selectInputTarget($0.pid) } == true && inputTargetPid != nil) else {
+  print("permission"); fflush(stdout); exit(2)
+}
 print("ready"); fflush(stdout)
 let watchdog = DispatchSource.makeTimerSource(queue: .global())
 watchdog.schedule(deadline: .now() + 1, repeating: 1)
 watchdog.setEventHandler {
   lock.lock(); defer { lock.unlock() }
   if inputCaller.code() == nil { releaseAll(); exit(77) }
-  if !AXIsProcessTrusted() { releaseAll(); print("error"); fflush(stdout); exit(2) }
+  let authorized = inputTargetPid == nil ? desktopInputAuthorized()
+    : AXIsProcessTrusted() && appControlAllowed(inputTargetBundle) == true
+  if !authorized { releaseAll(); print("error"); fflush(stdout); exit(2) }
   if Date().timeIntervalSince(lastSeen) > 5 { releaseAll() }
 }
 watchdog.resume()

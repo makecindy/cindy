@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
-// Tier 1: the production message player must expose inline transport controls,
-// recover from a failed source patch, and stop when its message leaves view.
-// Markdown renderer tests mock this component, so they cannot catch these bugs.
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ChatVideoView } from '../ChatVideoView';
 import { VideoLightbox } from '../VideoLightbox';
@@ -14,6 +12,7 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 let visibility: IntersectionObserverCallback;
 let observe: ReturnType<typeof vi.fn>;
 let pause: ReturnType<typeof vi.spyOn>;
+let load: ReturnType<typeof vi.spyOn>;
 const showModalDescriptor = Object.getOwnPropertyDescriptor(
   HTMLDialogElement.prototype,
   'showModal',
@@ -32,6 +31,7 @@ beforeEach(() => {
     },
   );
   pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
 });
 afterEach(() => {
   cleanup();
@@ -48,10 +48,6 @@ const props = {
   variant: 'tool-output' as const,
   src: 'xdt-file://local/?path=%2Fclip.mp4',
 };
-// Tier 1 regression: a local video's body-portal menu was hidden behind native
-// fullscreen. Existing inline/retry tests never opened a menu in fullscreen.
-// Exercise both real players with one fullscreen video + a right-click, checking
-// the menu's top-layer host, usable action, and exit/unmount cleanup.
 it.each(['inline', 'lightbox'] as const)(
   '%s keeps its fullscreen context menu above the video',
   async (kind) => {
@@ -71,7 +67,6 @@ it.each(['inline', 'lightbox'] as const)(
     });
     vi.stubGlobal('requestAnimationFrame', () => 0);
     vi.stubGlobal('cancelAnimationFrame', () => {});
-    // jsdom has dialog's hidden style but no native showModal implementation.
     const show = vi.fn(function (this: HTMLDialogElement) {
       this.open = true;
     });
@@ -146,9 +141,6 @@ it('retries a failed source when the network returns', () => {
   fireEvent(window, new Event('online'));
   expect(view.container.querySelector('video')?.src).toBe(props.src);
 });
-// Regression: Windows CSP/transport/decode errors were reported as a lost file.
-// Existing source/network retry cases do not exercise the user's recovery action.
-// Tier 1, minimum input: one media error followed by Retry on the real player.
 it('reports a playback failure without claiming the file is missing and lets the user retry', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   fireEvent.error(view.container.querySelector('video')!);
@@ -157,9 +149,6 @@ it('reports a playback failure without claiming the file is missing and lets the
   fireEvent.click(view.getByRole('button', { name: 'chat.errorBanner.retry' }));
   expect(view.container.querySelector('video')?.src).toBe(props.src);
 });
-// Regression: Seedance 2.5 1080p is HEVC-only; where Chromium cannot decode it the placeholder
-// used to be a dead end (retry only) for a file the user already paid for.
-// Tier 1, minimum input: one media error on a local cindy-media source.
 it('offers reveal-in-folder on the failure placeholder for local media', async () => {
   const reveal = vi.fn().mockResolvedValue({ success: true });
   vi.stubGlobal('electronAPI', { showItemInFolder: reveal });
@@ -179,8 +168,6 @@ it('does not offer reveal-in-folder for remote sources that failed', () => {
 it('pauses video when its message leaves view', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   const video = view.container.querySelector('video')!;
-  // Native fullscreen can make the original inline bounds leave the viewport.
-  // Do not stop playback just because the message's observer reports it hidden.
   Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => video });
   visibility(
     [{ isIntersecting: false }] as IntersectionObserverEntry[],
@@ -194,11 +181,6 @@ it('pauses video when its message leaves view', () => {
   );
   expect(pause).toHaveBeenCalledOnce();
 });
-// Tier 1 regression (PR #7264): exiting fullscreen must pause an offscreen
-// message even if its only hidden notification arrived during fullscreen.
-// The previous test sent a second transition manually, hiding this gap. Model
-// observe's fresh initial notification, including a now-visible inline player
-// so stale fullscreen bounds cannot spuriously pause playback.
 it.each([false, true])('rechecks visibility after fullscreen exits (visible: %s)', (visible) => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   const video = view.container.querySelector('video')!;
@@ -212,8 +194,6 @@ it.each([false, true])('rechecks visibility after fullscreen exits (visible: %s)
     {} as IntersectionObserver,
   );
   expect(pause).not.toHaveBeenCalled();
-  // No new intersection transition occurs on exit. Only a fresh subscription
-  // delivers the browser's initial visibility sample again.
   observe.mockImplementation(() => {
     visibility(
       [{ isIntersecting: visible }] as IntersectionObserverEntry[],
@@ -224,8 +204,6 @@ it.each([false, true])('rechecks visibility after fullscreen exits (visible: %s)
   fireEvent(document, new Event('fullscreenchange'));
   expect(pause).toHaveBeenCalledTimes(visible ? 0 : 1);
 });
-// Tier 1: the old lightbox joined the real audio/video bus; inline playback must
-// preserve that behavior, including the fresh element mounted after retry.
 it('coordinates inline videos and audio through playback and retry', () => {
   const view = render(
     <>
@@ -253,10 +231,6 @@ it('coordinates inline videos and audio through playback and retry', () => {
   expect(pause.mock.contexts).not.toContain(second);
   unregister();
 });
-// Regression #8735: a local audio preview looped and kept playing after the
-// preview closed. Collection previews close by unmounting the player without its
-// own close handler; the cases above only cover video menus and inline players.
-// Tier 1, minimum input: open one audio preview, then unmount it.
 it('audio previews play once and stop when the preview unmounts', () => {
   const view = render(
     <VideoLightbox src="xdt-audio://local/?path=%2Fsong.mp3" kind="audio" onClose={vi.fn()} />,
@@ -266,4 +240,114 @@ it('audio previews play once and stop when the preview unmounts', () => {
   expect(audio.loop).toBe(false);
   view.unmount();
   expect(pause.mock.contexts).toContain(audio);
+});
+
+it('saves the inline media through the host without opening the viewer', async () => {
+  const saveMediaAs = vi.fn().mockResolvedValue({ canceled: false, savedPath: '/clip.mp4' });
+  vi.stubGlobal('electronAPI', { saveMediaAs });
+  const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
+  fireEvent.click(view.getByRole('button', { name: 'chat.media.saveAs' }));
+  await vi.waitFor(() => expect(saveMediaAs).toHaveBeenCalledWith({ url: props.src }));
+  expect(view.container.querySelectorAll('video')).toHaveLength(1);
+});
+
+it('releases the video source once through close and unmount', () => {
+  vi.useFakeTimers();
+  try {
+    const view = render(<VideoLightbox {...props} onClose={() => view.unmount()} />, {
+      wrapper: Tooltip.Provider,
+    });
+    const video = document.querySelector('video')!;
+    fireEvent.click(view.getByRole('button', { name: 'chat.lightbox.close' }));
+    expect(pause.mock.contexts).toContain(video);
+    expect(video.getAttribute('src')).toBeNull();
+    expect(load.mock.contexts).toEqual([video]);
+    act(() => vi.advanceTimersByTime(200));
+    expect(video.isConnected).toBe(false);
+    expect(load.mock.contexts).toEqual([video]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops and releases an inline video when its message unmounts', () => {
+  const view = render(<ChatVideoView {...props} />);
+  const video = view.container.querySelector('video')!;
+  Object.defineProperty(video, 'paused', { configurable: true, value: false });
+  pause.mockImplementation(function (this: HTMLMediaElement) {
+    Object.defineProperty(this, 'paused', { configurable: true, value: true });
+  });
+  view.unmount();
+  expect(video.paused).toBe(true);
+  expect(video.getAttribute('src')).toBeNull();
+  expect(load.mock.contexts).toEqual([video]);
+});
+
+it.each(['video', 'audio'] as const)('loads preview %s only after the element is mounted', (kind) => {
+  const sourceAssignments: boolean[] = [];
+  const setAttribute = Element.prototype.setAttribute;
+  vi.spyOn(HTMLMediaElement.prototype, 'setAttribute').mockImplementation(function (
+    this: HTMLMediaElement,
+    name: string,
+    value: string,
+  ) {
+    if (name === 'src') sourceAssignments.push(this.isConnected);
+    setAttribute.call(this, name, value);
+  });
+  const view = render(<VideoLightbox {...props} kind={kind} onClose={vi.fn()} />, {
+    wrapper: Tooltip.Provider,
+  });
+
+  expect(sourceAssignments).toEqual([true]);
+  expect(document.querySelector(kind)?.getAttribute('src')).toBe(props.src);
+  view.unmount();
+});
+
+it('releases the video source when a collection preview swaps it out', () => {
+  const view = render(<VideoLightbox {...props} onClose={vi.fn()} />, {
+    wrapper: Tooltip.Provider,
+  });
+  const video = document.querySelector('video')!;
+  view.unmount();
+  expect(video.getAttribute('src')).toBeNull();
+  expect(load).toHaveBeenCalledOnce();
+});
+it('keeps the resume position when the source is released', () => {
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const view = render(<VideoLightbox {...props} onClose={onClose} />, {
+      wrapper: Tooltip.Provider,
+    });
+    const video = document.querySelector('video')!;
+    const played = { current: 42 };
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => played.current,
+      set: (value: number) => {
+        played.current = value;
+      },
+    });
+    load.mockImplementation(() => {
+      played.current = 0;
+    });
+    fireEvent.click(view.getByRole('button', { name: 'chat.lightbox.close' }));
+    act(() => vi.advanceTimersByTime(200));
+    expect(onClose).toHaveBeenCalledWith(42);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('restores the source when React replays the release effect', () => {
+  const view = render(
+    <StrictMode>
+      <VideoLightbox {...props} onClose={vi.fn()} />
+    </StrictMode>,
+  );
+  const video = document.querySelector('video')!;
+  expect(load).toHaveBeenCalledOnce();
+  expect(video.getAttribute('src')).toBe(props.src);
+  view.unmount();
+  expect(video.getAttribute('src')).toBeNull();
 });

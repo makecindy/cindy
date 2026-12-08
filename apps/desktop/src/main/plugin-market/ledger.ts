@@ -21,12 +21,9 @@ import {
 const LEDGER_SCHEMA_VERSION = 1;
 export const LEDGER_PENDING_FILE = 'ledger.v1.pending.json';
 
-/** 自定义市场溯源的独立账本文件名（与 ledger.v1.json 同目录）。 */
 const CUSTOM_LEDGER_FILE = 'custom-ledger.v1.json';
-/** 同 ghostId 跨 namespace 共存时，企业记录进这个旧客户端不会碰的文件。 */
 export const NS_LEDGER_FILE = 'ns-ledger.v1.json';
 
-/** 服务端市场安装的溯源来源（旧版本也认识的封闭集合）。 */
 const SERVER_SOURCES = new Set(['market', 'legacy-adopted']);
 
 export interface PluginMarketInstallationRecord {
@@ -37,33 +34,45 @@ export interface PluginMarketInstallationRecord {
   sha256: string;
   scope: PluginScope;
   organizationId: string | null;
-  /** Missing is a pre-namespace record. null is root; a string is an organization. */
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
+  defaultInstall?: boolean;
   installed: boolean;
   updatedAt: string;
-  /**
-   * 自定义来源的规范化指纹（marketSourceKey）。市场名可复用——移除来源后添加
-   * 同名异源的市场会得到相同 pluginId,所有权校验必须同时对上这个指纹。
-   * 仅自定义安装记录携带;服务端记录没有此字段。
-   */
   sourceKey?: string;
-  /**
-   * 安装落位那一刻的 manifest 规范化摘要（ghostManifestDigest）。账本记录只是
-   * "我装过"的声明,运行时的包在降级窗口可以被旧版换成任何东西(旧版不认识
-   * custom 账本,卸载/本地重装都不会更新它)——认领运行时安装必须同时对上这个
-   * 摘要,只凭 ghostId 存在就恢复所有权会把别人的包错误归属给本来源并放行其
-   * 更新覆盖。新写入的市场、自定义市场和 legacy adoption 记录均应携带。
-   */
   manifestDigest?: string;
-  /**
-   * SHA-256 of the exact installed ghost.json bytes. New clients use this
-   * serialization-exact identity; manifestDigest remains unchanged for released
-   * clients that still interpret it as a normalized digest.
-   */
   rawManifestSha256?: string;
-  /** Verified delivery endpoint; absent legacy records require catalog verification before reporting. */
   serverRoot?: string;
+  sourceIdBinding?: {
+    sourceId: string;
+    sourceKey: string;
+    rawManifestSha256: string;
+    keyId: string;
+    approval?: string;
+  };
+  remoteOperationBinding?: {
+    operationId: string;
+    controller: string;
+    keyId: string;
+    rawManifestSha256: string;
+    approval?: string;
+  };
+}
+
+function withoutRemoteOperationBinding(record: PluginMarketInstallationRecord): PluginMarketInstallationRecord {
+  if (record.remoteOperationBinding === undefined) return record;
+  const copy = { ...record };
+  delete copy.remoteOperationBinding;
+  return copy;
+}
+
+function sameInstallationRecord(current: PluginMarketInstallationRecord, expected: PluginMarketInstallationRecord): boolean {
+  return canonicalJson(withoutRemoteOperationBinding(current)) === canonicalJson(withoutRemoteOperationBinding(expected));
+}
+
+let ledgerWriteRevision = 0;
+export function pluginMarketLedgerRevision(): number {
+  return ledgerWriteRevision;
 }
 
 export type PluginMarketAuthorizationTarget = { ghostId: string; namespace?: string | null };
@@ -78,7 +87,6 @@ export type PluginMarketNamespaceMigrationLookup =
   | { kind: 'found'; records: PluginMarketInstallationRecord[] }
   | { kind: 'invalid' };
 
-/** 递归按键排序的规范化 JSON(摘要必须与对象键序无关,两侧独立算也一致)。 */
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -90,7 +98,6 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-/** manifest 的稳定摘要:语义相同的 manifest 无论键序/来源如何,摘要一致。 */
 export function ghostManifestDigest(manifest: unknown): string {
   return crypto
     .createHash('sha256')
@@ -98,11 +105,6 @@ export function ghostManifestDigest(manifest: unknown): string {
     .digest('hex');
 }
 
-/**
- * Exact digest emitted by the released capability-decoupling build before v2
- * rollback projection was restored. Migration-only: normal writers must keep
- * using ghostManifestDigest so released clients can read the ledger.
- */
 export function legacyNoSlotsGhostManifestDigest(manifest: unknown): string {
   return crypto.createHash('sha256').update(canonicalJson(manifest)).digest('hex');
 }
@@ -122,6 +124,28 @@ interface LedgerWriteJournal {
   };
 }
 
+function parsePendingLedgerWrite(text: string): LedgerWriteJournal['targets'] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      (parsed as Record<string, unknown>).schemaVersion !== LEDGER_SCHEMA_VERSION) {
+    return null;
+  }
+  const targets = (parsed as Record<string, unknown>).targets;
+  if (!targets || typeof targets !== 'object' || Array.isArray(targets)) return null;
+  const snapshot = targets as Record<string, unknown>;
+  if (!isLedgerSnapshotText(snapshot.namespaced) ||
+      !isLedgerSnapshotText(snapshot.custom) ||
+      !isLedgerSnapshotText(snapshot.main)) {
+    return null;
+  }
+  return { namespaced: snapshot.namespaced, custom: snapshot.custom, main: snapshot.main };
+}
+
 function isLedgerSnapshotText(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   try {
@@ -136,7 +160,6 @@ function isLedgerSnapshotText(value: unknown): value is string {
   }
 }
 
-/** 从该用户的默认下发退订名单里移除 pluginId（名单清空即删键）；返回是否确有移除。 */
 function removeDefaultInstallOptOut(
   data: PluginMarketLedgerData,
   userId: string,
@@ -195,12 +218,6 @@ function isCustomRecord(record: PluginMarketInstallationRecord): boolean {
   return record.source === 'git-market' || record.source === 'local-market';
 }
 
-/**
- * 同一 ghostId 在两个账本文件里都有记录时的消解规则(只在降级窗口出现):
- * 仍在安装中的记录优先于已卸载的;同为安装中(或同为已卸载)按 updatedAt 新者
- * 胜(ISO 字符串可直接比较);完全平手保第一个参数(调用方传主账本记录——冲突
- * 本身即意味着旧版本操作过主账本,它是最后被真实写入过的一侧)。
- */
 function preferRecord(
   main: PluginMarketInstallationRecord,
   custom: PluginMarketInstallationRecord,
@@ -229,6 +246,7 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     typeof record.installed === 'boolean' &&
     typeof record.updatedAt === 'string' &&
     (record.sourceKey === undefined || typeof record.sourceKey === 'string') &&
@@ -245,24 +263,92 @@ type InstallationsFileRead = {
   raw: Record<string, unknown> | null;
 };
 
-/** 读取并解析一个账本 JSON 文件的 installations 段;文件不存在返回空。 */
-function readInstallationsFile(filePath: string): InstallationsFileRead {
-  // 读失败与解析失败分开处理:文件不存在(ENOENT)才是空;文件在但读不到(文件锁/
-  // 权限/瞬时 I/O)或备份救不回来时由 readAtomicFileSync **上抛**——降级成空会让
-  // 紧接着的写入把真实记录覆盖掉；损坏的文件也必须留给上层处理。
-  const text = readAtomicFileSync(filePath);
-  if (text === null) return { kind: 'absent', installations: {}, raw: null };
+const MAX_PARSED_LEDGER_CACHE_ENTRIES = 16;
+const MAX_PARSED_LEDGER_CACHE_BYTES = 4 * 1024 * 1024;
+interface CachedParsedInstallationsFile {
+  rawText: string;
+  retainedBytes: number;
+  result: InstallationsFileRead;
+}
+
+const parsedLedgerFileCache = new Map<string, CachedParsedInstallationsFile>();
+let cachedParsedLedgerBytes = 0;
+
+function deepFreezeLedgerValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    deepFreezeLedgerValue((value as Record<string, unknown>)[key]);
+  }
+  return value;
+}
+
+function evictParsedLedgerFile(cacheKey: string): void {
+  const existing = parsedLedgerFileCache.get(cacheKey);
+  if (!existing) return;
+  parsedLedgerFileCache.delete(cacheKey);
+  cachedParsedLedgerBytes -= existing.retainedBytes;
+}
+
+function storeParsedLedgerFile(
+  cacheKey: string,
+  rawText: string,
+  result: InstallationsFileRead,
+): InstallationsFileRead {
+  evictParsedLedgerFile(cacheKey);
+  const frozen = deepFreezeLedgerValue(result);
+  const retainedBytes = Buffer.byteLength(rawText, 'utf8') * 2;
+  if (retainedBytes > MAX_PARSED_LEDGER_CACHE_BYTES) return frozen;
+  while (
+    parsedLedgerFileCache.size >= MAX_PARSED_LEDGER_CACHE_ENTRIES ||
+    cachedParsedLedgerBytes + retainedBytes > MAX_PARSED_LEDGER_CACHE_BYTES
+  ) {
+    const oldest = parsedLedgerFileCache.keys().next().value;
+    if (oldest === undefined) break;
+    evictParsedLedgerFile(oldest);
+  }
+  parsedLedgerFileCache.set(cacheKey, { rawText, retainedBytes, result: frozen });
+  cachedParsedLedgerBytes += retainedBytes;
+  return frozen;
+}
+
+function readInstallationsFile(filePath: string, { repair = true }: { repair?: boolean } = {}): InstallationsFileRead {
+  const cacheKey = path.resolve(filePath);
+  let text: string | null;
+  try {
+    text = readAtomicFileSync(filePath, { repair });
+  } catch (error) {
+    evictParsedLedgerFile(cacheKey);
+    throw error;
+  }
+  return parseInstallationsText(cacheKey, text);
+}
+
+function parseInstallationsText(cacheKey: string, text: string | null): InstallationsFileRead {
+  if (text === null) {
+    evictParsedLedgerFile(cacheKey);
+    return { kind: 'absent', installations: {}, raw: null };
+  }
+  const cached = parsedLedgerFileCache.get(cacheKey);
+  if (cached && cached.rawText === text) {
+    parsedLedgerFileCache.delete(cacheKey);
+    parsedLedgerFileCache.set(cacheKey, cached);
+    return cached.result;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
+    evictParsedLedgerFile(cacheKey);
     return { kind: 'invalid', installations: {}, raw: null };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    evictParsedLedgerFile(cacheKey);
     return { kind: 'invalid', installations: {}, raw: null };
   }
   const value = parsed as Record<string, unknown>;
   if (value.schemaVersion !== LEDGER_SCHEMA_VERSION) {
+    evictParsedLedgerFile(cacheKey);
     return { kind: 'invalid', installations: {}, raw: null };
   }
   const rawInstallations = value.installations;
@@ -272,6 +358,7 @@ function readInstallationsFile(filePath: string): InstallationsFileRead {
     typeof rawInstallations !== 'object' ||
     Array.isArray(rawInstallations)
   ) {
+    evictParsedLedgerFile(cacheKey);
     return { kind: 'invalid', installations: {}, raw: value };
   }
   const installations: Record<string, PluginMarketInstallationRecord> = {};
@@ -281,7 +368,7 @@ function readInstallationsFile(filePath: string): InstallationsFileRead {
     if (key !== record.ghostId && key !== logicalKey) continue;
     installations[logicalKey] = record;
   }
-  return { kind: 'ok', installations, raw: value };
+  return storeParsedLedgerFile(cacheKey, text, { kind: 'ok', installations, raw: value });
 }
 
 function rawEntryMentionsGhost(key: string, record: unknown, ghostId: string): boolean {
@@ -301,29 +388,9 @@ function rawMentionsGhost(file: InstallationsFileRead, ghostId: string): boolean
   );
 }
 
-/**
- * Plugin 市场来源账本。包目录仍是 runtime 安装事实；本账本只记录 server
- * Plugin ID、Release 溯源和 defaultInstall 退订，不复制 manifest/凭证。
- *
- * **存储分两个文件（存量兼容红线）**：
- * - `ledger.v1.json`:服务端安装（market / legacy-adopted）与 defaultInstall 退订。
- *   schema 与旧版本完全一致——旧版 `validRecord()` 是封闭枚举,任何它不认识的
- *   source 都会在下一次写入时被过滤并重写落盘。
- * - `custom-ledger.v1.json`:自定义市场安装（git-market / local-market）。旧版本
- *   不认识也不会触碰这个文件,用户降级再升级,自定义安装的溯源原样还在。
- * 若把自定义记录混进主账本,降级后旧版的任意一次写入都会把它们永久丢掉,该插件
- * 再升级后会被投影成"占用 ghostId 的本地冲突项"、无法从原市场更新。
- *
- * 早期开发版把自定义记录写进了主账本:读取时兼容合并,任意一次写入即按 source
- * 归位迁移（写路径本来就整份重写两个文件）。
- */
 export class PluginMarketLedger {
   constructor(private readonly filePathSource: string | (() => string)) {}
 
-  /**
-   * Binds a dynamic owner-scoped ledger to the path captured at operation start.
-   * Static test/isolated ledgers keep their instance so callers can inspect them.
-   */
   bind(filePath: string): PluginMarketLedger {
     return typeof this.filePathSource === 'function'
       ? new PluginMarketLedger(filePath)
@@ -336,7 +403,6 @@ export class PluginMarketLedger {
       : this.filePathSource;
   }
 
-  /** 自定义溯源账本与主账本同目录（同一 owner 作用域）。 */
   private customFilePath(): string {
     return path.join(path.dirname(this.filePath()), CUSTOM_LEDGER_FILE);
   }
@@ -352,29 +418,15 @@ export class PluginMarketLedger {
   private recoverPendingWrite(): void {
     const text = readAtomicFileSync(this.pendingFilePath());
     if (text === null) return;
-    let parsed: unknown;
+    const snapshot = parsePendingLedgerWrite(text);
+    if (!snapshot) throw new Error('Plugin market ledger pending write is unreadable');
     try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error('Plugin market ledger pending write is unreadable');
+      atomicWriteFileSync(this.nsFilePath(), snapshot.namespaced);
+      atomicWriteFileSync(this.customFilePath(), snapshot.custom);
+      atomicWriteFileSync(this.filePath(), snapshot.main);
+    } finally {
+      ledgerWriteRevision++;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-        (parsed as Record<string, unknown>).schemaVersion !== LEDGER_SCHEMA_VERSION) {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
-    const targets = (parsed as Record<string, unknown>).targets;
-    if (!targets || typeof targets !== 'object' || Array.isArray(targets)) {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
-    const snapshot = targets as Record<string, unknown>;
-    if (!isLedgerSnapshotText(snapshot.namespaced) ||
-        !isLedgerSnapshotText(snapshot.custom) ||
-        !isLedgerSnapshotText(snapshot.main)) {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
-    atomicWriteFileSync(this.nsFilePath(), snapshot.namespaced);
-    atomicWriteFileSync(this.customFilePath(), snapshot.custom);
-    atomicWriteFileSync(this.filePath(), snapshot.main);
     try {
       fs.unlinkSync(this.pendingFilePath());
     } catch (error) {
@@ -395,6 +447,24 @@ export class PluginMarketLedger {
     };
   }
 
+  private readFilesReadOnly(): ReturnType<PluginMarketLedger['readFiles']> | null {
+    const pending = readAtomicFileSync(this.pendingFilePath(), { repair: false });
+    if (pending !== null) {
+      const snapshot = parsePendingLedgerWrite(pending);
+      if (!snapshot) return null;
+      return {
+        main: parseInstallationsText(path.resolve(this.filePath()), snapshot.main),
+        custom: parseInstallationsText(path.resolve(this.customFilePath()), snapshot.custom),
+        namespaced: parseInstallationsText(path.resolve(this.nsFilePath()), snapshot.namespaced),
+      };
+    }
+    return {
+      main: readInstallationsFile(this.filePath(), { repair: false }),
+      custom: readInstallationsFile(this.customFilePath(), { repair: false }),
+      namespaced: readInstallationsFile(this.nsFilePath(), { repair: false }),
+    };
+  }
+
   private mergeInstallations(
     main: InstallationsFileRead,
     custom: InstallationsFileRead,
@@ -402,17 +472,10 @@ export class PluginMarketLedger {
   ): PluginMarketLedgerData {
     const installations: Record<string, PluginMarketInstallationRecord> = {};
     for (const [key, record] of Object.entries(main.installations)) {
-      // 主账本里的自定义记录是早期开发版写入的存量,一并纳入(下次写入时归位)。
       installations[key] = record;
     }
     for (const [key, record] of Object.entries(custom.installations)) {
-      if (!isCustomRecord(record)) continue; // 自定义账本只承载自定义溯源
-      // 两个文件出现同一 ghostId 只发生在降级窗口:旧版本只写主账本(比如降级后
-      // 卸载了自定义安装、又从服务端装了同 ghostId),custom 账本里留着它不认识、
-      // 也不会清理的陈旧记录。无条件让 custom 覆盖会把服务端安装错误归属给自定义
-      // 来源,并允许该来源提供更新 —— 必须按"实际安装状态 + 时间"消解,平手保
-      // 主账本(冲突本身即意味着旧版操作过主账本)。胜出后由任意一次写入按 source
-      // 归位,败方记录随整份重写被清掉。
+      if (!isCustomRecord(record)) continue;
       const existing = installations[key];
       installations[key] = existing ? preferRecord(existing, record) : record;
     }
@@ -455,7 +518,6 @@ export class PluginMarketLedger {
     return this.createNamespaceMigrationLookup()(ghostId);
   }
 
-  /** Facts for one synchronous scan; never retain this across an await or use it for authorization. */
   createNamespaceMigrationLookup(): (ghostId: string) => PluginMarketNamespaceMigrationLookup {
     const { main, custom, namespaced } = this.readFiles();
     const files = [main, custom, namespaced];
@@ -512,11 +574,9 @@ export class PluginMarketLedger {
   markRemovedRecordIfUnchanged(record: PluginMarketInstallationRecord, userId: string | null): boolean {
     const current = this.installationForPlugin(record);
     if (!current) return false;
-    // A verified reporting-root backfill does not replace the captured installation.
-    // Every other provenance field (and an already pinned root) still participates in CAS.
     const expected = record.serverRoot === undefined && current.serverRoot
       ? { ...record, serverRoot: current.serverRoot } : record;
-    if (canonicalJson(current) !== canonicalJson(expected)) return false;
+    if (!sameInstallationRecord(current, { ...expected, defaultInstall: current.defaultInstall })) return false;
     this.markRemovedRecord(current, userId);
     return true;
   }
@@ -528,47 +588,74 @@ export class PluginMarketLedger {
   }
 
   lookupInstallationForAuthorization(target: PluginMarketAuthorizationTarget): PluginMarketAuthorizationLookup {
-    const { main, custom, namespaced } = this.readFiles();
-    if (main.kind === 'invalid' || custom.kind === 'invalid' || namespaced.kind === 'invalid') {
-      return { kind: 'invalid' };
-    }
-    const merged = this.mergeInstallations(main, custom, namespaced).installations;
-    const precise = hasDeliveryNamespace(target);
-    const record = precise
-      ? merged[pluginLedgerRecordKey(target)] ?? null
-      : this.recordForLookup(merged, target.ghostId);
-    if (record) {
-      if (precise && (record.ghostId !== target.ghostId ||
-          (hasDeliveryNamespace(record) && record.namespace !== target.namespace) ||
-          (target.namespace === null && record.scope === 'organization'))) {
-        return { kind: 'absent' };
-      }
-      return { kind: 'found', record };
-    }
-    const mentionsUnparsedTarget = (file: InstallationsFileRead): boolean => {
-      if (!precise) return rawMentionsGhost(file, target.ghostId);
-      const raw = file.raw?.installations;
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-      return Object.entries(raw).some(([key, value]) => {
-        if (validRecord(value) && hasDeliveryNamespace(value) && value.namespace !== target.namespace) return false;
-        if (!value || typeof value !== 'object' || Array.isArray(value)) {
-          return key === pluginLedgerRecordKey(target);
-        }
-        const candidate = value as { ghostId?: unknown; namespace?: unknown };
-        return key === pluginLedgerRecordKey(target) ||
-          (candidate.ghostId === target.ghostId &&
-            (!hasDeliveryNamespace(candidate) || candidate.namespace === target.namespace));
-      });
-    };
-    return [main, custom, namespaced].some(mentionsUnparsedTarget)
-      ? { kind: 'invalid' } : { kind: 'absent' };
+    return this.installationLookup(this.readFiles())(target);
   }
 
-  /**
-   * Connection OIDC lookup. Missing files are absent; a present but unreadable
-   * or schema-invalid ledger is a hard failure so callers cannot treat
-   * corruption as "no market record".
-   */
+  installationForAuthorizationReadOnly(target: PluginMarketAuthorizationTarget): PluginMarketInstallationRecord | null {
+    const files = this.readFilesReadOnly();
+    const lookup = files ? this.installationLookup(files)(target) : { kind: 'invalid' as const };
+    if (lookup.kind === 'invalid') throw new Error('Plugin market ledger is unreadable');
+    return lookup.kind === 'found' ? lookup.record : null;
+  }
+
+  createListingLookup(): {
+    lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup;
+    isDefaultInstallSuppressed: (userId: string, pluginId: string) => boolean;
+    isCurrent: () => boolean;
+  } {
+    const files = this.readFiles();
+    const captured = JSON.stringify(files);
+    const optOuts = this.mergeInstallations(files.main, files.custom, files.namespaced).defaultInstallOptOuts;
+    return {
+      lookup: this.installationLookup(files),
+      isDefaultInstallSuppressed: (userId, pluginId) =>
+        optOuts[userId]?.includes(pluginId) ?? false,
+      isCurrent: () => {
+        try { return captured === JSON.stringify(this.readFiles()); }
+        catch { return false; }
+      },
+    };
+  }
+
+  private installationLookup({ main, custom, namespaced }: ReturnType<PluginMarketLedger['readFiles']>):
+    (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup {
+    if (main.kind === 'invalid' || custom.kind === 'invalid' || namespaced.kind === 'invalid') {
+      return () => ({ kind: 'invalid' });
+    }
+    const merged = this.mergeInstallations(main, custom, namespaced).installations;
+    return (target) => {
+      const precise = hasDeliveryNamespace(target);
+      const record = precise
+        ? merged[pluginLedgerRecordKey(target)] ?? null
+        : this.recordForLookup(merged, target.ghostId);
+      if (record) {
+        if (precise && (record.ghostId !== target.ghostId ||
+            (hasDeliveryNamespace(record) && record.namespace !== target.namespace) ||
+            (target.namespace === null && record.scope === 'organization'))) {
+          return { kind: 'absent' };
+        }
+        return { kind: 'found', record };
+      }
+      const mentionsUnparsedTarget = (file: InstallationsFileRead): boolean => {
+        if (!precise) return rawMentionsGhost(file, target.ghostId);
+        const raw = file.raw?.installations;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+        return Object.entries(raw).some(([key, value]) => {
+          if (validRecord(value) && hasDeliveryNamespace(value) && value.namespace !== target.namespace) return false;
+          if (!value || typeof value !== 'object' || Array.isArray(value)) {
+            return key === pluginLedgerRecordKey(target);
+          }
+          const candidate = value as { ghostId?: unknown; namespace?: unknown };
+          return key === pluginLedgerRecordKey(target) ||
+            (candidate.ghostId === target.ghostId &&
+              (!hasDeliveryNamespace(candidate) || candidate.namespace === target.namespace));
+        });
+      };
+      return [main, custom, namespaced].some(mentionsUnparsedTarget)
+        ? { kind: 'invalid' } : { kind: 'absent' };
+    };
+  }
+
   lookupInstallationForOidc(
     target: string | PluginMarketAuthorizationTarget,
     namespace?: string | null,
@@ -584,11 +671,6 @@ export class PluginMarketLedger {
     this.write(data);
   }
 
-  /**
-   * 用户显式从市场安装／更新落位成功：视为重新订阅默认下发。安装记录与清除该用户
-   * 对此插件的退订在同一次账本写入里完成，不会出现「记录已写、退订未清」的中间态。
-   * 返回是否确有退订被清除。
-   */
   upsertInstallationAndClearOptOut(record: PluginMarketInstallationRecord, userId: string): boolean {
     const data = this.read();
     this.putRecord(data, record);
@@ -597,11 +679,6 @@ export class PluginMarketLedger {
     return cleared;
   }
 
-  /**
-   * 历史遗留「已安装 + 退订」的对账修复（旧版本重装不清退订，或误把短暂缺失、
-   * 换源当成卸载）。compare-and-write：expected 记录必须原样仍在、仍为已安装的服务端
-   * 市场来源才清；并发卸载会原子写 installed=false 并补退订，比对失败即保持不变。
-   */
   clearOptOutIfStillInstalled(expected: PluginMarketInstallationRecord, userId: string): boolean {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
@@ -609,7 +686,7 @@ export class PluginMarketLedger {
       !current
       || !current.installed
       || !SERVER_SOURCES.has(current.source)
-      || canonicalJson(current) !== canonicalJson(expected)
+      || !sameInstallationRecord(current, expected)
       || !removeDefaultInstallOptOut(data, userId, current.pluginId)
     ) {
       return false;
@@ -618,17 +695,49 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /** The simulator keeps its server resource; replace both local route keys in one ledger write. */
-  migrateSimulatorInstallation(expected: PluginMarketInstallationRecord, next: PluginMarketInstallationRecord): boolean {
+  migrateSimulatorInstallation(
+    expected: PluginMarketInstallationRecord,
+    next: PluginMarketInstallationRecord,
+  ): boolean {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     const target = data.installations[pluginLedgerRecordKey(next)];
-    if (!current || canonicalJson(current) !== canonicalJson(expected) || !current.installed ||
+    if (!current || !sameInstallationRecord(current, expected) || !current.installed ||
         current.ghostId !== 'baguette-simulator' || next.ghostId !== 'cindy-simulator' ||
         current.scope !== 'public' || next.scope !== 'public' || current.namespace != null || next.namespace !== null ||
         current.pluginId !== next.pluginId || (current.source !== 'market' && current.source !== 'legacy-adopted') ||
         (target && target.installed)) return false;
-    this.replaceRecord(data, current, next);
+    this.replaceRecord(data, current, withoutRemoteOperationBinding(next));
+    this.write(data);
+    return true;
+  }
+
+  attachRemoteOperationBinding(
+    expected: PluginMarketInstallationRecord,
+    binding: NonNullable<PluginMarketInstallationRecord['remoteOperationBinding']>,
+  ): boolean {
+    const data = this.read();
+    const matches = Object.values(data.installations).filter((record) =>
+      record.installed &&
+      record.remoteOperationBinding === undefined &&
+      record.pluginId === expected.pluginId &&
+      record.ghostId === expected.ghostId &&
+      (expected.namespace === undefined || record.namespace === expected.namespace) &&
+      record.updatedAt === expected.updatedAt &&
+      record.rawManifestSha256 === binding.rawManifestSha256 &&
+      expected.rawManifestSha256 === binding.rawManifestSha256);
+    if (matches.length !== 1) return false;
+    this.replaceRecord(data, matches[0]!, { ...matches[0]!, remoteOperationBinding: binding });
+    this.write(data);
+    return true;
+  }
+
+  updateDefaultInstall(expected: PluginMarketInstallationRecord, defaultInstall: boolean): boolean {
+    const data = this.read();
+    const current = data.installations[pluginLedgerRecordKey(expected)];
+    if (!current || !current.installed || !SERVER_SOURCES.has(current.source) ||
+        current.defaultInstall === defaultInstall || !sameInstallationRecord(current, expected)) return false;
+    data.installations[pluginLedgerRecordKey(current)] = { ...current, defaultInstall };
     this.write(data);
     return true;
   }
@@ -636,16 +745,12 @@ export class PluginMarketLedger {
   backfillServerRoot(expected: PluginMarketInstallationRecord, serverRoot: string): boolean {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
-    if (!current || current.serverRoot || canonicalJson(current) !== canonicalJson(expected)) return false;
+    if (!current || current.serverRoot || !sameInstallationRecord(current, expected)) return false;
     data.installations[pluginLedgerRecordKey(current)] = { ...current, serverRoot };
     this.write(data);
     return true;
   }
 
-  /**
-   * Stamp namespace onto a pre-namespace market row. Known namespace is never
-   * replaced; a mismatch leaves the existing value in place.
-   */
   stampNamespaceIfAbsent(ghostId: string, namespace: string | null): boolean {
     if (namespace !== null && !isValidPluginNamespace(namespace)) return false;
     const data = this.read();
@@ -659,11 +764,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * An old client rewrites an installed market row without namespace.
-   * Fill that field from the server catalog only when pluginId, ghostId,
-   * scope, and organizationId already match, and only when the field is absent.
-   */
   backfillMissingNamespacesFromCatalog(plugins: readonly {
     id: string;
     ghostId: string;
@@ -676,8 +776,6 @@ export class PluginMarketLedger {
     for (const plugin of plugins) {
       if (!hasDeliveryNamespace(plugin)) continue;
       const namespace = plugin.namespace ?? null;
-      // An organization row with an explicit null is not root. Invalid slugs
-      // must not be written: the next read would treat the ledger as corrupt.
       if (namespace === null) {
         if (plugin.scope === 'organization') continue;
       } else if (!isValidPluginNamespace(namespace)) continue;
@@ -700,11 +798,6 @@ export class PluginMarketLedger {
     return recordsForGhostId(this.read().installations, ghostId).some((record) => record.installed);
   }
 
-  /**
-   * Add the serialization-exact manifest identity without changing
-   * routing order or any legacy field. Full-record comparison makes this a CAS:
-   * an install/update/source change that won the race is never overwritten.
-   */
   backfillRawManifestSha256(
     expected: PluginMarketInstallationRecord,
     rawManifestSha256: string,
@@ -712,7 +805,7 @@ export class PluginMarketLedger {
     if (!/^[a-f0-9]{64}$/.test(rawManifestSha256)) return false;
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
-    if (!current || canonicalJson(current) !== canonicalJson(expected)) return false;
+    if (!current || !sameInstallationRecord(current, expected)) return false;
     if (current.rawManifestSha256 !== undefined) {
       return current.rawManifestSha256 === rawManifestSha256;
     }
@@ -721,12 +814,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * Replace both Manifest identities after an authorized package commit. Unlike
-   * migration backfill, this may replace an existing raw hash because the
-   * package itself was just atomically replaced. Full-record CAS prevents a
-   * concurrent route change from being overwritten.
-   */
   replaceManifestIdentityAfterPackageCommit(
     expected: PluginMarketInstallationRecord,
     manifestDigest: string,
@@ -737,9 +824,9 @@ export class PluginMarketLedger {
     }
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
-    if (!current || canonicalJson(current) !== canonicalJson(expected)) return false;
+    if (!current || !sameInstallationRecord(current, expected)) return false;
     this.replaceRecord(data, current, {
-      ...current,
+      ...withoutRemoteOperationBinding(current),
       manifestDigest,
       rawManifestSha256,
     });
@@ -747,7 +834,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /** 换源落位前失败时，将旧路由和原有默认安装退订状态一起原子恢复。 */
   restoreInstallation(
     record: PluginMarketInstallationRecord,
     optOut?: { userId: string; suppressed: boolean },
@@ -767,15 +853,6 @@ export class PluginMarketLedger {
     this.write(data);
   }
 
-  /**
-   * Reconnect a historical server update route after the approved receipt proves
-   * its original package identity. That receipt does not attest the current
-   * directory bytes, so an organization-scoped market record is demoted to
-   * legacy-adopted until a verified market update installs fresh bytes. This
-   * keeps automatic updates available without restoring Connection JWT trust
-   * from historical source evidence. The compare-and-write prevents a concurrent
-   * uninstall or source replacement from being overwritten by a stale snapshot.
-   */
   restoreDisconnectedInstallation(
     expected: PluginMarketInstallationRecord,
     userId: string,
@@ -790,12 +867,12 @@ export class PluginMarketLedger {
       !current
       || current.installed
       || (current.source !== 'market' && current.source !== 'legacy-adopted')
-      || canonicalJson(current) !== canonicalJson(expected)
+      || !sameInstallationRecord(current, expected)
     ) {
       return false;
     }
     this.replaceRecord(data, current, {
-      ...current,
+      ...withoutRemoteOperationBinding(current),
       source:
         current.scope === 'organization' && current.source === 'market'
           ? 'legacy-adopted'
@@ -815,7 +892,7 @@ export class PluginMarketLedger {
     const current = data.installations[pluginLedgerRecordKey(record)];
     if (!current) return;
     this.replaceRecord(data, current, {
-      ...current,
+      ...withoutRemoteOperationBinding(current),
       installed: false,
       updatedAt: new Date().toISOString(),
     });
@@ -878,12 +955,6 @@ export class PluginMarketLedger {
         throw new Error('Plugin market ledger is unreadable');
       }
     }
-    // 按 source 分仓落盘:主账本只出现旧版本认识的 source,自定义溯源全部进
-    // 独立文件。混写过的存量(早期开发版)由此在任意一次写入时自动归位。
-    // 同 ghostId 的企业记录在会与 root 或其他 namespace 撞车时写入 ns 账本,
-    // 避免旧客户端按 ghostId 键覆盖掉另一份身份。
-    // 撞车时企业行从 v1 搬到 sidecar:先把三份目标快照写进 durable journal,
-    // 再写 sidecar(只加不减)和 v1;任一中断都由下一次读取重放整组快照。
     const server: Record<string, PluginMarketInstallationRecord> = {};
     const custom: Record<string, PluginMarketInstallationRecord> = {};
     const namespaced: Record<string, PluginMarketInstallationRecord> = {};
@@ -944,9 +1015,13 @@ export class PluginMarketLedger {
       this.pendingFilePath(),
       JSON.stringify({ schemaVersion: LEDGER_SCHEMA_VERSION, targets }, null, 2) + '\n',
     );
-    atomicWriteFileSync(this.nsFilePath(), targets.namespaced);
-    atomicWriteFileSync(this.customFilePath(), targets.custom);
-    atomicWriteFileSync(this.filePath(), targets.main);
+    try {
+      atomicWriteFileSync(this.nsFilePath(), targets.namespaced);
+      atomicWriteFileSync(this.customFilePath(), targets.custom);
+      atomicWriteFileSync(this.filePath(), targets.main);
+    } finally {
+      ledgerWriteRevision++;
+    }
     try {
       fs.unlinkSync(this.pendingFilePath());
     } catch (error) {

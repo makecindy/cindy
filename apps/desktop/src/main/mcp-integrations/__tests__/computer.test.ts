@@ -1,12 +1,22 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { linuxDesktopIdentity } from '../../linuxPasswordStore.js';
 import path from 'node:path';
+import os from 'node:os';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { COMPUTER_TOOLS } from '@cindy/mcps/computer';
 import { readForRecovery } from '../../../../../../packages/lizi-mcps/src/computer/recovery';
 import { HumanDesktopInput, HUMAN_INPUT_QUIET_MS } from '../../remote-desktop/inputOwnership';
 import * as inputOwnership from '../../remote-desktop/inputOwnership';
+import { runPluginHostToolCall } from '../hostToolCaller.js';
+import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
 
 const {
   existsSyncMock,
@@ -57,8 +67,15 @@ function setPlatform(platform: NodeJS.Platform): void {
   });
 }
 
+vi.mock('../../../shared/brandRegion.js', () => ({ CURRENT_CINDY_REGION: 'cn' }));
+
+vi.mock('../../linuxPasswordStore.js', () => ({ linuxDesktopIdentity: vi.fn(() => '') }));
+
+vi.mock('../../input-handoff/macDriver.js', () => ({ isSecureInputTarget: vi.fn(async () => false) }));
+
 vi.mock('node:child_process', () => ({
   spawn: spawnMock,
+  execFileSync: vi.fn(),
 }));
 
 vi.mock('node:fs', async () => {
@@ -103,6 +120,7 @@ const powerMonitorState = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   app: {
+    getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
     getPath: vi.fn((name: string) => (name === 'temp' ? '/tmp' : '/Users/tester')),
   },
   powerMonitor: {
@@ -129,11 +147,12 @@ import {
   installComputerDriver,
   listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
-  pickLatestCuaDriverVersion,
+  resumeComputerDriverPermissionProbe,
   resetComputerDriverPermissionProbeCacheForTests,
   resetAtMentionWindowCacheForTests,
   resetDesktopInputGuardStateForTests,
   seedDesktopScreenLocked,
+  setPhysicalInputShielded,
   resetComputerDriverUpdateStateForTests,
   runProcessWithActivityTimeout,
   sampleInstallProcessTree,
@@ -141,9 +160,9 @@ import {
   extractCurlOutputPath,
   installIdleTimeoutForPlatform,
   matchAssetSizeByFilename,
-  pickLatestCuaDriverRelease,
   updateComputerDriver,
-} from '../computer.js';
+  autoUpdateComputerDriver,
+} from '../computer.desktop.js';
 
 interface MockSpawnOptions {
   stdout?: string;
@@ -151,6 +170,7 @@ interface MockSpawnOptions {
   exitCode?: number;
   error?: Error;
   stdinError?: Error;
+  keepOutputOpen?: boolean;
 }
 
 const driverStdinWrites: string[] = [];
@@ -165,8 +185,8 @@ function mockDriverSpawn(options: MockSpawnOptions) {
       unref: ReturnType<typeof vi.fn>;
     };
     child.stdin = new PassThrough();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
     child.kill = vi.fn();
     child.unref = vi.fn();
     child.stdin.on('data', (chunk: Buffer) => {
@@ -183,7 +203,8 @@ function mockDriverSpawn(options: MockSpawnOptions) {
       }
       if (options.stdout) child.stdout.emit('data', Buffer.from(options.stdout));
       if (options.stderr) child.stderr.emit('data', Buffer.from(options.stderr));
-      child.emit('close', options.exitCode ?? 0, null);
+      child.emit('exit', options.exitCode ?? 0, null);
+      if (!options.keepOutputOpen) child.emit('close', options.exitCode ?? 0, null);
     });
 
     return child;
@@ -337,11 +358,233 @@ function mockWorkspaceRootExists(workspaceRoot: string): void {
 }
 
 describe('computer mcp integration', () => {
+  const runningStatus = 'Cua Driver daemon is running\r\n  socket: \\\\.\\pipe\\cua-driver\r\n  pid: 4242\r\n';
+  const statusWithDetails = runningStatus + [
+    '  permission mode: standard (built_in_default)',
+    '  user policy: configured=false, active=false, valid=false',
+    '  managed policy: configured=false, active=false, valid=false',
+    '  authorization host: unavailable (unavailable)',
+    '  capability manifest: configured=false, approved_at_startup=false, valid=false',
+    '',
+  ].join('\r\n');
+  it.each([
+    { scenario: 'valid status after exit', stdout: runningStatus, exitCode: 0, running: true },
+    { scenario: 'status with complete diagnostics after exit', stdout: statusWithDetails, exitCode: 0, running: true },
+    { scenario: 'status with incomplete diagnostics after exit', stdout: statusWithDetails.slice(0, -4), exitCode: 0, running: false },
+    { scenario: 'short status after exit', stdout: 'Cua Driver daemon is running\n', exitCode: 0, running: false },
+    { scenario: 'corrupt status after exit', stdout: runningStatus.replace('4242', 'broken'), exitCode: 0, running: false },
+    { scenario: 'nonzero exit with running text', stdout: runningStatus, exitCode: 1, running: false },
+    { scenario: 'live driver with running text', stdout: runningStatus, running: false },
+    { scenario: 'version pipe held open', stdout: 'cua-driver 0.54.0\n', exitCode: 0, running: false, version: true },
+  ])('handles $scenario at the original probe deadline', async ({ stdout, exitCode, running, version }) => {
+    vi.useFakeTimers();
+    try {
+      if (!version) mockDriverSpawn({ stdout: 'cua-driver 0.54.0\n' });
+      if (exitCode === undefined) {
+        mockNeverSettlingSpawn();
+      } else {
+        mockDriverSpawn({ stdout, exitCode, keepOutputOpen: true });
+      }
+      const pending = readComputerStatusForSettings({ skipPermissionProbe: true }, {
+        getStatus: getComputerDriverStatus,
+        refreshPermissionGuide: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const child = spawnMock.mock.results.at(-1)?.value;
+      if (exitCode === undefined) child.stdout.emit('data', Buffer.from(stdout));
+      await vi.advanceTimersByTimeAsync(3_000);
+      const result = await pending;
+      expect(result).toMatchObject({ installed: !version, daemonRunning: running });
+      if (version) {
+        expect(result.error).toContain('timed out after 3000ms');
+      } else {
+        expect(result.daemonStatus).toBe(running ? stdout.trim() : 'cua-driver timed out after 3000ms');
+      }
+      if (exitCode === undefined) expect(child.kill).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('requires fresh desktop evidence and yields after other input or failed capture', async () => {
+    mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map((tool) => ({
+      name: tool.name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
+    })) });
+    mcpCallToolMock.mockImplementation(async ({ name }) => ({ structuredContent: name === 'get_desktop_state'
+      ? { capture_id: 'capture-1', screenshot_frame_valid: true } : { ok: true, effect: 'confirmed' } }));
+    const context = { sessionId: 'desktop-evidence' };
+    const pointer = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'capture-1', delivery_mode: 'foreground', x: 10, y: 20 };
+    powerMonitorState.idleSeconds = 3600;
+    await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+    await callComputerDriverTool('get_window_state', { pid: 123, window_id: 7 }, context);
+    await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+    await callComputerDriverTool('get_desktop_state', {}, context);
+    await expect(callComputerDriverTool('click', { ...pointer, capture_id: 'older-capture' }, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+    await expect(callComputerDriverTool('click', pointer, context)).resolves.toBeDefined();
+    await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+    expect(mcpCallToolMock.mock.calls.find(([call]) => call.name === 'click')?.[0].arguments)
+      .toMatchObject(pointer);
+    const read = mcpCallToolMock.mock.calls.find(([call]) => call.name === 'get_desktop_state')?.[0].arguments;
+    expect(read?.screenshot_out_file).toMatch(/get_desktop_state/);
+    expect(read?.session).toBe(mcpCallToolMock.mock.calls.find(([call]) => call.name === 'click')?.[0].arguments.session);
+    await callComputerDriverTool('get_desktop_state', {}, context);
+    await callComputerDriverTool('launch_app', { name: 'Own app' }, context);
+    await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+    await callComputerDriverTool('get_desktop_state', {}, context);
+    await callComputerDriverTool('launch_app', { name: 'Other app' }, { sessionId: 'other-input' });
+    await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+    await callComputerDriverTool('get_desktop_state', {}, context);
+    mcpCallToolMock.mockImplementation(async () => ({ structuredContent: { screenshot_frame_valid: false } }));
+    await callComputerDriverTool('get_desktop_state', {}, context);
+    await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+  });
+  it.each(['click', 'drag'] as const)('rejects %s from before physical input even after the person pauses', async (tool) => {
+    vi.useFakeTimers();
+    resetDesktopInputGuardStateForTests();
+    try {
+      mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map((entry) => ({
+        name: entry.name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
+      })) });
+      mcpCallToolMock.mockImplementation(async ({ name }) => ({ structuredContent: name === 'get_desktop_state'
+        ? { capture_id: 'physical-input-capture', screenshot_frame_valid: true } : { ok: true, effect: 'confirmed' } }));
+      const context = { sessionId: `physical-input-${tool}` };
+      const pointer = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'physical-input-capture',
+        delivery_mode: 'foreground', ...(tool === 'click' ? { x: 10, y: 20 } : { from_x: 10, from_y: 20, to_x: 30, to_y: 20 }) };
+      powerMonitorState.idleSeconds = 10;
+      await callComputerDriverTool('get_desktop_state', {}, context);
+      vi.advanceTimersByTime(6_000);
+      powerMonitorState.idleSeconds = 4;
+      await expect(callComputerDriverTool(tool, pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === tool)).toHaveLength(0);
+      await callComputerDriverTool('get_desktop_state', {}, context);
+      await expect(callComputerDriverTool(tool, pointer, context)).resolves.toBeDefined();
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === tool)).toHaveLength(1);
+    } finally {
+      powerMonitorState.idleSeconds = 3600;
+      resetDesktopInputGuardStateForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps input during a slow desktop capture stale and rejects unknown idle time', async () => {
+    vi.useFakeTimers();
+    resetDesktopInputGuardStateForTests();
+    try {
+      mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map((entry) => ({
+        name: entry.name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
+      })) });
+      let duringCapture = true;
+      mcpCallToolMock.mockImplementation(async ({ name }) => {
+        if (name === 'get_desktop_state' && duringCapture) {
+          vi.advanceTimersByTime(6_000);
+          powerMonitorState.idleSeconds = 4;
+        }
+        return { structuredContent: name === 'get_desktop_state'
+          ? { capture_id: 'slow-capture', screenshot_frame_valid: true } : { ok: true, effect: 'confirmed' } };
+      });
+      const context = { sessionId: 'physical-input-during-capture' };
+      const pointer = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'slow-capture', delivery_mode: 'foreground', x: 10, y: 20 };
+      powerMonitorState.idleSeconds = 10;
+      await callComputerDriverTool('get_desktop_state', {}, context);
+      await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+      duringCapture = false;
+      await callComputerDriverTool('get_desktop_state', {}, context);
+      powerMonitorState.idleSeconds = Number.NaN;
+      await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+    } finally {
+      powerMonitorState.idleSeconds = 3600;
+      resetDesktopInputGuardStateForTests();
+      vi.useRealTimers();
+    }
+  });
   let revisionSpy: ReturnType<typeof vi.spyOn>;
+  describe('desktop screenshot lifetime', () => {
+    let tempRoot: string;
+    let pathSpy: MockInstance<typeof app.getPath>;
+    let files: string[];
+    beforeEach(() => {
+      tempRoot = mkdtempSync(path.join(os.tmpdir(), 'cindy-capture-test-'));
+      const getPath = app.getPath;
+      pathSpy = vi.spyOn(app, 'getPath').mockImplementation((name) => name === 'temp' ? tempRoot : getPath(name));
+      files = [];
+      mcpCallToolMock.mockImplementation(async ({ name, arguments: args }) => {
+        if (name !== 'get_desktop_state') return { structuredContent: { ok: true } };
+        const file = args.screenshot_out_file as string;
+        writeFileSync(file, 'capture');
+        files.push(file);
+        return { structuredContent: { capture_id: file, screenshot_frame_valid: true, screenshot_file_path: file } };
+      });
+    });
+    afterEach(async () => {
+      await cleanupAllComputerDriverSessions();
+      pathSpy.mockRestore();
+      rmSync(tempRoot, { recursive: true, force: true });
+    });
+
+    it('replaces generated files per session and preserves explicit exports', async () => {
+      await callComputerDriverTool('get_desktop_state', {}, { sessionId: 'capture-a' });
+      await callComputerDriverTool('get_desktop_state', {}, { sessionId: 'capture-b' });
+      await callComputerDriverTool('get_desktop_state', {}, { sessionId: 'capture-a' });
+      expect(() => readFileSync(files[0])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      expect(readFileSync(files[1], 'utf8')).toBe('capture');
+      expect(readFileSync(files[2], 'utf8')).toBe('capture');
+      const exported = path.join(tempRoot, 'keep.png');
+      await callComputerDriverTool('get_desktop_state', { screenshot_out_file: exported }, { sessionId: 'capture-a' });
+      expect(() => readFileSync(files[2])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      await cleanupComputerDriverSession('capture-a');
+      expect(readFileSync(exported, 'utf8')).toBe('capture');
+      expect(readFileSync(files[1], 'utf8')).toBe('capture');
+      await cleanupAllComputerDriverSessions();
+      expect(() => readFileSync(files[1])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      expect(readFileSync(exported, 'utf8')).toBe('capture');
+    });
+
+    it.each(['unavailable', 'error', 'cancelled'])('removes generated files after a read is %s', async (outcome) => {
+      const controller = new AbortController();
+      const capture = mcpCallToolMock.getMockImplementation()!;
+      mcpCallToolMock.mockImplementation(async (call, ...rest) => {
+        const result = await capture(call, ...rest);
+        if (call.name !== 'get_desktop_state') return result;
+        if (outcome === 'error') throw new Error('capture failed');
+        if (outcome === 'cancelled') controller.abort();
+        if (outcome === 'unavailable') result.structuredContent.screenshot_frame_valid = false;
+        return result;
+      });
+      await callComputerDriverTool('get_desktop_state', {}, { sessionId: 'capture-failure', signal: controller.signal }).catch(() => undefined);
+      expect(files).toHaveLength(1);
+      expect(() => readFileSync(files[0])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+    });
+
+    it.each([false, true])('cleans a late read without deleting its successor (session closed: %s)', async (close) => {
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      const capture = mcpCallToolMock.getMockImplementation()!;
+      let first = true;
+      mcpCallToolMock.mockImplementation(async (call, ...rest) => {
+        if (call.name === 'get_desktop_state' && first) {
+          first = false;
+          entered.resolve();
+          await release.promise;
+        }
+        return capture(call, ...rest);
+      });
+      const context = { sessionId: 'capture-race' };
+      const pending = callComputerDriverTool('get_desktop_state', {}, context);
+      await entered.promise;
+      if (close) await cleanupComputerDriverSession(context.sessionId);
+      await callComputerDriverTool('get_desktop_state', {}, context);
+      release.resolve();
+      await pending;
+      expect(readFileSync(files[0], 'utf8')).toBe('capture');
+      expect(() => readFileSync(files[1])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      await cleanupComputerDriverSession(context.sessionId);
+      expect(() => readFileSync(files[0])).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+    });
+  });
+
   let agentRevisionSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(async () => {
-    // Each test starts with a fresh process input history; cleanup of a driver
-    // session deliberately does not reset production remote-input revisions.
     const readRevision = inputOwnership.desktopInputRevision;
     const initialRevision = readRevision();
     revisionSpy = vi.spyOn(inputOwnership, 'desktopInputRevision')
@@ -482,6 +725,32 @@ describe('computer mcp integration', () => {
       docsUrl: 'https://cua.ai/docs/cua-driver',
       error: 'ENOENT',
     });
+  });
+
+  it.each([
+    ['darwin', 'CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1'],
+    ['win32', "$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1';"],
+  ] as const)('disables upstream agent connect and self-test in %s fallback installCommand and installer env', async (platform, expectedSnippet) => {
+    setPlatform(platform);
+    mockDriverSpawn({ error: new Error('ENOENT') });
+    const status = await getComputerDriverStatus();
+    expect(status.installCommand).toContain(expectedSnippet);
+
+    mockDriverSpawn({ stdout: 'installed\n' });
+    mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
+    if (platform === 'darwin') {
+      mockDriverSpawn({
+        stdout: '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
+      });
+    }
+    const before = spawnMock.mock.calls.length;
+    await installComputerDriver();
+    const installerCall = spawnMock.mock.calls
+      .slice(before)
+      .find((call) => String(call[0]).match(/bash|powershell/i));
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_CONNECT).toBe('1');
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_TEST).toBe('1');
   });
 
   it('passes tool calls through a long-lived cua-driver MCP session and parses JSON output', async () => {
@@ -656,8 +925,6 @@ describe('computer mcp integration', () => {
     expect(payload.process_name).toBeUndefined();
   });
 
-  // CU-016 (2026-10 audit): nine simulator sessions tried synthetic clicks first;
-  // none worked. The identity names the route that does, before any action.
   it('labels iOS Simulator / Device Hub windows and names the simctl route', async () => {
     mcpCallToolMock.mockResolvedValueOnce({
       content: [{ type: 'text', text: '{"ok":true,"windows":[{"pid":77,"window_id":9,"app_name":"Simulator","title":"iPhone 17 Pro"},{"pid":88,"window_id":10,"app_name":"Device Hub","title":"iPhone"},{"pid":99,"window_id":11,"app_name":"Google Chrome","title":"Docs"}]}' }],
@@ -677,7 +944,6 @@ describe('computer mcp integration', () => {
     expect(byPid[99]).toMatchObject({ kind: 'browser', hints: [expect.stringContaining('set_value')] });
   });
 
-  // Review (#8227): a page or document titled "Simulator" is not the simulator.
   it('does not label a browser window as ios-simulator because of its title', async () => {
     mcpCallToolMock.mockResolvedValueOnce({
       content: [{ type: 'text', text: '{"ok":true,"windows":[{"pid":99,"window_id":11,"app_name":"Google Chrome","title":"iOS Simulator – Simulator.app guide"},{"pid":55,"window_id":12,"app_name":"Cursor","title":"simulator-notes.md"}]}' }],
@@ -694,7 +960,6 @@ describe('computer mcp integration', () => {
     expect(byPid[55]).not.toBe('ios-simulator');
   });
 
-  // Review (#8227 round 8): a title must not out-rank the real application.
   it('classifies a browser by its process even when the tab title names node or vite', async () => {
     mcpCallToolMock.mockResolvedValueOnce({
       content: [{ type: 'text', text: '{"ok":true,"windows":[{"pid":99,"window_id":11,"app_name":"Google Chrome","title":"Node.js documentation – npm and vite guide"}]}' }],
@@ -1033,6 +1298,23 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock).not.toHaveBeenCalled();
   });
 
+  it('binds an approved plugin to its own driver connection and closes that connection', async () => {
+    const caller = { kind: 'plugin' as const, pluginId: 'driver-plugin', dataOwnerId: 'owner', ownerGeneration: 3 };
+    const context = { hostCaller: caller, agentKind: 'claude-code' };
+    const deps = getComputerMcpDeps();
+    mcpCallToolMock.mockResolvedValue({ content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }] });
+    await expect(deps.callTool('list_windows', {}, context)).rejects.toThrow('PERMISSION_DENIED');
+    const run = () => runPluginHostToolCall({ caller, server: 'cindy_computer', tool: 'list_windows', argsJson: '{}', assertCurrent() {} },
+      () => deps.callTool('list_windows', {}, context));
+    await expect(run()).resolves.toEqual({ ok: true, windows: [] });
+    await expect(run()).resolves.toEqual({ ok: true, windows: [] });
+    expect(mcpConnectMock).toHaveBeenCalledOnce();
+    await deps.closeContext?.(context);
+    expect(mcpCloseMock).toHaveBeenCalledOnce();
+    await expect(run()).resolves.toEqual({ ok: true, windows: [] });
+    expect(mcpConnectMock).toHaveBeenCalledTimes(2);
+  });
+
   it('writes get_window_state screenshots to a temp file by default', async () => {
     mcpCallToolMock
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
@@ -1158,9 +1440,6 @@ describe('computer mcp integration', () => {
     expect(mcpConnectMock).toHaveBeenCalledTimes(1);
   });
 
-  // 测试价值：生产入口 callComputerDriverTool 必须在 cua-driver 0.38 的闭合 schema 下
-  // 跳过无法表达的旧光标装饰，同时继续派发用户动作。#6979；旧测试只覆盖开放 schema。
-  // 最小失败输入是只声明新运动字段且缺少旧 style 工具的 tools/list；unit tier，无真实驱动。
   it('skips incompatible optional cursor setup before dispatching the requested action', async () => {
     mcpListToolsMock.mockResolvedValueOnce({
       tools: [
@@ -1227,6 +1506,119 @@ describe('computer mcp integration', () => {
       'click',
     ]);
     expect(mcpCallToolMock.mock.calls[0]?.[0]?.arguments).toEqual({ cursor_color: '#DF0C27' });
+  });
+
+  it('applies modern cua-driver 0.45+ cursor motion schema without calling removed cursor style tool', async () => {
+    mcpListToolsMock.mockResolvedValueOnce({
+      tools: [
+        ...COMPUTER_TOOLS.map((tool) => ({
+          name: tool.name,
+          inputSchema: { type: 'object', additionalProperties: true },
+        })),
+        {
+          name: 'set_agent_cursor_motion',
+          inputSchema: {
+            type: 'object',
+            required: ['session'],
+            properties: {
+              session: { type: 'string' },
+              style: { type: 'string' },
+              timing: { type: 'string' },
+              effects: { type: 'object' },
+            },
+            additionalProperties: false,
+          },
+        },
+        { name: 'end_session', inputSchema: { type: 'object', additionalProperties: true } },
+      ],
+    });
+    mcpCallToolMock
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"clicked":true}' }] });
+
+    await expect(callComputerDriverTool('click', {
+      pid: 123,
+      window_id: 7,
+      x: 10,
+      y: 20,
+    }, { sessionId: 'session-cursor-v045' })).resolves.toEqual({ ok: true, clicked: true });
+
+    expect(mcpCallToolMock.mock.calls.map((call) => call[0]?.name)).toEqual([
+      'set_agent_cursor_motion',
+      'click',
+    ]);
+    expect(mcpCallToolMock.mock.calls[0]?.[0]?.arguments).toMatchObject({
+      session: expect.stringContaining('session-cursor-v045'),
+      style: 'signature_arc',
+      timing: 'relaxed',
+      effects: { trail: 'on', glow: 'on', ripple: 'on', squish: 'on' },
+    });
+  });
+
+  it('cleans up host-managed get_window_state screenshots on cap, failure, and session close without deleting explicit files', async () => {
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const createdPaths: string[] = [];
+    const explicitFile = path.join('/tmp', `explicit-window-shot-${Date.now()}.png`);
+    actualFs.writeFileSync(explicitFile, 'explicit');
+
+    mcpCallToolMock.mockImplementation(async (call) => {
+      if (call.name === 'get_window_state' && typeof call.arguments?.screenshot_out_file === 'string') {
+        const target = call.arguments.screenshot_out_file;
+        if (target !== explicitFile) {
+          actualFs.writeFileSync(target, 'shot');
+          createdPaths.push(target);
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, screenshot_file_path: target }) }] };
+      }
+      return { content: [{ type: 'text', text: '{"ok":true}' }] };
+    });
+
+    try {
+      for (let i = 0; i < 14; i += 1) {
+        await callComputerDriverTool('get_window_state', { pid: 10, window_id: 7, include_screenshot: true }, { sessionId: 'win-shot-sess' });
+      }
+      expect(createdPaths).toHaveLength(14);
+      expect(actualFs.existsSync(createdPaths[0]!)).toBe(false);
+      expect(actualFs.existsSync(createdPaths[1]!)).toBe(false);
+      expect(actualFs.existsSync(createdPaths[13]!)).toBe(true);
+
+      await callComputerDriverTool('get_window_state', {
+        pid: 10,
+        window_id: 7,
+        include_screenshot: true,
+        screenshot_out_file: explicitFile,
+      }, { sessionId: 'win-shot-sess' });
+
+      await cleanupComputerDriverSession('win-shot-sess');
+      for (const filePath of createdPaths) {
+        expect(actualFs.existsSync(filePath)).toBe(false);
+      }
+      expect(actualFs.existsSync(explicitFile)).toBe(true);
+    } finally {
+      actualFs.rmSync(explicitFile, { force: true });
+      for (const filePath of createdPaths) actualFs.rmSync(filePath, { force: true });
+    }
+  });
+
+  it('guards bring_to_front against recent user input without deadlocking after an off-screen read failure', async () => {
+    powerMonitorState.idleSeconds = 0;
+    await expect(callComputerDriverTool('bring_to_front', {
+      pid: 123,
+      window_id: 7,
+    }, { sessionId: 'front-busy' })).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+    expect(mcpCallToolMock).not.toHaveBeenCalled();
+
+    powerMonitorState.idleSeconds = 30;
+    mcpCallToolMock
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":false,"screenshot_frame_valid":false}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"effect":"confirmed"}' }] });
+
+    await callComputerDriverTool('get_window_state', { pid: 123, window_id: 7, include_screenshot: true }, { sessionId: 'front-recover' });
+    await expect(callComputerDriverTool('bring_to_front', { pid: 123, window_id: 7 }, { sessionId: 'front-recover' }))
+      .resolves.toMatchObject({ ok: true, effect: 'confirmed' });
+    await cleanupComputerDriverSession('front-recover');
   });
 
   it('names the run after its first goal and ignores later step descriptions', async () => {
@@ -1504,6 +1896,21 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls.filter(([request]) => request.name === 'type_text')).toHaveLength(1);
   });
 
+  it.each([
+    ['AXOpen', -25205, true],
+    ['AXPress', -25200, true],
+    ['AXPress', -25206, true],
+    ['AXPress', -25204, false],
+    ['AXPress', -25202, false],
+  ])('classifies %s returning %i as outcome unknown: %s', async (action, code, unknown) => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text: `AX action failed: AXUIElementPerformAction(${action}) returned ${code}` }],
+    });
+    await expect(callComputerDriverTool('click', { pid: 1, window_id: 2, element_index: 3 }, { sessionId: `ax-error-${code}` }))
+      .rejects.toMatchObject({ outcomeUnknown: unknown });
+  });
+
   it('stops long input on malformed successful output and never sends the next chunk', async () => {
     mcpListToolsMock.mockResolvedValue({
       tools: [
@@ -1600,9 +2007,6 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls[0]![0].arguments).toEqual(args);
   });
 
-  // cua-driver 0.37 stopped naming the missing-app failure (2026-10-31 smoke run:
-  // `tool_invocation_failed` + "No installed macOS app found …"); the MCP recovery
-  // path and the smoke keep relying on the stable name.
   it.each(['tool_invocation_failed', undefined])(
     'names a missing app APP_NOT_INSTALLED when the driver reports it as %s', async (error) => {
       mcpCallToolMock.mockResolvedValue({
@@ -1793,7 +2197,6 @@ describe('computer mcp integration', () => {
       .rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
     await callComputerDriverTool('get_window_state', target, a);
     await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1 }, a)).resolves.toBeDefined();
-    // Own input does not invalidate a task's next primitive.
     await expect(callComputerDriverTool('type_text', { ...target, text: 'hello' }, a)).resolves.toBeDefined();
   });
 
@@ -2195,7 +2598,7 @@ describe('computer mcp integration', () => {
     await vi.waitFor(() => expect(phase === 'connect' ? mcpConnectMock : mcpListToolsMock).toHaveBeenCalledTimes(1));
     const otherCaller = callComputerDriverTool('get_screen_size', {}, { sessionId: 'startup-cancel' });
     controller.abort();
-    await rejected; // Must settle before startup finishes, rather than after its timeout.
+    await rejected;
     expect(mcpCallToolMock).not.toHaveBeenCalled();
     expect(mcpCloseMock).not.toHaveBeenCalled();
     finish();
@@ -2589,6 +2992,170 @@ describe('computer mcp integration', () => {
       expect(listCalls).toHaveLength(1);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('falls back to Linux X11 EWMH snapshot when list_windows or list_apps times out on X11, but never on Wayland', async () => {
+    setPlatform('linux');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.useFakeTimers();
+    try {
+      const ewmhPayload = JSON.stringify({
+        Truncated: true,
+        TotalWindowCount: 300,
+        Windows: [
+          {
+            WindowId: 0x01a00003,
+            ProcessId: 5150,
+            Title: 'Terminal — bash',
+            WmClass: 'gnome-terminal-server.Gnome-terminal',
+            Left: 20,
+            Top: 40,
+            Width: 900,
+            Height: 600,
+            ZIndex: 1,
+            IsVisible: true,
+            IsIconic: false,
+            IsOnScreen: true,
+          },
+        ],
+        Processes: [
+          {
+            ProcessId: 5150,
+            ParentProcessId: 1001,
+            Name: 'gnome-terminal-',
+            CommandLine: '/usr/libexec/gnome-terminal-server',
+            ExecutablePath: '/usr/libexec/gnome-terminal-server',
+            Cwd: '/home/alice/work',
+          },
+        ],
+      });
+
+      const timedOutWindows = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutWindows.promise);
+      mockDriverSpawn({ stdout: ewmhPayload });
+      const winCall = callComputerDriverTool(
+        'list_windows',
+        { query: 'terminal' },
+        { sessionId: 'session-linux-ewmh-windows' },
+      );
+      const winAssert = expect(winCall).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
+        windows: [
+          {
+            window_id: 0x01a00003,
+            pid: 5150,
+            title: 'Terminal — bash',
+            z_index: 1,
+            source: 'xdmaker_linux_x11_ewmh_fallback',
+            accessibility_unavailable: true,
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await winAssert;
+      expect(
+        spawnMock.mock.calls.some(
+          (call) =>
+            call[0] === '/usr/bin/python3' &&
+            Array.isArray(call[1]) &&
+            call[1][0] === '-I' &&
+            call[1][1] === '-B',
+        ),
+      ).toBe(true);
+
+      const timedOutApps = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutApps.promise);
+      mockDriverSpawn({ stdout: ewmhPayload });
+      const appsCall = callComputerDriverTool(
+        'list_apps',
+        {},
+        { sessionId: 'session-linux-ewmh-apps' },
+      );
+      const appsAssert = expect(appsCall).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        running_apps_only: true,
+        installed_app_metadata_unavailable: true,
+        accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
+        apps: [
+          {
+            pid: 5150,
+            window_count: 1,
+            source: 'xdmaker_linux_x11_ewmh_fallback',
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await appsAssert;
+
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      const pythonCallsBefore = spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3').length;
+      const timedOutWayland = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutWayland.promise);
+      const waylandCall = callComputerDriverTool(
+        'list_windows',
+        {},
+        { sessionId: 'session-linux-wayland-no-ewmh' },
+      );
+      const waylandAssert = expect(waylandCall).rejects.toThrow(/timed out after/i);
+      await vi.advanceTimersByTimeAsync(45_000);
+      await waylandAssert;
+      expect(spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3')).toHaveLength(
+        pythonCallsBefore,
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('falls back to Linux X11 EWMH in listComputerWindowsForAtMention when cua-driver CLI fails on X11', async () => {
+    setPlatform('linux');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    try {
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      mockDriverSpawn({
+        stdout: JSON.stringify({
+          Windows: [
+            {
+              WindowId: 101,
+              ProcessId: 6000,
+              Title: 'Code - cindy',
+              Left: 0,
+              Top: 0,
+              Width: 1400,
+              Height: 900,
+              ZIndex: 0,
+              IsVisible: true,
+              IsIconic: false,
+              IsOnScreen: true,
+            },
+          ],
+          Processes: [{ ProcessId: 6000, Name: 'code', ExecutablePath: '/usr/share/code/code' }],
+        }),
+      });
+      await expect(listComputerWindowsForAtMention()).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        windows: [{ window_id: 101, pid: 6000, title: 'Code - cindy' }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -3391,7 +3958,7 @@ describe('computer mcp integration', () => {
     const deps = getComputerMcpDeps({ isComputerUseEnabled, prepareRuntimeBeforeUse });
 
     await expect(deps.callTool('list_windows', {}, { agentKind: 'codex' }))
-      .rejects.toThrow('Computer Use is disabled');
+      .rejects.toThrow(/Computer automation is disabled.*page=computer-use/);
     expect(isComputerUseEnabled).toHaveBeenCalledWith({ agentKind: 'codex' });
     expect(prepareRuntimeBeforeUse).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
@@ -3496,7 +4063,7 @@ describe('computer mcp integration', () => {
     await installComputerDriver();
 
     expect(resolveDesktopOutboundProxyMock).toHaveBeenCalledWith(
-      'https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh',
+      'https://hotfix.cindy.com.cn/cindy/dependencies/cua-driver/install.sh',
     );
     expect(spawnMock.mock.calls[0]?.[2]?.env).toMatchObject({
       HTTPS_PROXY: 'http://127.0.0.1:7897',
@@ -3504,6 +4071,21 @@ describe('computer mcp integration', () => {
       https_proxy: 'http://127.0.0.1:7897',
       http_proxy: 'http://127.0.0.1:7897',
     });
+  });
+
+  it('uses the upstream proxy after the direct regional bootstrap fails to download', async () => {
+    setPlatform('linux');
+    resolveDesktopOutboundProxyMock.mockResolvedValueOnce(null).mockResolvedValueOnce('http://127.0.0.1:7897');
+    mockDriverSpawn({ exitCode: 75 });
+    mockDriverSpawn({ stdout: 'installed\n' });
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
+
+    await expect(installComputerDriver()).resolves.toMatchObject({ ok: true });
+    expect(spawnMock.mock.calls[0]?.[2]?.env).not.toHaveProperty('HTTPS_PROXY');
+    expect(resolveDesktopOutboundProxyMock).toHaveBeenNthCalledWith(2,
+      'https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh');
+    expect(spawnMock.mock.calls[1]?.[2]?.env?.HTTPS_PROXY).toBe('http://127.0.0.1:7897');
   });
 
   it('continues the POSIX install when system proxy resolution fails', async () => {
@@ -3686,8 +4268,6 @@ describe('computer mcp integration', () => {
 
     mockDriverSpawn({ stdout: 'cua-driver 0.6.8\n' });
     mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
-    // daemon 掉线的强制探测会先尝试自愈启动(open);这里模拟 app bundle 缺失
-    // (open 非零退出)→ 放弃自愈,仍应继续走 CLI 探测。
     mockDriverSpawn({ stderr: 'Unable to find application named CuaDriver\n', exitCode: 1 });
     mockDriverSpawn({
       stdout:
@@ -3755,9 +4335,6 @@ describe('computer mcp integration', () => {
   it('treats a stale macOS screen recording grant (recorded but not capturable) as missing', async () => {
     if (process.platform !== 'darwin') return;
 
-    // driver 二进制更新后的典型 stale grant:TCC 数据库记录还在(screen_recording=true),
-    // 但 ScreenCaptureKit 实测已被拒(capturable=false),实际截屏必失败。必须报 missing
-    // 并附 stale 原因,把用户指回系统设置重新授权 —— 报 granted 会把坏状态藏起来。
     mockDriverSpawn({ stdout: 'cua-driver 0.6.8\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
     mockDriverSpawn({
@@ -3780,8 +4357,6 @@ describe('computer mcp integration', () => {
   it('reuses the broken permission probe result while the daemon pid is unchanged', async () => {
     if (process.platform !== 'darwin') return;
 
-    // daemon 端的 capturable 实测在授权坏掉时每次都会触发 macOS 授权弹窗,因此同一个
-    // daemon(pid 未变)只允许实测一次,后续 status 复用缓存 —— 不再反复弹窗。
     const daemonStdout = 'Cua Driver daemon is running\n  socket: /tmp/cua-driver.sock\n  pid: 4242\n';
     const brokenPayload =
       '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":false,"source":{"attribution":"driver-daemon"}}\n';
@@ -3792,8 +4367,6 @@ describe('computer mcp integration', () => {
       permissionState: { status: 'missing', screenRecordingCapturable: 'missing' },
     });
 
-    // 第二次 status:只 mock version + daemon status 两个 spawn —— 若错误地再次探测
-    // 权限,spawn 队列耗尽会让状态落到 unknown,下面的断言会失败。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
@@ -3815,7 +4388,6 @@ describe('computer mcp integration', () => {
       permissionState: { status: 'missing' },
     });
 
-    // macOS 重新授权屏幕录制会杀掉 daemon;pid 变化 ⇒ 状态可能已修复,必须重新实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' });
     mockDriverSpawn({
@@ -3830,13 +4402,10 @@ describe('computer mcp integration', () => {
   it('autostarts the daemon for a forced permission probe when it is down, then probes it', async () => {
     if (process.platform !== 'darwin') return;
 
-    // macOS 修改屏幕录制授权会杀掉 daemon 且 macOS 侧没有 autostart;设置面板的
-    // 显式探测应把它拉起来(必须带 --no-permissions-gate,避免 serve 首启 gate
-    // 自己弹授权框 + 打开系统设置)再对新 daemon 做探测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open -n -g -a CuaDriver … → exit 0
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 7777\n' }); // 自愈后的轮询
+    mockDriverSpawn({ stdout: '' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 7777\n' });
     mockDriverSpawn({
       stdout:
         '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
@@ -3856,21 +4425,18 @@ describe('computer mcp integration', () => {
 
     const healthyPayload =
       '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n';
-    // 第一次:daemon 掉线 → 自愈成功。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open
+    mockDriverSpawn({ stdout: '' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({ stdout: healthyPayload });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
       daemonRunning: true,
     });
 
-    // 授权引导中 macOS 又杀掉 daemon(如用户授了屏幕录制):必须能立刻再拉起,
-    // 不被 30s 节流卡住 —— 节流只惩罚「起不来」的失败重试。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open(第二次)
+    mockDriverSpawn({ stdout: '' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 5555\n' });
     mockDriverSpawn({ stdout: healthyPayload });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
@@ -3883,10 +4449,9 @@ describe('computer mcp integration', () => {
   it('throttles daemon autostart attempts when the daemon stays down', async () => {
     if (process.platform !== 'darwin') return;
 
-    // 第一次:open 成功但 daemon 在等待窗口内一直没起来(后续 spawn 全部失败)。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open → exit 0
+    mockDriverSpawn({ stdout: '' });
     spawnMock.mockImplementation(() => {
       const child = new EventEmitter() as EventEmitter & {
         stdout: EventEmitter;
@@ -3909,7 +4474,6 @@ describe('computer mcp integration', () => {
     });
     expect(spawnMock.mock.calls.filter((call) => call[0] === 'open')).toHaveLength(1);
 
-    // 第二次(30s 节流窗口内):不再尝试 open,直接维持 unknown,避免 spawn 风暴。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
@@ -3923,13 +4487,12 @@ describe('computer mcp integration', () => {
     if (process.platform !== 'darwin') return;
 
     existsSyncMock.mockImplementation((candidate) => String(candidate).includes('CuaDriver.app'));
-    // AX 撤销对运行中的 daemon 不可见:fresh 探测必须 stop → 自愈拉起 → 对新进程实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
-    mockDriverSpawn({ stdout: 'daemon stopped\n' }); // cua-driver stop
-    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 }); // stop 后复查
-    mockDriverSpawn({ stdout: '' }); // open(autostart) → exit 0
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' }); // 自愈轮询
+    mockDriverSpawn({ stdout: 'daemon stopped\n' });
+    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
+    mockDriverSpawn({ stdout: '' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' });
     mockDriverSpawn({
       stdout:
         '{"accessibility":false,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
@@ -3949,7 +4512,6 @@ describe('computer mcp integration', () => {
     if (process.platform !== 'darwin') return;
 
     existsSyncMock.mockImplementation((candidate) => String(candidate).includes('CuaDriver.app'));
-    // 先种下「屏幕录制坏状态」缓存(capturable=missing @ pid 4242)——被动路径会复用它。
     const daemonStdout = 'Cua Driver daemon is running\n  pid: 4242\n';
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
@@ -3961,13 +4523,12 @@ describe('computer mcp integration', () => {
       permissionState: { screenRecordingCapturable: 'missing' },
     });
 
-    // fresh(用户显式点重新检查)不许被弹窗抑制缓存挡成「点了没反应」:必须重启 + 实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
-    mockDriverSpawn({ stdout: 'daemon stopped\n' }); // cua-driver stop
-    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 }); // stop 后复查
-    mockDriverSpawn({ stdout: '' }); // open(autostart)
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' }); // 自愈轮询
+    mockDriverSpawn({ stdout: 'daemon stopped\n' });
+    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
+    mockDriverSpawn({ stdout: '' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' });
     mockDriverSpawn({
       stdout:
         '{"accessibility":false,"screen_recording":true,"screen_recording_capturable":false,"source":{"attribution":"driver-daemon"}}\n',
@@ -3984,8 +4545,6 @@ describe('computer mcp integration', () => {
   it('fresh probe never stops the daemon when the app bundle is missing (CLI-only install)', async () => {
     if (process.platform !== 'darwin') return;
 
-    // 无 /Applications/CuaDriver.app(existsSync 默认 false)时自愈 `open` 必失败:
-    // 绝不能把健康 daemon 停掉变成拉不回来的破坏性动作,退化为不重启的现场实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({
@@ -4006,7 +4565,6 @@ describe('computer mcp integration', () => {
     if (process.platform !== 'darwin') return;
 
     existsSyncMock.mockImplementation((candidate) => String(candidate).includes('CuaDriver.app'));
-    // 起一个 cua MCP 会话(agent 正在操作电脑)。
     mcpCallToolMock.mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }] });
     await callComputerDriverTool('list_windows', {}, { sessionId: 'fresh-guard-session' });
 
@@ -4021,7 +4579,6 @@ describe('computer mcp integration', () => {
     ).resolves.toMatchObject({
       permissionState: { status: 'granted' },
     });
-    // 不重启(别打断 agent),但仍现场实测。
     expect(spawnMock.mock.calls.filter((call) => call[1]?.[0] === 'stop')).toHaveLength(0);
     expect(spawnMock.mock.calls.filter((call) => call[1]?.[0] === 'permissions')).toHaveLength(1);
   });
@@ -4029,7 +4586,6 @@ describe('computer mcp integration', () => {
   it('fresh/bypass probes start a new probe instead of joining a stale in-flight one', async () => {
     if (process.platform !== 'darwin') return;
 
-    // p1(被动路径)卡在一个悬挂的 permissions 探测上(模拟对旧 daemon 的慢探测)。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     let hangingProbe:
@@ -4048,9 +4604,8 @@ describe('computer mcp integration', () => {
       return child;
     });
     const p1 = getComputerDriverStatus({ forcePermissionProbe: true });
-    await new Promise((resolve) => setTimeout(resolve, 20)); // 让 p1 走到探测
+    await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // p2(bypass,「必须第一手」语义)不许 join p1 的在途探测,必须新起一个。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({
@@ -4062,7 +4617,6 @@ describe('computer mcp integration', () => {
     ).resolves.toMatchObject({ permissionState: { status: 'granted' } });
     expect(spawnMock.mock.calls.filter((call) => call[1]?.[0] === 'permissions')).toHaveLength(2);
 
-    // 收尾:放行 p1,避免悬挂 promise 泄漏到后续用例。
     hangingProbe?.stderr.emit('data', Buffer.from('slow probe\n'));
     hangingProbe?.emit('close', 1, null);
     await p1;
@@ -4081,7 +4635,6 @@ describe('computer mcp integration', () => {
       permissionState: { status: 'missing', accessibility: 'missing' },
     });
 
-    // 授权流程刷新状态必须绕过缓存现场实测(例如辅助功能刚被授予、daemon pid 未变)。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
     mockDriverSpawn({
@@ -4180,7 +4733,6 @@ describe('computer mcp integration', () => {
   it('kills the in-flight grant child when the user cancels the permission guide', async () => {
     if (process.platform !== 'darwin') return;
 
-    // 挂死的 grant 子进程(上游会一直等用户完成授权,长达 210s)。
     let grantChild:
       | (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> })
       | undefined;
@@ -4204,11 +4756,9 @@ describe('computer mcp integration', () => {
     });
     await expect(grantComputerDriverPermissions()).resolves.toMatchObject({ ok: false });
 
-    // 用户点「取消」:在途 grant 子进程必须被收割,原生授权流程随之停止。
     cancelComputerDriverPermissionGrant();
     expect(grantChild?.kill).toHaveBeenCalledTimes(1);
 
-    // 下一次授权是全新流程(重新 spawn),不是复用已被放弃的旧流程。
     mockDriverSpawn({ stdout: 'permission granted\n' });
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
@@ -4227,7 +4777,6 @@ describe('computer mcp integration', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-07-03T02:00:00.000Z'));
     try {
-      // 挂死的 grant 子进程:上游 `permissions grant` 会一直等用户完成授权。
       let staleChild:
         | (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> })
         | undefined;
@@ -4256,10 +4805,8 @@ describe('computer mcp integration', () => {
         ok: false,
         status: { permissionState: { status: 'missing' } },
       });
-      // 授权仍在等用户操作,复用窗口内不许收割在途流程。
       expect(staleChild?.kill).not.toHaveBeenCalled();
 
-      // 用户走开又回来:超过复用窗口的旧流程必须被杀掉重启,否则按钮点了没反应。
       await vi.advanceTimersByTimeAsync(16_000);
       mockDriverSpawn({ stdout: 'permission granted\n' });
       mockDriverSpawn({ stdout: 'cua-driver 0.6.8\n' });
@@ -4299,7 +4846,6 @@ describe('computer mcp integration', () => {
         return child;
       };
 
-      // A:一次 status 探测在 permissions 子进程处挂起(证据采集始于 grant 之前)。
       mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
       mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
       let staleProbeChild: ReturnType<typeof makeHangingChild> | undefined;
@@ -4311,7 +4857,6 @@ describe('computer mcp integration', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(staleProbeChild).toBeDefined();
 
-      // B:此后用户发起 grant(子进程挂起等待系统授权)。
       let grantChild: ReturnType<typeof makeHangingChild> | undefined;
       spawnMock.mockImplementationOnce(() => {
         grantChild = makeHangingChild();
@@ -4328,7 +4873,6 @@ describe('computer mcp integration', () => {
       await expect(grantPromise).resolves.toMatchObject({ ok: false });
       expect(grantChild?.kill).not.toHaveBeenCalled();
 
-      // A 的探测此刻才回并报 granted(stale 证据):不得误杀 B 的在途 grant。
       staleProbeChild!.stdout.emit('data', Buffer.from(grantedPayload));
       staleProbeChild!.emit('close', 0, null);
       await expect(staleStatus).resolves.toMatchObject({
@@ -4336,7 +4880,6 @@ describe('computer mcp integration', () => {
       });
       expect(grantChild?.kill).not.toHaveBeenCalled();
 
-      // 对照:grant 在途期间发起的 status 确认 granted,仍应收割该 grant 子进程。
       mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
       mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
       mockDriverSpawn({ stdout: grantedPayload });
@@ -4374,43 +4917,110 @@ describe('computer mcp integration', () => {
   });
 });
 
-function currentPlatformReleaseAsset(version: string, size = 21147689) {
-  const name = getCuaDriverReleaseAssetName(version);
-  if (!name) throw new Error(`unsupported test platform: ${process.platform}/${process.arch}`);
-  return { name, size, state: 'uploaded' as const };
+function publishedVersionResponse(version: string) {
+  return { ok: true, status: 200, text: async () => `${version}\n` };
 }
 
-/** 标准更新检查 mock:matching-refs 返回 0.7.0,后续请求返回可安装 release。 */
-function mockRefsThenReleaseFetch() {
+function assetHeadResponse(size = 21147689) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: (name: string) => (name === 'content-length' ? String(size) : null) },
+  };
+}
+
+function mockPublishedThenAssetFetch() {
   return vi
     .fn()
-    .mockResolvedValueOnce({
-      ok: true,
-      json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }],
-    })
-    .mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        tag_name: 'cua-driver-rs-v0.7.0',
-        assets: [currentPlatformReleaseAsset('0.7.0')],
-      }),
-    });
+    .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+    .mockResolvedValue(assetHeadResponse());
 }
 
-/**
- * CU-014 (2026-10 audit): foreground input competed with the person at the
- * keyboard in eight sessions. Gap: only remote-desktop input yielded. Tier: unit.
- */
 describe('foreground input while the person is using this computer', () => {
   const context = { sessionId: 'user-active' };
   const target = { pid: 123, window_id: 7 };
   beforeEach(async () => {
     await cleanupAllComputerDriverSessions();
     resetDesktopInputGuardStateForTests();
+    mcpConnectMock.mockReset().mockResolvedValue(undefined);
+    mcpListToolsMock.mockReset().mockResolvedValue({ tools: COMPUTER_TOOLS.map(({ name }) => ({
+      name, inputSchema: { type: 'object', additionalProperties: true },
+    })) });
     mcpCallToolMock.mockReset().mockResolvedValue({ structuredContent: { ok: true, effect: 'confirmed' } });
     powerMonitorState.idleSeconds = 3600;
     powerMonitorState.idleState = 'active';
   });
+
+  it.skipIf(originalPlatform === 'win32')('uses compositor idle and revokes foreground input on resume, lock or loss', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kde-input-'));
+    const peer = new Worker(new URL('../../../../native/wayland-idle/monitor.test.cjs', import.meta.url),
+      { workerData: { socketPath: path.join(dir, 'wayland-test') } });
+    const event = async (action: string) => {
+      const done = once(peer, 'message');
+      peer.postMessage(action);
+      await done;
+    };
+    const lock = vi.mocked(execFileSync);
+    try {
+      await once(peer, 'message');
+      setPlatform('linux');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.mocked(linuxDesktopIdentity).mockReturnValue('KDE');
+      vi.stubEnv('XDG_RUNTIME_DIR', dir);
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-test');
+      vi.stubEnv('WAYLAND_SOCKET', '');
+      lock.mockImplementation((executable) => {
+        if (executable === '/run/current-system/sw/bin/gdbus') return '(false,)';
+        throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+      });
+      powerMonitorState.idleSeconds = 0;
+      mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map(({ name }) => ({
+        name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
+      })) });
+      const foreground = { ...target, delivery_mode: 'foreground', x: 10, y: 10 };
+      await callComputerDriverTool('get_window_state', target, context);
+      const click = () => callComputerDriverTool('click', foreground, context);
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      await event('idle');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      // real-wait: the separate production worker measures continuous idle with its own monotonic clock.
+      await delay(3050);
+      await expect(click()).resolves.toBeDefined();
+      await expect(callComputerDriverTool('hotkey', { ...target, delivery_mode: 'foreground', keys: ['CTRL', 'A'] }, context)).resolves.toBeDefined();
+      await expect(callComputerDriverTool('press_key', { ...target, delivery_mode: 'foreground', key: 'ESC' }, context)).resolves.toBeDefined();
+      await expect(callComputerDriverTool('bring_to_front', target, context)).resolves.toBeDefined();
+      const capture = async (id: string) => {
+        mcpCallToolMock.mockResolvedValueOnce({ structuredContent: { capture_id: id, screenshot_frame_valid: true } });
+        await expect(callComputerDriverTool('get_desktop_state', {}, context)).resolves.toMatchObject({ capture_id: id });
+      };
+      const desktopClick = (id: string) => callComputerDriverTool('click', {
+        target: { kind: 'desktop', display_id: 'primary' }, capture_id: id, delivery_mode: 'foreground', x: 10, y: 10,
+      }, context);
+      await capture('kde-before-input');
+      await event('resume');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      await event('idle');
+      // real-wait: the separate production worker measures continuous idle with its own monotonic clock.
+      await delay(3050);
+      await expect(desktopClick('kde-before-input')).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+      await capture('kde-after-input');
+      await expect(desktopClick('kde-after-input')).resolves.toBeDefined();
+      lock.mockReturnValue('(true,)');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      lock.mockReturnValue('(false,)');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      await event('disconnect');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(2);
+    } finally {
+      vi.mocked(linuxDesktopIdentity).mockReturnValue('');
+      setPlatform(originalPlatform);
+      vi.unstubAllEnvs();
+      lock.mockReset();
+      await peer.terminate();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 12_000);
 
   it('refuses foreground delivery after recent system input and keeps background delivery', async () => {
     await callComputerDriverTool('get_window_state', target, context);
@@ -4418,38 +5028,76 @@ describe('foreground input while the person is using this computer', () => {
     await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
       .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
     expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+    await expect(callComputerDriverTool('click', {
+      target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'capture-1', x: 1, y: 1, delivery_mode: 'foreground',
+    }, context)).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
     await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'background' }, context))
       .resolves.toBeDefined();
     await expect(callComputerDriverTool('get_window_state', target, context)).resolves.toBeDefined();
   });
 
-  it('attributes input right after its own dispatch to the Agent, not the person', async () => {
-    vi.useFakeTimers();
-    try {
-      await callComputerDriverTool('get_window_state', target, context);
-      await expect(callComputerDriverTool('type_text', { ...target, text: 'hi', delivery_mode: 'foreground' }, context))
-        .resolves.toBeDefined();
-      // The driver's own keystrokes reset the system idle clock; the clock is
-      // floored, so "1 s ago" read 2.2 s after our dispatch is still ours.
-      powerMonitorState.idleSeconds = 0;
-      await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
-        .resolves.toBeDefined();
-      vi.advanceTimersByTime(2_200);
-      powerMonitorState.idleSeconds = 1;
-      await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
-        .resolves.toBeDefined();
-      // Input well after the last dispatch is a person again.
-      vi.advanceTimersByTime(10_000);
-      powerMonitorState.idleSeconds = 1;
-      await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
-        .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
-    } finally {
-      vi.useRealTimers();
-    }
+  it('does not let an Agent dispatch mask recent input before the next foreground click', async () => {
+    await callComputerDriverTool('get_window_state', target, context);
+    await callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'background' }, context);
+    mcpCallToolMock.mockClear();
+    powerMonitorState.idleSeconds = 0;
+    await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
+      .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+    expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+    powerMonitorState.idleSeconds = 3;
+    await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
+      .resolves.toBeDefined();
   });
 
-  // Review (#8227): an AX write or app launch sends no HID event, so it must not take
-  // the credit for the person's typing that follows it.
+  it('stops foreground text at the next chunk when input arrives during dispatch without replaying the prefix', async () => {
+    await callComputerDriverTool('get_window_state', target, context);
+    mcpCallToolMock.mockImplementation(async (call) => {
+      if (call.name === 'type_text') powerMonitorState.idleSeconds = 0;
+      return { structuredContent: { ok: true, effect: 'confirmed' } };
+    });
+    await expect(callComputerDriverTool('type_text', {
+      ...target, text: 'a'.repeat(401), delivery_mode: 'foreground',
+    }, context)).rejects.toMatchObject({
+      code: 'USER_INPUT_ACTIVE',
+      inputProgress: { completed_chars: 400, attempted_chars: 0, remaining_chars: 1 },
+    });
+    expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(1);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 'throws'])(
+    'refuses foreground input when the idle probe is unavailable (%s), retaining background input', async (idle) => {
+      await callComputerDriverTool('get_window_state', target, context);
+      const probe = vi.spyOn(powerMonitor, 'getSystemIdleTime').mockImplementation(() => {
+        if (idle === 'throws') throw new Error('probe unavailable');
+        return idle as number;
+      });
+      try {
+        await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
+          .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+        expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+        await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'background' }, context))
+          .resolves.toBeDefined();
+      } finally {
+        probe.mockRestore();
+      }
+    },
+  );
+
+  it('retains foreground operation under the existing physical input shield', async () => {
+    await callComputerDriverTool('get_window_state', target, context);
+    powerMonitorState.idleSeconds = 0;
+    setPhysicalInputShielded(() => true);
+    try {
+      await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
+        .resolves.toBeDefined();
+    } finally {
+      setPhysicalInputShielded(() => false);
+    }
+    await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
+      .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+    expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(1);
+  });
+
   it.each([
     ['set_value', { element_token: 'x:1', value: 'hi' }],
     ['launch_app', { name: 'Notes' }],
@@ -4461,7 +5109,6 @@ describe('foreground input while the person is using this computer', () => {
       powerMonitorState.idleSeconds = 1;
       await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
         .rejects.toMatchObject({ code: expect.stringMatching(/USER_INPUT_ACTIVE|STALE_SNAPSHOT/) });
-      // A fresh read lets the check run on its own merits.
       await callComputerDriverTool('get_window_state', target, context);
       await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
         .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
@@ -4470,8 +5117,6 @@ describe('foreground input while the person is using this computer', () => {
     }
   });
 
-  // Review (#8227 round 8): input that follows an Agent action by more than the delivery
-  // tail is a person's, however recent the action was.
   it('treats input after the delivery tail of an Agent action as the person\'s', async () => {
     vi.useFakeTimers();
     try {
@@ -4486,7 +5131,6 @@ describe('foreground input while the person is using this computer', () => {
     }
   });
 
-  // Review (#8227 round 14): a driver refusal returns as a normal result and sent nothing.
   it('does not attribute later input to a click the driver refused', async () => {
     await callComputerDriverTool('get_window_state', target, context);
     mcpCallToolMock.mockResolvedValue({ structuredContent: { ok: true, effect: 'refused', errorCode: 'background_unavailable' } });
@@ -4509,7 +5153,6 @@ describe('foreground input while the person is using this computer', () => {
 
   it('reports the lock state from power events, else from the idle-state probe', async () => {
     const deps = getComputerMcpDeps();
-    // Started on a locked screen: macOS never reports 'locked' through the probe.
     powerMonitorState.idleState = 'idle';
     seedDesktopScreenLocked(true);
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: true });
@@ -4518,7 +5161,6 @@ describe('foreground input while the person is using this computer', () => {
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: true });
     powerMonitorState.listeners.get('unlock-screen')?.();
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: false });
-    // A startup seed never overrides an event already seen.
     seedDesktopScreenLocked(true);
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: false });
     powerMonitorState.listeners.get('lock-screen')?.();
@@ -4549,42 +5191,9 @@ describe('computer driver update check', () => {
     expect(compareSemver('1.0.0', '0.99.99')).toBeGreaterThan(0);
   });
 
-  it('pickLatestCuaDriverVersion ignores other monorepo components and picks semver max', () => {
-    expect(
-      pickLatestCuaDriverVersion([
-        'agent-v0.8.4',
-        'cua-driver-rs-v0.6.8',
-        'cli-v0.1.12',
-        'cua-driver-rs-v0.7.0',
-        'cua-driver-rs-v0.5.8',
-        'computer-server-v0.3.42',
-      ]),
-    ).toBe('0.7.0');
-    expect(pickLatestCuaDriverVersion(['agent-v0.8.4', 'cli-v0.1.12'])).toBeNull();
-    expect(pickLatestCuaDriverVersion([])).toBeNull();
-  });
-
-  it('reports updateAvailable when upstream has a newer cua-driver tag', async () => {
+  it('discovers the latest version without touching api.github.com', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fetchImpl = vi
-      .fn()
-      // matching-refs:全量 driver tag(乱序也无妨,semver max)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.6.8' },
-          { ref: 'refs/tags/cua-driver-rs-v0.7.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.5.8' },
-        ],
-      })
-      // release-by-tag:asset 列表
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.7.0',
-          assets: [currentPlatformReleaseAsset('0.7.0')],
-        }),
-      });
+    const fetchImpl = mockPublishedThenAssetFetch();
 
     await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
       currentVersion: '0.5.8',
@@ -4595,16 +5204,33 @@ describe('computer driver update check', () => {
       checkedAt: expect.any(Number),
     });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(String(fetchImpl.mock.calls[0][0])).toContain('git/matching-refs/tags/cua-driver-rs-v');
-    expect(String(fetchImpl.mock.calls[1][0])).toContain('releases/tags/cua-driver-rs-v0.7.0');
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(
+      'https://hotfix.cindy.com.cn/cindy/dependencies/cua-driver/published-version',
+    );
+    const [assetUrl, assetInit] = fetchImpl.mock.calls[1];
+    expect(String(assetUrl)).toContain('releases/download/cua-driver-rs-v0.7.0/');
+    expect(assetInit).toMatchObject({ method: 'HEAD' });
+    expect(
+      fetchImpl.mock.calls.filter(([url]) => String(url).includes('api.github.com')),
+    ).toEqual([]);
   });
 
-  it('reports no update when local version already matches the latest tag (single request)', async () => {
+  it('probes the official release after a regional pointer miss', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValueOnce(assetHeadResponse());
+    await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch))
+      .resolves.toMatchObject({ updateAvailable: true, latestVersion: '0.7.0' });
+    expect(fetchImpl.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([
+      'hotfix.cindy.com.cn', 'raw.githubusercontent.com', 'github.com',
+    ]);
+  });
+
+  it('reports no update when the installed version already matches the published one (single request)', async () => {
     mockDriverSpawn({ stdout: '0.7.0\n' });
-    const fetchImpl = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }],
-    });
+    const fetchImpl = vi.fn().mockResolvedValue(publishedVersionResponse('0.7.0'));
 
     await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
       currentVersion: '0.7.0',
@@ -4614,7 +5240,6 @@ describe('computer driver update check', () => {
       checkStatus: 'success',
       checkedAt: expect.any(Number),
     });
-    // 无更新时不拉 assets,恒定 1 个请求
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -4633,10 +5258,134 @@ describe('computer driver update check', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('silently reports no update when the releases API fails', async () => {
+  it('offers no update while the published version has no downloadable platform asset yet', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: false, status: 404 });
+
+    await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
+      currentVersion: '0.5.8',
+      latestVersion: null,
+      updateAvailable: false,
+      updating: false,
+      checkStatus: 'error',
+      checkedAt: expect.any(Number),
+    });
+  });
+
+  it.each([0, 204])('offers no update when the platform asset is explicitly empty (%s)', async (contentLength) => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const emptyAsset =
+      contentLength === 0
+        ? { ok: true, status: 200, headers: { get: (n: string) => (n === 'content-length' ? '0' : null) } }
+        : { ok: true, status: 204, headers: { get: () => null } };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue(emptyAsset);
+
+    await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toMatchObject({
+      currentVersion: '0.5.8',
+      latestVersion: null,
+      updateAvailable: false,
+    });
+  });
+
+  it('clears a cached offer once the same release no longer has a downloadable asset', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const offered = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: true, status: 200, headers: { get: (n: string) => (n === 'content-length' ? '1024' : null) } });
+    await expect(checkComputerDriverUpdate(offered as unknown as typeof fetch)).resolves.toMatchObject({
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+    });
+
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const withdrawn = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: false, status: 404 });
+    await expect(
+      checkComputerDriverUpdate(withdrawn as unknown as typeof fetch, { force: true }),
+    ).resolves.toMatchObject({
+      currentVersion: '0.5.8',
+      latestVersion: null,
+      updateAvailable: false,
+    });
+  });
+
+  it('keeps the cached offer when only the newer release is missing its asset', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const offered = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: true, status: 200, headers: { get: (n: string) => (n === 'content-length' ? '1024' : null) } });
+    await expect(checkComputerDriverUpdate(offered as unknown as typeof fetch)).resolves.toMatchObject({
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+    });
+
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const newerWithoutAsset = vi.fn(async (input: string) =>
+      input.includes('releases/download')
+        ? { ok: !input.includes('v0.8.0'), status: input.includes('v0.8.0') ? 404 : 200,
+            headers: { get: (n: string) => (n === 'content-length' ? '1024' : null) } }
+        : publishedVersionResponse('0.8.0'),
+    );
+    await expect(
+      checkComputerDriverUpdate(newerWithoutAsset as unknown as typeof fetch, { force: true }),
+    ).resolves.toMatchObject({
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+    });
+  });
+
+  it('drops the cached offer once that same version is withdrawn while a newer one has no asset', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const offered = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: true, status: 200, headers: { get: (n: string) => (n === 'content-length' ? '1024' : null) } });
+    await expect(checkComputerDriverUpdate(offered as unknown as typeof fetch)).resolves.toMatchObject({
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+    });
+
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const withdrawn = vi.fn(async (input: string) =>
+      input.includes('releases/download')
+        ? { ok: false, status: 404, headers: { get: () => null } }
+        : publishedVersionResponse('0.8.0'),
+    );
+    await expect(
+      checkComputerDriverUpdate(withdrawn as unknown as typeof fetch, { force: true }),
+    ).resolves.toMatchObject({
+      currentVersion: '0.5.8',
+      latestVersion: null,
+      updateAvailable: false,
+    });
+  });
+
+  it('keeps installable releases when the proxy strips the length header', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: true, status: 200, headers: { get: () => null } });
+
+    await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toMatchObject({
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+    });
+  });
+
+  it('silently reports no update when the published-version endpoint fails', async () => {
     mockDriverSpawn({ stdout: '0.5.8\n' });
-    // 不带配额信息的 403:可能是仓库/权限问题,不能报成「稍后重试就好」。
-    const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 403 });
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 500 });
 
     await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
       currentVersion: '0.5.8',
@@ -4649,12 +5398,12 @@ describe('computer driver update check', () => {
     });
   });
 
-  it('silently reports no update on malformed API payloads', async () => {
+  it('silently reports no update when the published-version payload is not a stable semver', async () => {
     mockDriverSpawn({ stdout: '0.5.8\n' });
     const fetchImpl = vi.fn().mockResolvedValue({
       ok: true,
-      // matching-refs 返回非数组(异常形态)
-      json: async () => ({ message: 'unexpected object payload' }),
+      status: 200,
+      text: async () => 'cua-driver-rs-v0.7.0\n',
     });
 
     await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
@@ -4663,17 +5412,16 @@ describe('computer driver update check', () => {
       updateAvailable: false,
       updating: false,
       checkStatus: 'error',
+      checkError: { kind: 'network' },
       checkedAt: expect.any(Number),
     });
   });
 
   it('serves the cached result instantly on subsequent checks (no network wait)', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const firstFetch = mockRefsThenReleaseFetch();
+    const firstFetch = mockPublishedThenAssetFetch();
     const first = await checkComputerDriverUpdate(firstFetch as unknown as typeof fetch);
 
-    // 第二次立即返回缓存;且距上次检查未满节流窗口,不应触发后台刷新
-    // (未鉴权 GitHub API 限额有限,面板频繁开合不能放大请求量)。
     const hangingFetch = vi.fn().mockReturnValue(new Promise(() => {}));
     await expect(
       checkComputerDriverUpdate(hangingFetch as unknown as typeof fetch),
@@ -4690,14 +5438,14 @@ describe('computer driver update check', () => {
 
   it('bypasses fresh cached results on manual checks and shares an in-flight request', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    await checkComputerDriverUpdate(mockRefsThenReleaseFetch() as unknown as typeof fetch);
+    await checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch);
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     let finish!: (response: unknown) => void;
     const fetchImpl = vi.fn().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     const first = checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch, { force: true });
     const second = checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch, { force: true });
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
-    finish({ ok: true, json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }] });
+    finish(publishedVersionResponse('0.7.0'));
     const result = await first;
     expect(result).toMatchObject({ currentVersion: '0.7.0', updateAvailable: false, checkStatus: 'success' });
     expect(await second).toEqual(result);
@@ -4706,12 +5454,12 @@ describe('computer driver update check', () => {
 
   it('awaits an expired cache refresh and returns the new result to the same caller', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const previous = await checkComputerDriverUpdate(mockRefsThenReleaseFetch() as unknown as typeof fetch);
+    const previous = await checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch);
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(Date.now() + 11 * 60_000);
       mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
-      const result = await checkComputerDriverUpdate(mockRefsThenReleaseFetch() as unknown as typeof fetch);
+      const result = await checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch);
       expect(result).toMatchObject({ currentVersion: '0.7.0', updateAvailable: false, checkStatus: 'success' });
       expect(result.checkedAt).toBeGreaterThan(previous.checkedAt!);
     } finally {
@@ -4721,11 +5469,9 @@ describe('computer driver update check', () => {
 
   it('reports a failed refresh while keeping the previously verified update offer', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const okFetch = mockRefsThenReleaseFetch();
+    const okFetch = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(okFetch as unknown as typeof fetch);
 
-    // 越过节流窗口后,后台刷新网络失败(latestVersion 拿不到)不应把已知的
-    // 更新入口抹掉。只 fake Date 以推进节流窗口,真实 timer 保持可用。
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(Date.now() + 11 * 60_000);
@@ -4734,8 +5480,7 @@ describe('computer driver update check', () => {
       await expect(checkComputerDriverUpdate(failingFetch as unknown as typeof fetch)).resolves.toMatchObject({
         latestVersion: '0.7.0', updateAvailable: true, checkStatus: 'error', checkedAt: Date.now(),
       });
-      // 节流窗口外确实触发了后台刷新
-      expect(failingFetch).toHaveBeenCalledTimes(1);
+      expect(failingFetch).toHaveBeenCalledTimes(2);
 
       mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
       const hangingFetch = vi.fn().mockReturnValue(new Promise(() => {}));
@@ -4747,18 +5492,31 @@ describe('computer driver update check', () => {
     }
   });
 
+  it('keeps the verified offer when the asset probe fails transiently', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    await checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch);
+
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const transientFetch = vi
+      .fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue({ ok: false, status: 503 });
+    await expect(
+      checkComputerDriverUpdate(transientFetch as unknown as typeof fetch, { force: true }),
+    ).resolves.toMatchObject({
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+      checkStatus: 'error',
+      checkError: { kind: 'network' },
+    });
+  });
+
   it('marks a GitHub rate-limited refresh as retryable instead of a broken check', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    await checkComputerDriverUpdate(mockRefsThenReleaseFetch() as unknown as typeof fetch);
+    await checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch);
 
-    // 已知有可安装新版后,后台刷新撞上 403 + 配额见底:要保留安装入口,
-    // 同时把原因报成「限流可重试」,而不是笼统的检查失败。
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const rateLimitedFetch = vi.fn().mockResolvedValue({
-      ok: false,
-      status: 403,
-      headers: { get: (name: string) => (name === 'x-ratelimit-remaining' ? '0' : null) },
-    });
+    const rateLimitedFetch = vi.fn().mockResolvedValue({ ok: false, status: 429 });
     await expect(
       checkComputerDriverUpdate(rateLimitedFetch as unknown as typeof fetch, { force: true }),
     ).resolves.toMatchObject({
@@ -4769,9 +5527,9 @@ describe('computer driver update check', () => {
     });
   });
 
-  it('does not turn an unverified cached tag into an update after a local downgrade and network failure', async () => {
+  it('does not turn an unverified cached version into an update after a local downgrade and network failure', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
-    await expect(checkComputerDriverUpdate(mockRefsThenReleaseFetch() as unknown as typeof fetch))
+    await expect(checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch))
       .resolves.toMatchObject({ latestVersion: '0.7.0', updateAvailable: false });
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const failedFetch = vi.fn().mockResolvedValue({ ok: false, status: 500 });
@@ -4779,68 +5537,11 @@ describe('computer driver update check', () => {
       .resolves.toMatchObject({ currentVersion: '0.5.8', updateAvailable: false, checkStatus: 'error' });
   });
 
-  it('keeps a newer verified target when its background probe transiently falls back', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    const initialFetch = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.12.0' }],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.12.0',
-          assets: [currentPlatformReleaseAsset('0.12.0')],
-        }),
-      });
-    await checkComputerDriverUpdate(initialFetch as unknown as typeof fetch);
-
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      vi.setSystemTime(Date.now() + 11 * 60_000);
-      mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-      const refreshedFetch = vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => [
-            { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-            { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-          ],
-        })
-        .mockResolvedValueOnce({ ok: false, status: 503 })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({
-            tag_name: 'cua-driver-rs-v0.11.0',
-            assets: [currentPlatformReleaseAsset('0.11.0')],
-          }),
-        });
-
-      await expect(
-        checkComputerDriverUpdate(refreshedFetch as unknown as typeof fetch),
-      ).resolves.toMatchObject({ latestVersion: '0.12.0', updateAvailable: true });
-      await new Promise((resolve) => { setTimeout(resolve, 0); });
-      expect(refreshedFetch).toHaveBeenCalledTimes(3);
-
-      const hangingFetch = vi.fn().mockReturnValue(new Promise(() => {}));
-      await expect(
-        checkComputerDriverUpdate(hangingFetch as unknown as typeof fetch),
-      ).resolves.toMatchObject({ latestVersion: '0.12.0', updateAvailable: true });
-      expect(hangingFetch).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('updateComputerDriver joins one in-flight install and clears the cached check on success', async () => {
-    // 先塞一个"有更新"缓存
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fetchImpl = mockRefsThenReleaseFetch();
+    const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
 
-    // installComputerDriver 的 spawn 序列:installer + status(version/daemon[/permissions])
     mockDriverSpawn({ stdout: 'installed\n' });
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
@@ -4852,7 +5553,6 @@ describe('computer driver update check', () => {
     }
 
     const installerCallsBefore = spawnMock.mock.calls.length;
-    // 并发两次调用(模拟面板关闭前发起 + 重开后 join),应共享同一次安装
     const [first, second] = await Promise.all([
       updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
       updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
@@ -4867,13 +5567,11 @@ describe('computer driver update check', () => {
       .slice(installerCallsBefore)
       .find((call) => String(call[0]).match(/bash|powershell/i));
     expect(installerCall?.[2]?.env?.CUA_DRIVER_RS_VERSION).toBe('0.7.0');
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_CONNECT).toBe('1');
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_TEST).toBe('1');
 
-    // 成功后缓存被清:下一次 check 重新走网络(注入 no-update 响应验证)
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
-    const refreshedFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }],
-    });
+    const refreshedFetch = vi.fn().mockResolvedValue(publishedVersionResponse('0.7.0'));
     await expect(
       checkComputerDriverUpdate(refreshedFetch as unknown as typeof fetch),
     ).resolves.toEqual({
@@ -4889,7 +5587,7 @@ describe('computer driver update check', () => {
 
   it.each(['0.5.8', '0.7.0'])('rechecks the installed version %s after a nonzero installer exit', async (version) => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fetchImpl = mockRefsThenReleaseFetch();
+    const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
 
     mockDriverSpawn({ exitCode: 1, stderr: 'installer cleanup failed' });
@@ -4899,9 +5597,8 @@ describe('computer driver update check', () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     })).rejects.toThrow('installer cleanup failed');
 
-    // Completion must invalidate the ten-minute cache even if the binary changed.
     mockDriverSpawn({ stdout: `cua-driver ${version}\n` });
-    const refreshedFetch = mockRefsThenReleaseFetch();
+    const refreshedFetch = mockPublishedThenAssetFetch();
     await expect(checkComputerDriverUpdate(refreshedFetch as unknown as typeof fetch))
       .resolves.toMatchObject({
         currentVersion: version,
@@ -4913,7 +5610,7 @@ describe('computer driver update check', () => {
 
   it('invalidates the cached offer when the installer cannot start', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fetchImpl = mockRefsThenReleaseFetch();
+    const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
     mockDriverSpawn({ error: new Error('spawn failed') });
     await expect(updateComputerDriver(undefined, {
@@ -4921,7 +5618,7 @@ describe('computer driver update check', () => {
     })).rejects.toThrow('spawn failed');
 
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const refreshedFetch = mockRefsThenReleaseFetch();
+    const refreshedFetch = mockPublishedThenAssetFetch();
     await expect(checkComputerDriverUpdate(refreshedFetch as unknown as typeof fetch))
       .resolves.toMatchObject({ currentVersion: '0.5.8', updateAvailable: true, updating: false });
     expect(refreshedFetch).toHaveBeenCalled();
@@ -4929,7 +5626,7 @@ describe('computer driver update check', () => {
 
   it.each(['cached', 'pending', 'absent'])('returns post-install state to late check callers (new check: %s)', async (freshState) => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fetchImpl = mockRefsThenReleaseFetch();
+    const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
 
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -4939,11 +5636,7 @@ describe('computer driver update check', () => {
       let finishOldCheck!: (response: unknown) => void;
       const lateFetch = vi.fn()
         .mockImplementationOnce(() => new Promise((resolve) => { finishOldCheck = resolve; }))
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ tag_name: 'cua-driver-rs-v0.7.0', assets: [currentPlatformReleaseAsset('0.7.0')] }),
-        })
-        .mockImplementation(mockRefsThenReleaseFetch());
+        .mockResolvedValue(assetHeadResponse());
       const oldCheck = checkComputerDriverUpdate(lateFetch as unknown as typeof fetch);
       await vi.waitFor(() => expect(lateFetch).toHaveBeenCalledOnce());
 
@@ -4956,14 +5649,14 @@ describe('computer driver update check', () => {
       let finishFreshCheck!: (response: unknown) => void;
       const freshFetch = vi.fn().mockImplementation(() => new Promise((resolve) => { finishFreshCheck = resolve; }));
       const freshCheck = freshState === 'absent' ? null : checkComputerDriverUpdate(
-        (freshState === 'cached' ? mockRefsThenReleaseFetch() : freshFetch) as unknown as typeof fetch,
+        (freshState === 'cached' ? mockPublishedThenAssetFetch() : freshFetch) as unknown as typeof fetch,
       );
       if (freshState === 'cached') await freshCheck;
       if (freshState === 'pending') await vi.waitFor(() => expect(freshFetch).toHaveBeenCalledOnce());
-      finishOldCheck({ ok: true, json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }] });
+      finishOldCheck(publishedVersionResponse('0.7.0'));
       if (freshState === 'pending') {
         await vi.waitFor(() => expect(lateFetch).toHaveBeenCalledTimes(2));
-        finishFreshCheck({ ok: true, json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }] });
+        finishFreshCheck(publishedVersionResponse('0.7.0'));
       }
       await expect(oldCheck).resolves.toMatchObject({ currentVersion: '0.7.0', updateAvailable: false });
       if (freshCheck) await expect(freshCheck).resolves.toMatchObject({ currentVersion: '0.7.0', updateAvailable: false });
@@ -4979,10 +5672,9 @@ describe('computer driver update check', () => {
 
   it('reports updating=true while a driver update install is in flight', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fetchImpl = mockRefsThenReleaseFetch();
+    const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
 
-    // 安装脚本挂起 → updateComputerDriver 处于 in-flight
     mockNeverSettlingSpawn();
     const updatePromise = updateComputerDriver(undefined, {
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -4993,12 +5685,282 @@ describe('computer driver update check', () => {
     await expect(
       checkComputerDriverUpdate(hangingFetch as unknown as typeof fetch),
     ).resolves.toMatchObject({ updateAvailable: true, updating: true });
-    // 更新进行中不应触发后台刷新
     expect(hangingFetch).not.toHaveBeenCalled();
 
-    // 收尾:让挂起的安装超时路径不影响其它测试 —— 直接重置状态
     resetComputerDriverUpdateStateForTests();
     void updatePromise.catch(() => {});
+  });
+});
+
+describe('background computer driver update', () => {
+  const MIRROR = 'https://hotfix.cindy.com.cn/cindy/dependencies/cua-driver';
+  const grantedPermissions =
+    '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n';
+  const missingPermissions =
+    '{"accessibility":false,"screen_recording":false,"screen_recording_capturable":false,"source":{"attribution":"driver-daemon"}}\n';
+
+  function releasedVersionFetch(version: string) {
+    return vi.fn()
+      .mockResolvedValueOnce(publishedVersionResponse(version))
+      .mockResolvedValue(assetHeadResponse());
+  }
+
+  function mockControlledSpawn() {
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: PassThrough;
+      stderr: PassThrough;
+      kill: ReturnType<typeof vi.fn>;
+      unref: ReturnType<typeof vi.fn>;
+    };
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn();
+    child.unref = vi.fn();
+    spawnMock.mockImplementationOnce(() => child);
+    return {
+      finish(stdout: string) {
+        child.stdout.emit('data', Buffer.from(stdout));
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+      },
+    };
+  }
+
+  beforeEach(async () => {
+    setPlatform('linux');
+    await cleanupAllComputerDriverSessions();
+    spawnMock.mockReset();
+    existsSyncMock.mockReset().mockReturnValue(false);
+    resolveDesktopOutboundProxyMock.mockReset().mockResolvedValue(null);
+    transportCtorMock.mockReset();
+    mcpConnectMock.mockReset().mockResolvedValue(undefined);
+    mcpCloseMock.mockReset().mockResolvedValue(undefined);
+    transportCloseMock.mockReset().mockResolvedValue(undefined);
+    mcpListToolsMock.mockReset().mockResolvedValue({
+      tools: COMPUTER_TOOLS.map((tool) => ({
+        name: tool.name, inputSchema: { type: 'object', additionalProperties: true },
+      })),
+    });
+    resetComputerDriverUpdateStateForTests();
+    resetComputerDriverPermissionProbeCacheForTests();
+    for (const key of driverResolutionEnvKeys) delete process.env[key];
+  });
+
+  afterEach(async () => {
+    await cleanupAllComputerDriverSessions();
+    setPlatform(originalPlatform);
+    for (const key of driverResolutionEnvKeys) {
+      const value = originalDriverResolutionEnv.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it('installs the released mirror version when idle and reports it to the settings page', async () => {
+    const daemonOnly = [{ pid: 10, name: 'cua-driver', command: '/home/u/.local/bin/cua-driver serve' }];
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    mockProcessSnapshotSpawn(daemonOnly);
+    mockProcessSnapshotSpawn(daemonOnly);
+    mockDriverSpawn({ stdout: 'installed\n' });
+    mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
+    mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+    const fetchImpl = releasedVersionFetch('0.7.0');
+    const onProgress = vi.fn();
+
+    await expect(autoUpdateComputerDriver({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      onProgress,
+    })).resolves.toEqual({
+      kind: 'updated',
+      record: { fromVersion: '0.5.8', version: '0.7.0', at: expect.any(Number), permissionsNeedAttention: false },
+    });
+    expect(onProgress.mock.calls[0][0]).toMatchObject({ phase: 'downloading', downloadedBytes: null });
+    expect(onProgress.mock.calls.at(-1)?.[0]).toMatchObject({ phase: 'done' });
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(`${MIRROR}/auto-update-version`);
+    expect(String(fetchImpl.mock.calls[1][0])).toBe(
+      `${MIRROR}/releases/download/cua-driver-rs-v0.7.0/${getCuaDriverReleaseAssetName('0.7.0')}`,
+    );
+    const installer = spawnMock.mock.calls.find((call) => String(call[0]).includes('bash'));
+    expect(installer?.[2]?.env?.CUA_DRIVER_RS_VERSION).toBe('0.7.0');
+
+    mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
+    await expect(checkComputerDriverUpdate(
+      vi.fn().mockResolvedValue(publishedVersionResponse('0.7.0')) as unknown as typeof fetch,
+    )).resolves.toMatchObject({
+      currentVersion: '0.7.0',
+      updateAvailable: false,
+      autoUpdated: { fromVersion: '0.5.8', version: '0.7.0' },
+    });
+  });
+
+  it.each([
+    {
+      scenario: 'already on the released version',
+      installed: '0.7.0', entry: publishedVersionResponse('0.7.0'), skip: false, clients: [],
+      expected: { kind: 'current', version: '0.7.0' },
+    },
+    {
+      scenario: 'a version given up on in this run',
+      installed: '0.5.8', entry: publishedVersionResponse('0.7.0'), skip: true, clients: [],
+      expected: { kind: 'skipped', version: '0.7.0' },
+    },
+    {
+      scenario: 'a missing mirror entry (no GitHub fallback)',
+      installed: '0.5.8', entry: { ok: false, status: 404 }, skip: false, clients: [],
+      expected: { kind: 'check-failed', message: expect.stringContaining('404') },
+    },
+    {
+      scenario: 'another app holding a driver MCP connection',
+      installed: '0.5.8', entry: publishedVersionResponse('0.7.0'), skip: false,
+      clients: [{ pid: 20, name: 'cua-driver', command: '/home/u/.local/bin/cua-driver mcp' }],
+      expected: { kind: 'busy' },
+    },
+    {
+      scenario: 'a driver MCP connection launched from the macOS app bundle',
+      installed: '0.5.8', entry: publishedVersionResponse('0.7.0'), skip: false,
+      clients: [{ pid: 21, name: 'cua-driver', command: '/Applications/CuaDriver.app/Contents/MacOS/cua-driver mcp' }],
+      expected: { kind: 'busy' },
+    },
+  ])('does not install for $scenario', async ({ installed, entry, skip, clients, expected }) => {
+    mockDriverSpawn({ stdout: `cua-driver ${installed}\n` });
+    mockProcessSnapshotSpawn(clients);
+    const fetchImpl = vi.fn().mockResolvedValueOnce(entry).mockResolvedValue(assetHeadResponse());
+
+    await expect(autoUpdateComputerDriver({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      shouldSkip: () => skip,
+    })).resolves.toEqual(expected);
+    expect(spawnMock.mock.calls.some((call) => String(call[0]).includes('bash'))).toBe(false);
+    expect(fetchImpl.mock.calls.every(([url]) => String(url).startsWith(MIRROR))).toBe(true);
+    if (expected.kind === 'busy') expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('leaves a custom driver path to its owner', async () => {
+    process.env.XDT_CUA_DRIVER_PATH = '/opt/custom/cua-driver';
+    const fetchImpl = vi.fn();
+    await expect(autoUpdateComputerDriver({ fetchImpl: fetchImpl as unknown as typeof fetch }))
+      .resolves.toEqual({ kind: 'unavailable' });
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  async function startHeldInstall(onProgress?: NonNullable<Parameters<typeof autoUpdateComputerDriver>[0]>['onProgress']) {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    mockProcessSnapshotSpawn([]);
+    mockProcessSnapshotSpawn([]);
+    const installer = mockControlledSpawn();
+    const update = autoUpdateComputerDriver({
+      fetchImpl: releasedVersionFetch('0.7.0') as unknown as typeof fetch,
+      onProgress,
+    });
+    await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(4));
+    return {
+      update,
+      async finish() {
+        mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
+        mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+        installer.finish('installed\n');
+        await expect(update).resolves.toMatchObject({ kind: 'updated' });
+      },
+    };
+  }
+
+  it('makes a new driver session wait until the install finishes', async () => {
+    const install = await startHeldInstall();
+
+    mcpCallToolMock.mockResolvedValue({ structuredContent: { windows: [] } });
+    const call = callComputerDriverTool('list_windows', {}, { sessionId: 'starts-during-install' });
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(transportCtorMock).not.toHaveBeenCalled();
+
+    await install.finish();
+    await call;
+    expect(transportCtorMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not start a waiting MCP session if permission onboarding paused dispatch', async () => {
+    const install = await startHeldInstall();
+    const call = callComputerDriverTool('list_windows', {}, { sessionId: 'paused-during-install' });
+    const rejected = expect(call).rejects.toThrow('paused while permission onboarding is active');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await pauseComputerDriverPermissionProbe();
+    try {
+      await install.finish();
+      await rejected;
+      expect(transportCtorMock).not.toHaveBeenCalled();
+    } finally {
+      resumeComputerDriverPermissionProbe();
+    }
+  });
+
+  it('keeps a completed background install successful if delivery of its progress throws', async () => {
+    const onProgress = vi.fn((progress: { phase: string }) => {
+      throw new Error(`window closed: ${progress.phase}`);
+    });
+    const install = await startHeldInstall(onProgress);
+    const joined = updateComputerDriver(undefined, { joinOnly: true });
+    await install.finish();
+    await expect(joined).resolves.toMatchObject({ ok: true, updateSource: 'background', status: { installed: true } });
+    expect(onProgress.mock.calls.map(([progress]) => progress.phase)).toEqual(['downloading', 'done']);
+  });
+
+  it('gives a waiting task a retryable error when the install takes too long', async () => {
+    const install = await startHeldInstall();
+    vi.useFakeTimers();
+    try {
+      const call = callComputerDriverTool('list_windows', {}, { sessionId: 'waits-too-long' });
+      const rejected = expect(call).rejects.toMatchObject({ code: 'COMPUTER_DRIVER_UPDATING' });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await rejected;
+      expect(transportCtorMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+    await install.finish();
+  });
+
+  it.each([
+    {
+      scenario: 'cleared by the update',
+      after: { daemon: 'Cua Driver daemon is running\n  pid: 5151\n', permissions: missingPermissions },
+      attention: true,
+    },
+    {
+      scenario: 'kept across the update',
+      after: { daemon: 'Cua Driver daemon is running\n  pid: 5151\n', permissions: grantedPermissions },
+      attention: false,
+    },
+    {
+      scenario: 'unreadable because the daemon did not come back',
+      after: { daemon: null, permissions: missingPermissions },
+      attention: false,
+    },
+  ])('compares macOS permissions with the state before the update ($scenario)', async ({ after, attention }) => {
+    setPlatform('darwin');
+    mockDriverSpawn({ stdout: 'cua-driver 0.12.5\n' });
+    mockProcessSnapshotSpawn([]);
+    mockDriverSpawn({ stdout: 'cua-driver 0.12.5\n' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
+    mockDriverSpawn({ stdout: grantedPermissions });
+    mockProcessSnapshotSpawn([]);
+    mockDriverSpawn({ stdout: 'installed\n' });
+    mockDriverSpawn({ stdout: 'cua-driver 0.13.0\n' });
+    mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+    mockDriverSpawn({ stdout: 'cua-driver 0.13.0\n' });
+    if (after.daemon) {
+      mockDriverSpawn({ stdout: after.daemon });
+    } else {
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      mockDriverSpawn({ stderr: 'Unable to find application named CuaDriver\n', exitCode: 1 });
+    }
+    mockDriverSpawn({ stdout: after.permissions });
+
+    await expect(autoUpdateComputerDriver({
+      fetchImpl: releasedVersionFetch('0.13.0') as unknown as typeof fetch,
+    })).resolves.toMatchObject({
+      kind: 'updated',
+      record: { fromVersion: '0.12.5', version: '0.13.0', permissionsNeedAttention: attention },
+    });
   });
 });
 
@@ -5051,7 +6013,6 @@ describe('install activity timeout and stale lock preflight', () => {
         pollIntervalMs: 15_000,
         sampleTree: async () => null,
       });
-      // 每 170s 吐一次输出,总计超过 3 个 idle 窗口也不能失败
       for (let i = 0; i < 3; i += 1) {
         await vi.advanceTimersByTimeAsync(170_000);
         child.stderr.emit('data', Buffer.from('==> downloading...\n'));
@@ -5075,14 +6036,11 @@ describe('install activity timeout and stale lock preflight', () => {
         idleTimeoutMs: 180_000,
         hardTimeoutMs: 1_800_000,
         pollIntervalMs: 15_000,
-        // 模拟静默下载:无 stdout/stderr,但 curl 的累计 CPU time 在涨
         sampleTree: async () => (frozen ? 'tree-frozen' : `tree-${(tick += 1)}`),
       });
       const assertion = expect(run).rejects.toThrow(/no install progress/);
-      // 快照持续变化:远超 idle 窗口也不失败
       await vi.advanceTimersByTimeAsync(600_000);
       expect(child.kill).not.toHaveBeenCalled();
-      // 快照冻结(连接挂死):3 分钟后失败
       frozen = true;
       await vi.advanceTimersByTimeAsync(200_000);
       await assertion;
@@ -5124,19 +6082,15 @@ describe('install activity timeout and stale lock preflight', () => {
       fs.writeFileSync(pathMod.join(lockDir, 'info'), `pid=${pid}\nstarted=now\nargv=test\n`);
     };
 
-    // 无锁 → no-op
     expect(clearStaleCuaInstallLock(lockDir, () => false)).toBe(false);
 
-    // 持有者活着 → 绝不清
     writeLock(4242);
     expect(clearStaleCuaInstallLock(lockDir, () => true)).toBe(false);
     expect(fs.existsSync(lockDir)).toBe(true);
 
-    // 持有者死了 → 清锁
     expect(clearStaleCuaInstallLock(lockDir, () => false)).toBe(true);
     expect(fs.existsSync(lockDir)).toBe(false);
 
-    // info 无 pid 行 → 保守不清
     fs.mkdirSync(lockDir, { recursive: true });
     fs.writeFileSync(pathMod.join(lockDir, 'info'), 'started=now\n');
     expect(clearStaleCuaInstallLock(lockDir, () => false)).toBe(false);
@@ -5168,28 +6122,6 @@ describe('driver update download progress helpers', () => {
       matchAssetSizeByFilename(assets, '/tmp/tmp.abc/cua-driver-rs-0.7.0-darwin-universal.tar.gz'),
     ).toBe(21147689);
     expect(matchAssetSizeByFilename(assets, '/tmp/unknown.tar.gz')).toBeNull();
-  });
-
-  it('pickLatestCuaDriverRelease returns version and assets of the semver-max driver release', () => {
-    const release = pickLatestCuaDriverRelease([
-      { tag_name: 'agent-v0.8.4', assets: [{ name: 'other', size: 1 }] },
-      {
-        tag_name: 'cua-driver-rs-v0.6.8',
-        assets: [{ name: 'cua-driver-rs-0.6.8-darwin-universal.tar.gz', size: 100 }],
-      },
-      {
-        tag_name: 'cua-driver-rs-v0.7.0',
-        assets: [
-          { name: 'cua-driver-rs-0.7.0-darwin-universal.tar.gz', size: 21147689 },
-          { name: 'bad-entry', size: 'not-a-number' },
-        ],
-      },
-    ]);
-    expect(release?.version).toBe('0.7.0');
-    expect(release?.assets).toEqual([
-      { name: 'cua-driver-rs-0.7.0-darwin-universal.tar.gz', size: 21147689 },
-    ]);
-    expect(pickLatestCuaDriverRelease([{ tag_name: 'cli-v0.1.12' }])).toBeNull();
   });
 
   it('maps the assets used by the official installer on every supported platform', () => {
@@ -5239,227 +6171,25 @@ describe('driver update download progress helpers', () => {
   });
 });
 
-describe('review follow-ups: releases pagination and Windows idle timeout', () => {
+describe('review follow-ups: published-version discovery and Windows idle timeout', () => {
   beforeEach(() => {
     spawnMock.mockReset();
     resetComputerDriverUpdateStateForTests();
   });
 
-  it('pages matching-refs only when a page is full, stopping at a short page', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    const fullPage = Array.from({ length: 100 }, (_, i) => ({
-      ref: `refs/tags/cua-driver-rs-v0.1.${i}`,
-    }));
-    const shortPage = [{ ref: 'refs/tags/cua-driver-rs-v0.7.0' }];
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => fullPage })
-      .mockResolvedValueOnce({ ok: true, json: async () => shortPage })
-      // assets by tag
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.7.0',
-          assets: [currentPlatformReleaseAsset('0.7.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.7.0', updateAvailable: true });
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
-  });
-
-  it('takes semver max across all driver tags regardless of ref ordering', async () => {
-    // matching-refs 按字母序返回,0.10.0 会排在 0.9.0 前 —— 必须数值比较
-    mockDriverSpawn({ stdout: 'cua-driver 0.9.0\n' });
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.10.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.9.0' },
-        ],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.10.0',
-          assets: [currentPlatformReleaseAsset('0.10.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.10.0', updateAvailable: true });
-  });
-
-  it('falls back when the newest tag has no published release', async () => {
+  it('hides the updater when the published version has no downloadable asset', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
     const fetchImpl = vi
       .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-        ],
-      })
-      .mockResolvedValueOnce({ ok: false, status: 404 })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.11.0',
-          assets: [currentPlatformReleaseAsset('0.11.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.11.0', updateAvailable: true });
-    expect(String(fetchImpl.mock.calls[1][0])).toContain('cua-driver-rs-v0.12.0');
-    expect(String(fetchImpl.mock.calls[2][0])).toContain('cua-driver-rs-v0.11.0');
-  });
-
-  it('keeps probing past five incomplete tags to find an older installable update', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.6.0\n' });
-    const fetchImpl = vi.fn().mockResolvedValueOnce({
-      ok: true,
-      json: async () => [
-        { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-        { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-        { ref: 'refs/tags/cua-driver-rs-v0.10.0' },
-        { ref: 'refs/tags/cua-driver-rs-v0.9.0' },
-        { ref: 'refs/tags/cua-driver-rs-v0.8.0' },
-        { ref: 'refs/tags/cua-driver-rs-v0.7.0' },
-      ],
-    });
-    for (let index = 0; index < 5; index += 1) {
-      fetchImpl.mockResolvedValueOnce({ ok: false, status: 404 });
-    }
-    fetchImpl.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        tag_name: 'cua-driver-rs-v0.7.0',
-        assets: [currentPlatformReleaseAsset('0.7.0')],
-      }),
-    });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.7.0', updateAvailable: true });
-    expect(fetchImpl).toHaveBeenCalledTimes(7);
-  });
-
-  it('accepts installable releases that upstream marks as GitHub prereleases', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.11.0' }],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.11.0',
-          prerelease: true,
-          assets: [currentPlatformReleaseAsset('0.11.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.11.0', updateAvailable: true });
-  });
-
-  it('skips releases without the current-platform installer asset', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-        ],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.12.0',
-          assets: [{ name: 'checksums.txt', size: 100 }],
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.11.0',
-          assets: [currentPlatformReleaseAsset('0.11.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.11.0', updateAvailable: true });
-  });
-
-  it('skips starter and zero-byte platform assets until an uploaded archive is available', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.13.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-        ],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.13.0',
-          assets: [{ ...currentPlatformReleaseAsset('0.13.0'), state: 'starter' }],
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.12.0',
-          assets: [currentPlatformReleaseAsset('0.12.0', 0)],
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.11.0',
-          assets: [currentPlatformReleaseAsset('0.11.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.11.0', updateAvailable: true });
-  });
-
-  it('hides the updater when no newer tag is installable', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.12.0' }],
-      })
-      .mockResolvedValueOnce({ ok: false, status: 404 });
+      .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
+      .mockResolvedValue({ ok: false, status: 404 });
 
     await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
       currentVersion: '0.10.0',
-      latestVersion: '0.10.0',
+      latestVersion: null,
       updateAvailable: false,
       updating: false,
-      checkStatus: 'success',
+      checkStatus: 'error',
       checkedAt: expect.any(Number),
     });
     const installerCallsBefore = spawnMock.mock.calls.length;
@@ -5469,78 +6199,39 @@ describe('review follow-ups: releases pagination and Windows idle timeout', () =
     expect(spawnMock.mock.calls).toHaveLength(installerCallsBefore);
   });
 
-  it('revalidates on click and falls back when the cached release disappears', async () => {
+  it('revalidates on click and refuses a target that is no longer downloadable', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
     const fetchImpl = vi
       .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.12.0' }],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.12.0',
-          assets: [currentPlatformReleaseAsset('0.12.0')],
-        }),
-      })
+      .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
+      .mockResolvedValueOnce(assetHeadResponse())
       .mockResolvedValueOnce({ ok: false, status: 404 })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-        ],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.11.0',
-          assets: [currentPlatformReleaseAsset('0.11.0')],
-        }),
-      });
+      .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
+      .mockResolvedValueOnce({ ok: false, status: 404 });
 
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
     mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    mockDriverSpawn({ stdout: 'installed\n' });
-    mockDriverSpawn({ stdout: 'cua-driver 0.11.0\n' });
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
-    if (process.platform === 'darwin') {
-      mockDriverSpawn({
-        stdout:
-          '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
-      });
-    }
-
     const installerCallsBefore = spawnMock.mock.calls.length;
-    await updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch });
-    const installerCall = spawnMock.mock.calls
-      .slice(installerCallsBefore)
-      .find((call) => String(call[0]).match(/bash|powershell/i));
-    expect(installerCall?.[2]?.env?.CUA_DRIVER_RS_VERSION).toBe('0.11.0');
+    await expect(
+      updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow('no verified installable cua-driver update is available');
+    expect(
+      spawnMock.mock.calls.slice(installerCallsBefore).filter((call) => String(call[0]).match(/bash|powershell/i)),
+    ).toEqual([]);
+    expect(String(fetchImpl.mock.calls[2][0])).toContain('releases/download/cua-driver-rs-v0.12.0/');
+    expect(fetchImpl.mock.calls[2][1]).toMatchObject({ method: 'HEAD' });
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
   it('throttles panel refreshes after an update preflight performs a fallback check', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
     const fetchImpl = vi
       .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.12.0' }],
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.12.0',
-          assets: [currentPlatformReleaseAsset('0.12.0')],
-        }),
-      })
-      // update click:cached target disappeared,then fallback sees no other candidate
+      .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
+      .mockResolvedValueOnce(assetHeadResponse())
       .mockResolvedValueOnce({ ok: false, status: 404 })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.12.0' }],
-      });
+      .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
+      .mockResolvedValueOnce({ ok: false, status: 404 });
 
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -5551,7 +6242,6 @@ describe('review follow-ups: releases pagination and Windows idle timeout', () =
         updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
       ).rejects.toThrow('no verified installable cua-driver update is available');
 
-      // 预检失败后主缓存已是 no-update;同会话再次读取应直接清掉残留入口。
       await expect(
         checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
       ).resolves.toMatchObject({ updateAvailable: false, updating: false });
@@ -5566,14 +6256,11 @@ describe('review follow-ups: releases pagination and Windows idle timeout', () =
     }
   });
 
-  it('fails closed when a release probe fails with a server error', async () => {
+  it('fails closed when the asset probe fails with a server error', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
     const fetchImpl = vi
       .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.12.0' }],
-      })
+      .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
       .mockResolvedValueOnce({ ok: false, status: 503 });
 
     await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toEqual({
@@ -5582,69 +6269,11 @@ describe('review follow-ups: releases pagination and Windows idle timeout', () =
       updateAvailable: false,
       updating: false,
       checkStatus: 'error',
+      checkError: { kind: 'network' },
       checkedAt: expect.any(Number),
     });
   });
-
-  it('continues to an older candidate after a transient release probe error', async () => {
-    mockDriverSpawn({ stdout: 'cua-driver 0.10.0\n' });
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { ref: 'refs/tags/cua-driver-rs-v0.12.0' },
-          { ref: 'refs/tags/cua-driver-rs-v0.11.0' },
-        ],
-      })
-      .mockResolvedValueOnce({ ok: false, status: 503 })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          tag_name: 'cua-driver-rs-v0.11.0',
-          assets: [currentPlatformReleaseAsset('0.11.0')],
-        }),
-      });
-
-    await expect(
-      checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
-    ).resolves.toMatchObject({ latestVersion: '0.11.0', updateAvailable: true });
-  });
-
-  it('sends Authorization only when GITHUB_TOKEN/GH_TOKEN is present', async () => {
-    const savedGithub = process.env.GITHUB_TOKEN;
-    const savedGh = process.env.GH_TOKEN;
-    try {
-      delete process.env.GITHUB_TOKEN;
-      delete process.env.GH_TOKEN;
-      mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-      const noAuthFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.5.8' }],
-      });
-      await checkComputerDriverUpdate(noAuthFetch as unknown as typeof fetch);
-      expect(noAuthFetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
-
-      resetComputerDriverUpdateStateForTests();
-      process.env.GITHUB_TOKEN = 'test-token';
-      mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-      const authFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => [{ ref: 'refs/tags/cua-driver-rs-v0.5.8' }],
-      });
-      await checkComputerDriverUpdate(authFetch as unknown as typeof fetch);
-      expect(authFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer test-token');
-    } finally {
-      if (savedGithub === undefined) delete process.env.GITHUB_TOKEN;
-      else process.env.GITHUB_TOKEN = savedGithub;
-      if (savedGh === undefined) delete process.env.GH_TOKEN;
-      else process.env.GH_TOKEN = savedGh;
-    }
-  });
-
   it('join-only update never starts a fresh install when none is in flight', async () => {
-    // resume 竞态防护:checkUpdate 报 updating 后原安装恰好完成,joinOnly
-    // 调用只读状态返回,不 spawn 安装脚本。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
     if (process.platform === 'darwin') {
@@ -5656,8 +6285,8 @@ describe('review follow-ups: releases pagination and Windows idle timeout', () =
 
     const result = await updateComputerDriver(undefined, { joinOnly: true });
     expect(result.ok).toBe(true);
+    expect(result.updateSource).toBe('status-only');
     expect(result.status.installed).toBe(true);
-    // 没有任何 bash/powershell 安装脚本被启动
     const installerRuns = spawnMock.mock.calls.filter((call) =>
       String(call[0]).match(/bash|powershell/i),
     ).length;
@@ -5674,18 +6303,17 @@ describe('review follow-ups: releases pagination and Windows idle timeout', () =
     const file = pathMod.join(dir, 'cua-driver-rs-0.7.0-darwin-universal.tar.gz');
     fs.writeFileSync(file, Buffer.alloc(1024));
 
-    // ps 输出:同 pgid 的 curl 行,CPU TIME 固定不变(慢速下载阻塞在网络 IO)
     const psLine = `4242  4300 0:00.01 curl -fsSL -o ${file} https://github.com/x.tar.gz\n`;
     mockDriverSpawn({ stdout: psLine });
     const first = await sampleInstallProcessTree(4242);
 
-    fs.writeFileSync(file, Buffer.alloc(4096)); // 文件增长,进程快照不变
+    fs.writeFileSync(file, Buffer.alloc(4096));
     mockDriverSpawn({ stdout: psLine });
     const second = await sampleInstallProcessTree(4242);
 
     expect(first).toContain('bytes:1024');
     expect(second).toContain('bytes:4096');
-    expect(second).not.toBe(first); // 字节增长即活动
+    expect(second).not.toBe(first);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

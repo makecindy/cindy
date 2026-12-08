@@ -1,3 +1,5 @@
+import * as dataOwnerGeneration from '@/contexts/dataOwnerGeneration';
+
 const OWNER_CLAIM_KEY = 'cc-agent.sidebar.identityOwnerClaim.v1';
 const LEGACY_ENVELOPE_SCHEMA_VERSION = 1;
 const PINNED_ORDER_KEY = 'cc-agent.sidebar.pinnedSessionOrder';
@@ -48,11 +50,39 @@ let cachedMainAuthority: {
   available: boolean;
   authority: OwnerAuthority | null;
 } | null = null;
+let settledSessionAuthority: {
+  ownerId: string;
+  generation: number;
+  authority: OwnerAuthority;
+} | null = null;
 let mainAuthorityCacheToken = 0;
 
 function clearMainAuthorityCache(): void {
   mainAuthorityCacheToken += 1;
   cachedMainAuthority = null;
+  settledSessionAuthority = null;
+}
+
+function readCurrentDataOwnerGeneration(): {
+  readonly dataOwnerId: string | null;
+  readonly generation: number;
+} | null {
+  try {
+    return typeof dataOwnerGeneration.getDataOwnerGeneration === 'function'
+      ? dataOwnerGeneration.getDataOwnerGeneration()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+try {
+  if (typeof dataOwnerGeneration.subscribeDataOwnerGeneration === 'function') {
+    dataOwnerGeneration.subscribeDataOwnerGeneration(() => {
+      clearMainAuthorityCache();
+    });
+  }
+} catch {
 }
 
 function safeStorage(): Storage | null {
@@ -151,11 +181,66 @@ function captureLegacyValues(
   ) as LegacySidebarValues;
 }
 
-function readOwnerAuthority(ownerId: string, fresh = false): OwnerAuthority | null {
+function readClaimStateSafely(storage: Storage): ClaimState | null {
+  try {
+    return readClaimState(storage);
+  } catch {
+    return null;
+  }
+}
+
+function tryReuseSettledSessionAuthority(
+  ownerId: string,
+  state: ClaimState | null | undefined,
+  requireFreshPinnedConsumed: boolean,
+): OwnerAuthority | null {
+  if (!settledSessionAuthority || settledSessionAuthority.ownerId !== ownerId) {
+    return null;
+  }
+  const currentGen = readCurrentDataOwnerGeneration();
+  if (
+    !currentGen ||
+    currentGen.dataOwnerId !== ownerId ||
+    currentGen.generation !== settledSessionAuthority.generation
+  ) {
+    settledSessionAuthority = null;
+    return null;
+  }
+  if (!state || state.kind !== 'envelope') {
+    return null;
+  }
+  const authority = settledSessionAuthority.authority;
+  if (requireFreshPinnedConsumed) {
+    return authority.claimed && authority.pinnedLegacyConsumed ? authority : null;
+  }
+  if (state.envelope.ownerId === ownerId) {
+    return authority.claimed ? authority : null;
+  }
+  return authority;
+}
+
+function readOwnerAuthority(
+  ownerId: string,
+  options: {
+    fresh?: boolean;
+    state?: ClaimState | null;
+    requireFreshPinnedConsumed?: boolean;
+  } = {},
+): OwnerAuthority | null {
+  const fresh = options.fresh === true;
   if (fresh) clearMainAuthorityCache();
   if (ownerAuthorityReaderForTest) {
     const authority = ownerAuthorityReaderForTest(ownerId);
     return authority?.dataOwnerId === ownerId ? authority : null;
+  }
+
+  if (!fresh) {
+    const settled = tryReuseSettledSessionAuthority(
+      ownerId,
+      options.state,
+      options.requireFreshPinnedConsumed === true,
+    );
+    if (settled) return settled;
   }
 
   let available: boolean;
@@ -187,12 +272,28 @@ function readOwnerAuthority(ownerId: string, fresh = false): OwnerAuthority | nu
       queueMicrotask(() => {
         if (cachedMainAuthority?.token === token) cachedMainAuthority = null;
       });
+      if (available && authority && authority.dataOwnerId === ownerId) {
+        const currentGen = readCurrentDataOwnerGeneration();
+        if (
+          currentGen &&
+          currentGen.dataOwnerId === authority.dataOwnerId &&
+          currentGen.generation === authority.ownerGeneration
+        ) {
+          settledSessionAuthority = {
+            ownerId: authority.dataOwnerId,
+            generation: authority.ownerGeneration,
+            authority,
+          };
+        } else {
+          settledSessionAuthority = null;
+        }
+      } else {
+        settledSessionAuthority = null;
+      }
     }
   }
   if (available) return authority?.dataOwnerId === ownerId ? authority : null;
 
-  // Renderer storage unit tests run without preload. Production renderer calls
-  // always have the synchronous Main authority above.
   return import.meta.env.MODE === 'test'
     ? {
         dataOwnerId: ownerId,
@@ -208,13 +309,6 @@ function sameAuthority(left: OwnerAuthority, right: OwnerAuthority): boolean {
   return left.dataOwnerId === right.dataOwnerId && left.ownerGeneration === right.ownerGeneration;
 }
 
-/**
- * Decide the only safe transition before a first owner-scoped write.
- *
- * Existing scoped state is already authoritative. Otherwise an unresolved or
- * malformed shared claim must not be shadowed; a known foreign claim is safe
- * because its legacy snapshot can never belong to the current owner.
- */
 function scopedWritePlan(
   state: ClaimState,
   ownerId: string,
@@ -247,10 +341,6 @@ function initializeLegacyEnvelope(
 
   let values: LegacySidebarValues;
   try {
-    // A bare v1 marker was written by an unreleased intermediate build. It
-    // reserved an owner but did not record which roots were already consumed.
-    // Upgrading it with an empty fallback avoids guessing that downgrade-era
-    // unscoped writes belong to that owner.
     values =
       previous.kind === 'bare'
         ? emptyLegacyValues()
@@ -276,7 +366,7 @@ function initializeLegacyEnvelope(
         ? latest.envelope
         : null;
     }
-    const authorityAtCommit = readOwnerAuthority(ownerId, true);
+    const authorityAtCommit = readOwnerAuthority(ownerId, { fresh: true });
     if (
       !authorityAtCommit?.claimed ||
       !authorityAtCommit.canInitialize ||
@@ -287,7 +377,7 @@ function initializeLegacyEnvelope(
 
     storage.setItem(OWNER_CLAIM_KEY, candidate);
     const stored = readClaimState(storage);
-    const authorityAfter = readOwnerAuthority(ownerId, true);
+    const authorityAfter = readOwnerAuthority(ownerId, { fresh: true });
     if (
       stored.kind === 'envelope' &&
       stored.envelope.ownerId === ownerId &&
@@ -307,13 +397,18 @@ function getLegacyEnvelope(
   storage: Storage,
   ownerId: string,
   authority: OwnerAuthority,
+  existingState?: ClaimState | null,
 ): LegacySidebarEnvelope | null {
   if (!authority.claimed) return null;
   let state: ClaimState;
-  try {
-    state = readClaimState(storage);
-  } catch {
-    return null;
+  if (existingState) {
+    state = existingState;
+  } else {
+    try {
+      state = readClaimState(storage);
+    } catch {
+      return null;
+    }
   }
   if (state.kind === 'envelope') {
     return state.envelope.ownerId === ownerId ? state.envelope : null;
@@ -324,14 +419,15 @@ function getLegacyEnvelope(
   return initializeLegacyEnvelope(storage, ownerId, state, authority);
 }
 
-/** Read scoped state first, then the immutable first-upgrade fallback. */
 export function readSidebarOwnerStorage(baseKey: string, ownerId: string | null): string | null {
   if (!ownerId) return null;
   const storage = safeStorage();
-  const authority = readOwnerAuthority(ownerId);
-  if (!storage || !authority) return null;
+  if (!storage) return null;
+  const state = readClaimStateSafely(storage);
+  const authority = readOwnerAuthority(ownerId, { state });
+  if (!authority) return null;
 
-  const envelope = getLegacyEnvelope(storage, ownerId, authority);
+  const envelope = getLegacyEnvelope(storage, ownerId, authority, state);
   try {
     const scoped = storage.getItem(sidebarOwnerStorageKey(baseKey, ownerId));
     if (scoped !== null) return scoped;
@@ -348,15 +444,20 @@ export function writeSidebarOwnerStorage(
 ): boolean {
   if (!ownerId) return false;
   const storage = safeStorage();
-  const authority = readOwnerAuthority(ownerId);
-  if (!storage || !authority) return false;
+  if (!storage) return false;
+  const preState = readClaimStateSafely(storage);
+  const authority = readOwnerAuthority(ownerId, { state: preState });
+  if (!authority) return false;
   try {
-    const state = readClaimState(storage);
+    const state = preState ?? readClaimState(storage);
     const scopedKey = sidebarOwnerStorageKey(baseKey, ownerId);
     const hasScopedValue = storage.getItem(scopedKey) !== null;
     const plan = scopedWritePlan(state, ownerId, authority, hasScopedValue);
     if (plan === 'blocked') return false;
-    if (plan === 'initialize-envelope' && getLegacyEnvelope(storage, ownerId, authority) === null) {
+    if (
+      plan === 'initialize-envelope' &&
+      getLegacyEnvelope(storage, ownerId, authority, state) === null
+    ) {
       return false;
     }
     storage.setItem(scopedKey, value);
@@ -366,33 +467,36 @@ export function writeSidebarOwnerStorage(
   }
 }
 
-/**
- * Pinned order migrates to Main storage. The envelope keeps the captured bytes
- * durable until Main reports an authoritative owner-scoped snapshot.
- */
 export function readClaimedLegacySidebarStorage(
   baseKey: string,
   ownerId: string | null,
 ): string | null {
   if (!ownerId) return null;
   const storage = safeStorage();
-  const authority = readOwnerAuthority(ownerId);
-  if (!storage || !authority?.claimed) return null;
+  if (!storage) return null;
+  const state = readClaimStateSafely(storage);
+  const authority = readOwnerAuthority(ownerId, {
+    state,
+    requireFreshPinnedConsumed: baseKey === PINNED_ORDER_KEY,
+  });
+  if (!authority?.claimed) return null;
   if (baseKey === PINNED_ORDER_KEY && authority.pinnedLegacyConsumed) return null;
-  const envelope = getLegacyEnvelope(storage, ownerId, authority);
+  const envelope = getLegacyEnvelope(storage, ownerId, authority, state);
   return envelope && isLegacySidebarKey(baseKey) ? envelope.legacy.values[baseKey] : null;
 }
 
 export function clearClaimedLegacySidebarStorage(baseKey: string, ownerId: string | null): void {
   if (!ownerId) return;
   const storage = safeStorage();
-  const authority = readOwnerAuthority(ownerId);
-  if (!storage || !authority?.claimed) return;
+  if (!storage) return;
+  const state = readClaimStateSafely(storage);
+  const authority = readOwnerAuthority(ownerId, {
+    state,
+    requireFreshPinnedConsumed: baseKey === PINNED_ORDER_KEY,
+  });
+  if (!authority?.claimed) return;
   if (baseKey === PINNED_ORDER_KEY && !authority.pinnedLegacyConsumed) return;
-  // Main's monotonic consumed bit makes the captured pin staging unreadable.
-  // Keep the unscoped root untouched so a concurrently running parent release
-  // never loses the compatibility state it still owns.
-  getLegacyEnvelope(storage, ownerId, authority);
+  getLegacyEnvelope(storage, ownerId, authority, state);
 }
 
 export const __testing = {

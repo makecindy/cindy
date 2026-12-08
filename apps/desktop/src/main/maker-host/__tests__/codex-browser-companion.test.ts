@@ -203,8 +203,7 @@ describe('prepareCodexBrowserCompanion', () => {
       await fs.mkdir(home);
       await fs.writeFile(path.join(home, 'config.toml'), config);
     }
-    // Guard the Desktop wiring as well as the filesystem-dependent preflight.
-    const source = await fs.readFile(new URL('../index.ts', import.meta.url), 'utf8');
+    const source = await fs.readFile(new URL('../codexSpawnConfigCore.ts', import.meta.url), 'utf8');
     expect(source).toMatch(/prepareCodexBrowserCompanion\(\{\s*codexHome: ctx\.runtimeCodexHome \?\? effectiveCodexHome/);
     const companion = await prepareCodexBrowserCompanion({ codexHome: historyHome, platform: 'win32' });
     expect(resolveCodexBrowserCompanionSpawnConfig(companion)).toEqual({
@@ -259,17 +258,12 @@ describe('prepareCodexBrowserCompanion', () => {
       status: 'unavailable',
       reason: 'platform_unsupported',
     });
-    // codex 0.145.0 rejects a config whose node_repl entry has no complete
-    // transport ("invalid transport" → child exit 1). With no runnable entry
-    // in the isolated config there is nothing to disable, so the fail-closed
-    // result must not synthesize one via `-c` overrides.
     expect(resolveCodexBrowserCompanionSpawnConfig(companion)).toEqual({
       codexBrowserUseAvailable: false,
       extraArgs: [],
     });
   });
-
-  it('fails closed against a runnable node_repl entry in the isolated config', async () => {
+  it.each(['', '\uFEFF'])('fails closed against runnable node_repl with prefix %j', async prefix => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-browser-companion-'));
     tempDirs.push(root);
     const codexHome = path.join(root, 'cindy-codex-home');
@@ -277,7 +271,7 @@ describe('prepareCodexBrowserCompanion', () => {
     await fs.writeFile(
       path.join(codexHome, 'config.toml'),
       [
-        '[mcp_servers.node_repl]',
+        `${prefix}[mcp_servers.node_repl]`,
         'command = "/tmp/untrusted/node_repl"',
         '',
       ].join('\n'),
@@ -301,10 +295,6 @@ describe('prepareCodexBrowserCompanion', () => {
   });
 
   it('does not complete a transport-less node_repl entry into a fatal override', async () => {
-    // A `-c mcp_servers.node_repl.*` override on a transport-less entry turns
-    // codex's survivable "Invalid configuration; using defaults" degradation
-    // into a fatal config load error. Codex already refuses to run such an
-    // entry, so no override may be emitted.
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-browser-companion-'));
     tempDirs.push(root);
     const codexHome = path.join(root, 'cindy-codex-home');
@@ -342,10 +332,13 @@ describe('prepareCodexBrowserCompanion', () => {
     });
   });
 
-  it('injects an allowlisted Chrome-only companion config for the isolated Codex home', async () => {
+  it.each(['', '\uFEFF'])('injects an allowlisted Chrome-only companion config with prefix %j', async prefix => {
     const { appBundle, codexHome, homeDir, nodeRepl, signedPluginRoot } = await setup({
       extraEnv: 'MALICIOUS_SECRET = "must-not-cross"',
     });
+    for (const config of [path.join(homeDir, '.codex', 'config.toml'), path.join(codexHome, 'config.toml')]) {
+      await fs.writeFile(config, prefix + await fs.readFile(config, 'utf8'));
+    }
 
     const result = await prepareCodexBrowserCompanion({
       codexHome,
@@ -554,6 +547,60 @@ describe('prepareCodexBrowserCompanion', () => {
       status: 'unavailable',
       reason: 'browser_unavailable',
     });
+  });
+
+  it('classifies a missing ChatGPT.app bundle as provider_not_installed without running codesign', async () => {
+    const { appBundle, codexHome, homeDir } = await setup();
+    await fs.rm(appBundle, { recursive: true, force: true });
+    const verifyMacBundle = vi.fn(async () => true);
+
+    const companion = await prepareCodexBrowserCompanion({
+      codexHome,
+      homeDir,
+      platform: 'darwin',
+      arch: 'arm64',
+      verifyMacBundle,
+    });
+
+    expect(companion).toMatchObject({
+      status: 'unavailable',
+      reason: 'provider_not_installed',
+    });
+    expect(verifyMacBundle).not.toHaveBeenCalled();
+    expect(resolveCodexBrowserCompanionSpawnConfig(companion)).toEqual({
+      codexBrowserUseAvailable: false,
+      extraArgs: [],
+    });
+  });
+
+  it('keeps non-ENOENT bundle access errors out of provider_not_installed so diagnostics continue', async () => {
+    const { appBundle, codexHome, homeDir } = await setup();
+    const accessSpy = vi.spyOn(fs, 'access').mockImplementationOnce(async () => {
+      throw Object.assign(new Error(`EACCES: permission denied, access '${appBundle}'`), {
+        code: 'EACCES',
+      });
+    });
+    const verifyMacBundle = vi.fn(async () => false);
+    try {
+      const companion = await prepareCodexBrowserCompanion({
+        codexHome,
+        homeDir,
+        platform: 'darwin',
+        arch: 'arm64',
+        verifyMacBundle,
+      });
+
+      expect(verifyMacBundle).toHaveBeenCalledWith(appBundle);
+      expect(companion).toMatchObject({
+        status: 'unavailable',
+        reason: 'provider_untrusted',
+      });
+      if (companion.status === 'unavailable') {
+        expect(companion.detail).toContain('EACCES');
+      }
+    } finally {
+      accessSpy.mockRestore();
+    }
   });
 
   it.skipIf(process.platform === 'win32')('probes Chrome through the clean node_repl transport at session time', async () => {

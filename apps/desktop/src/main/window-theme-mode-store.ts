@@ -8,15 +8,13 @@ import { isAppThemeMode, type AppThemeMode } from './resolved-app-theme.js';
 
 const log = desktopMakerLogger.child('window-theme-mode-store');
 
-// Renderer localStorage remains the source of truth. This small main-side snapshot exists only so
-// Windows can choose the matching Acrylic backing before the first BrowserWindow is created.
-
 export interface WindowThemeSnapshot {
   mode: AppThemeMode;
   resolvedIsDark?: boolean;
   systemIsDark?: boolean;
   familyId?: string;
   systemModeFollowsSystem?: boolean;
+  needsTransparentWindow?: boolean;
 }
 
 export interface WindowThemeVibrancyPayload {
@@ -85,6 +83,9 @@ function normalize(raw: unknown): WindowThemeSnapshot {
   if (typeof value.systemModeFollowsSystem === 'boolean') {
     normalized.systemModeFollowsSystem = value.systemModeFollowsSystem;
   }
+  if (typeof value.needsTransparentWindow === 'boolean') {
+    normalized.needsTransparentWindow = value.needsTransparentWindow;
+  }
   return normalized;
 }
 
@@ -151,8 +152,18 @@ export function writeWindowThemeSnapshot(
       systemModeFollowsSystem,
     });
   } catch (error) {
-    // Theme rendering must remain available even if the best-effort restart mirror cannot persist.
     log.warn('window theme mode write failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export function writeWindowTransparencyHint(needsTransparentWindow: boolean): void {
+  try {
+    if ((store.read().needsTransparentWindow ?? false) === needsTransparentWindow) return;
+    store.writePatch({ needsTransparentWindow });
+  } catch (error) {
+    log.warn('window transparency hint write failed', {
       error: error instanceof Error ? error.message : String(error),
     });
   }

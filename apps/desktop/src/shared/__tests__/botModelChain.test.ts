@@ -7,9 +7,22 @@ import {
   normalizeBotModelChain,
   normalizeBotProfileModelChain,
   primaryBotModelRoute,
+  selectBotFallbackRoute,
 } from '../botModelChain';
 
 describe('Bot model chain', () => {
+  it('skips all backup models on a failed location but keeps the same provider available elsewhere', () => {
+    const primary = {
+      harness: 'pi' as const, model: 'primary', agentDeviceId: 'offline', providerId: 'provider', effort: '' as const, fastMode: false,
+    };
+    const otherModel = { ...primary, model: 'backup', providerId: 'different-provider' };
+    const online = { ...primary, agentDeviceId: 'online' };
+    const chain = [primary, otherModel, online];
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined).route).toMatchObject(otherModel);
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined, undefined, 'offline').route)
+      .toMatchObject(online);
+  });
+
   it('keeps a legacy single-model Bot as a one-route chain', () => {
     expect(
       normalizeBotModelChain(undefined, {
@@ -30,8 +43,8 @@ describe('Bot model chain', () => {
     ]);
   });
 
-  it('preserves order, removes duplicate routes, and caps the chain at five', () => {
-    const routes = Array.from({ length: BOT_MODEL_CHAIN_MAX + 2 }, (_, index) => ({
+  it('keeps only the first route of an older multi-route chain', () => {
+    const routes = Array.from({ length: 7 }, (_, index) => ({
       harness: index % 2 === 0 ? 'pi' : 'codex',
       model: `model-${index}`,
       providerId: `provider-${index}`,
@@ -42,14 +55,8 @@ describe('Bot model chain', () => {
 
     const normalized = normalizeBotModelChain(routes);
 
-    expect(normalized).toHaveLength(BOT_MODEL_CHAIN_MAX);
-    expect(normalized.map((route) => route.model)).toEqual([
-      'model-0',
-      'model-1',
-      'model-2',
-      'model-3',
-      'model-4',
-    ]);
+    expect(BOT_MODEL_CHAIN_MAX).toBe(1);
+    expect(normalized.map((route) => route.model)).toEqual(['model-0']);
   });
 
   it('drops invalid entries without replacing a valid ordered chain from legacy fields', () => {
@@ -148,19 +155,17 @@ describe('Bot model chain', () => {
   });
 });
 
-// Regression: shared/local accounts used to collapse to the same candidate and lose their location.
 it('preserves locations through persistence and ordered fallback', () => {
   const local = { harness: 'codex' as const, model: 'same-model', providerId: 'openai', effort: 'medium', fastMode: false };
   const shared = { ...local, agentDeviceId: 'share:one' };
   const other = { ...local, agentDeviceId: 'device-two' };
-  const chain = normalizeBotModelChain(JSON.parse(JSON.stringify([shared, local, other, shared])));
-  expect(chain).toEqual([shared, local, other]);
+  for (const route of [shared, local, other]) expect(normalizeBotModelChain(JSON.parse(JSON.stringify([route])))).toEqual([route]);
+  const chain = [shared, local, other];
   expect(nextBotModelRoute(chain, shared)).toEqual(local);
   expect(nextBotModelRoute(chain, local)).toEqual(other);
   expect(nextBotModelRoute(chain, other)).toBeNull();
 });
 
-// Unit regression: chain-only coverage missed a stale top-level location after returning home.
 it('mirrors the primary location on save and clears it when only the fallback is remote', () => {
   const local = { harness: 'codex' as const, model: 'same-model', providerId: 'openai', effort: '', fastMode: false };
   const remote = { ...local, agentDeviceId: 'share:one' };
@@ -168,13 +173,30 @@ it('mirrors the primary location on save and clears it when only the fallback is
   expect(saved.agentDeviceId).toBe('share:one');
   const restored = normalizeBotProfileModelChain({ ...saved, modelChain: [local, remote] });
   expect(restored.agentDeviceId).toBeNull();
-  expect(normalizeBotModelChain(JSON.parse(JSON.stringify(restored)).modelChain)).toEqual([local, remote]);
+  expect(normalizeBotModelChain(JSON.parse(JSON.stringify(restored)).modelChain)).toEqual([local]);
 });
 
 it('round trips remote forms without exposing a same-named local source to older peers', () => {
   const route = { harness: 'codex' as const, model: 'same-model', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'share:one' };
   const wire = JSON.parse(serializeModelRoutes([route]));
   expect(wire[0].providerId).not.toBe('openai');
-  delete wire[0].agentDeviceId; // old editors keep providerId but strip unknown fields
+  delete wire[0].agentDeviceId;
   expect(normalizeBotModelChain(wire)).toEqual([route]);
+});
+
+it('round-trips host, remote and shared plugin models and rejects damaged sources', () => {
+  const plugin = { harness: 'acp' as const, model: 'sample-model', providerId: 'acp-plugin:sample:engine', effort: 'high', fastMode: false };
+  const remotePlugin = { ...plugin, agentDeviceId: 'other-device' };
+  const sharedPlugin = { ...plugin, agentDeviceId: 'share:friend' };
+  const fallback = { harness: 'pi' as const, model: 'other', providerId: 'source', effort: '', fastMode: false };
+  const wire = JSON.parse(serializeModelRoutes([plugin, remotePlugin, sharedPlugin, fallback]));
+  expect(wire[1].providerId).not.toBe(plugin.providerId);
+  expect(wire[2].providerId).not.toBe(plugin.providerId);
+  expect(wire.map((route: unknown) => normalizeBotModelChain([route])[0])).toEqual([plugin, remotePlugin, sharedPlugin, fallback]);
+  expect(nextBotModelRoute(wire, plugin)).toEqual(remotePlugin);
+  expect(nextBotModelRoute(wire, remotePlugin)).toEqual(sharedPlugin);
+  expect(nextBotModelRoute(wire, sharedPlugin)).toEqual(fallback);
+  expect(normalizeBotModelChain([
+    { ...plugin, harness: 'claude' }, { ...plugin, providerId: 'source' },
+  ])).toEqual([]);
 });

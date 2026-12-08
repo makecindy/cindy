@@ -59,8 +59,26 @@ function sameNameNamespaceHarness(rootInstalled = true) {
 }
 
 describe('PluginMarketLedger', () => {
-  // Unit/performance: one synchronous registry scan must not read three ledgers
-  // per installed plugin. The next scan must still observe a changed ledger.
+  it('shares source facts for one listing and detects ledger changes before publication', () => {
+    const { filePath, ledger } = sameNameNamespaceHarness();
+    const read = vi.spyOn(fs, 'readFileSync');
+    try {
+      const snapshot = ledger.createListingLookup();
+      const reads = read.mock.calls.length;
+      expect(snapshot.lookup({ ghostId: 'helper', namespace: null })).toMatchObject({ kind: 'found', record: { namespace: null } });
+      expect(snapshot.lookup({ ghostId: 'helper', namespace: 'acme' })).toMatchObject({ kind: 'found', record: { namespace: 'acme' } });
+      expect(snapshot.lookup({ ghostId: 'missing', namespace: null })).toEqual({ kind: 'absent' });
+      expect(snapshot.isDefaultInstallSuppressed('account', 'plugin')).toBe(false);
+      expect(read.mock.calls.length).toBe(reads);
+      expect(snapshot.isCurrent()).toBe(true);
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      raw.installations.helper.sha256 = 42;
+      fs.writeFileSync(filePath, JSON.stringify(raw));
+      expect(snapshot.isCurrent()).toBe(false);
+      expect(ledger.createListingLookup().lookup({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
+      expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
+    } finally { read.mockRestore(); }
+  });
   it('shares migration ledger reads within a scan without retaining stale authority', () => {
     const { filePath, ledger } = sameNameNamespaceHarness();
     const read = vi.spyOn(fs, 'readFileSync');
@@ -406,8 +424,6 @@ describe('PluginMarketLedger', () => {
     ).toBe(false);
   });
 
-  // An explicit market reinstall re-subscribes only the installing user to that one
-  // Plugin; other users' and other Plugins' uninstall opt-outs must survive the write.
   it('clears only the installing user opt-out for that Plugin on an explicit reinstall', () => {
     const { ledger } = harness();
     const other = record({ pluginId: `c${'c'.repeat(24)}`, ghostId: 'cindy-other' });
@@ -424,8 +440,6 @@ describe('PluginMarketLedger', () => {
     expect(ledger.isDefaultInstallSuppressed('user-a', other.pluginId)).toBe(true);
   });
 
-  // Historical installed + opt-out repair is a compare-and-write: an uninstall that
-  // lands after the reconciliation captured the record re-writes the opt-out and wins.
   it.each([
     ['still installed', false, true],
     ['uninstalled after capture', true, false],
@@ -598,11 +612,8 @@ describe('PluginMarketLedger', () => {
   it('recovers installations from .bak instead of reading a missing file as empty', () => {
     const h = harness();
     h.ledger.upsertInstallation(record({ ghostId: 'cindy-kept' }));
-    // 模拟 Windows 备份交换与回滚都失败:主文件缺失,.bak 是唯一有效快照。
     fs.renameSync(h.filePath, `${h.filePath}.bak`);
 
-    // 读取入口必须恢复 .bak;否则这里读成空账本,下面的写入会把唯一快照覆盖掉,
-    // 已安装插件的溯源记录永久丢失。
     expect(h.ledger.read().installations['cindy-kept']).toMatchObject({
       ghostId: 'cindy-kept',
       installed: true,
@@ -626,17 +637,114 @@ describe('PluginMarketLedger', () => {
       }),
     );
 
-    // 主账本文件不得出现旧版本不认识的 source:旧版 validRecord 是封闭枚举,
-    // 会把它们过滤并重写落盘,自定义安装的溯源随降级永久丢失。
     const main = JSON.parse(fs.readFileSync(h.filePath, 'utf8'));
     expect(Object.keys(main.installations)).toEqual(['cindy-server']);
     const custom = JSON.parse(fs.readFileSync(customPath, 'utf8'));
     expect(Object.keys(custom.installations)).toEqual(['cindy-custom']);
-    // 合并读仍是完整视图。
     expect(Object.keys(h.ledger.read().installations).sort()).toEqual([
       'cindy-custom',
       'cindy-server',
     ]);
+  });
+
+  describe('remote operation evidence on ledger rewrites (V2.10)', () => {
+    const operation = { operationId: 'op-0000000000000001', controller: 'AbCdEfGhIjKlMnOpQrStUv', keyId: 'AbCdEfGhIjKl',
+      rawManifestSha256: 'd'.repeat(64) };
+    const bound = (overrides: Partial<PluginMarketInstallationRecord> = {}) =>
+      record({ rawManifestSha256: 'd'.repeat(64), remoteOperationBinding: operation, ...overrides });
+
+    it('drops the evidence when an installation is marked removed, and keeps the source binding', () => {
+      const { ledger } = harness();
+      const sourceIdBinding = { sourceId: 'AbCdEfGhIjKlMnOpQrStUv', sourceKey: 'k', rawManifestSha256: 'd'.repeat(64), keyId: 'AbCdEfGhIjKl' };
+      ledger.upsertInstallation(bound({ ghostId: 'bound', pluginId: 'custom:team-lib/bound', source: 'local-market',
+        sourceKey: 'k', sourceIdBinding }));
+      ledger.markRemovedRecord(ledger.installationForGhost('bound')!, null);
+      const removed = ledger.installationForGhost('bound');
+      expect(removed).toMatchObject({ installed: false, sourceIdBinding });
+      expect(removed).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('does not bring the evidence back when a disconnected server route is reconnected', () => {
+      const { ledger } = harness();
+      ledger.upsertInstallation(bound());
+      const disconnected = { ...ledger.installationForGhost('cindy-test')!, installed: false };
+      ledger.upsertInstallation(disconnected);
+      expect(ledger.restoreDisconnectedInstallation(disconnected, 'user-a')).toBe(true);
+      const reconnected = ledger.installationForGhost('cindy-test');
+      expect(reconnected).toMatchObject({ installed: true, rawManifestSha256: 'd'.repeat(64) });
+      expect(reconnected).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('drops the evidence when a package of the same release is committed again', () => {
+      const { ledger } = harness();
+      const previous = bound({ manifestDigest: 'c'.repeat(64) });
+      ledger.upsertInstallation(previous);
+      expect(ledger.replaceManifestIdentityAfterPackageCommit(previous, 'c'.repeat(64), 'd'.repeat(64))).toBe(true);
+      expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('drops the evidence on a simulator migration', () => {
+      const { ledger } = harness();
+      const legacy = bound({ ghostId: 'baguette-simulator' });
+      ledger.upsertInstallation(legacy);
+      expect(ledger.migrateSimulatorInstallation(legacy, { ...legacy, ghostId: 'cindy-simulator', namespace: null }))
+        .toBe(true);
+      const migrated = ledger.installationForGhost('cindy-simulator');
+      expect(migrated).toMatchObject({ installed: true, ghostId: 'cindy-simulator' });
+      expect(migrated).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('attaches an operation\'s evidence only to the exact record its commit wrote', () => {
+      const { ledger } = harness();
+      const written = record({ rawManifestSha256: 'd'.repeat(64), updatedAt: '2026-11-26T07:00:00.000Z' });
+      ledger.upsertInstallation(written);
+      const evidence = { ...operation, approval: 'approved:00000000-0000-4000-8000-000000000001' };
+      expect(ledger.attachRemoteOperationBinding(written, evidence)).toBe(true);
+      expect(ledger.installationForGhost('cindy-test')?.remoteOperationBinding).toEqual(evidence);
+      expect(ledger.attachRemoteOperationBinding(written, { ...evidence, operationId: 'op-0000000000000009' })).toBe(false);
+      const rewritten = record({ rawManifestSha256: 'd'.repeat(64), updatedAt: '2026-11-26T07:00:01.000Z' });
+      ledger.upsertInstallation(rewritten);
+      expect(ledger.attachRemoteOperationBinding(written, evidence)).toBe(false);
+      expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
+      ledger.markRemovedRecord(rewritten, null);
+      expect(ledger.attachRemoteOperationBinding(rewritten, evidence)).toBe(false);
+    });
+
+    it('does not let a late attach defeat compare-and-write on a record captured just before it', () => {
+      const { ledger } = harness();
+      const written = record({ rawManifestSha256: 'd'.repeat(64) });
+      ledger.upsertInstallation(written);
+      const captured = ledger.installationForGhost('cindy-test')!;
+      expect(ledger.attachRemoteOperationBinding(written, { ...operation, approval: 'approved:00000000-0000-4000-8000-000000000001' }))
+        .toBe(true);
+      expect(ledger.markRemovedRecordIfUnchanged(captured, 'user-a')).toBe(true);
+      expect(ledger.installationForGhost('cindy-test')).toMatchObject({ installed: false });
+      expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('keeps the evidence when a failed replacement restores the exact previous record', () => {
+      const { ledger } = harness();
+      const previous = bound();
+      ledger.upsertInstallation(previous);
+      ledger.markRemovedRecord(ledger.installationForGhost('cindy-test')!, null);
+      ledger.restoreInstallation(previous);
+      expect(ledger.installationForGhost('cindy-test')).toEqual(previous);
+    });
+  });
+
+  it('keeps custom records carrying the optional source id binding, well-formed or not, across a rewrite', () => {
+    const h = harness();
+    const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
+    const binding = { sourceId: 'AbCdEfGhIjKlMnOpQrStUv', sourceKey: 'k', rawManifestSha256: 'c'.repeat(64), keyId: 'AbCdEfGhIjKl' };
+    h.ledger.upsertInstallation(record({ ghostId: 'bound', pluginId: 'custom:team-lib/bound', source: 'local-market',
+      sourceKey: 'k', rawManifestSha256: 'c'.repeat(64), sourceIdBinding: binding }));
+    h.ledger.upsertInstallation(record({ ghostId: 'broken', pluginId: 'custom:team-lib/broken', source: 'git-market',
+      sourceKey: 'k2', sourceIdBinding: 42 as unknown as typeof binding }));
+    h.ledger.upsertInstallation(record({ ghostId: 'cindy-server', source: 'market' }));
+    const reread = new PluginMarketLedger(h.filePath);
+    expect(reread.installationForGhost('bound')).toMatchObject({ installed: true, sourceIdBinding: binding });
+    expect(reread.installationForGhost('broken')).toMatchObject({ installed: true, sourceIdBinding: 42 });
+    expect(Object.keys(JSON.parse(fs.readFileSync(customPath, 'utf8')).installations).sort()).toEqual(['bound', 'broken']);
   });
 
   it('survives an old-version rewrite that drops unknown sources from the main ledger', () => {
@@ -651,8 +759,6 @@ describe('PluginMarketLedger', () => {
       }),
     );
 
-    // 模拟降级后的旧版本写入:旧版 read() 只保留 market/legacy-adopted,
-    // 任意一次写入都会把过滤后的主账本整份重写。
     const main = JSON.parse(fs.readFileSync(h.filePath, 'utf8'));
     main.installations = Object.fromEntries(
       Object.entries(main.installations).filter(([, value]) =>
@@ -661,7 +767,6 @@ describe('PluginMarketLedger', () => {
     );
     fs.writeFileSync(h.filePath, JSON.stringify(main));
 
-    // 再升级:自定义溯源在独立文件里,原样还在,不会被投影成本地冲突项。
     expect(h.ledger.read().installations['cindy-custom']).toMatchObject({
       source: 'local-market',
       sourceKey: 'local:/tmp/team-lib',
@@ -672,9 +777,6 @@ describe('PluginMarketLedger', () => {
   it('does not let a stale custom record shadow a newer server record for the same ghostId', () => {
     const h = harness();
     const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
-    // 降级窗口:新版装过自定义 X(记录在 custom 账本)→ 降级后旧版卸载它并从
-    // 服务端装了同 ghostId(只写主账本)→ 升级回来。custom 账本里的陈旧记录若
-    // 无条件覆盖,服务端安装会被错误归属给自定义来源,并允许该来源提供更新。
     fs.mkdirSync(path.dirname(h.filePath), { recursive: true });
     fs.writeFileSync(
       customPath,
@@ -708,7 +810,6 @@ describe('PluginMarketLedger', () => {
 
     expect(h.ledger.read().installations['cindy-x']).toMatchObject({ source: 'market' });
 
-    // 反向仍成立:custom 记录更新(正常使用中主账本残留陈旧 server 记录)时 custom 胜。
     fs.writeFileSync(
       h.filePath,
       JSON.stringify({
@@ -730,7 +831,6 @@ describe('PluginMarketLedger', () => {
   it('migrates stray custom records out of the main ledger on the next write', () => {
     const h = harness();
     const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
-    // 早期开发版把自定义记录直接写进了主账本。
     fs.mkdirSync(path.dirname(h.filePath), { recursive: true });
     fs.writeFileSync(
       h.filePath,
@@ -747,7 +847,6 @@ describe('PluginMarketLedger', () => {
       }),
     );
 
-    // 读取兼容合并;任意一次写入即按 source 归位。
     expect(h.ledger.read().installations['cindy-custom']).toBeDefined();
     h.ledger.upsertInstallation(record({ ghostId: 'cindy-server', source: 'market' }));
 
@@ -914,4 +1013,79 @@ it('keeps a pending local uninstall valid after reporting-root backfill without 
   expect(ledger.markRemovedRecordIfUnchanged({ ...captured, serverRoot: 'https://other' }, 'user-1')).toBe(false);
   expect(ledger.markRemovedRecordIfUnchanged(captured, 'user-1')).toBe(true);
   expect(ledger.installationForPlugin(captured)).toMatchObject({ installed: false, serverRoot: 'https://original' });
+});
+
+it('reuses content-verified parsed ledger files without skipping disk reads and invalidates on same-length tamper, corruption, or deletion', () => {
+  const { ledger, filePath } = harness();
+  ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
+
+  const first = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+  expect(first.kind).toBe('found');
+  if (first.kind !== 'found') throw new Error('expected found');
+  expect(Object.isFrozen(first.record)).toBe(true);
+
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  const readSpy = vi.spyOn(fs, 'readFileSync');
+  try {
+    for (let index = 0; index < 5; index += 1) {
+      const hit = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+      expect(hit.kind).toBe('found');
+      if (hit.kind === 'found') expect(hit.record.releaseId).toBe('rel-1000');
+    }
+    expect(readSpy).toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    expect(ledger.backfillServerRoot(first.record, 'https://market.example')).toBe(true);
+    const afterBackfill = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+    expect(afterBackfill.kind).toBe('found');
+    if (afterBackfill.kind !== 'found') throw new Error('expected found after backfill');
+    expect(afterBackfill.record.serverRoot).toBe('https://market.example');
+    expect(ledger.markRemovedRecordIfUnchanged(afterBackfill.record, 'user-1')).toBe(true);
+    ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
+    parseSpy.mockClear();
+
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const tampered = raw.replace('rel-1000', 'rel-2000');
+    expect(tampered.length).toBe(raw.length);
+    fs.writeFileSync(filePath, tampered, 'utf8');
+
+    const afterTamper = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+    expect(afterTamper.kind).toBe('found');
+    if (afterTamper.kind === 'found') expect(afterTamper.record.releaseId).toBe('rel-2000');
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    fs.writeFileSync(filePath, '{corrupt', 'utf8');
+    expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
+
+    fs.rmSync(filePath, { force: true });
+    expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'absent' });
+  } finally {
+    parseSpy.mockRestore();
+    readSpy.mockRestore();
+  }
+});
+
+it('persists default-install changes without changing release identity and snapshots account opt-outs', () => {
+  const { ledger, filePath } = harness();
+  const old = record({ namespace: null });
+  ledger.upsertInstallation(old);
+  expect(ledger.installationForGhost(old.ghostId)).toEqual(old);
+  expect(ledger.updateDefaultInstall(old, true)).toBe(true);
+  expect(ledger.updateDefaultInstall(old, false)).toBe(false);
+  const current = { ...old, defaultInstall: true };
+  expect(ledger.installationForGhost(old.ghostId)).toEqual(current);
+  expect(ledger.updateDefaultInstall(current, false)).toBe(true);
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  raw.defaultInstallOptOuts = { account: [old.pluginId] };
+  fs.writeFileSync(filePath, JSON.stringify(raw));
+  const snapshot = ledger.createListingLookup();
+  expect(snapshot.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
+  expect(snapshot.isDefaultInstallSuppressed('other', old.pluginId)).toBe(false);
+  raw.defaultInstallOptOuts = {};
+  fs.writeFileSync(filePath, JSON.stringify(raw));
+  expect(snapshot.isCurrent()).toBe(false);
+  expect(snapshot.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
+  expect(ledger.markRemovedRecordIfUnchanged(current, 'account')).toBe(true);
+  expect(ledger.installationForPlugin(old)).toMatchObject({ installed: false, defaultInstall: false });
+  expect(ledger.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
 });

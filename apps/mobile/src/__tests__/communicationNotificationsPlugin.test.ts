@@ -11,7 +11,6 @@ const plugin = require('../../plugins/with-communication-notifications');
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
-// A minimal real node-xcode project, not mocks of the mutation API.
 function project() {
   const result = xcode.project('unused.pbxproj');
   result.hash = { project: { rootObject: 'ROOT', objects: {
@@ -26,7 +25,7 @@ function project() {
 }
 
 describe('communication notification extension', () => {
-  it.each(['com.xd.cindy', 'com.xd.cindycn', 'org.example.selfhost'])('embeds one extension with the actual %s identity', (bundleIdentifier) => {
+  it.each(['com.xd.cindy', 'com.xd.cindycn', 'org.example.selfhost'])('embeds one extension with the actual %s identity', async (bundleIdentifier) => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-notification-plugin-'));
     roots.push(root);
     const pbx = project();
@@ -49,11 +48,46 @@ describe('communication notification extension', () => {
     }
     const info = plist.parse(readFileSync(path.join(root, 'CindyNotificationService/Info.plist'), 'utf8'));
     expect(info.NSExtension.NSExtensionPointIdentifier).toBe('com.apple.usernotifications.service');
+    expect(pbx.hasFile('CindyNotificationService/NotificationRetirement.swift')).toBeTruthy();
+    expect(readFileSync(path.join(root, 'CindyNotificationService/NotificationRetirement.swift'), 'utf8')).toContain('enum NotificationRetirement');
     expect(readFileSync(path.join(root, 'CindyNotificationService/teammate-cindy.png')).length).toBeGreaterThan(0);
+    const extensionEntitlements = plist.parse(readFileSync(path.join(root, 'CindyNotificationService/CindyNotificationService.entitlements'), 'utf8'));
+    expect(extensionEntitlements).not.toHaveProperty('com.apple.developer.usernotifications.communication');
     const configured = plugin(config);
+    const mainInfo = await configured.mods.ios.infoPlist({ ...configured, modResults: {}, modRequest: { introspect: true } });
+    expect(mainInfo.modResults.UIBackgroundModes).toContain('remote-notification');
+    const mainEntitlements = await configured.mods.ios.entitlements({ ...configured, modResults: {}, modRequest: { introspect: true } });
+    expect(mainEntitlements.modResults['com.apple.developer.usernotifications.communication']).toBe(true);
     expect(configured.extra.eas.build.experimental.ios.appExtensions).toEqual([{
       targetName: 'CindyNotificationService', bundleIdentifier: `${bundleIdentifier}.CindyNotificationService`,
-      entitlements: { 'com.apple.developer.usernotifications.communication': true },
+      entitlements: { 'keychain-access-groups': [`$(AppIdentifierPrefix)${bundleIdentifier}.agent-net-notifications`] },
     }]);
+  });
+});
+
+describe('notification content extension', () => {
+  it('embeds one extension bound to the question card category and links its UI framework', async () => {
+    const content = require('../../plugins/with-notification-content');
+    const { QUESTION_CARD_CATEGORY } = await import('@/notifications/notificationActionIds');
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-notification-content-'));
+    roots.push(root);
+    const pbx = project();
+    const config = { name: 'Cindy', slug: 'cindy', version: '2.3.4', ios: { bundleIdentifier: 'com.xd.cindycn', buildNumber: '123' } };
+    content.configureProject(pbx, config, root);
+    content.configureProject(pbx, config, root);
+    const targets = Object.values(pbx.pbxNativeTargetSection()).filter((item: any) => item?.isa === 'PBXNativeTarget') as any[];
+    expect(targets).toHaveLength(2);
+    const extension = targets.find(item => item.name === '"CindyNotificationContent"');
+    for (const entry of pbx.pbxXCConfigurationList()[extension.buildConfigurationList].buildConfigurations) {
+      const settings = pbx.pbxXCBuildConfigurationSection()[entry.value].buildSettings;
+      expect(settings.PRODUCT_BUNDLE_IDENTIFIER).toBe('"com.xd.cindycn.CindyNotificationContent"');
+      expect(settings.OTHER_LDFLAGS).toContain('-framework UserNotificationsUI');
+    }
+    const info = plist.parse(readFileSync(path.join(root, 'CindyNotificationContent/Info.plist'), 'utf8'));
+    expect(info.NSExtension.NSExtensionPointIdentifier).toBe('com.apple.usernotifications.content-extension');
+    expect(info.NSExtension.NSExtensionAttributes.UNNotificationExtensionCategory).toEqual([QUESTION_CARD_CATEGORY]);
+    expect(content(config).extra.eas.build.experimental.ios.appExtensions).toEqual([
+      { targetName: 'CindyNotificationContent', bundleIdentifier: 'com.xd.cindycn.CindyNotificationContent' },
+    ]);
   });
 });

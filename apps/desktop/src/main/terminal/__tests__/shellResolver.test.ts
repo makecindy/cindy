@@ -1,35 +1,30 @@
-/**
- * shellResolver 单测 —— mock process.platform / env / fs.existsSync 覆盖：
- *   1. macOS：$SHELL 有效 / $SHELL 缺失走 /bin/zsh / 全部缺只剩 /bin/sh
- *   2. Linux：$SHELL = /bin/bash 命中
- *   3. Windows：pwsh > powershell > COMSPEC > cmd.exe 优先级
- *   4. resolveShellById：当前平台不可用回 null（卸了 pwsh、Windows 上选 zsh 等）
- *   5. resolveShellForCreate：pref 不可用回退 auto
- *   6. probeAvailableShells：进程级 memo 命中
- *   7. Git Bash：从 Program Files\Git\bin\bash.exe 探测
- *
- * 没有用真 fs / 真 PATH，全部依赖 vi.mock，避免开发机本地装了什么 shell 干扰结果。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
 
-// Mock fs 必须在 shellResolver 被加载之前；用 vi.hoisted 拿一个共享的 fixture handle。
 const fixture = vi.hoisted(() => ({
   existing: new Set<string>(),
   files: new Set<string>(),
+  statErrors: new Map<string, string>(),
+  links: new Map<string, string>(),
 }));
 
 vi.mock('node:fs', () => {
   return {
     existsSync: (p: string) => fixture.existing.has(p),
     statSync: (p: string) => {
+      const code = fixture.statErrors.get(p);
+      if (code) throw Object.assign(new Error(code), { code });
       if (fixture.files.has(p)) return { isFile: () => true } as { isFile: () => boolean };
       return { isFile: () => false } as { isFile: () => boolean };
+    },
+    readlinkSync: (p: string) => {
+      const target = fixture.links.get(p);
+      if (!target) throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
+      return target;
     },
   };
 });
 
-// 导入必须在 vi.mock 之后。
 import {
   __resetShellProbeCacheForTesting,
   probeAvailableShells,
@@ -57,7 +52,6 @@ const ORIGINAL_ENV = { ...process.env };
 
 beforeEach(() => {
   __resetShellProbeCacheForTesting();
-  // 清干净，每个 case 自己组装需要的 env
   for (const k of Object.keys(process.env)) delete process.env[k];
 });
 
@@ -66,6 +60,8 @@ afterEach(() => {
   for (const k of Object.keys(process.env)) delete process.env[k];
   Object.assign(process.env, ORIGINAL_ENV);
   setExistingFiles([]);
+  fixture.statErrors.clear();
+  fixture.links.clear();
 });
 
 describe('resolveAutoDetectShell — macOS', () => {
@@ -88,8 +84,8 @@ describe('resolveAutoDetectShell — macOS', () => {
   });
 
   it('$SHELL 指向不存在的二进制 → fallback 链', () => {
-    process.env.SHELL = '/opt/homebrew/bin/zsh'; // 用户改过但二进制被删了
-    setExistingFiles(['/bin/bash', '/bin/sh']); // 只剩 bash 和 sh
+    process.env.SHELL = '/opt/homebrew/bin/zsh';
+    setExistingFiles(['/bin/bash', '/bin/sh']);
     expect(resolveAutoDetectShell()).toMatchObject({ id: 'bash', command: '/bin/bash' });
   });
 
@@ -147,7 +143,7 @@ describe('resolveAutoDetectShell — Windows', () => {
     process.env.PATH = 'C:\\Windows';
     process.env.PATHEXT = '.EXE';
     process.env.COMSPEC = 'C:\\Windows\\System32\\cmd.exe';
-    setExistingFiles([]); // 啥都不在
+    setExistingFiles([]);
     expect(resolveAutoDetectShell()).toMatchObject({
       id: 'cmd',
       command: 'C:\\Windows\\System32\\cmd.exe',
@@ -158,6 +154,147 @@ describe('resolveAutoDetectShell — Windows', () => {
     process.env.PATH = '';
     setExistingFiles([]);
     expect(resolveAutoDetectShell()).toMatchObject({ id: 'cmd', command: 'cmd.exe' });
+  });
+});
+
+describe('Windows Store PowerShell execution aliases', () => {
+  const localAppData = path.win32.join('C:\\Users', 'test', 'AppData', 'Local');
+  const windowsApps = path.win32.join(localAppData, 'Microsoft', 'WindowsApps');
+  const target = path.win32.join(
+    'C:\\Program Files',
+    'WindowsApps',
+    'Microsoft.PowerShell_7.6.7.0_x64__8wekyb3d8bbwe',
+    'pwsh.exe',
+  );
+  const msi = path.win32.join('C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
+
+  beforeEach(() => {
+    setPlatform('win32');
+    process.env.LOCALAPPDATA = localAppData;
+    process.env.PATH = windowsApps;
+    process.env.COMSPEC = path.win32.join('C:\\Windows', 'System32', 'cmd.exe');
+  });
+
+  it.each([
+    { directory: windowsApps, code: 'UNKNOWN', exists: false },
+    { directory: windowsApps, code: 'EACCES', exists: false },
+    {
+      directory: path.win32.join(windowsApps, 'Microsoft.PowerShell_8wekyb3d8bbwe'),
+      code: 'EPERM',
+      exists: true,
+    },
+  ])(
+    'lists a valid alias for explicit selection when stat fails with $code (exists=$exists)',
+    ({ directory, code, exists }) => {
+      const alias = path.win32.join(directory, 'pwsh.exe');
+      process.env.PATH = directory;
+      setExistingFiles([target]);
+      if (exists) fixture.existing.add(alias);
+      fixture.statErrors.set(alias, code);
+      fixture.links.set(alias, target);
+
+      expect(probeAvailableShells()).toContainEqual({
+        id: 'pwsh',
+        command: alias,
+        displayName: 'PowerShell',
+        isAutoDetectTarget: false,
+      });
+      expect(resolveShellById('pwsh')).toMatchObject({ id: 'pwsh', command: alias });
+      expect(resolveShellForCreate('pwsh')).toMatchObject({ id: 'pwsh', command: alias });
+      expect(resolveShellForCreate('auto')).toMatchObject({
+        id: 'cmd',
+        command: process.env.COMSPEC,
+      });
+    },
+  );
+
+  it('offers the verified user alias when the GUI process lacks WindowsApps in PATH', () => {
+    process.env.PATH = '';
+    const alias = path.win32.join(windowsApps, 'pwsh.exe');
+    setExistingFiles([target]);
+    fixture.links.set(alias, target);
+    expect(probeAvailableShells()).toContainEqual(expect.objectContaining({
+      id: 'pwsh', command: alias, isAutoDetectTarget: false,
+    }));
+    expect(resolveShellForCreate('pwsh').command).toBe(alias);
+    expect(resolveShellForCreate(null).id).toBe('cmd');
+  });
+
+  it('keeps Windows PowerShell as the auto target when Store PowerShell is available', () => {
+    const alias = path.win32.join(windowsApps, 'pwsh.exe');
+    const powershell = path.win32.join(
+      'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe',
+    );
+    process.env.PATH = `${windowsApps};${path.win32.dirname(powershell)}`;
+    setExistingFiles([target, powershell]);
+    fixture.statErrors.set(alias, 'EACCES');
+    fixture.links.set(alias, target);
+
+    expect(probeAvailableShells().find((shell) => shell.isAutoDetectTarget)?.id).toBe('powershell');
+    expect(resolveShellForCreate('pwsh').command).toBe(alias);
+    expect(resolveShellForCreate('auto')).toMatchObject({ id: 'powershell', command: powershell });
+  });
+
+  it.each([
+    'missing alias',
+    'missing target',
+    'directory target',
+    'denied target',
+    'ordinary denied file',
+    'outside WindowsApps',
+  ])('rejects %s and keeps the terminal fallback', (scenario) => {
+    const directory = scenario === 'outside WindowsApps' ? localAppData : windowsApps;
+    const alias = path.win32.join(directory, 'pwsh.exe');
+    process.env.PATH = directory;
+    setExistingFiles([target]);
+    fixture.statErrors.set(alias, scenario === 'missing alias' ? 'ENOENT' : 'EACCES');
+    if (scenario !== 'missing alias' && scenario !== 'ordinary denied file')
+      fixture.links.set(alias, target);
+    if (scenario === 'missing target') {
+      fixture.files.delete(target);
+      fixture.statErrors.set(target, 'ENOENT');
+    }
+    if (scenario === 'directory target') fixture.files.delete(target);
+    if (scenario === 'denied target') fixture.statErrors.set(target, 'EACCES');
+
+    expect(probeAvailableShells().map((shell) => shell.id)).toEqual(['cmd']);
+    expect(resolveShellById('pwsh')).toBeNull();
+    expect(resolveShellForCreate('pwsh')).toMatchObject({
+      id: 'cmd',
+      command: process.env.COMSPEC,
+    });
+  });
+
+  it('prefers an ordinary MSI executable over an alias regardless of PATH order', () => {
+    const alias = path.win32.join(windowsApps, 'pwsh.exe');
+    setExistingFiles([msi, target]);
+    fixture.statErrors.set(alias, 'EACCES');
+    fixture.links.set(alias, target);
+    process.env.PATH = `${path.win32.dirname(msi)};${windowsApps}`;
+    expect(resolveShellForCreate('pwsh').command).toBe(msi);
+
+    process.env.PATH = `${windowsApps};${path.win32.dirname(msi)}`;
+    expect(resolveShellForCreate('pwsh').command).toBe(msi);
+    expect(probeAvailableShells().find((shell) => shell.id === 'pwsh')?.command).toBe(msi);
+    expect(resolveShellForCreate('auto').command).toBe(msi);
+    fixture.statErrors.set(target, 'ENOENT');
+    expect(resolveShellForCreate('pwsh').command).toBe(msi);
+  });
+
+  it('uses the first valid alias in PATH when no ordinary executable is available', () => {
+    const alias = path.win32.join(windowsApps, 'pwsh.exe');
+    const packageDir = path.win32.join(windowsApps, 'Microsoft.PowerShell_8wekyb3d8bbwe');
+    const packageAlias = path.win32.join(packageDir, 'pwsh.exe');
+    process.env.PATH = `${windowsApps};${packageDir}`;
+    setExistingFiles([target]);
+    fixture.statErrors.set(alias, 'EACCES');
+    fixture.statErrors.set(packageAlias, 'EACCES');
+    fixture.links.set(alias, target);
+    fixture.links.set(packageAlias, target);
+
+    expect(resolveShellForCreate('pwsh').command).toBe(alias);
+    fixture.links.delete(alias);
+    expect(resolveShellForCreate('pwsh').command).toBe(packageAlias);
   });
 });
 
@@ -214,8 +351,7 @@ describe('resolveShellForCreate', () => {
   it('pref 是具体 id 但当前机器没装 → 回退 auto-detect', () => {
     setPlatform('darwin');
     process.env.SHELL = '/bin/zsh';
-    setExistingFiles(['/bin/zsh']); // 没 fish
-    // 用户偏好 fish，但卸了 —— 不应该让终端开不起来
+    setExistingFiles(['/bin/zsh']);
     expect(resolveShellForCreate('fish')).toMatchObject({ id: 'zsh' });
   });
 
@@ -231,7 +367,7 @@ describe('probeAvailableShells', () => {
   it('macOS：列出装了的 shell + 标注 auto target', () => {
     setPlatform('darwin');
     process.env.SHELL = '/bin/zsh';
-    setExistingFiles(['/bin/zsh', '/bin/bash', '/bin/sh']); // 没 fish
+    setExistingFiles(['/bin/zsh', '/bin/bash', '/bin/sh']);
     const list = probeAvailableShells();
     expect(list.map((s) => s.id)).toEqual(['zsh', 'bash', 'sh']);
     expect(list.find((s) => s.id === 'zsh')?.isAutoDetectTarget).toBe(true);
@@ -243,9 +379,9 @@ describe('probeAvailableShells', () => {
     process.env.SHELL = '/bin/zsh';
     setExistingFiles(['/bin/zsh']);
     const first = probeAvailableShells();
-    setExistingFiles(['/bin/zsh', '/bin/bash']); // 模拟用户后装了 bash
+    setExistingFiles(['/bin/zsh', '/bin/bash']);
     const second = probeAvailableShells();
-    expect(second).toBe(first); // 同引用
+    expect(second).toBe(first);
   });
 
   it('__resetShellProbeCacheForTesting 后重新探测', () => {
@@ -266,9 +402,8 @@ describe('probeAvailableShells', () => {
     process.env.COMSPEC = 'C:\\Windows\\System32\\cmd.exe';
     process.env.ProgramFiles = 'C:\\Program Files';
     setExistingFiles([
-      'C:\\Windows\\System32\\powershell.exe', // 有
-      'C:\\Program Files\\Git\\bin\\bash.exe', // 有
-      // 没 pwsh，没 wsl
+      'C:\\Windows\\System32\\powershell.exe',
+      'C:\\Program Files\\Git\\bin\\bash.exe',
     ]);
     const list = probeAvailableShells();
     expect(list.map((s) => s.id).sort()).toEqual(['cmd', 'gitbash', 'powershell'].sort());

@@ -1,5 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 
+import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
+import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
@@ -14,30 +16,24 @@ import {
   getEffectiveBotModelChain,
   retryBotInvitation,
   runBotLifecycleAction,
-  setBotSchedulerBotId,
-  resetBotAutonomySettings,
   subscribeBotGlobalModel,
   updateBotProfile,
-  useBotAutonomySettings,
   useBotProfiles,
 } from './botStore';
 import { botImConnectionApi } from './botImConnectionClient';
 import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 
 const api = () => window.electronAPI.localDb.bots;
-// `projects` lists folders on this computer: a remote teammate's target never offers it.
-const ALL_PAGES = ['profile', 'personality', 'memory', 'projects', 'model', 'voice', 'capabilities', 'channels', 'routines', 'history', 'advanced'] as const;
+const ALL_PAGES = ['profile', 'personality', 'wallpaper', 'memory', 'projects', 'automations', 'model', 'voice', 'capabilities', 'channels', 'history', 'advanced'] as const;
 
-/** Runtime / MCP facts that change which references a teammate can use. */
 const CATALOG_PATCH_KEYS = [
   'agentKind', 'model', 'providerId', 'effort', 'fastMode', 'runtimeGeneration',
   'runtimeEffective', 'runtimePending', 'workingDir', 'remoteHostId',
 ];
 
-/** The catalog the capability page lists, read from this computer's runtime. */
 async function loadCatalog(
   bot: { id: string; canonicalSessionId?: string },
-  modelChain: unknown,
+  modelChain: BotModelRoute[],
   isCurrent: () => boolean,
 ): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
   if (!bot.canonicalSessionId) throw new Error('Missing canonical task');
@@ -48,36 +44,45 @@ async function loadCatalog(
     agentKind:
       session.runtimePending?.profile.agentKind ??
       session.runtimeEffective?.agentKind ??
-      (session.agentKind === 'codex' || session.agentKind === 'pi' ? session.agentKind : 'claude-code'),
+      dbToMakerEngineKind(session.agentKind),
     botSessionId: bot.canonicalSessionId,
-    modelChain: modelChain as never,
+    modelChain,
   });
   if (!isCurrent()) return {};
   const agentKind = mcpResult.agentKind;
   if (!agentKind) throw new Error('Missing next-turn route');
+  const skillParams = {
+    forceReload: true,
+    workingDir: session.workingDir ?? undefined,
+    remoteHostId: session.remoteHostId ?? undefined,
+  };
+  const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
   const results = await Promise.allSettled([
     api().listSkills(bot.id),
-    maker.listAgentSkills(agentKind, {
-      forceReload: true,
-      workingDir: session.workingDir ?? undefined,
-      remoteHostId: session.remoteHostId ?? undefined,
-    }),
     maker.plugins.list(session.workingDir ?? undefined, true, {
       botId: bot.id,
       agentKind,
       remoteHostId: session.remoteHostId,
     }),
-  ]);
-  const [personalResult, skillResult, toolsetResult] = results;
+    ...skillEngines.map((kind) => maker.listAgentSkills(kind, skillParams)),
+  ] as const);
+  const [personalResult, toolsetResult, ...skillResults] = results;
   const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
-  if (skillResult.status === 'fulfilled' && skillResult.value.success) {
-    // Match resolveBotSkillReferences: the last entry for a name wins.
-    // Map retains first-seen display order without changing discovery data.
-    const skillsByName = new Map((skillResult.value.skills ?? []).map((item) => [item.name, item]));
+  const catalogs = skillResults.flatMap((result) =>
+    result.status === 'fulfilled' && result.value.success ? [result.value.skills ?? []] : []);
+  if (catalogs.length) {
+    const discovered = catalogs.flat();
+    const skillsByName = new Map<string, (typeof discovered)[number]>();
+    for (const item of discovered) {
+      const kept = skillsByName.get(item.name);
+      if (kept?.cindyOfficial && kept.enabled !== false && kept.runtimeStatus !== 'failed' && !item.cindyOfficial) continue;
+      skillsByName.set(item.name, item);
+    }
     next.skill = [...skillsByName.values()].map((item) => ({
       id: item.name,
       name: item.name,
       description: item.description,
+      cindyOfficial: item.cindyOfficial,
       available: item.enabled !== false && item.runtimeStatus !== 'failed',
     }));
   }
@@ -95,13 +100,11 @@ async function loadCatalog(
 }
 
 function useDefaultModelChain() {
-  // Followed defaults change with providers / available harnesses, not with the profile.
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
   return getEffectiveBotModelChain();
 }
 
 function useHiddenVendors(): MakerVendor[] {
-  // Live provider defaults are display state; load them so the chain editor reflects them.
   useProviders();
   const { availableVendors, loaded } = useAvailableAgents();
   return useMemo<MakerVendor[]>(() => {
@@ -110,12 +113,11 @@ function useHiddenVendors(): MakerVendor[] {
   }, [loaded, availableVendors]);
 }
 
-/** This computer: the settings pages as they always were, behind the target interface. */
 export const localBotSettingsTarget: BotSettingsTarget = {
   kind: 'local',
   online: true,
   pages: new Set<string>(ALL_PAGES),
-  // Store functions are read on use, so a module that never opens these pages never needs them.
+  projectRepository: (botId, retry) => api().projectRepository(botId, retry),
   profile: {
     update: (...args) => updateBotProfile(...args),
     chooseAvatar: (...args) => chooseBotAvatar(...args),
@@ -176,20 +178,5 @@ export const localBotSettingsTarget: BotSettingsTarget = {
     get previewApi() {
       return window.electronAPI.voiceConversation;
     },
-  },
-  routines: {
-    list: (...args) => window.electronAPI.routines.list(...args),
-    save: (...args) => window.electronAPI.routines.save(...args),
-    remove: (...args) => window.electronAPI.routines.remove(...args),
-    runNow: (...args) => window.electronAPI.routines.runNow(...args),
-    history: (...args) => window.electronAPI.routines.history(...args),
-    sources: () => window.electronAPI.routines.sources(),
-    deliveryTargets: (botId) => window.electronAPI.routines.deliveryTargets?.(botId) ?? Promise.resolve([]),
-    onChanged: (listener) => window.electronAPI.routines.onChanged(listener),
-  },
-  autonomy: {
-    useSettings: () => useBotAutonomySettings(),
-    setSchedulerBotId: (botId) => setBotSchedulerBotId(botId),
-    reset: () => resetBotAutonomySettings(),
   },
 };

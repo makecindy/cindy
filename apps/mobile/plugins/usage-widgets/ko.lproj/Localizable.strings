@@ -7,3 +7,37 @@
 "Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order." = "이 위젯에 표시할 컴퓨터, 앞에 둘 계정, 숨길 계정을 선택해요. 나머지 계정(나중에 추가한 계정 포함)은 그 컴퓨터의 순서대로 뒤에 표시돼요.";
 "Accounts first" = "앞에 둘 계정";
 "Hidden accounts" = "숨긴 계정";
+"Accounts" = "계정";
+"Choose which accounts come first and which to hide. Other accounts, including ones added later, follow in the menu bar's order." = "앞에 둘 계정과 숨길 계정을 선택하세요. 나머지 계정(나중에 추가한 계정 포함)은 메뉴 막대의 순서대로 이어집니다.";
+
+"activity.toReview" = "확인 필요";
+"activity.inProgress" = "진행 중";
+"activity.pendingCount %lld" = "사용자 처리 대기 %lld";
+"activity.unreadCount %lld" = "읽지 않은 결과 %lld";
+
+// iOS 18+ Controls (Action Button, Control Center, Lock Screen)
+"Buddy" = "동반자";
+"Default Buddy" = "기본 동반자";
+"Cindy or your preferred Buddy" = "Cindy 또는 선호하는 동반자";
+"Destination" = "이동 위치";
+"Pending Tasks" = "대기 중인 작업";
+"New Task" = "새 작업";
+"Remote Desktop" = "원격 데스크톱";
+"Usage & Quota" = "사용량 및 할당량";
+"Automations" = "자동화";
+"Home" = "홈";
+"Launch Cindy Control" = "Cindy 제어 실행";
+"Action" = "동작";
+"Computer ID" = "컴퓨터 ID";
+"Buddy ID" = "동반자 ID";
+"Voice New Task" = "음성으로 새 작업";
+"Choose which computer starts the voice task." = "음성 작업을 시작할 컴퓨터를 선택합니다.";
+"Open Cindy and start voice input immediately." = "Cindy를 열고 바로 음성 입력을 시작합니다.";
+"Voice Call" = "음성 통화";
+"Choose which Buddy to call." = "통화할 동반자를 선택합니다.";
+"Start a real-time voice call with Cindy or a chosen Buddy." = "Cindy 또는 선택한 동반자와 실시간 음성 통화를 시작합니다.";
+"Choose which computer receives the new task." = "새 작업을 보낼 컴퓨터를 선택합니다.";
+"Jump straight to creating a new Cindy task." = "Cindy 새 작업 작성 화면으로 바로 이동합니다.";
+"Open Cindy" = "Cindy 열기";
+"Choose which Cindy screen to open." = "열 Cindy 화면을 선택합니다.";
+"Jump to Pending Tasks, Remote Desktop, Usage, or Automations." = "대기 중인 작업, 원격 데스크톱, 사용량 또는 자동화로 바로 이동합니다.";

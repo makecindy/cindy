@@ -3,17 +3,11 @@ import { ActivityIndicator, Pressable, StyleSheet, View, type StyleProp, type Vi
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** Visible height of card buttons; hitSlop brings the touch target to 44 (K5). */
 const HEIGHT = 38;
 const HIT_SLOP = { top: 3, bottom: 3 } as const;
-// A width, not a percentage flexBasis: Fabric does not re-lay out a basis that changes from 0 to '100%'.
 const STACKED = { flexBasis: 'auto', width: '100%' } as const;
 const StackContext = createContext<{ stacked: boolean; onWrap(): void } | null>(null);
 
-/**
- * Companion card button (K5): 38pt pill, 15/20 medium label centered. Primary is the inverse CTA fill;
- * secondary is a quiet chip fill without a border. Rows of these share the width equally.
- */
 export function CompanionCardButton({ label, onPress, primary = false, busy = false, disabled = false, accessibilityLabel, testID, style }: {
   label: string;
   onPress(): void;
@@ -39,22 +33,20 @@ export function CompanionCardButton({ label, onPress, primary = false, busy = fa
   </Pressable>;
 }
 
-/**
- * Equal-width row of card buttons, secondary first and primary last. If any label would wrap at that
- * width (long English / Japanese copy on a narrow card), the whole group switches once to one
- * full-width button per row, like the teammate permission card.
- */
-export function CompanionCardActions({ children }: { children: ReactNode }) {
+export function CompanionCardActions({ children, style, onStacked }: {
+  children: ReactNode; style?: StyleProp<ViewStyle>; onStacked?(): void;
+}) {
   const styles = useThemedStyles(makeStyles);
   const [stacked, setStacked] = useState(false);
-  const stack = useMemo(() => ({ stacked, onWrap: () => setStacked(true) }), [stacked]);
+  const stack = useMemo(() => ({ stacked, onWrap: () => { setStacked(true); onStacked?.(); } }), [stacked, onStacked]);
   return <StackContext.Provider value={stack}>
-    <View style={styles.actions} testID={stacked ? 'companion.cardActions.stacked' : undefined}>{children}</View>
+    <View style={[styles.actions, style, stacked && styles.actionsStacked]} testID={stacked ? 'companion.cardActions.stacked' : undefined}>{children}</View>
   </StackContext.Provider>;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
+  actionsStacked: { width: '100%', flexWrap: 'wrap', gap: spacing.sm },
   button: { flex: 1, minHeight: HEIGHT, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
   primary: { backgroundColor: colors.cta },
   secondary: { backgroundColor: colors.surfaceChip },

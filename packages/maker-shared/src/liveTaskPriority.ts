@@ -1,13 +1,5 @@
-/**
- * 侧栏 / 首页「按优先级」与灵动岛活任务共用的档位。
- *
- * waiting(等你处理,含出错) > unread(完成未读) > running > rest。
- * 同一任务同时有旧完成未读和当前轮 running 时按 running:当前轮状态优先,
- * 避免任务视觉上已经运行中、排序却仍占着上一轮 unread 档。
- * 数字越小越靠前,对齐 Codex 侧栏(waiting:0 / unread:1 / active:2 / idle:3)。
- *
- * 灵动岛不展示 rest;它自己的短暂置顶 / 展开钉住顺序叠在这把尺子外面。
- */
+import { isTeammateProjectPath } from './teammateProject';
+import { sessionProjectDirectory } from './worktreePaths';
 
 export const LIVE_TASK_PRIORITY = {
   waiting: 0,
@@ -29,4 +21,82 @@ export function liveTaskPriorityRank(signals: LiveTaskPrioritySignals): LiveTask
   if (signals.unread && !signals.running) return LIVE_TASK_PRIORITY.unread;
   if (signals.running) return LIVE_TASK_PRIORITY.running;
   return LIVE_TASK_PRIORITY.rest;
+}
+
+
+export type TaskInboxSection = 'inbox' | 'working' | 'snoozed' | 'archived';
+
+export interface TaskInboxState {
+  pinnedAt?: string | null;
+  status?: string;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  userSendAt?: string | null;
+  lastActivityAt?: string | null;
+  inboxHandledAt?: string | null;
+}
+
+export function taskInboxHandled(task: TaskInboxState): boolean {
+  if (task.inboxHandledAt === undefined) return true;
+  const handled = Date.parse(task.inboxHandledAt ?? '');
+  if (!Number.isFinite(handled)) return false;
+  const shown = Date.parse(task.lastActivityAt ?? task.userSendAt ?? '');
+  return !Number.isFinite(shown) || handled >= shown;
+}
+
+export function isTeammateOwnInboxTask(session: {
+  source?: unknown;
+  companion?: { role?: unknown } | null;
+  projectDir?: string | null;
+  workingDir?: string | null;
+}): boolean {
+  const role = session.companion?.role;
+  return (session.source === 'bot' && (role === 'routine' || role === 'channel' || role === 'group'))
+    || isTeammateProjectPath(sessionProjectDirectory(session));
+}
+
+export function taskInboxSection(
+  task: TaskInboxState,
+  signals: Pick<LiveTaskPrioritySignals, 'waiting' | 'running'> & {
+    unread?: boolean;
+    following?: boolean;
+    quietRun?: boolean;
+    teammate?: boolean;
+    projectMuted?: boolean;
+    turnInboxPolicy?: 'silent' | 'notify';
+  },
+  nowMs: number,
+): TaskInboxSection | null {
+  if (task.status === 'archived') return 'archived';
+  if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
+  if (signals.waiting) return 'inbox';
+  if (signals.running) return 'working';
+  if (signals.teammate || signals.turnInboxPolicy === 'silent' ||
+      (signals.projectMuted && signals.turnInboxPolicy !== 'notify')) return null;
+  if (signals.unread) return 'inbox';
+  if (signals.quietRun) return 'working';
+  if (signals.following) return taskInboxHandled(task) ? 'working' : 'inbox';
+  if (task.pinnedAt) return taskInboxHandled(task) ? null : 'inbox';
+  return 'inbox';
+}
+
+export function taskInboxSignalsFromRank(
+  viewedRank: number,
+  naturalRank: number,
+): Pick<LiveTaskPrioritySignals, 'waiting' | 'unread' | 'running'> {
+  return {
+    waiting: viewedRank === LIVE_TASK_PRIORITY.waiting,
+    unread: viewedRank === LIVE_TASK_PRIORITY.unread,
+    running: naturalRank === LIVE_TASK_PRIORITY.running,
+  };
+}
+
+export const INDEFINITE_SNOOZE_UNTIL = '9999-12-31T23:59:59.999Z';
+
+export function taskSnoozeUntil(task: TaskInboxState): number {
+  const until = Date.parse(task.snoozedUntil ?? '');
+  const at = Date.parse(task.snoozedAt ?? '');
+  const sent = Date.parse(task.userSendAt ?? '');
+  if (!Number.isFinite(until) || (Number.isFinite(at) && sent > at)) return 0;
+  return task.snoozedUntil === INDEFINITE_SNOOZE_UNTIL ? Infinity : until;
 }

@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-// Tier: unit. Production hook boundary: human-only read acknowledgements and
-// membership revocation while a settings mutation is in flight (transport tests do not cover React lifetime).
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskState } from '@cindy/maker-shared/botGroupChat';
 
 const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true }));
@@ -20,12 +19,14 @@ import { useGroupPersonalMask } from '@/session/useGroupPersonalMask';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined, result: ReturnType<typeof useGroupPersonalMask>, server: ChatMaskState;
 const remote = async () => undefined;
-function Probe({ enabled }: { enabled: boolean }) { result = useGroupPersonalMask('room', '', enabled, remote, 0); return null; }
-async function render(enabled = true) {
+function Probe({ enabled, change = 0 }: { enabled: boolean; change?: number }) { result = useGroupPersonalMask('room', '', enabled, remote, change); return null; }
+async function render(enabled = true, change = 0) {
   root ??= createRoot(document.createElement('div'));
-  await act(async () => { root!.render(createElement(Probe, { enabled })); });
+  await act(async () => { root!.render(createElement(Probe, { enabled, change })); });
 }
 beforeEach(() => {
+  const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+  onTestFinished(() => enabled.mockRestore());
   vi.clearAllMocks(); h.online = true;
   server = { revision: 1, status: 'enabled', manualRunning: false, homeDeviceId: 'mac', self: { id: 'human', name: 'Alex', avatarUrl: null }, companions: [],
     settings: { companionId: 'bot', enabled: true, access: 'chat', trigger: 'always', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 15, collectTodos: true, digest: 'manual' } };
@@ -34,8 +35,17 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-// Unit: the production hook must keep permanent delegation on while typing,
-// while its existing explicit switch still persists off. Prior tests cover reads/retries only.
+it('reads the mask once on opening and again only when the group changes', async () => {
+  await render();
+  expect(h.client.mask).toHaveBeenCalledTimes(1);
+  expect(h.client.maskMentions).toHaveBeenCalledTimes(1);
+  await render(true, 0);
+  expect(h.client.mask).toHaveBeenCalledTimes(1);
+  await render(true, 1);
+  expect(h.client.mask).toHaveBeenCalledTimes(2);
+  expect(h.client.maskMentions).toHaveBeenCalledTimes(2);
+});
+
 it.each(['always', 'scheduled', 'manual'] as const)('preserves the %s participation policy and explicit disable', async trigger => {
   server.settings.trigger = trigger;
   h.client.mask.mockImplementation(async (_room, action) => {
@@ -52,9 +62,6 @@ it.each(['always', 'scheduled', 'manual'] as const)('preserves the %s participat
   expect(result.state?.status).toBe('off');
 });
 
-// Unit timing regression at the production hook: fixed-trigger tests miss stale
-// queued/retried participation after a mode switch. A separate failed read must
-// stay retryable when that obsolete presence action is discarded.
 it.each(['queued', 'failed'] as const)('drops %s participation after switching to permanent and retains another retry', async mode => {
   server.settings.trigger = 'scheduled';
   let failRead = true;
@@ -88,9 +95,11 @@ it('reads without acknowledging, acknowledges the selected original, and reflect
   await render();
   expect(result.mentions).toHaveLength(1);
   expect(h.client.maskMentions.mock.calls.every(call => call[2] === undefined)).toBe(true);
+  await act(async () => { await result.loadHistory('12'); });
+  expect(h.client.maskMentions).toHaveBeenCalledWith('room', '12', undefined, undefined, true);
   await act(async () => { result.markRead(['question']); });
   expect(h.client.maskMentions.mock.calls.filter(call => call[2] !== undefined)).toEqual([
-    ['room', undefined, ['question'], expect.any(String)],
+    ['room', undefined, ['question'], expect.any(String), false],
   ]);
   h.online = false; await render();
   expect(result.state?.status).toBe('offline');
@@ -111,8 +120,6 @@ it('discards late receipts and queued grants after access disappears, even when 
   expect(h.client.mask.mock.calls.filter(call => call[1])).toHaveLength(1);
 });
 
-// Independent mutations used to clear the shared failure ref. Exercise the real
-// hook with a failed save followed by successful presence/read, then retry it.
 it.each(['participate', 'read'] as const)('retains a failed save after %s succeeds', async operation => {
   server.settings.trigger = 'scheduled';
   let fail = true;
@@ -151,4 +158,14 @@ it('replaces a failed setting with a newer explicit intent without replaying the
   await act(async () => result.retry());
   expect(result.state?.settings.enabled).toBe(true);
   expect(h.client.mask.mock.calls.filter(call => call[1]?.type === 'save')).toHaveLength(2);
+});
+
+it('loads and acknowledges mentions without fetching personal settings while paused', async () => {
+  vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(false);
+  await render();
+  expect(result.state).toBeNull();
+  expect(result.mentions.map(m => m.messageId)).toEqual(['question']);
+  await act(async () => result.markRead(['question']));
+  expect(h.client.maskMentions.mock.calls.some(call => call[2]?.includes('question'))).toBe(true);
+  expect(h.client.mask).not.toHaveBeenCalled();
 });

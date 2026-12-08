@@ -1,23 +1,7 @@
 #!/usr/bin/env node
-// check-test-hygiene.mjs — 单测性能与价值的静态门禁（engineering-conventions.md §3.2）。
-//
-// 跑：node scripts/check-test-hygiene.mjs            检查（CI 阻断）
-//     node scripts/check-test-hygiene.mjs --update   把基线收紧到当前计数（只降不升）
-//
-// 三条规则都只看源码文本，结果与机器快慢无关：
-//   reset-modules  每次 vi.resetModules() 都会让后续 import 重新求值整条模块链。
-//                  codexProxyHost.test.ts 逐用例重置时 285 条用例耗时 105s，不重置只要 7s。
-//                  新增调用必须在上一行写 `// reset-modules: <被隔离的模块状态>`。
-//                  beforeEach/afterEach 及其准备、清理 helper 不接受理由豁免。
-//   real-wait      单测里 ≥100ms 的真实 setTimeout / sleep 既拖慢 CI 又制造时序抖动；
-//                  改用 vi.useFakeTimers() 或等待真实事件。确需真实等待时上一行写
-//                  `// real-wait: <原因>`。已切换为 fake timers 的区间不计。
-//   source-read    普通单测读取生产源码文本做字面量断言。这类静态契约只能进对应包的
-//                  guard tier（scripts/test-workspaces.config.mjs），不接受理由豁免。
-//
-// 存量计数记在 scripts/test-hygiene-baseline.json，只允许减少：某文件的计数超过基线、
-// 或基线外的文件出现未豁免的命中，都会失败。门禁对照可信 Git 基准拒绝基线上调，
-// 手改 JSON 与 `--update` 均不能绕过；只有确认基准提交还没有基线文件时才首次登记。
+//                    新增调用必须在上一行写 `// reset-modules: <被隔离的模块状态>`。
+//                    `// real-wait: <原因>`。已切换为 fake timers 的区间不计。
+//                    显式事件/Promise gate。确需真实等待时上一行写 `// real-wait: <原因>`。
 
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -33,36 +17,27 @@ const SCAN_ROOTS = ['apps', 'packages', 'scripts'];
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'out', 'build', 'coverage', '.vite', '.expo', '.turbo']);
 export const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const NON_UNIT_TEST = /(?:^|[-.])(?:integration|e2e|git-integration)\.(?:test|spec)\.|\.bench\./;
-export const RULES = ['resetModules', 'realWaits', 'sourceReads'];
+export const LEGACY_RULES = ['resetModules', 'realWaits', 'sourceReads'];
+export const RULES = ['resetModules', 'realWaits', 'shortRealWaits', 'sourceReads', 'nonBigintInode'];
+const SHORT_REAL_WAIT_MIN_MS = 10;
 const REAL_WAIT_MIN_MS = 100;
 const REAL_WAIT_NAMES = new Set(['sleep', 'delay', 'wait', 'waitMs', 'pause']);
-// These exact root-runner suites own cross-file contracts that cannot execute
-// the full application in node:test. New scripts tests receive no exemption.
 const ROOT_SOURCE_CONTRACTS = new Map([
-  // TS brand identity and executable/userData names mirrored by build scripts.
   ['scripts/__tests__/brand-identity-sync.test.mjs', 'cross-runtime brand identity'],
-  // Documented commands, required CI gates and locale-aware QA artifact wiring.
   ['scripts/__tests__/dev-docs-contract.test.mjs', 'developer/CI and QA artifact contracts'],
-  // Design inventory must agree with production entry points and shared matchers.
   ['scripts/__tests__/design-inventory.test.mjs', 'design inventory cross-file contracts'],
-  // Locale declarations and diagnostic prose implement the terminology policy.
   ['scripts/__tests__/glossary-rules.test.mjs', 'locale and terminology policy contracts'],
-  // Approved design exceptions are bound to exact production declarations.
   ['scripts/__tests__/hardcoded-color-audit.test.mjs', 'design exemption and CI contracts'],
-  // Dev startup must prepare every supported Agent runtime before it can launch.
   ['scripts/__tests__/ensure-agent-binaries.test.mjs', 'runtime preparation startup wiring'],
-  // Restart scripts and app bootstrap must agree on isolation/process boundaries.
   ['scripts/__tests__/restart-desktop-remote.test.mjs', 'restart and bootstrap isolation contracts'],
-  // Packaged notice generation and both application entry points must stay wired.
+  ['scripts/__tests__/host-skill-projection-owner.test.mjs', 'Host projection owner-commit injection'],
+  ['scripts/__tests__/host-agent-deps-contract.test.mjs', 'Host engine wiring and maker-core dependency keys'],
+  ['scripts/__tests__/host-server-hold-classification.test.mjs', 'Host server paths classified for a desktop hold'],
   ['scripts/__tests__/third-party-notices.test.mjs', 'cross-platform bundled license contracts'],
 ]);
-// This explicit DB-tier suite uses frozen companion bytes as input to real
-// hash/manifest repair, not source-spelling assertions. Keep reload/wait checks.
 const DB_SOURCE_INPUTS = new Set([
   'apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts',
 ]);
-// Reuse Desktop's declared parser to locate test/hook callbacks and local helpers.
-// No type checking or module loading is needed.
 const requireDesktop = createRequire(new URL('../apps/desktop/package.json', import.meta.url));
 let typescript;
 
@@ -73,7 +48,6 @@ function parseTestSource(ts, code) {
   return plain.parseDiagnostics.length < tsx.parseDiagnostics.length ? plain : tsx;
 }
 
-/** Replace comments with spaces (keeping newlines) so matches ignore commented-out code. */
 export function stripComments(source) {
   let out = '';
   let i = 0;
@@ -114,7 +88,6 @@ function lineOf(text, index) {
   return line;
 }
 
-/** True when the closest non-blank line above `line` carries `// <marker>: <reason>`. */
 function hasJustification(lines, line, marker) {
   for (let i = line - 1; i >= 0; i -= 1) {
     const text = lines[i].trim();
@@ -124,7 +97,6 @@ function hasJustification(lines, line, marker) {
   return false;
 }
 
-/** A per-test hook cannot turn repeated module loading into an exemption. */
 function countModuleResets(code, lines) {
   if (!/\bresetModules\b/.test(code)) return 0;
   const ts = typescript ??= requireDesktop('typescript');
@@ -219,7 +191,6 @@ function countModuleResets(code, lines) {
         || kind === 'hook' && /^(?:beforeEach|afterEach)$/.test(property) && boundMatches(owner, 'namespace', seen)) return true;
     }
     if (ts.isVariableDeclaration(bound) && bound.initializer && matches(bound.initializer, kind, seen)) return true;
-    // Follow only local static aliases, not arbitrary returned objects or callbacks.
     return (writes.get(bound) ?? []).some(write => write.property
       ? propertyMatches(write.expression, write.property, kind, seen) : matches(write.expression, kind, seen));
   }
@@ -265,8 +236,6 @@ function countModuleResets(code, lines) {
     if (node.body) visit(node.body);
   }
   function visit(node) {
-    // Defining or storing a restart callback is not a per-test reload. Only
-    // follow an actual local call, or the callback registered with a hook.
     if (isFunction(node)) return;
     if (ts.isCallExpression(node)) {
       const expression = node.expression;
@@ -285,7 +254,6 @@ function countModuleResets(code, lines) {
     || !hasJustification(lines, lineOf(code, index), 'reset-modules')).length;
 }
 
-/** Mask string contents while preserving line numbers and call-site punctuation. */
 function maskStrings(source) {
   let out = '';
   let quote = null;
@@ -383,8 +351,6 @@ function staticWaitCalls(code) {
     if (seen.has(bound) || !isConst(bound) || !bound.initializer) return null;
     return timerObject(bound.initializer, new Set(seen).add(bound));
   }
-  // Immutable local aliases capture the timer function, not the later global
-  // clock state. Follow that capture through aliases, while respecting shadows.
   function callbackTimer(node, clockIndex, seen = new Set()) {
     node = unwrap(node);
     const property = ts.isPropertyAccessExpression(node) ? node.name.text
@@ -408,7 +374,6 @@ function staticWaitCalls(code) {
         if (object) return { clockIndex: object === 'native' ? 0 : owner.initializer.getStart(source) };
       }
     }
-    // Builtin callback timers retain native bindings under Vitest's global fake clock.
     if (ts.isImportSpecifier(bound) && (bound.propertyName?.text ?? bound.name.text) === 'setTimeout'
       && callbackTimerImport(bound)) return { clockIndex: 0 };
     return null;
@@ -460,8 +425,6 @@ function staticWaitCalls(code) {
     }
     return undefined;
   }
-  // Recognize direct local wrappers returning a timeout or Promise containing
-  // one. Do not follow arbitrary control flow, callbacks or external helpers.
   function wrapperTimer(fn) {
     if (!fn?.body) return null;
     const timerCall = node => {
@@ -485,9 +448,6 @@ function staticWaitCalls(code) {
     const directPromise = promiseTimer(body);
     if (directPromise) return directPromise;
     if (!ts.isBlock(fn.body)) return null;
-    // A common async wrapper awaits a timer in an expression statement rather
-    // than returning it. Follow only awaits in this wrapper body, never nested
-    // functions, and let the outer call map its parameter to the timer delay.
     let awaited = null;
     const visit = node => {
       if (awaited || isFunction(node)) return;
@@ -514,8 +474,6 @@ function staticWaitCalls(code) {
       duration = number(call.arguments[1]);
       clockIndex = callback.clockIndex;
     }
-    // Generic wait names are only meaningful as direct local calls. A method
-    // such as meter.pause(1_000) is ordinary domain data, not a real wait.
     else if (ts.isIdentifier(call.expression) && REAL_WAIT_NAMES.has(name) && !shadowedPromiseTimer) duration = number(call.arguments[0]);
     else {
       if (!ts.isIdentifier(call.expression)) continue;
@@ -527,16 +485,47 @@ function staticWaitCalls(code) {
       const timer = timerInfo.call;
       const delayArgument = timerInfo.kind === 'promise' ? 0 : 1;
       const parameters = new Map(fn.parameters.map((parameter, index) => [parameter, number(call.arguments[index] ?? parameter.initializer)]));
-      // Constant waits inside a helper are already counted at their own site.
       if (number(timer.arguments[delayArgument]) !== undefined) continue;
       duration = number(timer.arguments[delayArgument], parameters);
       if (timerInfo.kind === 'callback') clockIndex = callbackTimer(timer.expression).clockIndex;
-      // A wrapper-local capture executes when the wrapper is called.
       if (clockIndex >= fn.getStart(source) && clockIndex < fn.end) clockIndex = undefined;
     }
     if (Number.isFinite(duration)) waits.push({ index: call.getStart(source), duration, clockIndex });
   }
   return waits;
+}
+
+function staticPropertyName(ts, node, unwrapExpr) {
+  if (!node) return null;
+  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isComputedPropertyName(node)) {
+    const expr = unwrapExpr(node.expression);
+    return expr && ts.isStringLiteralLike(expr) ? expr.text : null;
+  }
+  return null;
+}
+
+function resolveObjectLiteralProperty(ts, objectLiteral, keyName, unwrapExpr) {
+  let state = { kind: 'absent' };
+  for (const prop of objectLiteral.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      state = { kind: 'unknown' };
+      continue;
+    }
+    if (ts.isShorthandPropertyAssignment(prop)) {
+      if (prop.name.text === keyName) state = { kind: 'known', expression: prop.name };
+      continue;
+    }
+    const key = staticPropertyName(ts, prop.name, unwrapExpr);
+    if (key === null) {
+      state = { kind: 'unknown' };
+      continue;
+    }
+    if (key !== keyName) continue;
+    if (ts.isPropertyAssignment(prop)) state = { kind: 'known', expression: prop.initializer };
+    else state = { kind: 'unknown' };
+  }
+  return state;
 }
 
 function timerScopes(code, timerEvents) {
@@ -623,8 +612,6 @@ function timerScopes(code, timerEvents) {
     if (ts.isVariableDeclaration(bound) && bound.initializer) return identity(bound.initializer, seen);
     return '';
   }
-  // Resolve static Vitest bindings, not lookalike fixture objects or names in
-  // strings. Definitions alone never switch the clock; only reachable calls do.
   function identity(expression, seen = new Set()) {
     expression = unwrap(expression);
     if (ts.isIdentifier(expression)) {
@@ -643,19 +630,52 @@ function timerScopes(code, timerEvents) {
     if (ts.isTaggedTemplateExpression(expression)) return frameworkName(expression.tag);
     return '';
   }
+  function enclosingBranches(node) {
+    const ranges = [];
+    for (let current = node, parent = node?.parent; parent && !isFunction(parent); current = parent, parent = parent.parent) {
+      if (ts.isIfStatement(parent)) {
+        if (current === parent.thenStatement) ranges.push({ start: parent.thenStatement.getStart(source), end: parent.thenStatement.end });
+        else if (current === parent.elseStatement) ranges.push({ start: parent.elseStatement.getStart(source), end: parent.elseStatement.end });
+      } else if (ts.isConditionalExpression(parent)) {
+        if (current === parent.whenTrue) ranges.push({ start: parent.whenTrue.getStart(source), end: parent.whenTrue.end });
+        else if (current === parent.whenFalse) ranges.push({ start: parent.whenFalse.getStart(source), end: parent.whenFalse.end });
+      } else if (ts.isBinaryExpression(parent) && current === parent.right
+        && (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken
+          || parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+        ranges.push({ start: parent.right.getStart(source), end: parent.right.end });
+      } else if (ts.isCaseClause(parent) || ts.isDefaultClause(parent) || ts.isCatchClause(parent)
+        || ts.isForStatement(parent) || ts.isForInStatement(parent) || ts.isForOfStatement(parent)
+        || ts.isWhileStatement(parent)) {
+        ranges.push({ start: parent.getStart(source), end: parent.end });
+      }
+    }
+    return ranges;
+  }
+  const callbackBranches = new WeakMap();
   for (const call of calls) {
     const kind = frameworkName(call.expression);
     if (!isFramework(kind)) continue;
+    const regBranches = enclosingBranches(call);
     for (const argument of call.arguments) {
-      if (isFunction(argument)) callbackKinds.set(argument, kind);
-      else if (ts.isIdentifier(argument) || isTimer(identity(argument))) {
-        const scope = { kind, start: argument.getStart(source), end: argument.end };
+      if (isFunction(argument)) {
+        callbackKinds.set(argument, kind);
+        if (regBranches.length) callbackBranches.set(argument, regBranches);
+      } else if (ts.isIdentifier(argument) || isTimer(identity(argument))) {
+        const scope = { kind, start: argument.getStart(source), end: argument.end, branches: regBranches };
         scopes.push(scope);
         registeredHelpers.push({ argument, scope });
       }
     }
   }
-  for (const node of functions) scopes.push({ kind: callbackKinds.get(node) ?? 'helper', start: node.getStart(source), end: node.end });
+  for (const node of functions) {
+    scopes.push({
+      kind: callbackKinds.get(node) ?? 'helper',
+      start: node.getStart(source),
+      end: node.end,
+      branches: callbackBranches.get(node) ?? [],
+    });
+  }
   scopes.sort((a, b) => (a.end - a.start) - (b.end - b.start));
   function helper(expression, seen = new Set()) {
     expression = unwrap(expression);
@@ -670,6 +690,32 @@ function timerScopes(code, timerEvents) {
     if (ts.isVariableDeclaration(bound) && bound.initializer) return helper(bound.initializer, seen);
     return null;
   }
+  function fakesSetTimeout(call) {
+    if (!call || call.arguments.length === 0) return true;
+    const option = unwrap(call.arguments[0]);
+    if (!option || !ts.isObjectLiteralExpression(option)) return true;
+    const resolved = resolveObjectLiteralProperty(ts, option, 'toFake', unwrap);
+    if (resolved.kind !== 'known') return true;
+    let target = unwrap(resolved.expression);
+    if (ts.isIdentifier(target)) {
+      const bound = binding(target);
+      if (bound && ts.isVariableDeclaration(bound) && (bound.parent.flags & ts.NodeFlags.Const) && bound.initializer && !writes.has(bound)) {
+        target = unwrap(bound.initializer);
+      }
+    }
+    if (!ts.isArrayLiteralExpression(target)) return true;
+    for (const elem of target.elements) {
+      if (ts.isSpreadElement(elem)) return true;
+      const item = unwrap(elem);
+      if (!ts.isStringLiteralLike(item)) return true;
+      if (item.text === 'setTimeout') return true;
+    }
+    return false;
+  }
+  function timerEventName(name, call) {
+    if (name === 'useFakeTimers' && call && !fakesSetTimeout(call)) return 'useRealTimers';
+    return name;
+  }
   function helperEvents(fn, seen = new Set()) {
     if (!fn?.body || seen.has(fn)) return [];
     seen = new Set(seen).add(fn);
@@ -679,28 +725,37 @@ function timerScopes(code, timerEvents) {
       if (ts.isCallExpression(node)) {
         const expression = node.expression;
         const name = identity(expression);
-        if (isTimer(name)) events.push(name);
-        else events.push(...helperEvents(helper(expression), seen));
+        const conditional = enclosingBranches(node).length > 0;
+        if (isTimer(name)) events.push({ name: timerEventName(name, node), conditional });
+        else {
+          for (const nested of helperEvents(helper(expression), seen)) {
+            events.push({ name: nested.name, conditional: conditional || nested.conditional });
+          }
+        }
       }
       ts.forEachChild(node, inspect);
     }
     inspect(fn.body);
     return events;
   }
-  function addEvents(names, index) {
-    names.forEach((name, order) => timerEvents.push({ 1: name, index: index + (order + 1) / 1e6 }));
+  function addEvents(entries, index, callBranches = []) {
+    entries.forEach((entry, order) => {
+      const name = typeof entry === 'string' ? entry : entry.name;
+      const conditional = typeof entry === 'object' && entry.conditional;
+      const branches = conditional ? [{ start: -1, end: -1 }] : callBranches;
+      timerEvents.push({ 1: name, index: index + (order + 1) / 1e6, branches });
+    });
   }
-  // A helper definition does not change timer mode. Apply its reachable timer
-  // calls only where it is actually invoked or registered as a framework hook.
   for (const call of calls) {
     const index = call.getStart(source);
     if (scopes.find(scope => scope.start <= index && index < scope.end)?.kind === 'helper') continue;
     const name = identity(call.expression);
-    addEvents(isTimer(name) ? [name] : helperEvents(helper(call.expression)), index);
+    const branches = enclosingBranches(call);
+    addEvents(isTimer(name) ? [{ name: timerEventName(name, call), conditional: false }] : helperEvents(helper(call.expression)), index, branches);
   }
   for (const { argument, scope } of registeredHelpers) {
     const name = identity(argument);
-    addEvents(isTimer(name) ? [name] : helperEvents(helper(argument)), scope.start);
+    addEvents(isTimer(name) ? [{ name, conditional: false }] : helperEvents(helper(argument)), scope.start, scope.branches);
   }
   timerEvents.sort((a, b) => a.index - b.index);
   return scopes;
@@ -709,20 +764,24 @@ function timerScopes(code, timerEvents) {
 function timerStateAt(index, timerEvents, scopes) {
   const scopeAt = (position) => scopes.find(s => s.start <= position && position < s.end);
   const localWaitScope = scopeAt(index);
-  // Inline executors (for example a Promise around setTimeout) still run in
-  // the surrounding test and inherit its hooks, unlike an uncalled definition.
   const waitScope = scopes.find(s => s.kind !== 'helper' && s.start <= index && index < s.end) ?? localWaitScope;
   const describeAt = (scope) => scopes.find(s => s.kind === 'describe' && s.start < scope.start && scope.end < s.end);
   const belongsToWait = (scope) => !scope || scope.kind === 'describe' && scope.start < index && index < scope.end;
   const events = timerEvents.map(event => ({ event, scope: scopeAt(event.index) }));
   let fake = false;
-  // Registration-time calls and before hooks are distinct from calls in a
-  // sibling test or an after hook. Inherit hooks from outer describes first.
+  const applyEvent = (event, extraBranches = []) => {
+    if (event[1] === 'useRealTimers') {
+      fake = false;
+    } else if (event[1] === 'useFakeTimers') {
+      const branches = [...(event.branches ?? []), ...extraBranches];
+      if (!branches.length || branches.every(branch => branch.start <= index && index < branch.end)) {
+        fake = true;
+      }
+    }
+  };
   const inherited = events.filter(({ event, scope }) => event.index < index && belongsToWait(scope));
-  for (const { event } of inherited) fake = event[1] === 'useFakeTimers';
+  for (const { event, scope } of inherited) applyEvent(event, scope?.branches);
   if (waitScope && /^(?:it|test)$/.test(waitScope.kind)) {
-    // Registration-time setup, like beforeAll, runs only once. An afterEach
-    // restoring real timers can invalidate it before a later test runs.
     const earlierTests = scopes.filter(scope => /^(?:it|test)$/.test(scope.kind) && scope.end < waitScope.start);
     const containsTest = (suite, test) => !suite || suite.start < test.start && test.end < suite.end;
     const restoringHooks = events.filter(entry => entry.scope?.kind === 'afterEach'
@@ -739,14 +798,12 @@ function timerStateAt(index, timerEvents, scopes) {
         return depthA - depthB || a.event.index - b.event.index;
       });
     for (const { event, scope } of hooks) {
-      // An afterEach restoring real timers invalidates beforeAll-only setup
-      // for subsequent tests. Be conservative rather than exempt a real wait.
       if (scope.kind === 'beforeAll' && hasRestoredTimers(describeAt(scope))) continue;
-      fake = event[1] === 'useFakeTimers';
+      applyEvent(event, scope.branches);
     }
   }
   for (const { event, scope } of events) {
-    if ((scope === waitScope || scope === localWaitScope) && event.index < index) fake = event[1] === 'useFakeTimers';
+    if ((scope === waitScope || scope === localWaitScope) && event.index < index) applyEvent(event);
   }
   return fake;
 }
@@ -754,13 +811,333 @@ function timerStateAt(index, timerEvents, scopes) {
 function countRealWaits(code, lines, sourceCode = code) {
   const timerEvents = [];
   const scopes = /\buse(?:Fake|Real)Timers\b/.test(sourceCode) ? timerScopes(sourceCode, timerEvents) : [];
-  let count = 0;
+  let realWaits = 0;
+  let shortRealWaits = 0;
   const waits = staticWaitCalls(sourceCode).sort((a, b) => a.index - b.index);
   for (const wait of waits) {
     if (timerStateAt(wait.clockIndex ?? wait.index, timerEvents, scopes)) continue;
-    if (wait.duration < REAL_WAIT_MIN_MS) continue;
+    if (wait.duration < SHORT_REAL_WAIT_MIN_MS) continue;
     const line = lineOf(code, wait.index);
-    if (!hasJustification(lines, line, 'real-wait')) count += 1;
+    if (hasJustification(lines, line, 'real-wait')) continue;
+    if (wait.duration >= REAL_WAIT_MIN_MS) realWaits += 1;
+    else shortRealWaits += 1;
+  }
+  return { realWaits, shortRealWaits };
+}
+
+const STAT_METHODS = /^(?:l?stat|fstat)(?:Sync)?$/;
+const PROMISE_STAT_METHODS = /^(?:l?stat|fstat)$/;
+
+function countNonBigintInodes(sourceCode) {
+  if (!/\bino\b/.test(sourceCode) || !/\b(?:l?stat|fstat)(?:Sync)?\b/.test(sourceCode)) return 0;
+  const ts = typescript ??= requireDesktop('typescript');
+  const source = parseTestSource(ts, sourceCode);
+  const scopes = new WeakMap();
+  const calls = [];
+  const propertyAccesses = [];
+  const elementAccesses = [];
+  const bindingElements = [];
+  const variableDeclarations = [];
+  const assignments = [];
+  const isFunction = node => ts.isFunctionLike(node) && Boolean(node.body);
+  const isAssignmentOperator = kind => kind === ts.SyntaxKind.EqualsToken
+    || kind === ts.SyntaxKind.QuestionQuestionEqualsToken
+    || kind === ts.SyntaxKind.BarBarEqualsToken
+    || kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken;
+  function declare(name, declaration, scope) {
+    if (ts.isIdentifier(name)) scope.bindings.set(name.text, declaration);
+    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const element of name.elements) {
+        if (ts.isBindingElement(element)) declare(element.name, element, scope);
+      }
+    }
+  }
+  function collect(node, scope) {
+    if (ts.isFunctionDeclaration(node) && node.name) scope.bindings.set(node.name.text, node);
+    if (ts.isSourceFile(node) || ts.isBlock(node) || isFunction(node) || ts.isCatchClause(node) || ts.isForOfStatement(node)) {
+      scope = { parent: scope, bindings: new Map() };
+    }
+    scopes.set(node, scope);
+    if (isFunction(node)) {
+      if (node.name && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node))) scope.bindings.set(node.name.text, node);
+      for (const parameter of node.parameters) declare(parameter.name, parameter, scope);
+    }
+    if (ts.isVariableDeclaration(node)) {
+      declare(node.name, node, scope);
+      variableDeclarations.push(node);
+    }
+    if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node) || (ts.isImportClause(node) && node.name)) {
+      scope.bindings.set(node.name.text, node);
+    }
+    if (ts.isCallExpression(node)) calls.push(node);
+    if (ts.isPropertyAccessExpression(node)) propertyAccesses.push(node);
+    if (ts.isElementAccessExpression(node)) elementAccesses.push(node);
+    if (ts.isBindingElement(node)) bindingElements.push(node);
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) assignments.push(node.left);
+    ts.forEachChild(node, child => collect(child, scope));
+  }
+  collect(source, null);
+  function binding(identifier) {
+    for (let scope = scopes.get(identifier); scope; scope = scope.parent) {
+      if (scope.bindings.has(identifier.text)) return scope.bindings.get(identifier.text);
+    }
+    return null;
+  }
+  function unwrap(node) {
+    while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node))) {
+      node = node.expression;
+    }
+    return node;
+  }
+  const reassignedBindings = new Set();
+  function markAssigned(target) {
+    target = unwrap(target);
+    if (!target) return;
+    if (ts.isIdentifier(target)) {
+      const bound = binding(target);
+      if (bound) reassignedBindings.add(bound);
+    } else if (ts.isObjectLiteralExpression(target)) {
+      for (const prop of target.properties) {
+        if (ts.isShorthandPropertyAssignment(prop)) markAssigned(prop.name);
+        else if (ts.isPropertyAssignment(prop)) markAssigned(prop.initializer);
+        else if (ts.isSpreadAssignment(prop)) markAssigned(prop.expression);
+      }
+    } else if (ts.isArrayLiteralExpression(target)) {
+      for (const elem of target.elements) {
+        if (ts.isSpreadElement(elem)) markAssigned(elem.expression);
+        else markAssigned(elem);
+      }
+    }
+  }
+  for (const lhs of assignments) markAssigned(lhs);
+  const propertyName = node => staticPropertyName(ts, node, unwrap);
+  function importModuleKind(bound) {
+    let declaration = bound;
+    while (declaration && !ts.isImportDeclaration(declaration)) declaration = declaration.parent;
+    if (!declaration || declaration.importClause?.isTypeOnly || bound.isTypeOnly) return null;
+    if (!ts.isStringLiteral(declaration.moduleSpecifier)) return null;
+    const spec = declaration.moduleSpecifier.text;
+    if (/^(?:node:)?fs$/.test(spec)) return 'fs';
+    if (/^(?:node:)?fs\/promises$/.test(spec)) return 'fs-promises';
+    return null;
+  }
+  function isCreateRequireCallee(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return false;
+    seen = new Set(seen).add(node);
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'createRequire') {
+      const owner = unwrap(node.expression);
+      if (!ts.isIdentifier(owner)) return false;
+      const bound = binding(owner);
+      if (!bound || reassignedBindings.has(bound)) return false;
+      if (ts.isNamespaceImport(bound) || ts.isImportClause(bound)) {
+        let decl = bound;
+        while (decl && !ts.isImportDeclaration(decl)) decl = decl.parent;
+        return Boolean(decl && !decl.importClause?.isTypeOnly && ts.isStringLiteral(decl.moduleSpecifier)
+          && /^(?:node:)?module$/.test(decl.moduleSpecifier.text));
+      }
+      return false;
+    }
+    if (!ts.isIdentifier(node)) return false;
+    const bound = binding(node);
+    if (!bound || reassignedBindings.has(bound)) return false;
+    if (ts.isImportSpecifier(bound)) {
+      const imported = bound.propertyName?.text ?? bound.name.text;
+      let decl = bound;
+      while (decl && !ts.isImportDeclaration(decl)) decl = decl.parent;
+      return imported === 'createRequire' && Boolean(decl && !decl.importClause?.isTypeOnly && !bound.isTypeOnly
+        && ts.isStringLiteral(decl.moduleSpecifier) && /^(?:node:)?module$/.test(decl.moduleSpecifier.text));
+    }
+    if (ts.isVariableDeclaration(bound) && bound.initializer) return isCreateRequireCallee(bound.initializer, seen);
+    return false;
+  }
+  function isRealRequireFunction(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || !ts.isIdentifier(node) || seen.has(node)) return false;
+    seen = new Set(seen).add(node);
+    const bound = binding(node);
+    if (!bound) return node.text === 'require';
+    if (reassignedBindings.has(bound)) return false;
+    if (ts.isVariableDeclaration(bound) && bound.initializer) {
+      const init = unwrap(bound.initializer);
+      if (init && ts.isCallExpression(init) && isCreateRequireCallee(init.expression)) return true;
+      return isRealRequireFunction(init, seen);
+    }
+    return false;
+  }
+  function requireModuleKind(node) {
+    node = unwrap(node);
+    if (!node || !ts.isCallExpression(node)) return null;
+    if (node.expression.kind !== ts.SyntaxKind.ImportKeyword && !isRealRequireFunction(node.expression)) return null;
+    const arg = node.arguments[0];
+    if (!arg || !ts.isStringLiteralLike(arg)) return null;
+    if (/^(?:node:)?fs$/.test(arg.text)) return 'fs';
+    if (/^(?:node:)?fs\/promises$/.test(arg.text)) return 'fs-promises';
+    return null;
+  }
+  function memberOwnerKind(owner, key) {
+    if (!owner || !key) return null;
+    if (key === 'default') return owner;
+    if (key === 'promises' && owner === 'fs') return 'fs-promises';
+    return null;
+  }
+  function bindingPatternOwnerKind(pattern, seen) {
+    const parent = pattern.parent;
+    if (ts.isVariableDeclaration(parent) && parent.initializer) return fsOwnerKind(parent.initializer, seen);
+    if (ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent) && !parent.dotDotDotToken) {
+      const key = propertyName(parent.propertyName ?? parent.name);
+      return memberOwnerKind(bindingPatternOwnerKind(parent.parent, seen), key);
+    }
+    return null;
+  }
+  function fsOwnerKind(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return null;
+    seen = new Set(seen).add(node);
+    const reqKind = requireModuleKind(node);
+    if (reqKind) return reqKind;
+    if (ts.isPropertyAccessExpression(node)) {
+      return memberOwnerKind(fsOwnerKind(node.expression, seen), node.name.text);
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const arg = unwrap(node.argumentExpression);
+      return arg && ts.isStringLiteralLike(arg) ? memberOwnerKind(fsOwnerKind(node.expression, seen), arg.text) : null;
+    }
+    if (!ts.isIdentifier(node)) return null;
+    const bound = binding(node);
+    if (!bound) return null;
+    if (ts.isNamespaceImport(bound) || ts.isImportClause(bound)) return importModuleKind(bound);
+    if (ts.isImportSpecifier(bound)) {
+      const imported = propertyName(bound.propertyName ?? bound.name);
+      return memberOwnerKind(importModuleKind(bound), imported);
+    }
+    if (ts.isVariableDeclaration(bound) && bound.initializer && !reassignedBindings.has(bound)) return fsOwnerKind(bound.initializer, seen);
+    if (ts.isBindingElement(bound) && ts.isObjectBindingPattern(bound.parent) && !bound.dotDotDotToken && !reassignedBindings.has(bound)) {
+      const key = propertyName(bound.propertyName ?? bound.name);
+      return memberOwnerKind(bindingPatternOwnerKind(bound.parent, seen), key);
+    }
+    return null;
+  }
+  function isFsStatFunction(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return false;
+    seen = new Set(seen).add(node);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const prop = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : (() => { const arg = unwrap(node.argumentExpression); return arg && ts.isStringLiteralLike(arg) ? arg.text : null; })();
+      if (!prop) return false;
+      const owner = fsOwnerKind(node.expression, seen);
+      if (owner === 'fs') return STAT_METHODS.test(prop);
+      if (owner === 'fs-promises') return PROMISE_STAT_METHODS.test(prop);
+      return false;
+    }
+    if (!ts.isIdentifier(node)) return false;
+    const bound = binding(node);
+    if (!bound) return false;
+    if (ts.isImportSpecifier(bound)) {
+      const imported = propertyName(bound.propertyName ?? bound.name);
+      if (!imported) return false;
+      const mod = importModuleKind(bound);
+      if (mod === 'fs') return STAT_METHODS.test(imported);
+      if (mod === 'fs-promises') return PROMISE_STAT_METHODS.test(imported);
+      return false;
+    }
+    if (ts.isVariableDeclaration(bound) && bound.initializer && !reassignedBindings.has(bound)) return isFsStatFunction(bound.initializer, seen);
+    if (ts.isBindingElement(bound) && ts.isObjectBindingPattern(bound.parent) && !bound.dotDotDotToken && !reassignedBindings.has(bound)) {
+      const key = propertyName(bound.propertyName ?? bound.name);
+      const mod = bindingPatternOwnerKind(bound.parent, seen);
+      if (!key) return false;
+      if (mod === 'fs') return STAT_METHODS.test(key);
+      if (mod === 'fs-promises') return PROMISE_STAT_METHODS.test(key);
+    }
+    return false;
+  }
+  const isUndefinedIdentifier = node => Boolean(node) && ts.isIdentifier(node) && node.text === 'undefined' && !binding(node);
+  const isStaticNullish = node => Boolean(node)
+    && (node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.UndefinedKeyword || isUndefinedIdentifier(node) || ts.isVoidExpression(node));
+  function staticBooleanOrUndefined(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node) return undefined;
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+    if (isStaticNullish(node)) return undefined;
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+      const inner = staticBooleanOrUndefined(node.operand, seen);
+      if (inner === true) return false;
+      if (inner === false || inner === undefined) return true;
+      return 'unknown';
+    }
+    if (ts.isIdentifier(node)) {
+      const bound = binding(node);
+      if (!bound || seen.has(bound) || reassignedBindings.has(bound)) return 'unknown';
+      if (ts.isVariableDeclaration(bound) && bound.initializer) {
+        return staticBooleanOrUndefined(bound.initializer, new Set(seen).add(bound));
+      }
+    }
+    return 'unknown';
+  }
+  function isMissingBigintOption(call) {
+    if (call.arguments.length < 2) return true;
+    const option = unwrap(call.arguments[1]);
+    if (!option || staticBooleanOrUndefined(option) === undefined) return true;
+    if (!ts.isObjectLiteralExpression(option)) return false;
+    const prop = resolveObjectLiteralProperty(ts, option, 'bigint', unwrap);
+    if (prop.kind === 'absent') return true;
+    if (prop.kind === 'unknown') return false;
+    const resolved = staticBooleanOrUndefined(prop.expression);
+    return resolved === false || resolved === undefined;
+  }
+  const nonBigintStatCalls = new Set();
+  for (const call of calls) {
+    if (isFsStatFunction(call.expression) && isMissingBigintOption(call)) nonBigintStatCalls.add(call);
+  }
+  if (nonBigintStatCalls.size === 0) return 0;
+
+  function isNonBigintStatExpr(node) {
+    node = unwrap(node);
+    if (!node) return false;
+    if (nonBigintStatCalls.has(node)) return true;
+    if (ts.isConditionalExpression(node)) {
+      const whenTrue = unwrap(node.whenTrue);
+      const whenFalse = unwrap(node.whenFalse);
+      if (isNonBigintStatExpr(whenTrue) && (isStaticNullish(whenFalse) || isNonBigintStatExpr(whenFalse))) return true;
+      if (isNonBigintStatExpr(whenFalse) && isStaticNullish(whenTrue)) return true;
+    }
+    return false;
+  }
+
+  const nonBigintStatVars = new Set();
+  for (const decl of variableDeclarations) {
+    if (ts.isIdentifier(decl.name) && decl.initializer && !reassignedBindings.has(decl) && isNonBigintStatExpr(decl.initializer)) {
+      nonBigintStatVars.add(decl);
+    }
+  }
+
+  let count = 0;
+  for (const access of propertyAccesses) {
+    if (access.name.text !== 'ino') continue;
+    const target = unwrap(access.expression);
+    if (isNonBigintStatExpr(target) || (ts.isIdentifier(target) && nonBigintStatVars.has(binding(target)))) {
+      count += 1;
+    }
+  }
+  for (const access of elementAccesses) {
+    if (!ts.isStringLiteralLike(access.argumentExpression) || access.argumentExpression.text !== 'ino') continue;
+    const target = unwrap(access.expression);
+    if (isNonBigintStatExpr(target) || (ts.isIdentifier(target) && nonBigintStatVars.has(binding(target)))) {
+      count += 1;
+    }
+  }
+  for (const elem of bindingElements) {
+    if (!ts.isObjectBindingPattern(elem.parent) || elem.dotDotDotToken) continue;
+    if (propertyName(elem.propertyName ?? elem.name) !== 'ino') continue;
+    const owner = elem.parent.parent;
+    if (!ts.isVariableDeclaration(owner) || !owner.initializer) continue;
+    const target = unwrap(owner.initializer);
+    if (isNonBigintStatExpr(target) || (ts.isIdentifier(target) && nonBigintStatVars.has(binding(target)))) {
+      count += 1;
+    }
   }
   return count;
 }
@@ -769,15 +1146,8 @@ const IMPORT_CONTEXT = /(?:\bfrom|\bimport|\brequire|\.mock|\.doMock|\.unmock|\.
 const SOURCE_EXTENSION = '(?:tsx?|mts|cts|css|mjs|cjs|jsx?|swift|[cmh]|mm|cc|cpp|cxx|hh|hpp|hxx|rs|go|kts?|java|cs|py|rb|sh|bash|zsh|html|vue|svelte|scss|sass|less)';
 const SOURCE_EXT = new RegExp('\\.' + SOURCE_EXTENSION + '$', 'i');
 const SOURCE_LITERAL = new RegExp('\\.' + SOURCE_EXTENSION + '[\'"]', 'i');
-// Only anchors that point into the checkout count; generic names such as `root`
-// usually hold an mkdtemp() directory whose fake source files are test input.
 const REPO_ANCHOR = /__dirname|import\.meta\.(?:url|dirname)|process\.cwd\s*\(\s*\)|\b(?:REPO_ROOT|repoRoot|desktopRoot)\b/;
 
-/** Follow simple local path bindings so an anchor-derived directory cannot be
- * hidden behind a descriptive variable name (for example agentsRoot).
- * This intentionally stays local and syntax-only; it does not evaluate
- * arbitrary expressions or cross module boundaries.
- */
 function findRepoAnchorNames(code) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -821,10 +1191,6 @@ function hasRepoAnchor(text, anchorNames = new Set()) {
   return (text.match(/\b[A-Za-z_$][\w$]*\b/g) ?? []).some(identifier => anchorNames.has(identifier));
 }
 
-/** Normalize only calls bound to fs reads, leaving strings and local shadows
- * untouched. All path/execution offsets below come from this same final text.
- * This is static local alias tracking, not arbitrary inter-module evaluation.
- */
 function normalizeSourceReads(code) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -945,8 +1311,6 @@ function normalizeSourceReads(code) {
     return wrapperReads.get(fn);
   }
   const edits = [];
-  // Inline only immutable local string/alias bindings used as a read path.
-  // Reparse below so literal offsets and source-execution exemptions agree.
   function pathLiteral(node, seen = new Set()) {
     node = unwrap(node);
     if (ts.isStringLiteralLike(node)) return node;
@@ -961,7 +1325,6 @@ function normalizeSourceReads(code) {
     if (!node) return;
     node = unwrap(node);
     if (ts.isIdentifier(node)) {
-      // Member names are labels; only value references carry path bindings.
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
         || ts.isPropertyAssignment(node.parent) && node.parent.name === node) return;
       const literal = pathLiteral(node);
@@ -980,8 +1343,6 @@ function normalizeSourceReads(code) {
     const expression = call.expression;
     const name = ts.isIdentifier(expression) ? expression.text
       : ts.isPropertyAccessExpression(expression) ? expression.name.text : '';
-    // Retain the old read-shaped wrapper behavior for all local function forms,
-    // but a same-named passthrough or shadow must not masquerade as an fs read.
     const actualRead = matches(expression, 'read') || /^(?:readFileSync|readFile)$/.test(name)
       && ts.isIdentifier(expression) && localReadWrapper(binding(expression));
     if (actualRead) inlinePathLiterals(call.arguments[0]);
@@ -1051,15 +1412,11 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
   const lineStart = code.lastIndexOf('\n', match.index) + 1;
   const lineEnd = code.indexOf('\n', match.index);
   const line = code.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  // Test data under a fixtures directory is input, not production source.
   if (/fixture/i.test(line)) return false;
   const prefix = line.slice(0, match.index - lineStart);
   const helperCall = prefix.match(/\b([A-Za-z_$][\w$]*)\s*\(\s*$/)?.[1];
   if (helperCall && sourceReadHelpers.has(helperCall)) return true;
-  // resolve(__dirname, '..', 'Sidebar.tsx') or new URL('../x.ts', import.meta.url).
   if (hasRepoAnchor(line, anchorNames) && findEnclosingReadCall(code, match.index) >= 0) return true;
-  // A separately declared sourcePath may be formatted over several lines before
-  // it is passed to readFileSync. Keep that equivalent to the inline path form.
   const pathStart = findEnclosingReadCall(code, match.index, /\b(?:resolve|join|URL)\s*\(/g);
   if (pathStart >= 0) {
     const pathEnd = code.indexOf(')', match.index + match[0].length);
@@ -1069,9 +1426,6 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
     const readBinding = binding && new RegExp('\\breadFile(?:Sync)?\\s*\\(\\s*' + binding + '\\b').test(code);
     if (readBinding && hasRepoAnchor(pathContext, anchorNames) && !/fixture/i.test(pathContext)) return true;
   }
-  // Keep the same decision for a formatted multi-line readFileSync call. The
-  // current line may only contain the final path segment, while the repository
-  // anchor and read call live on the preceding lines.
   const callStart = findEnclosingReadCall(code, match.index);
   if (callStart >= 0) {
     const callContext = code.slice(callStart, match.index + match[0].length);
@@ -1079,14 +1433,9 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
     const hasPriorSourceLiteral = SOURCE_LITERAL.test(previousContext);
     if (/\n/.test(callContext) && !hasPriorSourceLiteral && !/[;{}]/.test(callContext) && hasRepoAnchor(callContext, anchorNames) && !/fixture/i.test(callContext)) return true;
   }
-  // readFileSync('../x.ts') reads relative to the test process, i.e. the checkout.
   return callStart >= 0 && (value.startsWith('./') || value.startsWith('../'));
 }
 
-/** Source compiled and executed by a behavior harness is not a text assertion.
- * Follow each read's local bindings to execution and assertion sites separately:
- * an unrelated new Function must never exempt a source-literal assertion.
- */
 function executedSourcePaths(code) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -1198,8 +1547,6 @@ function executedSourcePaths(code) {
       return result;
     }
     if (ts.isIdentifier(node)) {
-      // A property label is not a read of a same-named local source variable.
-      // Shorthand and computed properties are expressions and still propagate.
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
         || ts.isPropertyAssignment(node.parent) && node.parent.name === node) return new Set();
       const bound = binding(node);
@@ -1211,15 +1558,11 @@ function executedSourcePaths(code) {
       for (const value of values) for (const dependency of dependencies(value, seen, paths)) result.add(dependency);
       return result;
     }
-    // Once the compiled function is invoked, its return value is behavior, not
-    // source text. Its code input is inspected independently at the sink below.
     if (!paths && (ts.isCallExpression(node) || ts.isNewExpression(node)) && execution(node)) return new Set();
     if (ts.isCallExpression(node)) {
       const callee = ts.isIdentifier(node.expression) ? binding(node.expression) : null;
       const fn = callee && ts.isVariableDeclaration(callee) ? callee.initializer : callee;
       if (fn && isFunction(fn)) {
-        // Parameters already carry their actual writes. A local helper's
-        // output depends on its returns, not every unrelated input argument.
         const result = new Set();
         for (const value of returns(fn)) for (const dependency of dependencies(value, seen, paths)) result.add(dependency);
         return result;
@@ -1254,8 +1597,6 @@ function executedSourcePaths(code) {
   for (const read of executed) {
     if (asserted.has(read)) continue;
     for (const position of dependencies(read.arguments[0], new Set(), true)) exempt.add(position);
-    // readSource('../x.ts') helpers keep their path at the call site. Only
-    // calls whose result actually depends on this executed read qualify.
     for (const call of calls) {
       if (!ts.isIdentifier(call.expression) || !readHelpers.has(call.expression.text) || !dependencies(call).has(read)) continue;
       for (const argument of call.arguments ?? []) for (const position of dependencies(argument, new Set(), true)) exempt.add(position);
@@ -1264,13 +1605,13 @@ function executedSourcePaths(code) {
   return exempt;
 }
 
-/** Count unjustified rule hits in one unit test file. */
 export function scanTestSource(source, { isGuard = false } = {}) {
   const code = stripComments(source);
   const lines = source.split(/\r?\n/);
   const executableCode = maskStrings(code);
   const resetModules = countModuleResets(code, lines);
-  const realWaits = countRealWaits(executableCode, lines, code);
+  const { realWaits, shortRealWaits } = countRealWaits(executableCode, lines, code);
+  const nonBigintInode = countNonBigintInodes(code);
   let sourceReads = 0;
   if (!isGuard && /\breadFile(?:Sync)?\b|\?raw/.test(code)) {
     const normalized = normalizeSourceReads(code);
@@ -1282,7 +1623,7 @@ export function scanTestSource(source, { isGuard = false } = {}) {
       if (match[2].endsWith('?raw') || isSourcePathLiteral(normalized.code, match, sourceReadHelpers, anchorNames)) sourceReads += 1;
     }
   }
-  return { resetModules, realWaits, sourceReads };
+  return { resetModules, realWaits, shortRealWaits, sourceReads, nonBigintInode };
 }
 
 function walk(dir, out) {
@@ -1299,6 +1640,74 @@ function walk(dir, out) {
       out.push(path.join(dir, entry.name));
     }
   }
+}
+
+const PROCESS_TOOL = /(?:^|[/\\])(?:pkill|killall)(?:\.exe)?$/i;
+const NAME_KILL_COMMANDS = [
+  /(?:^|[;&|(\n]|\b(?:then|do|if|sudo|command|exec|xargs)\s+)\s*['"]?(?:[^\s'"`]+\/)?(?:pkill|killall)\b/i,
+  /\bkill\s+(?:-[\w-]+\s+)*["']?(?:\$\(|`)[^\n)]*\b(?:pgrep|pidof)\b/i,
+  /\b(?:pgrep|pidof)\b[^\n|]*\|\s*xargs\b[^\n|]*\bkill\b/i,
+  /\btaskkill(?:\.exe)?\b[^\n;&|]*(?:\/im\b|\/fi\s+["\x27]?(?:imagename|windowtitle|services|modules)\b)/i,
+  /\bstop-process\b[^\n;|]*-(?:process)?name\b|\bget-process\b(?![^\n|]*-id\b)[^\n|]*\|\s*stop-process\b/i,
+  /\b(?:system|Popen|check_call|check_output|run|call)\s*\(\s*\[?\s*['"](?:[^'"]*[/\\])?(?:pkill|killall)\b/i,
+];
+
+function terminatesByName(text) {
+  return NAME_KILL_COMMANDS.some(pattern => pattern.test(text));
+}
+
+function readsFileUrlPathname(ts, node) {
+  if (!ts.isPropertyAccessExpression(node) || node.name.text !== 'pathname') return false;
+  let url = node.expression;
+  while (ts.isParenthesizedExpression(url)) url = url.expression;
+  if (ts.isCallExpression(url) && url.expression.getText() === 'pathToFileURL') return true;
+  if (!ts.isNewExpression(url) || url.expression.getText() !== 'URL') return false;
+  const [value, base] = url.arguments ?? [];
+  if (!value) return false;
+  if (ts.isStringLiteralLike(value) && /^[a-z][a-z0-9+.-]*:/i.test(value.text)) return /^file:/i.test(value.text);
+  return value.getText() === 'import.meta.url' || base?.getText() === 'import.meta.url'
+    || (base && ts.isStringLiteralLike(base) && /^file:/i.test(base.text));
+}
+
+function hostTestAndScriptViolations(root = ROOT, env = process.env) {
+  if (!existsSync(path.join(root, 'apps', 'host'))) return [];
+  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    'apps/host/'], { cwd: root, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\0');
+  const violations = [];
+  for (const file of files) {
+    if (!/\.(?:[cm]?[jt]sx?|sh|bash|zsh|py|ps1|bat|cmd)$/i.test(file)) continue;
+    if (!/(?:^|\/)(?:scripts|__tests__|__fixtures__|fixtures?|tests?|test-support|e2e)\//.test(file)
+        && !/(?:\.(?:test|spec|selftest|e2e)\.|[.-]fixture\.|(?:^|\/)(?:break(?:s|-it)?|mutation)[.-])/.test(file)) continue;
+    const fullPath = path.join(root, file);
+    if (!existsSync(fullPath)) continue;
+    const source = readFileSync(fullPath, 'utf8');
+    if (!/\b(?:pathname|pkill|killall|pgrep|pidof|taskkill(?:\.exe)?|Stop-Process|Get-Process)\b/i.test(source)) continue;
+    const hit = (index, message = '只能结束本次启动并记录了 PID 的进程') => violations.push(file + ':' + (1 + lineOf(source, index)) + ' — ' + message);
+    if (!/\.[cm]?[jt]sx?$/.test(file)) {
+      for (const match of source.matchAll(/^.*$/gm)) {
+        if (!/^\s*#/.test(match[0]) && terminatesByName(match[0])) hit(match.index);
+      }
+      continue;
+    }
+    const ts = typescript ??= requireDesktop('typescript');
+    const ast = parseTestSource(ts, source);
+    const visit = node => {
+      if (readsFileUrlPathname(ts, node)) hit(node.getStart(ast), '文件 URL 转为本地路径请使用 fileURLToPath');
+      if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+        const parent = node.parent;
+        const callee = ts.isCallExpression(parent) ? parent.expression.getText(ast) : '';
+        if (/^(?:it|test|describe)(?:\.|$)|\.(?:includes|toContain|toBe|endsWith|startsWith)$/.test(callee)
+            || ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) return;
+        const command = node.text.trim();
+        const taskkillByName = /(?:^|[/\\])taskkill(?:\.exe)?$/i.test(command) && ts.isCallExpression(parent)
+          && parent.arguments[0] === node && /['"]\/{1,2}im['"]|['"]\/{1,2}fi['"]\s*,\s*['"](?:imagename|windowtitle|services|modules)\b/i.test(parent.arguments[1]?.getText(ast) ?? '');
+        if (PROCESS_TOOL.test(command) || terminatesByName(command) || taskkillByName) hit(node.getStart(ast));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ast);
+  }
+  return violations;
 }
 
 async function loadGuardFiles(root) {
@@ -1320,28 +1729,25 @@ export async function scanRepository(root = ROOT) {
   const counts = {};
   for (const file of files.sort()) {
     const rel = path.relative(root, file).split(path.sep).join('/');
-    // Only explicitly registered contracts or frozen DB inputs may inspect
-    // application source; their reload/wait rules still run, like guard suites.
     const result = scanTestSource(readFileSync(file, 'utf8'), { isGuard: guard.has(rel) || ROOT_SOURCE_CONTRACTS.has(rel) || DB_SOURCE_INPUTS.has(rel) });
     if (RULES.some((rule) => result[rule] > 0)) counts[rel] = result;
   }
   return counts;
 }
 
-/** Compare current counts with the ratchet baseline. */
-export function compareWithBaseline(counts, baseline) {
+export function compareWithBaseline(counts, baseline, rules = RULES) {
   const violations = [];
   const tightenable = [];
   for (const [file, current] of Object.entries(counts)) {
     const allowed = baseline[file] ?? {};
-    for (const rule of RULES) {
+    for (const rule of rules) {
       const limit = allowed[rule] ?? 0;
-      if (current[rule] > limit) violations.push({ file, rule, current: current[rule], limit });
+      if ((current[rule] ?? 0) > limit) violations.push({ file, rule, current: current[rule] ?? 0, limit });
     }
   }
   for (const [file, allowed] of Object.entries(baseline)) {
     const current = counts[file] ?? {};
-    if (RULES.some((rule) => (current[rule] ?? 0) < (allowed[rule] ?? 0))) tightenable.push(file);
+    if (rules.some((rule) => (current[rule] ?? 0) < (allowed[rule] ?? 0))) tightenable.push(file);
   }
   return { violations, tightenable };
 }
@@ -1349,7 +1755,9 @@ export function compareWithBaseline(counts, baseline) {
 const HINTS = {
   resetModules: 'beforeEach/afterEach 及其准备、清理 helper 禁止重载模块，写理由也不豁免；显式重启边界上一行写 `// reset-modules: <原因>`；优先用生产代码的 dispose/reset 或依赖注入',
   realWaits: '改用 vi.useFakeTimers() 或等待真实事件；确需真实等待时上一行写 `// real-wait: <原因>`',
+  shortRealWaits: '10ms–99ms 的真实 setTimeout/sleep 同样容易制造时序竞态；改用 vi.useFakeTimers() 或显式事件/Promise gate，确需真实等待时上一行写 `// real-wait: <原因>`',
   sourceReads: '普通单测不得读取源码文本做字面量断言；改为经生产入口验证行为，纯跨文件契约移入对应包的 guard tier',
+  nonBigintInode: '跨平台物理文件身份比较强制使用 `stat`/`lstat`/`fstat` 的 `{ bigint: true }`，禁止用 Number 比较 `.ino`（Windows 64 位 inode 会丢失精度；不接受理由豁免）',
 };
 
 function parseBaseline(text, label) {
@@ -1357,30 +1765,46 @@ function parseBaseline(text, label) {
   try { body = JSON.parse(text); } catch { throw new Error('invalid baseline JSON: ' + label); }
   const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   if (!record(body) || !record(body.files)) throw new Error('invalid baseline files: ' + label);
-  for (const [file, rules] of Object.entries(body.files)) {
-    if (!record(rules) || Object.entries(rules).some(([rule, count]) => !RULES.includes(rule) || !Number.isSafeInteger(count) || count < 0)) {
+  let rules;
+  if (body.rules === undefined) {
+    rules = [...LEGACY_RULES];
+  } else {
+    if (!Array.isArray(body.rules) || body.rules.length === 0) throw new Error('invalid baseline rules: ' + label);
+    const seen = new Set();
+    for (const rule of body.rules) {
+      if (typeof rule !== 'string' || !RULES.includes(rule) || seen.has(rule)) {
+        throw new Error('invalid baseline rules: ' + label);
+      }
+      seen.add(rule);
+    }
+    rules = [...body.rules];
+  }
+  const trackedSet = new Set(rules);
+  for (const [file, fileRules] of Object.entries(body.files)) {
+    if (!record(fileRules) || Object.entries(fileRules).some(([rule, count]) => !trackedSet.has(rule) || !Number.isSafeInteger(count) || count < 0)) {
       throw new Error('invalid baseline limits: ' + label + ' (' + file + ')');
     }
   }
-  return body.files;
+  return { files: body.files, rules };
 }
 
-function readBaseline() {
-  if (!existsSync(BASELINE_PATH)) return {};
-  return parseBaseline(readFileSync(BASELINE_PATH, 'utf8'), BASELINE_REL);
+function readBaseline(root = ROOT) {
+  const baselinePath = path.join(root, BASELINE_REL);
+  if (!existsSync(baselinePath)) return { files: {}, rules: [] };
+  return parseBaseline(readFileSync(baselinePath, 'utf8'), BASELINE_REL);
 }
 
-function readTrustedBaseline() {
-  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
-  const remoteBase = process.env.GITHUB_BASE_REF ? 'refs/remotes/origin/' + process.env.GITHUB_BASE_REF : null;
-  const eventName = process.env.GITHUB_EVENT_NAME;
+function readTrustedBaseline(root = ROOT, env = process.env) {
+  const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
+  const remoteBase = env.GITHUB_BASE_REF ? 'refs/remotes/origin/' + env.GITHUB_BASE_REF : null;
+  const eventName = env.GITHUB_EVENT_NAME;
   let ref;
   if (eventName === 'pull_request') ref = event.pull_request?.base?.sha ?? remoteBase;
   else if (eventName === 'merge_group') ref = event.merge_group?.base_sha;
   else if (eventName === 'push') ref = event.before;
   else ref = remoteBase ?? 'refs/remotes/origin/main';
   if (!ref || /^0+$/.test(ref)) throw new Error('trusted Git base is unavailable for ' + (eventName || 'local check'));
-  const git = args => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const git = args => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   let commit;
   let entry;
   try {
@@ -1389,44 +1813,62 @@ function readTrustedBaseline() {
   } catch {
     throw new Error('trusted Git base cannot be read: ' + ref);
   }
-  // Only a successfully read commit with no baseline path is first adoption.
-  // Missing refs/history and Git failures must never silently bootstrap.
-  if (!entry) return { files: null, commit };
+  if (!entry) return { files: null, rules: [], commit };
   let text;
   try { text = git(['show', commit + ':' + BASELINE_REL]); }
   catch { throw new Error('trusted Git baseline cannot be read: ' + commit); }
-  return { files: parseBaseline(text, 'trusted ' + commit), commit };
+  const parsed = parseBaseline(text, 'trusted ' + commit);
+  return { files: parsed.files, rules: parsed.rules, commit };
 }
 
-function writeBaseline(files) {
+function writeBaseline(files, root = ROOT) {
+  const baselinePath = path.join(root, BASELINE_REL);
   const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)));
   const body = {
     description: 'Ratchet baseline for scripts/check-test-hygiene.mjs. Counts may only go down; see engineering-conventions.md §3.2.',
+    rules: [...RULES],
     files: sorted,
   };
-  writeFileSync(BASELINE_PATH, `${JSON.stringify(body, null, 2)}\n`);
+  writeFileSync(baselinePath, `${JSON.stringify(body, null, 2)}\n`);
 }
 
-export async function main(args = process.argv.slice(2)) {
-  const trusted = readTrustedBaseline();
-  const hasBaseline = existsSync(BASELINE_PATH);
-  const baseline = readBaseline();
+export async function main(
+  args = process.argv.slice(2),
+  { root = ROOT, env = process.env, log = console.log, error = console.error } = {},
+) {
+  const baselinePath = path.join(root, BASELINE_REL);
+  const trusted = readTrustedBaseline(root, env);
+  const hasBaseline = existsSync(baselinePath);
+  const baselineData = readBaseline(root);
+  const baseline = baselineData.files;
   if (!hasBaseline && (trusted.files !== null || !args.includes('--update'))) throw new Error('baseline is missing: ' + BASELINE_REL);
-  if (trusted.files === null) console.log('[test-hygiene] bootstrap: trusted base ' + trusted.commit + ' has no baseline yet');
+  if (trusted.files === null) log('[test-hygiene] bootstrap: trusted base ' + trusted.commit + ' has no baseline yet');
   else if (!args.includes('--update')) {
-    const raised = compareWithBaseline(baseline, trusted.files).violations;
+    const raised = compareWithBaseline(baseline, trusted.files, trusted.rules).violations;
     if (raised.length > 0) {
-      for (const item of raised) console.error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
+      for (const item of raised) error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
       return 1;
     }
+    const localRuleSet = new Set(baselineData.rules);
+    if (trusted.rules.some(rule => !localRuleSet.has(rule))) {
+      throw new Error('invalid baseline rules: missing tracked rule(s) from trusted base');
+    }
   }
-  const counts = await scanRepository();
+  const hostViolations = hostTestAndScriptViolations(root, env);
+  if (hostViolations.length) {
+    for (const violation of hostViolations) error('[test-hygiene] ' + violation);
+    return 1;
+  }
+  const counts = await scanRepository(root);
   const { violations, tightenable } = compareWithBaseline(counts, baseline);
   if (args.includes('--update')) {
-    // The very first run records the existing debt; afterwards --update only tightens.
-    if (violations.length > 0 && existsSync(BASELINE_PATH)) {
-      for (const v of violations) console.error(`refusing to raise ${v.rule} for ${v.file}: ${v.limit} -> ${v.current}`);
-      console.error('[test-hygiene] --update only tightens the baseline; fix the new hits instead.');
+    const trustedRuleSet = new Set(trusted.rules);
+    const localRuleSet = new Set(baselineData.rules);
+    const lockedRules = RULES.filter(rule => trustedRuleSet.has(rule) || localRuleSet.has(rule));
+    const lockedViolations = hasBaseline ? compareWithBaseline(counts, baseline, lockedRules).violations : [];
+    if (lockedViolations.length > 0) {
+      for (const v of lockedViolations) error(`refusing to raise ${v.rule} for ${v.file}: ${v.limit} -> ${v.current}`);
+      error('[test-hygiene] --update only tightens the baseline; fix the new hits instead.');
       return 1;
     }
     const next = {};
@@ -1434,37 +1876,33 @@ export async function main(args = process.argv.slice(2)) {
       const entry = Object.fromEntries(RULES.filter((rule) => current[rule] > 0).map((rule) => [rule, current[rule]]));
       if (Object.keys(entry).length > 0) next[file] = entry;
     }
-    // Repair a stale raised baseline only after the source debt has been fixed.
-    // The generated replacement must still fit the trusted Git baseline.
     if (trusted.files !== null) {
-      const raised = compareWithBaseline(next, trusted.files).violations;
+      const raised = compareWithBaseline(next, trusted.files, trusted.rules).violations;
       if (raised.length > 0) {
-        for (const item of raised) console.error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
+        for (const item of raised) error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
         return 1;
       }
     }
-    writeBaseline(next);
-    console.log(`[test-hygiene] baseline updated: ${Object.keys(next).length} files`);
+    writeBaseline(next, root);
+    log(`[test-hygiene] baseline updated: ${Object.keys(next).length} files`);
     return 0;
   }
   if (violations.length === 0) {
     if (tightenable.length > 0) {
-      console.error(`[test-hygiene] FAIL — ${tightenable.length} baseline entries can be tightened; run node scripts/check-test-hygiene.mjs --update`);
+      error(`[test-hygiene] FAIL — ${tightenable.length} baseline entries can be tightened; run node scripts/check-test-hygiene.mjs --update`);
       return 1;
     }
-    console.log(`[test-hygiene] PASS (${Object.keys(counts).length} files within baseline)`);
+    log(`[test-hygiene] PASS (${Object.keys(counts).length} files within baseline)`);
     return 0;
   }
   for (const v of violations) {
-    console.error(`❌ [${v.rule}] ${v.file}: ${v.current} unjustified hit(s), baseline allows ${v.limit}`);
-    console.error(`   ${HINTS[v.rule]}`);
+    error(`❌ [${v.rule}] ${v.file}: ${v.current} unjustified hit(s), baseline allows ${v.limit}`);
+    error(`   ${HINTS[v.rule]}`);
   }
-  console.error('[test-hygiene] FAIL — see docs/dev-rules/engineering-conventions.md §3.2');
+  error('[test-hygiene] FAIL — see docs/dev-rules/engineering-conventions.md §3.2');
   return 1;
 }
 
-// macOS temp directories and linked CLI entrypoints may spell the same file
-// differently from import.meta.url, which Node resolves to its real path.
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then((code) => { process.exitCode = code; }, (error) => {
     console.error(`[test-hygiene] ${error.message}`);

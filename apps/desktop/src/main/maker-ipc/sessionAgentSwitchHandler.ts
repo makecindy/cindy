@@ -1,40 +1,17 @@
-/**
- * session-agent-switch:同一会话的引擎／模型选择与发送时应用。
- *
- * 意图制(2026-07-20):外部调用(IPC)只登记切换意图并返回 deferred——用户在
- * 选择器里反复改选零成本;renderer 乐观呈现意图。真切换在下一条消息发送时刻由
- * send 事务(applyPendingAgentSwitchIfIdle → applyNow=true)执行一次:
- *   校验 → 查目标引擎停泊绑定(Phase 2)→ 构造交接文本(纯代码,
- *   agentHandoff.buildHandoffText:有停泊绑定 = 增量模式,否则全量)
- *   → 关旧 live session → DB 提交(agent_kind + model + provider_id + effort/fast;
- *   sdk_session_id 落迁移／停泊 id 或 null)→ 插 agent_switch 边界行(交接全文持久化
- *   于此,UI 可展开)→ 登记 pending 注入 →(resume 时)立即重建新引擎 session。
- *
- * Phase 2(双会话停泊/切回续接):每家引擎的原生会话在离场时"停泊"——离场
- * 快照(fromSdkSessionId)就存在边界行里,不新增 schema。切回时 resume 停泊
- * 会话 + 只注入增量交接(离开期间的进展),prompt cache 前缀与引擎自身记忆
- * 都保住;resume spawn 失败走确定性回落(清停泊 id → 全量交接 → 全新会话)。
- *
- * 失败语义:
- *  - DB 提交之前任何失败 → 原样抛错,会话状态不变;
- *  - DB 提交即切换成功的 commit point;之后边界行插入失败只降级(无分隔条,注入
- *    靠内存 pending 保住本进程内语义),新引擎 spawn 失败返回 engineReady=false,
- *    下一条消息走既有 lazy-create 路径重试并复用其错误呈现(resume 模式先走
- *    上述回落再降级)。
- *
- * 边界:远程会话(remoteHostId)仍不支持切换(UNSUPPORTED_CAPABILITY)。Orca Lead/Worker
- * 复用同一交接与停泊事务，协同身份由 vendorOptions/DB 在重建时恢复。
- * Orca Lead 的 Agent 在另一台电脑时，关闭旧远程会话若因链路失败(离线/不可达/超时/拥塞/无响应)
- * 而没送到对方，不挡住 Lead 离开那台电脑；其它错误仍原样抛出。
- * turn 进行中登记 pending 推迟到下一条消息发送时刻执行。
- *
- * 远程 Agent 换电脑(agentDeviceId 变化,null = 任务所在电脑):原生会话记录在原来运行 Agent
- * 的那台电脑上；同引擎优先迁移原生历史并恢复，不可用时回落到有界交接；
- * 目标是另一台电脑时，登记与落地前都按那台的目录校验，不留一个发送时必然失败的意图。
- */
+import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 
-import type { AgentKind } from '@cindy/maker-core';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { CredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
+import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../provider-group/failurePolicy.js';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
+import {
+  CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
+  isSharedTaskPeer,
+  parseProviderSharePeer,
+} from '@cindy/device-link';
+import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } from './sharedTaskSetting.js';
@@ -42,27 +19,62 @@ import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } f
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
-  buildHandoffText,
+  buildHandoff,
+  buildUserReplayHandoff,
+  isHandoffSafetyRefusal,
+  resolvePluginHandoffMaxUtf8Bytes,
+  type BuildHandoffOptions,
+  type UserReplayHandoff,
+  type HandoffCoverage,
   type DbAgentKind,
   type HandoffSourceMessage,
 } from './agentHandoff.js';
+import { modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
-import { dbToMakerAgentKind, makerToDbAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
+import { redactLocalPathText } from './coldPiRehydrationFailure.js';
+import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-catalog.js';
+import {
+  dbToMakerAgentKind,
+  dbToMakerEngineKind,
+  isPluginEngineKind,
+  makerToDbAgentKind,
+  makerToDbEngineKind,
+  normalizeDbAgentKind,
+  normalizeDbEngineKind,
+  type DbEngineKind,
+} from '../../shared/agentKindConversion.js';
+import {
+  recordSessionRuntimeRouteChange,
+  sanitizeRouteChangeReason,
+  type SessionRuntimeRouteChangeActor,
+  type SessionRuntimeRouteChangeAttribution,
+} from './sessionRuntimeControl.js';
+import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
-    throw new Error('agent switch aborted');
+    throw signal.reason instanceof Error ? signal.reason : new Error('agent switch aborted');
   }
 }
 
-/**
- * closeSession 失败时仍可切回本机的链路错误码。两侧都认：
- * 裸码 = main→main 经 remoteAgentLinkError 保留的 DeviceLinkError.code；
- * DEVICE_LINK_* = ipc.ts DEVICE_LINK_CODE_MAP 给 renderer 的映射名（消息里的前缀）。
- * 不认：REMOTE_DISABLED / CHANNEL_NOT_ALLOWED / ACCESS_REVOKED / VERSION_MISMATCH / 裸 TIMEOUT / 无 code 的 REMOTE_AGENT_UNAVAILABLE。
- * 改这里时对照 apps/desktop/src/main/device-link/ipc.ts 的 DEVICE_LINK_CODE_MAP。
- */
+async function readBeforeAgentSwitch<T>(value: T | PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return value;
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  try { return await Promise.race([value, cancelled]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
+function isSwitchTargetUnavailable(error: unknown): boolean {
+  const decision = decideProviderGroupFailure(providerGroupFailureSignals(error), 'target');
+  return decision.action === 'switch' && decision.cause === 'unavailable';
+}
+
 const AGENT_SWITCH_LINK_CLOSE_CODES = new Set([
   'DEVICE_OFFLINE',
   'INVOKE_TIMEOUT',
@@ -90,14 +102,12 @@ function agentSwitchLinkCloseErrorCode(error: unknown): string | null {
   return null;
 }
 
-/** Phase 2:目标引擎的停泊原生会话绑定(localDb findParkedEngineSession 的投影)。 */
 export interface ParkedEngineSessionRef {
   sdkSessionId: string;
   watermarkCreatedAt: number;
   watermarkRowid: number;
 }
 
-/** DB ↔ maker-core 形态映射 —— 正本在 shared/agentKindConversion.ts,此处仅转发。 */
 export function toDbAgentKind(kind: AgentKind): DbAgentKind {
   return makerToDbAgentKind(kind);
 }
@@ -106,54 +116,40 @@ export function toMakerAgentKind(dbKind: string): AgentKind {
   return dbToMakerAgentKind(dbKind);
 }
 
-/** 交接 framing 与边界卡展示用的引擎名。 */
-export function agentEngineLabel(dbKind: DbAgentKind): string {
+const PLUGIN_ENGINE_FALLBACK_LABEL = 'plugin';
+
+export function agentEngineLabel(dbKind: DbEngineKind): string {
   if (dbKind === 'codex') return 'Codex';
   if (dbKind === 'pi') return 'Pi';
+  if (dbKind === 'acp') return PLUGIN_ENGINE_FALLBACK_LABEL;
   return 'Claude Code';
 }
 
-/** role='agent_switch' 边界行的 content 结构(与 renderer AgentSwitchContent 对齐)。 */
 export interface AgentSwitchBoundaryContent {
-  fromAgentKind: DbAgentKind;
-  toAgentKind: DbAgentKind;
+  fromAgentKind: DbEngineKind;
+  toAgentKind: DbEngineKind;
   fromModel: string | null;
   toModel: string | null;
-  /** 离场引擎与目标引擎各自的 provider 快照；缺失表示旧版边界。 */
   fromProviderId?: string | null;
   toProviderId?: string | null;
-  /**
-   * 旧引擎的原生 session id 快照 = 它的停泊绑定:Phase 2 切回该引擎时由
-   * findParkedEngineSession 从最近一条"它离场"的边界行读回,resume 续接。
-   */
   fromSdkSessionId: string | null;
   handoff: string;
-  /**
-   * Phase 2:本次切换是否 resume 了目标引擎的停泊原生会话(交接为增量模式)。
-   * 缺省/false = 全新原生会话 + 全量交接(v1 行为)。
-   */
+  handoffCoverage?: HandoffCoverage;
   resumed?: boolean;
-  /**
-   * 交接前缀是否已被某条 user 消息跨过 vendor accepted 边界消费。
-   * 缺失表示 v1 老行,重建时继续使用“边界后是否存在 user 行”的兼容启发式。
-   */
   consumed?: boolean;
-  /**
-   * 离场设备始终记录；toAgentDeviceId 只在 Agent 换电脑时出现(null = 任务所在电脑)。
-   * 名称只在换电脑时快照,那台电脑之后改名或移除，分隔条仍看得懂；缺名称时界面显示
-   * 「另一台电脑」。
-   */
   fromAgentDeviceId?: string | null;
   toAgentDeviceId?: string | null;
   fromAgentDeviceName?: string | null;
   toAgentDeviceName?: string | null;
-  /**
-   * 只在供应商组换电脑、且原因要告诉用户时出现：`quota-rebalance` = 用户确认为了先用那台的配额换过去
-   * (原电脑没出问题，provider-groups.md §6.2「任务进行中换号」)。旧端忽略，照常显示「Agent 已改到 X 上运行」。
-   */
   switchReason?: 'quota-rebalance';
-  /** Distinguishes native relocation from a lossy fallback; absent on old boundaries. */
   nativeHistory?: 'restored' | 'fallback';
+  fromEngineName?: string;
+  toEngineName?: string;
+  attribution?: {
+    at: string;
+    by: SessionRuntimeRouteChangeActor;
+    reason: string | null;
+  };
 }
 
 const NATIVE_RELOCATION_NOTE = '[Session location changed] Your native conversation history was restored on another computer. '
@@ -162,8 +158,6 @@ const NATIVE_RELOCATION_NOTE = '[Session location changed] Your native conversat
 
 function nativeRelocationHandoff(pending: string | null | undefined): string {
   if (!pending) return NATIVE_RELOCATION_NOTE;
-  // A previous switch may have opened a native session without sending its pending context yet.
-  // Repeated relocations reuse the same location note instead of growing a chain of notes.
   return pending.startsWith(NATIVE_RELOCATION_NOTE) ? pending : `${NATIVE_RELOCATION_NOTE}\n\n${pending}`;
 }
 
@@ -175,45 +169,34 @@ export interface AgentSwitchSessionRow {
   status: string;
   remoteHostId: string | null;
   orcaRole: string | null;
-  /** Execution-device Worker binding; these tasks have no local orcaRole. */
   orcaRemoteLead?: string | null;
   sdkSessionId: string | null;
   workingDir?: string | null;
   source?: string | null;
-  /** Agent 在哪台电脑运行(null / 缺省 = 任务所在电脑)。 */
   agentDeviceId?: string | null;
+  permissionMode?: string | null;
+  scheduledModelBaseline?: string | null;
 }
 
-/** 与 create-session 的 agentDeviceId 校验同一口径。 */
 const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 export interface MakerSessionAgentSwitchHandlerDeps {
-  /**
-   * 任务要换到供应商组那一项(组所在电脑上那个建了组的供应商)时，由组按它的状态选一台能用的电脑
-   * (docs/product-rules/provider-groups.md §6)：返回选中那台的位置；不是组那一项或组读不到返回 null(照用户选的位置)；
-   * 组里都不能用时抛错。只在真正提交(applyNow)、要换电脑时调用。缺省 = 不经组选。
-   */
+  resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
     sessionId: string,
     target: {
       agentKind: 'claude-code' | 'codex' | 'pi';
       model: string;
       providerId: string | null;
-      /** 用户选的位置(null = 任务所在电脑)。 */
       agentDeviceId: string | null;
-      /** 任务此刻的位置。 */
       current: { agentDeviceId: string | null; providerId: string | null };
     },
   ): Promise<{
     agentDeviceId: string | null;
     providerId: string | null;
-    /**
-     * 把这次选中的组内电脑写进绑定；调用方必须等本次切换真正提交成功再调用，
-     * 不要在选定位置后立即调(chatgpt-codex-connector P2, PR #5792 review)。
-     */
     commitBinding?: () => Promise<void>;
   } | null>;
-  /** Same-engine choices use SET_MODEL validation; only the send boundary applies them. Caller owns the session lock. */
+  clearProviderGroupBinding?(sessionId: string): Promise<void>;
   selectSameAgentModel?(
     sessionId: string,
     intent: PendingAgentSwitchIntent,
@@ -221,115 +204,103 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     assertSelectionCurrent?: () => void,
     beforeMutation?: () => Promise<void>,
     pendingSelectionAccess?: ReturnType<typeof createSharedTaskPendingSelectionGuard>,
+    nextInputChars?: number,
   ): Promise<{ deferred: boolean; superseded?: boolean }>;
-  /** 与 send / SET_MODEL 共用的 session 锁；生产注入，最小测试 harness 可省略。 */
   withSessionLock?<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
-  /**
-   * 停用轴的边界裁决(生产 = register.ts 的 assertModelRouteUsable,内核纯逻辑在
-   * model-route-guard.ts)。跨引擎切换是新的路由选择,目标 (agent, model, 来源) 被
-   * 停用必须抛错拒绝 —— 本 channel 在 device-link allowlist 内,且切回停泊引擎会以
-   * resumeSessionId bootstrap,create 侧的 resume 豁免拦不住它(PR #744 review)。
-   * 返回非空 = 隐式来源的默认落点被停用,应改路由到该启用来源。缺省 = 不裁决
-   * (测试最小 harness)。
-   */
+  cancelPendingRemoteStart?(sessionId: string, reason?: Error): void;
+  canSwitchCompletedAutomationSession?(sessionId: string, returningToBuiltin: boolean): Promise<boolean>;
   assertModelRouteUsable?(
     agent: 'claude-code' | 'codex' | 'pi',
     model: string,
     providerId: string | null,
-    /** 被切换的任务；Agent 在另一台电脑运行的任务按那台的目录裁决(本机不校验)。 */
     sessionId?: string,
-    /** 本次选择的 Agent 位置；undefined = 按任务当前位置，null = 任务所在电脑。 */
     targetAgentDeviceId?: string | null,
   ): Promise<string | undefined>;
-  /**
-   * Agent 将在另一台电脑运行时的准入：那台在线、允许被远程调用该供应商、目录里有这个模型。
-   * 不满足抛错。缺省 = 不校验(测试最小 harness)。
-   */
   assertAgentDeviceRouteUsable?(
     deviceId: string,
     agent: 'claude-code' | 'codex' | 'pi',
     model: string,
     providerId: string | null,
-  ): Promise<void>;
-  /** 分隔条展示用的电脑名(null = 任务所在电脑)。缺省 = 不记名称。 */
+    options?: { live: true },
+  ): Promise<number | null | void>;
   describeAgentDevice?(deviceId: string | null): string | null;
+  admitPluginEngineTarget?(target: {
+    providerId: string;
+    model: string;
+    effort?: unknown;
+    permissionMode?: string | null;
+  }): {
+    model: string;
+    effort: string;
+    permissionMode: string;
+    engineName: string;
+  };
+  admitRemotePluginEngineTarget?(
+    deviceId: string,
+    target: {
+      providerId: string;
+      model: string;
+      effort?: unknown;
+      permissionMode?: string | null;
+    },
+  ): Promise<{
+    model: string;
+    effort: string;
+    permissionMode: string;
+    engineName: string;
+  }>;
+  describePluginEngine?(providerId: string | null): string | null;
   getSessionRow(sessionId: string): Promise<AgentSwitchSessionRow | null>;
-  getLiveSession(sessionId: string): { isTurnRunning(): boolean; sdkSessionId?: string } | null | undefined;
+  getLiveSession(sessionId: string): { isTurnRunning(): boolean; sdkSessionId?: string;
+    hasStartedClosing?(): boolean } | null | undefined;
   readOwnerGeneration?(): number;
-  confirmNativeHistoryFallback?(sessionId: string, targetDeviceId: string | null): Promise<boolean>;
+  resolveHandoffWindow?(input: {
+    sessionId: string; agent: 'claude-code' | 'codex' | 'pi'; model: string;
+    providerId: string | null; agentDeviceId: string | null;
+  }): Promise<number | null>;
+  resolveLocalPluginHandoffWindow?(providerId: string, modelId: string): number | null;
+  listCompanionSessionIds?(sessionId: string): Promise<{ sessionIds: string[]; chatsTruncated: boolean } | undefined>;
   relocateNativeHistory?(input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
   }): Promise<string | null>;
   closeSession(sessionId: string): Promise<void>;
-  /** after = 停泊水位线(Phase 2 增量交接):只取严格晚于该边界行的消息。 */
   listMessagesForHandoff(
     sessionId: string,
     after?: { createdAt: number; rowid: number },
+    visibleProgressOnly?: boolean,
   ): Promise<HandoffSourceMessage[]>;
-  /** 伙伴工作记忆账本渲染段(botWorkingMemory);全量交接时带上,增量交接(停泊会话 resume)不带。 */
-  readWorkingMemoryNote?(sessionId: string): Promise<string | null>;
-  /**
-   * Phase 2:查目标引擎的停泊原生会话(边界行派生)。缺省(测试最小 harness /
-   * 显式关闭)= 恒无绑定,回落 v1 全量交接行为。fromAgentDeviceId 用于排除在
-   * 另一台电脑离场的原生线程——本机没有它的历史,误 resume 会合成错误身份。
-   */
   findParkedEngineSession?(
     sessionId: string,
     targetDbKind: DbAgentKind,
     fromAgentDeviceId: string | null,
   ): Promise<ParkedEngineSessionRef | null>;
-  /**
-   * 提交切换:update agent_kind/model/provider_id + sdk_session_id + 广播
-   * sessions:patched。sdkSessionId null = 全新原生会话;Phase 2 切回时传停泊 id,
-   * 随后 bootstrap / lazy-create 走标准 resume 路径。
-   */
   applyAgentSwitchToDb(
     sessionId: string,
     patch: {
-      agentKind: DbAgentKind;
+      agentKind: DbEngineKind;
       model: string;
       providerId: string | null | undefined;
       sdkSessionId?: string | null;
-      /** 目标引擎下的 effort / fastMode(意图登记时由 renderer 解析,apply 时一并落库)。 */
       effort?: string;
       fastMode?: boolean | 'ultrafast';
-      /** Agent 换电脑:undefined = 不动,null = 改回任务所在电脑。 */
       agentDeviceId?: string | null;
+      permissionMode?: string;
     },
+    modelChoiceCommit?: SessionModelChoiceCommit,
   ): Promise<void>;
-  /**
-   * DB 提交成功后同步跨引擎 provider route。这里只在显式携带 providerId 的
-   * 生命周期切换边界调用，避免普通 create/resume 的异步 DB 读取覆盖运行时 SET_MODEL。
-   */
   setSessionProvider(sessionId: string, providerId: string | null): void;
-  /**
-   * 新的跨引擎选择淘汰较早的 deferred model/provider 选择。后者可能正在等待
-   * close 完成，必须先清登记，避免它在新 agent route 提交后回写旧 provider。
-   */
   supersedePendingCredentialSwitch?(sessionId: string): void;
-  /** 返回边界行 clientId(resume 回落时原子改写定位用)。 */
+  projectDeferredCredentialSwitchIntent?(sessionId: string): PublicAgentSwitchIntent | null;
   insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent): Promise<string>;
-  /**
-   * Phase 2:resume bootstrap 失败时,在单个 SQLite 事务内清 sdk_session_id 并
-   * 把边界行改成全量交接。任一目标行不存在或写失败都整体回滚。
-   */
   applyResumeFallbackAtomically(
     sessionId: string,
     clientId: string,
     content: AgentSwitchBoundaryContent,
   ): Promise<void>;
-  /**
-   * 写待注入交接。`expectedGeneration` 取自 readPendingHandoffGeneration:本函数从读
-   * 历史到写回之间有大量异步工作,期间若发生 /clear,这份按 clear 前历史算出的交接
-   * 必须被丢弃,而不是盖掉 clear 立的墓碑。
-   */
-  setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number): void;
-  /** 读交接注册表的当前代次(在读历史之前取一次)。 */
+  setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number, replay?: UserReplayHandoff): void;
   readPendingHandoffGeneration?(sessionId: string): number;
   peekPendingHandoff?(sessionId: string): Promise<string | null>;
-  /** 从 DB 行(切换已提交后的新值)重建 live session;抛错 = 引擎未就绪。 */
-  /** 记录用户对目标模型的思考开关选择（跨引擎切换提交后落本机偏好镜像）。 */
   rememberThinkingIntent?(input: {
     agentKind: AgentKind;
     providerId: string | null;
@@ -337,28 +308,12 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     thinking: boolean;
   }): void;
   bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean }): Promise<void>;
-  /**
-   * close→bootstrap 窗口的 onClose 重副作用抑制(desktop 注入
-   * withRehydrateCloseSuppressed)——切换的瞬态 close 绝不能触发 worktree
-   * stash/清理等 session 收尾钩子(与 Orca rehydrate 同保护)。
-   */
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
-  /**
-   * pending 切换意图注册表。缺省(测试最小 harness)时 turn 运行中回落抛
-   * SESSION_RUNNING 的旧语义。
-   */
   pendingSwitches?: PendingAgentSwitchRegistry;
-  /** pending intent 变化后广播给本机窗口与 device-link 控制端。 */
   onPendingSwitchChanged?(
     sessionId: string,
     intent: PublicAgentSwitchIntent | null,
   ): void;
-  /**
-   * 用户选择的路由落地(应用成功)后回调 —— 供 IM 侧给任务打「脱离跟随」标记:
-   * 「单独改过」按选择行为判定, 同值重选也永久脱离跟随(greptile P1 补充, PR #5155)。
-   * 系统配置对齐(configStaged)与 Agent 自选不触发。**失败会抛错**: 墓碑写不进去时
-   * 意图保留、下一条消息重试, 不把用户选择当成功消费。
-   */
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
@@ -368,118 +323,93 @@ export interface MakerSessionAgentSwitchHandlerDeps {
 
 export interface SessionAgentSwitchResult {
   switched: boolean;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   model: string;
-  /** 新引擎 live session 是否已就绪;false 时下一条消息走 lazy-create 重试。 */
   engineReady: boolean;
-  /**
-   * engineReady=false 时新会话没能启动的原因(错误原文)。供应商组换电脑据此判断是不是那台电脑的问题、要不要
-   * 换下一台(provider-group/failurePolicy)。
-   */
   bootstrapError?: string;
-  /**
-   * turn 运行中登记为 pending:切换不打断当前 turn,推迟到下一条消息发送时刻
-   * 由 send 事务执行(applyPendingAgentSwitchIfIdle)。true 时 switched=false,
-   * 会话状态(DB / 消息流 / chip)保持旧引擎——旧 turn 确实仍由旧引擎驱动。
-   */
   deferred?: boolean;
-  /** resume 回落的原子事务失败,保留切换意图供下一条消息重试恢复尾段。 */
   retryPending?: boolean;
-  /**
-   * 同引擎 no-op 成功清除意图后的 host 修订号。renderer 后续 SET_MODEL 必须带回
-   * 该值做 CAS，防止另一控制端的更新在 ack 往返期间被旧选择覆盖。
-   */
   sameEngineRevision?: number;
-  /** 同引擎请求已被更晚的意图写入/撤销超车，renderer 必须丢弃旧选择。 */
+  pendingSwitchRevision?: number;
   sameEngineSuperseded?: boolean;
 }
 
-/** 登记的切换意图(下一条消息发送时刻执行;effort/fastMode 由 renderer 按目标引擎解析好带入)。 */
 export interface PendingAgentSwitchIntent {
-  /** Agent-requested complete selection, exposed by the runtime control query. */
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
   runtimeSource?: 'agent';
-  /**
-   * 系统配置对齐(IM 渠道默认跟随 / 伙伴模型对齐)登记的意图 —— 不是用户选择,
-   * 落地时不给任务打「脱离跟随」标记。用户 picker 选择不带此标(PR #5155)。
-   */
   configStaged?: boolean;
-  /** Auto 跟随登记时验证的两端身份；仅内存使用，目录移除来源后仍可撤销/改登记。 */
   cindyAutoRelocation?: { fromProviderId: string; targetProviderId: string };
-  /** SET_MODEL intent: apply the route without a cross-engine handoff. */
+  persistedModelChoice?: string;
+  modelChoiceCommit?: SessionModelChoiceCommit;
+  rememberRemoteSelection?: true;
   sameAgentSelection?: boolean;
-  targetAgentKind: AgentKind;
+  requiresModelReselection?: true;
+  reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
+  credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
+  localAutomationSwitch?: true;
+  deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
+  preserveModelGroupBinding?: boolean;
+  modelGroupPickedKey?: string;
+  routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
+  targetAgentKind: EngineKind;
   model: string;
   providerId: string | null | undefined;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
-  /**
-   * Agent 在另一台电脑运行的任务：点选时按那台的目录确认过的目标上下文窗口。本机目录里没有
-   * 那台的模型，发送时据此做「换小窗口前先交接」。本机 Orca 也保留选择时核对的窗口，
-   * 发送时必须与实际目标窗口匹配，不能把 deferred 当作任意窗口的确认。
-   */
   confirmedContextWindow?: number;
-  /** 选择同时换 Agent 所在电脑(null = 任务所在电脑)；缺省 = 位置不变。 */
   targetAgentDeviceId?: string | null;
-  /**
-   * Pi-only：目标模型的思考开关意图（renderer 记忆，缺省开）。发送时刻回放暂存
-   * 选择时必须一并应用，否则上一模型的 off 会残留——Pi 的 set_model 不重置
-   * thinking level。
-   */
   thinking?: boolean;
-  /** resume 回落事务失败后的内部恢复载荷；下一次 send 先重试这笔原子事务。 */
   resumeFallbackRecovery?: {
     boundaryClientId: string | null;
     boundaryContent: AgentSwitchBoundaryContent;
     handoff: string;
-    /**
-     * 构造这份 handoff 时的 clear 纪元。重试路径必须用它、而不是重试开始时重读——
-     * intent 里的 handoff 是按**当初**的历史生成的,若这中间用户 /clear 过(而 /clear
-     * 并不取消 intent),重读会拿到 clear 之后的纪元,让这份已作废的历史绕过墓碑写回去。
-     */
     handoffClearEpoch?: number;
   };
 }
 
-/** 用户 picker 意图的统一来源判据；引擎与执行电脑是否改变不影响归属。 */
 export function isUserPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): intent is PendingAgentSwitchIntent {
   return !!intent && intent.configStaged !== true && intent.runtimeSource !== 'agent';
 }
 
-/** 控制端可见的 pending intent 投影；刻意排除 main 内部恢复载荷。 */
 export interface PublicAgentSwitchIntent {
-  targetAgentKind: AgentKind;
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
+  targetAgentKind: EngineKind;
   model: string;
   providerId: string | null;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
-  /** 只在换 Agent 所在电脑时出现(null = 任务所在电脑)；旧控制端忽略。 */
   agentDeviceId?: string | null;
 }
 
-/**
- * pending 切换意图注册表(内存;重启丢失可接受——与凭证 deferred 同级的轻量意图,
- * 用户重开后重新选择即可)。同 session 重复登记 = 覆盖(用户改主意)；同引擎
- * 模型选择同样暂存，实际发送才应用，不提前改变原生线程或持久路由。
- */
+type SelectionWriteGuard = {
+  beforeMutation?: () => Promise<void>;
+  assertSelectionCurrent?: () => void;
+};
+
 export interface PendingAgentSwitchRegistry {
-  set(sessionId: string, intent: PendingAgentSwitchIntent): void;
+  set(sessionId: string, intent: PendingAgentSwitchIntent, guard?: SelectionWriteGuard): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
-  clear(sessionId: string): void;
-  /** session 级单调修订号；set / clear（含 ABA）都会推进。 */
+  clear(sessionId: string): void | Promise<void>;
+  clearDeferredRoute?(sessionId: string): Promise<boolean>;
+  forget?(sessionId: string): void;
+  restore?(sessionId: string): Promise<void>;
+  canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
-  /** 修订号仍匹配才清除，成功返回清除后的新修订号，否则返回 null。 */
-  clearIfRevision?(sessionId: string, expectedRevision: number): number | null;
+  clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
 }
 
-/** 将 main 内部 intent 收窄成可跨 IPC / device-link 暴露的只读投影。 */
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): PublicAgentSwitchIntent | null {
   if (!intent) return null;
   return {
     targetAgentKind: intent.targetAgentKind,
+    ...(intent.preparation ? { preparation: intent.preparation } : {}),
+    ...(intent.preparationError ? { preparationError: intent.preparationError } : {}),
     model: intent.model,
     providerId: intent.providerId ?? null,
     ...(intent.effort ? { effort: intent.effort } : {}),
@@ -488,34 +418,151 @@ export function projectPendingAgentSwitchIntent(
   };
 }
 
-export function createPendingAgentSwitchRegistry(): PendingAgentSwitchRegistry {
-  const pending = new Map<string, PendingAgentSwitchIntent>();
-  const revisions = new Map<string, number>();
-  const bump = (sessionId: string): number => {
-    const next = (revisions.get(sessionId) ?? 0) + 1;
-    revisions.set(sessionId, next);
-    return next;
-  };
+export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent): PendingModelGroupTarget | null {
+  if (!intent) return null;
   return {
-    set: (sessionId, intent) => {
-      pending.set(sessionId, intent);
-      bump(sessionId);
-    },
-    get: (sessionId) => pending.get(sessionId),
-    clear: (sessionId) => {
-      pending.delete(sessionId);
-      bump(sessionId);
-    },
-    revision: (sessionId) => revisions.get(sessionId) ?? 0,
-    clearIfRevision: (sessionId, expectedRevision) => {
-      if ((revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
-      pending.delete(sessionId);
-      return bump(sessionId);
-    },
+    agentKind: makerToDbEngineKind(intent.targetAgentKind),
+    providerId: intent.providerId ?? null,
+    model: intent.model,
+    agentDeviceId: intent.targetAgentDeviceId,
+    pickedKey: intent.modelGroupPickedKey ?? (intent.configStaged ? undefined : null),
   };
 }
 
-/** SET_MODEL 成功后才取消跨引擎意图；apply 抛错时 registry 与 renderer 都不动。 */
+export function createPendingAgentSwitchRegistry(
+  persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
+    scopeKey(): string | null;
+    onDeferredRouteCleared?(sessionId: string): void;
+  },
+): PendingAgentSwitchRegistry & {
+  markModelGroupPick(sessionId: string, pickedKey: string): void;
+  forget(sessionId: string): void;
+} {
+  const newState = (scope: string | null) => ({
+    scope,
+    pending: new Map<string, PendingAgentSwitchIntent>(),
+    revisions: new Map<string, number>(),
+    writes: new Map<string, Promise<unknown>>(),
+  });
+  let active = newState(null);
+  const state = () => {
+    const scope = persistence?.scopeKey() ?? null;
+    if (active.scope !== scope) active = newState(scope);
+    return active;
+  };
+  const forget = (sessionId: string) => {
+    const snapshot = state();
+    snapshot.pending.delete(sessionId);
+    snapshot.revisions.set(sessionId, (snapshot.revisions.get(sessionId) ?? 0) + 1);
+  };
+  const restore = async (sessionId: string) => {
+    const snapshot = state();
+    if (!persistence || !snapshot.scope) return;
+    const revision = snapshot.revisions.get(sessionId);
+    const stored = await persistence.read(sessionId);
+    if (state() !== snapshot || snapshot.revisions.get(sessionId) !== revision) return;
+    const current = snapshot.pending.get(sessionId);
+    if (stored?.choice.kind === 'manual') {
+      if (current?.persistedModelChoice !== stored.raw) {
+        snapshot.pending.set(sessionId, { ...stored.choice.intent, rememberRemoteSelection: true, persistedModelChoice: stored.raw });
+        snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
+      }
+    } else if (current?.persistedModelChoice) {
+      if (stored?.choice.kind === 'applied' && current.preparation === 'preparing' &&
+          stored.revision === parseSessionModelChoice(current.persistedModelChoice)?.revision) return;
+      forget(sessionId);
+    }
+  };
+  function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number, guard?: SelectionWriteGuard) {
+    const snapshot = state();
+    const apply = () => {
+      const revision = snapshot.revisions.get(sessionId) ?? 0;
+      if (expectedRevision !== undefined && revision !== expectedRevision) return null;
+      if (intent) snapshot.pending.set(sessionId, intent);
+      else snapshot.pending.delete(sessionId);
+      snapshot.revisions.set(sessionId, revision + 1);
+      return revision + 1;
+    };
+    if (!persistence || !snapshot.scope) return apply();
+    const write = (snapshot.writes.get(sessionId) ?? Promise.resolve()).then(async () => {
+      const assertCurrent = () => {
+        if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the model choice');
+      };
+      assertCurrent();
+      if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
+      const current = snapshot.pending.get(sessionId);
+      let clearedDeferredRoute = false;
+      if (intent?.rememberRemoteSelection) {
+        const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
+        assertCurrent();
+        clearedDeferredRoute = previous?.choice.kind === 'route';
+        intent.persistedModelChoice = await persistence.write(
+          sessionId, { kind: 'manual', intent }, intent.persistedModelChoice,
+        );
+      } else if (current?.persistedModelChoice) {
+        const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
+        if (!cleared && expectedRevision !== undefined) return null;
+      } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
+          (intent.runtimeSource !== 'agent' || (intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit'))) {
+        const saved = await persistence.read(sessionId);
+        if (intent.runtimeSource === 'agent') {
+          if (guard?.beforeMutation) await guard.beforeMutation();
+          guard?.assertSelectionCurrent?.();
+        }
+        assertCurrent();
+        if (saved && (saved.choice.kind === 'route' || isUserPendingAgentSwitchIntent(intent))) {
+          if (!await persistence.clear(sessionId, saved.raw)) {
+            throwIpcError('PRECONDITION_FAILED', 'Model selection changed while staging the next send');
+          }
+          clearedDeferredRoute = saved.choice.kind === 'route';
+        }
+      }
+      assertCurrent();
+      const nextRevision = apply();
+      if (clearedDeferredRoute) persistence.onDeferredRouteCleared?.(sessionId);
+      return nextRevision;
+    });
+    const settled = write.then(() => {}, () => {});
+    snapshot.writes.set(sessionId, settled);
+    void settled.then(() => {
+      if (snapshot.writes.get(sessionId) === settled) snapshot.writes.delete(sessionId);
+    });
+    return write;
+  }
+  const clearDeferredRoute = (sessionId: string): Promise<boolean> => {
+    const snapshot = state();
+    if (!persistence || !snapshot.scope) return Promise.resolve(false);
+    const write = (snapshot.writes.get(sessionId) ?? Promise.resolve()).then(async () => {
+      if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing the route');
+      const saved = await persistence.read(sessionId);
+      if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing the route');
+      if (saved?.choice.kind !== 'route') return false;
+      return persistence.clear(sessionId, saved.raw);
+    });
+    const settled = write.then(() => {}, () => {});
+    snapshot.writes.set(sessionId, settled);
+    void settled.then(() => {
+      if (snapshot.writes.get(sessionId) === settled) snapshot.writes.delete(sessionId);
+    });
+    return write;
+  };
+  return {
+    restore: persistence ? restore : undefined,
+    canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
+    set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
+    get: (sessionId) => state().pending.get(sessionId),
+    forget,
+    markModelGroupPick: (sessionId, pickedKey) => {
+      const intent = state().pending.get(sessionId);
+      if (intent) intent.modelGroupPickedKey = pickedKey;
+    },
+    clear: (sessionId) => { const result = change(sessionId); if (result instanceof Promise) return result.then(() => undefined); },
+    clearDeferredRoute: persistence ? clearDeferredRoute : undefined,
+    revision: (sessionId) => state().revisions.get(sessionId) ?? 0,
+    clearIfRevision: (sessionId, expectedRevision) => change(sessionId, undefined, expectedRevision),
+  };
+}
+
 export async function applySetModelThenCancelAgentSwitchIntent<T>(
   pendingSwitches: PendingAgentSwitchRegistry,
   sessionId: string,
@@ -523,23 +570,18 @@ export async function applySetModelThenCancelAgentSwitchIntent<T>(
   broadcastCanceled: (sessionId: string) => void,
 ): Promise<T> {
   const result = await applySetModel();
-  pendingSwitches.clear(sessionId);
+  await pendingSwitches.clear(sessionId);
   broadcastCanceled(sessionId);
   return result;
 }
 
-/**
- * 打开任务时 Agent 没能启动、要换到另一个位置重新打开(供应商组启动阶段换电脑，docs/product-rules/provider-groups.md §6)：
- * 同 Harness 优先迁移原生记录；源端不可用或目标端不支持时回落有界交接。没有开着的会话
- * (这次就是要打开它)，也不在这里启动：调用方正在启动 Agent，按返回后的任务记录接着打开，这次发送带上交接。
- * `sharedRelocation`：位置仍是同一个分享、由分享者的组换一台(分隔条不写电脑名称)。
- */
 export async function relocateForFreshStart(
   deps: Pick<
     MakerSessionAgentSwitchHandlerDeps,
     | 'getSessionRow'
     | 'listMessagesForHandoff'
-    | 'readWorkingMemoryNote'
+    | 'resolveHandoffWindow'
+    | 'listCompanionSessionIds'
     | 'applyAgentSwitchToDb'
     | 'setSessionProvider'
     | 'insertBoundaryMessage'
@@ -550,32 +592,55 @@ export async function relocateForFreshStart(
     | 'readOwnerGeneration'
     | 'applyResumeFallbackAtomically'
     | 'describeAgentDevice'
+    | 'describePluginEngine'
     | 'log'
   >,
   params: {
     sessionId: string;
     agentDeviceId: string | null;
     providerId: string | null;
-    /** 原来那个位置(调用方可能已把任务记录改到了目标位置)；不给 = 按任务记录。 */
     from?: { agentDeviceId: string | null; providerId: string | null };
     sharedRelocation?: boolean;
+    retryClientId?: string;
+    deferSharedCommit?: true;
     assertCurrent?: () => void;
+    routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
   },
-): Promise<{ nativeId: string | null; fallback?: () => Promise<void> }> {
+): Promise<{ nativeId: string | null; fallback?: () => Promise<void>; commit?: () => Promise<void> }> {
   const ownerGeneration = deps.readOwnerGeneration?.();
   const { sessionId, agentDeviceId, providerId } = params;
   const row = await deps.getSessionRow(sessionId);
   if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  if (!row.model) throwIpcError('PRECONDITION_FAILED', `Session ${sessionId} has no model to relocate`);
-  const model = row.model;
-  const dbKind = normalizeDbAgentKind(row.agentKind);
+  const pluginEngine = isPluginEngineKind(row.agentKind);
+  if (pluginEngine && !params.sharedRelocation) {
+    throwIpcError('PRECONDITION_FAILED', 'tasks running on a plugin engine run on this computer only');
+  }
+  if (!row.model && !pluginEngine) throwIpcError('PRECONDITION_FAILED', `Session ${sessionId} has no model to relocate`);
+  const model = row.model ?? '';
+  const dbKind: DbEngineKind = normalizeDbEngineKind(row.agentKind);
+  const pluginEngineName = dbKind === 'acp' ? deps.describePluginEngine?.(providerId ?? row.providerId) ?? undefined : undefined;
+  const engineLabel = pluginEngineName ?? agentEngineLabel(dbKind);
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
-  const fullHandoff = buildHandoffText(await deps.listMessagesForHandoff(sessionId), {
-    fromLabel: `${agentEngineLabel(dbKind)} (on a different computer)`,
-    toLabel: agentEngineLabel(dbKind),
+  const source = await deps.listMessagesForHandoff(sessionId);
+  const handoffOptions: BuildHandoffOptions = {
+    fromLabel: `${engineLabel} (on a different computer)`,
+    toLabel: engineLabel,
     sessionId,
-    workingMemory: (await deps.readWorkingMemoryNote?.(sessionId)) ?? null,
-  });
+    reason: 'agent-switch',
+    targetContextWindow: dbKind === 'acp'
+      ? null
+      : await deps.resolveHandoffWindow?.({
+          sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
+        }),
+    ...(dbKind === 'acp'
+      ? (() => {
+          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(providerId ?? row.providerId);
+          return maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {};
+        })()
+      : {}),
+    ...(await switchCompanionRecall(deps, sessionId)),
+  };
+  const full = buildHandoff(source, handoffOptions);
   const fromAgentDeviceId = params.from ? params.from.agentDeviceId : row.agentDeviceId ?? null;
   const fromProviderId = params.from ? params.from.providerId : row.providerId;
   const assertCurrent = () => {
@@ -586,7 +651,7 @@ export async function relocateForFreshStart(
     }
   };
   let nativeId: string | null = null;
-  if (!params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
+  if (dbKind !== 'acp' && !params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
     try {
       nativeId = await deps.relocateNativeHistory({ sessionId, kind: dbToMakerAgentKind(dbKind),
         nativeId: row.sdkSessionId, workingDir: row.workingDir, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
@@ -596,25 +661,23 @@ export async function relocateForFreshStart(
     }
   }
   assertCurrent();
-  const handoff = nativeId ? nativeRelocationHandoff(await deps.peekPendingHandoff?.(sessionId)) : fullHandoff;
+  const handoff = nativeId ? nativeRelocationHandoff(await deps.peekPendingHandoff?.(sessionId)) : full.handoff;
   assertCurrent();
-  await deps.applyAgentSwitchToDb(sessionId, {
-    agentKind: dbKind,
-    model,
-    providerId,
-    sdkSessionId: nativeId,
-    agentDeviceId,
-  });
-  deps.setSessionProvider(sessionId, providerId);
+  const relocationAttribution = {
+    at: new Date().toISOString(),
+    by: params.routeChangeAttribution?.by ?? ('provider-group' as SessionRuntimeRouteChangeActor),
+    reason: sanitizeRouteChangeReason(params.routeChangeAttribution?.reason ?? 'unavailable'),
+  };
   const boundaryContent: AgentSwitchBoundaryContent = {
     fromAgentKind: dbKind,
     toAgentKind: dbKind,
-    fromModel: row.model,
-    toModel: row.model,
+    fromModel: model,
+    toModel: model,
     fromProviderId,
     toProviderId: providerId,
     fromSdkSessionId: row.sdkSessionId,
     handoff,
+    ...(!nativeId ? { handoffCoverage: full.handoffCoverage } : {}),
     resumed: !!nativeId,
     nativeHistory: nativeId ? 'restored' : 'fallback',
     consumed: false,
@@ -622,45 +685,98 @@ export async function relocateForFreshStart(
     toAgentDeviceId: agentDeviceId,
     fromAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(fromAgentDeviceId) ?? null,
     toAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(agentDeviceId) ?? null,
+    ...(pluginEngineName ? { fromEngineName: pluginEngineName, toEngineName: pluginEngineName } : {}),
+    attribution: relocationAttribution,
   };
-  let boundaryId: string | null = null;
-  try {
-    boundaryId = await deps.insertBoundaryMessage(sessionId, boundaryContent);
-  } catch (err) {
-    if (nativeId) {
-      // A native copy cannot be published without the boundary needed for an
-      // atomic fallback. Abort before opening it and retain the source identity.
-      assertCurrent();
-      await deps.applyAgentSwitchToDb(sessionId, {
-        agentKind: dbKind, model, providerId: fromProviderId,
-        sdkSessionId: row.sdkSessionId, agentDeviceId: fromAgentDeviceId,
-      });
-      assertCurrent();
-      deps.setSessionProvider(sessionId, fromProviderId);
-      throw err;
-    }
-    deps.log.warn('agent-switch: boundary message insert failed on fresh-start relocation (degraded)', {
-      sessionId,
-      err: err instanceof Error ? err.message : String(err),
+  const deferred = params.sharedRelocation === true && params.deferSharedCommit === true;
+  const publish = async () => {
+    assertCurrent();
+    if (!deferred) await deps.applyAgentSwitchToDb(sessionId, {
+      agentKind: dbKind,
+      model,
+      providerId,
+      sdkSessionId: nativeId,
+      agentDeviceId,
     });
+    if (!deferred) deps.setSessionProvider(sessionId, providerId);
+    recordSessionRuntimeRouteChange(
+      sessionId,
+      {
+        at: relocationAttribution.at,
+        by: relocationAttribution.by,
+        reason: relocationAttribution.reason,
+        from: {
+          agentKind: dbToMakerEngineKind(dbKind),
+          model,
+          providerId: fromProviderId,
+          agentDeviceId: fromAgentDeviceId,
+        },
+        to: {
+          agentKind: dbToMakerEngineKind(dbKind),
+          model,
+          providerId,
+          agentDeviceId,
+        },
+      },
+      { force: params.sharedRelocation === true },
+    );
+    let boundaryId: string | null = null;
+    try {
+      boundaryId = await deps.insertBoundaryMessage(sessionId, boundaryContent);
+    } catch (err) {
+      if (deferred) throw err;
+      if (nativeId) {
+        assertCurrent();
+        await deps.applyAgentSwitchToDb(sessionId, {
+          agentKind: dbKind, model, providerId: fromProviderId,
+          sdkSessionId: row.sdkSessionId, agentDeviceId: fromAgentDeviceId,
+        });
+        assertCurrent();
+        deps.setSessionProvider(sessionId, fromProviderId);
+        throw err;
+      }
+      deps.log.warn('agent-switch: boundary message insert failed on fresh-start relocation (degraded)', {
+        sessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (deferred) assertCurrent();
+    const retry = nativeId ? undefined : buildUserReplayHandoff(source, handoffOptions, params.retryClientId);
+    if (retry) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
+    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    deps.log.info('agent-switch: relocated for a fresh start', {
+      sessionId,
+      handoffChars: handoff.length,
+      agentDeviceChange: params.sharedRelocation ? 'reassigned-by-provider-group' : agentDeviceId ? 'other-device' : 'task-device',
+    });
+    return boundaryId;
+  };
+  if (deferred) {
+    return { nativeId, commit: async () => { await publish(); } };
   }
-  deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
-  deps.log.info('agent-switch: relocated for a fresh start', {
-    sessionId,
-    handoffChars: handoff.length,
-    agentDeviceChange: params.sharedRelocation ? 'reassigned-by-provider-group' : agentDeviceId ? 'other-device' : 'task-device',
-  });
+  const boundaryId = await publish();
   return { nativeId, ...(nativeId ? { fallback: async () => {
     assertCurrent();
     if (!boundaryId) throw new Error('Cannot replace native relocation without its boundary record');
     await deps.applyResumeFallbackAtomically(sessionId, boundaryId, {
-      ...boundaryContent, resumed: false, nativeHistory: 'fallback', handoff: fullHandoff,
+      ...boundaryContent, ...full, resumed: false, nativeHistory: 'fallback',
     });
-    deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
+    deps.setPendingHandoff(sessionId, full.handoff, handoffGeneration);
   } } : {}) };
 }
 
-/** 带思考意图重建？不传时保持单参调用形状（既有调用方/断言都不受影响）。 */
+async function switchCompanionRecall(
+  deps: Pick<MakerSessionAgentSwitchHandlerDeps, 'listCompanionSessionIds'>,
+  sessionId: string,
+) {
+  const recall = await deps.listCompanionSessionIds?.(sessionId);
+  return recall ? {
+    companion: true,
+    companionSessionIds: recall.sessionIds,
+    companionSessionIdsTruncated: recall.chatsTruncated,
+  } : {};
+}
+
 function bootstrapSwitchedSessionWithThinking(
   deps: MakerSessionAgentSwitchHandlerDeps,
   sessionId: string,
@@ -673,76 +789,15 @@ function bootstrapSwitchedSessionWithThinking(
     : deps.bootstrapSwitchedSession(sessionId, { thinkingEnabled });
 }
 
-/** 业务体(纯依赖注入,单测直接调):校验 → 交接 → 提交 → 重建。 */
-export async function performSessionAgentSwitch(
-  deps: MakerSessionAgentSwitchHandlerDeps,
-  params: {
-    sessionId: unknown;
-    targetAgentKind: unknown;
-    model: unknown;
-    providerId?: unknown;
-    /** 目标引擎下应生效的 effort / fastMode(renderer 按目标目录与预设解析好带入)。 */
-    effort?: unknown;
-    fastMode?: unknown;
-    /** Local picker acknowledgement of this route's checked context window. */
-    confirmedContextWindow?: unknown;
-    /**
-     * 选择的 Agent 位置(远程 Agent):undefined = 保持任务当前位置(内部调用与不认识该字段的
-     * 旧控制端都走这里，不做推断)，null = 任务所在电脑，字符串 = 同账号另一台电脑。
-     */
-    agentDeviceId?: unknown;
-    /**
-     * Pi-only：目标模型的思考开关意图。重登记(意图期内改档位 / 改选 / 切思考
-     * 开关)时必须带上；缺省时由同引擎分支继承既有 intent，不能静默丢字段。
-     */
-    thinking?: unknown;
-    /**
-     * pending-apply 路径(send 事务派发前执行):跳过新引擎立即重建——send 随后
-     * 的 lazy-create 会按 DB 新值 spawn(reconcileCreateOptsWithDb 校正兜底),
-     * 不必重复 bootstrap 一次。
-     */
-    skipBootstrap?: boolean;
-    /**
-     * 意图制(2026-07-20 产品反馈"切换应以消息实际发出为准"):外部调用(IPC)
-     * 一律只登记意图立即返回 deferred——用户在选择器里反复改选零成本,不反复
-     * 关引擎/建交接/插边界行;真正的切换事务只在下一条消息发送时刻由
-     * applyPendingAgentSwitchIfIdle 以 applyNow=true 执行一次。
-     */
-    applyNow?: boolean;
-    /** Abort signal for direct scheduler/IM sends; checked at side-effect boundaries. */
-    signal?: AbortSignal;
-    runtimeSource?: 'agent';
-    /** 系统配置对齐(IM 渠道默认跟随 / 伙伴模型对齐)登记: 落地时不打「脱离跟随」标记。 */
-    configStaged?: boolean;
-    /** Recheck caller CAS after asynchronous validation, before staging any intent. */
-    assertSelectionCurrent?: () => void;
-    beforeMutation?: () => Promise<void>;
-    /**
-     * 仅限 main 内部(不接受 IPC 传入)：Agent 位置不变也按换电脑重新交接、新建原生会话。供应商组替分享的人
-     * 换电脑时任务的位置仍是同一个分享，实际运行的电脑由组所在电脑重新选(docs/product-rules/provider-groups.md §6.1)。
-     * 只在 applyNow 且 Agent 在另一台电脑上时生效。
-     */
-    forceRelocation?: boolean;
-    /**
-     * 仅限 main 内部(不接受 IPC 传入)：供应商组为这个任务换电脑——引擎与模型不变、只换 Agent 所在位置。
-     * 协同任务(Lead / Worker)不接受用户换引擎或换位置，只接受这一种切换(docs/product-rules/provider-groups.md §6.1)。
-     * 只在 applyNow 时生效。
-     */
-    providerGroupRelocation?: boolean;
-    /**
-     * 仅限 main 内部：供应商组换电脑的原因写进分隔条。`quota-rebalance` = 用户确认为了先用那台的配额换过去
-     * (provider-groups.md §6.2「任务进行中换号」)。只在真正换了电脑时写。
-     */
-    providerGroupSwitchReason?: 'quota-rebalance';
-  },
-): Promise<SessionAgentSwitchResult> {
-  const ownerGeneration = deps.readOwnerGeneration?.();
-  const { sessionId, targetAgentKind, model, providerId, signal } = params;
-  // Pi 跨引擎重建时同样要带上思考开关意图：不传就容易落到被控端镜像/默认值，
-  // 与用户在意图期内刚改的开关不一致（device-link 远程场景最明显）。
-  const thinkingEnabled = typeof params.thinking === 'boolean' ? params.thinking : undefined;
-  throwIfAgentSwitchAborted(signal);
-  const confirmedContextWindow = params.confirmedContextWindow;
+function validateAgentSwitchRequest(params: {
+  sessionId: unknown;
+  targetAgentKind: unknown;
+  model: unknown;
+  providerId?: unknown;
+  confirmedContextWindow?: unknown;
+  agentDeviceId?: unknown;
+}) {
+  const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, agentDeviceId } = params;
   if (confirmedContextWindow !== undefined &&
       (typeof confirmedContextWindow !== 'number' || !Number.isSafeInteger(confirmedContextWindow) || confirmedContextWindow <= 0)) {
     throwIpcError('INVALID_PARAMS', 'confirmedContextWindow must be a positive integer');
@@ -750,8 +805,8 @@ export async function performSessionAgentSwitch(
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throwIpcError('INVALID_PARAMS', 'sessionId required');
   }
-  if (targetAgentKind !== 'claude-code' && targetAgentKind !== 'codex' && targetAgentKind !== 'pi') {
-    throwIpcError('INVALID_PARAMS', 'targetAgentKind must be claude-code | codex | pi');
+  if (targetAgentKind !== 'claude-code' && targetAgentKind !== 'codex' && targetAgentKind !== 'pi' && targetAgentKind !== 'acp') {
+    throwIpcError('INVALID_PARAMS', 'targetAgentKind must be claude-code | codex | pi | acp');
   }
   if (typeof model !== 'string' || model.length === 0) {
     throwIpcError('INVALID_PARAMS', 'model required');
@@ -759,37 +814,75 @@ export async function performSessionAgentSwitch(
   if (providerId !== undefined && providerId !== null && typeof providerId !== 'string') {
     throwIpcError('INVALID_PARAMS', 'providerId must be string | null');
   }
-  const rawAgentDeviceId = params.agentDeviceId;
+  const builtinTarget: AgentKind | null = targetAgentKind === 'acp' ? null : targetAgentKind;
+  if (!builtinTarget && !pluginEngineKeyFromProviderId(typeof providerId === 'string' ? providerId.trim() : null)) {
+    throwIpcError('INVALID_PARAMS', 'a plugin engine target needs providerId acp-plugin:<plugin>:<harness>');
+  }
   if (
-    rawAgentDeviceId !== undefined &&
-    rawAgentDeviceId !== null &&
-    (typeof rawAgentDeviceId !== 'string' || !AGENT_DEVICE_ID_PATTERN.test(rawAgentDeviceId))
+    agentDeviceId !== undefined &&
+    agentDeviceId !== null &&
+    (typeof agentDeviceId !== 'string' || !AGENT_DEVICE_ID_PATTERN.test(agentDeviceId))
   ) {
     throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a device id or null');
   }
-  let requestedAgentDeviceId = rawAgentDeviceId as string | null | undefined;
-  // 必须在第一个 await 前快照：跨窗口 / 跨设备写入即使 set→clear 回到同值，修订号也会变化。
+  return {
+    sessionId, targetAgentKind: targetAgentKind as SessionAgentSwitchResult['agentKind'],
+    model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId,
+  };
+}
+
+export async function performSessionAgentSwitch(
+  deps: MakerSessionAgentSwitchHandlerDeps,
+  params: {
+    sessionId: unknown;
+    targetAgentKind: unknown;
+    model: unknown;
+    providerId?: unknown;
+    effort?: unknown;
+    fastMode?: unknown;
+    confirmedContextWindow?: unknown;
+    agentDeviceId?: unknown;
+    thinking?: unknown;
+    skipBootstrap?: boolean;
+    applyNow?: boolean;
+    signal?: AbortSignal;
+    runtimeSource?: 'agent';
+    configStaged?: boolean;
+    assertSelectionCurrent?: () => void;
+    localWindowRequest?: boolean;
+    requireLiveRemoteAdmission?: true;
+    modelChoiceCommit?: SessionModelChoiceCommit;
+    supersedePendingSelection?: true;
+    beforeMutation?: () => Promise<void>;
+    onRelocationMutationStart?: () => void;
+    forceRelocation?: boolean;
+    retryClientId?: string;
+    nextInputChars?: number;
+    providerGroupRelocation?: boolean;
+    providerGroupSwitchReason?: 'quota-rebalance';
+    permissionMode?: string;
+    scheduledModelSwitch?: boolean;
+    preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
+    routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
+    localSubscriptionAccount?: { changes: boolean; commit(): Promise<void> };
+  },
+): Promise<SessionAgentSwitchResult> {
+  const ownerGeneration = deps.readOwnerGeneration?.();
+  const { signal } = params;
+  const thinkingEnabled = typeof params.thinking === 'boolean' ? params.thinking : undefined;
+  throwIfAgentSwitchAborted(signal);
+  const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
+    validateAgentSwitchRequest(params);
+  if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
+  const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
+  let requestedAgentDeviceId = agentDeviceId;
   const pendingRevisionAtStart = deps.pendingSwitches?.revision?.(sessionId);
+  if (deps.readOwnerGeneration?.() !== ownerGeneration) throwIpcError('PRECONDITION_FAILED', 'Account changed while choosing a model');
   let normalizedProviderId =
     typeof providerId === 'string' ? providerId.trim() || null : providerId;
 
-  // 停用轴准入(PR #744 review):意图登记与 applyNow 提交都要过裁决(applyNow 重入
-  // 本函数时按最新目录再判一次)。目标路由被停用 → 抛错;隐式默认落点被停用而有
-  // 启用替代拷贝 → 直接以显式来源落地(后续意图/提交/内存路由全部用改后的值)。
-  if (deps.assertModelRouteUsable) {
-    const reroute = await deps.assertModelRouteUsable(
-      targetAgentKind,
-      model,
-      typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
-      sessionId,
-      requestedAgentDeviceId,
-    );
-    if (reroute && shouldApplyExclusiveProviderRerouteLive(normalizedProviderId)) {
-      normalizedProviderId = reroute;
-    }
-  }
-
-  const row = await deps.getSessionRow(sessionId);
+  const row = await readBeforeAgentSwitch(deps.getSessionRow(sessionId), signal);
   throwIfAgentSwitchAborted(signal);
   if (!row || row.status === 'deleted') {
     throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
@@ -801,34 +894,117 @@ export async function performSessionAgentSwitch(
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
   }
   if (row.remoteHostId) {
-    // SSH can run all three Harnesses, but cannot hand off an existing task between them.
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'agent switch is not supported for remote sessions');
   }
-  // Orca Lead / Worker tasks live on this computer, so moving their Agent works like
-  // a normal task (2026-10-16). An execution-device Worker's task lives on that device;
-  // its Agent only moves through the provider group's internal relocation.
-  const providerGroupRelocationOnly =
-    params.providerGroupRelocation === true &&
-    params.applyNow === true &&
-    normalizeDbAgentKind(row.agentKind) === makerToDbAgentKind(targetAgentKind) &&
-    row.model === model;
-  if (parseOrcaRemoteLead(row.orcaRemoteLead) &&
-      params.agentDeviceId !== undefined && !providerGroupRelocationOnly) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'agent relocation is not supported for Orca sessions');
+  const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
+  const scheduledBaseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
+  const currentAgentDeviceId = row.agentDeviceId ?? null;
+  const projectedAgentDeviceId = scheduledBaseline?.agentDeviceId === undefined
+    ? currentAgentDeviceId
+    : scheduledBaseline.agentDeviceId;
+  const activeScheduledBaseline = scheduledBaseline && !scheduledBaseline.pendingBotProfileVersion
+    && !params.applyNow
+    && !params.scheduledModelSwitch
+    && !params.configStaged
+    && !params.runtimeSource
+    && !params.modelChoiceCommit
+    ? scheduledBaseline : null;
+
+  if (deps.assertModelRouteUsable && builtinTarget) {
+    const routeCheckAgentDeviceId = requestedAgentDeviceId === undefined
+      ? (activeScheduledBaseline ? projectedAgentDeviceId : undefined)
+      : requestedAgentDeviceId;
+    const reroute = await readBeforeAgentSwitch(deps.assertModelRouteUsable(
+      builtinTarget,
+      model,
+      typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+      sessionId,
+      routeCheckAgentDeviceId,
+    ), signal);
+    throwIfAgentSwitchAborted(signal);
+    if (reroute && shouldApplyExclusiveProviderRerouteLive(normalizedProviderId)) {
+      normalizedProviderId = reroute;
+    }
+  }
+  const returningToScheduledBaseline = activeScheduledBaseline !== null
+    && (builtinTarget
+      ? activeScheduledBaseline.agentKind === builtinTarget
+      : activeScheduledBaseline.agentKind === 'acp'
+        && (activeScheduledBaseline.providerId ?? null) === (normalizedProviderId ?? null))
+    && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === projectedAgentDeviceId);
+  const modelChoiceCommit = params.modelChoiceCommit && {
+    ...params.modelChoiceCommit,
+    scheduledBaseline: params.modelChoiceCommit.scheduledBaseline !== undefined
+      ? params.modelChoiceCommit.scheduledBaseline : row.scheduledModelBaseline,
+  };
+  const baselineMode = parseScheduledModelBaseline(modelChoiceCommit?.scheduledBaseline)?.permissionMode;
+  const permissionMode = params.permissionMode || (builtinTarget && baselineMode
+    ? deps.resolveBuiltinPermissionMode?.(builtinTarget, baselineMode) ?? baselineMode : baselineMode);
+  let pluginTarget: ReturnType<NonNullable<MakerSessionAgentSwitchHandlerDeps['admitPluginEngineTarget']>> | null = null;
+  const stayingOnRemotePluginEngine = (!builtinTarget && sourceIsPluginEngine && !!row.agentDeviceId
+    && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === row.agentDeviceId)
+    && (row.providerId ?? null) === (normalizedProviderId ?? null)
+    && !(
+      params.scheduledModelSwitch !== true
+      && scheduledBaseline !== null
+      && (scheduledBaseline.agentKind !== 'acp'
+        || (scheduledBaseline.providerId ?? null) !== (normalizedProviderId ?? null)
+        || (requestedAgentDeviceId ?? row.agentDeviceId) !== projectedAgentDeviceId)
+    )) || (returningToScheduledBaseline && !builtinTarget && !!projectedAgentDeviceId);
+  const pluginTargetDeviceId = builtinTarget ? null : requestedAgentDeviceId ?? null;
+  if (!builtinTarget || (sourceIsPluginEngine && !returningToScheduledBaseline)) {
+    if (getDeviceLinkInvokeContext()?.sharedTask || !isPluginEngineSwitchSourceAllowed(row.source)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'this task cannot switch to or from a plugin engine yet');
+    }
+    if (!builtinTarget) {
+      if (pluginTargetDeviceId && (isSharedTaskPeer(pluginTargetDeviceId) || parseProviderSharePeer(pluginTargetDeviceId))) {
+        throwIpcError('PRECONDITION_FAILED', 'invalid plugin engine target device');
+      }
+      if (!stayingOnRemotePluginEngine && !pluginTargetDeviceId) requestedAgentDeviceId = null;
+    }
+    if (sourceIsPluginEngine && builtinTarget && normalizedProviderId === undefined) {
+      normalizedProviderId = null;
+    }
+  }
+  const admitPluginTarget = async () => {
+    const target = {
+      providerId: normalizedProviderId as string,
+      model,
+      effort: params.effort,
+      permissionMode: permissionMode ?? row.permissionMode ?? null,
+    };
+    if (!pluginTargetDeviceId) {
+      if (!deps.admitPluginEngineTarget) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+      }
+      return deps.admitPluginEngineTarget(target);
+    }
+    if (!deps.admitRemotePluginEngineTarget) {
+      throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here');
+    }
+    const admitted = await readBeforeAgentSwitch(deps.admitRemotePluginEngineTarget(pluginTargetDeviceId, target), signal);
+    throwIfAgentSwitchAborted(signal);
+    if (deps.readOwnerGeneration?.() !== ownerGeneration) {
+      throwIpcError('PRECONDITION_FAILED', 'the signed-in account changed while choosing a plugin engine');
+    }
+    return admitted;
+  };
+  if (!builtinTarget && !stayingOnRemotePluginEngine) {
+    pluginTarget = await admitPluginTarget();
   }
   if (params.beforeMutation) await params.beforeMutation();
   params.assertSelectionCurrent?.();
 
-  const fromDbKind: DbAgentKind = normalizeDbAgentKind(row.agentKind);
-  const toDbKind: DbAgentKind = makerToDbAgentKind(targetAgentKind);
-  const currentAgentDeviceId = row.agentDeviceId ?? null;
+  const fromDbKind: DbEngineKind = sourceIsPluginEngine ? 'acp' : normalizeDbAgentKind(row.agentKind);
+  const toDbKind: DbEngineKind = builtinTarget ? makerToDbAgentKind(builtinTarget) : 'acp';
+  const sameEngine = fromDbKind === toDbKind
+    && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));
   let targetAgentDeviceId =
-    requestedAgentDeviceId === undefined ? currentAgentDeviceId : requestedAgentDeviceId;
-  // 换到供应商组那一项、要换电脑：由组按它此刻的状态选一台能用的电脑，不直接落到组所在电脑本身
-  // (docs/product-rules/provider-groups.md §6，2026-10-11 用户反馈)。登记意图时不选，真正提交时按那一刻的状态选。
+    requestedAgentDeviceId === undefined
+      ? (activeScheduledBaseline ? projectedAgentDeviceId : currentAgentDeviceId)
+      : requestedAgentDeviceId;
   let groupResolvedToCurrentPosition = false;
   let commitProviderGroupBinding: (() => Promise<void>) | undefined;
-  // 切换已提交后，绑定文件失败不能把整次切换当成未发生，否则重试会丢掉原电脑的交接。
   async function commitBindingAfterSwitch(): Promise<void> {
     try {
       await commitProviderGroupBinding?.();
@@ -839,64 +1015,104 @@ export async function performSessionAgentSwitch(
       });
     }
   }
+  async function clearBindingAfterSwitch(): Promise<void> {
+    try {
+      await deps.clearProviderGroupBinding?.(sessionId);
+    } catch (error) {
+      deps.log.warn('agent-switch: provider group binding clear failed after switch committed', {
+        sessionId,
+        err: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const userChoseSource = params.configStaged !== true && params.scheduledModelSwitch !== true &&
+    params.preserveModelGroupBinding !== true && !params.localSubscriptionAccount;
   if (
+    builtinTarget &&
     params.applyNow === true &&
     params.providerGroupRelocation !== true &&
-    targetAgentDeviceId !== currentAgentDeviceId &&
+    (targetAgentDeviceId !== currentAgentDeviceId ||
+      (userChoseSource && typeof normalizedProviderId === 'string' && normalizedProviderId !== row.providerId)) &&
     deps.resolveProviderGroupTarget
   ) {
-    const chosen = await deps.resolveProviderGroupTarget(sessionId, {
-      agentKind: targetAgentKind,
+    const chosen = await readBeforeAgentSwitch(deps.resolveProviderGroupTarget(sessionId, {
+      agentKind: builtinTarget,
       model,
       providerId: typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
       agentDeviceId: targetAgentDeviceId,
       current: { agentDeviceId: currentAgentDeviceId, providerId: row.providerId ?? null },
-    });
+    }), signal);
     throwIfAgentSwitchAborted(signal);
     if (chosen) {
       targetAgentDeviceId = chosen.agentDeviceId;
       requestedAgentDeviceId = chosen.agentDeviceId;
       normalizedProviderId = chosen.providerId;
-      // 组把这次换电脑选回了当前位置：下面会撞上同引擎同位置的 no-op 分支——但这次
-      // 提交本来就是新模型 / effort / fastMode 落地的时刻(登记意图时还没经过组选，
-      // 不是走 selectSameAgentModel 的 picker 直选)，no-op 会悄悄丢弹已选的新设置
-      // (greptile-apps P1, PR #5792 review)。标记后改走真正的同引擎模型应用路径。
       groupResolvedToCurrentPosition = true;
-      // 绑定推迟到本次切换真正提交成功再写：下面还要做目标目录校验和实际交接，
-      // 失败时不应该已经持久化新绑定(chatgpt-codex-connector P2, PR #5792 review)。
       commitProviderGroupBinding = chosen.commitBinding;
     }
   }
   const agentDeviceChanges = targetAgentDeviceId !== currentAgentDeviceId;
-  // 位置不变的强制换电脑(只认内部 applyNow 调用，且 Agent 在另一台电脑上)：交接、提交、分隔条都按换电脑处理。
+  const projectedAgentDeviceChanges = targetAgentDeviceId !== projectedAgentDeviceId;
+  const scheduledBaselineHidesAcpTarget =
+    toDbKind === 'acp'
+    && params.scheduledModelSwitch !== true
+    && scheduledBaseline !== null
+    && (scheduledBaseline.agentKind !== 'acp'
+      || (scheduledBaseline.providerId ?? null) !== (normalizedProviderId ?? null)
+      || projectedAgentDeviceChanges);
+  const providerConnectionChanges =
+    (params.providerGroupRelocation === true || groupResolvedToCurrentPosition) && params.applyNow === true
+    && !agentDeviceChanges && normalizedProviderId !== undefined && normalizedProviderId !== row.providerId;
   const forcedRelocation =
     !agentDeviceChanges && params.forceRelocation === true && params.applyNow === true && targetAgentDeviceId !== null;
   const relocating = agentDeviceChanges || forcedRelocation;
-  // 协同任务点了别处的供应商组、组又选回当前位置：同引擎原地换模型在发送时要用点选时核对过的窗口，
-  // 而这次点选按换电脑登记、没有窗口确认，换到更小窗口的模型时会一直卡在发送前。用户已确认过按交接
-  // 重新开始，这里照此全量交接重建，不走原地换模型。
-  const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && !!row.orcaRole && fromDbKind === toDbKind;
-  // 落到另一台电脑的完整切换(换引擎或换电脑)：登记与落地前都按那台的目录裁决。同引擎同位置
-  // 的模型选择走 selectSameAgentModel，在 SET_MODEL 链路里裁决。
-  if (targetAgentDeviceId && (relocating || orcaGroupReturnRebuild || fromDbKind !== toDbKind)) {
-    await deps.assertAgentDeviceRouteUsable?.(
+  const subscriptionAccountChanges = params.applyNow === true && params.localSubscriptionAccount?.changes === true;
+  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges;
+  const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
+  let remoteHandoffWindow: number | null | void = undefined;
+  if (builtinTarget && targetAgentDeviceId && (rebuildingRoute || orcaGroupReturnRebuild || fromDbKind !== toDbKind)) {
+    remoteHandoffWindow = await readBeforeAgentSwitch(deps.assertAgentDeviceRouteUsable?.(
       targetAgentDeviceId,
-      targetAgentKind,
+      builtinTarget,
       model,
       typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
-    );
+      ...(params.requireLiveRemoteAdmission ? [{ live: true as const }] as const : []),
+    ), signal);
     if (params.beforeMutation) await params.beforeMutation();
     throwIfAgentSwitchAborted(signal);
     params.assertSelectionCurrent?.();
   }
-  if (fromDbKind === toDbKind && !relocating && !orcaGroupReturnRebuild) {
-    // Only picker calls stage a model choice here. Internal cross-engine apply/recovery
-    // callers retain the existing same-engine no-op; send consumes staged choices below.
-    if (deps.selectSameAgentModel && (!params.applyNow || groupResolvedToCurrentPosition)) {
-      // 重登记可能不带思考意图(旧调用方 / 只改 effort·Fast)：仍指向同一个目标时
-      // 继承既有 intent，否则登记时的快照被覆盖成 undefined，结算回放会丢掉思考
-      // 档位收敛；目标已换（改选到别的模型）时不继承——旧模型的开关不适用，
-      // 宁可当未提供，让运行时按目标模型自己的能力处理。
+  if (returningToScheduledBaseline) {
+    let sameEngineRevision: number | undefined;
+    if (deps.pendingSwitches?.clearIfRevision && pendingRevisionAtStart !== undefined) {
+      const clearedRevision = await deps.pendingSwitches.clearIfRevision(
+        sessionId,
+        pendingRevisionAtStart,
+      );
+      if (clearedRevision === null) {
+        return {
+          switched: false,
+          agentKind: targetAgentKind,
+          model,
+          engineReady: true,
+          sameEngineSuperseded: true,
+        };
+      }
+      sameEngineRevision = clearedRevision;
+    } else {
+      await deps.pendingSwitches?.clear(sessionId);
+    }
+    deps.onPendingSwitchChanged?.(sessionId, null);
+    return {
+      switched: false,
+      agentKind: targetAgentKind,
+      model,
+      engineReady: true,
+      ...(sameEngineRevision !== undefined ? { sameEngineRevision } : {}),
+    };
+  }
+  if (sameEngine && !rebuildingRoute && !orcaGroupReturnRebuild && !scheduledBaselineHidesAcpTarget) {
+    if (deps.selectSameAgentModel && toDbKind !== 'acp' && (!params.applyNow || groupResolvedToCurrentPosition)) {
       const existingIntent = deps.pendingSwitches?.get?.(sessionId);
       const sameTarget =
         existingIntent !== undefined &&
@@ -919,9 +1135,11 @@ export async function performSessionAgentSwitch(
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
+        ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
+        ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
+        ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
-      // 组选回当前位置并且模型应用真正成功(非 deferred/superseded)时才持久化新绑定；
-      // 没落地的调用不应该殊到已纳入组(chatgpt-codex-connector P2, PR #5792 review)。
       if (groupResolvedToCurrentPosition && !result.deferred && !result.superseded) {
         await commitBindingAfterSwitch();
       }
@@ -934,11 +1152,9 @@ export async function performSessionAgentSwitch(
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
       };
     }
-    // 同引擎 = 纯模型切换,调用方应走 SET_MODEL;这里按 no-op 成功返回。
-    // 顺带清 pending:用户先登记了跨引擎切换、又选回当前引擎 = 改主意取消。
     let sameEngineRevision: number | undefined;
     if (deps.pendingSwitches?.clearIfRevision && pendingRevisionAtStart !== undefined) {
-      const clearedRevision = deps.pendingSwitches.clearIfRevision(
+      const clearedRevision = await deps.pendingSwitches.clearIfRevision(
         sessionId,
         pendingRevisionAtStart,
       );
@@ -953,8 +1169,7 @@ export async function performSessionAgentSwitch(
       }
       sameEngineRevision = clearedRevision;
     } else {
-      // 最小测试 harness / 旧内嵌调用方没有修订能力时维持原 no-op 清除语义。
-      deps.pendingSwitches?.clear(sessionId);
+      await deps.pendingSwitches?.clear(sessionId);
     }
     deps.onPendingSwitchChanged?.(sessionId, null);
     return {
@@ -966,15 +1181,9 @@ export async function performSessionAgentSwitch(
     };
   }
 
-  // 跨引擎选择比此前登记的凭证切换更新；即使旧切换已在 await close，清掉登记后
-  // 它也会在收口前重读并放弃，避免 DB 已是新 agent、内存 route 却被旧 provider 覆盖。
+  if (params.onRelocationMutationStart) params.assertSelectionCurrent?.();
   deps.supersedePendingCredentialSwitch?.(sessionId);
 
-  // 意图制:外部调用(非 applyNow)一律只登记意图——空闲/运行中同一语义,
-  // 用户反复改选零成本;renderer 乐观显示意图,真切换在下一条消息发送时刻执行。
-  // 重复登记 = 覆盖(同一意图的最新表达);但只改档位/Fast 的重登记(旧调用方不带
-  // 思考意图)仍指向同一目标时继承旧值——登记快照被覆盖成 undefined 后,发送回放
-  // 会丢掉思考开关。目标已换则不继承:旧目标的开关不适用于新目标。
   if (!params.applyNow && deps.pendingSwitches) {
     const existingIntent = deps.pendingSwitches.get?.(sessionId);
     const sameTarget =
@@ -989,17 +1198,32 @@ export async function performSessionAgentSwitch(
           ? existingIntent?.thinking
           : undefined;
     const intent: PendingAgentSwitchIntent = {
+      ...(row.source === 'scheduler' && params.localWindowRequest && (sourceIsPluginEngine || !builtinTarget)
+        ? { localAutomationSwitch: true } : {}),
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+      ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
+      ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
       targetAgentKind,
       model,
       providerId: normalizedProviderId,
       ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
       ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
       ...(typeof thinking === 'boolean' ? { thinking } : {}),
-      ...(agentDeviceChanges ? { targetAgentDeviceId } : {}),
+      ...((agentDeviceChanges || projectedAgentDeviceChanges || (!builtinTarget && targetAgentDeviceId !== null))
+        ? { targetAgentDeviceId }
+        : {}),
     };
-    deps.pendingSwitches.set(sessionId, intent);
+    if (deps.pendingSwitches.canRememberRemoteSelection?.() && targetAgentDeviceId && isUserPendingAgentSwitchIntent(intent) &&
+        (!isDeviceLinkInvoke() || readDeviceLinkModelSelectionOrigin() === 'owner') && !intent.localAutomationSwitch) {
+      intent.targetAgentDeviceId = targetAgentDeviceId;
+      intent.rememberRemoteSelection = true;
+    }
+    await deps.pendingSwitches.set(sessionId, intent, params);
+    if (!intent.rememberRemoteSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
+      unbindModelGroupSession(sessionId);
+    }
     deps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
     deps.log.info('agent-switch: intent registered (applies on next send)', {
       sessionId,
@@ -1007,76 +1231,111 @@ export async function performSessionAgentSwitch(
       model,
       ...(agentDeviceChanges ? { agentDeviceChange: targetAgentDeviceId ? 'other-device' : 'task-device' } : {}),
     });
-    return { switched: false, agentKind: targetAgentKind, model, engineReady: true, deferred: true };
+    return {
+      switched: false, agentKind: targetAgentKind, model, engineReady: true, deferred: true,
+      pendingSwitchRevision: deps.pendingSwitches.revision?.(sessionId),
+    };
   }
 
   const live = deps.getLiveSession(sessionId);
   if (live?.isTurnRunning()) {
-    // applyNow 只应在空闲时被调用(applyPendingAgentSwitchIfIdle 已前置检查);
-    // 竞态兜底:仍在跑就拒绝,绝不打断进行中的 turn。
     throwIpcError('SESSION_RUNNING', `Session ${sessionId} is running a turn`);
   }
-  // 交接注册表代次:必须在读历史**之前**取。下面到 setPendingHandoff 之间全是异步活,
-  // 期间用户可能 /clear——带上它,过期的写入会被 registry 丢弃而不是盖掉墓碑。
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
-  // 交接素材与停泊绑定先于任何状态变更取得(失败不留半切换状态)。
-  // Phase 2:目标引擎有停泊原生会话 → resume + 增量交接(只补离开期间的进展,
-  // 工作状态区仍按全量历史提取);无绑定 → v1 全量交接 + 全新原生会话。
-  // 换电脑不复用目标电脑旧的停泊记录；同机回切也只认在本机离场的线程，
-  // 避免把另一台电脑上的原生会话误当成本机可续接的历史。
-  const parked = deps.findParkedEngineSession && !relocating && !orcaGroupReturnRebuild
-    ? await deps.findParkedEngineSession(sessionId, toDbKind, currentAgentDeviceId)
+  const parked = deps.findParkedEngineSession && toDbKind !== 'acp' && !rebuildingRoute && !orcaGroupReturnRebuild
+    ? await readBeforeAgentSwitch(deps.findParkedEngineSession(sessionId, toDbKind, currentAgentDeviceId), signal)
     : null;
-  const fullSourceMessages = await deps.listMessagesForHandoff(sessionId);
+  const visibleProgressOnly = !sameEngine && (row.source == null || row.source === 'desktop')
+    && !row.orcaRole && !row.orcaRemoteLead;
+  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, undefined, visibleProgressOnly), signal);
   throwIfAgentSwitchAborted(signal);
+  if (visibleProgressOnly && params.retryClientId) {
+    const retryIndex = fullSourceMessages.findIndex(message => message.role === 'user' && message.clientId === params.retryClientId);
+    if (fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
+      throwIpcError('PRECONDITION_FAILED', 'A refused turn cannot be retried on another engine');
+    }
+  }
+  const fromEngineName = fromDbKind === 'acp'
+    ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
+    : null;
+  const toEngineName = pluginTarget?.engineName ?? null;
   const handoffOptsBase = {
-    // 同引擎换电脑时两边引擎名相同，标出旧的那段跑在另一台电脑上。
     fromLabel: relocating
-      ? `${agentEngineLabel(fromDbKind)} (on a different computer)`
-      : agentEngineLabel(fromDbKind),
-    toLabel: agentEngineLabel(toDbKind),
-    // 附带早期原文检索指引(get_chat_history / search_chat_history 定向到本会话)。
+      ? `${fromEngineName ?? agentEngineLabel(fromDbKind)} (on a different computer)`
+      : fromEngineName ?? agentEngineLabel(fromDbKind),
+    toLabel: toEngineName ?? agentEngineLabel(toDbKind),
     sessionId,
+    reason: 'agent-switch' as const,
+    visibleProgressOnly,
+    targetContextWindow: !builtinTarget
+      ? (!targetAgentDeviceId && pluginTarget && typeof normalizedProviderId === 'string'
+        ? deps.resolveLocalPluginHandoffWindow?.(normalizedProviderId, pluginTarget.model) ?? null
+        : null)
+      : targetAgentDeviceId
+        ? remoteHandoffWindow ?? null
+        : await readBeforeAgentSwitch(deps.resolveHandoffWindow?.({
+            sessionId, agent: builtinTarget, model,
+            providerId: normalizedProviderId === undefined ? row.providerId : normalizedProviderId,
+            agentDeviceId: null,
+          }), signal),
+    ...(!builtinTarget
+      ? (() => {
+          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(normalizedProviderId ?? row.providerId);
+          return {
+            nextInputChars: params.nextInputChars,
+            ...(maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {}),
+          };
+        })()
+      : {}),
+    ...(await readBeforeAgentSwitch(switchCompanionRecall(deps, sessionId), signal)),
   };
-  // 全量交接(全新原生会话)带伙伴工作记忆账本;增量交接的目标引擎仍持有离场前记忆,不带。
-  const workingMemory = (await deps.readWorkingMemoryNote?.(sessionId)) ?? null;
-  const buildFullHandoff = () => buildHandoffText(fullSourceMessages, { ...handoffOptsBase, workingMemory });
-  let handoff: string;
+  let full: ReturnType<typeof buildHandoff> | undefined;
+  const buildFullHandoff = () => full ??= buildHandoff(fullSourceMessages, handoffOptsBase);
+  let replay: ReturnType<typeof buildHandoff>;
   if (parked) {
-    const deltaMessages = await deps.listMessagesForHandoff(sessionId, {
-      createdAt: parked.watermarkCreatedAt,
-      rowid: parked.watermarkRowid,
-    });
-    handoff = buildHandoffText(deltaMessages, {
+    const deltaMessages = visibleProgressOnly
+      ? fullSourceMessages.filter(message => message.createdAt > parked.watermarkCreatedAt
+        || (message.createdAt === parked.watermarkCreatedAt && (message.rowid ?? 0) > parked.watermarkRowid))
+      : await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
+        createdAt: parked.watermarkCreatedAt,
+        rowid: parked.watermarkRowid,
+      }), signal);
+    replay = buildHandoff(deltaMessages, {
       ...handoffOptsBase,
       mode: 'delta',
+      deltaWatermarkCreatedAt: parked.watermarkCreatedAt,
       workStateMessages: fullSourceMessages,
     });
   } else {
-    handoff = buildFullHandoff();
+    replay = buildFullHandoff();
   }
 
-  // Orca Lead 的 Agent 在另一台电脑时,旧远程 Session 的 close 请求可能因对方不可达而没送到;
-  // 这种链路失败不该挡住 Lead 离开那台电脑(普通任务与 Worker 的关闭失败语义不变)。
-  const orcaLeadLeavingRemote = row.orcaRole === 'lead' && currentAgentDeviceId !== null;
+  let handoff = replay.handoff;
+
+  const orcaLeadOrManagedLeavingRemote =
+    (row.orcaRole === 'lead' || params.preserveModelGroupBinding === true)
+    && currentAgentDeviceId !== null
+    && targetAgentDeviceId !== currentAgentDeviceId;
 
   return deps.withCloseSuppressed(sessionId, async () => {
-    // The companion may have been disabled or moved while history was read.
-    // Its host guard is asynchronous; a still-current input lease is not enough.
-    if (params.providerGroupRelocation && row.source === 'bot') {
+    if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
       await params.beforeMutation?.();
-      params.assertSelectionCurrent?.();
     }
     throwIfAgentSwitchAborted(signal);
+    params.assertSelectionCurrent?.();
     if (live) {
+      if (params.onRelocationMutationStart) {
+        params.assertSelectionCurrent?.();
+        const currentLive = deps.getLiveSession(sessionId);
+        if (currentLive && currentLive !== live) throw new Error('Session runtime changed during agent relocation');
+        if (currentLive && !currentLive.hasStartedClosing?.()) params.onRelocationMutationStart();
+      }
       try {
         await deps.closeSession(sessionId);
       } catch (error) {
-        const linkCode = orcaLeadLeavingRemote ? agentSwitchLinkCloseErrorCode(error) : null;
+        const linkCode = orcaLeadOrManagedLeavingRemote ? agentSwitchLinkCloseErrorCode(error) : null;
         if (!linkCode) throw error;
-        // 旧远程 Session 的 close 已在本地 finish/dispose；链路失败只表示 close 请求没送到对方。
-        // Maker 把该实例标成 error 仍占 activeSessions，bootstrap/lazy-create 会再 close 一次后换新。
-        deps.log.warn('agent-switch: close failed while an orca lead leaves its remote computer; continuing', {
+        deps.log.warn('agent-switch: close failed while leaving a remote computer; continuing', {
           sessionId,
           code: linkCode,
         });
@@ -1086,8 +1345,8 @@ export async function performSessionAgentSwitch(
     let relocatedNativeId: string | null = null;
     let sourceNativeId = row.sdkSessionId;
     let nativeBootstrapReady = false;
-    const confirmSummary = params.providerGroupSwitchReason === 'quota-rebalance'
-      && relocating && fromDbKind === toDbKind && !forcedRelocation
+    const probeQuotaNativeResume = params.providerGroupSwitchReason === 'quota-rebalance'
+      && rebuildingRoute && fromDbKind === toDbKind && !forcedRelocation
       && !isProviderShareAgentDeviceId(currentAgentDeviceId)
       && !isProviderShareAgentDeviceId(targetAgentDeviceId);
     const assertTransferCurrent = () => {
@@ -1103,16 +1362,12 @@ export async function performSessionAgentSwitch(
       try {
         await deps.closeSession(sessionId);
       } catch (error) {
-        // The failed target is only cleanup. Its link cannot veto source rollback
-        // or the atomic removal of an unusable native ID and restored boundary.
         deps.log.warn('agent-switch: failed native session cleanup failed; continuing fallback', {
           sessionId, error: error instanceof Error ? error.message : String(error),
         });
       }
     };
     const restoreNativeProbeSource = async (error: unknown) => {
-      // Cancel/selection changes still restore the source, but never restore old
-      // history after clear or write the previous owner's route into a new account.
       const assertProbeOwner = () => {
         if (deps.readOwnerGeneration?.() !== ownerGeneration
           || (handoffGeneration !== undefined && deps.readPendingHandoffGeneration?.(sessionId) !== handoffGeneration)) {
@@ -1130,8 +1385,7 @@ export async function performSessionAgentSwitch(
       deps.setSessionProvider(sessionId, row.providerId);
       assertTransferCurrent();
     };
-    if (relocating && !forcedRelocation && fromDbKind === toDbKind && deps.relocateNativeHistory) {
-      // Close flushes the last native ID. Never snapshot the pre-close ID after a native fork/compact.
+    if (builtinTarget && relocating && !forcedRelocation && fromDbKind === toDbKind && deps.relocateNativeHistory) {
       const fresh = await deps.getSessionRow(sessionId);
       assertTransferCurrent();
       if (!fresh) throw new Error('Session no longer exists');
@@ -1139,110 +1393,188 @@ export async function performSessionAgentSwitch(
       if (fresh.sdkSessionId && fresh.workingDir) {
         try {
           relocatedNativeId = await deps.relocateNativeHistory({
-            sessionId, kind: targetAgentKind, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
+            sessionId, kind: builtinTarget, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
             fromDevice: currentAgentDeviceId, toDevice: targetAgentDeviceId, assertCurrent: assertTransferCurrent,
           });
         } catch (error) {
           assertTransferCurrent();
-          deps.log.warn('agent-switch: native history unavailable; using bounded handoff', {
+          deps.log.warn('agent-switch: native history unavailable; using handoff replay', {
             sessionId, error: error instanceof Error ? error.message : String(error),
           });
         }
       }
       if (relocatedNativeId) {
-        // History is already in the native session. Only explain the changed execution environment.
         handoff = nativeRelocationHandoff(await deps.peekPendingHandoff?.(sessionId));
       }
     }
-    if (relocating) assertTransferCurrent();
+    if (rebuildingRoute) assertTransferCurrent();
 
-    // Revalidate before probing and after any user confirmation, which may take time.
     const revalidateRoute = async () => {
+      if (!builtinTarget) {
+        pluginTarget = await admitPluginTarget();
+        return;
+      }
       if (!deps.assertModelRouteUsable) return;
       const rerouteAtCommit = await deps.assertModelRouteUsable(
-        targetAgentKind, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+        builtinTarget, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
         sessionId, requestedAgentDeviceId,
       );
       if (rerouteAtCommit && typeof normalizedProviderId !== 'string') normalizedProviderId = rerouteAtCommit;
     };
     await revalidateRoute();
-    if (relocating) assertTransferCurrent();
+    if (rebuildingRoute) assertTransferCurrent();
 
-    if (confirmSummary) {
-      // Probe native resume before publishing a switch boundary or replacing pending
-      // context. A failed probe restores the source route before asking the user.
-      if (relocatedNativeId) {
-        await deps.applyAgentSwitchToDb(sessionId, {
-          agentKind: toDbKind, model, providerId: normalizedProviderId,
-          sdkSessionId: relocatedNativeId, agentDeviceId: targetAgentDeviceId,
-        });
-        if (normalizedProviderId !== undefined) deps.setSessionProvider(sessionId, normalizedProviderId);
-        try {
-          assertTransferCurrent();
-          await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, true);
-          assertTransferCurrent();
-          if (deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
-            throw new Error('Native history resume did not restore the transferred session');
-          }
-          nativeBootstrapReady = true;
-        } catch (error) {
-          await restoreNativeProbeSource(error);
-          relocatedNativeId = null;
-          handoff = buildFullHandoff();
-          deps.log.warn('agent-switch: native quota relocation failed; restored source before summary confirmation', {
+    if (probeQuotaNativeResume && relocatedNativeId) {
+      await deps.applyAgentSwitchToDb(sessionId, {
+        agentKind: toDbKind, model, providerId: normalizedProviderId,
+        sdkSessionId: relocatedNativeId, agentDeviceId: targetAgentDeviceId,
+      });
+      if (normalizedProviderId !== undefined) deps.setSessionProvider(sessionId, normalizedProviderId);
+      try {
+        assertTransferCurrent();
+        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, true);
+        assertTransferCurrent();
+        if (deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
+          throw new Error('Native history resume did not restore the transferred session');
+        }
+        nativeBootstrapReady = true;
+      } catch (error) {
+        await restoreNativeProbeSource(error);
+        if (isSwitchTargetUnavailable(error)) {
+          deps.log.warn('agent-switch: quota relocation target cannot take the task; staying on the source', {
             sessionId, error: error instanceof Error ? error.message : String(error),
           });
+          throw error;
         }
-      }
-      if (!relocatedNativeId) {
-        const confirmed = await deps.confirmNativeHistoryFallback?.(sessionId, targetAgentDeviceId);
-        assertTransferCurrent();
-        if (!confirmed) throw new Error('NATIVE_HISTORY_FALLBACK_DECLINED');
-        await revalidateRoute();
+        relocatedNativeId = null;
+        replay = buildFullHandoff();
+        handoff = replay.handoff;
+        deps.log.warn('agent-switch: native quota relocation failed; restored source before replay fallback', {
+          sessionId, error: error instanceof Error ? error.message : String(error),
+        });
       }
     }
 
-    if (params.providerGroupRelocation && row.source === 'bot') await params.beforeMutation?.();
-    if (relocating) assertTransferCurrent();
-    // ---- commit point:此后切换生效 ----
+    if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
+      await params.beforeMutation?.();
+    }
+    if (rebuildingRoute) assertTransferCurrent();
+    params.assertSelectionCurrent?.();
+    params.onRelocationMutationStart?.();
     try {
-      await deps.applyAgentSwitchToDb(sessionId, {
-        agentKind: toDbKind,
-        model,
-        providerId: normalizedProviderId,
-        sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
-        ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
-        ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
-        // 组选回的当前位置在另一台电脑时也带上位置：提交按它判断窗口该查哪台的目录，不能拿本机目录。
-        ...(agentDeviceChanges || (orcaGroupReturnRebuild && targetAgentDeviceId)
-          ? { agentDeviceId: targetAgentDeviceId }
-          : {}),
-      });
+      await deps.applyAgentSwitchToDb(sessionId, pluginTarget
+        ? {
+            agentKind: toDbKind,
+            model,
+            providerId: normalizedProviderId,
+            sdkSessionId: null,
+            effort: pluginTarget.effort,
+            fastMode: false,
+            permissionMode: pluginTarget.permissionMode,
+            ...(agentDeviceChanges ? { agentDeviceId: targetAgentDeviceId } : {}),
+          }
+        : {
+            agentKind: toDbKind,
+            model,
+            providerId: normalizedProviderId,
+            sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
+            ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
+            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
+            ...(permissionMode ? { permissionMode } : {}),
+            ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
+              ? { agentDeviceId: targetAgentDeviceId }
+              : {}),
+          }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
     } catch (error) {
-      // A successful probe already persisted and opened the target. If the final
-      // settings write fails, the caller must see the original route, not a half switch.
       if (nativeBootstrapReady) await restoreNativeProbeSource(error);
       throw error;
+    }
+    if (params.supersedePendingSelection && deps.pendingSwitches) {
+      if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
+        deps.pendingSwitches.forget?.(sessionId);
+      }
+      if (!deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
     }
     if (normalizedProviderId !== undefined) {
       deps.setSessionProvider(sessionId, normalizedProviderId);
     }
-    if (typeof thinkingEnabled === 'boolean') {
-      // 跨引擎切换提交后把用户的思考选择落到本机偏好镜像：普通 send 的 lazy-create
-      // 只读镜像（不经过 bootstrap），否则远端推送未回流时会用旧值建会话。
+    if (typeof thinkingEnabled === 'boolean' && builtinTarget) {
       deps.rememberThinkingIntent?.({
-        agentKind: targetAgentKind,
+        agentKind: builtinTarget,
         providerId: normalizedProviderId ?? row.providerId ?? null,
         model,
         thinking: thinkingEnabled,
       });
     }
-    // DB 已过 commit point，切换生效：此刻再持久化组内绑定，前面的目录校验 /
-    // closeSession / assertModelRouteUsable 任何一步抛错都不会让新绑定抔先持久化
-    // (chatgpt-codex-connector P2, PR #5792 review)。
     if (commitProviderGroupBinding) {
       await commitBindingAfterSwitch();
+    } else if (toDbKind === 'acp') {
+      await clearBindingAfterSwitch();
     }
+    if (params.applyNow === true && params.localSubscriptionAccount) {
+      try {
+        await params.localSubscriptionAccount.commit();
+      } catch (error) {
+        deps.log.warn('agent-switch: subscription account binding failed after switch committed', {
+          sessionId,
+          err: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
+      unbindModelGroupSession(sessionId);
+    }
+
+    const committedProviderId =
+      normalizedProviderId === undefined ? row.providerId : normalizedProviderId;
+    const switchActor: SessionRuntimeRouteChangeActor =
+      params.routeChangeAttribution?.by ??
+      (params.providerGroupRelocation
+        ? 'provider-group'
+        : params.scheduledModelSwitch
+          ? 'scheduler'
+          : params.runtimeSource === 'agent'
+            ? 'agent'
+            : params.configStaged
+              ? 'config-sync'
+              : 'user');
+    const switchReason = sanitizeRouteChangeReason(
+      params.routeChangeAttribution?.reason ??
+        (params.providerGroupSwitchReason ??
+          (params.providerGroupRelocation
+            ? 'unavailable'
+            : params.scheduledModelSwitch
+              ? 'scheduled'
+              : params.configStaged
+                ? 'config-sync'
+                : 'explicit')),
+    );
+    const switchAttribution = {
+      at: new Date().toISOString(),
+      by: switchActor,
+      reason: switchReason,
+    };
+    recordSessionRuntimeRouteChange(
+      sessionId,
+      {
+        at: switchAttribution.at,
+        by: switchAttribution.by,
+        reason: switchAttribution.reason,
+        from: {
+          agentKind: dbToMakerEngineKind(fromDbKind),
+          model: row.model,
+          providerId: row.providerId,
+          agentDeviceId: currentAgentDeviceId,
+        },
+        to: {
+          agentKind: targetAgentKind,
+          model,
+          providerId: committedProviderId,
+          agentDeviceId: targetAgentDeviceId,
+        },
+      },
+      { force: forcedRelocation },
+    );
 
     const boundaryContent: AgentSwitchBoundaryContent = {
       fromAgentKind: fromDbKind,
@@ -1250,64 +1582,58 @@ export async function performSessionAgentSwitch(
       fromModel: row.model,
       toModel: model,
       fromProviderId: row.providerId,
-      toProviderId:
-        normalizedProviderId === undefined ? row.providerId : normalizedProviderId,
+      toProviderId: committedProviderId,
       fromSdkSessionId: row.sdkSessionId,
       handoff,
+      ...(!relocatedNativeId ? { handoffCoverage: replay.handoffCoverage } : {}),
       resumed: !!(relocatedNativeId || parked),
       ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
       consumed: false,
-      // Always record where this engine left from, including same-device engine
-      // switches: a later relocation must not make an old local boundary look
-      // resumable. The renderer only treats toAgentDeviceId as a device change,
-      // so a same-device boundary stays visually unchanged.
       fromAgentDeviceId: currentAgentDeviceId,
       ...(relocating
         ? {
             toAgentDeviceId: targetAgentDeviceId,
-            // 强制换电脑时实际运行的电脑由对方选，本机不知道是哪台(也不该显示)：分隔条写「另一台电脑」。
             fromAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(currentAgentDeviceId) ?? null,
             toAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(targetAgentDeviceId) ?? null,
             ...(params.providerGroupSwitchReason ? { switchReason: params.providerGroupSwitchReason } : {}),
           }
         : {}),
+      ...(fromDbKind === 'acp' ? { fromEngineName: deps.describePluginEngine?.(row.providerId) ?? undefined } : {}),
+      ...(pluginTarget ? { toEngineName: pluginTarget.engineName } : {}),
+      attribution: switchAttribution,
     };
     let boundaryClientId: string | null = null;
     try {
       boundaryClientId = await deps.insertBoundaryMessage(sessionId, boundaryContent);
     } catch (err) {
-      // 降级:分隔条缺失是外观问题;注入语义由下面的内存 pending 保住(本进程内)。
       deps.log.warn('agent-switch: boundary message insert failed (degraded)', {
         sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
     }
-    deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    const retry = !relocatedNativeId && !parked
+      ? buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, params.retryClientId) : undefined;
+    if (retry) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry);
+    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
 
     let engineReady = true;
     let bootstrapError: string | undefined;
     let resumed = !!(relocatedNativeId || parked);
     let retryPending = false;
-    // resume 模式无视 skipBootstrap:只有 eager spawn 才能确定性观测 resume 失败
-    // 并在同一事务内回落全量交接;交给 lazy-create 的话,失效的停泊 id 会让之后
-    // 每次发送反复失败且无人回落。
-    if (!nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
+    if (toDbKind !== 'acp' && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
       try {
         await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId);
-        if (relocating) assertTransferCurrent();
+        if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId && deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
         }
       } catch (err) {
-        if (relocating) assertTransferCurrent();
+        if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId || parked) {
           if (relocatedNativeId) {
             await closeFailedNativeSession();
             assertTransferCurrent();
           }
-          // ---- resume 回落:清停泊 id → 换全量交接 → 全新原生会话重试 ----
-          // 停泊原生会话可能已失效(transcript 被清理、CLI 升级不兼容等),这些
-          // 只有 spawn 时才暴露。回落是确定性代码路径,不留半 resume 状态。
           deps.log.warn('agent-switch: resume parked session failed; fallback to fresh + full handoff', {
             sessionId,
             targetAgentKind,
@@ -1315,10 +1641,11 @@ export async function performSessionAgentSwitch(
             err: err instanceof Error ? err.message : String(err),
           });
           resumed = false;
-          const fullHandoff = buildFullHandoff();
+          const full = buildFullHandoff();
+          const fullHandoff = full.handoff;
           const fallbackBoundaryContent = {
             ...boundaryContent,
-            handoff: fullHandoff,
+            ...full,
             resumed: false,
             ...(relocatedNativeId ? { nativeHistory: 'fallback' as const } : {}),
           };
@@ -1332,9 +1659,7 @@ export async function performSessionAgentSwitch(
               );
               fallbackCommitted = true;
             } catch (err2) {
-              // 清 id 与改边界必须同成同败。失败后重新登记完整意图与恢复载荷,
-              // 下一条消息先重试原子恢复尾段,而不是带半状态继续 lazy-create。
-              deps.pendingSwitches?.set(sessionId, {
+              await deps.pendingSwitches?.set(sessionId, {
                 ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
                 ...(params.configStaged === true ? { configStaged: true } : {}),
                 targetAgentKind,
@@ -1357,9 +1682,7 @@ export async function performSessionAgentSwitch(
               });
             }
           } else {
-            // 边界插入失败时无法原子保证“清 id + 改边界”。保留意图自愈,
-            // 避免只清 sdk id 后 DB pending 与实际注入内容分叉。
-            deps.pendingSwitches?.set(sessionId, {
+            await deps.pendingSwitches?.set(sessionId, {
               ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
               ...(params.configStaged === true ? { configStaged: true } : {}),
               targetAgentKind,
@@ -1380,10 +1703,6 @@ export async function performSessionAgentSwitch(
               sessionId,
             });
           }
-          // 仍用最初那个纪元,**不要**在这里重读:纪元只由 /clear 推进,所以覆盖自己
-          // 先前写的增量交接本来就不会被挡;而重读会在"期间发生过 /clear、首次写入
-          // 已被正确拒绝"时拿到 clear 之后的新纪元,让这份基于清空前历史构造的全量
-          // 交接反而绕过墓碑写进去。
           deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
           if (fallbackCommitted) {
             try {
@@ -1432,19 +1751,6 @@ export async function performSessionAgentSwitch(
   });
 }
 
-/**
- * send 事务派发前执行 pending 切换(makerSendTransaction.applyPendingAgentSwitch
- * 钩子的实现体)。语义:
- *  - 无 pending → no-op;
- *  - turn 仍在跑(排队消息提前 drain 等竞态)→ 保留 pending 本次不 apply,交给
- *    send 事务既有的 SESSION_RUNNING guard / coordinator 重试;
- *  - 空闲 → 执行完整切换事务(skipBootstrap:随后的 lazy-create 会按 DB 新值
- *    spawn),成功后才以 CAS 清 pending;
- *  - 完整 Agent 选择或同引擎模型选择失败时阻止发送并保留意图；旧跨引擎选择器
- *    保留原有失败后继续发送的行为。resume 回落事务
- *    已进入 commit point 后若失败,则只重试其原子恢复尾段。
- */
-/** 墓碑写失败: 一律阻止发送并保留可重试状态 —— 不适用跨引擎的 fail-continue(PR #5155 review P2)。 */
 export class UserRouteSelectionMarkerError extends Error {
   readonly cause: unknown;
 
@@ -1455,13 +1761,6 @@ export class UserRouteSelectionMarkerError extends Error {
   }
 }
 
-/**
- * 用户选择落地 → 给任务打「脱离跟随」标记。只认用户选择: 系统配置对齐
- * (configStaged)与 Agent 自选都由默认变化覆盖, 不得永久脱离。
- *
- * **先立碑再清意图**: 同值重选的唯一证据就是这份墓碑, 写入必须等成功 —— 失败抛错
- * 让意图保留、下一条消息重试, 不得把选择当成功消费(PR #5155 review P2)。
- */
 async function noteLandedUserRouteSelection(
   deps: MakerSessionAgentSwitchHandlerDeps,
   sessionId: string,
@@ -1475,38 +1774,23 @@ async function noteLandedUserRouteSelection(
       sessionId,
       err: err instanceof Error ? err.message : String(err),
     });
-    // 保留可重试状态: 切换事务内部的同引擎 no-op 收口可能已把意图清掉, 重新登记,
-    // 下一条消息重试立碑 —— 否则进程一退, 在世证据与落点双双丢失(PR #5155 review P2)。
-    if (!deps.pendingSwitches?.get(sessionId)) deps.pendingSwitches?.set(sessionId, intent);
+    if (!deps.pendingSwitches?.get(sessionId)) await deps.pendingSwitches?.set(sessionId, intent);
     throw new UserRouteSelectionMarkerError(err);
   }
 }
 
 const pendingAgentSwitchApplyInFlight = new Map<string, Promise<void>>();
 
-/**
- * 系统路由切换(`applySessionRouteUnderSendLock`)应用后的意图收口裁决。
- *
- * `applyPendingAgentSwitchIfIdle` 对跨引擎意图是 fail-continue: 应用失败只记日志、
- * 意图原样保留、不抛错(上一条语义注释)。调用方若把「意图还在」一律当「任务正忙」,
- * 后续消息会反复重试同一个必然失败的切换 —— 必须区分「忙 / 恢复尾段待重试」与
- * 「应用失败被吞」, 后者要撤回意图并报错(PR #5155 review P1)。
- */
 export function settleSystemRouteSwitchIntent(input: {
-  /** 本次要应用的意图(登记后读回)。 */
   stagedIntent: unknown;
-  /** 应用尝试之后仍在登记的意图。 */
   remainingIntent: unknown;
-  /** 应用尝试之后会话是否空闲(不忙 = 意图没被真的推迟, 而是没生效)。 */
   sessionIdle: boolean;
 }): 'applied' | 'staged' | 'failed' {
   const { stagedIntent, remainingIntent, sessionIdle } = input;
   if (!remainingIntent) return 'applied';
-  // resume 回落尾段待重试 = 切换已过 commit 点, 保留意图是对的, 下一条消息续跑。
   if ((remainingIntent as { resumeFallbackRecovery?: unknown } | null)?.resumeFallbackRecovery) {
     return 'staged';
   }
-  // 意图被更晚的选择超车, 或应用瞬间会话又忙起来了: 留给各自的收口, 按待生效处理。
   if (remainingIntent !== stagedIntent || !sessionIdle) return 'staged';
   return 'failed';
 }
@@ -1514,41 +1798,99 @@ export function settleSystemRouteSwitchIntent(input: {
 export function applyPendingAgentSwitchIfIdle(
   deps: MakerSessionAgentSwitchHandlerDeps,
   sessionId: string,
-  opts?: { bootstrapAfterSwitch?: boolean; signal?: AbortSignal },
+  opts?: { bootstrapAfterSwitch?: boolean; signal?: AbortSignal; expectedRevision?: number; nextInputChars?: number; scheduled?: boolean },
 ): Promise<void> {
+  if (opts?.scheduled && deps.pendingSwitches?.get(sessionId)?.localAutomationSwitch) return Promise.resolve();
+  if (opts?.expectedRevision !== undefined && (!deps.pendingSwitches?.get(sessionId)
+    || deps.pendingSwitches.revision?.(sessionId) !== opts.expectedRevision)) {
+    throwIpcError('HARNESS_SWITCH_NOT_READY', 'The selected computer changed before retry; confirm the new selection and retry');
+  }
   const existing = pendingAgentSwitchApplyInFlight.get(sessionId);
   if (existing) return existing;
 
-  // `run` is captured by its own finally handler to clear the in-flight map.
   let run: Promise<void>;
   // eslint-disable-next-line prefer-const
   run = (async () => {
+    if (deps.pendingSwitches?.restore) {
+      const owner = deps.readOwnerGeneration?.();
+      await deps.pendingSwitches.restore(sessionId);
+      if (deps.readOwnerGeneration?.() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed before applying the model choice');
+      if (opts?.expectedRevision !== undefined && deps.pendingSwitches.revision?.(sessionId) !== opts.expectedRevision) {
+        throwIpcError('HARNESS_SWITCH_NOT_READY', 'The selected computer changed before retry; confirm the new selection and retry');
+      }
+    }
     throwIfAgentSwitchAborted(opts?.signal);
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
+    const preparation = new AbortController();
+    const preparationTimer = setTimeout(() => preparation.abort(createIpcError('HARNESS_SWITCH_NOT_READY',
+      'Model switch preparation timed out after 120 seconds')), 120_000);
+    const signal = opts?.signal ? AbortSignal.any([opts.signal, preparation.signal]) : preparation.signal;
+    const publishPreparation = (preparation: PendingAgentSwitchIntent['preparation'], error?: unknown) => {
+      if (deps.pendingSwitches?.get(sessionId) !== intent) return;
+      intent.preparation = preparation;
+      intent.preparationError = error === undefined ? undefined
+        : redactLocalPathText(redactSensitiveText(error instanceof Error ? error.message : String(error))).slice(0, 4000);
+      deps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+    };
+    const assertSelectionCurrent = () => {
+      if (deps.pendingSwitches?.get(sessionId) !== intent) {
+        throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed during preparation; retry with the latest selection');
+      }
+    };
     try {
+      publishPreparation('preparing');
+      let preserveModelGroupBinding = intent.preserveModelGroupBinding === true;
+      if (intent.modelGroupPickedKey) {
+        const current = intent.targetAgentDeviceId === undefined ? await deps.getSessionRow(sessionId) : undefined;
+        assertSelectionCurrent();
+        throwIfAgentSwitchAborted(signal);
+        preserveModelGroupBinding = current !== null && modelGroupBindingMatchesTarget(sessionId, {
+          ...projectPendingModelGroupTarget(intent),
+          agentDeviceId: intent.targetAgentDeviceId === undefined ? current?.agentDeviceId : intent.targetAgentDeviceId,
+        }, intent.modelGroupPickedKey);
+      }
       if (intent.sameAgentSelection) {
+        if (intent.rememberRemoteSelection) {
+          const row = await deps.getSessionRow(sessionId);
+          assertSelectionCurrent();
+          if (!row || row.status === 'deleted' || row.agentDeviceId !== intent.targetAgentDeviceId ||
+              normalizeDbAgentKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
+            throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The task location changed; select a model again');
+          }
+          if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {
+            await readBeforeAgentSwitch(deps.assertAgentDeviceRouteUsable?.(
+              row.agentDeviceId, intent.targetAgentKind, intent.model, intent.providerId ?? null, { live: true },
+            ), signal);
+          }
+          assertSelectionCurrent();
+        }
         if (!deps.selectSameAgentModel) throw new Error('model selection apply is unavailable');
         const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
         const access = sharedTask ? createSharedTaskPendingSelectionGuard(sharedTask, sessionId) : undefined;
         access?.();
-        // #7825: the guest triggers a send, but the choice above came from the
-        // host registry. Apply only that choice under host authority; retain the
-        // captured send fence through preflight and admit before mutation. Keep
-        // this admission separate from the guest invoke's settings transaction.
-        const result = await (sharedTask
-          ? runOutsideDeviceLinkInvokeContext(() => deps.selectSameAgentModel!(
-              sessionId, intent, true, undefined, undefined, access,
-            ))
-          : deps.selectSameAgentModel(sessionId, intent, true));
+        if (intent.requiresModelReselection) {
+          const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
+          throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+            ? 'The target context window cannot be verified; choose the model again'
+            : 'Select an available model before sending');
+        }
+        const applyIntent = { ...intent, preserveModelGroupBinding };
+        const applySelection = () => deps.selectSameAgentModel!(
+          sessionId, applyIntent, true, assertSelectionCurrent, undefined, access, opts?.nextInputChars,
+        );
+        const result = await (sharedTask ? runOutsideDeviceLinkInvokeContext(applySelection) : applySelection());
+        if (result.deferred && deps.projectDeferredCredentialSwitchIntent?.(sessionId)) {
+          throw new CredentialModeSwitchBusyError([sessionId]);
+        }
         if (result.deferred || result.superseded) {
           throw new Error('model selection could not be applied before send');
         }
         await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
+          await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
         throwIfAgentSwitchAborted(opts?.signal);
@@ -1560,13 +1902,9 @@ export function applyPendingAgentSwitchIfIdle(
       if (intent.resumeFallbackRecovery) {
         const recovery = intent.resumeFallbackRecovery;
         throwIfAgentSwitchAborted(opts?.signal);
-        // 用**构造这份 handoff 时**记下的纪元,不要在这里重读:intent 里的 handoff 按
-        // 当初的历史生成,而 /clear 并不取消 intent——重读会拿到 clear 之后的纪元,让
-        // 这份已作废的历史绕过墓碑写回去。
         const recoveryHandoffGeneration = recovery.handoffClearEpoch;
         const boundaryClientId = recovery.boundaryClientId ??
           await deps.insertBoundaryMessage(sessionId, recovery.boundaryContent);
-        // 边界补写成功、原子事务仍失败时记住 id；下次只重试事务，不重复插边界。
         recovery.boundaryClientId = boundaryClientId;
         await deps.applyResumeFallbackAtomically(
           sessionId,
@@ -1576,7 +1914,7 @@ export function applyPendingAgentSwitchIfIdle(
         deps.setPendingHandoff(sessionId, recovery.handoff, recoveryHandoffGeneration);
         await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
+          await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
         return;
@@ -1585,61 +1923,78 @@ export function applyPendingAgentSwitchIfIdle(
         sessionId,
         targetAgentKind: intent.targetAgentKind,
         runtimeSource: intent.runtimeSource,
-        // 系统配置对齐的身份必须随重入传递: resume 回落的恢复意图丢了它, 就会被
-        // 当成用户选择打上 manual 墓碑, 任务永久脱离跟随(chatgpt-codex-connector P2,
-        // PR #5155)。
         configStaged: intent.configStaged,
+        localWindowRequest: intent.localAutomationSwitch,
+        ...(intent.rememberRemoteSelection ? { requireLiveRemoteAdmission: true as const } : {}),
+        ...(intent.persistedModelChoice ? { modelChoiceCommit: { expected: intent.persistedModelChoice, binding: null } } : {}),
         model: intent.model,
         providerId: intent.providerId,
         effort: intent.effort,
         fastMode: intent.fastMode,
         thinking: intent.thinking,
         agentDeviceId: intent.targetAgentDeviceId,
-        // 普通 maker send 随后会按 DB 真源 lazy-create,无需在 apply 内多 spawn 一次;
-        // Goal / IM / scheduler 三条直发路径没有该 lazy-create 事务,必须先把新引擎
-        // bootstrap 好再拿 live session 发送,否则会继续持有已关闭的旧 session。
+        nextInputChars: opts?.nextInputChars,
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
+        ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+        ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         applyNow: true,
-        signal: opts?.signal,
+        signal,
+        assertSelectionCurrent,
       });
       if (result.retryPending && intent.runtimeSource === 'agent') {
         throwIpcError('HARNESS_SWITCH_NOT_READY', 'Harness switch recovery is pending; retry the send after recovery');
       }
-      // CAS 语义:执行期间用户可能又选了另一个目标,不能把新意图一起清掉。
       if (!result.retryPending) {
-        // 同引擎 CAS 超车(sameEngineSuperseded)= 这次选择没落地, 不立碑。
         if (result.sameEngineSuperseded !== true) {
           await noteLandedUserRouteSelection(deps, sessionId, intent);
         }
-        // CAS 语义:执行期间用户可能又选了另一个目标,不能把新意图一起清掉。
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
+          await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
       }
-      // Once the switch has committed, the intent has been consumed even if
-      // cancellation arrived during the final bootstrap step.  The caller's
-      // post-apply guard will still abort the fire without replaying it.
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
-      // 失败(包括 pre-check 后 running guard 的竞态)保留原 intent,下一次发送重试。
+      publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
+      const applyFailureCode = isIpcError(err) ? err.code : undefined;
+      if (intent.sameAgentSelection
+        && (applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+          || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE')) {
+        if (isUserPendingAgentSwitchIntent(intent)) {
+          intent.requiresModelReselection = true;
+          intent.reselectionFailureCode = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+            ? 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+            : 'MODEL_SELECTION_UNAVAILABLE';
+        } else if (deps.pendingSwitches?.get(sessionId) === intent) {
+          deps.pendingSwitches.clear(sessionId);
+          deps.onPendingSwitchChanged?.(sessionId, null);
+        }
+        deps.log.warn('agent-switch: deterministic apply failure; intent not retried', {
+          sessionId,
+          targetAgentKind: intent.targetAgentKind,
+          code: applyFailureCode,
+        });
+        throw err;
+      }
       deps.log.warn('agent-switch: pending apply failed; intent retained for next send', {
         sessionId,
         targetAgentKind: intent.targetAgentKind,
         err: err instanceof Error ? err.message : String(err),
       });
-      // Never send on the old model after the user's selected route failed preparation.
-      // 墓碑写失败同理: 跨引擎的 fail-continue 也必须挡住 —— 发送继续 + 进程退出会把
-      // 同值重选的唯一证据一起丢掉(PR #5155 review P2)。
-      // 换电脑同理:用户选的是另一台电脑(或改回本机)，不能悄悄留在原来那台继续发。
       if (
+        opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
         intent.sameAgentSelection ||
         intent.runtimeSource === 'agent' ||
-        intent.targetAgentDeviceId !== undefined
+        intent.targetAgentDeviceId !== undefined ||
+        intent.localAutomationSwitch ||
+        intent.targetAgentKind === 'acp' ||
+        (isUserPendingAgentSwitchIntent(intent) && (await deps.getSessionRow(sessionId))?.source === 'bot')
       ) {
         throw err;
       }
+    } finally {
+      clearTimeout(preparationTimer);
     }
   })().finally(() => {
     if (pendingAgentSwitchApplyInFlight.get(sessionId) === run) {
@@ -1650,43 +2005,46 @@ export function applyPendingAgentSwitchIfIdle(
   return run;
 }
 
+export function readSwitchOptionsConfirmedContextWindow(options: unknown): unknown {
+  return options && typeof options === 'object' && !Array.isArray(options)
+    ? (options as { confirmedContextWindow?: unknown }).confirmedContextWindow : undefined;
+}
+
+export function readSwitchOptionsAgentDeviceId(options: unknown): unknown {
+  return options && typeof options === 'object' && !Array.isArray(options) && 'agentDeviceId' in options
+    ? (options as { agentDeviceId?: unknown }).agentDeviceId
+    : undefined;
+}
+
 export function registerMakerSessionAgentSwitchHandler(
   registry: IpcHandlerRegistry,
   deps: MakerSessionAgentSwitchHandlerDeps,
+  onUserSwitchRequested?: (event: unknown, sessionId: string) => void,
 ): void {
   registry.handle(
     MAKER_INVOKE.SWITCH_SESSION_AGENT,
     async (
-      _e,
+      event,
       sessionId: unknown,
       targetAgentKind: unknown,
       model: unknown,
       providerId: unknown,
       effort: unknown,
       fastMode: unknown,
-      // 第 7 参(可选):{ agentDeviceId } —— 同时换 Agent 所在电脑。旧被控端忽略多余参数,
-      // 位置保持不变(与今天一致)。
       options?: unknown,
       thinking?: unknown,
     ) => {
       const context = getDeviceLinkInvokeContext();
-      const confirmedContextWindow = options && typeof options === 'object' && !Array.isArray(options)
-        ? (options as { confirmedContextWindow?: unknown }).confirmedContextWindow : undefined;
-      // Same trust boundary as SET_MODEL: remote controllers cannot authorize a
-      // destructive local-context rebuild by supplying a confirmation number.
+      const confirmedContextWindow = readSwitchOptionsConfirmedContextWindow(options);
       if (isDeviceLinkInvoke() && confirmedContextWindow !== undefined) {
         throwIpcError('PRECONDITION_FAILED', 'remote model-window confirmation is unsupported');
       }
-      const agentDeviceId =
-        options && typeof options === 'object' && !Array.isArray(options) && 'agentDeviceId' in options
-          ? (options as { agentDeviceId?: unknown }).agentDeviceId
-          : undefined;
-      // 共享任务的访客只能在主人给的范围内改设置，不能把 Agent 挪到主人的其他电脑上。
+      const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
       if (agentDeviceId !== undefined && context?.sharedTask) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'shared task guests cannot move the agent to another computer');
       }
       const guard = createSharedTaskSettingGuard(context?.sharedTask, String(sessionId), context?.sharedTaskSetting ?? { admitted: false });
-      const run = () => performSessionAgentSwitch(deps, {
+      const request = {
         sessionId,
         targetAgentKind,
         model,
@@ -1697,19 +2055,42 @@ export function registerMakerSessionAgentSwitchHandler(
         ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
         thinking,
         assertSelectionCurrent: guard.admit,
-      });
-      return typeof sessionId === 'string' && sessionId && deps.withSessionLock
+      };
+      if (onUserSwitchRequested) {
+        const valid = validateAgentSwitchRequest(request);
+        guard();
+        onUserSwitchRequested(event, valid.sessionId);
+        deps.cancelPendingRemoteStart?.(valid.sessionId,
+          new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
+      }
+      const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
+      const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
+      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
         ? deps.withSessionLock(sessionId, run)
         : run();
+      return switched.catch((err: unknown) => {
+        deps.log.warn('agent-switch: switch request failed', {
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          code: isIpcError(err) ? err.code : undefined,
+        });
+        throw err;
+      });
     },
   );
   registry.handle(
     MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT,
-    (_e, sessionId: unknown) => {
+    async (_e, sessionId: unknown) => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
-      return projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId));
+      await deps.pendingSwitches?.restore?.(sessionId);
+      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId))
+        ?? deps.projectDeferredCredentialSwitchIntent?.(sessionId) ?? null;
+      if (intent?.targetAgentKind === 'acp' && isDeviceLinkInvoke()
+        && !deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1)) {
+        return null;
+      }
+      return intent;
     },
   );
 }

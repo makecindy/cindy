@@ -1,16 +1,3 @@
-/**
- * audioFileProtocolRange.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the Range header parser AND the handler-level static validation
- * (URL host / path absoluteness / extension whitelist / fs.stat error mapping)
- * for the xdt-audio:// protocol.
- *
- * The Range parser here intentionally diverges from videoProtocol's: it must
- * tell `unsatisfiable` (→ 416) apart from `absent / malformed` (→ 200) so the
- * handler can dispatch correctly. videoProtocol returned `null` for both,
- * which would silently collapse the 416 branch.
- */
-
 import * as path from 'node:path';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -29,10 +16,6 @@ vi.mock('node:fs/promises', () => ({
   realpath: vi.fn(async (p: string) => p),
 }));
 
-// 黑名单判定 mock 成可控开关:本文件只测 handler 的接线(blocked→403 / 放行→200 /
-// realpath 结果用于读文件);isPathAllowedAgainst 的真实语义由 filePathPolicy.test
-// 与 mediaFetch.test 覆盖。真实实现对 Windows 盘符路径在 POSIX 宿主上恒 false,
-// 会把下面的 drive-letter 用例误拦。
 const pathAllowedMock = vi.hoisted(() => vi.fn(() => true));
 vi.mock('../filePathPolicy', () => ({
   getSensitiveMediaBlocklist: () => ['/sentinel-blocklist'],
@@ -74,10 +57,15 @@ describe('parseRangeHeader', () => {
     });
   });
 
-  it('classifies out-of-range as unsatisfiable (not null)', () => {
+  it('clamps an over-long end to the final byte', () => {
     expect(parseRangeHeader('bytes=0-9999', 1000)).toEqual({
-      kind: 'unsatisfiable',
+      kind: 'range',
+      start: 0,
+      end: 999,
     });
+  });
+
+  it('classifies an out-of-range start or inverted range as unsatisfiable', () => {
     expect(parseRangeHeader('bytes=500-100', 1000)).toEqual({
       kind: 'unsatisfiable',
     });
@@ -100,14 +88,6 @@ describe('parseRangeHeader', () => {
     });
   });
 });
-
-// ---------------------------------------------------------------------------
-// Handler static validation tests.
-//
-// We capture the handler function passed to protocol.handle() and invoke it
-// directly with a synthetic Request. fs.stat / fs.readFile are mocked so the
-// only surface under test is URL parsing → validation → error mapping.
-// ---------------------------------------------------------------------------
 
 function getHandler(): (req: Request) => Promise<Response> {
   const handle = electron.protocol.handle as unknown as ReturnType<typeof vi.fn>;
@@ -149,7 +129,6 @@ describe('audio handler static validation', () => {
       makeRequest('xdt-audio://local/?path=%2Ftmp%2Finnocent.mp3'),
     );
     expect(res.status).toBe(200);
-    // both the lexical (requested) form and the realpath are consulted
     expect(pathAllowedMock).toHaveBeenCalledWith(
       path.resolve('/tmp/innocent.mp3'),
       ['/sentinel-blocklist'],
@@ -279,9 +258,6 @@ describe('audio handler static validation', () => {
   });
 
   it('serves filename with a literal % (no double-decode regression)', async () => {
-    // URLSearchParams.get already percent-decodes; if the handler
-    // ever calls decodeURIComponent again, this filename's residual
-    // `% ` becomes an invalid escape and throws URIError → 500.
     (fs.stat as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       isFile: () => true,
     });
@@ -319,6 +295,19 @@ describe('audio handler range responses', () => {
     expect(res.headers.get('Content-Length')).toBe('4');
     expect(res.headers.get('Accept-Ranges')).toBe('bytes');
     expect(Buffer.from(await res.arrayBuffer()).toString()).toBe('2345');
+  });
+
+  it('serves through EOF when a closed range end exceeds the file size', async () => {
+    const handler = getHandler();
+    const res = await handler(
+      makeRequest('xdt-audio://local/?path=%2Ftmp%2Fclip.mp3', {
+        headers: { Range: 'bytes=2-999' },
+      }),
+    );
+    expect(res.status).toBe(206);
+    expect(res.headers.get('Content-Range')).toBe('bytes 2-9/10');
+    expect(res.headers.get('Content-Length')).toBe('8');
+    expect(Buffer.from(await res.arrayBuffer()).toString()).toBe('23456789');
   });
 
   it('maps an unsatisfiable range to 416 with full media headers', async () => {

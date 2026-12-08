@@ -1,15 +1,37 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   redactSensitiveText,
   redactSensitiveTextDeep,
+  parseAgentErrorCode,
+  ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
+  isAcpPluginUpdateInterruption,
 } from '../errorRedaction';
 
-/**
- * Error rows reach other processes and devices as `content` of an `error`
- * message. Every string leaf of that structure must leave masked, whatever
- * branch stored it: the write path only masks `message` / `sdkError`, so
- * `reason` (and any future field) relies on this exit pass alone.
- */
+it('does not infer update presentation from exit reason, exit code or loosely matching text', () => {
+  expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(true);
+  expect(isAcpPluginUpdateInterruption('exit 0', 'acp-agent-exited')).toBe(false);
+  expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-error')).toBe(false);
+  expect(isAcpPluginUpdateInterruption('upstream: ' + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(false);
+  for (const code of ['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']) {
+    expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, code)).toBe(true);
+    expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(true);
+    expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`, code)).toBe(true);
+    expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`, 'acp-error')).toBe(false);
+    expect(isAcpPluginUpdateInterruption(`${code}: exit 0`)).toBe(false);
+  }
+  expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE)).toBe(false);
+  expect(isAcpPluginUpdateInterruption(`upstream: LAZY_CREATE_FAILED: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(false);
+});
+
+it('recognizes only the registered quota handoff code, including host error wrappers', () => {
+  for (const prefix of ['', '[IPC_ERROR] LAZY_CREATE_FAILED: ']) {
+    expect(parseAgentErrorCode(`${prefix}[AUTO_REVIEW_UNAVAILABLE_QUOTA] safe fallback`))
+      .toEqual({ code: 'AUTO_REVIEW_UNAVAILABLE_QUOTA', fallback: 'safe fallback' });
+  }
+  expect(parseAgentErrorCode('[AUTO_REVIEW_UNAVAILABLE_UNKNOWN] diagnostic')).toBeNull();
+});
+
 describe('redactSensitiveTextDeep', () => {
   it('masks credentials in nested objects and arrays', () => {
     const input = {
@@ -28,7 +50,6 @@ describe('redactSensitiveTextDeep', () => {
     expect(output.sdkError.output).not.toContain('sk-live-secretvalue123');
     expect(output.reason[0]).toContain('[REDACTED');
     expect(output.reason[0]).not.toContain('sk-live-secretvalue123');
-    // The surrounding diagnostic context survives masking.
     expect(output.message).toBe('POST failed');
   });
 
@@ -99,5 +120,77 @@ describe('redactSensitiveTextDeep', () => {
     const line = 'Authorization: Bearer abcdef123456 and api_key=sk-live-secretvalue123';
 
     expect(redactSensitiveTextDeep(line)).toBe(redactSensitiveText(line));
+  });
+});
+
+describe('properties from fix history', () => {
+  const alnum = fc
+    .array(fc.constantFrom(...'abcdefXYZ0123456789'.split('')), { minLength: 8, maxLength: 24 })
+    .map((chars) => chars.join(''));
+  const secret = fc.oneof(
+    alnum.map((v) => ({ value: `sk-${v}`, text: `request failed with sk-${v}` })),
+    alnum.map((v) => ({ value: v, text: `Authorization: Bearer ${v}` })),
+    fc.tuple(fc.constantFrom('api_key', 'access_token', 'password', 'client_secret', 'token', 'x-api-key'), alnum)
+      .map(([field, v]) => ({ value: v, text: `${field}=${v}` })),
+    fc.tuple(fc.constantFrom('api_key', 'access_token', 'password'), alnum)
+      .map(([field, v]) => ({ value: v, text: `{"${field}": "${v}"}` })),
+    alnum.map((v) => ({ value: v, text: `https://x.test/v1?api_key=${v}&q=1` })),
+    alnum.map((v) => ({ value: `aigw:${v}`, text: `quota exceeded for principal aigw:${v}` })),
+  );
+  const filler = fc.constantFrom('', ' ', '\n', 'error: ', '(', ')', ',', ';', '"', "'");
+
+  it('removes every generated credential, wherever it sits, and is idempotent', () => {
+    fc.assert(
+      fc.property(filler, secret, filler, (before, { value, text }, after) => {
+        const once = redactSensitiveText(before + text + after);
+        expect(once).not.toContain(value);
+        expect(redactSensitiveText(once)).toBe(once);
+      }),
+      { seed: 20261250, numRuns: 500 },
+    );
+  });
+
+  it('deep redaction keeps the shape and non-string leaves and leaks no nested credential', () => {
+    const leaf = fc.oneof(secret, fc.integer(), fc.boolean(), fc.constant(null));
+    const tree = fc.letrec((tie) => ({
+      node: fc.oneof(
+        { depthSize: 'small' },
+        leaf,
+        fc.array(tie('node'), { maxLength: 3 }),
+        fc.dictionary(fc.constantFrom('message', 'reason', 'sdkError', 'detail'), tie('node'), { maxKeys: 3 }),
+      ),
+    })).node;
+    const isSecret = (value: unknown): value is { value: string; text: string } =>
+      typeof value === 'object' && value !== null && 'text' in value && 'value' in value;
+    const materialize = (value: unknown, secrets: string[]): unknown => {
+      if (isSecret(value)) {
+        secrets.push(value.value);
+        return value.text;
+      }
+      if (Array.isArray(value)) return value.map((item) => materialize(item, secrets));
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, materialize(v, secrets)]));
+      }
+      return value;
+    };
+    const shape = (value: unknown): unknown =>
+      typeof value === 'string'
+        ? 'string'
+        : Array.isArray(value)
+          ? value.map(shape)
+          : value && typeof value === 'object'
+            ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shape(v)]))
+            : value;
+    fc.assert(
+      fc.property(tree, (generated) => {
+        const secrets: string[] = [];
+        const input = materialize(generated, secrets);
+        const output = redactSensitiveTextDeep(input);
+        expect(shape(output)).toEqual(shape(input));
+        const serialized = JSON.stringify(output);
+        for (const value of secrets) expect(serialized).not.toContain(value);
+      }),
+      { seed: 20261251, numRuns: 300 },
+    );
   });
 });

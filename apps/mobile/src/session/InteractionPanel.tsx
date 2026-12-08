@@ -1,5 +1,13 @@
 import type { ScrollViewInstance } from 'react-native';
-import { askAnswerError, askQuestionOptions } from '@cindy/maker-shared/interaction';
+import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
+import { clearIssueConfirmDraft } from './interactionDraftStore';
+import {
+  askAnswerError,
+  askQuestionOptions,
+  matchSpokenAskOptionIndices,
+  parseRecommendedOptionLabel,
+  type AskQuestionContextTarget,
+} from '@cindy/maker-shared/interaction';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { PluginSetupNativeActions } from '@/plugins/PluginSetupNativeActions';
 import { sha256 } from '@noble/hashes/sha256';
@@ -7,16 +15,18 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { InputHandoffCard } from '@/inputHandoff/InputHandoffCard';
 import { parseInputHandoffSnapshotLike } from '@/inputHandoff/inputHandoffNative';
 import { mobilePluginSetupActions } from '@/plugins/pluginSetupActions';
+import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
+import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { playHaptic } from '@/platform/haptics';
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
+  ArrowUpRight,
   Check,
-  ShieldCheck,
-  MessageCircle,
   ChevronDown,
   ChevronUp,
   CornerDownLeft,
@@ -30,6 +40,7 @@ import {
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
+  Keyboard,
   Linking,
   Image,
   Pressable,
@@ -38,16 +49,22 @@ import {
   StyleSheet,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { Text, TextInput } from '@/components/AppText';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
-import { asyncQuestionNeedsSupplement, formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
+import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
+import { isExecutionPausedLocks } from '@cindy/maker-shared/queue';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
+import { AskOptionTitle } from './AskOptionRecommendation';
+import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
+import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
   answerKey,
@@ -71,13 +88,14 @@ import {
   isPlanReviewResolveBusy,
   interactionKind,
   normalizeAskQuestions,
+  pendingInteractionSummaryText,
   planReviewFilePath,
   planReviewPlan,
   readRequestId,
   remoteInteractionHandling,
   selectionFromAnswer,
   sessionScopedPermissionSuggestions,
-  sortPendingInteractions,
+  selectPendingInteractionByRequestId,
   type AskQuestion,
   type PermissionReviewPresentation,
   type PlanReviewEvidencePresentation,
@@ -105,16 +123,12 @@ import { contentToPreview } from '@/utils/contentPreview';
 
 const PLAN_PREVIEW_LINE_HEIGHT = 20;
 
-/** 未受控(没接会话页收起态)时的空集合,常量化避免每帧换引用。 */
 const EMPTY_COLLAPSED_REQUEST_IDS: readonly string[] = [];
 
-/**
- * 有本地化文案的 interaction kind 白名单(与 interaction.json 的 `kinds` 键一一对应)。
- *
- * kind 来自远端请求、可以是任意字符串,不能直接拼进 i18next 的 key 路径:带 `.` 的值
- * 会改变路径解析,`__proto__` 这类还会牵扯原型链(#530 review)。白名单外一律归到
- * `fallback`。
- */
+const PhoneDiagnosticCard = lazy(async () => ({
+  default: (await import('./PhoneDiagnosticCard')).PhoneDiagnosticCard,
+}));
+
 const LOCALIZED_INTERACTION_KINDS = new Set([
   'permission',
   'ask_user_question',
@@ -124,6 +138,7 @@ const LOCALIZED_INTERACTION_KINDS = new Set([
   'ghost_grant_confirm',
   'plugin_setup',
   'input_handoff',
+  'phone_diagnostics',
 ]);
 
 function localizedInteractionKindKey(kind: string): string {
@@ -134,7 +149,6 @@ export type MobilePlanViewerState = 'half' | 'expanded' | 'minimized' | 'edit';
 type RestorablePlanViewerState = Exclude<MobilePlanViewerState, 'minimized'>;
 
 const CompanionInteractionContext = createContext(false);
-/** Who is asking in a teammate chat (Desktop PermissionPrompt `companion`). */
 export interface CompanionInteractionIdentity { name: string; avatar?: ReactNode }
 const CompanionIdentityContext = createContext<CompanionInteractionIdentity | null>(null);
 
@@ -142,10 +156,6 @@ export function InteractionPanel({ companionIdentity, hangFromAvatar = false, fi
   fileContext?: ChatFilePathContextValue | null;
   companion?: boolean;
   companionIdentity?: CompanionInteractionIdentity | null;
-  /**
-   * Teammate chat timeline: the card hangs from the companion's portrait like a reply (avatar 28 + gap 10),
-   * so the card itself no longer repeats who is asking.
-   */
   hangFromAvatar?: boolean;
 }) {
   const identity = props.companion === true && companionIdentity?.name ? companionIdentity : null;
@@ -161,9 +171,7 @@ export function InteractionPanel({ companionIdentity, hangFromAvatar = false, fi
   </CompanionInteractionContext.Provider>;
 }
 
-/** Whether the card already hangs from the companion's portrait (the card then skips its own requester row). */
 const CompanionHungContext = createContext(false);
-/** Visible height of companion card buttons; hitSlop brings the touch target to 44. */
 const COMPANION_BUTTON_HEIGHT = 38;
 const COMPANION_BUTTON_HIT_SLOP = { top: 3, bottom: 3 } as const;
 
@@ -185,45 +193,96 @@ function InteractionPanelContent({
   collapse,
   deviceId,
   fillAvailableHeight = false,
+  pinPermissionActions = false,
   sessionId,
   interactions,
   activeRequestId: controlledActiveRequestId,
   onActiveRequestIdChange,
   planViewerState,
   onPlanViewerStateChange,
+  getSourceContextTarget,
+  onJumpToMessage,
   onError,
 }: {
   embedded?: boolean;
   safeAreaBottomInset?: number;
-  /**
-   * 收起能力:整组给或整组不给。
-   *
-   * 合成一个对象而不是两个可选 prop —— 只传状态不传回调会得到一个「显示为收起但点不开」
-   * 的死界面,类型上就该表达不出来(#1493 review)。不传 = 该放置点不提供收起(如贴在
-   * 输入框上方的 plugin_setup 卡)。
-   */
   collapse?: {
-    /** 已收起的 requestId(会话页持有,见 interactionModel 的收起态注释)。 */
     requestIds: readonly string[];
     onToggle(requestId: string): void;
   };
   deviceId: string;
   fillAvailableHeight?: boolean;
+  pinPermissionActions?: boolean;
   sessionId: string;
   interactions: PendingInteraction[];
   activeRequestId?: string | null;
   onActiveRequestIdChange?(requestId: string | null): void;
   planViewerState?: MobilePlanViewerState;
   onPlanViewerStateChange?(state: MobilePlanViewerState): void;
+  getSourceContextTarget?(item: PendingInteraction): AskQuestionContextTarget | null;
+  onJumpToMessage?(clientId: string): void;
   onError(message: string | null): void;
 }) {
   const styles = useInteractionStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const sortedInteractions = useMemo(
-    () => sortPendingInteractions(interactions),
+  const maker = useMobileMakerTransport(deviceId);
+  const [closingAllAsync, setClosingAllAsync] = useState(false);
+  const closeableAsyncAskItems = useMemo(
+    () => interactions.filter((entry) =>
+      interactionKind(entry) === 'ask_user_question' &&
+      entry.request.delivery === 'async' &&
+      Boolean(readRequestId(entry)),
+    ),
     [interactions],
   );
+  const handleCloseAllAsyncQuestions = useCallback(async () => {
+    if (closingAllAsync || closeableAsyncAskItems.length === 0) return;
+    setClosingAllAsync(true);
+    onError(null);
+    const decision = buildAskUserQuestionDecision({});
+    try {
+      for (const entry of closeableAsyncAskItems) {
+        const reqId = readRequestId(entry);
+        if (!reqId) continue;
+        const isRetained = entry.retainedDraft === true;
+        const isEntryStillVisible = () =>
+          remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(entry);
+        if (isRetained && !isEntryStillVisible()) continue;
+        const optimistic = !isRetained;
+        if (optimistic) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
+        try {
+          if (isRetained) {
+            await asyncQuestionNeedsSupplement(
+              () => maker.resolveInteraction(reqId, decision),
+              async () => {
+                if (!isEntryStillVisible() || !entry.persistId) return undefined;
+                const rows = await maker.aroundMessagesByClientId(sessionId, entry.persistId, { radius: 0 });
+                return rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user')?.content;
+              },
+              reqId,
+            );
+            if (!isEntryStillVisible()) continue;
+            remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
+          } else {
+            await resolveInteractionResilient(maker, sessionId, reqId, decision);
+          }
+          remoteSessionStore.releaseProtectedQuestion(sessionId, reqId);
+          clearAskUserDraft(reqId);
+          if (optimistic) remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'confirmed' });
+        } catch (err) {
+          if (isRetained && !isEntryStillVisible()) continue;
+          if (optimistic) {
+            remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'restore', item: entry });
+          }
+          onError(isRetained ? t('interaction.panel.decisionNotAccepted') : formatRemoteError(err));
+          break;
+        }
+      }
+    } finally {
+      setClosingAllAsync(false);
+    }
+  }, [closeableAsyncAskItems, closingAllAsync, maker, onError, sessionId, t]);
   const [localActiveRequestId, setLocalActiveRequestId] = useState<string | null>(null);
   const activeRequestId = controlledActiveRequestId !== undefined
     ? controlledActiveRequestId
@@ -232,34 +291,28 @@ function InteractionPanelContent({
     if (controlledActiveRequestId !== undefined) onActiveRequestIdChange?.(requestId);
     else setLocalActiveRequestId(requestId);
   };
-  const fallbackInteraction = sortedInteractions[0] ?? null;
-  const activeInteraction = useMemo(() => {
-    if (fallbackInteraction?.retainedDraft) return fallbackInteraction;
-    if (!activeRequestId) return fallbackInteraction;
-    return sortedInteractions.find((item) => readRequestId(item) === activeRequestId) ?? fallbackInteraction;
-  }, [activeRequestId, fallbackInteraction, sortedInteractions]);
+  const activeInteraction = useMemo(
+    () => selectPendingInteractionByRequestId(interactions, activeRequestId),
+    [interactions, activeRequestId],
+  );
   const { width: screenWidth } = usePaneViewport();
   useEffect(() => {
     if (!activeRequestId) return;
-    if (!sortedInteractions.some((item) => readRequestId(item) === activeRequestId)) {
+    if (!interactions.some((item) => readRequestId(item) === activeRequestId)) {
       setActiveRequestId(null);
     }
-  }, [activeRequestId, sortedInteractions]);
+  }, [activeRequestId, interactions]);
   if (!activeInteraction) return null;
   const kind = interactionKind(activeInteraction);
-  const queuePresentation = buildPendingInteractionQueuePresentation(sortedInteractions, {
-    maxVisible: sortedInteractions.length || 1,
+  const queuePresentation = buildPendingInteractionQueuePresentation(interactions, {
+    maxVisible: interactions.length || 1,
   }, mobilePresentationLocalizer);
   const activeRequestIdForPresentation = readRequestId(activeInteraction);
   const selectedQueueItem = queuePresentation.items.find((item) => item.requestId === activeRequestIdForPresentation)
     ?? queuePresentation.active;
-  // 共享层的 title / label 是中文直出(desktop 时代留下的),控制端要按当前 locale
-  // 翻译后再渲染,否则这些队列文案在 en / ja / ko 下仍是中文(#530 review)。
   const localizedKindText = (itemKind: string, field: 'title' | 'label') => t(
     `interaction.kinds.${localizedInteractionKindKey(itemKind)}.${field}`,
   );
-  // positionLabel 同样是中文直出,且会被插进队列切换的 accessibility 文案 —— 不翻的话
-  // VoiceOver / TalkBack 在 en / ja / ko 下会念出混语(#530 review)。
   const localizedPositionLabel = (index: number) => {
     if (index === 0) return t('interaction.panel.queuePositionCurrent');
     if (index === 1) return t('interaction.panel.queuePositionNext');
@@ -315,10 +368,6 @@ function InteractionPanelContent({
       </View>
     );
   }
-  // 收起 = 「这条我先不答,让我看电脑端的输出」。整块 surface 只留一条 bar:再留着
-  // 队列头就还是两层结构,消息流照样看不到几行。
-  // 收起入口只给本端能终结的卡:队列里混着 plugin_setup / issue_confirm 时用户能切过去,
-  // 那类卡答不了,挂「点开回答」是错的语义(#1493 review)。
   const canToggleCollapsed = !!collapse
     && !!activeRequestIdForPresentation
     && canCollapsePendingInteraction(activeInteraction);
@@ -330,8 +379,6 @@ function InteractionPanelContent({
     if (!activeRequestIdForPresentation) return;
     collapse?.onToggle(activeRequestIdForPresentation);
   };
-  // 摘要与读屏标签都跟随用户翻到的那一问(进度从 askUserDraft 现取),由纯函数产出
-  // 以便直接断言读屏行为。
   const { accessibilityLabel: collapsedBarLabel, summaryText } = buildCollapsedPendingInteractionPresentation({
     item: activeInteraction,
     queueTitle: activeQueuePresentation.title,
@@ -368,10 +415,12 @@ function InteractionPanelContent({
     );
   }
   return (
-    <View style={[styles.root, fillAvailableHeight && styles.rootFill, rootLayoutStyle]} testID="interaction.panel">
-      {/* 代输入条自带用途与位置,单独一条时不再叠一层队列头。 */}
-      {kind === 'input_handoff' && activeQueuePresentation.totalCount <= 1 ? null : (
+    <View style={[styles.root, kind === 'issue_confirm' && activeInteraction.request.remoteConfirmSupported === true && styles.selfContainedCard, fillAvailableHeight && styles.rootFill, rootLayoutStyle]} testID="interaction.panel">
+      {activeQueuePresentation.totalCount <= 1 && (kind === 'input_handoff' || (kind === 'issue_confirm' && activeInteraction.request.remoteConfirmSupported === true)) ? null : (
         <PendingTaskHeader
+          interactions={interactions}
+          closingAllAsync={closingAllAsync}
+          onCloseAllAsync={closeableAsyncAskItems.length > 1 ? () => void handleCloseAllAsyncQuestions() : undefined}
           onCollapse={canToggleCollapsed ? toggleCollapsed : undefined}
           onSelectRequest={setActiveRequestId}
           presentation={activeQueuePresentation}
@@ -383,10 +432,18 @@ function InteractionPanelContent({
         deviceId={deviceId}
         sessionId={sessionId}
         item={activeInteraction}
+        embedded={embedded}
+        pinPermissionActions={pinPermissionActions}
         planViewerState={planViewerState}
         onPlanViewerStateChange={onPlanViewerStateChange}
+        sourceContextTarget={getSourceContextTarget?.(activeInteraction) ?? null}
+        onJumpToMessage={onJumpToMessage ? (clientId) => {
+          onJumpToMessage(clientId);
+          if (canToggleCollapsed && !collapsed) toggleCollapsed();
+        } : undefined}
         onError={onError}
         touchLayout={touchLayout}
+        onCollapse={kind === 'issue_confirm' && activeQueuePresentation.totalCount <= 1 && canToggleCollapsed ? toggleCollapsed : undefined}
       />
     </View>
   );
@@ -402,7 +459,6 @@ function resolveActionCount(kind: string): number {
 type InteractionStyles = ReturnType<typeof makeStyles> | ReturnType<typeof makeCompanionStyles>;
 
 function cardStyle(styles: InteractionStyles, touchLayout: InteractionTouchLayout, companion = false): StyleProp<ViewStyle> {
-  // Teammate cards (K1): one fixed padding and rhythm, independent of the task chat's density table.
   if (companion) return [styles.card, { gap: spacing.sm, padding: spacing.lg }];
   return [
     styles.card,
@@ -414,8 +470,7 @@ function cardStyle(styles: InteractionStyles, touchLayout: InteractionTouchLayou
 }
 
 function actionsStyle(styles: InteractionStyles, touchLayout: InteractionTouchLayout, companion = false): StyleProp<ViewStyle> {
-  // Teammate cards (K5): equal-width buttons; a full-width primary takes its own row.
-  if (companion) return [styles.actions, { gap: spacing.sm, justifyContent: 'flex-start', marginTop: spacing.sm }];
+  if (companion) return [styles.actions, { gap: spacing.sm, justifyContent: 'flex-end', marginTop: spacing.sm }];
   return [
     styles.actions,
     {
@@ -424,13 +479,7 @@ function actionsStyle(styles: InteractionStyles, touchLayout: InteractionTouchLa
   ];
 }
 
-/**
- * K5 on teammate cards: buttons share one row at equal widths. If any label would wrap at that width
- * (long English / Japanese copy on a narrow card), the whole group switches once to one full-width
- * button per row, so no pill ever grows to two lines.
- */
 const CompanionActionsStackContext = createContext<{ stacked: boolean; onWrap(): void } | null>(null);
-// A width, not a percentage flexBasis: Fabric does not re-lay out a basis that changes from 0 to '100%'.
 const STACKED_COMPANION_BUTTON = { flexBasis: 'auto', width: '100%' } as const;
 
 function InteractionActions({ touchLayout, children }: { touchLayout: InteractionTouchLayout; children: ReactNode }) {
@@ -448,9 +497,8 @@ function resolveButtonLayoutStyle(
   touchLayout: InteractionTouchLayout,
   variant: 'primary' | 'secondary' | 'inline',
   companion = false,
-  fullWidth = false,
 ): StyleProp<ViewStyle> {
-  if (companion) return { minHeight: COMPANION_BUTTON_HEIGHT, flexGrow: 1, flexBasis: fullWidth ? '100%' : 0 };
+  if (companion) return { minHeight: COMPANION_BUTTON_HEIGHT, flexGrow: 0, flexShrink: 1, maxWidth: '100%' };
   return {
     minHeight: touchLayout.actionButtonMinHeight,
     minWidth: variant === 'inline' ? touchLayout.inlineButtonMinWidth : touchLayout.actionButtonMinWidth,
@@ -458,11 +506,17 @@ function resolveButtonLayoutStyle(
 }
 
 function PendingTaskHeader({
+  interactions,
+  closingAllAsync = false,
+  onCloseAllAsync,
   onCollapse,
   onSelectRequest,
   presentation,
   touchLayout,
 }: {
+  interactions?: readonly PendingInteraction[];
+  closingAllAsync?: boolean;
+  onCloseAllAsync?(): void;
   onCollapse?(): void;
   onSelectRequest(requestId: string | null): void;
   presentation: ReturnType<typeof buildPendingInteractionQueuePresentation>;
@@ -476,7 +530,16 @@ function PendingTaskHeader({
   const nextItem = presentation.items.length > 1
     ? presentation.items[(activeIndex + 1) % presentation.items.length]
     : null;
-  // Teammate chats: the card's own eyebrow says what is pending; keep only the queue and collapse controls.
+  const summaryByRequestId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const raw of interactions ?? []) {
+      const id = readRequestId(raw);
+      if (!id) continue;
+      const summary = pendingInteractionSummaryText(raw);
+      if (summary) map.set(id, summary);
+    }
+    return map;
+  }, [interactions]);
   if (companion && presentation.totalCount <= 1 && !onCollapse) return null;
   return (
     <View style={styles.taskHeaderWrap} testID="interaction.panelHeader">
@@ -506,11 +569,17 @@ function PendingTaskHeader({
             </Text>
           </InteractionTouchButton>
         ) : null}
-        {/*
-          收起入口带可见文字:此前它是卡片里一个没有标签的「—」图标,用户看不出那是
-          「先不答、让我看输出」的出口(线上反馈)。放在队列头则三类卡通用,不再各自
-          实现一套收起。
-        */}
+        {onCloseAllAsync && presentation.totalCount <= 1 ? (
+          <InteractionTouchButton
+            accessibilityLabel={t('interaction.panel.closeAllAsync')}
+            disabled={closingAllAsync}
+            onPress={onCloseAllAsync}
+            style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
+            testID="interaction.queueOverview.closeAll"
+          >
+            <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
+          </InteractionTouchButton>
+        ) : null}
         {onCollapse ? (
           <InteractionTouchButton
             accessibilityLabel={t('interaction.panel.collapsePendingCard')}
@@ -523,6 +592,52 @@ function PendingTaskHeader({
           </InteractionTouchButton>
         ) : null}
       </View>
+      {presentation.totalCount > 1 ? (
+        <View style={styles.queueOverviewBar}>
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            style={styles.queueOverviewScroll}
+            contentContainerStyle={styles.queueOverviewRow}
+            testID="interaction.queueOverview"
+          >
+            {presentation.items.map((queueItem, idx) => {
+              const summary = queueItem.requestId ? summaryByRequestId.get(queueItem.requestId) : undefined;
+              const chipText = summary ? `${idx + 1}. ${summary}` : `${idx + 1}. ${queueItem.label}`;
+              return (
+                <InteractionTouchButton
+                  key={queueItem.requestId ?? `${queueItem.kind}-${idx}`}
+                  accessibilityLabel={chipText}
+                  disabled={!queueItem.requestId}
+                  onPress={() => onSelectRequest(queueItem.requestId)}
+                  selected={queueItem.active}
+                  style={[styles.queueChip, queueItem.active && styles.queueChipActive]}
+                  testID={`interaction.queueOverview.item.${idx}`}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.queueChipText, queueItem.active && styles.queueChipTextActive]}
+                  >
+                    {chipText}
+                  </Text>
+                </InteractionTouchButton>
+              );
+            })}
+          </ScrollView>
+          {onCloseAllAsync ? (
+            <InteractionTouchButton
+              accessibilityLabel={t('interaction.panel.closeAllAsync')}
+              disabled={closingAllAsync}
+              onPress={onCloseAllAsync}
+              style={styles.queueCloseAllButton}
+              testID="interaction.queueOverview.closeAll"
+            >
+              <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
+            </InteractionTouchButton>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -531,18 +646,28 @@ function InteractionItem({
   deviceId,
   sessionId,
   item,
+  embedded,
+  pinPermissionActions,
   planViewerState,
   onPlanViewerStateChange,
+  sourceContextTarget,
+  onJumpToMessage,
   onError,
   touchLayout,
+  onCollapse,
 }: {
   deviceId: string;
   sessionId: string;
   item: PendingInteraction;
+  embedded: boolean;
+  pinPermissionActions: boolean;
   planViewerState?: MobilePlanViewerState;
   onPlanViewerStateChange?(state: MobilePlanViewerState): void;
+  sourceContextTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?(clientId: string): void;
   onError(message: string | null): void;
   touchLayout: InteractionTouchLayout;
+  onCollapse?(): void;
 }) {
   const { t } = useTranslation();
   const maker = useMobileMakerTransport(deviceId);
@@ -561,28 +686,24 @@ function InteractionItem({
     if (!canStartInteractionResolve({ requestId, submittingRequestId: submittingRequestIdRef.current })) return;
     const currentRequestId = requestId;
     if (!currentRequestId) return;
-    // 乐观 dismiss 只适合「决定即终局」的卡。plugin_setup 的取消由被控端按
-    // expectedRevision 裁决(旧快照会被改判成重新体检而非取消),抢先撤卡会在
-    // 取消其实没生效时留下一张被抑制、再也灌不回来的幽灵卡 —— 那类卡走非乐观
-    // 路径,等被控端 dismiss 推送为准。
     const optimisticDismiss = options.optimisticDismiss !== false && item.retainedDraft !== true;
+    playHaptic('commit');
     submittingRequestIdRef.current = currentRequestId;
     setBusy(true);
     onError(null);
-    // 乐观 dismiss:点批准 / 拒绝当帧撤卡,不让用户盯着 busy 卡等网络往返
-    //(agent 每次要权限都要点,弱网下是最高频的「卡住感」来源)。store 侧同时
-    // 登记在途抑制,防权威快照 / push 重放在被控端确认前把同卡灌回闪回;保留
-    // item 快照,真失败时原卡复原供重试。
     const itemSnapshot = item;
-    // The retained object is scoped to this controller/account/task. Clearing or
-    // replacing it invalidates in-flight work without tying a reply to a view's
-    // mount lifetime (the user may switch tasks while it is being delivered).
     const current = () => !item.retainedDraft || (
       remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
-    if (optimisticDismiss) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId);
+    if (optimisticDismiss) {
+      remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
+        item: itemSnapshot,
+        decision,
+      });
+    }
     try {
+      let retainedDraftUsedSupplement = false;
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
           () => maker.resolveInteraction(currentRequestId, decision),
@@ -594,13 +715,17 @@ function InteractionItem({
         );
         if (!current()) return;
         const text = formatAsyncQuestionSupplement(normalizeAskQuestions(item.request.questions),
-          (decision.answers ?? {}) as Record<string, string>);
+          (decision.answers ?? {}) as Record<string, string>, { late: !runStatus.isRunning });
         if (needsSupplement && text) {
+          retainedDraftUsedSupplement = true;
           const session = await maker.getSession(sessionId);
           if (!current()) return;
-          const answerId = bytesToHex(sha256(text));
-          const queued = buildQueuedTextMessage(session, text, new Date(), `question-reply:${currentRequestId}:${answerId}`, { planMode: false });
-          // Only a definite negative ACK permits enqueue after steer.
+          const answerText = formatAsyncQuestionSupplement(normalizeAskQuestions(item.request.questions),
+            (decision.answers ?? {}) as Record<string, string>);
+          const answerId = bytesToHex(sha256(answerText));
+          const queued = buildQueuedTextMessage(session, formatAsyncQuestionReplyDisplay(normalizeAskQuestions(item.request.questions),
+            (decision.answers ?? {}) as Record<string, string>), new Date(), `question-reply:${currentRequestId}:${answerId}`, { planMode: false });
+          queued.text = text;
           const steered = inputProjection.queuePaused ? false
             : await maker.input.steer(sessionId, queued, { touchUserSend: true });
           if (steered !== true && steered !== false) throw new Error('Supplement receipt unavailable');
@@ -608,8 +733,8 @@ function InteractionItem({
             if (!current()) return;
             let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
             if (!current()) return;
-            if (projection.queuePaused && inputProjection.queuePaused) {
-              projection = await maker.input.resume(sessionId);
+            if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+              projection = await maker.input.resume(sessionId, { resumeExecution: false });
             }
             if (!current()) return;
             remoteSessionStore.setInputProjection(sessionId, projection);
@@ -619,18 +744,18 @@ function InteractionItem({
         await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
       }
       if (item.retainedDraft) {
+        if (!retainedDraftUsedSupplement) {
+          remoteSessionStore.applyOptimisticInteractionResolution(sessionId, currentRequestId, itemSnapshot, decision);
+        }
         remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
       }
       remoteSessionStore.releaseProtectedQuestion(sessionId, currentRequestId);
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
+      if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
-        // 非乐观路径也必须挡「早发晚到」:提交前发出的慢快照仍带着这张卡,dismiss
-        // push 先到时它会把已取消的卡写回来(#530 review P1)。这里只把 revision
-        // 下限抬过本次决定作用的那份 —— 决定没生效时被控端会推更高 revision,
-        // 卡照样回来。
         remoteSessionStore.markInteractionRevisionResolved(
           sessionId,
           currentRequestId,
@@ -639,8 +764,6 @@ function InteractionItem({
       }
     } catch (err) {
       if (item.retainedDraft && !current()) return;
-      // resolveInteractionResilient 已带弱网重试 + pending 列表权威分辨,走到
-      // 这里就是决定确未生效:复原卡片 + 报错。
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
           kind: 'restore',
@@ -669,6 +792,8 @@ function InteractionItem({
   if (kind === 'permission') {
     return (
       <PermissionCard
+        pinActions={pinPermissionActions}
+        key={readRequestId(item)}
         busy={busy}
         item={item}
         onDecision={(decision) => void submitDecision(decision)}
@@ -682,8 +807,11 @@ function InteractionItem({
       <AskUserQuestionCard
         busy={busy}
         deviceId={deviceId}
+        sessionId={sessionId}
         item={item}
         onDecision={(decision) => void submitDecision(decision)}
+        sourceContextTarget={sourceContextTarget}
+        onJumpToMessage={onJumpToMessage}
         onStartAnswer={() => {
           remoteSessionStore.protectAsyncQuestion(sessionId, item);
           if (item.request.isBlocking === false && requestId && snoozingQuestionRef.current !== requestId) {
@@ -692,7 +820,8 @@ function InteractionItem({
               .catch(() => { snoozingQuestionRef.current = null; });
           }
         }}
-        resumeOnSubmit={item.retainedDraft && (inputProjection.queuePaused || !runStatus.isRunning)}
+        resumeOnSubmit={item.retainedDraft && !isExecutionPausedLocks(inputProjection.queueInteractionLocks)
+          && (inputProjection.queuePaused || !runStatus.isRunning)}
         touchLayout={touchLayout}
       />
     );
@@ -709,17 +838,24 @@ function InteractionItem({
       />
     );
   }
+  if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true && !isSharedTaskPeer(deviceId)) {
+    return <IssueConfirmCard key={requestId} request={item.request as unknown as MobileIssueConfirmRequest}
+      busy={busy} inline={embedded} onCollapse={onCollapse} onDecision={(decision) => void submitDecision(decision)} />;
+  }
   if (kind === 'issue_confirm' || kind === 'rename_sessions_confirm' || kind === 'ghost_grant_confirm') {
     return (
       <UnsupportedCard
         message={t('interaction.panel.desktopConfirmUnsupported')}
-        request={item.request}
+        request={kind === 'ghost_grant_confirm' ? { kind, requestId } : item.request}
         touchLayout={touchLayout}
       />
     );
   }
-  // 代输入: values go through the sealed per-step channel inside the card;
-  // value-less decisions use resolve and wait for the Host's next snapshot.
+  if (kind === 'phone_diagnostics' && deviceId && !isScopedPeer(deviceId)) {
+    return <Suspense fallback={<ActivityIndicator />}>
+      <PhoneDiagnosticCard deviceId={deviceId} sessionId={sessionId} item={item} />
+    </Suspense>;
+  }
   if (kind === 'input_handoff') {
     const snapshot = parseInputHandoffSnapshotLike(item.request);
     if (!snapshot || !deviceId || isSharedTaskPeer(deviceId)) {
@@ -738,20 +874,13 @@ function InteractionItem({
         snapshot={snapshot}
         decisionBusy={busy}
         onDecision={(decision) => void submitDecision(decision, { optimisticDismiss: false })}
-        // Claiming on first keystroke must not mark the card busy (that would
-        // disable the field being typed in); a failed claim is harmless.
         onQuietDecision={(decision) => {
           if (requestId) void resolveInteractionResilient(maker, sessionId, requestId, decision).catch(() => undefined);
         }}
       />
     );
   }
-  // 配置通过独立加密 v3 原生入口；通用交互 resolve 仍只允许取消。
-  // 旧 Host、共享访客及电脑本地回调保留电脑入口。
   if (kind === 'plugin_setup') {
-    // 取消入口以共享分类器为准:terminal 快照(被控端 settle 后短暂保留的收尾帧)
-    // 归 desktop-only,此时被控端已 complete、不再受理 resolve,给按钮只会让用户点出
-    // 一个「看起来成功」的 no-op(#530 review)。
     const cancelDecision = remoteInteractionHandling(item) === 'cancel-only'
       ? buildPluginSetupCancelDecision(item.request)
       : null;
@@ -789,28 +918,46 @@ function PermissionCard({
   busy,
   item,
   onDecision,
+  pinActions,
   touchLayout,
 }: {
   onError(message: string | null): void;
   busy: boolean;
   item: PendingInteraction;
   onDecision(decision: Record<string, unknown>): void;
+  pinActions: boolean;
   touchLayout: InteractionTouchLayout;
 }) {
   const styles = useInteractionStyles();
   const isMcpUrl = item.request.toolName === 'mcp_url';
   const url = (item.request.input as { url?: string })?.url;
   const { t, i18n: i18nInstance } = useTranslation();
-  const presentation = useMemo(
-    () => buildPermissionReviewPresentation(item.request, mobilePresentationLocalizer),
-    [i18nInstance.language, item.request],
-  );
+  const { displayRequest, presentation } = useMemo(() => {
+    const displayRequest = safePluginInstallRequest(item.request);
+    return { displayRequest, presentation: buildPermissionReviewPresentation(displayRequest, mobilePresentationLocalizer) };
+  }, [i18nInstance.language, item.request]);
   const companion = useContext(CompanionInteractionContext);
   const companionIdentity = useContext(CompanionIdentityContext);
-  const { colors } = useTheme();
+  const hung = useContext(CompanionHungContext);
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
   const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | null>(null);
+  const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
+  const installInput = isPluginInstall
+    ? item.request.input as { operation?: unknown; origin?: unknown; source?: unknown; originSourceChanged?: unknown } | null : null;
+  const isFirstInstall = installInput?.operation === 'install';
+  const installSource = isPluginInstall && installInput?.origin === 'custom-market' && isPluginMarketSourceIdentity(installInput.source)
+    ? installInput.source : undefined;
+  const installSourceUnverified = isPluginInstall
+    && !pluginConsentAllowance(null, declaredTaskCardConsent(item.request.input, '')).allow;
+  const installRepository = installSource
+    ? installSource.kind === 'local' ? t('plugins.notice.consentSource.localFolder')
+      : installSource.ref
+        ? t('plugins.notice.consentSource.repositoryRef', { repository: installSource.repository, ref: installSource.ref })
+        : t('plugins.notice.consentSource.repository', { repository: installSource.repository })
+    : undefined;
+  const [showInstallDetails, setShowInstallDetails] = useState(false);
+  const installSummary = isPluginInstall && !showInstallDetails;
   const permissionState = buildMobilePermissionCardState({ armedDecision, presentation });
   const requestDecision = (
     action: 'allow-once' | 'always-allow',
@@ -836,7 +983,7 @@ function PermissionCard({
       variant="secondary"
     />
   );
-  const alwaysButton = permissionState.canShowAlwaysAllow ? (
+  const alwaysButton = !isPluginInstall && permissionState.canShowAlwaysAllow ? (
     <ResolveButton
       key="always"
       accessibilityLabel={t('interaction.permission.alwaysAllowAccessibility')}
@@ -857,29 +1004,31 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
-      accessibilityLabel={t(isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
+      disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
+      accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
       busy={busy}
       confirmLabel={t('interaction.permission.allowOnceConfirm')}
-      label={t(isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnce')}
-      onPress={() => requestDecision('allow-once', buildPermissionDecision('allow'))}
+      label={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnce')}
+      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once', buildPermissionDecision('allow'))}
       requestId={requestId}
-      // K5: with three choices the primary takes its own full-width row on top.
-      touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion, companion && !!alwaysButton)}
+      touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
       testID="interaction.permission.allowOnceButton"
       variant="primary"
     />
   );
-  return (
-    <View style={cardStyle(styles, touchLayout, companion)} testID="interaction.permission.card">
+  const details = (
+    <>
       {companion ? <>
-        {/* K2 / K3: kind as the eyebrow, then what it will do; who asks is the portrait the card hangs from. */}
         <View style={styles.companionCaption} testID="interaction.permission.requester">
-          <ShieldCheck size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
-          <Text style={styles.kind}>{permissionState.title}</Text>
+          {!hung ? companionIdentity?.avatar : null}
+          <View style={styles.companionHeaderCopy}>
+            <Text style={styles.cardTitle}>{!hung && companionIdentity
+              ? t('interaction.companion.permissionRequest', { name: companionIdentity.name }) : permissionState.title}</Text>
+            {!hung && companionIdentity ? <Text style={styles.kind}>{permissionState.title}</Text> : null}
+          </View>
         </View>
-        <Text style={styles.cardTitle}>{presentation.description
-          || (companionIdentity ? t('interaction.companion.permissionRequest', { name: companionIdentity.name }) : permissionState.title)}</Text>
+        {!installSummary && presentation.description ? <Text style={styles.companionDescription}>{presentation.description}</Text> : null}
       </> : <View style={styles.compactCardHeader}>
         <Text style={styles.kind}>{t('interaction.permission.kind')}</Text>
         <Text numberOfLines={1} style={styles.compactCardTitle}>{permissionState.title}</Text>
@@ -889,15 +1038,50 @@ function PermissionCard({
         onPress={() => { void Linking.openURL(url).catch((error) => onError(formatRemoteError(error))); }}>
         {url}
       </Text> : null}
-      {isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
-        input={item.request.input}
+      {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
+        input={displayRequest.input}
         armed={!!armedDecision}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
+      {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
+      {isPluginInstall && installInput?.originSourceChanged === true
+        && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (
+        <Text style={styles.body} testID="interaction.permission.installOriginSourceChanged">
+          {t(installInput.origin === 'market' ? 'plugins.notice.consentSource.marketSourceChanged'
+            : installSource?.kind === 'git' ? 'plugins.notice.consentSource.originSourceChanged'
+              : 'plugins.notice.consentSource.sourceChangedIsolated')}
+        </Text>
+      ) : null}
+      {installSourceUnverified ? (
+        <Text style={styles.body} testID="interaction.permission.installSourceUnverified">
+          {t('interaction.permission.installSourceUnverified')}
+        </Text>
+      ) : null}
+      {isFirstInstall && <InteractionTouchButton
+        accessibilityLabel={t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')} expanded={showInstallDetails}
+        disabled={busy} onPress={() => setShowInstallDetails(open => !open)} style={styles.companionDetailsButton}
+        testID="interaction.permission.installDetailsButton">
+        <Text style={styles.companionDetailsText}>{t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')}</Text>
+      </InteractionTouchButton>}
+    </>
+  );
+  return (
+    <View style={[cardStyle(styles, touchLayout, companion), pinActions && styles.permissionScrollable]} testID="interaction.permission.card">
+      {pinActions ? (
+        <ScrollView
+          style={styles.permissionScrollable}
+          contentContainerStyle={{ gap: companion ? spacing.sm : touchLayout.cardGap }}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          testID="interaction.permission.scroll"
+        >
+          {details}
+        </ScrollView>
+      ) : details}
       <InteractionActions touchLayout={touchLayout}>
-        {companion && alwaysButton ? [allowButton, denyButton, alwaysButton] : [denyButton, alwaysButton, allowButton]}
+        {[denyButton, alwaysButton, allowButton]}
       </InteractionActions>
     </View>
   );
@@ -926,8 +1110,6 @@ function PermissionEvidence({
     typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0]));
   const fullDetails = Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code;
   if (companion) {
-    // K4: the one thing it will run or touch goes in a code block that scrolls sideways instead of
-    // breaking a path mid-word; the rest reads as short lines on the card's single left edge.
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;
     const rest = facts.filter(([name]) => name !== primaryKey);
@@ -937,15 +1119,13 @@ function PermissionEvidence({
           testID="interaction.permission.primaryFact">
           <Text selectable style={styles.codeText}>{primary}</Text>
         </ScrollView>
-        // No single fact to lead with: show the whole input, never the 500-character preview, so nothing
-        // the teammate will act on stays hidden behind a truncation.
         : <ScrollView style={styles.permissionCodeBlock} nestedScrollEnabled><Text selectable style={styles.codeText}>{fullDetails}</Text></ScrollView>}
       {rest.map(([key, value]) => <Text key={key} selectable style={styles.companionMeta}>
         <Text style={styles.companionMetaLabel}>{`${t(`interaction.companion.fields.${key}`)}  `}</Text>{value}
       </Text>)}
       <Text style={styles.companionMeta}><Text style={styles.companionMetaLabel}>{`${t('interaction.companion.operation')}  `}</Text>{presentation.toolName}</Text>
       {presentation.sourceDescription ? <Text selectable style={styles.body}>{presentation.sourceDescription}</Text> : null}
-      {presentation.autoReviewUnavailable ? <Text style={styles.body}>{t('interaction.permission.autoReviewUnavailable')}</Text> : null}
+      {presentation.autoReviewUnavailable ? <Text style={styles.body}>{t(presentation.autoReviewQuotaExhausted ? 'session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA' : 'interaction.permission.autoReviewUnavailable')}</Text> : null}
       {presentation.autoReviewReason ? <Text selectable style={styles.body} testID="interaction.permission.autoReviewReason">
         {t('interaction.permission.autoReviewReason', { reason: presentation.autoReviewReason })}
       </Text> : null}
@@ -986,7 +1166,7 @@ function PermissionEvidence({
       {presentation.autoReviewUnavailable || presentation.description ? (
         <Text style={styles.permissionDescription}>
           {presentation.autoReviewUnavailable
-            ? t('interaction.permission.autoReviewUnavailable')
+            ? t(presentation.autoReviewQuotaExhausted ? 'session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA' : 'interaction.permission.autoReviewUnavailable')
             : presentation.description}
         </Text>
       ) : null}
@@ -1014,8 +1194,11 @@ function PermissionEvidence({
 type AskUserQuestionCardProps = {
   busy: boolean;
   deviceId?: string;
+  sessionId: string;
   item: PendingInteraction;
   onDecision(decision: Record<string, unknown>): void;
+  sourceContextTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?(clientId: string): void;
   onStartAnswer(): void;
   resumeOnSubmit?: boolean;
   touchLayout: InteractionTouchLayout;
@@ -1042,8 +1225,6 @@ function AskCardVoiceButton({ listening, starting, stopping, disabled, onPress }
 
 function AskUserQuestionCard(props: AskUserQuestionCardProps) {
   const questions = useMemo(() => normalizeAskQuestions(props.item.request.questions), [props.item.request.questions]);
-  // 与桌面 AskUserQuestionPrompt 同口径:内容相同的重新拉取保持挂载与输入;
-  // 同一 requestId 的问题内容真变了,则重挂并丢弃旧内容的草稿。
   const questionsIdentity = askQuestionsIdentity(questions);
   return <AskUserQuestionForm key={questionsIdentity} {...props} questions={questions} questionsIdentity={questionsIdentity} />;
 }
@@ -1051,8 +1232,11 @@ function AskUserQuestionCard(props: AskUserQuestionCardProps) {
 function AskUserQuestionForm({
   busy,
   deviceId,
+  sessionId,
   item,
   onDecision,
+  sourceContextTarget,
+  onJumpToMessage,
   onStartAnswer,
   resumeOnSubmit,
   questions,
@@ -1064,13 +1248,24 @@ function AskUserQuestionForm({
   const { t, i18n: i18nInstance } = useTranslation();
   const companion = useContext(CompanionInteractionContext);
   const requestId = readRequestId(item) ?? '';
+  const voiceCallTarget = useMobileVoiceCallState().target;
   const draftCompletedRef = useRef(false);
-  // 表单按 requestId + 问题内容挂载,草稿在首帧同步恢复,
-  // 避免先渲染空状态再被同步 effect 覆盖。
   const [initialDraft] = useState(() => readAskUserDraftFor(requestId, questionsIdentity));
   const [currentIndex, setCurrentIndex] = useState(() =>
     Math.min(initialDraft?.currentIndex ?? 0, Math.max(0, questions.length - 1)));
   const [answers, setAnswers] = useState<Record<string, string>>(() => initialDraft?.answers ?? {});
+  const [skippedKeys, setSkippedKeys] = useState<Set<string>>(() => new Set(initialDraft?.skippedKeys ?? []));
+  const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() => {
+    if (initialDraft?.confirmedKeys) return new Set(initialDraft.confirmedKeys);
+    const seeded = new Set<string>();
+    const draftIdx = Math.min(initialDraft?.currentIndex ?? 0, Math.max(0, questions.length - 1));
+    questions.forEach((q, idx) => {
+      if (idx === draftIdx) return;
+      const key = answerKey(q);
+      if ((initialDraft?.answers?.[key] ?? '').trim().length > 0) seeded.add(key);
+    });
+    return seeded;
+  });
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(() => new Set(initialDraft?.selectedLabels ?? []));
   const [customInput, setCustomInput] = useState(() => initialDraft?.customInput ?? '');
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -1110,14 +1305,45 @@ function AskUserQuestionForm({
   const showCustomInputRef = useRef(showCustomInput);
   showCustomInputRef.current = showCustomInput;
   const optionsLengthRef = useRef(0);
-  // 选中态/自定义输入已对应的题号。只在切题时从 answers 回填:请求被重新拉取
-  // (截图后回到前台等)会换掉 current/answers 的引用,不能因此清掉正在输入的内容。
   const syncedIndexRef = useRef(currentIndex);
   const presentation = useMemo(() => buildAskQuestionReviewPresentation({
     currentIndex,
     questions,
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
+  const isWithdrawn = typeof item.request.withdrawalReason === 'string';
+  const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
+  const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
+  const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
+  const syncTrailingInset = useCallback(() => {
+    const { cardHeight, composerBottom } = answerLayoutRef.current;
+    if (cardHeight > 0 && composerBottom > 0) reportTrailingInset?.(Math.max(0, cardHeight - composerBottom));
+  }, [reportTrailingInset]);
+  const onCardLayout = (event: LayoutChangeEvent) => {
+    answerLayoutRef.current.cardHeight = event.nativeEvent.layout.height;
+    if (freeTextOnly) syncTrailingInset();
+  };
+  const onFreeTextComposerLayout = (event: LayoutChangeEvent) => {
+    const { y, height } = event.nativeEvent.layout;
+    answerLayoutRef.current.composerBottom = y + height;
+    syncTrailingInset();
+  };
+  useEffect(() => {
+    if (!freeTextOnly) reportTrailingInset?.(0);
+    return () => reportTrailingInset?.(0);
+  }, [freeTextOnly, reportTrailingInset]);
+  const withdrawnDraftRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${requestId}:${currentIndex}`;
+    if (!isWithdrawn || !current || withdrawnDraftRef.current === key) return;
+    withdrawnDraftRef.current = key;
+    const text = withdrawnQuestionDraftText(customInput, selectedLabels, answers[answerKey(current)]);
+    answerTextRef.current = text;
+    setCustomInput(text);
+    setSelectedLabels(new Set());
+    setShowCustomInput(true);
+  }, [isWithdrawn, requestId, currentIndex, current, customInput, selectedLabels, answers]);
+
 
   useEffect(() => {
     if (!current || syncedIndexRef.current === currentIndex) return;
@@ -1141,8 +1367,10 @@ function AskUserQuestionForm({
       questionsIdentity,
       selectedLabels: [...selectedLabels],
       showCustomInput,
+      skippedKeys: [...skippedKeys],
+      confirmedKeys: [...confirmedKeys],
     });
-  }, [answers, currentIndex, customInput, requestId, selectedLabels, showCustomInput]);
+  }, [answers, confirmedKeys, currentIndex, customInput, questionsIdentity, requestId, selectedLabels, showCustomInput, skippedKeys]);
 
   if (questions.length === 0) {
     return (
@@ -1171,9 +1399,9 @@ function AskUserQuestionForm({
   if (!current) return null;
 
   const isLast = currentIndex === questions.length - 1;
-  const options = askQuestionOptions(current);
+  const options = isWithdrawn ? [] : askQuestionOptions(current);
   optionsLengthRef.current = options.length;
-  const isMulti = current.multiSelect === true;
+  const isMulti = !isWithdrawn && current.multiSelect === true;
   const currentAnswerKey = answerKey(current);
   const existingAnswer = answers[currentAnswerKey];
   const trimmedCustomInput = customInput.trim();
@@ -1189,37 +1417,215 @@ function AskUserQuestionForm({
     mode: isMulti ? t('interaction.panel.askModeMulti') : t('interaction.panel.askModeSingle'),
   });
 
-  const advance = (answer: string) => {
+  const isQuestionAddressed = (
+    index: number,
+    confirmed: Set<string>,
+    skipped: Set<string>,
+  ) => {
+    const q = questions[index];
+    if (!q) return true;
+    const key = answerKey(q);
+    return skipped.has(key) || confirmed.has(key);
+  };
+
+  const findNextUnaddressedIndex = (
+    afterIndex: number,
+    confirmed: Set<string>,
+    skipped: Set<string>,
+  ): number => {
+    for (let i = afterIndex + 1; i < questions.length; i += 1) {
+      if (!isQuestionAddressed(i, confirmed, skipped)) return i;
+    }
+    for (let i = 0; i < afterIndex; i += 1) {
+      if (!isQuestionAddressed(i, confirmed, skipped)) return i;
+    }
+    return -1;
+  };
+
+  const hasOtherUnaddressed = questions.some(
+    (_, idx) => idx !== currentIndex && !isQuestionAddressed(idx, confirmedKeys, skippedKeys),
+  );
+  const willFinishOnAdvance = !hasOtherUnaddressed;
+
+  const jumpToQuestion = (targetIndex: number) => {
+    if (targetIndex < 0 || targetIndex >= questions.length || targetIndex === currentIndex) return;
+    const hasMultiSelection =
+      options.some((option) => selectedLabels.has(option.label)) || customInput.trim().length > 0;
+    const draftAnswer = isMulti
+      ? (hasMultiSelection ? encodeMultiSelectAnswer(options, selectedLabels, customInput) : '')
+      : customModeActive ? customInput.trim() : (existingAnswer ?? '');
+    setValidationError(null);
+    const prevAnswer = answers[currentAnswerKey];
+    const wasSkipped = skippedKeys.has(currentAnswerKey);
+    if (draftAnswer.trim().length === 0) {
+      if (!(wasSkipped && (prevAnswer ?? '') === '')) {
+        if (Object.prototype.hasOwnProperty.call(answers, currentAnswerKey)) {
+          setAnswers((prev) => {
+            const next = { ...prev };
+            delete next[currentAnswerKey];
+            return next;
+          });
+        }
+        setConfirmedKeys((prev) => {
+          if (!prev.has(currentAnswerKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentAnswerKey);
+          return next;
+        });
+        setSkippedKeys((prev) => {
+          if (!prev.has(currentAnswerKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentAnswerKey);
+          return next;
+        });
+      }
+    } else if (draftAnswer !== prevAnswer || wasSkipped) {
+      setAnswers((prev) => ({ ...prev, [currentAnswerKey]: draftAnswer }));
+      setConfirmedKeys((prev) => {
+        if (!prev.has(currentAnswerKey)) return prev;
+        const next = new Set(prev);
+        next.delete(currentAnswerKey);
+        return next;
+      });
+      setSkippedKeys((prev) => {
+        if (!prev.has(currentAnswerKey)) return prev;
+        const next = new Set(prev);
+        next.delete(currentAnswerKey);
+        return next;
+      });
+    }
+    setCurrentIndex(targetIndex);
+  };
+
+  const advance = (answer: string, isExplicitSkip = false) => {
     const error = askAnswerError(current, answer);
     if (error) {
       setValidationError(t(`interaction.panel.validation.${error.key}`, { count: error.count }));
       return;
     }
     setValidationError(null);
-    const nextAnswers = { ...answers, [currentAnswerKey]: answer };
+    const nextAnswers = { ...answers, [currentAnswerKey]: isExplicitSkip ? '' : answer };
+    const nextSkipped = new Set(skippedKeys);
+    const nextConfirmed = new Set(confirmedKeys);
+    if (isExplicitSkip) {
+      nextSkipped.add(currentAnswerKey);
+      nextConfirmed.delete(currentAnswerKey);
+    } else {
+      nextSkipped.delete(currentAnswerKey);
+      nextConfirmed.add(currentAnswerKey);
+    }
     setAnswers(nextAnswers);
-    if (isLast) {
+    setSkippedKeys(nextSkipped);
+    setConfirmedKeys(nextConfirmed);
+
+    const nextUnaddressed = findNextUnaddressedIndex(currentIndex, nextConfirmed, nextSkipped);
+    const shouldSubmit = isWithdrawn || nextUnaddressed === -1;
+    const nextIndex = nextUnaddressed >= 0
+      ? nextUnaddressed
+      : Math.min(currentIndex + 1, questions.length - 1);
+
+    if (shouldSubmit) {
+      if (!isWithdrawn) {
+        for (let i = 0; i < questions.length; i += 1) {
+          if (i === currentIndex) continue;
+          const otherQ = questions[i];
+          if (!otherQ) continue;
+          const otherKey = answerKey(otherQ);
+          if (nextSkipped.has(otherKey)) continue;
+          const otherErr = askAnswerError(otherQ, nextAnswers[otherKey] ?? '');
+          if (otherErr) {
+            const targetSelection = selectionFromAnswer(
+              { ...otherQ, options: askQuestionOptions(otherQ) },
+              nextAnswers[otherKey],
+            );
+            setSelectedLabels(targetSelection.selectedLabels);
+            setCustomInput(targetSelection.customInput);
+            setShowCustomInput(targetSelection.showCustomInput);
+            setCurrentIndex(i);
+            setValidationError(t(`interaction.panel.validation.${otherErr.key}`, { count: otherErr.count }));
+            return;
+          }
+        }
+      }
       draftCompletedRef.current = !item.retainedDraft;
-      // Optimistic dismissal unmounts this form immediately. Save the final
-      // choice now so a refused/lost receipt can restore exactly this draft.
-      const finalSelection = selectionFromAnswer({ ...current, options }, answer);
+      const finalSelection = selectionFromAnswer({ ...current, options }, isExplicitSkip ? '' : answer);
       saveAskUserDraft(requestId, {
         answers: nextAnswers, currentIndex,
         customInput: finalSelection.customInput,
         questionsIdentity,
         selectedLabels: [...finalSelection.selectedLabels],
         showCustomInput: finalSelection.showCustomInput,
+        skippedKeys: [...nextSkipped],
+        confirmedKeys: [...nextConfirmed],
       });
-      onDecision(buildAskUserQuestionDecision(nextAnswers));
+      onDecision(
+        buildAskUserQuestionDecision(
+          nextAnswers,
+          nextSkipped.size > 0 ? { skippedKeys: [...nextSkipped] } : undefined,
+        ),
+      );
     } else {
-      setCurrentIndex((idx) => Math.min(idx + 1, questions.length - 1));
+      const nextQuestion = questions[nextIndex];
+      if (nextQuestion) {
+        const nextSelection = selectionFromAnswer(
+          { ...nextQuestion, options: askQuestionOptions(nextQuestion) },
+          nextAnswers[answerKey(nextQuestion)],
+        );
+        setSelectedLabels(nextSelection.selectedLabels);
+        setCustomInput(nextSelection.customInput);
+        setShowCustomInput(nextSelection.showCustomInput);
+      }
+      setCurrentIndex(nextIndex);
     }
   };
+
+  const receiveVoiceAnswerRef = useRef<(text: string) => void>(() => undefined);
+  receiveVoiceAnswerRef.current = (text) => {
+    if (busy || !current) return;
+    const spoken = text.trim();
+    if (!spoken) return;
+    const choices = askQuestionOptions(current);
+    if (choices.length === 0) {
+      onStartAnswer();
+      advance(spoken);
+      return;
+    }
+    const normalize = (label: string) => label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
+    const normalized = normalize(spoken);
+    const matches = matchSpokenAskOptionIndices(normalized, choices.map((option) => option.label), normalize);
+    if (matches.length > 1) return;
+    const ordinal = /^(?:选|選|选择|選擇)?(?:第)?([一二三四五六七八九十]|\d+)(?:个|個|项|項)?$/u.exec(normalized);
+    const ordinalIndex = ordinal ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) : null;
+    const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
+    if (answer) {
+      onStartAnswer();
+      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
+    }
+  };
+  useEffect(() => {
+    if (!deviceId || voiceCallTarget?.deviceId !== deviceId || voiceCallTarget.sessionId !== sessionId) return;
+    mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, true, {
+      receive: (text) => receiveVoiceAnswerRef.current(text),
+    });
+    return () => mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, true, null);
+  }, [deviceId, sessionId, requestId, voiceCallTarget?.deviceId, voiceCallTarget?.sessionId]);
 
   const clearCurrentAnswer = () => {
     setAnswers((prev) => {
       const next = { ...prev };
       delete next[currentAnswerKey];
+      return next;
+    });
+    setConfirmedKeys((prev) => {
+      if (!prev.has(currentAnswerKey)) return prev;
+      const next = new Set(prev);
+      next.delete(currentAnswerKey);
+      return next;
+    });
+    setSkippedKeys((prev) => {
+      if (!prev.has(currentAnswerKey)) return prev;
+      const next = new Set(prev);
+      next.delete(currentAnswerKey);
       return next;
     });
   };
@@ -1234,10 +1640,14 @@ function AskUserQuestionForm({
       const text = answerTextRef.current;
       if (isMulti) {
         if (selectedLabels.size === 0 && !text.trim()) return;
+        Keyboard.dismiss();
         advance(encodeMultiSelectAnswer(options, selectedLabels, text));
       } else {
         const answer = customModeActive ? text.trim() : existingAnswer;
-        if (answer?.trim()) advance(answer);
+        if (answer?.trim()) {
+          Keyboard.dismiss();
+          advance(answer);
+        }
       }
     } finally {
       voiceSubmitRef.current = false;
@@ -1246,12 +1656,27 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    playHaptic('selection');
     onStartAnswer();
     if (!isMulti) {
       setShowCustomInput(false);
       setCustomInput('');
       setSelectedLabels(new Set([label]));
       setAnswers((prev) => ({ ...prev, [currentAnswerKey]: label }));
+      if (label !== existingAnswer) {
+        setConfirmedKeys((prev) => {
+          if (!prev.has(currentAnswerKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentAnswerKey);
+          return next;
+        });
+      }
+      setSkippedKeys((prev) => {
+        if (!prev.has(currentAnswerKey)) return prev;
+        const next = new Set(prev);
+        next.delete(currentAnswerKey);
+        return next;
+      });
       return;
     }
     setSelectedLabels((prev) => {
@@ -1262,77 +1687,174 @@ function AskUserQuestionForm({
     });
   };
 
+  const submitControl = <ResolveButton
+    accessibilityLabel={voiceSubmitting ? t('session.presentation.composer.voice.submitting') : willFinishOnAdvance || isWithdrawn ? t(isWithdrawn ? 'interaction.panel.sendSupplement' : resumeOnSubmit ? 'interaction.panel.sendAndContinue' : 'interaction.panel.submitAnswerAccessibility') : t('interaction.panel.next')}
+    label={willFinishOnAdvance || isWithdrawn ? t('interaction.panel.submit') : t('interaction.panel.next')}
+    busy={busy || voiceSubmitting} disabled={voiceSubmitting}
+    invalidReason={!voice.busy && !(isMulti ? canSubmitMulti : canSubmitSingle) ? t('interaction.panel.answerRequired') : null}
+    onPress={() => { void submitAnswer(); }} requestId={requestId}
+    touchStyle={customModeActive ? undefined : resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
+    iconOnly={customModeActive} testID="interaction.ask.submitButton" variant="primary" />;
+  const inputActions = <View style={styles.answerComposerActions}>
+    <AskCardVoiceButton listening={voice.listening} starting={voice.starting} stopping={voice.stopping} disabled={busy || voice.stopping || voiceSubmitting} onPress={beginVoice} />
+    {submitControl}
+  </View>;
+
   return (
-    <View style={cardStyle(styles, touchLayout, companion)} testID="interaction.ask.card">
-      {/* 收起入口统一在队列头(PendingTaskHeader),卡内不再自持一份 collapsed state:
-          两套状态时页面级那份被卡片 key 变化冲掉,收起会自己弹回来。 */}
-      <View style={styles.compactCardHeader}>
-        {companion && <MessageCircle size={iconSize.sm} color={colors.textSecondary} />}
-        <Text style={styles.askHeaderKind}>{t('interaction.panel.awaitingAnswer')}</Text>
-        <View style={styles.compactHeaderActions}>
+    <View onLayout={onCardLayout} style={cardStyle(styles, touchLayout, companion)} testID="interaction.ask.card">
+      <View style={styles.askCardHeader}>
+        {companion && presentation.header && !isWithdrawn && questions.length <= 1 ? (
+          <View style={styles.askHeaderChip}>
+            <Text numberOfLines={1} style={styles.askHeaderChipLabel}>{presentation.header}</Text>
+          </View>
+        ) : (
+          <Text style={styles.askHeaderKind}>{t(isWithdrawn ? 'interaction.panel.questionWithdrawn' : 'interaction.panel.awaitingAnswer')}</Text>
+        )}
+        {questions.length > 1 ? <View style={styles.compactHeaderActions}>
           <Text style={styles.pageText}>{presentation.pageLabel}</Text>
-        </View>
+        </View> : null}
       </View>
-      <Text style={styles.askQuestion} testID="interaction.ask.question"><QuestionReferenceText text={presentation.title} /></Text>
-      <Text style={styles.askMetaCaption}>{metaCaption}</Text>
+      {questions.length > 1 && !isWithdrawn ? (
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={false}
+          style={styles.horizontalChipScroll}
+          contentContainerStyle={styles.askStepsRow}
+          testID="interaction.ask.steps"
+        >
+          {questions.map((q, idx) => {
+            const key = answerKey(q);
+            const active = idx === currentIndex;
+            const answered = confirmedKeys.has(key) && (answers[key] ?? '').trim().length > 0;
+            const skipped = skippedKeys.has(key);
+            const headerLabel = q.header?.trim();
+            const accessibleTitle = headerLabel || q.question.trim();
+            const chipText = headerLabel
+              ? `${answered ? '✓' : skipped ? '–' : `${idx + 1}.`} ${headerLabel}`
+              : answered ? '✓' : skipped ? '–' : `${idx + 1}`;
+            return (
+              <InteractionTouchButton
+                accessibilityLabel={`${idx + 1}. ${accessibleTitle}`}
+                disabled={busy || voiceLocked}
+                key={`${key}:${idx}`}
+                onPress={() => jumpToQuestion(idx)}
+                selected={active}
+                style={[
+                  headerLabel ? styles.askStepChip : styles.askStepChipCompact,
+                  active && styles.askStepChipActive,
+                ]}
+                testID={`interaction.ask.step.${idx}`}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[styles.askStepChipText, active && styles.askStepChipTextActive]}
+                >
+                  {chipText}
+                </Text>
+              </InteractionTouchButton>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+      <Text style={styles.askQuestion} accessibilityHint={isWithdrawn ? undefined : metaCaption} testID="interaction.ask.question"><QuestionReferenceText text={presentation.title} /></Text>
+      {sourceContextTarget && onJumpToMessage ? (
+        <View style={styles.sourceJumpRow}>
+          <InteractionTouchButton
+            accessibilityLabel={
+              sourceContextTarget.kind === 'image'
+                ? t('interaction.panel.jumpToSourceImages')
+                : t('interaction.panel.jumpToSourceContext')
+            }
+            onPress={() => onJumpToMessage(sourceContextTarget.clientId)}
+            style={styles.sourceJumpPill}
+            testID="interaction.ask.sourceJump"
+          >
+            <Text style={styles.sourceJumpText}>
+              {sourceContextTarget.kind === 'image'
+                ? t('interaction.panel.jumpToSourceImages')
+                : t('interaction.panel.jumpToSourceContext')}
+            </Text>
+            <ArrowUpRight color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          </InteractionTouchButton>
+        </View>
+      ) : null}
+      {!companion && !isWithdrawn ? <Text style={styles.askMetaCaption}>{metaCaption}</Text> : null}
+      {isWithdrawn && (
+        <Text style={styles.questionWithdrawalNotice} testID="interaction.ask.withdrawn">
+          {t('interaction.panel.withdrawnDraft', { reason: item.request.withdrawalReason })}
+        </Text>
+      )}
 
       {options.length > 0 ? (
         <View style={styles.optionList}>
           {options.map((option, index) => {
+            const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
+            const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
             const selected = isMulti
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
+            const optionPreview = option.preview?.trim() ? option.preview : undefined;
             return (
-              <InteractionTouchButton
-                accessibilityLabel={t('interaction.panel.selectAnswer', { label: option.label })}
-                accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
-                disabled={busy || voiceLocked}
-                key={option.label}
-                onPress={() => toggleLabel(option.label)}
-                selected={selected}
-                style={[
-                  styles.optionRow,
-                  {
-                    gap: touchLayout.actionGap,
-                    minHeight: touchLayout.optionRowMinHeight,
-                    paddingHorizontal: touchLayout.cardPadding,
-                  },
-                  selected && styles.optionRowSelected,
-                ]}
-                testID={`interaction.ask.option.${index + 1}`}
-              >
-                {/* 单选也要有指示器:选中反色实底 + 对勾(对齐桌面 ask-checkbox 与登录
-                    radio 的反色勾体系)。此前单选行只靠 surfaceChip 底色,dark 下与卡底
-                    几乎同色,选中态不可见。 */}
-                <View
+              <View key={option.label}>
+                <InteractionTouchButton
+                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: spokenLabel })}
+                  accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
+                  disabled={busy || voiceLocked}
+                  onPress={() => toggleLabel(option.label)}
+                  selected={selected}
                   style={[
-                    styles.optionIndicator,
-                    isMulti ? styles.optionIndicatorSquare : styles.optionIndicatorRound,
-                    selected && styles.optionIndicatorSelected,
+                    styles.optionRow,
+                    optionPreview && styles.optionRowWithPreview,
+                    {
+                      gap: touchLayout.actionGap,
+                      minHeight: touchLayout.optionRowMinHeight,
+                      paddingHorizontal: touchLayout.cardPadding,
+                    },
+                    selected && styles.optionRowSelected,
                   ]}
-                  testID={`interaction.ask.${isMulti ? 'checkbox' : 'radio'}${selected ? '.checked' : ''}`}
+                  testID={`interaction.ask.option.${index + 1}`}
                 >
-                  {selected ? (
-                    <Check
-                      color={colors.ctaText}
-                      size={iconSize.sm}
-                      strokeWidth={iconStroke.bold}
-                    />
-                  ) : null}
-                </View>
-                <View style={styles.optionCopy}>
-                  <Text style={styles.optionTitle}>{option.label}</Text>
-                  {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
-                </View>
-              </InteractionTouchButton>
+                  <View
+                    style={[
+                      styles.optionIndicator,
+                      isMulti ? styles.optionIndicatorSquare : styles.optionIndicatorRound,
+                      selected && styles.optionIndicatorSelected,
+                    ]}
+                    testID={`interaction.ask.${isMulti ? 'checkbox' : 'radio'}${selected ? '.checked' : ''}`}
+                  >
+                    {selected ? (
+                      <Check
+                        color={colors.ctaText}
+                        size={iconSize.sm}
+                        strokeWidth={iconStroke.bold}
+                      />
+                    ) : null}
+                  </View>
+                  <View style={styles.optionCopy}>
+                    <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
+                    {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
+                  </View>
+                </InteractionTouchButton>
+                {optionPreview ? (
+                  <View
+                    style={[
+                      styles.optionPreviewWrap,
+                      { paddingHorizontal: touchLayout.cardPadding },
+                      selected && styles.optionRowSelected,
+                    ]}
+                    testID={`interaction.ask.option.${index + 1}.preview`}
+                  >
+                    <ScrollView nestedScrollEnabled style={styles.optionPreview}>
+                      <Text selectable style={styles.optionPreviewText}>{optionPreview}</Text>
+                    </ScrollView>
+                  </View>
+                ) : null}
+              </View>
             );
           })}
           {!current.answerConstraints?.choices && (showCustomInput ? (
-            <View style={[
-              styles.customInputRow,
-              { gap: touchLayout.actionGap },
-              touchLayout.stackInlineInputRows && styles.customInputRowStacked,
-            ]}>
+            <View style={styles.askAnswerComposer} testID="interaction.ask.composer">
               <TextInput
                 accessibilityLabel={t('interaction.panel.customAnswerInputAccessibility')}
                 autoFocus
@@ -1346,11 +1868,12 @@ function AskUserQuestionForm({
                 onSelectionChange={(event) => { if (!voice.busy) selectionRef.current = event.nativeEvent.selection; }}
                 placeholder={t('interaction.panel.customAnswerPlaceholder')}
                 placeholderTextColor={colors.textPlaceholder}
-                style={styles.inlineInput}
+                style={styles.askAnswerInput}
+                multiline
                 testID="interaction.ask.customInput"
                 value={customInput}
               />
-              <AskCardVoiceButton listening={voice.listening} starting={voice.starting} stopping={voice.stopping} disabled={busy || voice.stopping || voiceSubmitting} onPress={beginVoice} />
+              {inputActions}
             </View>
           ) : (
             <View style={[styles.customInputRow, { gap: touchLayout.actionGap }]}>
@@ -1382,14 +1905,9 @@ function AskUserQuestionForm({
           ))}
         </View>
       ) : (
-        <View style={[
-          styles.customInputRow,
-          { gap: touchLayout.actionGap },
-          touchLayout.stackInlineInputRows && styles.customInputRowStacked,
-        ]}>
+        <View onLayout={onFreeTextComposerLayout} style={styles.askAnswerComposer} testID="interaction.ask.composer">
           <TextInput
             accessibilityLabel={t('interaction.panel.answerInput')}
-            autoFocus
             editable={!busy && !voiceLocked}
             onKeyPress={({ nativeEvent }) => { if (nativeEvent.key.length === 1) onStartAnswer(); }}
             onChangeText={(text) => {
@@ -1400,46 +1918,56 @@ function AskUserQuestionForm({
             onSelectionChange={(event) => { if (!voice.busy) selectionRef.current = event.nativeEvent.selection; }}
             placeholder={t('interaction.panel.answerInput')}
             placeholderTextColor={colors.textPlaceholder}
-            style={styles.inlineInput}
+            style={styles.askAnswerInput}
             testID="interaction.ask.textInput"
+            multiline
             value={customInput}
           />
-          <AskCardVoiceButton listening={voice.listening} starting={voice.starting} stopping={voice.stopping} disabled={busy || voice.stopping || voiceSubmitting} onPress={beginVoice} />
+          {inputActions}
         </View>
       )}
 
       {validationError ? <Text accessibilityRole="alert" style={styles.voiceNotice} testID="interaction.ask.validationError">{validationError}</Text> : null}
 
-      {/* Shown for both layouts: the option-less card has a microphone too. */}
-      {voice.error ? <Text testID="interaction.ask.voiceError">{voice.error}</Text>
-        : voice.speakerFiltered ? <Text style={styles.voiceNotice} testID="interaction.ask.voiceNotice">{t('composer.voice.speakerFiltered')}</Text>
+      {voice.error ? (
+        <View style={styles.voiceErrorRow}>
+          <Text style={styles.voiceErrorText} testID="interaction.ask.voiceError">{voice.error}</Text>
+          {voice.canRetry && !voice.busy ? (
+            <Pressable
+              accessibilityLabel={t('composer.voice.retryRecognition')}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={voice.retry}
+              style={({ pressed }) => [styles.voiceRetryButton, pressed && styles.voiceRetryButtonPressed]}
+              testID="interaction.ask.voiceRetryButton"
+            >
+              <Text numberOfLines={1} style={styles.voiceRetryButtonText}>
+                {t('composer.voice.retryRecognition')}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : voice.speakerFiltered ? <Text style={styles.voiceNotice} testID="interaction.ask.voiceNotice">{t('composer.voice.speakerFiltered')}</Text>
         : null}
 
       <InteractionActions touchLayout={touchLayout}>
-        {current.answerConstraints ? <ResolveButton busy={busy} disabled={voiceLocked}
+        {!isWithdrawn && current.answerConstraints ? <ResolveButton busy={busy} disabled={voiceLocked}
           label={t('interaction.permission.mcpCancel')} accessibilityLabel={t('interaction.permission.mcpCancel')}
           onPress={() => onDecision(buildAskUserQuestionDecision({}))} requestId={requestId}
           touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
           testID="interaction.ask.cancelButton" variant="secondary" /> : null}
-        {item.retainedDraft ? (
+        {item.retainedDraft || isWithdrawn || item.request.delivery === 'async' ? (
           <ResolveButton busy={busy} label={t('interaction.panel.closeAnswer')}
             accessibilityLabel={t('interaction.panel.closeAnswer')}
             onPress={() => onDecision(buildAskUserQuestionDecision({}))}
             requestId={requestId} touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
             testID="interaction.ask.closeButton" variant="secondary" />
         ) : null}
-        {currentIndex > 0 ? (
+        {!isWithdrawn && currentIndex > 0 ? (
           <InteractionTouchButton
             accessibilityLabel={t('interaction.panel.previous')}
             disabled={busy || voiceLocked}
-            onPress={() => {
-              const answer = isMulti
-                ? encodeMultiSelectAnswer(options, selectedLabels, customInput)
-                : customModeActive ? customInput : existingAnswer ?? '';
-              setValidationError(null);
-              setAnswers((prev) => ({ ...prev, [currentAnswerKey]: answer }));
-              setCurrentIndex((idx) => Math.max(0, idx - 1));
-            }}
+            onPress={() => jumpToQuestion(Math.max(0, currentIndex - 1))}
             style={[
               styles.secondaryButton,
               resolveButtonLayoutStyle(touchLayout, 'secondary', companion),
@@ -1449,44 +1977,18 @@ function AskUserQuestionForm({
             <Text style={styles.secondaryText}>{t('interaction.panel.previous')}</Text>
           </InteractionTouchButton>
         ) : null}
-        <ResolveButton
+        {!isWithdrawn && <ResolveButton
           accessibilityLabel={t('interaction.panel.skipAccessibility')}
           busy={busy}
           disabled={voiceLocked}
           label={t('interaction.panel.skip')}
-          onPress={() => advance('')}
+          onPress={() => advance('', true)}
           requestId={requestId}
           touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
           testID="interaction.ask.skipButton"
           variant="secondary"
-        />
-        {isMulti ? (
-          <ResolveButton
-            accessibilityLabel={voiceSubmitting ? t('session.presentation.composer.voice.submitting') : isLast ? t(resumeOnSubmit ? 'interaction.panel.sendAndContinue' : 'interaction.panel.submitAnswerAccessibility') : t('interaction.panel.next')}
-            busy={busy || voiceSubmitting}
-            disabled={voiceSubmitting}
-            invalidReason={!voice.busy && !canSubmitMulti ? t('interaction.panel.answerRequired') : null}
-            label={voiceSubmitting ? t('session.presentation.composer.voice.submitting') : isLast ? t(resumeOnSubmit ? 'interaction.panel.sendAndContinue' : 'interaction.panel.submit') : t('interaction.panel.next')}
-            onPress={() => { void submitAnswer(); }}
-            requestId={requestId}
-            touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
-            testID="interaction.ask.submitButton"
-            variant="primary"
-          />
-        ) : (
-          <ResolveButton
-            accessibilityLabel={voiceSubmitting ? t('session.presentation.composer.voice.submitting') : isLast ? t(resumeOnSubmit ? 'interaction.panel.sendAndContinue' : 'interaction.panel.submitAnswerAccessibility') : t('interaction.panel.next')}
-            busy={busy || voiceSubmitting}
-            disabled={voiceSubmitting}
-            invalidReason={!voice.busy && !canSubmitSingle ? t('interaction.panel.answerRequired') : null}
-            label={voiceSubmitting ? t('session.presentation.composer.voice.submitting') : isLast ? t(resumeOnSubmit ? 'interaction.panel.sendAndContinue' : 'interaction.panel.submit') : t('interaction.panel.next')}
-            onPress={() => { void submitAnswer(); }}
-            requestId={requestId}
-            touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
-            testID="interaction.ask.submitButton"
-            variant="primary"
-          />
-        )}
+        />}
+        {!customModeActive && submitControl}
       </InteractionActions>
     </View>
   );
@@ -1578,6 +2080,7 @@ function PlanReviewCard({
   const denyWithFeedback = () => {
     const trimmed = feedback.trim();
     if (!trimmed || resolveBusy) return;
+    Keyboard.dismiss();
     onDecision(buildPlanReviewDecision(false, planText, trimmed));
   };
 
@@ -1780,33 +2283,30 @@ function PlanReviewCard({
         </InteractionTouchButton>
 
         {feedbackOpen ? (
-          <View style={styles.planFeedbackEditorRow}>
-            <Pencil color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          <View style={styles.answerComposer}>
             <TextInput
               accessibilityLabel={t('interaction.panel.planFeedbackLabel')}
               multiline
               onChangeText={setFeedback}
               placeholder={t('interaction.panel.planFeedbackPlaceholder')}
               placeholderTextColor={colors.textPlaceholder}
-              style={styles.planFeedbackInput}
+              style={styles.answerComposerInput}
               testID="interaction.plan.feedbackInput"
               value={feedback}
             />
-            <InteractionTouchButton
-              accessibilityHint={feedback.trim().length === 0 ? t('interaction.panel.planFeedbackRequired') : undefined}
-              accessibilityLabel={t('interaction.panel.planFeedbackSubmit')}
-              busy={resolveBusy}
-              disabled={feedback.trim().length === 0 || resolveBusy}
-              onPress={denyWithFeedback}
-              style={styles.planFeedbackSubmitButton}
-              testID="interaction.plan.submitFeedbackButton"
-            >
-              <CornerDownLeft
-                color={feedback.trim() ? colors.textPrimary : colors.textTertiary}
-                size={iconSize.md}
-                strokeWidth={iconStroke.regular}
-              />
-            </InteractionTouchButton>
+            <View style={styles.answerComposerActions}>
+              <InteractionTouchButton
+                accessibilityHint={feedback.trim().length === 0 ? t('interaction.panel.planFeedbackRequired') : undefined}
+                accessibilityLabel={t('interaction.panel.planFeedbackSubmit')}
+                busy={resolveBusy}
+                disabled={feedback.trim().length === 0 || resolveBusy}
+                onPress={denyWithFeedback}
+                style={[styles.primaryButton, styles.answerComposerSend]}
+                testID="interaction.plan.submitFeedbackButton"
+              >
+                <PaperPlaneIcon color={feedback.trim() ? colors.ctaText : colors.textSecondary} size={iconSize.lg} />
+              </InteractionTouchButton>
+            </View>
           </View>
         ) : (
           <InteractionTouchButton
@@ -1826,12 +2326,6 @@ function PlanReviewCard({
   );
 }
 
-/**
- * plugin_setup 的**只读**状态卡。
- *
- * 手机原生配置只处理 Host 明确投影的专用加密动作。电脑专属步骤仍使用远程桌面入口；
- * 普通 interaction resolve 不传 Secret/OAuth 内容。
- */
 export function PluginSetupMessageContent({ request, busy, onCancel, deviceId }: {
   request: PendingInteraction['request']; busy: boolean; onCancel?: () => void; deviceId?: string;
 }) {
@@ -1875,7 +2369,6 @@ function PluginSetupCard({
         {presentation.iconDataUrl ? (
           <Image
             accessibilityIgnoresInvertColors
-            // 纯装饰:插件名紧跟其后,读屏再念一次图标只是噪音。
             accessibilityElementsHidden
             importantForAccessibility="no"
             source={{ uri: presentation.iconDataUrl }}
@@ -1910,7 +2403,6 @@ function PluginSetupCard({
         </View>
       ))}
       {deviceId && !isSharedTaskPeer(deviceId) ? <PluginSetupNativeActions request={item.request} deviceId={deviceId} disabled={busy || presentation.terminal} /> : null}
-      {/* 收尾帧已经 settle,再让用户「去电脑端完成」是错的引导。 */}
       {presentation.terminal ? null : (
         <Text style={styles.pluginSetupFootnote}>{t(nativeSetup ? 'plugins.nativeSetupHint' : 'interaction.pluginSetup.completeOnDesktop')}</Text>
       )}
@@ -1935,7 +2427,6 @@ function PluginSetupCard({
   );
 }
 
-/** Navigation only: authorization and credentials stay in the computer's own UI. */
 function PluginSetupRemoteDesktopButton({ deviceId, busy }: { deviceId: string; busy: boolean }) {
   const push = useGuardedPush();
   const devices = useRemoteDeviceIdentity();
@@ -1950,7 +2441,6 @@ function PluginSetupRemoteDesktopButton({ deviceId, busy }: { deviceId: string; 
   </InteractionTouchButton>;
 }
 
-/** 运行中的步骤:与桌面同语义,用 Heart Orange 表示「正在进行」。 */
 const PLUGIN_SETUP_RUNNING_PHASES: ReadonlySet<RemotePluginSetupPhase> = new Set([
   'action_running',
   'waiting_external',
@@ -1976,13 +2466,10 @@ function PluginSetupStepRow({ step, terminal, native }: { step: RemotePluginSetu
         action: t(`interaction.pluginSetup.action.${step.actionKind}`),
       })
       : null;
-  // 已完成的步骤不再提示「回电脑端做什么」——那是下一步该做的事。
   const visibleActionHint = actionHint && !terminal && step.phase !== 'satisfied' ? actionHint : null;
   const errorText = step.errorCode ? t(`interaction.pluginSetup.error.${step.errorCode}`) : null;
   return (
     <View
-      // 聚合成一个读屏单元:标题 / 状态 / 待办 / 错误分开念会把一步拆成四条碎片。
-      // 分隔符走文案目录:硬编码「，」会让 en / ja / ko 的读屏念出中文标点。
       accessible
       accessibilityLabel={[step.title, phaseText, terminal ? null : step.description, visibleActionHint, errorText]
         .filter((part): part is string => !!part)
@@ -2011,12 +2498,6 @@ function PluginSetupStepRow({ step, terminal, native }: { step: RemotePluginSetu
   );
 }
 
-/**
- * 本端既处理不了、也没有可用出口的卡:缺 requestId 的残卡、issue_confirm,以及
- * 任何未知 kind。纯展示——`plugin_setup` 自 PluginSetupCard 起不再走这里,当时
- * 为它加的 cancel / busy / kindLabel / summaryLines 形参已随之失去调用方,一并
- * 移除,避免留下没人走的分支。
- */
 function UnsupportedCard({
   message,
   request,
@@ -2029,8 +2510,6 @@ function UnsupportedCard({
   const styles = useInteractionStyles();
   const companion = useContext(CompanionInteractionContext);
   const { t } = useTranslation();
-  // 未知类型只能靠 request 预览交底;整段一次限行,不按行各自限行(每行各自
-  // numberOfLines={6} 会把总可见行数放大成 6 × 行数,#530 review)。
   const summaryText = contentToPreview(request);
   return (
     <View style={cardStyle(styles, touchLayout, companion)} testID="interaction.unsupported.card">
@@ -2041,7 +2520,16 @@ function UnsupportedCard({
   );
 }
 
+function safePluginInstallRequest<T extends Record<string, unknown>>(request: T): T {
+  if (request.toolName !== 'cindy.plugin.install') return request;
+  const raw = request.input && typeof request.input === 'object' ? request.input as Record<string, unknown> : {};
+  const safe: Record<string, string> = {};
+  for (const key of ['ghost_id', 'version', 'operation', 'origin'] as const) if (typeof raw[key] === 'string') safe[key] = raw[key] as string;
+  return { ...request, input: safe };
+}
+
 function ResolveButton({
+  iconOnly = false,
   accessibilityLabel,
   armed,
   busy,
@@ -2056,10 +2544,10 @@ function ResolveButton({
   variant,
 }: {
   accessibilityLabel: string;
+  iconOnly?: boolean;
   armed?: boolean;
   busy: boolean;
   confirmLabel?: string;
-  /** Blocks the press without pretending to submit (e.g. while dictating). */
   disabled?: boolean;
   invalidReason?: string | null;
   label: string;
@@ -2070,6 +2558,7 @@ function ResolveButton({
   variant: 'primary' | 'secondary' | 'inline';
 }) {
   const styles = useInteractionStyles();
+  const { colors } = useTheme();
   const companion = useContext(CompanionInteractionContext);
   const stack = useContext(CompanionActionsStackContext);
   const presentation = buildInteractionResolveActionPresentation({
@@ -2105,11 +2594,11 @@ function ResolveButton({
       disabled={Boolean(disabled) || presentation.disabled}
       hitSlop={companion ? COMPANION_BUTTON_HIT_SLOP : undefined}
       onPress={onPress}
-      style={[buttonStyle, disabledButtonStyle, touchStyle, stack?.stacked && STACKED_COMPANION_BUTTON]}
+      style={[buttonStyle, disabledButtonStyle, touchStyle, !iconOnly && stack?.stacked && STACKED_COMPANION_BUTTON, iconOnly && styles.answerComposerSend]}
       testID={testID}
     >
-      <Text onTextLayout={stack && !stack.stacked ? (event) => { if (event.nativeEvent.lines.length > 1) stack.onWrap(); } : undefined}
-        style={[textStyle, disabledTextStyle]}>{presentation.label}</Text>
+      {iconOnly ? (busy ? <ActivityIndicator color={colors.ctaText} size="small" /> : <PaperPlaneIcon color={disabled || presentation.disabled ? colors.textSecondary : colors.ctaText} size={iconSize.lg} />) : <Text onTextLayout={stack && !stack.stacked ? (event) => { if (event.nativeEvent.lines.length > 1) stack.onWrap(); } : undefined}
+        style={[textStyle, disabledTextStyle]}>{presentation.label}</Text>}
     </InteractionTouchButton>
   );
 }
@@ -2168,10 +2657,11 @@ function InteractionTouchButton({
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  companionCaption: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  companionRequester: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  companionRequesterAvatar: { flexShrink: 0 },
-  companionRequesterText: { flex: 1, minWidth: 0, gap: 2 },
+  companionCaption: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  companionHeaderCopy: { flex: 1, minWidth: 0, gap: spacing.xs },
+  askHeaderChip: { alignSelf: 'flex-start', borderRadius: radius.control, backgroundColor: colors.surfaceChip, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
+  askHeaderChipLabel: { color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
+  companionDescription: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   companionEvidence: { gap: spacing.sm },
   companionHungRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   companionHungAvatar: { flexShrink: 0, marginTop: 2 },
@@ -2181,11 +2671,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   companionMeta: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   companionMetaLabel: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   companionDetailsText: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  companionFact: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
-  companionFactLabel: { width: 64, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  companionFactValue: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   companionDetailsButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, alignSelf: 'flex-start' },
   root: {
+    flexShrink: 1,
     borderBottomColor: colors.border,
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: spacing.sm,
@@ -2196,8 +2684,110 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flex: 1,
     minHeight: 0,
   },
+  selfContainedCard: { borderBottomWidth: 0 },
   taskHeaderWrap: {
     gap: spacing.xs,
+  },
+  queueOverviewBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingBottom: spacing.xs,
+  },
+  queueOverviewScroll: {
+    flex: 1,
+    flexGrow: 1,
+    minWidth: 0,
+  },
+  horizontalChipScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  queueOverviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  queueCloseAllButton: {
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+    justifyContent: 'center',
+    minHeight: 36,
+    paddingHorizontal: spacing.md,
+  },
+  queueChip: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    minHeight: 36,
+    maxWidth: 200,
+    paddingHorizontal: spacing.md,
+  },
+  queueChipActive: {
+    backgroundColor: colors.cta,
+    borderColor: colors.cta,
+  },
+  queueChipText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+  },
+  queueChipTextActive: {
+    color: colors.ctaText,
+  },
+  askCardHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    minHeight: 24,
+  },
+  askStepsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  askStepChip: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    minHeight: 36,
+    maxWidth: 168,
+    paddingHorizontal: spacing.md,
+  },
+  askStepChipCompact: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    minHeight: 36,
+    minWidth: 36,
+    paddingHorizontal: spacing.xs,
+  },
+  askStepChipActive: {
+    backgroundColor: colors.cta,
+    borderColor: colors.cta,
+  },
+  askStepChipText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+  },
+  askStepChipTextActive: {
+    color: colors.ctaText,
   },
   taskHeader: {
     alignItems: 'center',
@@ -2257,6 +2847,37 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   voiceNotice: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  voiceErrorRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  voiceErrorText: {
+    color: colors.textSecondary,
+    flex: 1,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  voiceRetryButton: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceChip,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+    justifyContent: 'center',
+    minHeight: 28,
+    paddingHorizontal: spacing.sm,
+  },
+  voiceRetryButtonPressed: {
+    opacity: 0.7,
+  },
+  voiceRetryButtonText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
     lineHeight: lineHeight.caption,
   },
   taskCollapseText: {
@@ -2400,7 +3021,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minWidth: 0,
   },
   pluginSetupPhase: {
-    // 颜色随 phase 内联(已完成 statusReady / 进行中 statusAccent / 其余 textTertiary)。
     flexShrink: 0,
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
@@ -2440,11 +3060,15 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: fontWeight.medium,
     lineHeight: lineHeight.body,
   },
+  questionWithdrawalNotice: {
+    fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary,
+  },
   askMetaCaption: {
     color: colors.textTertiary,
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
   },
+  permissionScrollable: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
   permissionEvidence: {
     backgroundColor: colors.surface,
     borderColor: colors.border,
@@ -2541,6 +3165,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
+  sourceJumpRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  sourceJumpPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    backgroundColor: colors.surfaceChip,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 30,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  sourceJumpText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+  },
   optionRow: {
     alignItems: 'center',
     borderBottomColor: colors.border,
@@ -2554,6 +3200,29 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   optionRowSelected: {
     backgroundColor: colors.surfaceChip,
   },
+  optionRowWithPreview: {
+    borderBottomWidth: 0,
+  },
+  optionPreviewWrap: {
+    borderBottomColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.md,
+  },
+  optionPreview: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxHeight: 192,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  optionPreviewText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
   optionIndicator: {
     alignItems: 'center',
     borderColor: colors.borderStrong,
@@ -2562,7 +3231,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     width: iconSize.xl,
   },
-  // 单选圆形(radio 语义)、多选圆角方形(checkbox 语义),选中都用反色实底 + 勾。
   optionIndicatorRound: {
     borderRadius: radius.pill,
   },
@@ -2593,6 +3261,29 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.body,
     fontStyle: 'italic',
   },
+  answerComposer: {
+    width: '100%', minWidth: 0, borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border, borderRadius: radius.control, backgroundColor: colors.surface,
+    padding: spacing.sm, gap: spacing.sm,
+  },
+  answerComposerInput: {
+    width: '100%', minHeight: 66, maxHeight: 148, padding: spacing.sm,
+    color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body,
+    fontWeight: fontWeight.regular, textAlignVertical: 'top',
+  },
+  answerComposerActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: spacing.sm },
+  askAnswerComposer: {
+    width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.xs,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.control,
+    backgroundColor: colors.surface, paddingVertical: spacing.xs, paddingLeft: spacing.sm, paddingRight: spacing.xs,
+  },
+  askAnswerInput: {
+    flex: 1, minWidth: 0, minHeight: 44, maxHeight: 148,
+    paddingHorizontal: spacing.xs, paddingTop: (44 - lineHeight.body) / 2, paddingBottom: (44 - lineHeight.body) / 2,
+    color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body,
+    fontWeight: fontWeight.regular, textAlignVertical: 'top',
+  },
+  answerComposerSend: { width: 44, height: 44, minWidth: 44, paddingHorizontal: 0, flexGrow: 0, flexShrink: 0 },
   customInputRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -2610,16 +3301,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     color: colors.textPrimary,
     flex: 1,
-    fontSize: typeScale.body,
-    minHeight: 44,
-    paddingHorizontal: spacing.md,
-  },
-  inlineInputWide: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    color: colors.textPrimary,
     fontSize: typeScale.body,
     minHeight: 44,
     paddingHorizontal: spacing.md,
@@ -2952,18 +3633,18 @@ const makeCompanionStyles = (colors: ThemeColors) => {
     compactCardHeader: { ...base.compactCardHeader, minHeight: 0, flexWrap: 'wrap' as const },
     compactCardTitleWrap: { ...base.compactCardTitleWrap, flexDirection: 'column' as const, alignItems: 'flex-start' as const },
     compactCardTitle: { ...base.compactCardTitle, flex: 0, flexShrink: 1 },
-    permissionCodeBlock: { ...base.permissionCodeBlock, backgroundColor: colors.chatCodeSurface, borderRadius: radius.control, borderWidth: 0 },
+    card: { ...base.card, padding: spacing.lg },
+    cardTitle: { ...base.cardTitle, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold },
+    askQuestion: { ...base.askQuestion, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
+    permissionCodeBlock: { ...base.permissionCodeBlock, backgroundColor: colors.chatCodeSurface, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth },
     codeText: { ...base.codeText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-    // K5: 38pt buttons (hitSlop to 44), 15/20 labels centered; secondary is a quiet chip fill without a border.
     primaryButton: { ...base.primaryButton, minHeight: COMPANION_BUTTON_HEIGHT, paddingHorizontal: spacing.md },
-    secondaryButton: { ...base.secondaryButton, minHeight: COMPANION_BUTTON_HEIGHT, paddingHorizontal: spacing.md, borderWidth: 0, backgroundColor: colors.surfaceChip },
+    secondaryButton: { ...base.secondaryButton, minHeight: COMPANION_BUTTON_HEIGHT, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, backgroundColor: 'transparent' },
     primaryText: { ...base.primaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     secondaryText: { ...base.secondaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     permissionRiskRow: { ...base.permissionRiskRow, borderRadius: radius.control },
-    // K8: options read as one grouped list inside the card.
     optionList: { ...base.optionList, borderRadius: radius.control },
-    inlineInput: { ...base.inlineInput, borderRadius: radius.pill },
-    inlineInputWide: { ...base.inlineInputWide, borderRadius: radius.pill },
+    inlineInput: { ...base.inlineInput, borderRadius: radius.control },
     planEditor: { ...base.planEditor, borderRadius: radius.control },
     optionCustom: { ...base.optionCustom, fontStyle: 'normal' as const },
     pluginSetupStep: { ...base.pluginSetupStep, borderWidth: 0 },

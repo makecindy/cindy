@@ -1,5 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "來自「",
+    "metaSuffix": "」· 已去識別化",
+    "recordingInfo": "開啟後只記錄連線、語音裝置等運作資訊，不含對話內容，最多 {{mb}} MB、保留 {{days}} 天。",
+    "recordingStatus": "正在記錄 · {{size}}",
+    "reproduceHint": "去重現問題，回來點「已重現，上傳」",
+    "estimateSize": "約 {{size}} KB",
+    "recent": "最近 30 分鐘",
+    "all": "全部（{{days}} 天內）",
+    "reproducedUpload": "已重現，上傳",
+    "autoClose": "24 小時後自動關閉記錄",
+    "noUpload": "不上傳",
+    "noThanks": "不用了",
+    "enable": "開啟記錄",
+    "upload": "上傳",
+    "working": "正在準備…",
+    "uploading": "正在上傳…",
+    "sending": "正在傳送到任務…",
+    "failed": "未能完成，請重試。",
+    "retry": "重試",
+    "messageRecent": "手機診斷日誌（最近 30 分鐘）",
+    "messageAll": "手機診斷日誌（全部記錄）",
+    "messageSinceEnabled": "手機診斷日誌（開啟記錄以來）",
+    "fileName": "手機診斷日誌 {{time}}.ndjson.gz"
+  },
   "permission": {
+    "install": "安裝",
+    "installSourceUnverified": "這台電腦沒有提供這個自訂市場的儲存庫資訊，無法從手機安裝。可以先在那台電腦上更新 Cindy 並重新整理這個市場，再讓 Agent 重試；這裡只能拒絕，要安裝請在電腦上確認。",
     "mcpComplete": "已完成",
     "mcpCancel": "取消",
     "mode": {
@@ -26,9 +53,16 @@
     "autoReviewReason": "自動審批需要你決定：{{reason}}",
     "fullAccessConfirm": {
       "title": "開啟完全訪問？",
-      "description": "完全訪問會關閉工作區沙箱並跳過常規審批。{{appName}} 可以修改工作區外的檔案、執行聯網命令且不再詢問；內建高風險操作仍會要求確認。",
+      "description": "完全存取會關閉工作區沙箱並跳過一般核准。{{appName}} 可以修改工作區外的檔案、執行連網命令且不再詢問；內建高風險操作仍會要求確認。",
       "confirm": "開啟完全訪問",
       "cancel": "保留當前權限"
+    },
+    "description": {
+      "default": "操作按需由你核准。",
+      "acceptEdits": "檔案編輯直接允許，其他操作按需由你核准。",
+      "auto": "操作由 AI 模型核准，可能需要額外等待；必要時由你確認。",
+      "bypass": "一般操作直接允許，可存取工作區外檔案及連網執行命令。",
+      "plan": "只分析和規劃，不修改檔案。"
     }
   },
   "planMode": {
@@ -36,6 +70,12 @@
     "exit": "退出計劃模式"
   },
   "panel": {
+    "recommended": "推薦",
+    "recommendedOption": "{{label}}（推薦）",
+    "questionUnanswered": "未回答",
+    "questionWithdrawn": "無需再回答",
+    "withdrawnDraft": "這個問題已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作為補充傳送。",
+    "sendSupplement": "傳送補充",
     "readOnlyKind": "待確認",
     "readOnlyTitle": "電腦端正在等待確認",
     "pendingRequests": "待處理請求",
@@ -47,7 +87,7 @@
     "composerBlockedByPending": "先處理電腦端的待處理請求後才能繼續輸入。",
     "missingRequestId": "這個遠端互動缺少 requestId，無法回傳決定。",
     "desktopConfirmUnsupported": "此確認只能在遠端電腦上處理。請回到電腦端繼續。",
-    "unsupportedType": "手機版暫不支援這個遠端互動型別。",
+    "unsupportedType": "手機版暫不支援這個遠端互動類型。",
     "unsupportedKind": "暫不支援",
     "desktopOnlyKind": "電腦端處理",
     "cancelRequest": "取消這次請求",
@@ -67,7 +107,7 @@
     "selectAnswer": "選擇回答 {{label}}",
     "submittingHint": "正在把決定回傳到電腦端，請不要重複提交。",
     "decisionNotAccepted": "未能提交，請重試。",
-    "customAnswerInputAccessibility": "輸入自定義回答",
+    "customAnswerInputAccessibility": "輸入自訂回答",
     "customAnswerPlaceholder": "輸入其他回答",
     "customAnswerButtonText": "輸入其他回答…",
     "answerInput": "輸入回答",
@@ -77,7 +117,7 @@
     "submitAnswerAccessibility": "提交回答",
     "next": "下一步",
     "answerRequired": "選擇或輸入回答後才能繼續。",
-    "submit": "提交",
+    "submit": "傳送答覆",
     "sendAndContinue": "傳送並繼續",
     "closeAnswer": "關閉",
     "planReviewTitle": "審閱 Claude 的計劃",
@@ -88,26 +128,41 @@
     "planEditExit": "退出計劃編輯",
     "planCollapse": "收起計劃",
     "planExpandArea": "展開計劃瀏覽區",
-    "planHalf": "切換到半屏計劃",
+    "planHalf": "切換到半螢幕計劃",
     "planEditorAccessibility": "計劃編輯器",
     "planEditorPlaceholder": "編輯計劃",
     "planOutline": "目錄",
     "planJumpTo": "跳到計劃章節 {{title}}",
     "planEmpty": "計劃內容為空。",
     "planApproveAccessibility": "批准執行計劃",
-    "planApprove": "批准 Claude 的計劃並開始編碼",
-    "planFeedbackLabel": "計劃反饋",
+    "planApprove": "批准 Claude 的計劃並開始寫程式",
+    "planFeedbackLabel": "計劃回饋",
     "planFeedbackPlaceholder": "告訴 Claude 應該怎麼做",
-    "planFeedbackRequired": "輸入反饋後才能提交。",
-    "planFeedbackSubmit": "提交計劃反饋",
-    "planFeedbackAccessibility": "反饋修改計劃",
+    "planFeedbackRequired": "輸入回饋後才能提交。",
+    "planFeedbackSubmit": "提交計劃回饋",
+    "planFeedbackAccessibility": "提供回饋以修改計劃",
     "validation": {
       "required": "請填寫此必填項目。",
       "choice": "請選擇列出的選項。",
       "tooShort": "請至少輸入 {{count}} 個字元。",
       "tooLong": "請最多輸入 {{count}} 個字元。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略過",
+    "answeredByCollaborator": "由其他成員回答",
+    "answeredByCollaboratorNamed": "由 {{name}} 回答",
+    "partiallyAnswered": "部分已答（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "補答",
+    "cancelFollowUp": "取消",
+    "sendFollowUp": "傳送補答",
+    "followUpDisclaimer": "原問題已過期，提交後將附帶原題作為新訊息傳送，由 Agent 核對是否仍適用。",
+    "answeredByOwner": "由房主回答",
+    "closeAllAsync": "全部關閉",
+    "jumpToSourceImages": "查看對應圖片",
+    "jumpToSourceContext": "定位原位置",
+    "followedUpBelow": "已在下方補答",
+    "followUpSending": "補答傳送中…",
+    "addFollowUp": "繼續補充"
   },
   "kinds": {
     "permission": {
@@ -142,6 +197,10 @@
       "title": "需要處理遠端請求",
       "label": "請求"
     },
+    "phone_diagnostics": {
+      "title": "手機診斷日誌",
+      "label": "診斷日誌"
+    },
     "input_handoff": {
       "title": "需要你代為輸入",
       "label": "代輸入"
@@ -151,6 +210,7 @@
     "readError": "無法讀取回退預覽結果，請重新同步後再試。",
     "noFilesNote": "這則訊息之後沒有偵測到專案檔案改動，繼續後會移除後續對話記錄。",
     "conversationOnlyNote": "目前無法恢復專案檔案，因為沒有可用的 Git 保存點；繼續後會移除這則訊息之後的對話記錄，專案檔案不會回到之前的狀態。",
+    "queuedBatchMessages": "以下同一輪中的訊息將一起撤回：",
     "gitSafetyDisabledNote": "Git 安全保存點未開啟，因此目前無法恢復專案檔案。請在電腦端設定中開啟；繼續後會移除這則訊息之後的對話記錄。",
     "moreFiles": "另有 {{count}} 個檔案",
     "stats": "{{count}} 個檔案 · +{{insertions}} / -{{deletions}} 行",
@@ -160,11 +220,11 @@
     "confirm": "確認回退",
     "confirming": "回退中",
     "titleLoading": "正在檢查回退影響",
-    "titleDefault": "確認回退到這條訊息？",
+    "titleDefault": "確認回退到這則訊息？",
     "titleEmpty": "只回退對話歷史",
     "titleError": "無法回退",
     "detailLoading": "手機端正在向電腦端讀取檔案回退預覽。",
-    "detailDefault": "會回滾下面這些檔案，並截斷這條訊息之後的對話歷史。",
+    "detailDefault": "會還原下面這些檔案，並截斷這則訊息之後的對話歷史。",
     "detailEmpty": "這則訊息之後沒有偵測到專案檔案改動。",
     "detailConversationOnly": "專案檔案不會回到之前的狀態。",
     "detailError": "電腦端拒絕了這次回退操作。"
@@ -182,6 +242,18 @@
     "fromLead": "來自 Lead 的訊息",
     "fromWorkerNamed": "來自 Worker「{{role}}」的訊息",
     "fromWorker": "來自 Worker 的訊息",
+    "fromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} 條 Worker 回報",
+      "task": "其他任務",
+      "autoDone": "Worker 完成後自動回傳",
+      "autoFailed": "Worker 異常終止 · 自動回傳",
+      "openTask": "開啟任務",
+      "expand": "展開全文",
+      "collapse": "收合"
+    },
     "emptyMessageBody": "（空訊息）"
   },
   "contextSheet": {
@@ -193,7 +265,8 @@
       "complete": "已完成",
       "budgetLimited": "已達上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服務繁忙"
+      "capacityLimited": "模型服務繁忙",
+      "networkWaiting": "等待網路恢復"
     },
     "goalLabel": "目標",
     "goalObjectiveAccessibility": "目標內容",
@@ -217,13 +290,14 @@
     "photoPermissionHint": "照片權限未開啟，開啟後可快速新增最近照片。",
     "enablePhotoPermission": "開啟照片權限",
     "enable": "去開啟",
-    "icloudTimeout": "照片還在從 iCloud 下載，等待超時了。請檢查網路，稍後重試。",
-    "photoNotReadable": "這張照片暫時無法讀取（可能還沒從 iCloud 下載完成），請稍後重試。"
+    "icloudTimeout": "照片還在從 iCloud 下載，等待逾時。請檢查網路，稍後重試。",
+    "photoNotReadable": "這張照片暫時無法讀取（可能還沒從 iCloud 下載完成），請稍後重試。",
+    "goalNetworkHint": "網路或 Proxy 暫時無法連線，恢復後會自動繼續目標"
   },
   "pluginSetup": {
     "remoteDesktop": "開啟桌面",
     "completeOnDesktop": "可透過遠端桌面操作電腦完成設定。登入、授權和憑據儲存均在該電腦進行，本卡片會自動更新狀態。",
-    "chooseOne": "選擇一種配置方式",
+    "chooseOne": "選擇一種設定方式",
     "progress": "{{satisfied}}/{{total}} 已完成",
     "desktopActionHint": "在電腦端{{action}}",
     "a11ySeparator": "，",
@@ -238,7 +312,7 @@
     },
     "error": {
       "ACTION_FAILED": "設定操作未完成，請重試。",
-      "ACTION_STALE": "設定已更新，請重新選擇配置操作。",
+      "ACTION_STALE": "設定已更新，請重新選擇設定操作。",
       "AUTH_CANCELLED": "授權已取消，您可以重新授權。",
       "AUTH_FAILED": "未能完成授權，請重試。",
       "AUTH_NETWORK": "無法連線授權服務，請檢查網路後重試。",
@@ -248,8 +322,8 @@
       "SAVE_FAILED": "未能儲存配置，請重試。",
       "WINDOW_CLOSED": "發起設定的視窗已關閉，請回到該任務重試。",
       "TARGET_UNAVAILABLE": "插件已停用、解除安裝或不可用，請檢查插件狀態後重試。",
-      "ASSESSMENT_FAILED": "暫時無法重新整理配置狀態，請重試。",
-      "TIMEOUT": "等待設定超時，請重試。"
+      "ASSESSMENT_FAILED": "暫時無法重新整理設定狀態，請重試。",
+      "TIMEOUT": "等待設定逾時，請重試。"
     },
     "action": {
       "oauth_connect": "授權",
@@ -261,6 +335,7 @@
     "inlineFormActionGeneric": "在電腦端填寫一項配置"
   },
   "inputHandoff": {
+    "refreshVerification": "重新整理驗證 QR 碼",
     "originWarning": {
       "insecure": "這個頁面沒有使用安全連線，輸入的內容可能被他人讀取。",
       "ip-address": "這個頁面使用 IP 位址而不是網域名稱，請確認它是你預期的網站。",
@@ -283,7 +358,7 @@
       "expired": "等待時間過長，代輸入已結束。"
     },
     "failure": {
-      "permission": "Cindy 沒有讀取這台電腦介面的權限。請在系統設定的輔助使用中允許 Cindy。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標視窗已關閉。",
       "unreadable": "無法讀取這個介面。可以在主機電腦上直接完成，然後交還給 Agent。",
       "action_failed": "剛才的操作沒有生效，請檢查介面後重試。",
@@ -327,14 +402,14 @@
     "codeField": "驗證碼",
     "filledHint": "已有內容；留空則保持不變。",
     "record": {
-      "doneOn_one": "主人在 {{device}} 完成了 {{count}} 步輸入",
-      "doneOn_other": "主人在 {{device}} 完成了 {{count}} 步輸入",
-      "doneHost_one": "主人在宿主電腦上完成了 {{count}} 步輸入",
-      "doneHost_other": "主人在宿主電腦上完成了 {{count}} 步輸入",
-      "donePhone_one": "主人在手機上完成了 {{count}} 步輸入",
-      "donePhone_other": "主人在手機上完成了 {{count}} 步輸入",
-      "doneElsewhere_one": "主人在另一台裝置上完成了 {{count}} 步輸入",
-      "doneElsewhere_other": "主人在另一台裝置上完成了 {{count}} 步輸入",
+      "doneOn_one": "已在 {{device}} 完成 {{count}} 步輸入",
+      "doneOn_other": "已在 {{device}} 完成 {{count}} 步輸入",
+      "doneHost_one": "已在主機電腦上完成 {{count}} 步輸入",
+      "doneHost_other": "已在主機電腦上完成 {{count}} 步輸入",
+      "donePhone_one": "已在手機上完成 {{count}} 步輸入",
+      "donePhone_other": "已在手機上完成 {{count}} 步輸入",
+      "doneElsewhere_one": "已在另一台裝置上完成 {{count}} 步輸入",
+      "doneElsewhere_other": "已在另一台裝置上完成 {{count}} 步輸入",
       "done": "代輸入已完成",
       "nothingToFill": "無需輸入，已交還給 Agent",
       "cancelled": "代輸入已取消",
@@ -343,7 +418,7 @@
     },
     "holder": {
       "elsewhere": "正在 {{device}} 上處理，也可以改在這裡處理。",
-      "host": "宿主電腦",
+      "host": "主機電腦",
       "phone": "手機",
       "otherDevice": "另一台裝置"
     },
@@ -394,7 +469,7 @@
       "submitting": "提交中"
     },
     "permission": {
-      "titleStdin": "允許向終端傳送輸入？",
+      "titleStdin": "允許向終端機傳送輸入？",
       "titleMcpUrl": "完成 {{server}} 的請求",
       "highRiskTitle": "高風險授權需要二次確認",
       "highRiskDetail": "先核對指令內容，再點一次確認允許；不確定就拒絕。",
@@ -450,5 +525,39 @@
       "ghost_id": "插件",
       "tool": "工具"
     }
+  },
+  "issueConfirm": {
+    "title": "確認提交回饋到 {{appName}}",
+    "typeBug": "Bug",
+    "typeFeature": "功能建議",
+    "titleLabel": "標題",
+    "bodyLabel": "正文（Markdown）",
+    "privacyHint": "Issue 的標題與正文將公開顯示，且可能被搜尋或快取。系統只能遮蔽部分常見敏感資訊，無法辨識所有語意隱私。",
+    "relatedLogsHint": "本次提交包含上方顯示的相關客戶端日誌；日誌在公開前已經過來源與欄位篩選、脫敏及長度限制。",
+    "privacyConfirm": "我已檢查以上公開內容，不包含不應公開的個人、對話或業務資訊",
+    "submissionMethodLabel": "提交身分",
+    "identityGithubUser": "我的 GitHub 帳號 @{{login}}",
+    "identityGithubUserHint": "你將成為該 Issue 的 GitHub 作者，可以在 GitHub 編輯或關閉",
+    "identityPlatform": "Cindy 官方 Bot @{{login}}（預設）",
+    "identityPlatformHint": "無需設定 GitHub 帳號；Issue 由官方 Bot 建立，你可在正文中選擇公開署名",
+    "publicNameLabel": "公開署名",
+    "publicNameHint": "該署名會公開顯示在 Issue 正文中",
+    "anonymous": "匿名",
+    "useAnonymous": "使用匿名署名",
+    "envLine": "提交客戶端環境（提交時自動附加）：客戶端 {{appVersion}} · {{platform}} {{arch}}（{{osVersion}}）· 介面語言 {{uiLanguage}}",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（目前任務）",
+    "regionLine": "版本區域：{{region}}",
+    "regionCodeCn": "CN",
+    "regionCodeDev": "Dev",
+    "submit": "提交回饋",
+    "cancel": "取消",
+    "previewLabel": "GitHub · 公開回饋",
+    "edit": "修改",
+    "doneEditing": "完成修改",
+    "publicSubmit": "公開提交回饋",
+    "publicationNotice": "提交後，內容和署名將公開在 GitHub。",
+    "attribution": "署名：{{name}}",
+    "environment": "附帶執行環境",
+    "identitySettings": "署名與帳號"
   }
 }

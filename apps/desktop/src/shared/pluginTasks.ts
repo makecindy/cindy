@@ -1,13 +1,45 @@
+import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-protocol';
+export type { PluginPageTaskView } from '@cindy/plugin-protocol';
+import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
-/** Ordinary Session API. Task data stays on the plugin host; execution may be remote. */
+export type PluginTaskMessageRelay = MessageSourcePluginRelay;
 export interface PluginTaskRoute {
-  /** Omitted = plugin host; a paired computer or share:<id> selects remote Agent execution. */
   agentDeviceId?: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string;
   model: string;
   effort: string;
   fastMode: boolean | 'ultrafast';
+  modelGroup?: string;
+}
+export function isPluginTaskAgentDeviceId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && value !== 'local';
+}
+
+export interface PluginTaskSavedModelRoute {
+  agentKind?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
+  modelGroup?: string | null;
+  agentDeviceId?: string | null;
+}
+
+function normalizedSavedModelRoute(route: PluginTaskSavedModelRoute): string {
+  const agentKind = route.agentKind === 'claude-code' ? 'cc' : route.agentKind ?? '';
+  const fastMode = route.fastMode === 'ultrafast' ? 'ultrafast' : route.fastMode === true ? 'fast' : '';
+  return JSON.stringify([agentKind, route.providerId ?? '', route.model ?? '', route.effort ?? '', fastMode, route.modelGroup ?? '']);
+}
+
+export function isUnchangedSavedRemotePluginTaskRoute(
+  previous: PluginTaskSavedModelRoute | null | undefined,
+  next: PluginTaskSavedModelRoute | null | undefined,
+): boolean {
+  if (!previous || !next) return false;
+  if (!isPluginTaskAgentDeviceId(next.agentDeviceId) || previous.agentDeviceId !== next.agentDeviceId) return false;
+  if (!previous.agentKind || !previous.providerId || !previous.model) return false;
+  return normalizedSavedModelRoute(previous) === normalizedSavedModelRoute(next);
 }
 export const PLUGIN_TASK_PERMISSION_MODES = ['ask', 'auto', 'bypassPermissions'] as const;
 export type PluginTaskPermissionMode = (typeof PLUGIN_TASK_PERMISSION_MODES)[number];
@@ -30,25 +62,16 @@ export interface PluginTaskView {
   revision: number;
   resolvedConfig: PluginTaskRoute;
   workingDir?: string;
+  workspaceKind?: 'project' | 'dialogue';
   permissionMode?: string;
-  /** Independent Plan Mode; the stored permission remains available after it ends. */
   planModeEnabled?: boolean;
-  /**
-   * Background task: omitted from the task list, search, notifications and Agent Island.
-   * Only plugins declaring `agent.hiddenTasks` can set it; the user can still open or
-   * reveal it from the plugin detail page. The task service always returns a boolean;
-   * the field is optional only for Host-internal readers that predate it.
-   */
   hidden?: boolean;
 }
-/** Plugin detail page「后台任务」row (Desktop-only IPC; never sent to the plugin sandbox). */
 export interface PluginBackgroundTask {
   taskId: string;
   title: string;
   status: 'active' | 'archived';
-  /** Last activity, unix ms. */
   updatedAt: number;
-  /** A turn is running in this Desktop process. */
   running: boolean;
 }
 export interface PluginTaskRun {
@@ -57,24 +80,30 @@ export interface PluginTaskRun {
   inputMessageId: string;
   status: PluginTaskRunStatus;
   acceptedAt: number;
-  /** Opaque Host invocation correlation; never a permission grant. */
   invocationId?: string;
   acceptedConfig: PluginTaskRoute;
   execution?: { instanceId: string; generation: number };
-  /** Host-observed retry input aliases; never supplied by the plugin. */
   inputClientIds?: string[];
   outputMessageId?: string;
   completedAt?: number;
   error?: string;
   usage: { status: 'unavailable'; reason: string };
+  preview?: { text: string };
+  followUps?: { tasks: number; until?: number };
+  followUpOf?: string;
 }
+export const PLUGIN_TASK_FOLLOW_UP_MS = 7 * 24 * 60 * 60_000;
+export const PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS = 32_768;
 export interface PluginTeamPlan {
   concurrency: number | null;
-  /** Plugin-authored scope, authenticated by Host registration; never user-authored intent. */
   task?: string;
   items: Array<{label: string; workingDir: string; route: PluginTaskRoute; task?: string}>;
 }
-/** UTF-16 JSON characters, including escaping; reject rather than truncate scope. */
+export const PLUGIN_TEAM_WORKER_PERMISSION_MODES = ['auto', 'bypassPermissions'] as const;
+export type PluginTeamWorkerPermissionMode = (typeof PLUGIN_TEAM_WORKER_PERMISSION_MODES)[number];
+export function isPluginTeamWorkerPermissionMode(value: unknown): value is PluginTeamWorkerPermissionMode {
+  return value === 'auto' || value === 'bypassPermissions';
+}
 export const PLUGIN_TEAM_PLAN_MAX_JSON_CHARS = 1_048_576;
 export const PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS = PLUGIN_TEAM_PLAN_MAX_JSON_CHARS + 65_536;
 export function isPluginTeamPlanWithinBudget(plan: unknown): boolean {
@@ -83,35 +112,50 @@ export function isPluginTeamPlanWithinBudget(plan: unknown): boolean {
     return typeof json === 'string' && json.length <= PLUGIN_TEAM_PLAN_MAX_JSON_CHARS;
   } catch { return false; }
 }
+export interface PluginImProjectOverride {
+  route?: PluginTaskRoute;
+  permissionMode?: PluginTaskPermissionMode;
+  permissionGrant?: string;
+}
+export const PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS = 120;
 export type PluginTaskRequest = (
-  | { type: 'tasks-request'; kind: 'capabilities' | 'models' }
+  | ({ type: 'tasks-request'; kind: 'createPage' } & CreatePluginPageTask)
+  | ({ type: 'tasks-request'; kind: 'updatePage' } & UpdatePluginPageTask)
+  | { type: 'tasks-request'; kind: 'capabilities' | 'models' | 'imProjects' }
+  | { type: 'tasks-request'; kind: 'imProjectConfig'; imProject: string }
+  | {
+      type: 'tasks-request';
+      kind: 'confirmImPermission';
+      imProject: string;
+      permissionMode: PluginTaskPermissionMode;
+      conversation: { label: string; kind: 'group' | 'direct' };
+    }
+  | { type: 'tasks-request'; kind: 'followImProject'; taskId: string; expectedRevision: number; imProject: string; imOverride?: PluginImProjectOverride }
   | { type: 'tasks-request'; kind: 'setModel'; taskId: string; expectedRevision: number; route: PluginTaskRoute | 'plugin-default' }
   | {
       type: 'tasks-request';
       kind: 'create';
-      /** Optional active tool-call context; Host resolves its task and checks plugin ownership. */
       callId?: string;
       requestKey: string;
       title?: string;
-      /** Opt in to Host naming after the first accepted message; omit title. */
       autoTitle?: boolean;
+      imProject?: string;
+      imOverride?: PluginImProjectOverride;
       route?: PluginTaskRoute;
-      /** New task only; the plugin's Host card ceiling applies only when enabled. */
       permissionMode?: PluginTaskPermissionMode;
       isolatedWorkspace?: boolean;
-      /** Requires `agent.hiddenTasks`; creates the task as a background task. */
       hidden?: boolean;
     }
   | { type: 'tasks-request'; kind: 'setHidden'; taskId: string; hidden: boolean }
-  /** Archive this plugin's own idle task; the user can unarchive it from the task list or plugin page. */
   | { type: 'tasks-request'; kind: 'archive'; taskId: string }
   | { type: 'tasks-request'; kind: 'list'; after?: string; limit?: number }
   | { type: 'tasks-request'; kind: 'get'; taskId: string }
-  | { type: 'tasks-request'; kind: 'startTeam' | 'getTeam'; taskId: string }
+  | { type: 'tasks-request'; kind: 'startTeam'; taskId: string; workerPermissionMode?: PluginTeamWorkerPermissionMode }
+  | { type: 'tasks-request'; kind: 'getTeam'; taskId: string }
   | { type: 'tasks-request'; kind: 'setTeamPlan'; taskId: string; plan: PluginTeamPlan }
   | { type: 'tasks-request'; kind: 'releaseWorker'; taskId: string; workerId: string; completedAt: number }
-  | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' }
-  | { type: 'tasks-request'; kind: 'readMessages'; taskId: string; after?: string; limit?: number }
+  | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' | 'bypassPermissions' }
+  | { type: 'tasks-request'; kind: 'readMessages'; taskId: string; progressForRun?: string; after?: string; limit?: number }
   | {
       type: 'tasks-request';
       kind: 'send';
@@ -119,16 +163,17 @@ export type PluginTaskRequest = (
       requestKey: string;
       expectedRevision: number;
       text: string;
-      /** Supplementary material, collapsed in the conversation but sent to the Agent. */
       context?: string;
       attachments?: PluginMessageAttachment[];
-      /** Optional Host-issued parent invocation; correlation only, not execution authority. */
+      contextAttachments?: PluginMessageAttachment[];
       invocationId?: string;
+      relay?: PluginTaskMessageRelay;
+      followUps?: true;
     }
   | { type: 'tasks-request'; kind: 'getRun'; runId: string }
   | { type: 'tasks-request'; kind: 'listRuns'; taskId: string; after?: string; limit?: number }
   | { type: 'tasks-request'; kind: 'cancel'; runId: string; requestKey: string }
-) & { /** Opaque page origin; never a permission grant. */ mobilePageId?: string };
+) & { mobilePageId?: string };
 export type PluginTaskResult =
   | { ok: true; data: unknown }
   | {

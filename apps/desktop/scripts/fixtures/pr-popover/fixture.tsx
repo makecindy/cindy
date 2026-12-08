@@ -75,9 +75,13 @@ const rows = [
   },
 ];
 let managed = rows;
+const openedUrls: string[] = [];
+Object.assign(window, { __prOpenedUrls: openedUrls });
 const cardHtml = () =>
   cards[
-    `${following ? 'on' : 'off'}-${settings ? 'settings' : 'summary'}-${mode}` as keyof typeof cards
+    (ctx.case === 'reference'
+      ? 'reference-task'
+      : `${following ? 'on' : 'off'}-${settings ? 'settings' : 'summary'}-${mode}`) as keyof typeof cards
   ];
 function update() {
   ingestCardPush({
@@ -90,7 +94,12 @@ function update() {
   });
 }
 mountPage({
+  route: '/',
   host: () => ({
+    openExternal: async (url: string) => {
+      openedUrls.push(url);
+      return { success: true };
+    },
     safeStorageRead: async () => null,
     deviceLink: {
       listDevices: async () => [],

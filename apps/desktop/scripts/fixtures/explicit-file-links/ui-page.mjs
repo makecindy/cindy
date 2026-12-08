@@ -12,10 +12,21 @@ export default {
   },
   cases: {
     default: { about: 'Missing authored link remains clickable, explains failure, offers a copy menu and requests a fresh lookup after restoration' },
+    'html-shortcut': { about: 'Cmd-click opens a restored relative HTML link in the system browser' },
     remote: { about: 'Missing remote link remains clickable without local filesystem access' },
     untrusted: { about: 'Content without privileged file access stays inert' },
   },
   async check(page, ui) {
+    if (ui.case === 'html-shortcut') {
+      await page.evaluate(() => localStorage.setItem('chat.localLinkOpenPreference', 'sidebar'));
+      await page.getByTestId('restore-file').click();
+      const demo = page.getByRole('link', { name: 'demo.html', exact: true });
+      await demo.click({ modifiers: ['Meta'] });
+      await page.waitForFunction(() =>
+        document.documentElement.dataset.openedInBrowser === '/fixture/documents/demo.html',
+      );
+      return;
+    }
     const report = page.getByRole('link', { name: '查看报告', exact: true });
     if (ui.case === 'untrusted') {
       assert.equal(await report.count(), 0);
@@ -33,8 +44,6 @@ export default {
     await page.getByTestId('restore-file').click();
     await page.getByRole('link', { name: '下载 PDF', exact: true }).focus();
     await page.keyboard.press('Enter');
-    // The shared attachment contract now opens files in Cindy first. Preserve
-    // the real keyboard/link/preview path, then request OS opening explicitly.
     const preview = page.getByRole('dialog', { name: 'report.pdf', exact: true });
     await preview.waitFor();
     assert.equal(await preview.getByTestId('pdf-preview-path').textContent(), '/fixture/report.pdf');

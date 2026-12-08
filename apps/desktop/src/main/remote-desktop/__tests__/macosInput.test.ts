@@ -29,6 +29,7 @@ it.skipIf(process.platform !== 'darwin')(
         'native window confinement passed',
         'native qr detection passed',
         'native away input gate passed',
+        'native privacy gesture guard passed',
       ]);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -53,9 +54,11 @@ it.skipIf(process.platform !== 'darwin')(
       for (const args of [
         [],
         ['--check'],
+        ['--handoff-qr'],
         ['--privacy-input'],
         ['--away-guard'],
         ['--lock-screen'],
+        ['--verify-owner', 'remove the privacy screen'],
         ['--request-permission'],
         ['--clipboard-version'],
         ['--clipboard-content-version'],
@@ -75,8 +78,6 @@ it.skipIf(process.platform !== 'darwin')(
         expect(result.stderr).toBe('');
       }
 
-      // Exercise the real audit-token/SecCode APIs with a harmless probe. It
-      // contains only authentication, never AX reads, input or permission UI.
       const prefix = (await readFile(callerPath, 'utf8')).replace(
         '"DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE"',
         JSON.stringify(Buffer.from(process.execPath).toString('base64')),
@@ -106,8 +107,6 @@ print("authenticated")
       for (const stream of [0, 1, 2]) {
         const stdio: ('pipe' | 'ignore')[] = ['pipe', 'pipe', 'pipe'];
         stdio[stream] = 'ignore';
-        // Keep the other socket peers open, as Main does; a closed stdin would
-        // otherwise mask failures specific to stdout/stderr authentication.
         const status = await new Promise<number | null>((resolve, reject) => {
           const child = spawn(probe, [], { stdio, timeout: 5000 });
           child.stdout?.resume();
@@ -122,8 +121,6 @@ print("authenticated")
       }).catch((error: { code: number }) => error);
       expect(pipe).toMatchObject({ code: 77 });
 
-      // Ad-hoc fixture exercises resource sealing only; it is deliberately
-      // insufficient to pass production's Apple/team identity requirement.
       const bundle = path.join(directory, 'Fixture.app');
       const contents = path.join(bundle, 'Contents');
       const tools = path.join(contents, 'Resources/tools/remote-desktop');
@@ -149,6 +146,56 @@ print("authenticated")
   },
   260_000,
 );
+
+it.skipIf(process.platform !== 'darwin')('decodes supplied QR images while locked but refuses window access', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'cindy-handoff-qr-'));
+  try {
+    const source = await readFile(path.resolve(import.meta.dirname, '../../../../native/remote-desktop/macos-input.swift'), 'utf8');
+    const caller = (await readFile(callerPath, 'utf8')).replace(
+      '"DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE"',
+      JSON.stringify(Buffer.from(process.execPath).toString('base64')),
+    );
+    const main = path.join(directory, 'main.swift');
+    const binary = path.join(directory, 'input');
+    await writeFile(main, `${caller}
+func CGSessionCopyCurrentDictionary() -> CFDictionary? {
+  return ["CGSSessionScreenIsLocked": true] as CFDictionary
+}
+func AXIsProcessTrusted() -> Bool { true }
+${source}
+`);
+    await exec('swiftc', ['-D', 'DESKTOP_INPUT_DEVELOPMENT', main, '-o', binary], { timeout: 120_000 });
+    const generator = path.join(directory, 'fixture.swift');
+    await writeFile(generator, `import AppKit
+let filter = CIFilter(name: "CIQRCodeGenerator")!
+filter.setValue(Data("https://example.com/handoff-test".utf8), forKey: "inputMessage")
+let bitmap = NSBitmapImageRep(ciImage: filter.outputImage!.transformed(by: CGAffineTransform(scaleX: 8, y: 8)))
+FileHandle.standardOutput.write(bitmap.representation(using: .png, properties: [:])!)
+`);
+    const { stdout: png } = await exec('swift', [generator], { encoding: 'buffer', timeout: 30_000 });
+    const invoke = (args: string[], payload: Buffer | string) => new Promise<Record<string, unknown>>((resolve, reject) => {
+      const child = spawn(binary, args, { stdio: 'pipe', timeout: 5000 });
+      let output = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+      child.stderr.resume();
+      child.stdin.on('error', () => undefined);
+      child.once('error', reject);
+      child.once('close', (code) => {
+        try {
+          if (code !== 0) throw new Error(`native helper exited ${code}`);
+          resolve(JSON.parse(output));
+        } catch (error) { reject(error); }
+      });
+      child.stdin.write(payload);
+    });
+    const result = await invoke(['--handoff-qr'], Buffer.concat([Buffer.from(`${png.length}\n`), png]));
+    expect(result).toMatchObject({ codes: [{ text: 'https://example.com/handoff-test' }] });
+    expect(await invoke(['--handoff'], '{"op":"windows"}\n')).toEqual({ error: 'locked' });
+    expect(await invoke(['--handoff-qr'], '0\n')).toEqual({ error: 'invalid' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 160_000);
 
 it('keeps production authentication and hardened Electron fuses in packaged builds', async () => {
   const forge = await readFile(

@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * device-link 新建任务的就绪门禁复用模型选择器已读到的来源快照:快照显示已就绪时不再经隧道
- * 重拉 provider:list(实测 1–5 秒,整段挡在远程新建任务第一步);快照缺失或未就绪仍实时探测,
- * 旧快照只能放行、不能误弹「未连接」。
- */
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,9 +14,17 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm }),
 }));
-vi.mock('@/hooks/useVendorReadiness', () => ({
-  useVendorReadiness: () => ({ revalidate }),
-}));
+let realReadiness = false;
+vi.mock('@/hooks/useVendorReadiness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useVendorReadiness')>();
+  return {
+    ...actual,
+    useVendorReadiness: (
+      vendor: 'cc' | 'codex' | 'pi',
+      options?: { eager?: boolean; trackState?: boolean },
+    ) => (realReadiness ? actual.useVendorReadiness(vendor, options) : { revalidate }),
+  };
+});
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { getDeviceName: () => 'Mac mini' },
 }));
@@ -31,6 +34,11 @@ vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
 }));
 
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
+import {
+  beginProvidersRefresh,
+  commitProvidersSnapshot,
+  __testing as providersSnapshotTesting,
+} from '@/lib/providersSnapshotStore';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { createControlledModelCatalogReader } from '../../main/maker-ipc/controlledModelCatalog';
 
@@ -62,6 +70,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  realReadiness = false;
+  providersSnapshotTesting.reset();
   vi.unstubAllGlobals();
   invoke.mockClear();
   confirm.mockClear();
@@ -72,9 +82,6 @@ afterEach(() => {
 });
 
 describe('useVendorAuthGate device-link 来源快照复用', () => {
-  // #8010 / unit: run the real send gate through the real B catalog reader.
-  // Earlier tests mocked only direct reads; a working picker could still fail at send time.
-  // Minimum input: source A (or B-only share), task B, no cached provider snapshot.
   it.each([
     ['cc', 'claude-code', 'self-a'],
     ['codex', 'codex', 'self-a'],
@@ -87,6 +94,7 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
         : { providers: [provider({ agents: [agent], routing: { [agent]: {} }, models: { [agent]: [] } })] },
     }));
     const read = createControlledModelCatalogReader({
+      retryShareDirectory: async () => { throw new Error("Unexpected directory retry"); },
       assertCaller: () => {}, captureOwner: () => () => {},
       locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: source, name: 'Source' }] }),
       invoke: sourceRead,
@@ -221,6 +229,133 @@ describe('useVendorAuthGate 本机恢复引导', () => {
       proceed: false,
     });
     expect(confirm).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('useVendorAuthGate 本机运行时轴', () => {
+  it('SSH 任务不被本机缺失的 Claude Code 拦截，本机任务引导到关于页', async () => {
+    realReadiness = true;
+    const getStatus = vi.fn(async () => ({ binaryReady: false, authReady: true }));
+    const listProviders = vi.fn(async () => ({ providers: [provider({})] }));
+    vi.stubGlobal('electronAPI', {
+      deviceLink: { invoke },
+      maker: { agent: { getStatus }, listProviders },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(listProviders).not.toHaveBeenCalled();
+
+    await expect(result.current.checkAndConfirm('cc', { remoteHostId: 'ssh-host' }))
+      .resolves.toEqual({ proceed: true });
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+
+    await expect(result.current.checkAndConfirm('cc')).resolves.toEqual({ proceed: false });
+    expect(getStatus).toHaveBeenCalledExactlyOnceWith('claude-code', { binaryOnly: true });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'logic.confirm.ccBinaryMissingTitle' }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
+  });
+
+  it('本机快照已就绪时复用来源并仅做 binaryOnly 检查，快照未就绪时仍实时探测', async () => {
+    realReadiness = true;
+    const getStatus = vi.fn(async () => ({ binaryReady: true, authReady: false }));
+    const listProviders = vi.fn(async () => ({ providers: [provider({})] }));
+    vi.stubGlobal('electronAPI', {
+      deviceLink: { invoke },
+      maker: { agent: { getStatus }, listProviders },
+    });
+
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, {
+      dataOwnerId: null,
+      ownerGeneration: 0,
+      providers: [provider({})],
+      providerOrder: ['p'],
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm('cc')).resolves.toEqual({ proceed: true });
+    expect(getStatus).toHaveBeenCalledExactlyOnceWith('claude-code', { binaryOnly: true });
+    expect(listProviders).not.toHaveBeenCalled();
+
+    const staleToken = beginProvidersRefresh();
+    commitProvidersSnapshot(staleToken, {
+      dataOwnerId: null,
+      ownerGeneration: 0,
+      providers: [provider({ connected: false })],
+      providerOrder: ['p'],
+    });
+    await expect(result.current.checkAndConfirm('cc')).resolves.toEqual({ proceed: true });
+    expect(listProviders).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('useVendorAuthGate voice input recovery', () => {
+  type VoiceReadiness = Awaited<ReturnType<typeof window.electronAPI.voiceInput.getReadiness>>;
+  const missingCustomConfig: VoiceReadiness = {
+    ok: false,
+    serviceMode: 'byok',
+    provider: 'custom-realtime-asr',
+    providerModel: 'custom-realtime-asr',
+    auth: 'api-key',
+    settingsTab: 'providers',
+    failureReason: 'custom-asr-config-missing',
+  };
+
+  function mockVoiceInput(readiness: VoiceReadiness, cached: VoiceReadiness | null = null) {
+    const getReadiness = vi.fn(async () => readiness);
+    vi.stubGlobal('electronAPI', {
+      voiceInput: { getReadinessCached: () => cached, getReadiness },
+    });
+    return getReadiness;
+  }
+
+  it.each([
+    [{}, 'settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing', 'voice-input'],
+    [{ failureReason: 'custom-asr-key-missing' }, 'settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing', 'voice-input'],
+    [{ serviceMode: 'cindy', provider: 'litellm-gpt-realtime-whisper', failureReason: undefined }, 'voiceInputOverlay.cindyServiceUnavailable', 'voice-input'],
+    [{ auth: 'codex', provider: 'openai-realtime-whisper', failureReason: 'codex-realtime-unsupported' }, 'settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported', 'voice-input'],
+    [{ auth: 'codex', provider: 'openai-realtime-whisper', failureReason: undefined }, 'settings.voiceInput.serviceSource.credentialError.codexMissing', 'providers'],
+    [{ provider: 'elevenlabs-scribe-realtime', failureReason: undefined }, 'settings.voiceInput.serviceSource.credentialError.elevenlabsMissing', 'voice-input'],
+    [{ provider: 'litellm-gpt-realtime-whisper', failureReason: undefined }, 'settings.voiceInput.serviceSource.credentialError.gatewayMissing', 'providers'],
+  ] satisfies [Partial<VoiceReadiness>, string, string][])(
+    'explains %j and opens its recovery settings', async (overrides, messageKey, settingsTab) => {
+      mockVoiceInput({ ...missingCustomConfig, ...overrides });
+      const { result } = renderHook(() => useVendorAuthGate());
+
+      await expect(result.current.checkAndConfirm('codex', { purpose: 'voice-input' }))
+        .resolves.toEqual({ proceed: false });
+      expect(confirm).toHaveBeenCalledExactlyOnceWith({
+        title: 'settings.voiceInput.title',
+        description: messageKey,
+        confirmText: 'logic.confirm.goToSettings',
+        cancelText: 'logic.confirm.cancel',
+        autoFocusConfirm: true,
+      });
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(`/settings?tab=${settingsTab}`);
+    },
+  );
+
+  it('cancels without navigating or starting voice input', async () => {
+    mockVoiceInput(missingCustomConfig);
+    confirm.mockResolvedValueOnce(false);
+    const { result } = renderHook(() => useVendorAuthGate());
+
+    await expect(result.current.checkAndConfirm('codex', { purpose: 'voice-input' }))
+      .resolves.toEqual({ proceed: false });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('allows a ready service (cached=%s) without prompting', async (cached) => {
+    const ready = { ...missingCustomConfig, ok: true, failureReason: undefined };
+    const getReadiness = mockVoiceInput(ready, cached ? ready : missingCustomConfig);
+    const { result } = renderHook(() => useVendorAuthGate());
+
+    await expect(result.current.checkAndConfirm('codex', { purpose: 'voice-input' }))
+      .resolves.toEqual({ proceed: true });
+    expect(getReadiness).toHaveBeenCalledTimes(cached ? 0 : 1);
+    expect(confirm).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
   });
 });

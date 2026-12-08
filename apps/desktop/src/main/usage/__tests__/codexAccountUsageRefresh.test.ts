@@ -18,13 +18,12 @@ function makeSnapshot(source: string, accountId: string | null = 'account-id'): 
 
 describe('createCodexAccountUsageSnapshotReader', () => {
   it('fresh reads wait out a pre-reset request and bypass the UI throttle', async () => {
-    // Reset recovery needs a post-reset response, not the 100% request already in flight.
     let cached = { ...makeSnapshot('openai-web'), secondary: { usedPercent: 100 } };
     const oldRequest = deferred<RateLimitSnapshot | null>();
     const fresh = { ...cached, secondary: { usedPercent: 0 } };
     const fetchWebUsageSnapshot = vi.fn().mockReturnValueOnce(oldRequest.promise).mockResolvedValue(fresh);
     const reader = createCodexAccountUsageSnapshotReader({
-      readAccessToken: async () => 'token', readAccountId: async () => 'account-id',
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
       fetchWebUsageSnapshot, recordSnapshot: async value => { cached = value as typeof cached; },
       clearSnapshot: async () => {}, readCachedSnapshot: async () => cached,
       now: () => 10_000, onRefreshError: vi.fn(),
@@ -42,8 +41,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const fetchDeferred = deferred<RateLimitSnapshot | null>();
     const recordSnapshot = vi.fn().mockResolvedValue(undefined);
     const reader = createCodexAccountUsageSnapshotReader({
-      readAccessToken: vi.fn().mockResolvedValue('token'),
-      readAccountId: vi.fn().mockResolvedValue('account-id'),
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
       fetchWebUsageSnapshot: vi.fn().mockReturnValue(fetchDeferred.promise),
       recordSnapshot,
       clearSnapshot: vi.fn().mockResolvedValue(undefined),
@@ -67,8 +65,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const fetchWebUsageSnapshot = vi.fn().mockReturnValueOnce(fetchDeferred.promise);
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken: vi.fn().mockResolvedValue('token'),
-        readAccountId: vi.fn().mockResolvedValue('account-id'),
+        readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
         fetchWebUsageSnapshot,
         recordSnapshot: vi.fn().mockResolvedValue(undefined),
         clearSnapshot: vi.fn().mockResolvedValue(undefined),
@@ -100,8 +97,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const onRefreshError = vi.fn();
     const cached = makeSnapshot('cached');
     const reader = createCodexAccountUsageSnapshotReader({
-      readAccessToken: vi.fn().mockResolvedValue('token'),
-      readAccountId: vi.fn().mockResolvedValue('account-id'),
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
       fetchWebUsageSnapshot: vi.fn().mockRejectedValue(new Error('offline')),
       recordSnapshot: vi.fn().mockResolvedValue(undefined),
       clearSnapshot: vi.fn().mockResolvedValue(undefined),
@@ -119,13 +115,12 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const fetchWebUsageSnapshot = vi.fn().mockResolvedValue(makeSnapshot('openai-web'));
     const recordSnapshot = vi.fn().mockResolvedValue(undefined);
     const clearSnapshot = vi.fn().mockResolvedValue(undefined);
-    const readAccessToken = vi.fn()
+    const readCredentials = vi.fn()
       .mockResolvedValueOnce(null)
-      .mockResolvedValue('token');
+      .mockResolvedValue({ accessToken: 'token', accountId: 'account-id' });
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken,
-        readAccountId: vi.fn().mockResolvedValue('account-id'),
+        readCredentials,
         fetchWebUsageSnapshot,
         recordSnapshot,
         clearSnapshot,
@@ -137,7 +132,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     );
 
     await reader();
-    await vi.waitFor(() => expect(readAccessToken).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(readCredentials).toHaveBeenCalledTimes(1));
     expect(clearSnapshot).toHaveBeenCalledTimes(1);
     expect(fetchWebUsageSnapshot).not.toHaveBeenCalled();
 
@@ -151,14 +146,13 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     let now = 10_000;
     const fetchWebUsageSnapshot = vi.fn().mockResolvedValue(makeSnapshot('openai-web'));
     const recordSnapshot = vi.fn().mockResolvedValue(undefined);
-    const readAccessToken = vi.fn()
+    const readCredentials = vi.fn()
       .mockRejectedValueOnce(new Error('keychain unavailable'))
-      .mockResolvedValue('token');
+      .mockResolvedValue({ accessToken: 'token', accountId: 'account-id' });
     const onRefreshError = vi.fn();
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken,
-        readAccountId: vi.fn().mockResolvedValue('account-id'),
+        readCredentials,
         fetchWebUsageSnapshot,
         recordSnapshot,
         clearSnapshot: vi.fn().mockResolvedValue(undefined),
@@ -169,7 +163,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
       { throttleMs: 10_000 },
     );
 
-    await reader();
+    await expect(reader()).resolves.toEqual(makeSnapshot('cached'));
     await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledWith(expect.any(Error)));
     expect(fetchWebUsageSnapshot).not.toHaveBeenCalled();
 
@@ -186,8 +180,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const clearSnapshot = vi.fn(async () => { cached = null; });
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken: vi.fn().mockResolvedValue('token'),
-        readAccountId: vi.fn().mockResolvedValue('new-account'),
+        readCredentials: async () => ({ accessToken: 'token', accountId: 'new-account' }),
         fetchWebUsageSnapshot,
         recordSnapshot: vi.fn(async (value: RateLimitSnapshot) => { cached = value; }),
         clearSnapshot,
@@ -208,8 +201,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const clearSnapshot = vi.fn().mockResolvedValue(undefined);
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken: vi.fn().mockResolvedValue('token'),
-        readAccountId: vi.fn().mockResolvedValue(null),
+        readCredentials: async () => ({ accessToken: 'token', accountId: null }),
         fetchWebUsageSnapshot,
         recordSnapshot: vi.fn().mockResolvedValue(undefined),
         clearSnapshot,
@@ -240,8 +232,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     });
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken: vi.fn().mockResolvedValue('token-b'),
-        readAccountId: vi.fn().mockResolvedValue(null),
+        readCredentials: async () => ({ accessToken: 'token-b', accountId: null }),
         fetchWebUsageSnapshot,
         recordSnapshot,
         clearSnapshot,
@@ -276,8 +267,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     });
     const reader = createCodexAccountUsageSnapshotReader(
       {
-        readAccessToken: vi.fn().mockImplementation(async () => accessToken),
-        readAccountId: vi.fn().mockImplementation(async () => accountId),
+        readCredentials: async () => ({ accessToken, accountId }),
         fetchWebUsageSnapshot,
         recordSnapshot,
         clearSnapshot,
@@ -320,8 +310,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     const clearSnapshot = vi.fn().mockResolvedValue(undefined);
     const onRefreshError = vi.fn();
     const reader = createCodexAccountUsageSnapshotReader({
-      readAccessToken: vi.fn().mockResolvedValue('token'),
-      readAccountId: vi.fn().mockResolvedValue('account-id'),
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
       fetchWebUsageSnapshot: vi.fn().mockRejectedValue(unauthorized),
       recordSnapshot: vi.fn().mockResolvedValue(undefined),
       clearSnapshot,
@@ -334,5 +323,161 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await expect(reader()).resolves.toEqual(makeSnapshot('cached'));
     await vi.waitFor(() => expect(clearSnapshot).toHaveBeenCalledTimes(1));
     expect(onRefreshError).not.toHaveBeenCalled();
+  });
+
+  it('throttles idle polls for 30m, shortens to 5m after turn activity, and rechecks once across reset boundary', async () => {
+    let now = 1_000_000;
+    const resetSec = Math.floor((now + 10 * 60_000) / 1000);
+    let cached: RateLimitSnapshot = {
+      ...makeSnapshot('cached'),
+      primary: { usedPercent: 50, resetsAt: resetSec },
+    };
+    const fetchWebUsageSnapshot = vi.fn(async () => ({
+      ...makeSnapshot('openai-web'),
+      primary: { usedPercent: 50, resetsAt: resetSec },
+    }));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => cached,
+      now: () => now,
+      onRefreshError: vi.fn(),
+    });
+
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
+
+    now += 8 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 2 * 60_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2));
+
+    now += 6 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+
+    await reader({ activity: true });
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3));
+
+    now += 4 * 60_000;
+    await reader({ activity: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(4));
+
+    now += 29 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(4);
+    now += 60_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(5));
+  });
+
+  it('backs off exponentially on transient failures while fresh reads still bypass backoff', async () => {
+    let now = 1_000_000;
+    let cached = makeSnapshot('cached');
+    const onRefreshError = vi.fn();
+    const fetchWebUsageSnapshot = vi.fn()
+      .mockRejectedValueOnce(new Error('503'))
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValue(makeSnapshot('recovered'));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => cached,
+      now: () => now,
+      onRefreshError,
+    });
+
+    await reader({ activity: true });
+    await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(1));
+
+    now += 4 * 60_000;
+    await reader({ activity: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 60_000;
+    await reader({ activity: true });
+    await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(2));
+
+    now += 9 * 60_000;
+    await reader({ activity: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+
+    await expect(reader({ fresh: true })).resolves.toEqual(makeSnapshot('recovered'));
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('recovers when the wall clock jumps backwards past the last refresh timestamp', async () => {
+    let now = 10_000_000;
+    const fetchWebUsageSnapshot = vi.fn().mockResolvedValue(makeSnapshot('openai-web'));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async () => {},
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => makeSnapshot('cached'),
+      now: () => now,
+      onRefreshError: vi.fn(),
+    });
+
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
+
+    now -= 30_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now -= 120_000;
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2));
+  });
+
+  it('allows manual refresh after 15s cooldown and retries once a post-success failure backoff expires', async () => {
+    let now = 1_000_000;
+    let cached = makeSnapshot('cached');
+    const onRefreshError = vi.fn();
+    const fetchWebUsageSnapshot = vi.fn()
+      .mockResolvedValueOnce(makeSnapshot('initial'))
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(makeSnapshot('recovered'));
+    const reader = createCodexAccountUsageSnapshotReader({
+      readCredentials: async () => ({ accessToken: 'token', accountId: 'account-id' }),
+      fetchWebUsageSnapshot,
+      recordSnapshot: async (snap) => { cached = snap; },
+      clearSnapshot: async () => {},
+      readCachedSnapshot: async () => cached,
+      now: () => now,
+      onRefreshError,
+    });
+
+    await reader();
+    await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
+
+    now += 10_000;
+    await reader({ manual: true });
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 50_000;
+    await reader({ manual: true });
+    await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(1));
+
+    now += 4 * 60_000;
+    await reader();
+    expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
+    now += 60_000;
+    await reader();
+    await vi.waitFor(() => {
+      expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
+      expect(cached).toEqual(makeSnapshot('recovered'));
+    });
   });
 });

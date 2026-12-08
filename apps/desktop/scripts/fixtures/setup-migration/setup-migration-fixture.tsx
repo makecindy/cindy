@@ -40,7 +40,6 @@ mountPage({
       },
       apply: async () => {
         if (data.waitForSource) {
-          // The other computer is being asked: show its code and keep waiting.
           for (const listener of progressListeners) listener(data.waitForSource);
           return new Promise(() => {});
         }
@@ -48,6 +47,7 @@ mountPage({
       },
       state: async () => data.state,
       dismiss: forbid('setupMigration.dismiss'),
+      firstSignInOffer: async () => ({ open: false }),
       onProgress: (listener: ProgressListener) => {
         progressListeners.add(listener);
         return () => progressListeners.delete(listener);

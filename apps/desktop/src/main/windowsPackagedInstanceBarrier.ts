@@ -1,13 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS = 5_000;
-// PowerShell cold start is independent from mutex contention. On loaded Windows
-// CI workers two shards can start this helper together and exceed five seconds
-// before the script emits its first status line.
 const HELPER_START_TIMEOUT_MS = 15_000;
-// Add-Type loads the CLR compiler and can take several seconds on a saturated
-// Windows runner. Keep the mutex already held while giving that cold path a
-// larger, bounded budget so a healthy helper is not mistaken for a timeout.
 const HELPER_PROBE_TIMEOUT_MS = 15_000;
 const HELPER_EXIT_TIMEOUT_MS = 2_000;
 const MAX_HELPER_OUTPUT_BYTES = 16 * 1024;
@@ -33,26 +27,42 @@ try {
 
   [Console]::Out.WriteLine('{"status":"locked"}')
   [Console]::Out.Flush()
-  Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class CindyProcessSingletonProbe {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  public static extern IntPtr FindWindowEx(
-    IntPtr parent,
-    IntPtr childAfter,
-    string className,
-    string windowName
-  );
-
-  [DllImport("user32.dll", SetLastError = true)]
-  public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-}
-'@
+  # Define the two existing user32 calls without launching the C# compiler or
+  # generating temporary assemblies. All preparation and probing stay under
+  # the startup mutex; failures still reject adoption and release it in finally.
+  $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly(
+    [System.Reflection.AssemblyName]::new('CindyProcessSingletonProbe'),
+    [System.Reflection.Emit.AssemblyBuilderAccess]::Run
+  )
+  $module = $assembly.DefineDynamicModule('CindyProcessSingletonProbe')
+  $probe = $module.DefineType('CindyProcessSingletonProbe', 'Public, Abstract, Sealed')
+  $methods = @(
+    @{ Name = 'FindWindowEx'; EntryPoint = 'FindWindowExW'; Result = [IntPtr];
+       Parameters = [Type[]]@([IntPtr], [IntPtr], [string], [string]) },
+    @{ Name = 'GetWindowThreadProcessId'; EntryPoint = 'GetWindowThreadProcessId'; Result = [uint32];
+       Parameters = [Type[]]@([IntPtr], [uint32].MakeByRefType()) }
+  )
+  foreach ($definition in $methods) {
+    $method = $probe.DefinePInvokeMethod(
+      $definition.Name,
+      'user32.dll',
+      $definition.EntryPoint,
+      [System.Reflection.MethodAttributes]'Public, Static, PinvokeImpl',
+      [System.Reflection.CallingConventions]::Standard,
+      $definition.Result,
+      $definition.Parameters,
+      [System.Runtime.InteropServices.CallingConvention]::Winapi,
+      [System.Runtime.InteropServices.CharSet]::Unicode
+    )
+    $method.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+    if ($definition.Name -eq 'GetWindowThreadProcessId') {
+      [void]$method.DefineParameter(2, [System.Reflection.ParameterAttributes]::Out, 'processId')
+    }
+  }
+  $nativeProbe = $probe.CreateType()
 
   $messageOnlyWindow = [IntPtr]::new(-3)
-  $window = [CindyProcessSingletonProbe]::FindWindowEx(
+  $window = $nativeProbe::FindWindowEx(
     $messageOnlyWindow,
     [IntPtr]::Zero,
     $env:CINDY_SINGLETON_WINDOW_CLASS,
@@ -60,9 +70,13 @@ public static class CindyProcessSingletonProbe {
   )
   if ($window -ne [IntPtr]::Zero) {
     [uint32]$ownerPid = 0
-    [void][CindyProcessSingletonProbe]::GetWindowThreadProcessId($window, [ref]$ownerPid)
+    [void]$nativeProbe::GetWindowThreadProcessId($window, [ref]$ownerPid)
     if ($ownerPid -ne [uint32]$env:CINDY_SINGLETON_SELF_PID) {
-      [Console]::Out.WriteLine((@{ status = 'occupied'; pid = $ownerPid } | ConvertTo-Json -Compress))
+      # Only a UInt32 varies in this fixed response. Avoid initializing the
+      # general JSON serializer while holding the mutex and probe deadline.
+      [Console]::Out.WriteLine(
+        '{"status":"occupied","pid":' + $ownerPid.ToString([Globalization.CultureInfo]::InvariantCulture) + '}'
+      )
       [Console]::Out.Flush()
       exit 3
     }
@@ -91,18 +105,13 @@ function processSingletonNames(programName: string): {
   windowClass: string;
 } {
   return {
-    // Electron makes only the startup mutex program-specific. Chromium's
-    // message-only window class remains the shared Chrome constant; the
-    // userData path in the window title selects this app instance.
     mutexName: `Local\\${programName}ProcessSingletonStartup`,
     windowClass: 'Chrome_MessageWindow',
   };
 }
 
 export interface WindowsPackagedInstanceBarrierLease {
-  /** False if the helper exited unexpectedly and no longer owns the startup mutex. */
   isHeld(): boolean;
-  /** Idempotent; always releases or terminates the helper within a bounded interval. */
   release(): Promise<void>;
 }
 
@@ -129,8 +138,6 @@ function waitForBarrierStatus(
       child.off('exit', onExit);
       settle();
     };
-    // timeoutMs 只度量 mutex 竞争；PowerShell 冷启动与 Add-Type 编译是独立阶段，
-    // 满载 CI 上共预算会把健康的 acquire 误杀成超时。
     const armTimeout = (durationMs: number, stage: string): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -164,7 +171,6 @@ function waitForBarrierStatus(
         if (status.status === 'started') {
           armTimeout(timeoutMs + 1_000, 'waiting for');
         } else if (status.status === 'locked') {
-          // Add-Type + message-window 探测只在 mutex 安全持有后发生。
           armTimeout(HELPER_PROBE_TIMEOUT_MS, 'probing');
         } else {
           finish(() => resolve({ line, stderr }));
@@ -235,8 +241,6 @@ function waitForExit(
     let forceFinishTimer: ReturnType<typeof setTimeout> | undefined;
     const terminateTimer = setTimeout(() => {
       child.kill();
-      // Windows 上 TerminateProcess 是异步的。继续等真实 exit 事件，
-      // 避免重试与仍持有 mutex 的进程竞态；坏主机再留第二段兜底。
       forceFinishTimer = setTimeout(() => {
         child.kill();
         finish();
@@ -246,17 +250,6 @@ function waitForExit(
   });
 }
 
-/**
- * Hold Chromium/Electron's packaged-process startup mutex while local-v1 is
- * snapshotted and published. The helper also probes the packaged singleton's
- * message-only window under that mutex, which is the only durable signal left
- * by Windows builds predating `.dev-instances` registration.
- *
- * The mutex closes the scan-to-publication race: an older packaged Cindy that
- * starts after the probe cannot finish ProcessSingleton setup until release.
- * Missing PowerShell, P/Invoke failures, a busy mutex, or malformed output all
- * reject so first-login adoption remains fail-closed.
- */
 export async function acquireWindowsPackagedInstanceBarrier(options: {
   userDataDir: string;
   programName: string;

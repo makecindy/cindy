@@ -7,15 +7,15 @@ vi.mock('../../localDb/ipc/messages', () => ({
   patchMessageAgentMeta: vi.fn(async () => true),
   broadcastMessageAgentMetaUpdate: vi.fn(async () => true),
 }));
-vi.mock('../../messagePersistBroadcaster', () => ({
+vi.mock('../../messagePersistBroadcaster.desktop', () => ({
   enqueueDurableWrite: vi.fn(async (_label, write) => write('captured-owner')),
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ warn: vi.fn() }),
 }));
 
-import { buildPersistedUserContent, persistUserMessage } from '../messagePersistence';
-import { enqueueDurableWrite } from '../../messagePersistBroadcaster';
+import { buildPersistedUserContent, persistChannelDeliveryFailure, persistUserMessage } from '../messagePersistence';
+import { enqueueDurableWrite } from '../../messagePersistBroadcaster.desktop';
 import {
   createMessage,
   patchMessageAgentMeta,
@@ -25,6 +25,14 @@ import {
 beforeEach(() => vi.clearAllMocks());
 
 describe('shared IM context persistence', () => {
+  it('persists a channel delivery notice without claiming a sent receipt', async () => {
+    await persistChannelDeliveryFailure('original-task', 'Delivery could not be confirmed.');
+    expect(createMessage).toHaveBeenCalledExactlyOnceWith('original-task', expect.objectContaining({
+      role: 'assistant', content: 'Delivery could not be confirmed.',
+      agentMeta: { imDelivery: { channel: 'feishu', state: 'unconfirmed' } },
+    }));
+    expect(enqueueDurableWrite).toHaveBeenCalledWith('im-delivery-unconfirmed', expect.any(Function));
+  });
   it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'future'])(
     'persists %s through the same source shape',
     async (im) => {
@@ -129,6 +137,43 @@ describe('shared IM context persistence', () => {
     expect(createMessage).not.toHaveBeenCalled();
     expect(patchMessageAgentMeta).not.toHaveBeenCalled();
     expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
+  it('records autoReviewUserText and delivery only for verified owner IM turns', async () => {
+    await persistUserMessage({
+      sessionId: 'session',
+      text: '给 Ricky 发消息说方案确认了',
+      source: { im: 'telegram' },
+      autoReviewOwnerTurn: true,
+    });
+    expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
+      role: 'user',
+      content: '给 Ricky 发消息说方案确认了',
+      agentMeta: expect.objectContaining({
+        imSource: { im: 'telegram' },
+        autoReviewUserText: '给 Ricky 发消息说方案确认了',
+        delivery: 'turn',
+      }),
+    }));
+
+    await persistUserMessage({
+      sessionId: 'session',
+      text: 'guest message',
+      source: { im: 'telegram' },
+    });
+    expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
+      agentMeta: { imSource: { im: 'telegram' } },
+    }));
+
+    await persistUserMessage({
+      sessionId: 'session',
+      text: 'continue',
+      autoResume: true,
+      autoReviewOwnerTurn: true,
+    });
+    expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
+      agentMeta: { autoResume: true },
+    }));
   });
 });
 

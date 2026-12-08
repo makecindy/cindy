@@ -2,7 +2,7 @@
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { HashRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import { AutomationSessionButton } from '@/features/cc-agent/sidebar/AutomationSessionButton';
 import { loadScheduleSidebarIndexRuns } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 
@@ -21,25 +21,39 @@ afterEach(() => {
 function Location() {
   const location = useLocation();
   return (
-    <output data-testid="location">
+    <output data-testid="location" data-return-to={location.state?.returnTo}>
       {location.pathname}
       {location.search}
     </output>
   );
 }
-function setup() {
+function setup(deviceLinkDeviceId?: string) {
   const parentClick = vi.fn();
+  const Router = deviceLinkDeviceId ? HashRouter : MemoryRouter;
   render(
-    <MemoryRouter initialEntries={['/cc-agent/example']}>
+    <Router>
       <div onClick={parentClick}>
-        <AutomationSessionButton sessionId="task" size={10} activeForeground={false} />
+        <AutomationSessionButton
+          sessionId="task"
+          deviceLinkDeviceId={deviceLinkDeviceId}
+          size={10}
+          activeForeground={false}
+        />
       </div>
       <Location />
-    </MemoryRouter>,
+    </Router>,
   );
   return parentClick;
 }
 describe('automation task navigation', () => {
+  it('opens the unified automations page scoped to the remote device without reading local runs or selecting the row', () => {
+    const parentClick = setup('peer&one');
+    fireEvent.click(screen.getByRole('button'));
+    const location = screen.getByTestId('location');
+    expect(location.textContent).toBe('/cc-agent/scheduled?device=peer%26one');
+    expect(loadScheduleSidebarIndexRuns).not.toHaveBeenCalled();
+    expect(parentClick).not.toHaveBeenCalled();
+  });
   it('loads on demand, opens the latest matching schedule, and does not select the row', async () => {
     vi.mocked(loadScheduleSidebarIndexRuns).mockResolvedValue([
       { runId: 'older', scheduleId: 'old', sessionId: 'task', firedAt: 1 },

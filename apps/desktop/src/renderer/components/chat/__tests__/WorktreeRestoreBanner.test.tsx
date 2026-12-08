@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { toast } from '@/lib/toast';
+import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
+
+const mocks = vi.hoisted(() => ({
+  addSessionAttention: vi.fn(),
+  restoreStatus: vi.fn(),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: { name?: string }) =>
+      options?.name === undefined ? key : `${key}|${options.name}`,
+  }),
+}));
+vi.mock('@/contexts/WorktreeContext', () => ({
+  useRefreshWorktreeForSession: () => vi.fn(),
+}));
+vi.mock('@/lib/sessionAttentionStore', () => ({
+  addSessionAttention: mocks.addSessionAttention,
+  clearSessionAttention: vi.fn(),
+}));
+vi.mock('@/hooks/usePendingAlertAttention', () => ({
+  refreshPendingAlerts: vi.fn(),
+}));
+vi.mock('@/lib/toast', () => ({
+  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+}));
+
+import { Tooltip } from '@/components/ui/tooltip';
+import { WorktreeRestoreBanner } from '../WorktreeRestoreBanner';
+
+const WORKTREE_PATH = '/repo/.cindy-worktrees/bold-hertz';
+const RECYCLED = { state: 'restorable', worktreePath: WORKTREE_PATH, hasSnapshot: false };
+
+function banner(sessionId: string, deviceId?: string, online = true, recheckKey?: string | null) {
+  return (
+    <Tooltip.Provider>
+      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} recheckKey={recheckKey} />
+    </Tooltip.Provider>
+  );
+}
+
+function mountBanner(sessionId = 's1', deviceId?: string) {
+  return render(banner(sessionId, deviceId));
+}
+
+async function expectNoBannerAfterStatusCheck(callCount: number) {
+  await waitFor(() => expect(mocks.restoreStatus).toHaveBeenCalledTimes(callCount));
+  await Promise.resolve();
+  expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+}
+
+describe('WorktreeRestoreBanner', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    mocks.restoreStatus.mockResolvedValue(RECYCLED);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      worktreeRestoreStatus: mocks.restoreStatus,
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('queries and restores on the device that owns the session', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce(RECYCLED).mockResolvedValueOnce({ ok: true });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    mountBanner('s1', 'home-pc');
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(invoke.mock.calls).toEqual([
+      ['home-pc', 'worktree:restore-status', ['s1']],
+      ['home-pc', 'worktree:restore-for-session', ['s1']],
+    ]);
+    expect(mocks.restoreStatus).not.toHaveBeenCalled();
+  });
+
+  it('shows the restore action when the device reconnects with the same session open', async () => {
+    const invoke = vi.fn().mockResolvedValue(RECYCLED);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const view = render(banner('s1', 'home-pc', false));
+    expect(invoke).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+
+    view.rerender(banner('s1', 'home-pc', true));
+    expect(await screen.findByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
+    expect(invoke.mock.calls).toEqual([['home-pc', 'worktree:restore-status', ['s1']]]);
+  });
+
+  it('ignores a restore timeout after reconnect confirms the worktree is present', async () => {
+    let failRestore!: (error: Error) => void;
+    const pendingRestore = new Promise((_, reject) => { failRestore = reject; });
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(RECYCLED)
+      .mockReturnValueOnce(pendingRestore)
+      .mockResolvedValueOnce({ state: 'present', worktreePath: WORKTREE_PATH });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const view = mountBanner('s1', 'home-pc');
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+    view.rerender(banner('s1', 'home-pc', false));
+    await act(async () => view.rerender(banner('s1', 'home-pc', true)));
+    expect(invoke.mock.calls).toEqual([
+      ['home-pc', 'worktree:restore-status', ['s1']],
+      ['home-pc', 'worktree:restore-for-session', ['s1']],
+      ['home-pc', 'worktree:restore-status', ['s1']],
+    ]);
+    await act(async () => failRestore(new Error('timeout')));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('names the recycled worktree and stays closed after the user dismisses it', async () => {
+    const first = mountBanner();
+    const banner = await screen.findByTestId('worktree-restore-banner');
+    expect(banner.textContent).toContain('chat.worktreeRestoreBanner.text|bold-hertz');
+    expect(mocks.addSessionAttention).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    first.unmount();
+
+    mountBanner();
+    await expectNoBannerAfterStatusCheck(2);
+    expect(mocks.addSessionAttention).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    mountBanner('s2');
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+  });
+
+  it('shows the notice again when the worktree is recycled again after being restored', async () => {
+    const first = mountBanner();
+    await screen.findByTestId('worktree-restore-banner');
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    first.unmount();
+
+    mocks.restoreStatus.mockResolvedValue({ state: 'present', worktreePath: WORKTREE_PATH });
+    const restored = mountBanner();
+    await expectNoBannerAfterStatusCheck(2);
+    restored.unmount();
+
+    mocks.restoreStatus.mockResolvedValue(RECYCLED);
+    mountBanner();
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+  });
+
+  it('still surfaces an unapplied snapshot after the missing-directory notice was dismissed', async () => {
+    const first = mountBanner();
+    await screen.findByTestId('worktree-restore-banner');
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    first.unmount();
+
+    mocks.restoreStatus.mockResolvedValue({
+      state: 'present',
+      worktreePath: WORKTREE_PATH,
+      hasSnapshot: true,
+    });
+    mountBanner();
+    const banner = await screen.findByTestId('worktree-restore-banner');
+    expect(banner.textContent).toContain(
+      'chat.worktreeRestoreBanner.textPendingSnapshot|bold-hertz',
+    );
+  });
+
+  it('stays hidden for a recycled worktree that sending a message can rebuild', async () => {
+    mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: false });
+    mountBanner();
+    await expectNoBannerAfterStatusCheck(1);
+    expect(mocks.addSessionAttention).not.toHaveBeenCalled();
+  });
+
+  it('rechecks after a refused send and shows why the automatic rebuild failed, despite an old dismissal', async () => {
+    const legacy = mountBanner();
+    await screen.findByTestId('worktree-restore-banner');
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    legacy.unmount();
+
+    mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: false });
+    const view = render(banner('s1', undefined, true, null));
+    await expectNoBannerAfterStatusCheck(2);
+
+    mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: true });
+    const error = 'WORKDIR_MISSING: working directory is missing for session s1';
+    const recovery = { kind: 'queue-head', clientId: 'message', workdirFailureId: 'first' };
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, recovery)));
+    const shown = await screen.findByTestId('worktree-restore-banner');
+    expect(shown.textContent).toContain('chat.worktreeRestoreBanner.textAutoRestoreFailed|bold-hertz');
+    expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, { ...recovery })));
+    await expectNoBannerAfterStatusCheck(3);
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, { ...recovery, workdirFailureId: 'second' })));
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+    view.unmount();
+    mountBanner();
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+  });
+});

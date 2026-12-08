@@ -1,7 +1,34 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "自「",
+    "metaSuffix": "」· 已去識別",
+    "recordingInfo": "唯錄連線、語音裝置等運作資訊，不記對話，至多 {{mb}} MB、留 {{days}} 日。",
+    "recordingStatus": "方記錄 · {{size}}",
+    "reproduceHint": "重現其事，返此點「已重現，上傳」",
+    "estimateSize": "約 {{size}} KB",
+    "recent": "近 30 分鐘",
+    "all": "全錄（{{days}} 日內）",
+    "reproducedUpload": "已重現，上傳",
+    "autoClose": "24 小時後自動止錄",
+    "noUpload": "不上傳",
+    "noThanks": "毋須",
+    "enable": "開錄",
+    "upload": "上傳",
+    "working": "方備…",
+    "uploading": "方上傳…",
+    "sending": "方送任務…",
+    "failed": "未成，請重試。",
+    "retry": "重試",
+    "messageRecent": "手機診斷日誌（近 30 分鐘）",
+    "messageAll": "手機診斷日誌（全錄）",
+    "messageSinceEnabled": "手機診斷日誌（自開錄以來）",
+    "fileName": "手機診斷日誌 {{time}}.ndjson.gz"
+  },
   "permission": {
+    "install": "納",
+    "installSourceUnverified": "此機未示此自訂之坊之庫，不能自手機納之。可先於彼機更新 Cindy 並刷新此坊，再令 Agent 試之；此處唯可卻之，欲納請於電腦定之。",
     "mcpComplete": "已畢",
-    "mcpCancel": "取消",
+    "mcpCancel": "罷",
     "mode": {
       "default": "常例權柄",
       "acceptEdits": "許修",
@@ -17,7 +44,7 @@
     "denyAccessibility": "拒此權柄之請",
     "alwaysAllow": "本差事常許",
     "alwaysAllowAccessibility": "本差事常許權柄之請",
-    "alwaysAllowConfirm": "確本差事許",
+    "alwaysAllowConfirm": "確許本差事",
     "allowOnce": "許一次",
     "allowOnceAccessibility": "許權柄之請一次",
     "allowOnceConfirm": "確許一次",
@@ -29,6 +56,13 @@
       "description": "完全存取將關工作區沙箱，並略過常規審批。{{appName}} 可改工作區外之卷、行聯網命令而不復相詢；內建高險之舉仍須確認。慎之。",
       "confirm": "啟完全存取",
       "cancel": "守今之權柄"
+    },
+    "description": {
+      "default": "操作須批者，由君裁可。",
+      "acceptEdits": "修卷徑許，餘事按需請君裁可。",
+      "auto": "操作由 AI 模型裁可，審之或須多候；必要時仍請君確認。",
+      "bypass": "常規操作徑許，可訪工作區外之卷、聯網執行命令。",
+      "plan": "惟析事定策，不改卷。"
     }
   },
   "planMode": {
@@ -36,6 +70,12 @@
     "exit": "出謀劃式"
   },
   "panel": {
+    "recommended": "所薦",
+    "recommendedOption": "{{label}}（所薦）",
+    "questionUnanswered": "未答",
+    "questionWithdrawn": "無須再答",
+    "withdrawnDraft": "此問無須再答。\n{{reason}}\n草稿尚存，可另作補充傳送。",
+    "sendSupplement": "傳送補充",
     "readOnlyKind": "待確",
     "readOnlyTitle": "機上方待確認",
     "pendingRequests": "待理之請",
@@ -107,7 +147,22 @@
       "tooShort": "所填須足 {{count}} 字。",
       "tooLong": "所填勿逾 {{count}} 字。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略",
+    "answeredByCollaborator": "他員已答",
+    "answeredByCollaboratorNamed": "{{name}} 已答",
+    "partiallyAnswered": "已答其半（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "補答",
+    "cancelFollowUp": "罷",
+    "sendFollowUp": "遣補答",
+    "followUpDisclaimer": "原問已逾時，呈後將附原題作新訊遣出，由 Agent 核察其尚合宜否。",
+    "answeredByOwner": "房主已答",
+    "closeAllAsync": "盡閉",
+    "jumpToSourceImages": "觀對應之圖",
+    "jumpToSourceContext": "尋原處",
+    "followedUpBelow": "下方已補答",
+    "followUpSending": "方遣補答…",
+    "addFollowUp": "續補"
   },
   "kinds": {
     "permission": {
@@ -142,6 +197,10 @@
       "title": "遠端之請待理",
       "label": "請"
     },
+    "phone_diagnostics": {
+      "title": "手機診斷日誌",
+      "label": "診斷日誌"
+    },
     "input_handoff": {
       "title": "待君代書",
       "label": "代書"
@@ -151,6 +210,7 @@
     "readError": "回退之先覽無從讀取，請再同步後重試。",
     "noFilesNote": "此訊之後未察案中卷有改；續則除其後之言談錄。",
     "conversationOnlyNote": "今無可用之 Git 保存點，案中卷不可復原；續則除此訊之後之言談錄，卷不復舊態。",
+    "queuedBatchMessages": "同輪以下諸訊將一併撤回：",
     "gitSafetyDisabledNote": "Git 安全保存點未啟，故今案中卷不可復原。請於機上規制中啟之；續則除此訊之後之言談錄。",
     "moreFiles": "另有 {{count}} 卷",
     "stats": "{{count}} 卷 · +{{insertions}} / -{{deletions}} 行",
@@ -182,6 +242,18 @@
     "fromLead": "Lead 之訊",
     "fromWorkerNamed": "Worker「{{role}}」之訊",
     "fromWorker": "Worker 之訊",
+    "fromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所報凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事畢，自動回報",
+      "autoFailed": "Worker 中輟 · 自動回報",
+      "openTask": "啟此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空訊）"
   },
   "contextSheet": {
@@ -193,7 +265,8 @@
       "complete": "已畢",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候網路復通"
     },
     "goalLabel": "鵠",
     "goalObjectiveAccessibility": "鵠之所在",
@@ -218,7 +291,8 @@
     "enablePhotoPermission": "啟照片權柄",
     "enable": "往啟",
     "icloudTimeout": "圖猶自 iCloud 取下，候之逾時。請察網路，稍後再試。",
-    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。"
+    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。",
+    "goalNetworkHint": "絡道暫阻，待其復通自續其志"
   },
   "pluginSetup": {
     "remoteDesktop": "啟桌面",
@@ -261,6 +335,7 @@
     "inlineFormActionGeneric": "於機上填一項設定"
   },
   "inputHandoff": {
+    "refreshVerification": "更新驗證碼",
     "originWarning": {
       "insecure": "此頁未用安全連線，所書之內容或為他人所窺。",
       "ip-address": "此頁用 IP 位址而非網域名稱，請確其為君所期之站。",
@@ -283,7 +358,7 @@
       "expired": "候之過久，代書已終。"
     },
     "failure": {
-      "permission": "Cindy 無讀此機介面之權柄。請於系統設定之輔助使用中許 Cindy。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標之窗已闔。",
       "unreadable": "此介面不可讀。可於主機之上徑自竟之，再交還 Agent。",
       "action_failed": "方才之舉未生效，請察介面後再試。",
@@ -327,14 +402,14 @@
     "codeField": "驗證碼",
     "filledHint": "已有內容；留空則不變。",
     "record": {
-      "doneOn_one": "主人於 {{device}} 竟 {{count}} 步之書",
-      "doneOn_other": "主人於 {{device}} 竟 {{count}} 步之書",
-      "doneHost_one": "主人於宿主之機竟 {{count}} 步之書",
-      "doneHost_other": "主人於宿主之機竟 {{count}} 步之書",
-      "donePhone_one": "主人於手機竟 {{count}} 步之書",
-      "donePhone_other": "主人於手機竟 {{count}} 步之書",
-      "doneElsewhere_one": "主人於他器竟 {{count}} 步之書",
-      "doneElsewhere_other": "主人於他器竟 {{count}} 步之書",
+      "doneOn_one": "已於 {{device}} 竟 {{count}} 步之書",
+      "doneOn_other": "已於 {{device}} 竟 {{count}} 步之書",
+      "doneHost_one": "已於宿主之機竟 {{count}} 步之書",
+      "doneHost_other": "已於宿主之機竟 {{count}} 步之書",
+      "donePhone_one": "已於手機竟 {{count}} 步之書",
+      "donePhone_other": "已於手機竟 {{count}} 步之書",
+      "doneElsewhere_one": "已於他器竟 {{count}} 步之書",
+      "doneElsewhere_other": "已於他器竟 {{count}} 步之書",
       "done": "代書已畢",
       "nothingToFill": "無須書，已交還 Agent",
       "cancelled": "代書已罷",
@@ -374,7 +449,7 @@
     "qr": {
       "open": "於此器啟 {{site}}",
       "openApp": "於此器啟 {{site}} 連結",
-      "share": "存圖或分與",
+      "share": "存圖或分享",
       "copyLink": "錄連結",
       "copyText": "錄內容",
       "copied": "已錄。",
@@ -397,12 +472,12 @@
       "titleStdin": "可向終端輸入乎？",
       "titleMcpUrl": "應 {{server}} 之請",
       "highRiskTitle": "高險之授權須再確認",
-      "highRiskDetail": "先核指令內容，再點一次確許；不確則拒之。",
+      "highRiskDetail": "先核指令內容，再點一次以確認許之；未有把握則拒之。",
       "sessionAllowTitle": "可唯許一次，亦可本差事常許",
       "allowTitle": "許之，則機上續行",
       "tool": "工具：{{tool}}",
       "title": "許用 {{tool}} 乎？",
-      "risk": "此指令或改系統、倉庫或外部服務之狀。許之前，請確君信今之差事與指令內容。",
+      "risk": "此指令或改系統、倉庫或外部服務之狀。許之前，請確認君信任今之差事與指令內容。",
       "titleCommand": "許行此指令乎？",
       "titleFileRead": "許讀卷乎？",
       "titleFileWrite": "許改卷乎？",
@@ -450,5 +525,39 @@
       "ghost_id": "法器",
       "tool": "工具"
     }
+  },
+  "issueConfirm": {
+    "title": "確呈反饋至 {{appName}}",
+    "typeBug": "Bug",
+    "typeFeature": "功能之議",
+    "titleLabel": "題",
+    "bodyLabel": "正文(Markdown)",
+    "privacyHint": "Issue 之題與正文將公開示人，且或被搜尋、快取。系統僅能遮蔽部分常見之敏感資訊，未能辨一切語意之隱私。",
+    "relatedLogsHint": "此呈含上方所示之相關客戶端日誌；日誌於公開前已經來源與欄位篩選、去敏及長度之限。",
+    "privacyConfirm": "吾已察上方公開之內容，無不宜公開之個人、言談或業務資訊",
+    "submissionMethodLabel": "呈送身分",
+    "identityGithubUser": "以 GitHub 名籍 @{{login}} 徑發",
+    "identityGithubUserHint": "君將為此 Issue 之 GitHub 作者，可於 GitHub 修之或闔之",
+    "identityPlatform": "Cindy 官方 Bot @{{login}}（預設）",
+    "identityPlatformHint": "無需設 GitHub 名籍；Issue 由官方 Bot 立之，君可於正文中擇公開署名",
+    "publicNameLabel": "公署其名",
+    "publicNameHint": "此署名將公開示於 Issue 正文",
+    "anonymous": "匿名",
+    "useAnonymous": "用匿名署名",
+    "envLine": "所呈客戶端之環境（呈時自附）：客戶端 {{appVersion}} · {{platform}} {{arch}}（{{osVersion}}）· 界面語言 {{uiLanguage}}",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（今之差事）",
+    "regionLine": "版本區域：{{region}}",
+    "regionCodeCn": "CN",
+    "regionCodeDev": "Dev",
+    "submit": "呈反饋",
+    "cancel": "罷",
+    "previewLabel": "GitHub · 公開回饋",
+    "edit": "修改",
+    "doneEditing": "改畢",
+    "publicSubmit": "公開呈送",
+    "publicationNotice": "呈送後，正文與署名皆公開於 GitHub。",
+    "attribution": "署名：{{name}}",
+    "environment": "附執行環境",
+    "identitySettings": "署名與帳號"
   }
 }

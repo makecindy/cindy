@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 替代输入框的交互卡片（授权 / 计划审批 / 提问）在 window 上挂着回车、Esc、数字键快捷键。
- * 这些按键只在「无人认领」时才能替用户做决定：
- * - 焦点在「拒绝」上按回车，结果必须是拒绝（按钮自己激活），不能变成「允许一次」；
- * - 在下拉菜单里用回车选项、用 Esc 关菜单，不能顺带批准或取消计划；
- * - 在侧栏搜索等别处的输入框里打数字，不能替用户选中提问的选项。
- * 以及 Mermaid 源码编辑器：点遮罩不能丢掉未保存的修改。
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
@@ -22,12 +14,11 @@ import { MERMAID_EDIT_EVENT } from '@/components/markdown/markdownMermaidLivePre
 import { AskUserQuestionPrompt } from '@/components/new-chat/AskUserQuestionPrompt';
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
-import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { editableTargetConsumesKey, shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
 import type { PendingPermission } from '@/lib/makerChatStore';
 
 afterEach(cleanup);
 
-/** 页面上另一处的下拉菜单与输入框，模拟侧栏搜索、Radix 菜单等卡片外的焦点。 */
 function Elsewhere() {
   return createElement(
     'div',
@@ -87,6 +78,20 @@ describe('shouldCardShortcutYield', () => {
     expect(shouldCardShortcutYield(event(plain, {key: 'Escape'}), 'dismiss', owner)).toBe(true);
     expect(shouldCardShortcutYield(event(outsideButton, {key: 'Escape'}), 'dismiss', owner)).toBe(true);
     expect(shouldCardShortcutYield(event(outsideButton, {key: '1'}), 'character', owner)).toBe(true);
+  });
+});
+
+describe('editableTargetConsumesKey', () => {
+  const input = (type: string) => Object.assign(document.createElement('input'), {type});
+  it.each([
+    ['text input', input('text'), ['a', 'Escape', 'PageUp', ' ', 'ArrowUp'], []],
+    ['textarea', document.createElement('textarea'), ['Escape', 'Home'], []],
+    ['checkbox', input('checkbox'), [' '], ['Escape', 'a', 'PageUp', 'ArrowUp', 'Home', 'End']],
+    ['radio', input('radio'), [' ', 'ArrowUp', 'ArrowDown'], ['Escape', 'PageUp', 'Home']],
+    ['button', document.createElement('button'), [], [' ', 'Escape', 'PageUp']],
+  ] as const)('%s', (_name, target, consumed, released) => {
+    for (const key of consumed) expect(editableTargetConsumesKey(target, key), key).toBe(true);
+    for (const key of released) expect(editableTargetConsumesKey(target, key), key).toBe(false);
   });
 });
 
@@ -185,10 +190,10 @@ describe('PlanActionCard 快捷键不跟着菜单一起触发', () => {
 });
 
 describe('AskUserQuestionPrompt 数字键只在无人认领时作答', () => {
-  function renderAsk(onAnswer = vi.fn()) {
+  function renderAsk(onAnswer = vi.fn(), multiSelect = false) {
     render(createElement('div', null, createElement(Elsewhere), createElement(AskUserQuestionPrompt, {
       sessionId: 's1',
-      pending: {requestId: 'q1', questions: [{question: 'Which?', options: [{label: 'A'}, {label: 'B'}]}]},
+      pending: {requestId: 'q1', questions: [{question: 'Which?', multiSelect, options: [{label: 'A'}, {label: 'B'}]}]},
       onAnswer,
       viewerState: 'expanded',
       onViewerStateChange: () => {},
@@ -209,6 +214,16 @@ describe('AskUserQuestionPrompt 数字键只在无人认领时作答', () => {
     const onAnswer = renderAsk();
     keyOn(document.body, '2');
     expect(onAnswer).toHaveBeenCalledWith('q1', {'Which?': 'B'});
+  });
+
+  it('多选项是原生复选框：焦点停在选项上时，数字键仍切换选项、Esc 仍跳过', () => {
+    const onAnswer = renderAsk(vi.fn(), true);
+    const [first, second] = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    first.focus();
+    keyOn(first, '2');
+    expect(second.checked).toBe(true);
+    keyOn(first, 'Escape');
+    expect(onAnswer).toHaveBeenCalled();
   });
 });
 

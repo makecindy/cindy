@@ -1,3 +1,4 @@
+import { sessionSwipeReturnsToSource } from '@/session/sessionDrawerNavigation';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { SessionDrawerNavigationContext } from '@/session/SessionDrawerNavigationContext';
 // @vitest-environment jsdom
@@ -11,9 +12,11 @@ import { NewSessionLayout } from '../session/NewSessionLayout';
 import type { ComponentProps } from 'react';
 import type { SessionListDrawer } from '../session/SessionListDrawer';
 import type { RemoteSessionListItem } from '../session/sessionList';
+import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
 
 const state = vi.hoisted(() => ({
   focused: true,
+  persistent: true,
   back: vi.fn(),
   canGoBack: true,
   replace: vi.fn(),
@@ -50,8 +53,10 @@ vi.mock('../session/remoteSessionStore', () => ({
       return () => { state.listeners.delete(listener); };
     },
   },
+  useRemoteSessionLinkTarget: () => null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
+vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
   CindyMakeSessionGate: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -61,7 +66,7 @@ vi.mock('../session/RecentMessageHistories', () => ({
 vi.mock('../session/NativeResidentHistory', () => ({ NativeTaskDrawerHost: null, NativeHistoryHost: null, NativeHistorySlot: null }));
 vi.mock('react-native-reanimated', () => ({ cancelAnimation: vi.fn() }));
 vi.mock('../session/ResidentHomeList', () => ({ useSessionSidebarWidthPreference: () => ({ width: null }), useSessionPaneLayout: () => ({
-  persistent: true, sidebarWidth: 320, detail: { x: 320, y: 0, width: 680, height: 800 },
+  persistent: state.persistent, sidebarWidth: state.persistent ? 320 : 0, detail: { x: state.persistent ? 320 : 0, y: 0, width: state.persistent ? 680 : 1000, height: 800 },
 }) }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
   useAdaptiveWindowDimensions: () => ({ width: 1000, height: 800, fontScale: 1 }),
@@ -75,10 +80,6 @@ vi.mock('../session/SessionListDrawer', () => ({ SessionListDrawer: (props: Comp
   return <textarea aria-label="Sidebar search" />;
 } }));
 
-// Unit, black-box regression 2026-10-20: a deleted follow-up kept its editor.
-// Picker/count tests do not mount this route boundary. Minimal input: an own
-// removal signal, with the route focused or hidden. Full pages must unmount the
-// editor and return without waiting for the retired sheet's onClosed callback.
 describe('side chat task lifecycle', () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
@@ -93,6 +94,7 @@ describe('side chat task lifecycle', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     state.focused = true;
+    state.persistent = true;
     state.back.mockClear();
     state.canGoBack = true;
     state.replace.mockClear();
@@ -108,10 +110,6 @@ describe('side chat task lifecycle', () => {
     expect(state.listeners.size).toBe(0);
   });
 
-  // Unit regression #7082: sidebar navigation could cover a pending new task,
-  // whose late completion then replaced the selected task. Existing tests only
-  // exercise completed-task drawers. Use the real layout's navigation handler
-  // while the shared submission ref changes without a React rerender.
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {
     const creatingRef = { current: false };
     act(() => root.render(<NewSessionLayout creatingRef={creatingRef}><textarea aria-label="New task" /></NewSessionLayout>));
@@ -123,8 +121,6 @@ describe('side chat task lifecycle', () => {
     creatingRef.current = true;
     navigate(() => { route = 'existing'; });
     expect(route).toBe('new');
-    // A failed/pre-submit-aborted creation clears the same lock; retrying the
-    // sidebar action works immediately. Successful handoff keeps it locked.
     creatingRef.current = false;
     navigate(() => { route = 'existing'; });
     expect(route).toBe('existing');
@@ -139,7 +135,6 @@ describe('side chat task lifecycle', () => {
     expect(host.querySelector('textarea')).toBeNull();
     expect(state.dismissKeyboard).toHaveBeenCalled();
     expect(state.back).toHaveBeenCalledTimes(1);
-    // Removal also clears task metadata; losing source must not revive content.
     render(false);
     remove();
     expect(host.querySelector('textarea')).toBeNull();
@@ -173,9 +168,24 @@ describe('side chat task lifecycle', () => {
     expect(state.replace).toHaveBeenCalledExactlyOnceWith('/');
   });
 
-  // Unit regression 2026-10-24 (#6976 review): preserving the entire task leaked
-  // local state and late completions. Exercise the production layout boundary
-  // with stateful children; the sidebar must survive while detail is replaced.
+  it.each([false, true])('returns to the parent exactly once after a local close with persistent sidebar=%s', (persistent) => {
+    state.persistent = persistent;
+    state.source = 'side-chat';
+    const returnToParent = vi.fn();
+    let prepareRemoval!: Parameters<React.ComponentProps<typeof SessionTaskLayout>['children']>[0]['prepareSessionRemovalAdvance'];
+    act(() => root.render(<SessionTaskLayout>{({ prepareSessionRemovalAdvance }) => {
+      prepareRemoval = prepareSessionRemovalAdvance;
+      return <textarea aria-label="Message" />;
+    }}</SessionTaskLayout>));
+    const close = prepareRemoval({ sessionId: 'child', deviceId: 'host', source: 'side-chat' }, { returnToParent });
+    expect(close).not.toBeNull();
+    remove();
+    expect(close?.commit()).toBe(true);
+    expect(close?.commit()).toBe(false);
+    expect(returnToParent).toHaveBeenCalledOnce();
+    expect(state.back).not.toHaveBeenCalled();
+  });
+
   it('keeps sidebar measurement/search nodes while replacing tasks and computers', () => {
     const renderRoute = (sessionId: string, deviceId = 'host') => {
       state.route = { deviceId, sessionId };
@@ -231,8 +241,6 @@ describe('side chat task lifecycle', () => {
     expect(state.replaceParams).toHaveBeenCalledWith({ deviceId: 'host', deviceName: 'another computer', sessionId: 'old', focusClientId: 'message', ...(taskListEntry ? { taskListEntry } : {}) });
   });
 
-  // #7105: a same-ID search hit must exit the companion resource skin, whereas
-  // selecting the already-open ordinary row is a no-op. Unit, actual layout consumer.
   it.each([false, true])('handles the current task selected from search=%s', (search) => {
     state.route = { deviceId: 'host', sessionId: 'child', resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'bot' };
     act(() => root.render(<SessionTaskLayout>{() => <textarea />}</SessionTaskLayout>));
@@ -242,7 +250,7 @@ describe('side chat task lifecycle', () => {
     } as unknown as RemoteSessionListItem;
     act(() => state.sidebar!.onSelectSession!(target));
     if (search) expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
-      deviceId: 'host', deviceName: 'another computer', sessionId: 'child',
+      deviceId: 'host', deviceName: 'another computer', sessionId: 'child', sessionEntry: 'taskList',
     });
     else expect(state.replaceParams).not.toHaveBeenCalled();
   });
@@ -273,7 +281,7 @@ describe('side chat task lifecycle', () => {
       resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'bot', companionSettings: 'capabilities' };
     act(() => expect(dispatch!({ pathname: '/sessions/[sessionId]', params })).toBe(true));
     expect(order).toEqual(['discard', 'navigate']);
-    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith(params);
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({ ...params, resourceHistorySessionId: undefined, sessionEntry: 'taskList' });
     state.route = params;
     act(() => root.render(<SessionTaskLayout>{() => <Probe />}</SessionTaskLayout>));
     expect(host.querySelector('[aria-label="Sidebar search"]')).toBe(sidebar);
@@ -300,8 +308,75 @@ describe('side chat task lifecycle', () => {
     act(() => state.sidebar!.onSelectSession!(target));
     expect(order).toEqual(['discard', 'navigate']);
     expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
-      deviceId: 'canonical-host', deviceName: 'Mac', sessionId: 'next', focusClientId: 'message-42',
+      deviceId: 'canonical-host', deviceName: 'Mac', sessionId: 'next', focusClientId: 'message-42', sessionEntry: 'taskList',
     });
+    expect(sessionSwipeReturnsToSource({ routes: [
+      { key: 'source', name: 'sessions/[sessionId]' },
+      { key: 'selected', name: 'sessions/[sessionId]', params: state.replaceParams.mock.calls[0][0] },
+    ] }, 'selected')).toBe(false);
+  });
+
+  it('defers persistent sidebar switches and sidebar routes until send handoff finishes', () => {
+    const order: string[] = [];
+    let pendingLeave: (() => void) | null = null;
+    let handoffActive = true;
+    let dispatch: React.ContextType<typeof SessionDrawerNavigationContext>;
+    function Probe() { dispatch = React.useContext(SessionDrawerNavigationContext); return <textarea />; }
+    state.replaceParams.mockImplementation(() => order.push('navigate'));
+    act(() => root.render(<SessionTaskLayout>{chrome => {
+      chrome.beforeSessionSwitchRef.current = () => order.push('discard');
+      chrome.deferSendNavigationRef.current = (leave) => {
+        if (!handoffActive) return false;
+        pendingLeave ??= leave;
+        return true;
+      };
+      return <Probe />;
+    }}</SessionTaskLayout>));
+
+    const target = {
+      session: { id: 'next', canonicalDeviceId: 'canonical-host', deviceLinkDeviceId: 'old-host', deviceLinkDeviceName: 'Mac' },
+    } as unknown as RemoteSessionListItem;
+    act(() => state.sidebar!.onSelectSession!(target));
+    expect(order).toEqual([]);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    act(() => {
+      const release = pendingLeave;
+      pendingLeave = null;
+      release?.();
+    });
+    expect(order).toEqual(['discard', 'navigate']);
+    expect(state.replaceParams).toHaveBeenCalledTimes(1);
+
+    order.length = 0;
+    const companionParams = {
+      sessionId: 'companion-chat', deviceId: 'other-host', deviceName: 'Mac',
+      resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'bot',
+    };
+    act(() => expect(dispatch!({ pathname: '/sessions/[sessionId]', params: companionParams })).toBe(true));
+    expect(order).toEqual([]);
+    act(() => {
+      const release = pendingLeave;
+      pendingLeave = null;
+      release?.();
+    });
+    expect(order).toEqual(['discard', 'navigate']);
+    expect(state.replaceParams).toHaveBeenCalledTimes(2);
+
+    const routeAction = vi.fn();
+    act(() => state.sidebar!.runNavigation!(routeAction));
+    expect(routeAction).not.toHaveBeenCalled();
+    act(() => {
+      const release = pendingLeave;
+      pendingLeave = null;
+      release?.();
+    });
+    expect(routeAction).toHaveBeenCalledTimes(1);
+
+    handoffActive = false;
+    const immediateAction = vi.fn();
+    act(() => state.sidebar!.runNavigation!(immediateAction));
+    expect(immediateAction).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -335,5 +410,212 @@ describe('side chat task lifecycle', () => {
     remove('host', 'next');
     expect(state.back).toHaveBeenCalledTimes(2);
     expect(host.querySelector('textarea')).toBeNull();
+  });
+
+  it('advances in place to the next task in dual-pane mode and guards non-current / single-column transitions', () => {
+    const order: string[] = [];
+    state.replaceParams.mockImplementation(() => order.push('navigate'));
+    let chromeRef!: Parameters<ComponentProps<typeof SessionTaskLayout>['children']>[0];
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        chromeRef = chrome;
+        chrome.beforeSessionSwitchRef.current = () => order.push('discard');
+        return <textarea aria-label="Task body" />;
+      }}</SessionTaskLayout>,
+    ));
+    const item = (id: string, deviceId = 'host') => ({
+      session: { id, status: 'active', canonicalDeviceId: deviceId, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Mac' },
+      title: id,
+    }) as unknown as RemoteSessionListItem;
+
+    state.route = { deviceId: 'host', sessionId: 'b' };
+    renderLayout();
+
+    const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
+    let visible = [item('a'), item('b'), item('c')];
+    let inboxPending = [item('a'), item('b'), item('c')];
+    const prepareNextSelection = vi.fn((next: RemoteSessionListItem) => next);
+    bridge.readSnapshot = () => ({ inboxPendingItems: inboxPending, visibleItems: visible });
+    bridge.prepareNextSelection = prepareNextSelection;
+
+    const otherAdvance = bridge.prepareAdvance!({ sessionId: 'a', deviceId: 'host' });
+    expect(otherAdvance).toBeNull();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    const advance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'b', deviceId: 'host' });
+    visible = [item('a'), item('c')];
+    inboxPending = [item('a'), item('c')];
+    expect(advance?.commit()).toBe(true);
+    expect(advance?.commit()).toBe(false);
+    expect(order).toEqual(['discard', 'navigate']);
+    expect(prepareNextSelection).toHaveBeenCalledWith(expect.objectContaining({ title: 'c' }));
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'host', deviceName: 'Mac', sessionId: 'c', sessionEntry: 'taskList',
+    });
+    expect(state.back).not.toHaveBeenCalled();
+
+    state.replaceParams.mockClear();
+    state.route = { deviceId: 'host', sessionId: 'c' };
+    renderLayout();
+    const staleAdvance = bridge.prepareAdvance!({ sessionId: 'c', deviceId: 'host' }, { preferInboxPending: true });
+    state.route = { deviceId: 'host', sessionId: 'a' };
+    renderLayout();
+    expect(staleAdvance?.commit()).toBe(false);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    const rotatingAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' });
+    state.persistent = false;
+    renderLayout();
+    expect(rotatingAdvance?.commit()).toBe(false);
+    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })).toBeNull();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    state.persistent = true;
+    renderLayout();
+    const project = { key: 'project', title: 'Project', sessions: [item('b'), item('a'), item('revealed')], sessionCount: 3 } as never;
+    bridge.readSnapshot = (options) => collectVisibleHomeSessionItems({
+      sections: [{ key: 'main', title: null, data: [{ key: 'project', kind: 'project', project }] }],
+      projectPreviewLimit: 2,
+      ...options,
+    });
+    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })?.commit()).toBe(true);
+    expect(state.replaceParams).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'revealed' }));
+
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [item('a')] });
+    const onNoNext = vi.fn();
+    const lastAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' }, { onNoNext });
+    lastAdvance?.commit();
+    lastAdvance?.commit();
+    expect(onNoNext).toHaveBeenCalledOnce();
+  });
+
+  it('advances only for local side-chat removals and preserves external dismissal after focus returns', () => {
+    let chromeRef!: Parameters<ComponentProps<typeof SessionTaskLayout>['children']>[0];
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        chromeRef = chrome;
+        return <textarea aria-label="Side chat body" />;
+      }}</SessionTaskLayout>,
+    ));
+    const item = (id: string, deviceId = 'host') => ({
+      session: { id, status: 'active', canonicalDeviceId: deviceId, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Mac' },
+      title: id,
+    }) as unknown as RemoteSessionListItem;
+
+    state.source = 'side-chat';
+    state.route = { deviceId: 'host', sessionId: 'child' };
+    renderLayout();
+
+    const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [item('next-task'), item('second-task')] });
+
+    const onNoNext = vi.fn();
+    const handle = chromeRef.prepareSessionRemovalAdvance({
+      sessionId: 'child', deviceId: 'host', source: 'side-chat',
+    }, { onNoNext });
+    expect(handle).not.toBeNull();
+    remove('host', 'child');
+    remove('host', 'child');
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(state.replace).not.toHaveBeenCalled();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    expect(handle!.commit()).toBe(true);
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'host', deviceName: 'Mac', sessionId: 'next-task', sessionEntry: 'taskList',
+    });
+    expect(state.back).not.toHaveBeenCalled();
+    expect(onNoNext).not.toHaveBeenCalled();
+
+    state.replaceParams.mockClear();
+    const first = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'child', deviceId: 'host', source: 'side-chat' });
+    const second = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'child', deviceId: 'host', source: 'side-chat' });
+    first!.cancel();
+    remove('host', 'child');
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    second!.cancel();
+    expect(host.querySelector('[aria-label="Side chat body"]')).not.toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    state.focused = false;
+    renderLayout();
+    remove('host', 'child');
+    expect(host.querySelector('[aria-label="Side chat body"]')).toBeNull();
+    expect(state.back).not.toHaveBeenCalled();
+
+    state.focused = true;
+    renderLayout();
+    remove('host', 'child');
+    expect(state.dismissKeyboard).toHaveBeenCalledTimes(1);
+    expect(state.back).toHaveBeenCalledTimes(1);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('only dismisses the last sidebar task if still focused after send handoff (%s)', (focused) => {
+    state.source = 'side-chat';
+    const pendingLeaves: (() => void)[] = [];
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{chrome => {
+        chrome.deferSendNavigationRef.current = (leave) => {
+          pendingLeaves.push(leave);
+          return true;
+        };
+        return <textarea aria-label="Side chat body" />;
+      }}</SessionTaskLayout>,
+    ));
+    renderLayout();
+    const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [] });
+    const target = { sessionId: 'child', deviceId: 'host', source: 'side-chat' };
+
+    const cancelled = bridge.prepareAdvance!(target)!;
+    remove();
+    cancelled.cancel();
+    expect(pendingLeaves).toHaveLength(0);
+    expect(host.querySelector('textarea')).not.toBeNull();
+
+    const committed = bridge.prepareAdvance!(target)!;
+    remove();
+    expect(state.back).not.toHaveBeenCalled();
+    committed.commit();
+    committed.commit();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(pendingLeaves).toHaveLength(1);
+
+    state.focused = focused;
+    renderLayout();
+    act(() => pendingLeaves[0]!());
+    expect(state.back).toHaveBeenCalledTimes(focused ? 1 : 0);
+    expect(state.dismissKeyboard).toHaveBeenCalledTimes(focused ? 1 : 0);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+  });
+
+  it('resets SideChatTaskBoundary removed state when switching tasks in place without remounting', () => {
+    const renderWithoutKey = (sessionId: string, deviceId = 'host', enabled = true) => act(() => root.render(
+      <SideChatTaskBoundary deviceId={deviceId} sessionId={sessionId} enabled={enabled}>
+        <textarea aria-label={`Body ${sessionId}`} />
+      </SideChatTaskBoundary>,
+    ));
+
+    renderWithoutKey('child');
+    expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
+    remove('host', 'child');
+    expect(host.querySelector('textarea')).toBeNull();
+    expect(state.back).toHaveBeenCalledTimes(1);
+
+    renderWithoutKey('next');
+    expect(host.querySelector('[aria-label="Body next"]')).not.toBeNull();
+    expect(state.back).toHaveBeenCalledTimes(1);
+
+    renderWithoutKey('child');
+    expect(host.querySelector('[aria-label="Body child"]')).not.toBeNull();
+    remove('host', 'child');
+    expect(host.querySelector('textarea')).toBeNull();
+    expect(state.back).toHaveBeenCalledTimes(2);
   });
 });

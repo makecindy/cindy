@@ -59,7 +59,7 @@ describe('Bot Profile versioning', () => {
     });
   });
 
-  it('normalizes and caps the persisted route chain at the Main boundary', () => {
+  it('normalizes and keeps only the first route of the persisted chain at the Main boundary', () => {
     const routes = Array.from({ length: 7 }, (_, index) => ({
       harness: index % 2 === 0 ? 'pi' : 'codex',
       model: `model-${index}`,
@@ -74,8 +74,8 @@ describe('Bot Profile versioning', () => {
       model: 'stale',
       harness: 'claude',
     });
-    expect(next.modelChain).toHaveLength(5);
-    expect(next.modelChainOverride).toHaveLength(5);
+    expect(next.modelChain).toHaveLength(1);
+    expect(next.modelChainOverride).toHaveLength(1);
     expect(next).toMatchObject({
       harness: 'pi',
       model: 'model-0',
@@ -94,11 +94,6 @@ describe('Bot Profile versioning', () => {
   });
 });
 
-/**
- * 性别与 userContextSource 同款,住在档案 JSON 里而不是自己一列。它必须能穿过
- * 每一次能力更新活下来 —— 否则用户在设置里动一下工具开关,阵容里那个「她」就
- * 悄悄变回按名字称呼(2026-08-21 实机发现渲染层传了性别、主进程根本没接)。
- */
 describe('角色性别随档案存活', () => {
   it('更新能力时保留已有性别', () => {
     const next = mergeBotProfileCapabilities({
@@ -130,18 +125,14 @@ it('distinguishes model selections from identity and capability-only refreshes',
 });
 
 
-describe('independent task model configuration', () => {
-  const route = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai', effort: 'high', fastMode: false };
-  it('preserves the complete route without changing the primary model or its selection revision', () => {
+describe('retired task model', () => {
+  it('keeps a stored value opaque without validating it or changing the model selection', () => {
     const before = { modelChainOverride: null, model: 'primary' };
-    const after = normalizeBotProfileModelChain({ ...before, taskModelOverride: route });
-    expect(after).toEqual({ ...before, taskModelOverride: route });
-    expect(botProfileModelSelectionChanged(before, after)).toBe(false);
-    expect(normalizeBotProfileModelChain({ ...after, taskModelOverride: null }).taskModelOverride).toBeNull();
-    expect(normalizeBotProfileModelChain(before)).toEqual(before);
-  });
-  it.each([{ ...route, harness: 'unknown' }, { ...route, model: '' }, { ...route, fastMode: 'true' }])('rejects incomplete task routes: %j', taskModelOverride => {
-    expect(() => normalizeBotProfileModelChain({ taskModelOverride })).toThrow();
+    for (const taskModelOverride of [{ harness: 'codex', model: 'gpt-6-astra', providerId: 'openai', effort: 'high', fastMode: false }, { harness: 'unknown', model: '' }, 'garbage']) {
+      const after = normalizeBotProfileModelChain({ ...before, taskModelOverride });
+      expect(after).toEqual({ ...before, taskModelOverride });
+      expect(botProfileModelSelectionChanged(before, after)).toBe(false);
+    }
   });
 });
 

@@ -15,7 +15,11 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { AppShortcutStore } from '../AppShortcutStore';
-import type { AppShortcutCombo } from '../../../shared/appShortcuts';
+import {
+  findInteractiveAppShortcutConflict,
+  findYieldedAppShortcutReason,
+  type AppShortcutCombo,
+} from '../../../shared/appShortcuts';
 
 let dir: string;
 
@@ -47,6 +51,33 @@ afterEach(() => {
 });
 
 describe('AppShortcutStore', () => {
+  it('reloads both Windows Buddy keys and rejects another action taking either binding', () => {
+    const store = makeStore('win32');
+    const first = combo('KeyJ', { ctrl: true, alt: true });
+    const second = combo('KeyL', { ctrl: true, alt: true });
+    expect(store.setOverride('open-companion:a', first)).toBeNull();
+    expect(store.setOverride('open-companion:b', second)).toBeNull();
+    const reopened = makeStore('win32');
+    expect(reopened.getEffectiveCombos('open-companion:a')).toEqual([first]);
+    expect(reopened.getEffectiveCombos('open-companion:b')).toEqual([second]);
+    expect(reopened.setOverride('rename-task', second)).toBe('conflict');
+    expect(reopened.setOverride('open-companion:b', first)).toBe('conflict');
+  });
+
+  it('Host edits share native conflict checks, preserve hidden overrides and reject a stale form', async () => {
+    const store = makeStore('darwin');
+    fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: { 'save-file': null }, future: true }));
+    const before = store.inspectHost();
+    if (before.status !== 'ready') throw new Error('fixture');
+    await expect(store.commitHost({ 'toggle-sidebar': combo('KeyF', { meta: true }) }, ['toggle-sidebar'], { expectedRevision: before.revision })).rejects.toThrow('conflict');
+    const saved = await store.commitHost({ 'toggle-sidebar': combo('KeyJ', { meta: true }) }, ['toggle-sidebar'], { expectedRevision: before.revision });
+    expect(store.getEffectiveCombos('toggle-sidebar')[0]?.code).toBe('KeyJ');
+    expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ overrides: { 'save-file': null, 'toggle-sidebar': { code: 'KeyJ' } }, future: true });
+    await expect(store.commitHost({}, ['toggle-sidebar'], { expectedRevision: before.revision })).rejects.toThrow();
+    await store.commitHost({}, ['toggle-sidebar'], { expectedRevision: saved.revision });
+    expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toEqual({ version: 1, overrides: { 'save-file': null }, future: true });
+  });
+
   it('returns registry defaults when no overrides exist', () => {
     const store = makeStore('darwin');
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
@@ -61,13 +92,11 @@ describe('AppShortcutStore', () => {
 
     const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf-8'));
     expect(Object.keys(onDisk.overrides)).toEqual(['toggle-sidebar']);
-    // 存储红线: 默认值绝不落盘
     expect(onDisk.overrides['new-maker']).toBeUndefined();
 
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
       expect.objectContaining({ code: 'KeyJ', meta: true }),
     ]);
-    // 未 override 的 id 仍走默认
     expect(store.getEffectiveCombos('new-maker')[0]).toEqual(
       expect.objectContaining({ code: 'KeyN', meta: true }),
     );
@@ -85,16 +114,12 @@ describe('AppShortcutStore', () => {
 
   it('rejects combos conflicting with another shortcut in an overlapping scope', () => {
     const store = makeStore('darwin');
-    // find-in-page 默认 ⌘F, 与 toggle-sidebar 同属 app 域 → 冲突
     expect(store.setOverride('toggle-sidebar', combo('KeyF', { meta: true }))).toBe('conflict');
-    // 与已有 override 也冲突: 先把 toggle-sidebar 改到 ⌘J, 再给 new-maker 绑 ⌘J
     expect(store.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
     expect(store.setOverride('new-maker', combo('KeyJ', { meta: true }))).toBe('conflict');
-    // workdir-doc 与 browser 可同屏挂载, 同键会在 capture 阶段互相抢事件 → 冲突
     expect(
       store.setOverride('browser-focus-url', combo('KeyF', { meta: true, shift: true })),
     ).toBe('conflict');
-    // composer 与 workdir-doc 同屏挂载, 也必须拒绝同键
     expect(
       store.setOverride('cycle-permission-mode', combo('KeyF', { meta: true, shift: true })),
     ).toBe('conflict');
@@ -102,37 +127,103 @@ describe('AppShortcutStore', () => {
 
   it('rejects menu-backed combos that cannot map to an accelerator on darwin', () => {
     const store = makeStore('darwin');
-    // NumpadAdd 无 accelerator 映射; new-maker 在 mac 只有菜单触发路径 → 拒绝
     expect(store.setOverride('new-maker', combo('NumpadAdd', { meta: true }))).toBe(
       'menu-inexpressible',
     );
-    // 非菜单专属 id 不受限 (renderer 匹配路径可用任意 code)
     expect(store.setOverride('save-file', combo('NumpadAdd', { meta: true }))).toBeNull();
-    // win32 上 new-maker 走 before-input-event, 不受菜单可表达性限制
-    // (IntlYen 无 accelerator 映射且不与任何默认组合撞键)
     const winStore = makeStore('win32');
     expect(winStore.setOverride('new-maker', combo('IntlYen', { ctrl: true }))).toBeNull();
   });
 
   it('guards the system-wide screenshot shortcut', () => {
     const store = makeStore('win32');
-    // 全局键在所有应用里截走按键: 占用 Ctrl+C 会让别的应用无法复制
     expect(store.setOverride('region-screenshot', combo('KeyC', { ctrl: true }))).toBe(
       'global-unusable',
     );
-    // globalShortcut 只认 accelerator: NumpadAdd 表达不了, 绑定后永远不会触发
     expect(
       store.setOverride('region-screenshot', combo('NumpadAdd', { ctrl: true, alt: true })),
     ).toBe('global-unusable');
     expect(store.setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true }))).toBeNull();
-    // Cindy 在前台时全局键同样先截走按键, 浏览器域的应用内快捷键也不能与它同键
     expect(
       store.setOverride('browser-focus-url', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('conflict');
-    // 暂不支持 Linux
     expect(
       makeStore('linux').setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('platform-unavailable');
+  });
+
+  it('lets the new Linux screenshot default yield to an existing binding of the same keys', () => {
+    const defaultCombo = combo('KeyA', { alt: true, shift: true });
+    const wayland = makeStore('linux');
+    expect(wayland.setOverride('browser-focus-url', defaultCombo)).toBeNull();
+
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(x11.getEffectiveCombos('browser-focus-url')).toEqual([defaultCombo]);
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([]);
+    expect(x11.getEffectiveMap().get('region-screenshot')).toEqual([]);
+    expect(
+      findYieldedAppShortcutReason('region-screenshot', x11.getOverrides(), 'linux', [], true),
+    ).toEqual({ kind: 'shortcut', ownerId: 'browser-focus-url' });
+    expect(
+      findYieldedAppShortcutReason('region-screenshot', {}, 'linux', [defaultCombo], true),
+    ).toEqual({ kind: 'voice' });
+    const other = combo('KeyS', { alt: true, shift: true });
+    expect(x11.setOverride('region-screenshot', other)).toBeNull();
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([other]);
+  });
+
+  it('treats a retained X11 screenshot key as occupied while on Wayland', () => {
+    const key = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(x11.setOverride('region-screenshot', key)).toBeNull();
+
+    const wayland = makeStore('linux');
+    expect(wayland.getEffectiveMap().has('region-screenshot')).toBe(false);
+    expect(wayland.setOverride('browser-focus-url', key)).toBe('conflict');
+    expect(
+      findInteractiveAppShortcutConflict('browser-focus-url', key, wayland.getOverrides(), 'linux', [], false),
+    ).toBe('region-screenshot');
+    expect(wayland.setOverride('browser-focus-url', combo('KeyA', { alt: true, shift: true }))).toBeNull();
+
+    const back = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(back.getEffectiveCombos('region-screenshot')).toEqual([key]);
+  });
+
+  it('never lets a stored duplicate fire both actions when returning to X11', () => {
+    const key = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    fs.writeFileSync(
+      filePath(),
+      JSON.stringify({ version: 1, overrides: { 'region-screenshot': key, 'browser-focus-url': key } }),
+    );
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    const holders = [...x11.getEffectiveMap()].filter(([, combos]) =>
+      combos.some((c) => c.code === key.code && c.ctrl && c.alt && c.shift && !c.meta),
+    );
+    expect(holders.map(([id]) => id)).toEqual(['browser-focus-url']);
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([]);
+  });
+
+  it('still reports a conflict when a new binding would take the active screenshot default', () => {
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    const defaultCombo = combo('KeyA', { alt: true, shift: true });
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([defaultCombo]);
+    expect(x11.setOverride('browser-focus-url', defaultCombo)).toBe('conflict');
+  });
+
+  it('enables the Linux screenshot shortcut on X11 and preserves overrides across sessions', () => {
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    const defaultCombo = combo('KeyA', { alt: true, shift: true });
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([defaultCombo]);
+    expect(x11.getEffectiveMap().get('region-screenshot')).toEqual([defaultCombo]);
+    expect(x11.setOverride('browser-focus-url', defaultCombo)).toBe('conflict');
+    expect(x11.setOverride('region-screenshot', null)).toBeNull();
+
+    const wayland = makeStore('linux');
+    expect(wayland.getEffectiveMap().has('region-screenshot')).toBe(false);
+    expect(wayland.setOverride('browser-focus-url', defaultCombo)).toBeNull();
+    const reopened = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(reopened.getOverrides()['region-screenshot']).toBeNull();
+    expect(reopened.getEffectiveCombos('region-screenshot')).toEqual([]);
   });
 
   it('setOverride(null) deletes the binding: effective combos become empty', () => {
@@ -141,7 +232,6 @@ describe('AppShortcutStore', () => {
     expect(store.getEffectiveCombos('find-in-page')).toEqual([]);
     const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf-8'));
     expect(onDisk.overrides['find-in-page']).toBeNull();
-    // 恢复默认后回到 registry 默认
     store.clearOverride('find-in-page');
     expect(store.getEffectiveCombos('find-in-page')[0]!.code).toBe('KeyF');
   });
@@ -256,7 +346,6 @@ describe('AppShortcutStore', () => {
 
     store.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }));
     store.clearOverride('toggle-sidebar');
-    // 幂等操作不触发
     store.clearOverride('toggle-sidebar');
     store.resetAll();
 
@@ -271,5 +360,33 @@ describe('AppShortcutStore', () => {
     expect(winStore.getEffectiveCombos('toggle-sidebar')[0]).toEqual(
       expect.objectContaining({ code: 'KeyB', ctrl: true, meta: false }),
     );
+  });
+
+  it('exports and merges portable shortcuts while keeping local overrides and dropping invalid or conflicting combos', async () => {
+    const onChanged = vi.fn();
+    const source = new AppShortcutStore({ getFilePath: () => path.join(dir, 'source.json'), platform: 'darwin' });
+    const target = new AppShortcutStore({ getFilePath: () => path.join(dir, 'target.json'), platform: 'darwin', onChanged });
+    expect(source.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
+    expect(source.setOverride('open-terminal', combo('KeyU', { meta: true }))).toBeNull();
+    expect(target.setOverride('toggle-sidebar', combo('KeyK', { meta: true, shift: true }))).toBeNull();
+    onChanged.mockClear();
+
+    const exported = source.portableSettings().readCustomized();
+    expect(exported).toEqual({
+      'toggle-sidebar': combo('KeyJ', { meta: true }),
+      'open-terminal': combo('KeyU', { meta: true }),
+    });
+
+    const written = await target.portableSettings().applyPatch(() => ({
+      ...exported,
+      'save-file': combo('KeyK', { meta: true, shift: true }),
+      'unknown-shortcut': combo('KeyP', { meta: true }),
+    }));
+    expect(written).toBe(true);
+    expect(target.getOverrides()).toEqual({
+      'toggle-sidebar': combo('KeyK', { meta: true, shift: true }),
+      'open-terminal': combo('KeyU', { meta: true }),
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 });

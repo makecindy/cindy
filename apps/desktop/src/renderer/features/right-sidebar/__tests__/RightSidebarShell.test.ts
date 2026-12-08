@@ -44,7 +44,6 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   readInstalledGhostsSnapshot: () => installedGhostsMock.list,
 }));
 
-// Real guest preload and host, joined only at the Electron IPC boundary.
 const commentIpc = vi.hoisted(() => ({
   listeners: new Map<string, (event: unknown, payload: unknown) => void>(),
   sendToHost: vi.fn(),
@@ -57,8 +56,6 @@ vi.mock('electron', () => ({
   },
 }));
 
-// eagerSpawnAndReport 会真的 acquire 一个 <webview> 并等 dom-ready(jsdom 里永远
-// 不来 → 8s 兜底),跨 session popup 用例只关心它前后的编排,所以桩掉这一个导出。
 const eagerSpawnAndReport = vi.fn(async (_s: string, _t: string, _u: string) => undefined);
 vi.mock('../lib/rsbBrowserBridge', async () => {
   const actual =
@@ -69,9 +66,13 @@ vi.mock('../lib/rsbBrowserBridge', async () => {
   };
 });
 
+import { openSubagentsTab } from '../lib/openSubagentsTab';
+import { startSubagentTabDiscovery } from '../../cc-agent/subagentTabDiscovery';
 import { RightSidebarShell } from '../RightSidebarShell';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import '../plugins/plugin-task';
 import { BrowserTabBody } from '../plugins/web-browser/BrowserTabBody';
+import { InlineHtmlPreview } from '../plugins/file-browser/InlineHtmlPreview';
 import type { WebBrowserState } from '../plugins/web-browser';
 import type { TabKindBodyProps } from '../types';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
@@ -85,7 +86,7 @@ import {
   type SidebarVisibilityRequest,
   type SidebarVisibilityRequestOptions,
 } from '../lib/sidebarCommands';
-import { _resetStore, closeTab, getBucket, setActiveTab } from '../store';
+import { _resetStore, addTab, closeTab, getBucket, setActiveTab } from '../store';
 import {
   __resetSidebarTabWindowsStateForTest,
   __setSidebarTabWindowsStateForTest,
@@ -326,15 +327,107 @@ describe('RightSidebarShell empty state', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:RightSidebarShell 同时投影全局页签(globalTabs,不跟对话)与任务
-  //   页签;可观察的是全局页签钉在条首并带图钉、切任务后仍在、点它只改本窗口的全局激活位
-  //   而不写任务桶的 setActive、有全局页签在场时任务页签关空不触发自动收起、关闭全局页签
-  //   是全局动作、插件停用后它从投影里消失但数据保留。
-  // - Bug / 规则依据:右侧栏「跟对话 / 不跟对话」两类页签模型(本 PR)。
-  // - 现有覆盖缺口:其余用例只覆盖任务桶。
-  // - 最小失败输入:一个 plugin-view 全局页签 + 一个任务页签,切换任务。
-  // - tier:unit(jsdom,localStorage 全局页签 + 进程内 store)。
+  it.each([
+    ['guest', sharedTaskHostPeer('task', 'host'), true],
+    ['owner', null, true],
+    ['paired device', 'paired-device', true],
+  ] as const)('filters both Review creation surfaces for %s', async (_role, deviceLinkDeviceId, available) => {
+    const name = 'rightSidebar.tabs.kinds.review';
+    registerTabKind({
+      kind: 'review',
+      menu: { kind: 'review', labelKey: name, icon: (() => null) as unknown as LucideIcon, order: 1, enabled: true },
+      TabPillTitle: () => null, TabBody: () => null, defaultState: () => null,
+    });
+    try {
+      render(createElement(RightSidebarShell, {
+        sessionId: 's1', workdir: 'repo', remoteHostId: null, deviceLinkDeviceId, shellVisible: true, isMac: true,
+      }));
+      await screen.findByText('rightSidebar.tabs.empty.title');
+      expect(Boolean(screen.queryByRole('button', { name }))).toBe(available);
+      const add = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
+      vi.spyOn(add.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 20, 24, 24));
+      fireEvent.pointerDown(add, { button: 0, ctrlKey: false });
+      await screen.findByRole('menu');
+      const entry = screen.queryByRole('menuitem', { name });
+      expect(Boolean(entry)).toBe(available);
+      if (entry) {
+        fireEvent.click(entry);
+        await waitFor(() => expect(tabsIpc.upsert).toHaveBeenCalled());
+      } else {
+        expect(tabsIpc.upsert).not.toHaveBeenCalled();
+      }
+    } finally {
+      unregisterTabKind('review');
+    }
+  });
+
+  it.each(['natural', 'selected', 'empty'])('discovers Pi history in a %s sidebar', async (initial) => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = initial === 'empty' ? null : addGlobalPluginTab('alpha');
+    const displayed = vi.fn();
+    render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, isMac: true,
+      subagentsAvailable: true, onActiveTabChange: displayed,
+    }));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? null);
+    if (initial === 'selected') fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
+
+    let running = false;
+    let notify = () => {};
+    const presence = vi.fn();
+    const stop = startSubagentTabDiscovery({
+      sessionId: 's1',
+      listLocal: async () => ({ supported: true, runs: [{
+        id: 'child', parentSessionId: 's1', provider: 'pi', logicalAgentId: 'child',
+        identityAliases: [], providerRunIds: [], status: running ? 'running' : 'completed',
+        startedAt: 1, updatedAt: 2, endedAt: 2,
+        capabilities: { viewActivity: true, viewReturnedResult: true, viewFullTranscript: false,
+          resume: false, steer: false, stop: false, parentContext: 'none' },
+      }] }),
+      listRemote: vi.fn(), subscribeLocalChanges: (changed) => { notify = changed; return () => {}; },
+      onPresenceChange: presence,
+      isRequestOwnerCurrent: () => true,
+      registerTab: () => openSubagentsTab('s1', { focusTab: false, revealSidebar: false, userInitiated: false }),
+    });
+    try {
+      await waitFor(() => expect(presence).toHaveBeenCalledWith(true));
+      expect(getBucket('s1').tabs).toHaveLength(0);
+      expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? null);
+      running = true;
+      await act(async () => notify());
+      await screen.findByText('rightSidebar.tabs.kinds.subagents');
+      const subagentsId = getBucket('s1').tabs[0]?.id;
+      expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? subagentsId);
+      expect(getBucket('s1').activeTabId).toBe(plugin ? null : subagentsId);
+      expect(getActiveGlobalTabId()).toBe(initial === 'selected' ? plugin?.id : null);
+      await act(() => openSubagentsTab('s1', { focusRunId: 'child', focusProvider: 'pi' }));
+      expect(displayed).toHaveBeenLastCalledWith(getBucket('s1').tabs[0]?.id);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the displayed plugin when a Subagent tab is registered silently', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = addGlobalPluginTab('alpha')!;
+    const active = vi.fn();
+    render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: 'repo', isMac: true, remoteHostId: null,
+      shellVisible: true, subagentsAvailable: true, onActiveTabChange: active,
+    }));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    await act(async () => { await addTab('s1', 'subagents', null, { activate: false }); });
+    expect(active).toHaveBeenLastCalledWith(plugin.id);
+    expect(getBucket('s1').activeTabId).toBeNull();
+    fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.subagents'));
+    expect(active).toHaveBeenLastCalledWith(getBucket('s1').tabs[0].id);
+  });
+
   it('pins global plugin-view tabs across tasks without touching the task bucket active marker', async () => {
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: true },
@@ -361,14 +454,12 @@ describe('RightSidebarShell empty state', () => {
     expect(pinned.textContent).toContain('rightSidebar.tabs.kinds.pluginView');
     expect(pinned.querySelector('[data-pinned]')).toBeTruthy();
 
-    // 选中全局页签:只改本窗口的全局激活位,任务桶的 setActive 不落库。
     tabsIpc.setActive.mockClear();
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
 
-    // 切到空任务:全局页签还在、仍是激活页签;任务没有页签但不渲染空态、不触发收起。
     tabsIpc.list.mockResolvedValueOnce({ tabs: [], activeTabId: null });
     rerender(
       createElement(RightSidebarShell, {
@@ -388,7 +479,6 @@ describe('RightSidebarShell empty state', () => {
     expect(screen.queryByText('rightSidebar.tabs.empty.title')).toBeNull();
     expect(onAllTabsClosed).not.toHaveBeenCalled();
 
-    // 插件停用:页签从投影消失(数据保留),没有别的页签了才算关空。
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: false },
     ];
@@ -408,14 +498,6 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(onAllTabsClosed).toHaveBeenCalledOnce());
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:同一任务的右侧组与左侧组两个 Shell;可观察的是页签右键
-  //   「移到左侧」后从右侧条消失、出现在左侧条并被选中(组归属落 localStorage),在左侧
-  //   组点它仍写任务级激活位;「关闭其他」只作用于本组。
-  // - Bug / 规则依据:页签组模型——页签可移到聊天区任一边,两边投影同一任务桶不串。
-  // - 现有覆盖缺口:Shell 此前只有单组。
-  // - 最小失败输入:两个任务页签 + 一次「移到左侧」。
-  // - tier:unit(jsdom,进程内 store + localStorage 组归属)。
   it('moves a task tab between groups; each group projects only its own tabs', async () => {
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
@@ -439,7 +521,6 @@ describe('RightSidebarShell empty state', () => {
     expect(stripOf(right).textContent).toContain('rightSidebar.tabs.kinds.browser');
     expect(stripOf(left).textContent).not.toContain('rightSidebar.tabs.kinds.browser');
 
-    // 右键浏览器页签 →「移到左侧」。
     const webPill = right.getByText('rightSidebar.tabs.kinds.browser').closest('.group')!;
     fireEvent.contextMenu(webPill);
     fireEvent.click(screen.getByTestId('right-sidebar-tab-move-left'));
@@ -448,20 +529,17 @@ describe('RightSidebarShell empty state', () => {
       expect(stripOf(left).textContent).toContain('rightSidebar.tabs.kinds.browser'),
     );
     expect(stripOf(right).textContent).not.toContain('rightSidebar.tabs.kinds.browser');
-    // 搬过去的页签在左侧组被选中并成为任务级激活页签;右侧组回落到自己剩下的页签。
     await waitFor(() => expect(getBucket('s1').activeTabId).toBe('tab-web'));
     expect(stripOf(left).querySelector('.group')?.className).toContain('font-medium');
     expect(
       right.getByText('rightSidebar.tabs.kinds.fileBrowser').closest('.group')?.className,
     ).toContain('font-medium');
 
-    // 在右侧组点文件页签:任务级激活位照常落库。
     tabsIpc.setActive.mockClear();
     fireEvent.click(right.getByText('rightSidebar.tabs.kinds.fileBrowser'));
     await waitFor(() => expect(tabsIpc.setActive).toHaveBeenCalled());
     expect(getBucket('s1').activeTabId).toBe('tab-files');
 
-    // 右侧组「关闭其他」只关本组的页签(本组只剩文件页签,无其它可关)。
     fireEvent.contextMenu(right.getByText('rightSidebar.tabs.kinds.fileBrowser').closest('.group')!);
     const closeOthers = screen
       .getByText('rightSidebar.tabs.contextMenu.closeOthers')
@@ -471,12 +549,59 @@ describe('RightSidebarShell empty state', () => {
     right.unmount();
   });
 
+  it('preserves an interactive file preview across tasks until its guest is evicted', async () => {
+    const report = vi.fn(async () => true);
+    Object.assign(window.electronAPI.rsbBrowserBridge, { reportPreviewOpener: report });
+    registerTabKind({
+      kind: 'file-browser', menu: { kind: 'file-browser', labelKey: 'files', icon: Globe, order: 1, enabled: true },
+      TabPillTitle: () => createElement('span', null, 'files'),
+      TabBody: ({ ctx, active, shellVisible }: TabKindBodyProps) => createElement(InlineHtmlPreview, {
+        sessionId: ctx.sessionId, tabId: ctx.tabId, workdir: ctx.workdir, relPath: 'form.html',
+        active: active === true && shellVisible !== false, deviceId: null,
+      }), defaultState: () => ({}),
+    });
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => sessionId === 'task-a'
+      ? { tabs: [{ id: 'form', kind: 'file-browser', state: {} }], activeTabId: 'form' }
+      : { tabs: [], activeTabId: null });
+    const shell = (sessionId: string) => createElement(RightSidebarShell, { sessionId, workdir: '/docs', remoteHostId: null, isMac: true });
+    const view = render(shell('task-a'));
+    try {
+      await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      const entry = browserWebviewPool.peek('form')!;
+      Object.assign(entry.webview, { getWebContentsId: () => 78 });
+      fireEvent(entry.webview, new Event('did-attach'));
+      expect(report).toHaveBeenCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: true });
+      const slot = entry.wrapper.parentElement;
+      const observer = new MutationObserver(() => {});
+      observer.observe(view.container, { childList: true, subtree: true });
+      view.rerender(shell('task-b'));
+      expect([...observer.takeRecords()].flatMap(record => [...record.removedNodes]).some(node => node.contains(entry.webview))).toBe(false);
+      expect(entry.wrapper.isConnected).toBe(true);
+      expect(report).toHaveBeenLastCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: false });
+      view.rerender(shell('task-a'));
+      expect(report).toHaveBeenLastCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: true });
+      expect(view.container.querySelector('webview')).toBe(entry.webview);
+      expect(entry.wrapper.parentElement).toBe(slot);
+      observer.disconnect();
+      view.rerender(shell('task-b'));
+      act(() => { for (let i = 0; i < 5; i++) browserWebviewPool.acquire('pressure-' + i); });
+      expect(entry.wrapper.isConnected).toBe(false);
+      expect(browserWebviewPool.peek('form')).toBeNull();
+      view.rerender(shell('task-a'));
+      await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      expect(browserWebviewPool.peek('form')?.webview).not.toBe(entry.webview);
+    } finally {
+      view.unmount();
+      browserWebviewPool.releaseAll();
+      unregisterTabKind('file-browser');
+    }
+  });
+
   it.each([
     { otherBrowser: false, release: 'close', away: 'task-b' },
     { otherBrowser: true, release: 'close', away: 'task-b' },
     { otherBrowser: false, release: 'evict', away: 'task-b' },
     { otherBrowser: true, release: 'evict', away: 'task-b' },
-    // New-task page without a project: the shell stays mounted with no foreground session (#6485).
     { otherBrowser: false, release: 'close', away: null },
   ])('keeps a live browser connected across task switches ($otherBrowser, away: $away) until $release', async ({ otherBrowser, release, away }) => {
     Object.assign(window.electronAPI, { onRsbBrowserFocusUrlBar: () => () => undefined });
@@ -488,8 +613,6 @@ describe('RightSidebarShell empty state', () => {
       defaultState: () => ({ url: 'https://example.test/', title: '', favicon: null, isAudible: false }),
     });
     const entry = browserWebviewPool.acquire('browser-a');
-    // jsdom has no Electron guest APIs. Keep the real pool, hook and bodies;
-    // only supply the native boundary used to observe a loaded guest.
     Object.assign(entry.webview, {
       getURL: () => 'https://example.test/',
       getTitle: () => '',
@@ -541,7 +664,6 @@ describe('RightSidebarShell empty state', () => {
       await act(async () => { await Promise.resolve(); });
       observer.disconnect();
       expect(removedAncestors).toHaveLength(0);
-      // A's event writes to A's bucket even while B is the foreground task.
       view.rerender(createElement(RightSidebarShell, { ...props, workdir: '/tmp/task-b', sessionId: away }));
       await act(async () => {
         entry.webview.dispatchEvent(Object.assign(new Event('page-title-updated'), { title: 'A in background' }));
@@ -589,8 +711,6 @@ describe('RightSidebarShell empty state', () => {
         }),
       });
       const entry = browserWebviewPool.acquire('browser-a');
-      // Supply only the Electron boundary; the host, menu portal and focus
-      // handling are real, as in the retained-browser regression above.
       Object.assign(entry.webview, {
         getURL: () => 'https://example.test/',
         getTitle: () => '',
@@ -632,8 +752,6 @@ describe('RightSidebarShell empty state', () => {
 
         fireEvent.keyDown(trigger, { key: 'Enter' });
         const menu = await screen.findByRole('menu');
-        // Change the task without a pointer event that could independently
-        // dismiss the menu, matching keyboard task switching.
         view.rerender(createElement(
           RightSidebarShell,
           transition === 'task switch'
@@ -642,8 +760,6 @@ describe('RightSidebarShell empty state', () => {
         ));
         act(() => nextTaskInput.focus());
         await waitFor(() => expect(menu.isConnected).toBe(false));
-        // Radix defers close autofocus with a zero-delay timer. Drain that
-        // callback before checking that the hidden opener cannot steal focus.
         await act(async () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
         });
@@ -714,8 +830,6 @@ describe('RightSidebarShell empty state', () => {
         await waitFor(() => expect(document.activeElement).toBe(address));
         fireEvent.change(address, { target: { value: 'https://unfinished.test/' } });
         hide(transition);
-        // The real Shell transition must cancel editing by itself. jsdom does
-        // not implement CSS-induced blur; native blur timing needs Chromium.
         expect(view.container.querySelector('input')).toBeNull();
         expect(getBucket('task-a').tabs[0].state).toMatchObject({ url: 'https://example.test/' });
         expect(entry.webview.getAttribute('src')).toBe(originalSrc);
@@ -724,7 +838,6 @@ describe('RightSidebarShell empty state', () => {
         expect(entry.wrapper.parentElement).toBe(slot);
         expect(entry.wrapper.isConnected).toBe(true);
 
-        // Ordinary visible blur and explicit Enter/Ctrl+Enter remain commits.
         for (const [value, key, want] of [
           ['https://clicked.test/', 'blur', 'https://clicked.test/'],
           ['https://entered.test/', 'Enter', 'https://entered.test/'],
@@ -787,11 +900,8 @@ describe('RightSidebarShell empty state', () => {
         )!;
         hide(transition);
         await waitFor(() => expect(blocker.isConnected).toBe(false));
-        // A queued selection from the old interaction must not reopen an
-        // editor in the retained background host.
         act(() => commentIpc.sendToHost(...selectionMessage));
         expect(screen.queryByPlaceholderText('rightSidebar.browser.commentPlaceholder')).toBeNull();
-        // Detached old blocker must have lost its capture handler as well.
         const staleClick = new MouseEvent('click', { bubbles: true, cancelable: true });
         fireEvent(blocker, staleClick);
         expect(staleClick.defaultPrevented).toBe(false);
@@ -807,7 +917,6 @@ describe('RightSidebarShell empty state', () => {
         expect((await screen.findByPlaceholderText('rightSidebar.browser.commentPlaceholder') as HTMLTextAreaElement).value).toBe('Keep my unfinished comment');
       } finally {
         view.unmount();
-        // Real preload teardown also runs after a failed red assertion.
         commentIpc.listeners.get(BROWSER_COMMENT_EXIT_MODE_CHANNEL)?.({}, { requestId: 'test-cleanup' });
         commentIpc.sendToHost.mockReset();
         shadowSpy.mockRestore(); target.remove();
@@ -899,9 +1008,30 @@ describe('RightSidebarShell empty state', () => {
     view.unmount();
   });
 
-  // #6861:冷启动归属未知不能收起插件任务页或改写恢复的选择;正文只在确认本机后加载。
-  // 真实 Shell → 可用性投影 → plugin-task → GhostWebviewBody;旧覆盖只测已解析的清单。
-  // 最小输入:持久化任务页 + undefined→null/远端;另带普通页检测选中位丢失。tier:unit。
+  it('mounts approved resource task UI only for a confirmed local task', async () => {
+    const ui = await import('@/cindy-brain/PluginUiView');
+    const resource = vi.spyOn(ui, 'PluginUiView').mockImplementation(() => createElement('div', { 'data-testid': 'resource-task-body' }));
+    try {
+
+      const ghost = { enabled: true, dir: '/fixture/planner', uiCapabilityApproved: true,
+        approval: { state: 'approved', revision: 'one' }, manifest: { id: 'planner', name: 'Planner', mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }] },
+        } } };
+
+      installedGhostsMock.list = [ghost];
+      tabsIpc.list.mockResolvedValueOnce({ tabs: [{ id: 'resource', kind: 'plugin-task', state: { instanceId: 'planner', resourceViewId: 'board' } }], activeTabId: 'resource' });
+      const props = { sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null as string | null, isMac: true };
+      const view = render(createElement(RightSidebarShell, props));
+      await waitFor(() => expect(screen.getByTestId('resource-task-body')).toBeTruthy());
+      expect(document.querySelector('webview')).toBeNull();
+      Object.assign(ghost.manifest, { taskView: { html: 'task.html', remote: true } });
+      view.rerender(createElement(RightSidebarShell, { ...props, deviceLinkDeviceId: 'other-device' }));
+      await waitFor(() => expect(screen.queryByTestId('resource-task-body')).toBeNull());
+      expect(document.querySelector('webview')).toBeNull();
+    } finally { resource.mockRestore(); }
+  });
+
   it.each([
     { device: null, mixed: false }, { device: 'other-device', mixed: false },
     { device: null, mixed: true }, { device: 'other-device', mixed: true },
@@ -960,11 +1090,7 @@ describe('RightSidebarShell empty state', () => {
 
     await waitFor(() => expect(tabsIpc.list).toHaveBeenCalledWith({ sessionId: 's1' }));
     expect(onAllTabsClosed).not.toHaveBeenCalled();
-    // Unknown eligibility keeps the persisted projection rather than folding to
-    // "unavailable" — otherwise the reconciliation below persists a different
-    // active tab and the restored selection is lost before Pi resolves.
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.kinds.subagents')).toBeTruthy());
-    // Nothing may be written back while the projection is provisional.
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
 
     view.rerender(
@@ -982,16 +1108,11 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.kinds.subagents')).toBeTruthy());
     expect(onAllTabsClosed).not.toHaveBeenCalled();
     expect(tabsIpc.close).not.toHaveBeenCalled();
-    // The restored active marker survived the unknown window untouched.
     expect(getBucket('s1').activeTabId).toBe('tab-subagents');
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
   });
 
   it('keeps the restored active Subagents tab when eligibility resolves after a mixed-tab cold load', async () => {
-    // Cold load: the persisted active tab is Subagents and a second, always
-    // eligible tab exists. Folding unknown eligibility into "unavailable" made
-    // the projection pick the file tab and persist it as active, so the user's
-    // restored selection was gone by the time Pi eligibility arrived.
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
         { id: 'tab-files', kind: 'file-browser', state: null },
@@ -1338,7 +1459,6 @@ describe('RightSidebarShell empty state', () => {
     expect(topbar.className).toContain('flex-none');
     const strip = screen.getByTestId('right-sidebar-tab-strip');
     expect(strip.className).toContain('flex-1');
-    // 合并顶栏走 chip 变体:strip 垂直居中,与「+」/ 浮层按钮同一水平中线。
     expect(strip.className).toContain('items-center');
     expect(screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' })).toBeTruthy();
   });
@@ -1445,8 +1565,6 @@ describe('RightSidebarShell empty state', () => {
   });
 
   it('keeps mac panel actions in the panel topbar without reserving a hidden show trigger', async () => {
-    // 展开态没有固定唤起入口；detach / maximize / 收起始终属于面板自身。
-    // 「在独立窗口中打开」作用于当前页签:有激活页签时才渲染,回调带该页签 id。
     const onDetachTab = vi.fn();
     const onMaximize = vi.fn();
     const onCloseSidebar = vi.fn();
@@ -1483,10 +1601,8 @@ describe('RightSidebarShell empty state', () => {
     expect(onCloseSidebar).toHaveBeenCalledOnce();
     expect(screen.queryByTestId('right-sidebar-fixed-trigger-spacer')).toBeNull();
     unmount();
-    // 后两次渲染回到空会话(store 是模块级单例,先清掉上面水合进来的页签)。
     _resetStore();
 
-    // maximize 后面板占据最右边缘，仍保留自属控件，但不为隐藏的唤起入口留空。
     const { unmount: unmountMax } = render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1504,13 +1620,11 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
     expect(screen.getByTestId('right-sidebar-topbar-actions')).toBeTruthy();
     expect(screen.queryByTestId('right-sidebar-fixed-trigger-spacer')).toBeNull();
-    // 没有页签就没有可弹出的目标:按钮不渲染。
     expect(
       screen.queryByRole('button', { name: 'rightSidebar.tabs.controls.detachAria' }),
     ).toBeNull();
     unmountMax();
 
-    // 贴右时同样保留面板自属控件，不显示无效唤起入口，也不留空。
     render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1551,7 +1665,6 @@ describe('RightSidebarShell empty state', () => {
     expect(tabbar.className).toContain('h-[36px]');
     expect(tabbar.className).toContain('shrink-0');
     expect(tabbar.className).toContain('flex-none');
-    // Win TabBar 维持 flush 变体(贴底 tab),strip 底对齐,零视觉改动。
     expect(screen.getByTestId('right-sidebar-tab-strip').className).toContain('items-end');
     const collapseButton = screen.getByRole('button', {
       name: 'rightSidebar.tabs.controls.closeAria',
@@ -1589,8 +1702,6 @@ describe('RightSidebarShell empty state', () => {
   });
 
   it('keeps the legacy TabBar without window controls for the detached mac window (no unifiedTopbar)', async () => {
-    // SidebarWindowLayout 不传 unifiedTopbar:子窗口有自己的 50px chrome,
-    // Shell 必须维持旧 36px TabBar,不能再叠一条合并顶栏(本期子窗口零改动)。
     render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1604,7 +1715,6 @@ describe('RightSidebarShell empty state', () => {
     expect(screen.queryByTestId('right-sidebar-unified-topbar')).toBeNull();
     const tabbar = screen.getByTestId('right-sidebar-tab-bar');
     expect(tabbar.className).toContain('h-[36px]');
-    // isMac=true → showWindowControls=false,右端不渲染窗口控件块。
     expect(screen.queryByLabelText('rightSidebar.tabs.controls.closeAria')).toBeNull();
   });
 
@@ -1631,12 +1741,10 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() =>
       expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy(),
     );
-    // 关掉第一个 → 还剩 1 个,不触发(prev>0 但 now≠0)。
     await act(async () => {
       await closeTab('s1', 'tab-a');
     });
     expect(onAllTabsClosed).not.toHaveBeenCalled();
-    // 关掉最后一个 → tab 数 1→0,触发一次。
     await act(async () => {
       await closeTab('s1', 'tab-b');
     });
@@ -1657,7 +1765,6 @@ describe('RightSidebarShell empty state', () => {
       }),
     );
 
-    // hydrated 后一直是 0(从未 >0),首帧 prev===null 不触发。
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onAllTabsClosed).not.toHaveBeenCalled();
@@ -1685,8 +1792,6 @@ describe('RightSidebarShell empty state', () => {
       expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy(),
     );
 
-    // 切到本就空的 s2:sessionId effect 把计数重置为 null,不应把"换到空 session"
-    // 误判成"关掉最后一个 tab"。
     rerender(
       createElement(RightSidebarShell, {
         sessionId: 's2',
@@ -1702,18 +1807,6 @@ describe('RightSidebarShell empty state', () => {
     expect(onAllTabsClosed).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:RightSidebarShell 渲染同一会话桶;页签弹出到独立窗口
-  //   (sidebarTabWindowState 镜像)后主窗侧栏不再显示它的 pill 与 body,激活位落到
-  //   仍在侧栏的页签并落库;窗口关闭(镜像清空)后 pill 回来。弹出窗口自身
-  //   (hostedTabIds)只挂被指派的页签、不画空态、不写任务级激活位。
-  // - Bug / 规则依据:侧栏「弹出」从整栏改为单页签(本 PR);webview / 终端不能双实例,
-  //   两个 renderer 投影同一页签就是双实例。
-  // - 现有覆盖缺口:相邻用例只覆盖可用性过滤(subagents / retired),没有跨窗口归属。
-  // - 最小失败输入:两页签会话 + 镜像标记 active 页签已弹出。
-  // - tier:unit(jsdom,进程内 store 与镜像,无 IPC)。
-  // #6861 同族回归:弹出请求不得清空主窗全局选择;归还后同一请求才露出任务页。
-  // 真实 Shell + 页签镜像交错弹出/归还,补齐独立窗口选中用例缺少的主窗半边;unit。
   it('reveals a task tab only while the attached shell hosts it', async () => {
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: true },
@@ -1744,7 +1837,6 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBeNull();
   });
 
-  // 独立窗口多页签时，main 转来的 reveal 必须改变窗口内部激活位，不写主窗的任务桶。
   it('selects only hosted tabs when a popped-out window receives a reveal request', async () => {
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
@@ -1796,7 +1888,6 @@ describe('RightSidebarShell empty state', () => {
       await waitFor(() => expect(screen.getByText('terminal-pill')).toBeTruthy());
       expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy();
 
-      // 终端页签弹出:侧栏不再显示它,激活位移到文件页签并落库。
       act(() => {
         __setSidebarTabWindowsStateForTest({
           'tab-term': { windowId: 'w1', sessionId: 's1', open: true },
@@ -1810,14 +1901,12 @@ describe('RightSidebarShell empty state', () => {
       );
       expect(getBucket('s1').tabs).toHaveLength(2);
 
-      // 窗口关闭(镜像清空):页签回到侧栏。
       act(() => {
         __setSidebarTabWindowsStateForTest({});
       });
       await waitFor(() => expect(screen.getByText('terminal-pill')).toBeTruthy());
       unmount();
 
-      // 弹出窗口自身:只挂被指派的页签(页签条照常,供多页签切换),没有空态,不改任务级激活位。
       tabsIpc.setActive.mockClear();
       _resetStore();
       render(
@@ -1916,13 +2005,10 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
     await emitCrossSessionPopup();
 
     await waitFor(() => expect(getBucket('s2').tabs).toHaveLength(1));
-    // 当前会话 s1 不该被塞进这个 tab。
     expect(getBucket('s1').tabs).toHaveLength(0);
     await waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0].visibility).toBe('open');
     expect(requests[0].opts.sessionId).toBe('s2');
-    // popup 是 guest 页面脚本催生的,不是用户手势:detached 形态下不得 show+focus
-    // 抢走用户前台(与 agent tab-op open 路径一致)。
     expect(requests[0].opts.userInitiated).toBe(false);
   });
 
@@ -1965,8 +2051,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
   });
 
   it('Shell 卸载(route 切换)后 popup 仍被常驻 router 路由,不丢事件', async () => {
-    // popup 订阅在窗口级常驻模块,不随 Shell 生命周期:用户离开聊天视图 / main
-    // 端归属等待期间 route 切换,归属明确的 popup 照常落 opener session。
     const view = render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1978,7 +2062,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
     );
     await waitFor(() => expect(rsbBrowserPopupListeners).toHaveLength(1));
     view.unmount();
-    // 卸载后 listener 仍在(常驻订阅不解绑)。
     expect(rsbBrowserPopupListeners).toHaveLength(1);
 
     await act(async () => {
@@ -2012,7 +2095,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
       rsbBrowserPopupListeners[0]({
         url: 'https://plain.example.com/page',
         disposition: 'foreground-tab',
-        // 无 openerSessionId:回落 fallback(最后看过的 s1)。
       });
       await Promise.resolve();
     });
@@ -2021,10 +2103,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
   });
 
   it('当前 session 的 popup 也离屏物化并请求展开(折叠侧栏下 OAuth 不再卡死)', async () => {
-    // #700 之后隐藏 tab 不再首次物化:当前 session 侧栏折叠时 Shell 挂着但
-    // shellVisible=false,popup tab 若只靠 TabBody 出生 webview,授权页永远不
-    // 开始加载。popup 路径必须无条件 eagerSpawn,并对当前 session 发展开请求
-    // (折叠时展开;已展开 no-op)。
     renderShell();
     await waitFor(() => expect(rsbBrowserPopupListeners).toHaveLength(1));
     await act(async () => {
@@ -2032,7 +2110,7 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
         url: 'https://accounts.example.com/oauth',
         disposition: 'foreground-tab',
         openerTabId: 'tab-opener',
-        openerSessionId: 's1', // 归属就是当前 session
+        openerSessionId: 's1',
       });
       await Promise.resolve();
     });
@@ -2051,9 +2129,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
   });
 
   it('物化期间 tab 已被关掉时,不再请求展开(否则把"收起"翻回"展开")', async () => {
-    // OAuth callback 页可能在 dom-ready 前就 window.close():guest 自关路径会关掉
-    // 最后一个 tab 并请求收起侧栏,此处若无条件再请求 open,用户切回该 session
-    // 只会看到一个空侧栏。
     eagerSpawnAndReport.mockImplementation(async (sessionId: string, tabId: string) => {
       await closeTab(sessionId, tabId);
     });
@@ -2192,7 +2267,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   const mounted = (key: string) => lifecycle.mounted.get(key) ?? 0;
   const unmounted = (key: string) => lifecycle.unmounted.get(key) ?? 0;
-  /** 全局页签按插件实例 id 计数,任务页签按 tabId 计数。 */
   const bodyKey = (props: TabKindBodyProps) =>
     (props.state as { instanceId?: string } | null)?.instanceId ?? props.ctx.tabId;
 
@@ -2217,7 +2291,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       subagentsAvailable: false,
     });
 
-  /** 每个任务一份页签;`hold` 里的任务让 list 一直挂起,用来构造「桶还没水合」。 */
   function stubTaskTabs(
     tabsBySession: Record<string, Array<{ id: string; kind: string }>>,
     hold: Record<string, Promise<void>> = {},
@@ -2268,7 +2341,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
   });
 
   afterEach(() => {
-    // 先卸载 Shell:下面的重置会让它重渲染并重跑 effect,而 electronAPI 随后就被删掉。
     cleanup();
     unregisterTabKind('plugin-view');
     unregisterTabKind('terminal');
@@ -2285,7 +2357,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  /** alpha 激活、beta 非激活,两者都已挂载;任务 task-a 有一个终端页签。 */
   async function mountTwoGlobalsOnTaskA(tabsBySession: Parameters<typeof stubTaskTabs>[0], hold?: Parameters<typeof stubTaskTabs>[1]) {
     addGlobalPluginTab('alpha');
     addGlobalPluginTab('beta');
@@ -2293,22 +2364,12 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     const view = render(renderShell('task-a'));
     await waitFor(() => expect(getBucket('task-a').hydrated).toBe(true));
     fireEvent.click(screen.getByText('pill-alpha'));
-    // 非激活的 beta 靠空闲补挂上来;补挂完成后两个全局页签各挂载一次。
     await waitFor(() => expect(mounted('beta')).toBe(1));
     expect(mounted('alpha')).toBe(1);
     return view;
   }
 
 
-  // 测试价值
-  // - 生产入口与可观察结果:RightSidebarShell 的页签 body 挂载点;可观察的是计数 TabBody
-  //   的挂载 / 卸载次数——已挂载的全局页签(激活与非激活各一)在任务 a→b→a 切换中卸载次数为 0,
-  //   任务页签仍跟任务走(旧任务的页签卸载)。
-  // - Bug / 规则依据:makecindy/cindy#8080;手册 plugin-panels.md §5「全局页签切任务留在原位」。
-  //   实际 deferredMountState 切任务时只留激活页签,其余先卸载再空闲补挂,插件丢全部页面状态。
-  // - 现有覆盖缺口:既有用例只断言全局页签条目还在,不断言 body 存活。
-  // - 最小失败输入:两个 plugin-view 全局页签(一激活一非激活)+ 一个终端任务页签,sessionId 切换。
-  // - tier:unit(jsdom,进程内 store + localStorage 全局页签)。
   it('keeps mounted global tabs alive across task a → b → a, while task tabs follow the task', async () => {
     const { rerender } = await mountTwoGlobalsOnTaskA({
       'task-a': [{ id: 'term-a', kind: 'terminal' }],
@@ -2329,14 +2390,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:同上;可观察的是目标任务的桶还没水合(list 挂起)的这段时间里,
-  //   已挂载全局页签的卸载次数与任务页签是否在场,以及水合后任务页签出现。
-  // - Bug / 规则依据:makecindy/cindy#8080——contentReady=false 时 bodyHosts 收到空列表,
-  //   连激活的全局页签也卸载。
-  // - 现有覆盖缺口:没有用例卡在「切到未水合任务」这一帧。
-  // - 最小失败输入:task-b 的 list 挂起,从 task-a 切过去。
-  // - tier:unit。
   it('does not unmount global tabs while the target task bucket is still hydrating', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -2356,7 +2409,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     expect([unmounted('alpha'), unmounted('beta')]).toEqual([0, 0]);
     expect(screen.getByTestId('body-alpha')).toBeTruthy();
     expect(screen.getByTestId('body-beta')).toBeTruthy();
-    // 旧任务的页签随任务卸载;新任务的页签等水合后才出现。
     expect(screen.queryByTestId('body-term-a')).toBeNull();
     expect(screen.queryByTestId('body-term-b')).toBeNull();
 
@@ -2366,13 +2418,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:同上;可观察的是 sessionId 变成 null(离开聊天路由的形态)时
-  //   已挂载全局页签的卸载次数,以及回到任务后它们仍是原来的实例。
-  // - Bug / 规则依据:makecindy/cindy#8080 / #8081——离开聊天路由时 sessionId=null 走同一段重置。
-  // - 现有覆盖缺口:没有用例覆盖 sessionId=null 下 body 存活。
-  // - 最小失败输入:task-a → null → task-a。
-  // - tier:unit。
   it('keeps mounted global tabs alive when the session id becomes null', async () => {
     const { rerender } = await mountTwoGlobalsOnTaskA({
       'task-a': [{ id: 'term-a', kind: 'terminal' }],
@@ -2389,17 +2434,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
     expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:真实 Shell + 真实 useRetainedBrowserTabHosts;可观察的是全局页签
-  //   body 的 wrapper DOM 节点有没有被 insertBefore / appendChild 重新插入(已有父节点的节点
-  //   再被插入 = 移动)。
-  // - Bug / 规则依据:useRetainedBrowserTabHosts 注释——React 移动 webview 的祖先节点也会断开
-  //   guest,等于重载;该钩子把 web-browser 页签排在 hosts 最前,全局页签被挤到后面。
-  //   卸载计数测不出这件事(组件没卸载,只是 DOM 被搬动)。
-  // - 现有覆盖缺口:retained browser 的用例只看浏览器自己的 slot,不看全局页签的 DOM 稳定性。
-  // - 最小失败输入:任务含 web-browser 页签 + 两个全局页签,切到另一个含 web-browser 页签的任务,
-  //   且旧任务的浏览器 guest 仍在 pool 里被保留。
-  // - tier:unit(jsdom,spy Node.prototype 的插入方法)。
   it('does not move global tab wrappers when browser tabs are retained or switch with the task', async () => {
     registerTabKind({
       kind: 'web-browser',
@@ -2431,7 +2465,6 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
         'task-b': [{ id: 'web-b', kind: 'web-browser' }],
       });
       await waitFor(() => expect(mounted('web-a')).toBe(1));
-      // task-a 的浏览器 guest 在 pool 里,切走后 hook 会保留它的后台 body。
       browserWebviewPool.acquire('web-a');
 
       rerender(renderShell('task-b'));

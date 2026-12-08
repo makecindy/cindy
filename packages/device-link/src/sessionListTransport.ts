@@ -5,7 +5,6 @@ const format = "session-tag-catalog-v1";
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Per-request opt-in also works before link establishment. Old hosts ignore it. */
 export function requestSessionTagCatalog(
   payload: InvokePayload,
 ): InvokePayload {
@@ -19,7 +18,6 @@ export function requestSessionTagCatalog(
   return { ...payload, args };
 }
 
-/** Pack only the authorized result; never send unused directory entries. */
 export function encodeSessionTagCatalog(
   name: string | undefined,
   args: unknown[] | undefined,
@@ -32,28 +30,23 @@ export function encodeSessionTagCatalog(
     !Array.isArray(value)
   )
     return value;
-  const tags: unknown[] = [];
-  const byValue = new Map<string, number>();
+  const byValue = new Map<string, unknown>();
+  for (const row of value) {
+    if (!record(row) || !Array.isArray(row.tags)) continue;
+    for (const tag of row.tags) byValue.set(JSON.stringify(tag), tag);
+  }
+  const keys = [...byValue.keys()].sort();
+  const indexOf = new Map(keys.map((key, index) => [key, index]));
+  const tags = keys.map((key) => byValue.get(key));
   const sessions = value.map((row) => {
     if (!record(row) || !Array.isArray(row.tags)) return row;
-    // Index references preserve even differing snapshots of the same ID exactly.
-    const tagIds = row.tags.map((tag) => {
-      const key = JSON.stringify(tag);
-      let index = byValue.get(key);
-      if (index === undefined) {
-        index = tags.length;
-        byValue.set(key, index);
-        tags.push(tag);
-      }
-      return index;
-    });
+    const tagIds = row.tags.map((tag) => indexOf.get(JSON.stringify(tag))!);
     const { tags: _tags, ...rest } = row;
     return { ...rest, tagIds };
   });
   return { format, sessions, tags };
 }
 
-/** Decode before consumers and before cached results are re-authorized. */
 export function decodeSessionTagCatalog(
   name: string | undefined,
   value: unknown,
@@ -91,7 +84,6 @@ export function decodeSessionTagCatalog(
   });
 }
 
-// These payloads contain host-owned settings. Never walk messages, tool results or content.
 const speedChannels = /^(?:local-db:(?:sessions|bots):|maker:(?:list-active$|get-new-maker-defaults$|new-maker-draft:changed$|model-favorites:|schedule:|session-model-pref:|session-sync$))/;
 const speedContainers = new Set([
   'sessions', 'session', 'items', 'value', 'patch', 'state', 'runtime',
@@ -100,7 +92,6 @@ const speedContainers = new Set([
   'capabilities', 'claudeCode', 'codex', 'pi',
 ]);
 
-/** Additive wire projection: old clients keep a boolean, new clients restore the exact tier. */
 export function encodeModelSpeedPayload(channel: string | undefined, value: unknown): unknown {
   return channel && speedChannels.test(channel) ? mapModelSpeed(value, false) : value;
 }

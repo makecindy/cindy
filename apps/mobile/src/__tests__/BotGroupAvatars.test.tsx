@@ -1,17 +1,16 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, Fragment } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
-  // React Native bundles preset PNG requires; replace only that native asset boundary.
   vi.stubGlobal('require', (path: string) => { if (path.endsWith('.png')) return 1; throw new Error('Unexpected native asset'); });
-  return { remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, failImage: null as null | (() => void),
+  return { remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, saved: vi.fn(), failImage: null as null | (() => void),
     auth: { user: { id: 'owner' }, accountGeneration: 1, apiFetch: vi.fn() } };
 });
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   return { View: ({ children, style }: any) => createElement('div', { style: Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) }, children),
-    Image: ({ source, onError }: any) => { h.failImage = onError; return createElement('img', { src: source.uri, 'data-asset': typeof source === 'string' ? source : undefined }); },
+    Image: ({ source, onError }: any) => { h.failImage = onError; return createElement('img', { src: source.uri, onError, 'data-asset': typeof source === 'string' ? source : undefined }); },
     StyleSheet: { create: (value: any) => value } };
 });
 vi.mock('@/components/AppText', async () => {
@@ -34,22 +33,20 @@ vi.mock('@/device-link/remoteResourceCache', () => ({ cachedBotItem: () => null,
   remoteResourceCacheRevision: () => 0, subscribeRemoteResourceCache: () => () => {}, isRemoteResourceUnread: () => false }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async (owner: string) => ({
   lookupAvatar: async (id: string) => { const uri = h.avatars.get(owner + id); return uri ? { uri } : null; },
-  storeAvatar: async (id: string, _uri: string, _mime: string, active: () => boolean) => { if (!h.store || !active()) return false; h.avatars.set(owner + id, 'file:///cached-avatar.png'); return true; },
+  storeAvatar: async (id: string, _uri: string, _mime: string, active: () => boolean) => { if (!h.store || !active()) return false; h.avatars.set(owner + id, 'file:///cached-avatar.png'); h.saved(); return true; },
 }) }));
 import { chatGroupView, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 import { BotGroupAvatar, BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
 import { ChatInviteAvatar } from '@/chat/ChatInviteAvatar';
+import { clearRemoteCompanionAvatarMemoryCache } from '@/components/RemoteCompanionAvatar';
 import { BotGroupListRow } from '@/session/BotGroupList';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
-beforeEach(() => { h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
+beforeEach(() => { clearRemoteCompanionAvatarMemoryCache(); h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
 
-// Product rule §5/§8.2: previous coverage only exercised single-member image sources.
-// Render the real shared row/header mark: two members expose reversed occlusion;
-// three expose truncation, four/five expose cluster geometry, six expose the cap (unit).
 it.each(['row', 'header'] as const)('keeps the first members in front inside the %s mark as membership changes', async (variant) => {
   const host = document.createElement('div'); root = createRoot(host);
   const members = Array.from({ length: 6 }, (_, index) => ({ botId: String(index), name: `Member ${index}`, avatarUrl: `https://avatars.example.invalid/${index}.png` }));
@@ -61,7 +58,6 @@ it.each(['row', 'header'] as const)('keeps the first members in front inside the
     const frame = host.firstElementChild as HTMLElement;
     const box = parseFloat(frame.style.width);
     const layers = images.map((img) => img.parentElement!);
-    // Paint order only implies foreground when layers are siblings with no overriding z-index.
     expect(layers.every((layer) => layer.parentElement === frame && layer.style.position === 'absolute' && !layer.style.zIndex)).toBe(true);
     if (count === 2) continue;
     const centers = layers.map((layer) => {
@@ -75,7 +71,7 @@ it.each(['row', 'header'] as const)('keeps the first members in front inside the
       const next = centers[(index + 1) % centers.length];
       expect(Math.hypot(point.x, point.y)).toBeCloseTo(Math.hypot(centers[0].x, centers[0].y));
       const distance = Math.hypot(next.x - point.x, next.y - point.y);
-      expect(distance).toBeLessThan(point.size); // neighboring circles actually overlap
+      expect(distance).toBeLessThan(point.size);
       return distance;
     });
     distances.forEach((distance) => expect(distance).toBeCloseTo(distances[0]));
@@ -103,9 +99,6 @@ it('renders a server member public avatar without computer resolution and recove
   expect(host.querySelector('img')?.getAttribute('src')).toBe(snapshot.members[0].avatar);
 });
 
-// Regression: direct Chat Server rendering was covered, but the computer's
-// group block lost avatarUrl during parsing (PR #6807). Exercise that boundary
-// through the real identity hook and image component, including reset (unit).
 it('renders the computer group avatar and its reset to the account avatar', async () => {
   let avatarUrl: string | null = 'https://avatars.example.invalid/group.png';
   const Probe = () => {
@@ -136,6 +129,23 @@ it('keeps computer local media avatars on the existing resolver', async () => {
   expect(host.querySelector('img')?.getAttribute('src')).toBe('https://media.example.invalid/thumbnail.png');
 });
 
+it('can display the same avatar again after a decode failure and reconnect', async () => {
+  const url = 'https://media.example.invalid/reconnected.png';
+  h.remoteMedia.mockResolvedValue({ url, previewable: true, mimeType: 'image/png' });
+  const host = document.createElement('div'); root = createRoot(host);
+  const render = (online: boolean) => act(async () => root!.render(createElement(BotGroupAvatar, {
+    deviceId: 'mac', identity: { botId: 'bot', name: 'Teammate', avatar: { kind: 'media', value: 'cindy-media://avatar/reconnect.png', fallbackText: 'T' } }, size: 28, online,
+  })));
+  await render(true);
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(url);
+  await act(async () => h.failImage?.());
+  expect(host.querySelector('img')).toBeNull();
+  await render(false);
+  await render(true);
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(url);
+  expect(h.remoteMedia).toHaveBeenCalledTimes(2);
+});
+
 it.each(['https://avatars.example.invalid/bot.png', 'cindy://avatar/preset/cindy', '🦊'])('preserves %s in the actual direct group roster avatar', async (avatar) => {
   const snapshot: ChatSnapshot = { room: { id: 'group', name: 'Discussion', kind: 'group', archived: false, revision: 1,
     created_at: '', updated_at: '', response_mode: 'all', speaking_mode: 'auto' }, cursor: '1', messages: [], members: [
@@ -147,15 +157,12 @@ it.each(['https://avatars.example.invalid/bot.png', 'cindy://avatar/preset/cindy
     row: chatRoomRow(snapshot.room, snapshot, 'owner'), online: true, onPress: () => {},
   })));
   if (avatar.startsWith('https:')) expect(host.querySelector('img')?.getAttribute('src')).toBe(avatar);
-  // The Vitest native-asset transform exposes the bundled file path instead of Metro's numeric asset ID.
   else if (avatar.startsWith('cindy:')) expect(host.querySelector('img')?.getAttribute('data-asset')).toMatch(/[\\/]bot-presets[\\/]cindy\.png$/);
   else { expect(host.querySelector('img')).toBeNull(); expect(host.textContent).toBe(avatar); }
   expect(h.remoteMedia).not.toHaveBeenCalled(); expect(h.invoke).not.toHaveBeenCalled();
   expect(host.querySelectorAll('img').length).toBe(avatar === '🦊' ? 0 : 1);
 });
 
-// Cold/offline remount uses the same production avatar component as companion and
-// group rows. Existing tests only covered live resolver rendering (unit).
 it.each(['media', 'public'] as const)('restores a %s avatar before checking presence and isolates accounts', async (kind) => {
   h.store = true;
   h.remoteMedia.mockResolvedValue({ url: 'data:image/png;base64,fixture', previewable: true, mimeType: 'image/png' });
@@ -173,8 +180,43 @@ it.each(['media', 'public'] as const)('restores a %s avatar before checking pres
   expect(host.querySelector('img')?.getAttribute('src')).not.toBe('file:///cached-avatar.png');
 });
 
-// V9 unit regression: roster avatars had no 88pt preview contour or missing-image slot coverage.
-// Render the production invitation identity; no fixture members enter App code.
+it.each(['computer', 'public'] as const)('shares %s avatar recovery after disk eviction and stops after a second failure', async (source) => {
+  h.store = true;
+  h.remoteMedia.mockResolvedValue({ url: 'data:image/png;base64,fixture', previewable: true, mimeType: 'image/png' });
+  const host = document.createElement('div');
+  root = createRoot(host);
+  const avatarUrl = 'https://avatars.example.invalid/evicted.png';
+  const identity = { botId: 'bot', name: 'Teammate', ...(source === 'public' ? { avatarUrl }
+    : { avatar: { kind: 'media' as const, value: 'cindy-media://blobs/evicted.png', fallbackText: 'T' } }) };
+  const companion = () => createElement(BotGroupAvatar, { deviceId: 'mac', identity, size: 28, online: true });
+  const render = () => root!.render(createElement(Fragment, null, companion(),
+    source === 'public' ? createElement(ChatInviteAvatar, { avatar: avatarUrl }) : companion()));
+  const images = () => Array.from(host.querySelectorAll('img'), (image) => image.getAttribute('src'));
+  const fail = () => host.querySelectorAll('img').forEach((image) => image.dispatchEvent(new Event('error')));
+  const cachedUri = 'file:///cached-avatar.png';
+
+  await act(async () => render());
+  expect(images()).toEqual([cachedUri, cachedUri]);
+  await act(async () => root!.render(null));
+  h.avatars.clear();
+  h.saved.mockClear();
+  h.remoteMedia.mockClear();
+  await act(async () => render());
+  expect(images()).toEqual([cachedUri, cachedUri]);
+  expect(h.remoteMedia).not.toHaveBeenCalled();
+
+  await act(async () => fail());
+  expect(images()).toEqual([cachedUri, cachedUri]);
+  expect(h.avatars.size).toBe(1);
+  expect(h.saved).toHaveBeenCalledTimes(1);
+  expect(h.remoteMedia).toHaveBeenCalledTimes(source === 'computer' ? 1 : 0);
+
+  await act(async () => fail());
+  expect(images()).toEqual([]);
+  expect(h.saved).toHaveBeenCalledTimes(1);
+  expect(h.remoteMedia).toHaveBeenCalledTimes(source === 'computer' ? 1 : 0);
+});
+
 it('centers all 1–5 preview contours without changing their membership or first-member foreground', async () => {
   const host = document.createElement('div'); root = createRoot(host);
   const members = Array.from({ length: 6 }, (_, i) => ({ avatar: `https://avatars.example.invalid/${i}.png`, initial: String(i) }));

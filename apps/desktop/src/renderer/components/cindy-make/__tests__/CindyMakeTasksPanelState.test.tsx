@@ -6,6 +6,10 @@ import { useCindyMakeState } from '@/lib/cindyMakeState';
 import type { CindyMakeGlobalState, MakeDoctorReport } from '../../../../shared/cindyMakeDoctor';
 import { CindyMakeTasksPanel } from '../CindyMakeTasksPanel';
 
+vi.mock('@cindy/maker-shared/cindy-make-feature', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cindy/maker-shared/cindy-make-feature')>()),
+  CINDY_MAKE_ENABLED: true,
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -30,7 +34,6 @@ function report(index: number): MakeDoctorReport {
   };
 }
 
-/** Use the same shared snapshot and conditional panel as Settings. */
 function TaskList() {
   const state = useCindyMakeState();
   const reports = Object.values(state.tasks ?? {});
@@ -81,7 +84,6 @@ describe('Cindy Make task list completion', () => {
       );
       expect(screen.getAllByText('settings.cindyMake.tasks.status.cleaning')).toHaveLength(2);
 
-      // Main has completed, but its final push is absent and the next read is still pending.
       await act(async () => complete());
       await waitFor(() => expect(screen.queryByRole('button', { name: /Build 2/ })).toBeNull());
       expect(

@@ -15,6 +15,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { Spinner } from '@/components/ui/spinner';
 import { CindyMakeTaskCard } from '@/components/cindy-make/CindyMakeTaskCard';
 import { CindyMakeDependencyProgress } from '@/components/cindy-make/CindyMakeDependencyProgress';
+import { DownloadMeter } from '@/components/ui/download-meter';
 import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import {
@@ -30,6 +31,7 @@ import {
   type MakeUpstreamDecision,
   type MakeUpstreamItem,
 } from '../../../shared/cindyMakeDoctor';
+import appI18n from 'i18next';
 
 export function CindyMakeDoctorCard({
   data,
@@ -230,7 +232,6 @@ function StepStatusIcon({ state }: { state: StepState }) {
   );
 }
 
-/** DESIGN.md §4/§5: flat 12px card, semantic surfaces, compact expandable detail. */
 export function MakeDoctorReportCard({
   report,
   request,
@@ -264,16 +265,13 @@ export function MakeDoctorReportCard({
   onStartCode?: () => void;
   onOpenCode?: () => void;
   startingCode?: boolean;
-  /** Settings shows the environment on its own; the numbered step row belongs to the workflow. */
   showSteps?: boolean;
-  /** Creating the task worktree (branch + dependency install) precedes creating the task. */
   startingPhase?: 'workspace' | 'dependencies' | 'session';
   codeSessionError?: boolean;
   alwaysAllowRecheck?: boolean;
   showSource?: boolean;
   compactPrepare?: boolean;
   readOnly?: boolean;
-  /** Settings preflight places the personal-version action beside Cancel. */
   showUpstreamActions?: boolean;
 }) {
   const { t } = useTranslation();
@@ -403,7 +401,7 @@ export function MakeDoctorReportCard({
   }
   return (
     <section
-      className="min-w-0 w-full rounded-[12px] border border-[var(--border-default)] bg-[var(--surface-elevated)] text-14 text-[var(--text-primary)]"
+      className="min-w-0 w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] text-14 text-[var(--text-primary)]"
       aria-label={t(title)}
     >
       <div className="flex items-center gap-2 px-4 py-3">
@@ -484,7 +482,16 @@ export function MakeDoctorReportCard({
                           ` · ${t(`cindyMake.prepare.source.${check.source}`)}`}
                       </span>
                     </div>
-                    {check.status === 'downloading' && check.progress && (
+                    {check.download &&
+                      (check.status === 'downloading' || check.status === 'installing') && (
+                        <div className="ml-5 mt-1">
+                          <DownloadMeter
+                            label={t(`cindyMakeDoctor.checks.${check.id}`)}
+                            progress={check.download}
+                          />
+                        </div>
+                      )}
+                    {!check.download && check.status === 'downloading' && check.progress && (
                       <div className="ml-5 mt-1 space-y-1 text-12 text-[var(--text-secondary)]">
                         <p>
                           {t('cindyMake.prepare.downloadProgress', {
@@ -803,7 +810,6 @@ function MakeUpstreamResults({
   );
 }
 
-/** Compact handoff status shown inside the newly-created Cindy Make task. */
 function CompactMakePreparationCard({
   report,
   onStop,
@@ -829,7 +835,7 @@ function CompactMakePreparationCard({
   const source = report.source;
   return (
     <section
-      className="w-full rounded-[12px] border border-[var(--border-default)] bg-[var(--surface-elevated)] text-14 text-[var(--text-primary)]"
+      className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] text-14 text-[var(--text-primary)]"
       aria-label={t('cindyMake.code.taskName')}
     >
       <div className="flex items-center gap-2 px-4 py-3">
@@ -868,7 +874,6 @@ function CompactMakePreparationCard({
   );
 }
 
-/** Each result keeps its own disclosure state; titles remain visible for scanning. */
 function MakeUpstreamResult({ item }: { item: MakeUpstreamItem }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -906,7 +911,7 @@ function MakeUpstreamResult({ item }: { item: MakeUpstreamItem }) {
             {t(`cindyMake.upstream.state.${item.state}`)}
             {item.author ? ` · ${t('cindyMake.upstream.author', { author: item.author })}` : ''}
             {item.updatedAt
-              ? ` · ${t('cindyMake.upstream.updated', { date: new Date(item.updatedAt).toLocaleDateString() })}`
+              ? ` · ${t('cindyMake.upstream.updated', { date: new Date(item.updatedAt).toLocaleDateString(appI18n.language) })}`
               : ''}
           </p>
           {item.summary && (
@@ -938,7 +943,6 @@ function MakeUpstreamResult({ item }: { item: MakeUpstreamItem }) {
   );
 }
 
-/** Fixed OS installation instructions; clicks open documentation, never execute shell text. */
 function MakeSystemGuidance({ platform, tool }: { platform: string; tool: 'native' | 'git' }) {
   const { t } = useTranslation();
   const kind =

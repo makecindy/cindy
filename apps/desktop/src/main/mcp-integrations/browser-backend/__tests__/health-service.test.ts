@@ -226,12 +226,10 @@ describe('BrowserBackendHealthService', () => {
     await expect(service.getHealth()).resolves.toEqual({
       active: 'user-browser', status: 'error', canRecover: false, reason: 'extension-disconnected',
     });
-    // No plugin provides page control: the settings page guides the user to install one first.
     ctl.call.mockResolvedValueOnce({ ok: true, action: 'status', status: 200, data: { ready: false, configured: false } });
     await expect(service.getHealth()).resolves.toEqual({
       active: 'user-browser', status: 'error', canRecover: false, reason: 'plugin-missing',
     });
-    // Preserve the actual reason through the settings health projection (2026-11-07 regression).
     for (const reason of ['plugin-updating', 'plugin-selection-required']) {
       ctl.call.mockResolvedValueOnce({ ok: true, action: 'status', status: 200, data: { configured: false, reason } });
       await expect(service.getHealth()).resolves.toMatchObject({ reason, canRecover: false });
@@ -239,7 +237,24 @@ describe('BrowserBackendHealthService', () => {
     expect(ctl.restartEmbedded).not.toHaveBeenCalled();
     expect(ctl.probeActiveControl).not.toHaveBeenCalled();
   });
-  // Unit regression: transport/probe errors must not become an extension-install instruction.
+  it('asks for a browser first when none is installed', async () => {
+    const ctl = controller();
+    ctl.getCurrentBackendKind.mockReturnValue('user-browser');
+    let installed = false;
+    const service = new BrowserBackendHealthService(ctl, logger(), () => installed);
+    for (const data of [{ configured: false }, { configured: true, connected: false }]) {
+      ctl.call.mockResolvedValueOnce({ ok: true, action: 'status', status: 200, data });
+      await expect(service.getHealth()).resolves.toMatchObject({ status: 'error', reason: 'browser-missing' });
+    }
+    ctl.call.mockResolvedValueOnce({ ok: true, action: 'status', status: 200, data: { configured: false, reason: 'plugin-updating' } });
+    await expect(service.getHealth()).resolves.toMatchObject({ reason: 'plugin-updating' });
+    installed = true;
+    ctl.call.mockResolvedValueOnce({ ok: true, action: 'status', status: 200, data: { configured: false } });
+    await expect(service.getHealth()).resolves.toMatchObject({ reason: 'plugin-missing' });
+    const failing = new BrowserBackendHealthService(ctl, logger(), () => { throw new Error('EACCES'); });
+    ctl.call.mockResolvedValueOnce({ ok: true, action: 'status', status: 200, data: { configured: false } });
+    await expect(failing.getHealth()).resolves.toMatchObject({ reason: 'plugin-missing' });
+  });
   it.each(['result', 'bridge', 'throw'])('reports %s probe failures separately from disconnection', async (kind) => {
     const ctl = controller();
     ctl.getCurrentBackendKind.mockReturnValue('user-browser');

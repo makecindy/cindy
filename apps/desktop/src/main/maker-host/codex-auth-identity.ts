@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto';
+
+export function codexAccountDisplayKey(email: string, workspaceId: string): string | undefined {
+  if (!email.trim() || !workspaceId.trim()) return undefined;
+  return createHash('sha256').update(JSON.stringify(['openai', email.trim().toLowerCase(), workspaceId])).digest('hex');
+}
 interface ChatgptIdTokenClaims {
   chatgpt_account_id?: unknown;
   sub?: unknown;
@@ -15,7 +21,6 @@ export function readChatgptIdTokenClaims(idToken: string): ChatgptIdTokenClaims 
   }
 }
 
-/** Workspace identity for reconciliation/recovery; JWT sub cannot identify a workspace. */
 export function codexWorkspaceIdFromTokens(
   tokens: { account_id?: unknown; id_token?: unknown } | undefined,
 ): string | null {
@@ -27,4 +32,36 @@ export function codexWorkspaceIdFromTokens(
   if (typeof nested === 'string' && nested.length > 0) return nested;
   const topLevel = claims?.chatgpt_account_id;
   return typeof topLevel === 'string' && topLevel.length > 0 ? topLevel : null;
+}
+
+
+
+export interface AccountIdentity {
+  principal: string;
+  label: string;
+}
+
+
+export function parseCodexAccountIdentity(raw: string): AccountIdentity | null {
+  try {
+    const value = JSON.parse(raw);
+    if (typeof value.tokens?.access_token !== 'string' || !value.tokens.access_token) return null;
+    const jwt = value.tokens.id_token ?? value.tokens.access_token;
+    const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
+    const account =
+      value.tokens.account_id ?? claims['https://api.openai.com/auth']?.chatgpt_account_id;
+    const subject = claims.sub;
+    if (typeof account !== 'string' || typeof subject !== 'string') return null;
+    return {
+      principal: createHash('sha256').update(`${subject}\0${account}`).digest('hex'),
+      label:
+        typeof claims.email === 'string'
+          ? claims.email
+          : typeof claims.name === 'string'
+            ? claims.name
+            : 'ChatGPT',
+    };
+  } catch {
+    return null;
+  }
 }

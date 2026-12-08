@@ -3,25 +3,26 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { UsageCostDetails } from './UsageCostDetails';
 
-/** Hover previews and a click pins the same panel, including on touch devices. */
 export function UsageCostPopover({
   sessionId,
   clientId,
   label,
   className,
   fallback,
+  header,
 }: {
   sessionId?: string;
   clientId?: string;
   label: ReactNode;
   className?: string;
   fallback?: ReactNode;
+  header?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const pinned = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const suppressFocus = useRef(false);
-  const rows = useUsageCostDetails(sessionId, open, clientId);
+  const rows = useUsageCostDetails(sessionId, open, clientId)?.rows;
   const clear = () => clearTimeout(timer.current);
   const close = () => {
     clear();
@@ -81,6 +82,7 @@ export function UsageCostPopover({
           });
         }}
       >
+        {header ? <div className="mb-3 border-b pb-3">{header}</div> : null}
         {sessionId ? (
           <>
             <UsageCostDetails rows={rows} />

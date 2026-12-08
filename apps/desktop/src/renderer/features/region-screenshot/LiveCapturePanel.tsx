@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GripVertical, Pause, Play, Pencil, Square, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { MAX_RECORDING_MS, recordingControlsBounds, type RegionCaptureBegin } from '../../../shared/regionCapture';
+import { Tip } from '@/components/ui/tooltip';
+import { MAX_RECORDING_MS, recordingControlsBounds, recordingControlsTipSide, type RegionCaptureBegin } from '../../../shared/regionCapture';
 import type { RegionScreenshotBitmap } from '../../../shared/regionScreenshot';
 import { bitmapToImageData, type RegionScreenshotOverlayBridge } from './bridge';
 import { CaptureRecorder } from './captureRecorder';
@@ -35,6 +36,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
   const [expanded, setExpanded] = useState(false);
   const layout = begin.recordingLayout!;
   const [controls, setControls] = useState(layout.controls);
+  const tipSide = recordingControlsTipSide(controls, begin.selection);
   const drag = useRef<{ pointerId: number; x: number; y: number; left: number; top: number; point: Point } | null>(null);
   const controlsRequest = useRef(0);
   const [tool, setTool] = useState<Mark['kind'] | null>(null);
@@ -53,8 +55,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
 
   async function suspendAudio() {
     const audio = runtime.current.audio;
-    // pause() invalidates in-flight reads synchronously before the host closes.
-    // Keep the destination track live for the paused MediaRecorder.
     if (audio) await Promise.all([audio.pause(), bridge.stopAudio(token)]);
   }
 
@@ -167,7 +167,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         setCountdown(remaining);
         if (!remaining) {
           state.startedAt = performance.now(); changePhase('capturing');
-          // Let the countdown leave the compositor before capturing the first frame.
           timer = setTimeout(tick, 150);
           return;
         }
@@ -184,7 +183,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     };
     timer = setTimeout(tick, 250);
     return () => { state.active = false; clearTimeout(timer); state.recorder?.dispose(); stopAudio(); };
-    // A capture's lifetime is the component's lifetime; all changing options live in runtime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -205,8 +203,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
           if (!state.active || state.phase !== 'paused' || state.audio !== audio) {
             await bridge.stopAudio(token); return;
           }
-          // A device may be temporarily unavailable. Retain the paused track and
-          // recording so the user can retry or finish what was already captured.
           if (error) { setError(error); return; }
           await audio.resume();
           if (!state.active || state.phase !== 'paused' || state.audio !== audio) { stopAudio(); return; }
@@ -230,7 +226,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     state.recorder?.pause(at);
     changePhase('finishing');
     const audioPaused = suspendAudio().catch(() => {});
-    // Finish after any in-flight sample; it will see the changed phase and discard its frame.
     await state.inFlight;
     await audioPaused;
     if (!state.active) return;
@@ -290,7 +285,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     const start = drag.current;
     if (!start || start.pointerId !== event.pointerId) return;
     drag.current = null;
-    // Use the final pointer position, not the last React render / IPC response.
     void moveControls(expanded, finalPoint ?? start.point);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
@@ -325,15 +319,15 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         <Button size="xs" variant="cta" disabled={phase === 'preparing'} onClick={() => void start()}><Play size={14} />{t('regionScreenshot.live.start')}</Button>
       </>}
       {(phase === 'capturing' || phase === 'paused') && <>
-        <Button size="xs" variant="secondary" tone={expanded ? 'default' : 'quiet'} className="w-7 px-0" aria-label={t('regionScreenshot.live.annotate')} aria-pressed={expanded} onClick={() => void moveControls(!expanded)}><Pencil size={14} /></Button>
-        <Button size="xs" variant="secondary" tone="quiet" className="w-7 px-0" disabled={audioChanging || runtime.current.audioFailed} aria-label={t(`regionScreenshot.live.${phase === 'capturing' ? 'pause' : 'resume'}`)} onClick={() => void pause()}>{phase === 'capturing' ? <Pause size={14} /> : <Play size={14} />}</Button>
+        <Tip text={t('regionScreenshot.live.annotate')} side={tipSide}><Button size="sm" variant="secondary" tone={expanded ? 'default' : 'quiet'} className="w-7 px-0" aria-label={t('regionScreenshot.live.annotate')} aria-pressed={expanded} onClick={() => void moveControls(!expanded)}><Pencil size={14} /></Button></Tip>
+        <Tip text={t(`regionScreenshot.live.${phase === 'capturing' ? 'pause' : 'resume'}`)} side={tipSide}><Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" disabled={audioChanging || runtime.current.audioFailed} aria-label={t(`regionScreenshot.live.${phase === 'capturing' ? 'pause' : 'resume'}`)} onClick={() => void pause()}>{phase === 'capturing' ? <Pause size={14} /> : <Play size={14} />}</Button></Tip>
       </>}
       {(phase === 'capturing' || phase === 'paused' || phase === 'finishing') && <Button size="xs" variant="cta" disabled={phase === 'finishing'} onClick={() => void finish()}><Square size={12} />{t(`regionScreenshot.live.${phase === 'finishing' ? 'finishing' : 'finish'}`)}</Button>}
       {phase === 'done' && result && <>
         <Button size="xs" variant="secondary" onClick={() => void previewRecording(result)}>{t('regionScreenshot.live.preview')}</Button>
         <Button size="xs" variant="cta" disabled={saving} onClick={() => void saveRecording()}>{t('regionScreenshot.save')}</Button>
       </>}
-      <Button size="xs" variant="secondary" tone="quiet" className="w-7 px-0" disabled={saving || phase === 'finishing'} aria-label={t('regionScreenshot.cancel')} onClick={() => bridge.cancel(token)}><X size={14} /></Button>
+      <Tip text={t('regionScreenshot.cancel')} side={tipSide}><Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" disabled={saving || phase === 'finishing'} aria-label={t('regionScreenshot.cancel')} onClick={() => bridge.cancel(token)}><X size={14} /></Button></Tip>
     </div>
     <p role={error ? 'alert' : 'status'} className={`truncate ${error ? 'text-[var(--text-danger)]' : 'text-[var(--text-secondary)]'}`} title={error ? t(`regionScreenshot.live.${error}`) : undefined}>{t(`regionScreenshot.live.${error || (phase === 'ready' ? 'audioHint' : phase === 'preparing' ? 'preparingAudio' : phase === 'countdown' ? 'countdownHint' : phase === 'finishing' ? 'finishing' : status || (phase === 'paused' ? 'paused' : phase === 'done' ? 'done' : 'recording'))}`)}</p>
     {expanded && <><div className="flex min-h-12 flex-1 items-center justify-center overflow-hidden">

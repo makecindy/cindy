@@ -1,9 +1,3 @@
-/**
- * 测试价值：Main 主进程授权和撤销必须显示申请方、只作用于选中的服务端授权。
- * 依据：通用应用授权边界；socket 测试不经过 Electron 弹窗或设置 adapter。
- * 最小失败输入：名称含替换元字符、两个授权只撤销其一、取消、非法或过期编号。
- * tier: unit（注入 Electron 与服务，不读取 profile、不使用模型或网络）。
- */
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../remoteCatalog.js', () => ({ remoteLocalAgentModels: vi.fn(async () => []) }));
@@ -28,6 +22,8 @@ const mock = vi.hoisted(() => ({
   region: 'cn',
   nonce: 0,
   startupGate: undefined as Promise<void> | undefined,
+  mkdir: vi.fn(async () => {}),
+  lockSignal: undefined as AbortSignal | undefined,
 }));
 vi.mock('electron', () => ({
   app: {
@@ -52,15 +48,20 @@ vi.mock('../../../shared/brandRegion.js', () => ({
 vi.mock('../../cindy-make/versionRuntimeIdentity.js', () => ({
   isCindyPersonalRuntime: () => mock.personal,
 }));
-vi.mock('node:fs/promises', () => ({ default: { mkdir: async () => {} } }));
+vi.mock('node:fs/promises', () => ({ default: { mkdir: mock.mkdir } }));
 vi.mock('../../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (
     _path: string,
     _options: unknown,
     task: (status: unknown) => Promise<unknown>,
-  ) => task({ held: mock.lockHeld, reason: 'busy' }),
+    signal?: AbortSignal,
+  ) => {
+    mock.lockSignal = signal;
+    return task({ held: mock.lockHeld, reason: 'busy' });
+  },
 }));
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
   getActiveAppSession: () => ({ mode: 'local', dataOwnerId: mock.owner }),
   activeOwnerScopeKey: () => `local:${mock.owner}:${mock.generation}`,
   isAppSessionBoundaryPending: () => false,
@@ -72,7 +73,7 @@ vi.mock('../../windowFocusClassifier.js', () => ({
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: vi.fn(),
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
 vi.mock('../runtime.js', () => ({ openLocalAgentRuntime: vi.fn() }));
 vi.mock('../server.js', () => ({
   LocalAgentError: class extends Error {
@@ -149,8 +150,6 @@ afterEach(async () => {
 });
 
 describe('generic local app Cindy authorization', () => {
-  // #7631: a settings write is owner-scoped, validated and never granted by
-  // an app RPC. Existing revocation tests do not exercise this new operation.
   it('changes only the requested connection and rejects malformed or stale-owner settings writes', async () => {
     expect(await setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(true);
     expect(mock.setVisible).toHaveBeenCalledWith('grant-a', true);
@@ -161,8 +160,6 @@ describe('generic local app Cindy authorization', () => {
     expect(await pending).toBe(false);
     expect(mock.setVisible).not.toHaveBeenCalled();
   });
-  // Regression: the old OS dialog owned cancellation. The shared Renderer round trip
-  // must now retire the exact request, including queued prompts and late replies.
   it.each(['abort', 'close', 'destroyed', 'render-process-gone', 'navigation', 'in-page', 'timeout', 'owner'] as const)(
     'retires a pending confirmation on %s and rejects its late approval', async reason => {
       vi.useFakeTimers();
@@ -259,7 +256,6 @@ describe('generic local app Cindy authorization', () => {
     mock.deps.changed();
     expect(mock.send).toHaveBeenCalledTimes(1);
   });
-  // appSessionState.activeOwnerScopeKey includes generation: A→B→A cannot revive an old approval.
   it('rejects stale consent after the same owner is recommitted', async () => {
     mock.confirm.mockImplementationOnce(async () => {
       mock.generation++;
@@ -294,11 +290,15 @@ describe('generic local app Cindy authorization', () => {
     expect(mock.send).not.toHaveBeenCalled();
   });
   it('does not load another grant snapshot when a shared-profile instance already owns discovery', async () => {
+    vi.useFakeTimers();
     await disposeLocalAgentHost();
     mock.lockHeld = false;
     mock.deps = undefined;
     installLocalAgentHost({} as any);
     await expect(localAgentConnections()).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(mock.deps).toBeUndefined();
+    expect(await localAgentDeveloperConnection()).toEqual({ state: 'host-in-use' });
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(mock.deps).toBeUndefined();
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'host-in-use' });
   });
@@ -325,7 +325,6 @@ describe('generic local app Cindy authorization', () => {
     expect(mock.deps).not.toBe(previous);
     expect(await localAgentDeveloperConnection()).not.toEqual(oldCode);
   });
-  // Build identity, never the shared-profile path/version, controls the developer entry.
   it.each([
     [true, false, 'cn', 'installed'],
     [true, false, 'global', 'installed'],
@@ -347,6 +346,7 @@ describe('generic local app Cindy authorization', () => {
       });
   });
   it('never returns an old owner endpoint or raw startup error from the code query', async () => {
+    vi.useFakeTimers();
     mock.generation++;
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'owner-unavailable' });
     await disposeLocalAgentHost();
@@ -357,11 +357,83 @@ describe('generic local app Cindy authorization', () => {
     installLocalAgentHost({} as any);
     await expect(localAgentConnections()).rejects.toThrow('[INTERNAL]');
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'failed' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await localAgentDeveloperConnection()).toEqual({ state: 'failed' });
     await expect(
       localAgentDeveloperConnection(() => {
         throw new Error('untrusted');
       }),
     ).rejects.toThrow('[INTERNAL]');
+  });
+
+  it('retries while a stale profile lock clears and then publishes the endpoint', async () => {
+    const maker = {} as unknown as Parameters<typeof installLocalAgentHost>[0];
+    vi.useFakeTimers();
+    await disposeLocalAgentHost();
+    mock.lockHeld = false;
+    mock.deps = undefined;
+    installLocalAgentHost(maker);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.deps).toBeUndefined();
+    expect(await localAgentDeveloperConnection()).toEqual({ state: 'host-in-use' });
+
+    mock.lockHeld = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mock.deps).toBeDefined();
+    await expect(localAgentConnections()).resolves.toHaveLength(2);
+    expect(await localAgentDeveloperConnection()).not.toEqual({ state: 'host-in-use' });
+  });
+
+  it('waits for the owner to be claimed instead of dropping the host for the whole process', async () => {
+    const maker = {} as unknown as Parameters<typeof installLocalAgentHost>[0];
+    vi.useFakeTimers();
+    await disposeLocalAgentHost();
+    mock.owner = '';
+    mock.deps = undefined;
+    installLocalAgentHost(maker);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.deps).toBeUndefined();
+    expect(await localAgentDeveloperConnection()).toEqual({ state: 'owner-unavailable' });
+
+    mock.owner = 'owner-a';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mock.deps).toBeDefined();
+    await expect(localAgentConnections()).resolves.toHaveLength(2);
+  });
+
+  it('cancels an in-flight lock wait when the host is retired', async () => {
+    const maker = {} as unknown as Parameters<typeof installLocalAgentHost>[0];
+    vi.useFakeTimers();
+    await disposeLocalAgentHost();
+    mock.lockHeld = false;
+    mock.deps = undefined;
+    installLocalAgentHost(maker);
+    await vi.advanceTimersByTimeAsync(0);
+    const signal = mock.lockSignal;
+    expect(signal?.aborted).toBe(false);
+
+    await disposeLocalAgentHost();
+    expect(signal?.aborted).toBe(true);
+    expect(await localAgentDeveloperConnection()).toEqual({ state: 'stopped' });
+  });
+
+  it('stops retrying once the host is retired', async () => {
+    const maker = {} as unknown as Parameters<typeof installLocalAgentHost>[0];
+    vi.useFakeTimers();
+    await disposeLocalAgentHost();
+    mock.lockHeld = false;
+    mock.deps = undefined;
+    mock.mkdir.mockClear();
+    installLocalAgentHost(maker);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.mkdir).toHaveBeenCalledTimes(1);
+
+    await disposeLocalAgentHost();
+    mock.lockHeld = true;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mock.mkdir).toHaveBeenCalledTimes(1);
+    expect(mock.deps).toBeUndefined();
+    expect(await localAgentDeveloperConnection()).toEqual({ state: 'stopped' });
   });
   it('closes a late startup instead of publishing its code after the host was retired', async () => {
     await disposeLocalAgentHost();

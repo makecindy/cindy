@@ -1,24 +1,76 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
-import { isResponsesLiteParallelToolCallsError, parseAgentErrorCode, isRemoteCompactEncryptedContentError } from '@cindy/maker-shared/error-redaction';
+import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import {
+  isAcpAccountLicenseRequiredError,
+  isAcpPluginUpdateInterruption,
+  isAcpAccountVerificationRequiredError,
+  isAccountUsageLimitReachedText,
+  isProviderSafetyRefusalError,
+  isTlsCertificateError,
+  parseGeminiInputRateLimit,
+  isRemoteAgentResumeRejectedError,
+  isResponsesLiteParallelToolCallsError,
+  localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
+  parseAgentErrorCode,
+  isRemoteCompactEncryptedContentError,
+} from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
-import { describeAgentAuthError } from '@/device-link/remoteStatus';
+import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';
+import {
+  isMobileNetworkError,
+  isMobileOverloadError,
+  isMobileQuotaExhaustedError,
+  isMobileStreamInterruptedError,
+  parseMobileUpstreamStatus,
+  resolveMobileExternalProviderName,
+} from './chatErrorExplain';
+
+function unavailableModelGroupGuidance(message: string): string | null {
+  return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
+}
+
+function companionModelRequiredGuidance(message: string): string | null {
+  const refusal = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  const text = message.trim();
+  return text === refusal || text === `[IPC_ERROR] ${refusal}`
+    ? i18n.t('session.tail.companionModelRequired')
+    : null;
+}
+
+function isRequestContextOverflow(message: string, reason: unknown): boolean {
+  return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
+    && !isRemoteCompactEncryptedContentError(message, reason);
+}
+
+export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
+  const reasonStr = typeof reason === 'string' ? reason : undefined;
+  if (isProviderSafetyRefusalError(message, reasonStr)) return false;
+  if (parseGeminiInputRateLimit(message) !== null) return false;
+  if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
+  return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isTlsCertificateError(message, reasonStr)
+    || isMobileStreamInterruptedError(message, reasonStr)
+    || isMobileOverloadError(message, reasonStr)
+    || parseMobileUpstreamStatus(message) !== null
+    || (!parseAgentErrorCode(message) && isMobileNetworkError(message));
+}
 
 export function requiresAgentErrorConfigurationChange(message: string): boolean {
   return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]') || requiresConfigurationChange(message);
 }
 
-/**
- * Mobile history errors and recovery-less live failures share this guidance.
- * Retrying cannot fix missing host credentials, a lost Codex thread or content
- * encrypted for a different provider. Desktop has additional local-context gates.
- */
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  const companionGuidance = companionModelRequiredGuidance(text);
+  if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
+  if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);
   if (authGuidance) return authGuidance;
   if (/thread not found/i.test(text)) return i18n.t('session.tail.codexThreadLost');
   if (isRemoteCompactEncryptedContentError(text, reason)) return null;
+  if (isRequestContextOverflow(text, reason)) return i18n.t('session.tail.contextOverflow');
   if (/invalid_encrypted_content/i.test(text)) return i18n.t('session.tail.encryptedContentInvalid');
   return null;
 }
@@ -37,11 +89,6 @@ const TOOL_LOOP_I18N_KEYS: Record<MobileToolLoopErrorKind, string> = {
   contract: 'session.tail.toolUseLoopDetectedWithCount',
 };
 
-/**
- * Parse the bounded details emitted by maker-core before using the count in UI
- * interpolation. Older rows may omit the details, so callers can still use
- * the generic reason-based copy.
- */
 export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopErrorDetails | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as { kind?: unknown; count?: unknown };
@@ -64,19 +111,74 @@ export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopE
   return { kind: raw.kind, count: raw.count };
 }
 
-/**
- * Localize stable agent error reasons for both the normal message stream and
- * the session-tail banner. Returning null keeps unrelated error rows on their
- * existing auth-guidance/raw-message paths.
- */
 export function localizeAgentError(
   reason: unknown,
   toolLoop: MobileToolLoopErrorDetails | null,
   message = '',
   outputLimit?: unknown,
+  reconnectHandoff?: unknown,
+  providerCtx?: {
+    providerId?: string | null;
+    providerName?: string | null;
+    retry?: boolean;
+  },
 ): string | null {
+  const companionGuidance = companionModelRequiredGuidance(message);
+  if (companionGuidance) return companionGuidance;
+  const provider = resolveMobileExternalProviderName(providerCtx ?? {});
+  const retry = providerCtx?.retry === true;
+  const reasonStr = typeof reason === 'string' ? reason : undefined;
+  if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (isProviderSafetyRefusalError(message, reasonStr)) {
+    return provider
+      ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })
+      : i18n.t('session.tail.providerSafetyRefusal');
+  }
+  if (isCodexSharedAuthLinkUnavailableError(message)) {
+    return describeAgentAuthError(message);
+  }
+  if (parseGeminiInputRateLimit(message) !== null) return i18n.t(reason === 'gemini-input-retry-exhausted'
+    ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
+  const routeGuidance = unavailableModelGroupGuidance(message);
+  if (routeGuidance) return routeGuidance;
+  const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
+  if (subscriptionGuidance) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
+  if (isRequestContextOverflow(message, reason)) {
+    return i18n.t('session.tail.contextOverflow');
+  }
+  if (reason === 'user_model_access_denied') {
+    return provider
+      ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })
+      : i18n.t('session.tail.modelAccessDenied');
+  }
+  if (reason === 'acp-usage-limit') {
+    return provider
+      ? i18n.t('session.tail.usageLimitReachedWithProvider', { provider })
+      : i18n.t('session.tail.usageLimitReached');
+  }
+  if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
+  if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
+  if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
+  if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
+    if (retry) {
+      return provider
+        ? i18n.t('session.tail.overloadBusyRetryWithProvider', { provider })
+        : i18n.t('session.tail.overloadBusyRetry');
+    }
+    return provider
+      ? i18n.t('session.tail.overloadBusyWithProvider', { provider })
+      : i18n.t('interaction.contextSheet.goalStatus.capacityLimited');
+  }
+  if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
+  if (reason === 'codex_reconnect_stalled') {
+    const summary = i18n.t('session.tail.codexReconnectStalled');
+    if (reconnectHandoff === 'disabled') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeDisabled')}`;
+    if (reconnectHandoff === 'exhausted') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeExhausted')}`;
+    return summary;
+  }
+  if (reason === 'silent-stop-exhausted') return i18n.t('session.tail.silentStopExhausted');
   if (reason === 'output-limit') {
     const details = parseOutputLimitDetails(outputLimit);
     const guidance = i18n.t(details && isReasoningDominatedOutputLimit(details)
@@ -86,23 +188,54 @@ export function localizeAgentError(
       ? 'session.tail.outputLimitOutputUsage' : 'session.tail.outputLimitUsage', { ...details });
     return `${usage} ${guidance}`;
   }
-  if (reason !== 'tool_use_loop_detected') return null;
-  if (!toolLoop) return i18n.t('session.tail.toolUseLoopDetected');
-  return i18n.t(TOOL_LOOP_I18N_KEYS[toolLoop.kind], { count: toolLoop.count });
+  if (reason === 'tool_use_loop_detected') {
+    if (!toolLoop) return i18n.t('session.tail.toolUseLoopDetected');
+    return i18n.t(TOOL_LOOP_I18N_KEYS[toolLoop.kind], { count: toolLoop.count });
+  }
+  if (message.startsWith('provider-rejected-before-dispatch:')) return null;
+  if (isTlsCertificateError(message, reason)) return i18n.t('session.tail.certificateError');
+  if (isMobileStreamInterruptedError(message, reason)) {
+    return provider
+      ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })
+      : i18n.t(retry ? 'session.tail.streamInterruptedRetry' : 'session.tail.streamInterrupted');
+  }
+  if (isMobileOverloadError(message, reason)) {
+    return provider
+      ? i18n.t(retry ? 'session.tail.overloadBusyRetryWithProvider' : 'session.tail.overloadBusyWithProvider', { provider })
+      : i18n.t(retry ? 'session.tail.overloadBusyRetry' : 'session.tail.overloadBusy');
+  }
+  const upstreamStatus = parseMobileUpstreamStatus(message);
+  if (upstreamStatus) {
+    return provider
+      ? i18n.t('session.tail.upstreamStatusErrorWithProvider', { provider, status: upstreamStatus })
+      : i18n.t('session.tail.upstreamStatusError', { status: upstreamStatus });
+  }
+  if (!parseAgentErrorCode(message) && isMobileNetworkError(message)) {
+    return i18n.t(retry ? 'session.tail.networkUnreachableRetry' : 'session.tail.networkUnreachable');
+  }
+  if (isAccountUsageLimitReachedText(message) && provider) {
+    return i18n.t('session.tail.usageLimitReachedWithProvider', { provider });
+  }
+  if (
+    !isAccountUsageLimitReachedText(message) &&
+    (providerCtx?.providerId?.trim() || null) !== 'xd' &&
+    isMobileQuotaExhaustedError(message)
+  ) {
+    return provider
+      ? i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider })
+      : i18n.t('session.tail.providerQuotaExhausted');
+  }
+  return null;
 }
 
-/**
- * Personal WeChat cannot use Full access, so the shared outage key must not
- * suggest that mode when the task being viewed came from WeChat.
- */
 export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): string {
   return sessionSource === 'wechat'
     ? 'AUTO_REVIEW_UNAVAILABLE_WECHAT'
     : 'AUTO_REVIEW_UNAVAILABLE';
 }
 
-/** Unknown provider messages stay in diagnostic details, never in the localized summary. */
 export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: unknown): string {
+  if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
@@ -112,16 +245,14 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
     : parsed?.code;
   const key = code ? `session.remoteError.${code}` : null;
   if (key && i18n.exists(key)) return key;
-  return isResponsesLiteParallelToolCallsError(message)
-    ? 'session.tail.requestFormatError'
+  if (isResponsesLiteParallelToolCallsError(message)) return 'session.tail.requestFormatError';
+  return isAccountUsageLimitReachedText(message)
+    ? 'session.tail.usageLimitReached'
     : 'session.tail.replyFailed';
 }
 
-/**
- * Copy for a recognized remote / runtime code in a one-shot action error (fork and the like).
- * Unknown codes return null so the caller keeps its own fallback instead of "reply failed".
- */
 export function remoteActionErrorI18nKey(message: string): string | null {
+  if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;
@@ -129,5 +260,7 @@ export function remoteActionErrorI18nKey(message: string): string | null {
 }
 
 export function localizeUnclassifiedAgentError(message: string, sessionSource?: unknown): string {
-  return i18n.t(unclassifiedAgentErrorI18nKey(message, sessionSource));
+  return unavailableModelGroupGuidance(message)
+    ?? localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)
+    ?? i18n.t(unclassifiedAgentErrorI18nKey(message, sessionSource));
 }

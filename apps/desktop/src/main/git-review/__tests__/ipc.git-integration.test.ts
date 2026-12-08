@@ -1,14 +1,16 @@
 import { promises as fs, symlinkSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import * as gitDirResolver from '../../git-context/sessionDirResolver';
+import { withSessionReviewRowSnapshot } from '../scopeResolver';
 import path from 'node:path';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
-// Windows 上 git 子进程明显更慢；完整 workspace 并发测试时，hunk 的多步
-// stage/unstage/discard 编排会超过 30s，给真实 Git 集成用例留足余量。
 vi.setConfig({ testTimeout: 60_000 });
 
-// Windows 未开发者模式/无特权时创建文件 symlink 会 EPERM;探测一次,不可用则跳过 symlink 用例。
 const canSymlink = (() => {
   const probe = path.join(os.tmpdir(), `xdt-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   try {
@@ -29,6 +31,10 @@ import {
   parseOpenFilePayload,
   parseTarget,
   openReviewFile,
+  panelReadDeps,
+  readReviewData,
+  readReviewFileDiff,
+  readReviewSummary,
   runReviewFileStageOperation,
   runReviewHunkStageOperation,
 } from '../ipc';
@@ -70,7 +76,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-ipc-', async (dir
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-  // 测试内容显式用 LF 断言;屏蔽全局 autocrlf=true(Windows 默认)对 checkout/apply 的换行改写。
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'seed.txt'), 'seed\n');
   await runGit(['add', 'seed.txt'], { cwd: dir });
@@ -434,5 +439,62 @@ describe('git-review hunk IPC roundtrip', () => {
     expect(cachedNameStatus).toContain('seed.txt');
     expect(cachedNameStatus).toContain('renamed.txt');
     expect((await runGit(['status', '--porcelain', '--renames'], { cwd: repoPath })).stdout).not.toContain('?? renamed.txt');
+  });
+});
+
+it('reviews SVN BASE edits in the selected subtree through panel and single-file reads', async ctx => {
+  const exec = promisify(execFile);
+  try {
+    await Promise.all(['svn', 'svnadmin'].map(bin => exec(bin, ['--version', '--quiet'])));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    ctx.skip('Subversion CLI unavailable');
+    return;
+  }
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-review-svn-'));
+  repos.push(temp);
+  const repo = path.join(temp, 'repo');
+  const wc = path.join(temp, 'wc');
+  const sub = path.join(wc, 'assets');
+  const svn = (...args: string[]) => exec('svn', ['--non-interactive', '--config-dir', path.join(temp, 'config'), ...args], { cwd: wc });
+  await exec('svnadmin', ['create', repo]);
+  await fs.mkdir(wc);
+  await svn('checkout', pathToFileURL(repo).href, '.');
+  await fs.mkdir(sub);
+  const file = '场景 @1.txt';
+  await fs.writeFile(path.join(sub, file), 'v1\n');
+  await fs.writeFile(path.join(wc, 'outside'), 'outside\n');
+  await svn('add', 'assets', 'outside');
+  await svn('commit', '-m', 'seed');
+  await fs.writeFile(path.join(sub, file), 'diff --git inside content\n');
+  await fs.writeFile(path.join(wc, 'outside'), 'changed\n');
+  const unrelatedGit = await initRepo();
+  const unrelatedFile = path.join(unrelatedGit, 'seed.txt');
+  await fs.writeFile(unrelatedFile, 'pending Git edit\n');
+  const telemetry = vi.spyOn(gitDirResolver, 'resolveSessionGitDirLive').mockResolvedValue({
+    source: 'telemetry', workdir: unrelatedGit, head: null,
+  });
+  ctx.onTestFinished(() => { telemetry.mockRestore(); });
+  await withSessionReviewRowSnapshot({ id: 'svn-task', workingDir: sub, worktreePath: null, remoteHostId: null }, async () => {
+    const data = await readReviewData('svn-task', {}, panelReadDeps);
+    expect(data.scope.vcs).toBe('svn');
+    expect(data.diffs.unstaged.map(diff => diff.path)).toEqual([file]);
+    expect(data.diffs.unstaged[0].hunks[0].lines.map(line => line.raw)).toEqual(['-v1', '+diff --git inside content']);
+    expect(await readReviewSummary('svn-task')).toMatchObject({ dirty: true, totalFiles: 1, stagedFiles: 0 });
+    expect((await readReviewFileDiff('svn-task', { source: 'unstaged', path: file })).diff).toEqual(data.diffs.unstaged[0]);
+    expect((await readReviewFileDiff('svn-task', { source: 'unstaged', path: '../outside' })).diff).toBeNull();
+    await fs.writeFile(path.join(sub, 'texture.bin'), Buffer.from([0, 1, 2]));
+    await svn('add', 'assets/texture.bin');
+    await svn('propset', 'svn:mime-type', 'application/octet-stream', 'assets/texture.bin');
+    await svn('propset', 'category', 'scene', 'assets/' + file + '@');
+    const assets = await readReviewData('svn-task', {}, panelReadDeps);
+    expect(assets.diffs.unstaged.find(item => item.path === 'texture.bin')).toMatchObject({ kind: 'binary', status: 'added' });
+    expect(assets.diffs.unstaged.find(item => item.path === file)?.hunks.at(-1)?.section).toContain('category');
+    await fs.writeFile(path.join(sub, file), 'line\n'.repeat(9_500));
+    const large = await readReviewData('svn-task', {}, panelReadDeps);
+    expect(large.diffs.capped?.unstaged?.files.map(item => item.path)).toContain(file);
+    expect((await readReviewFileDiff('svn-task', { source: 'unstaged', path: file })).diff?.additions).toBeGreaterThanOrEqual(9_500);
+    await expect(runReviewFileStageOperation('svn-task', 'discard', [{ source: 'unstaged', path: 'seed.txt', oldPath: null }])).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(await fs.readFile(unrelatedFile, 'utf8')).toBe('pending Git edit\n');
   });
 });

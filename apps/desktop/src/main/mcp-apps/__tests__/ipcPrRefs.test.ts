@@ -1,11 +1,3 @@
-/**
- * #8486: production writeCard + message writer/mapper + PR store in memory SQLite.
- * Existing ipc.test.ts mocks message persistence; store tests bypass writeCard.
- * Minimal failure: a pending card completes with one public PR after backfill.
- * Observe persisted associations, public broadcasts and rejected stale writes.
- * Standard tier: no account, filesystem, network or Electron process is used.
- * A separate file is needed because ipc.test.ts replaces the DB and message writer.
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq } from 'drizzle-orm';
@@ -33,7 +25,7 @@ vi.mock('../host.js', () => ({
     constructor(deps: McpAppsHostDeps) { h.deps = deps; }
   },
 }));
-vi.mock('../runtime.js', () => ({ setMcpAppsHost: vi.fn(), readAppServer: vi.fn() }));
+vi.mock('../runtime.js', () => ({ setMcpAppsHost: vi.fn(), readAppServer: vi.fn(), replacePluginAppServers: vi.fn() }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ getMcpAppRevisionKey: vi.fn() }));
 vi.mock('../sandboxProtocol.js', () => ({
   supplyMcpAppDocument: vi.fn(), removeMcpAppDocument: vi.fn(),
@@ -68,7 +60,7 @@ vi.mock('../../maker-ipc/botRemoteResourceInvalidation', () => ({
 }));
 
 import * as schema from '../../localDb/schema.js';
-import { messages, migrationMeta, sessionPrRefs, sessions } from '../../localDb/schema.js';
+import { ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../../localDb/schema.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { tx } from '../../localDb/worker/opHandlers/tx.js';
 import { createMessage } from '../../localDb/ipc/messages.js';
@@ -79,7 +71,7 @@ import { registerMcpAppsIpc } from '../ipc.js';
 
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite, { schema });
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c =>
     `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
@@ -119,7 +111,6 @@ beforeEach(async () => {
   db.insert(sessions).values({ id: 'task', title: 'fixture', workingDir: tmpdir(),
     source: 'desktop', status: 'active', createdAt: 1, updatedAt: 1 }).run();
   setPrRefsChangedListener(h.changed);
-  // Complete the current production backfill before any App result exists.
   await ensurePrRefsBackfill();
   registerMcpAppsIpc(async () => {}, async () => ({ kind: 'permission', behavior: 'allow' }));
 });
@@ -129,17 +120,24 @@ describe('MCP App result PR associations after backfill', () => {
   it('associates public completion, replaces A with B and removes links without another backfill', async () => {
     await write(pending);
     expect(await refs()).toEqual([]);
+    await write(completed('Processing'));
+    expect(h.changed).not.toHaveBeenCalled();
     await write(completed(url(1)));
     expect(await refs()).toEqual([1]);
+    expect(h.changed).toHaveBeenCalledTimes(1);
     expect(h.changed).toHaveBeenLastCalledWith('task');
+    await write(completed(`Completed: ${url(1)}`));
+    expect(h.changed).toHaveBeenCalledTimes(1);
     expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({
-        content: { mcpAppHistory: { version: 1, title: 'form', text: url(1) } },
+        content: { mcpAppHistory: { version: 1, customMcp: true, title: 'form', text: url(1) } },
       }) }));
     await write(completed(url(2)));
     expect(await refs()).toEqual([2]);
+    expect(h.changed).toHaveBeenCalledTimes(2);
     await write(completed('Saved'));
     expect(await refs()).toEqual([]);
+    expect(h.changed).toHaveBeenCalledTimes(3);
     expect(h.warn).not.toHaveBeenCalled();
     const row = db.select().from(messages).where(eq(messages.clientId, 'card')).get()!;
     expect(JSON.parse(row.content)).toEqual({ mcpApp: completed('Saved') });

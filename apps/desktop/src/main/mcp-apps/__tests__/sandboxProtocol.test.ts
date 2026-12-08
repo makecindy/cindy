@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, protocol, session, type WebContents } from 'electron';
+import { runInNewContext } from 'node:vm';
+import { McpAppController } from '@cindy/maker-shared/mcp-app-controller';
 import { EventEmitter } from 'node:events';
+import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
+import { HOST_APP_SDK_PATH } from '../../../shared/mcpApps.js';
 import { hostAppSdkAsset } from '../hostSdk.js';
 import type { McpAppsHost } from '../host.js';
 import { setMcpAppsHost } from '../runtime.js';
@@ -35,6 +40,7 @@ import {
   clearMcpAppDocuments,
   mountRemoteAppDocument,
   registerMcpAppProtocol,
+  removeMcpAppDocument,
   isMcpAppFrameNavigationAllowed,
   isMcpAppPermissionRequest,
   supplyMcpAppDocument,
@@ -57,6 +63,16 @@ const document = {
   prefersBorder: true,
 };
 describe('MCP App local protocol isolation', () => {
+  it('reports document loading only for a resource with bound document readiness', async () => {
+    let handler!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+    registerMcpAppProtocol();
+    supplyMcpAppDocument(document);
+    supplyMcpAppDocument({ ...document, viewId: 'document-task', readyWhen: 'document-load' });
+    const load = async (id: string) => (await handler(new Request('cindy-mcp-app://' + id + '-view/resource'))).text();
+    expect(await load('document-task')).toContain('data-cindy-resource-presented');
+    expect(await load(document.viewId)).not.toContain('data-cindy-resource-presented');
+  });
   it('gives remotely mounted documents the same authenticated bridge and releases their Main binding', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -80,7 +96,7 @@ describe('MCP App local protocol isolation', () => {
     const beforeHeaders = state.beforeHeaders!;
     const invoke = vi.fn(async () => ({ ok: true }));
     supplyMcpAppDocument(document, 'renderer:1', invoke);
-    const frame = { url: 'cindy-mcp-app://untrusted-id/sandbox' };
+    const frame = { url: 'cindy-mcp-app://untrusted-id/sandbox?scheme=dark' };
     const details = { url: 'cindy-mcp-app://untrusted-id/bridge', method: 'POST',
       webContentsId: 1, frame, requestHeaders: { 'x-cindy-mcp-app-frame': 'forged' } };
     for (const invalid of [null, { url: 'file:///host.html' },
@@ -101,8 +117,19 @@ describe('MCP App local protocol isolation', () => {
       headers: { 'X-Cindy-Mcp-App-Frame': key }, body: JSON.stringify({ op: 'message', message: {} }) });
     expect((await handler(request('forged'))).status).toBe(403);
     expect(invoke).not.toHaveBeenCalled();
-    const html = await (await handler(new Request('cindy-mcp-app://untrusted-id/sandbox'))).text();
-    expect(html).not.toContain(headers['X-Cindy-Mcp-App-Frame']);
+    const { JSDOM } = createRequire(import.meta.url)('jsdom');
+    const sandboxUrl = 'cindy-mcp-app://untrusted-id/sandbox';
+    for (const [query, scheme] of [['?scheme=dark', 'dark'], ['', 'light'], ['?scheme=light', 'light'], ['?scheme=unknown', 'light']]) {
+      const response = await handler(new Request(sandboxUrl + query));
+      const html = await response.text();
+      expect(html).not.toContain(headers['X-Cindy-Mcp-App-Frame']);
+      const { window } = new JSDOM(html);
+      try {
+        expect(window.getComputedStyle(window.document.documentElement).colorScheme).toBe(scheme);
+      } finally {
+        window.close();
+      }
+    }
     const response = await handler(request(headers['X-Cindy-Mcp-App-Frame']));
     expect(await response.json()).toEqual({ ok: true });
     expect(invoke).toHaveBeenCalledOnce();
@@ -118,6 +145,36 @@ describe('MCP App local protocol isolation', () => {
     state.owner = {};
     expect((await handler(request(headers['X-Cindy-Mcp-App-Frame']))).status).toBe(404);
     expect(invoke).toHaveBeenCalledOnce();
+  });
+  it('delivers a revoked plugin failure to the loaded card while ordinary bridge failures stay generic', async () => {
+    let handler!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+    registerMcpAppProtocol();
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] MCP_APP_SERVER_CHANGED'))
+      .mockRejectedValueOnce(new Error('connection lost'));
+    supplyMcpAppDocument(document, 'renderer:1', invoke);
+    const onError = vi.fn();
+    const controller = new McpAppController(async () => ({ viewId: document.viewId, transport: 'sandbox' }),
+      'task', 'card', vi.fn(), vi.fn(), onError);
+    await controller.open({});
+    controller.receive({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    const frame = { url: 'cindy-mcp-app://untrusted-id/sandbox', executeJavaScript: async (script: string) =>
+      runInNewContext(script, { window: { parent: { postMessage: controller.receive.bind(controller) } } }) };
+    const url = 'cindy-mcp-app://untrusted-id/bridge';
+    const details = { url, method: 'POST', webContentsId: 1, frame, requestHeaders: {} };
+    const authorize = vi.fn();
+    state.beforeHeaders!(details as never, authorize);
+    const poll = () => handler(new Request(url, { method: 'POST', body: '{"op":"poll"}',
+      headers: authorize.mock.calls[0][0].requestHeaders }));
+    try {
+      const revokedPoll = await poll();
+      const networkFailure = await poll();
+      removeMcpAppDocument(document.viewId, 'MCP_PLUGIN_UNAVAILABLE');
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'MCP_PLUGIN_UNAVAILABLE' }));
+      expect(revokedPoll.status).toBe(410);
+      expect(await revokedPoll.json()).toEqual({ code: 'MCP_APP_SERVER_CHANGED' });
+      expect(networkFailure.status).toBe(400);
+    } finally { await controller.close(); }
   });
   it('installs both permission handlers and denies App and opaque subframe requests', () => {
     registerMcpAppProtocol();
@@ -208,7 +265,6 @@ describe('MCP App local protocol isolation', () => {
     });
     expect(() => contents.emit('before-input-event', input, escape)).not.toThrow();
     expect(input.preventDefault).not.toHaveBeenCalled();
-    // A frame that disappears cannot be authorised, so its navigation is refused.
     const gone = { get frame() { return disposed(); }, url: 'https://example.org', preventDefault: vi.fn() };
     expect(() => contents.emit('will-frame-navigate', gone)).not.toThrow();
     expect(gone.preventDefault).toHaveBeenCalledOnce();
@@ -219,7 +275,6 @@ describe('MCP App local protocol isolation', () => {
     };
     expect(() => contents.emit('will-frame-navigate', ancestorGone)).not.toThrow();
     expect(ancestorGone.preventDefault).toHaveBeenCalledOnce();
-    // Failures that are not a disposed frame are still reported.
     Object.defineProperty(contents, 'focusedFrame', {
       configurable: true,
       get() { throw new Error('boom'); },
@@ -279,7 +334,6 @@ describe('MCP App local protocol isolation', () => {
       supplyMcpAppDocument({ ...document, viewId: 'host-document' });
       expect(() => mountRemoteAppDocument(document, 'renderer:1')).toThrow('MCP_APP_VIEW_LIMIT');
 
-      // Same-document navigation and subframe reloads must leave cards alive.
       contents.emit('did-start-navigation', {}, 'cindy://app#task', true, true);
       contents.emit('did-start-navigation', {}, 'cindy-mcp-app://view/resource', false, false);
       expect(() => assertMcpAppDocumentCaller(oldIds[0], 'renderer:1')).not.toThrow();
@@ -342,13 +396,10 @@ describe('MCP App local protocol isolation', () => {
     ])
       expect(isMcpAppFrameNavigationAllowed(source, target, domains)).toBe(false);
     expect(isMcpAppFrameNavigationAllowed(source, 'https://frames.example.org', [])).toBe(false);
-    // Declaring a domain does not allow the App document itself to leave its origin.
     expect(isMcpAppFrameNavigationAllowed(source, 'https://frames.example.org')).toBe(false);
   });
 });
 
-// A2: knowing a file token must not let another card/frame or a top-level Renderer
-// read it. Exercise the production Electron protocol hook, not URL string guards.
 it('serves granted files only to their own real App frame', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -371,8 +422,6 @@ it('serves granted files only to their own real App frame', async () => {
   expect((await handler(new Request(url, { headers: cb.mock.calls[0][0].requestHeaders }))).status).toBe(404);
 });
 
-// Unit: real protocol route, reserved View URL, importmap before authored modules.
-// Old documents omit sdk; revoked Views must stop serving their executor's bytes.
 it('serves the executor SDK and importmap without widening CSP', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -396,6 +445,16 @@ it('serves the executor SDK and importmap without widening CSP', async () => {
   const asset = await request('__cindy/sdk/ext-apps/app.js');
   expect(asset.headers.get('Content-Type')).toContain('text/javascript');
   expect(await asset.text()).toBe(sdk.source);
+  for (const [path, bytes] of [
+    ['__cindy/sdk/cindy/view-state.js', sdk.addons['cindy/view-state'].source],
+    ['__cindy/sdk/cindy/view-state-react.js', sdk.addons['cindy/view-state'].reactSource],
+    ['__cindy/sdk/cindy/composer-attachment.js', sdk.addons['cindy/composer-attachment'].source],
+  ]) {
+    expect(await (await request(path)).text()).toBe(bytes);
+    expect((await request(path + '?invalid=1')).status).toBe(404);
+    expect((await handler(new Request('cindy-mcp-app://' + id + '-view/' + path, { method: 'POST' }))).status).toBe(404);
+    expect((await handler(new Request('cindy-mcp-app://' + legacyId + '-view/' + path))).status).toBe(404);
+  }
   expect((await request('__cindy/sdk/ext-apps/app.js?version=1')).status).toBe(404);
   expect((await handler(new Request('cindy-mcp-app://' + id + '/__cindy/sdk/ext-apps/app.js'))).status).toBe(404);
   unmountRemoteAppDocument(id, 'renderer:1');
@@ -404,7 +463,6 @@ it('serves the executor SDK and importmap without widening CSP', async () => {
   expect((await handler(new Request('cindy-mcp-app://untrusted-id-view/__cindy/sdk/ext-apps/app.js'))).status).toBe(404);
 });
 
-// Lead R7: parse once at publication, never on each resource GET.
 it('prepares each supplied document once for repeated resource requests', async () => {
   const sdk = await import('@cindy/maker-shared/mcp-app-sdk');
   const prepare = vi.spyOn(sdk, 'withHostAppSdk');
@@ -414,4 +472,195 @@ it('prepares each supplied document once for repeated resource requests', async 
   supplyMcpAppDocument({ ...document, html: '<script type="module">import "@modelcontextprotocol/ext-apps"</script>', sdk: hostAppSdkAsset });
   for (let i = 0; i < 2; i++) expect((await handler(new Request('cindy-mcp-app://untrusted-id-view/resource'))).status).toBe(200);
   expect(prepare).toHaveBeenCalledTimes(1);
+});
+
+it('reuses parsed preparation while applying each view URL and current theme at the parsed head end', async () => {
+  const sdk = await import('@cindy/maker-shared/mcp-app-sdk');
+  const prepare = vi.spyOn(sdk, 'withHostAppSdk');
+  let handler!: (request: Request) => Promise<Response> | Response;
+  vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+  registerMcpAppProtocol();
+  const authoredLiteral = '__CINDY_VIEW_ID__';
+  const authoredScript = "const end = '</head>';";
+  const html = `<!doctype html><head><meta name="color-scheme" content="light dark"><script>${authoredScript}</script></head><body><p>${authoredLiteral}</p>`;
+  for (const [viewId, theme] of [['first-view', 'dark'], ['second-view', 'light']]) {
+    supplyMcpAppDocument({ ...document, viewId, html, sdk: hostAppSdkAsset },
+      undefined, undefined, undefined, { theme });
+    expect(prepare).toHaveBeenCalledOnce();
+    const result = await (await handler(new Request(`cindy-mcp-app://${viewId}-view/resource`))).text();
+    const parsed = parse(result);
+    expect(parsed.mode).toBe('no-quirks');
+    const root = documentElement(parsed);
+    const head = root.childNodes.find(node => node.nodeName === 'head') as DefaultTreeAdapterTypes.Element;
+    const themes = themeNodes(parsed);
+    expect(themes).toHaveLength(1);
+    expect(head.childNodes.at(-1)).toBe(themes[0]);
+    const text = (node: DefaultTreeAdapterTypes.Element) => node.childNodes.map(child => 'value' in child ? child.value : '').join('');
+    const scripts = head.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+    expect(scripts.map(text)).toContain(authoredScript);
+    const map = scripts.find(node => node.attrs.some(attr => attr.name === 'type' && attr.value === 'importmap'))!;
+    expect(JSON.parse(text(map)).imports['@modelcontextprotocol/ext-apps'])
+      .toBe(`cindy-mcp-app://${viewId}-view/__cindy/sdk/ext-apps/app.js`);
+    const style = { colorScheme: '', setProperty() {} };
+    new Function('document', 'getComputedStyle', 'addEventListener', 'parent', text(themes[0]))(
+      { documentElement: { style } }, () => ({ colorScheme: 'light dark' }), () => {}, {},
+    );
+    expect(style.colorScheme).toBe(theme);
+    const body = root.childNodes.find(node => node.nodeName === 'body') as DefaultTreeAdapterTypes.Element;
+    expect(text(body.childNodes[0] as DefaultTreeAdapterTypes.Element)).toBe(authoredLiteral);
+  }
+  expect(prepare).toHaveBeenCalledOnce();
+});
+it('preheats Cindy theme variables for dual-scheme pages and leaves single-scheme pages alone', async () => {
+  let handler!: (request: Request) => Promise<Response> | Response;
+  vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+  registerMcpAppProtocol();
+  const context = {
+    theme: 'dark',
+    styles: { variables: {
+      '--color-background-primary': '#111', '--color-text-primary': '#eee',
+      '--font-sans': 'Author Font',
+    } },
+  };
+  const dual = mountRemoteAppDocument({ ...document,
+    html: '<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>:root{--color-background-primary:#author}</style></head><body>App</body></html>',
+  }, 'renderer:1', undefined, undefined, context);
+  const dualResponse = await handler(new Request(`cindy-mcp-app://${dual}-view/resource`));
+  const dualHtml = await dualResponse.text();
+  expect(dualHtml).toContain('data-cindy-theme');
+  expect(dualHtml).toContain('"theme":"dark"');
+  expect(dualHtml).toContain('"--color-background-primary":"#111"');
+  expect(dualHtml).not.toContain('--font-sans');
+  expect(dualHtml.indexOf('data-cindy-theme')).toBeLessThan(dualHtml.indexOf('</head>'));
+  expect(dualResponse.headers.get('Content-Security-Policy')).toContain("script-src 'self' 'unsafe-inline'");
+
+  const singleSource = '<!doctype html><html><head><style>:root{color-scheme:light}</style></head><body>App</body></html>';
+  const single = mountRemoteAppDocument({ ...document, viewId: 'single', html: singleSource }, 'renderer:1', undefined, undefined, context);
+  const singleHtml = await (await handler(new Request(`cindy-mcp-app://${single}-view/resource`))).text();
+  expect(singleHtml.replace(/<script data-cindy-runtime>[\s\S]*?<\/script>/, '').replace(/<script type="importmap">[\s\S]*?<\/script>/, '')).toBe(singleSource);
+
+  const style = { colorScheme: '', values: new Map<string, string>(),
+    setProperty(name: string, value: string) { this.values.set(name, value); } };
+  const authored = new Map([['--color-background-primary', '#author']]);
+  const listeners: ((event: { data: unknown; source?: unknown }) => void)[] = [];
+  const fakeDocument = { documentElement: { style }, querySelectorAll: () => [{
+    getAttribute: () => 'light dark',
+  }] };
+  const themeSource = dualHtml.match(/<script data-cindy-theme>([\s\S]*?)<\/script>/)?.[1];
+  expect(themeSource).toBeDefined();
+  const parent = {};
+  new Function('document', 'getComputedStyle', 'addEventListener', 'parent', themeSource!)(
+    fakeDocument, () => ({
+      colorScheme: style.colorScheme || 'light dark',
+      getPropertyValue: (name: string) => style.values.get(name) ?? authored.get(name) ?? '',
+    }), (_name: string, listener: (event: { data: unknown; source?: unknown }) => void) => listeners.push(listener), parent,
+  );
+  expect(style.colorScheme).toBe('dark');
+  expect(style.values.has('--color-background-primary')).toBe(false);
+  expect(authored.get('--color-background-primary')).toBe('#author');
+  listeners[0]({ source: parent, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed',
+    params: { theme: 'light', styles: { variables: {
+      '--color-background-primary': '#updated-author', '--color-text-primary': '#111', '--font-sans': 'Updated Font',
+    } } },
+  } });
+  expect(style.colorScheme).toBe('light');
+  expect(style.values.get('--color-text-primary')).toBe('#111');
+  expect(style.values.has('--color-background-primary')).toBe(false);
+  expect(style.values.has('--font-sans')).toBe(false);
+  listeners[0]({ source: {}, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed',
+    params: { theme: 'dark', styles: { variables: { '--color-text-primary': '#evil' } } },
+  } });
+  expect(style.values.get('--color-text-primary')).toBe('#111');
+});
+
+it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html> is only a comment -->\n'])(
+  'preserves the doctype and parsing mode of headless documents with prefix %j', async (prefix) => {
+    let handler!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+    registerMcpAppProtocol();
+    supplyMcpAppDocument({ ...document, html: prefix + '<!doctype html><body>App' },
+      undefined, undefined, undefined, { theme: 'dark' });
+    const response = await handler(new Request('cindy-mcp-app://untrusted-id-view/resource'));
+    const html = await response.text();
+    const parsed = parse(html, { sourceCodeLocationInfo: true });
+    expect(parsed.mode).toBe('no-quirks');
+    const first = parsed.childNodes.find((node) => node.nodeName !== '#comment');
+    expect(first?.nodeName).toBe('#documentType');
+    const doctypeEnd = first!.sourceCodeLocation!.endOffset;
+    expect(themeNodes(parsed)).toHaveLength(1);
+    expect(themeNodes(parsed)[0].sourceCodeLocation!.startOffset).toBeGreaterThanOrEqual(doctypeEnd);
+  },
+);
+
+it.each([false, true])('handles 5000 leading comments with doctype=%s', async (hasDoctype) => {
+  const prefix = '<!--x-->'.repeat(5000);
+  const html = prefix + (hasDoctype ? '<!doctype html>' : '') + '<body>App';
+  const parsed = parse(await suppliedThemeHtml(html));
+  expect(parsed.mode).toBe(hasDoctype ? 'no-quirks' : 'quirks');
+  expect(themeNodes(parsed)).toHaveLength(1);
+  const body = documentElement(parsed).childNodes.find(node => node.nodeName === 'body') as DefaultTreeAdapterTypes.Element;
+  expect(body.childNodes).toEqual([expect.objectContaining({ nodeName: '#text', value: 'App' })]);
+});
+
+it.each([
+  ['unclosed comment', '<!-- no end <!doctype html>'],
+  ['unclosed meta tags', '<meta '.repeat(5000)],
+  ['unclosed head tags', '<head '.repeat(5000)],
+])('keeps the leading insertion fallback for %s', async (_name, html) => {
+  const parsed = parse(await suppliedThemeHtml(html));
+  expect(parsed.mode).toBe('quirks');
+  expect(themeNodes(parsed)).toHaveLength(1);
+});
+
+it.each([
+  ['script', "window.ok=1;const tpl='<html><head></head><body>';window.tplLen=tpl.length;"],
+  ['style', ':root{--example:"</head><head>";color-scheme:light dark}'],
+  ['comment', ' </head><head> '],
+])('keeps head-like text inside an authored %s intact', async (kind, content) => {
+  let handler!: (request: Request) => Promise<Response> | Response;
+  vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+  registerMcpAppProtocol();
+  const authored = kind === 'comment' ? `<!--${content}-->` : `<${kind} id="author">${content}</${kind}>`;
+  const html = `<!doctype html><html><head><meta name="color-scheme" content="light dark">${authored}</head><body><div id="x">App</div></body></html>`;
+  supplyMcpAppDocument({ ...document, html }, undefined, undefined, undefined, { theme: 'dark' });
+  const result = parse(await (await handler(new Request('cindy-mcp-app://untrusted-id-view/resource'))).text());
+  expect(result.mode).toBe('no-quirks');
+  const root = result.childNodes.find(node => node.nodeName === 'html') as DefaultTreeAdapterTypes.Element;
+  const head = root.childNodes.find(node => node.nodeName === 'head') as DefaultTreeAdapterTypes.Element;
+  const author = head.childNodes.find(node => kind === 'comment'
+    ? node.nodeName === '#comment'
+    : 'attrs' in node && node.attrs.some(attr => attr.name === 'id' && attr.value === 'author'))!;
+  expect('data' in author ? author.data : 'childNodes' in author
+    ? author.childNodes.map(node => 'value' in node ? node.value : '').join('') : undefined).toBe(content);
+  const themes = head.childNodes.filter(node => 'attrs' in node && node.tagName === 'script'
+    && node.attrs.some(attr => attr.name === 'data-cindy-theme'));
+  expect(themes).toHaveLength(1);
+  const body = root.childNodes.find(node => node.nodeName === 'body') as DefaultTreeAdapterTypes.Element;
+  expect(body.childNodes.map(node => node.nodeName)).toEqual(['div']);
+});
+
+function documentElement(parsed: DefaultTreeAdapterTypes.Document): DefaultTreeAdapterTypes.Element {
+  return parsed.childNodes.find(node => node.nodeName === 'html') as DefaultTreeAdapterTypes.Element;
+}
+function themeNodes(parsed: DefaultTreeAdapterTypes.Document): DefaultTreeAdapterTypes.Element[] {
+  const head = documentElement(parsed).childNodes.find(node => node.nodeName === 'head') as DefaultTreeAdapterTypes.Element;
+  return head.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element => 'attrs' in node
+    && node.tagName === 'script' && node.attrs.some(attr => attr.name === 'data-cindy-theme'));
+}
+async function suppliedThemeHtml(html: string, context: { theme?: string } = { theme: 'dark' }): Promise<string> {
+  let handler!: (request: Request) => Promise<Response> | Response;
+  vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+  registerMcpAppProtocol();
+  supplyMcpAppDocument({ ...document, html }, undefined, undefined, undefined, context);
+  return (await handler(new Request('cindy-mcp-app://untrusted-id-view/resource'))).text();
+}
+it.each([{}, { theme: 'dark' }])('removes the prepared marker without changing single-theme output for context %j', async (context) => {
+  const html = '<!doctype html><head><style>:root{color-scheme:light}</style></head><body>App';
+  const supplied = await suppliedThemeHtml(html, context);
+  expect(supplied).toBe(withHostAppSdk(html, 'cindy-mcp-app://untrusted-id-view' + HOST_APP_SDK_PATH));
+  const parsed = parse(supplied);
+  expect(parsed.mode).toBe('no-quirks');
+  expect(themeNodes(parsed)).toHaveLength(0);
 });

@@ -1,13 +1,3 @@
-/**
- * Suggestions for the sender formats in maker-scheduler/webhook-formats.ts.
- * These are common events, not an allowlist: unknown saved filters stay editable.
- * Match the extracted event/action, not the sender's webhook subscription label.
- * Sources: https://docs.github.com/en/webhooks/webhook-events-and-payloads
- * https://docs.gitea.com/usage/repository/webhooks/
- * https://docs.gitlab.com/user/project/integrations/webhook_events/
- * https://support.atlassian.com/bitbucket-cloud/docs/event-payloads/
- * https://linear.app/developers/webhooks · https://docs.stripe.com/api/events/types
- */
 export interface WebhookEventOption {
   value: string;
   label: string;
@@ -75,6 +65,20 @@ const gitlab = [
 ];
 
 const byPreset: Record<string, WebhookEventGroup[]> = {
+  'github-app': [
+    issues,
+    pullRequests('synchronize'),
+    comments,
+    actions('reviews', 'pull_request_review', [['submitted', 'submitted']]),
+    actions('reviewComments', 'pull_request_review_comment', [['created', 'created'], ['edited', 'edited']]),
+    group('reviewThreads', [['pull_request_review_thread', 'all']]),
+    actions('checkRuns', 'check_run', [['completed', 'completed']]),
+    actions('checks', 'check_suite', [['completed', 'completed']]),
+    group('commitStatus', [['status', 'all']]),
+    actions('workflows', 'workflow_run', [['completed', 'completed']]),
+    repository,
+    actions('releases', 'release', [['published', 'published']]),
+  ],
   github: [
     issues,
     pullRequests('synchronize'),

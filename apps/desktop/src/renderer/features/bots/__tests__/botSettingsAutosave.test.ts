@@ -46,10 +46,6 @@ function payload(overrides: Partial<BotSettingsPayload> = {}): BotSettingsPayloa
   };
 }
 
-/**
- * Test harness: a mutable "current draft" + a baseline that only advances on a
- * successful commit — exactly the contract the React hook implements.
- */
 function harness(options: { textDelayMs?: number; instantDelayMs?: number } = {}) {
   let current = payload();
   let baseline = payload();
@@ -95,7 +91,6 @@ function harness(options: { textDelayMs?: number; instantDelayMs?: number } = {}
     failNextCommits(count: number) {
       failNext = count;
     },
-    /** Hold the next commit open so a trailing edit lands mid-flight. */
     gate() {
       resolveGate = () => undefined;
       return {
@@ -111,6 +106,57 @@ function harness(options: { textDelayMs?: number; instantDelayMs?: number } = {}
 
 beforeEach(() => {
   vi.useFakeTimers();
+});
+
+it('blocks oversized edits across save boundaries and resumes after correction', async () => {
+  const h = harness();
+  h.edit({ identitySource: 'x'.repeat(12001) });
+  h.autosave.schedule('text');
+  await vi.runAllTimersAsync();
+  await h.autosave.flush();
+  await h.autosave.retry();
+  expect(h.commits).toHaveLength(0);
+  expect(h.autosave.isDirty()).toBe(true);
+  expect(h.baseline.identitySource).toBe('');
+  h.edit({ identitySource: '' });
+  await h.autosave.flush();
+  expect(h.statuses.at(-1)).toBe('idle');
+  expect(h.commits).toHaveLength(0);
+  h.edit({ identitySource: 'x'.repeat(12000) });
+  await h.autosave.flush();
+  expect(h.commits).toHaveLength(1);
+  expect(h.baseline.identitySource).toHaveLength(12000);
+  h.edit({ userContextSource: 'y'.repeat(12001) });
+  h.autosave.flushDetached();
+  await Promise.resolve();
+  expect(h.commits).toHaveLength(1);
+});
+
+it('leaves an unchanged oversized source intact when other settings change', async () => {
+  let baseline = payload({ identitySource: 'x'.repeat(12001) });
+  let draft = { ...baseline };
+  const commit = vi.fn(async (next: BotSettingsPayload) => { baseline = next; });
+  const autosave = createBotSettingsAutosave({ readPayload: () => draft, readBaseline: () => baseline, commit });
+  await autosave.flush();
+  expect(commit).not.toHaveBeenCalled();
+  draft = { ...draft, name: 'Changed name' };
+  await autosave.flush();
+  expect(commit).toHaveBeenCalledTimes(1);
+  draft = { ...draft, identitySource: 'y' + draft.identitySource.slice(1) };
+  await autosave.flush();
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(draft.identitySource).toHaveLength(12001);
+});
+
+it.each([
+  ['  ' + 'x'.repeat(12000) + '\n', true],
+  ['😀'.repeat(6000), true],
+  ['😀'.repeat(6000) + 'x', false],
+])('uses the host trim and UTF-16 counting for profile edits', async (value, accepted) => {
+  const h = harness();
+  h.edit({ identitySource: value as string });
+  await h.autosave.flush();
+  expect(h.commits).toHaveLength(accepted ? 1 : 0);
 });
 
 afterEach(() => {
@@ -135,8 +181,6 @@ describe('normalizeBotSettingsPayload', () => {
 
     expect(result.name).toBe('PR steward');
     expect(result.description).toBe('spaced');
-    // The host trims every profile text (`readText`); comparing the same way keeps
-    // surrounding whitespace from reading as an unsaved change.
     expect(result.identitySource).toBe('kept as typed');
   });
 
@@ -152,11 +196,8 @@ describe('normalizeBotSettingsPayload', () => {
     expect(next.name).toBe('Filo ');
     expect(next.description).toBe('Own releases\n');
     expect(next.identitySource).toBe('You ship.\n\n');
-    // Nothing unsaved: the whitespace alone does not trigger another save.
     expect(botSettingsPayloadEqual(normalizeBotSettingsPayload(next, 'Filo'), saved)).toBe(true);
-    // A cleared name still snaps back to the saved one rather than staying blank.
     expect(reconcileBotSettingsDraft(saved, { ...draft, name: '' }, saved).name).toBe(saved.name);
-    // A newer value from elsewhere still replaces an untouched field.
     expect(reconcileBotSettingsDraft(saved, saved, { ...saved, description: 'From phone' }).description).toBe('From phone');
   });
 
@@ -171,9 +212,6 @@ describe('normalizeBotSettingsPayload', () => {
       capabilities: capabilities(),
       skills: [],
     };
-    // The mount-time baseline goes through the same normalizer, so a padded
-    // stored value must not read as dirty on open (which would write to disk —
-    // and on an archived Bot, write at all).
     expect(
       botSettingsPayloadEqual(
         normalizeBotSettingsPayload(draft, 'PR steward'),
@@ -204,8 +242,6 @@ describe('botSettingsPayloadEqual', () => {
   });
 
   it('treats a null and an undefined providerId as the same "none"', () => {
-    // The store normalizes to null while local state may hold undefined; a
-    // phantom diff here would autosave on every page open.
     expect(
       botCapabilitiesEqual(capabilities({ providerId: null }), capabilities({ providerId: undefined })),
     ).toBe(true);
@@ -234,8 +270,6 @@ describe('createBotSettingsAutosave scheduling', () => {
 
   it('commits a discrete selection right away and merges the whole burst into one call', async () => {
     const h = harness();
-    // One interaction in the capability editor can write capabilities and skills
-    // in the same handler; both must land as a single IPC.
     h.edit({ capabilities: capabilities({ skillMode: 'allowlist' }), skills: ['review'] });
     h.autosave.schedule('instant');
     h.autosave.schedule('instant');
@@ -254,13 +288,11 @@ describe('createBotSettingsAutosave scheduling', () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expect(h.commits).toHaveLength(1);
-    // The toggle's prompt save carries the freshly typed text along with it.
     expect(h.commits[0]?.name).toBe('Typed too');
   });
 
   it('sends no IPC when the scheduled burst left the payload unchanged', async () => {
     const h = harness();
-    // Typed and reverted: the payload is back to the saved snapshot.
     h.edit({ name: 'PR stewardX' });
     h.edit({ name: 'PR steward' });
     h.autosave.schedule('text');
@@ -293,6 +325,127 @@ describe('createBotSettingsAutosave scheduling', () => {
 });
 
 describe('createBotSettingsAutosave flush & failure', () => {
+  it.each([false, true])('keeps a reverted draft pending until the older write settles (rejected=%s)', async rejected => {
+    const h = harness();
+    if (rejected) h.failNextCommits(1);
+    const original = h.baseline.name;
+    const gate = h.gate();
+    h.edit({ name: 'Temporary edit' });
+    const first = h.autosave.flush();
+    h.edit({ name: original });
+    const leaving = h.autosave.flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all([first, leaving]);
+    expect(h.autosave.isDirty()).toBe(true);
+    h.autosave.flushDetached();
+    const statuses = [...h.statuses];
+    gate.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.baseline.name).toBe(original);
+    expect(h.commits.map(row => row.name)).toEqual(rejected ? ['Temporary edit'] : ['Temporary edit', original]);
+    expect(h.autosave.isDirty()).toBe(false);
+    expect(h.statuses).toEqual(statuses);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds concurrent navigation flushes across an earlier save and a trailing save', async () => {
+    const h = harness();
+    const firstGate = h.gate();
+    h.edit({ name: 'First edit' });
+    const first = h.autosave.flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    h.edit({ name: 'Latest edit' });
+    let returned = 0;
+    const second = h.autosave.flush().then(() => { returned += 1; });
+    const third = h.autosave.flush().then(() => { returned += 1; });
+    await vi.advanceTimersByTimeAsync(28_000);
+    firstGate.release();
+    const trailingGate = h.gate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.commits.map(row => row.name)).toEqual(['First edit', 'Latest edit']);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(returned).toBe(2);
+    expect(h.statuses.at(-1)).toBe('error');
+    expect(h.autosave.isDirty()).toBe(true);
+    trailingGate.release();
+    await Promise.all([first, second, third]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.baseline.name).toBe('Latest edit');
+    expect(h.autosave.isDirty()).toBe(false);
+    expect(h.statuses.at(-1)).toBe('saved');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ends the UI wait without acknowledging or duplicating an unconfirmed write', async () => {
+    const h = harness();
+    const gate = h.gate();
+    h.autosave.schedule('model');
+    let returned = false;
+    const flushing = h.autosave.flush().then(() => { returned = true; });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.statuses).toEqual(['saving', 'error']);
+    expect(returned).toBe(true);
+    expect(h.autosave.hasPendingModelSelection()).toBe(true);
+    await Promise.all([flushing, h.autosave.retry(), h.autosave.flush()]);
+    expect(h.commits).toHaveLength(1);
+    gate.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.statuses.at(-1)).toBe('saved');
+    expect(h.autosave.isDirty()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])('coalesces later choices after timeout without stale success (late rejection=%s)', async rejected => {
+    const h = harness();
+    if (rejected) h.failNextCommits(1);
+    const first = h.gate();
+    h.edit({ name: 'First' });
+    void h.autosave.flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.edit({ name: 'Second' });
+    h.autosave.schedule('model');
+    await vi.advanceTimersByTimeAsync(0);
+    h.edit({ name: 'Latest' });
+    h.autosave.schedule('model');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.commits).toHaveLength(1);
+    first.release();
+    const latest = h.gate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.baseline.name).toBe(rejected ? 'PR steward' : 'First');
+    expect(h.statuses).not.toContain('saved');
+    expect(h.commits.map(row => row.name)).toEqual(['First', 'Latest']);
+    latest.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.baseline.name).toBe('Latest');
+    expect(h.autosave.isDirty()).toBe(false);
+    expect(h.statuses.at(-1)).toBe('saved');
+  });
+
+  it('cleans the wait on unmount while finishing just the latest detached draft', async () => {
+    const h = harness();
+    const gate = h.gate();
+    h.edit({ name: 'First' });
+    const first = h.autosave.flush();
+    h.edit({ name: 'Last before leaving' });
+    h.autosave.flushDetached();
+    await first;
+    expect(vi.getTimerCount()).toBe(0);
+    gate.release();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.baseline.name).toBe('Last before leaving');
+    expect(h.commits).toHaveLength(2);
+    expect(h.statuses).toEqual(['saving']);
+  });
+
+  it('reports snapshot exceptions without leaving an unresolved flush', async () => {
+    const statuses: BotAutosaveStatus[] = [];
+    const save = createBotSettingsAutosave({ readPayload: () => { throw new Error('unavailable'); },
+      readBaseline: () => payload(), commit: vi.fn(), onStatusChange: status => statuses.push(status) });
+    await expect(save.flush()).resolves.toBeUndefined();
+    expect(statuses).toEqual(['error']);
+  });
+
   it('serializes multiple flushes waiting on the same earlier save', async () => {
     const h = harness();
     const firstGate = h.gate();
@@ -321,7 +474,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     expect(h.commits).toHaveLength(1);
     expect(h.commits[0]?.identitySource).toBe('You are a delivery steward.');
 
-    // The cancelled debounce timer must not fire a second, redundant IPC.
     await vi.advanceTimersByTimeAsync(2000);
     expect(h.commits).toHaveLength(1);
   });
@@ -344,7 +496,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
   });
 
   it('flushDetached() writes nothing when the page was never edited', () => {
-    // Guards the read-only surfaces (archived Bot) against an autosave-induced write.
     const h = harness();
     h.autosave.flushDetached();
     expect(h.commits).toHaveLength(0);
@@ -366,7 +517,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.commits).toHaveLength(1);
 
-    // Edited again mid-flight: dropping this would lose the last keystrokes.
     h.edit({ description: 'second' });
     h.autosave.schedule('instant');
     await vi.advanceTimersByTimeAsync(0);
@@ -444,8 +594,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
 
 
 describe('settings changes preserve independently joined capabilities', () => {
-  // Unit regression: a concurrent read must not replace the location of a
-  // pending explicit re-selection, even if the route itself was unchanged.
   it('retains the remote primary mirror while retrying an unchanged selection', () => {
     const local = payload();
     const route = { ...local.capabilities.modelChain[0]!, agentDeviceId: 'share:one' };

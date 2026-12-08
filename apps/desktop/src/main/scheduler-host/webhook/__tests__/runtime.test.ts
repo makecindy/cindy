@@ -1,9 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Scheduler } from '@cindy/maker-scheduler';
 
-// Unit: the runtime owns dynamic module loading and the singleton, unlike the
-// host tests. Stop during that await must cancel publication of the old owner.
-// Minimal failure: start(old), stop(), start(new), then finish the pending loads.
 const mocks = vi.hoisted(() => ({
   construct: vi.fn(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}), unwatch: vi.fn(),
 }));
@@ -20,7 +17,7 @@ vi.mock('../../../authManager.js', () => ({
 }));
 vi.mock('../../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: true }) }));
 vi.mock('../../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.test' }));
-vi.mock('../../../maker-host/outbound-fetch.js', () => ({ createOutboundHttpAgent: vi.fn(), outboundFetch: vi.fn() }));
+vi.mock('../../../maker-host/outbound-fetch.desktop.js', () => ({ createOutboundHttpAgent: vi.fn(), outboundFetch: vi.fn() }));
 
 import { getScheduleWebhookHost, scheduleWebhookReceiver, startScheduleWebhooks, stopScheduleWebhooks } from '../runtime';
 
@@ -57,8 +54,6 @@ it('stops an already published host while its start is still pending', async () 
   expect(mocks.unwatch).toHaveBeenCalledOnce();
 });
 
-// PR #8470, unit: successful/cancelled startup tests do not cover rejection.
-// A failed start must release the singleton/listener so a later start can retry.
 it('cleans up a failed startup and allows a fresh attempt', async () => {
   const error = new Error('initial scheduler read failed');
   mocks.start.mockRejectedValueOnce(error);

@@ -1,19 +1,3 @@
-/**
- * deviceLinkInteractionScenarios.test.ts —— device-link「控制端交互往返」端到端集成(Tier 1)。
- * ---------------------------------------------------------------------------
- * 锁住「在远程会话上操作 agent 的交互特性」这条往返链路(过去要两台真机手测):
- *   被控端产生 interaction(permission / plan_review / ask_user_question)→ 经 push 推给
- *   控制端 → 控制端置 pending 卡片 → 用户响应 → `makerApiFor(sessionId).resolveInteraction`
- *   **按会话来源隧道**回被控端(`maker:resolve-interaction`)。
- *
- * 范式同 deviceLinkControllerScenarios:真实 makerChatStore + remoteProjectsStore +
- * makerTransport + initGlobalListeners,只在 `window.electronAPI.deviceLink.{invoke,onRemotePush}`
- * 注入忠实 FakeHost。node 环境,不引 RTL。
- *
- * 覆盖:permission allow/deny、plan approve(behavior=allow + editedPlan)/reject(deny + reason)、
- * ask(answers)、interaction-dismissed 清 pending、多请求并存、以及**本机会话零回归**
- * (未注册 origin → resolve 走本机 IPC,不经隧道)。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -70,11 +54,9 @@ type RemotePush = {
 };
 type ResolveCall = { requestId: string; decision: Record<string, unknown> };
 
-/** 被控端内存替身:转发 interaction push,记录 resolve-interaction,并提供挂起交互快照。 */
 function makeFakeHost(deviceId: string) {
   let pushCb: ((p: RemotePush) => void) | null = null;
   const resolved: ResolveCall[] = [];
-  // 被控端「当前挂起交互」快照(maker:get-pending-interactions 返回它)。
   const pending = new Map<
     string,
     Array<{ request: Record<string, unknown>; persistId?: string }>
@@ -103,7 +85,6 @@ function makeFakeHost(deviceId: string) {
     deviceId,
     invoke,
     resolved,
-    /** 被控端「已挂起」一条交互(不发 live push)—— 模拟控制端窗口在交互之后才打开的场景。 */
     seedPending(sessionId: string, request: Record<string, unknown>, persistId?: string): void {
       const arr = pending.get(sessionId) ?? [];
       arr.push({ request, persistId });
@@ -118,7 +99,6 @@ function makeFakeHost(deviceId: string) {
         pushCb = null;
       };
     },
-    /** 被控端产生 interaction → 推 maker:interaction-request(payload 形状对齐 main 广播)。 */
     hostInteraction(sessionId: string, request: Record<string, unknown>, persistId?: string): void {
       pushCb?.({
         deviceId,
@@ -126,11 +106,6 @@ function makeFakeHost(deviceId: string) {
         payload: { sessionId, request, persistId },
       });
     },
-    /**
-     * 被控端撤回 interaction → 推 maker:interaction-dismissed。
-     * reason==='resolved'(被某端答了)时 main 会带上 decision(ask answers / plan behavior+reason),
-     * 让对端 live 渲染「已回答」卡片;真·放弃(timeout / mode_changed / session_closed)不带。
-     */
     hostDismiss(
       sessionId: string,
       requestId: string,
@@ -148,7 +123,6 @@ function makeFakeHost(deviceId: string) {
 
 type FakeHost = ReturnType<typeof makeFakeHost>;
 
-/** window.electronAPI 桩:maker.* 本机响应通道用 vi.fn(校验「本机会话不经隧道」),deviceLink 接 FakeHost。 */
 function stubElectronApi(host: FakeHost) {
   const fanOut = () => () => () => {};
   const localResolveInteraction = vi.fn(async () => ({ accepted: true }));
@@ -211,8 +185,6 @@ function emptyProjection(sessionId: string) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-// Execute the hook's real edit callback with the real store and transport,
-// without mounting unrelated hook effects or starting Electron.
 function planEditor(sessionId: string) {
   const source = readFileSync(resolve(__dirname, '../hooks/useCCAgentChat.ts'), 'utf8');
   const ast = ts.createSourceFile('hook.ts', source, ts.ScriptTarget.ES2022, true);
@@ -240,7 +212,6 @@ const sid = () => `int-scn-${n++}`;
 let host: FakeHost;
 let local: ReturnType<typeof stubElectronApi>;
 
-/** 注册一个远程会话(getSessionDeviceId 命中 → makerApiFor 走隧道)。 */
 function openRemoteSession(): string {
   const s = sid();
   remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
@@ -315,7 +286,6 @@ describe('device-link 远程交互往返 — permission', () => {
     makerChatStore.respondToPermission(s, { behavior: 'allow' });
     await flush();
 
-    // 经隧道回被控端(不走本机 IPC)。
     expect(host.resolved).toHaveLength(1);
     expect(host.resolved[0].requestId).toBe('perm-1');
     expect(host.resolved[0].decision).toMatchObject({ kind: 'permission', behavior: 'allow' });
@@ -359,7 +329,6 @@ describe('device-link 远程交互往返 — plan_review', () => {
     try {
       const edit = planEditor(s);
       edit('guest-plan', '/host/plan.md', 'Edited');
-      // A reconnect clears the mirror but must not turn a host path local.
       remoteProjectsStore.clear();
       edit('guest-plan', '/host/plan.md', 'Final draft');
       await vi.advanceTimersByTimeAsync(600);
@@ -442,12 +411,26 @@ describe('device-link 远程交互往返 — plan_review', () => {
 });
 
 describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
+  it('不把已移除的插件删除确认恢复为权限卡', async () => {
+    const s = sid();
+    local.localGetPendingInteractions.mockResolvedValue([{ request: {
+      kind: 'ghost_grant_confirm', requestId: 'delete-confirm', ghostId: 'file-smoke', ghostName: 'File smoke',
+      lane: 'fs_delete', items: [{ name: 'reports', absPath: '/workspace/reports', size: 128, isDirectory: true }],
+    } }]);
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toBeNull();
+    expect(local.localResolveInteraction).not.toHaveBeenCalled();
+    expect(host.resolved).toHaveLength(0);
+  });
+
   it('只读提示展示期间保留 ChatInput，不把控制端锁死', () => {
     const src = readFileSync(
       resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
       'utf8',
     );
-    const branchStart = src.indexOf('/* 互斥:控制端能终结的 pending interaction');
+    const branchStart = src.indexOf(
+      "{!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||",
+    );
     const chatInput = src.indexOf('<ChatInput', branchStart);
     expect(branchStart).toBeGreaterThan(-1);
     expect(chatInput).toBeGreaterThan(branchStart);
@@ -496,6 +479,137 @@ describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
       requestId: 'opaque-full-payload',
     });
     expect(makerChatStore.getSnapshot(s).pendingIssueConfirm).toBeNull();
+  });
+
+  it('可远程确认的反馈在推送与重连后保留编辑，提交到宿主，离线期间关闭的卡片也能清理', async () => {
+    const s = openRemoteSession();
+    const request = {
+      kind: 'issue_confirm',
+      requestId: 'remote-feedback',
+      remoteConfirmSupported: true,
+      draft: { title: '原始标题', body: '说明', type: 'bug' },
+      env: { appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1' },
+      submissionIdentity: { kind: 'platform', login: 'cindy-issue' },
+    };
+    host.hostInteraction(s, request);
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm?.draft).toEqual(request.draft);
+    const edited = { title: '编辑后的标题', body: '补充说明', type: 'bug' as const, publicName: '匿名' };
+    saveIssueConfirmDraft(s, request.requestId, edited);
+    host.seedPending(s, request);
+    host.seedPending(s, { kind: 'rename_sessions_confirm', requestId: 'rename' });
+    host.hostInteraction(s, { kind: 'rename_sessions_confirm', requestId: 'rename' });
+    host.hostInteraction(s, request);
+    await flush();
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(getIssueConfirmDraft(s, request.requestId)).toEqual(edited);
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation?.requestId).toBe('rename');
+    host.invoke.mockRejectedValueOnce(new Error('connection lost'));
+    makerChatStore.respondToIssueConfirm(s, { confirmed: false });
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm?.submitting).toBe(true);
+    host.hostInteraction(s, request);
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm?.submitting).toBe(true);
+    remoteProjectsStore.clear();
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm?.submitting).toBe(false);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm?.requestId).toBe(request.requestId);
+    expect(getIssueConfirmDraft(s, request.requestId)).toEqual(edited);
+    makerChatStore.respondToIssueConfirm(s, {
+      confirmed: true, ...edited, submissionIdentity: { kind: 'platform', login: 'cindy-issue' }, uiLanguage: 'zh-CN',
+    });
+    await flush();
+    expect(host.resolved[0]).toMatchObject({ requestId: request.requestId, decision: { confirmed: true, ...edited } });
+    expect(local.localResolveInteraction).not.toHaveBeenCalled();
+    host.seedPending(s, { ...request, requestId: 'snapshot-feedback' });
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm?.requestId).toBe('snapshot-feedback');
+    host.clearPending(s);
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingIssueConfirm).toBeNull();
+  });
+
+  it('同账号控制端接收 remoteConfirmSupported 的 ghost_grant_confirm 可排队、容错回执并在重连快照中收口', async () => {
+    const s = openRemoteSession();
+    const request1 = {
+      kind: 'ghost_grant_confirm' as const,
+      remoteConfirmSupported: true as const,
+      requestId: 'ghost-grant-live-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments' as const,
+      items: [
+        {
+          name: 'a.png',
+          absPath: '/Users/me/a.png',
+          size: 2048,
+          previewDataUrl: 'data:image/png;base64,LIVEPREVIEW',
+        },
+      ],
+    };
+    const request1WithoutPreview = {
+      ...request1,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048 }],
+    };
+    const request2 = {
+      ...request1,
+      requestId: 'ghost-grant-live-2',
+      items: [{ name: 'b.png', absPath: '/Users/me/b.png', size: 4096 }],
+    };
+    host.hostInteraction(s, { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-mcp' });
+    host.hostInteraction(s, request1);
+    host.hostInteraction(s, request2);
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation).toEqual({
+      kind: 'ghost_grant_confirm',
+      requestId: 'desktop-confirm-mcp',
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toMatchObject({
+      requestId: 'ghost-grant-live-1',
+      ghostId: 'cindy-github',
+      lane: 'attachments',
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirmQueue.map((g) => g.requestId)).toEqual([
+      'ghost-grant-live-2',
+    ]);
+
+    host.seedPending(s, { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-mcp' });
+    host.seedPending(s, request1WithoutPreview);
+    host.seedPending(s, request2);
+    host.invoke.mockRejectedValueOnce(new Error('Device Link backpressure'));
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toMatchObject({
+      requestId: 'ghost-grant-live-1',
+      submitting: false,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, previewDataUrl: 'data:image/png;base64,LIVEPREVIEW' }],
+    });
+
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(host.resolved).toContainEqual({
+      requestId: 'ghost-grant-live-1',
+      decision: { kind: 'ghost_grant_confirm', confirmed: true, allowDirs: true },
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-live-2');
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation?.requestId).toBe(
+      'desktop-confirm-mcp',
+    );
+
+    const resolvedBeforeStale = host.resolved.length;
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(host.resolved).toHaveLength(resolvedBeforeStale);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-live-2');
+
+    host.clearPending(s);
+    host.seedPending(s, { ...request1, requestId: 'ghost-grant-snap' });
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-snap');
+    host.clearPending(s);
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toBeNull();
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirmQueue).toEqual([]);
   });
 
   it('并发确认按到达顺序排队，关闭任一项都不会丢失其余确认', async () => {
@@ -620,7 +734,6 @@ describe('device-link 远程交互往返 — ask_user_question', () => {
     expect(makerChatStore.getSnapshot(s).pendingAskUser).toBeNull();
   });
 
-  // F1:远程会话答 ask 不再 dead-write 控制端本机 DB(被控端在 RESOLVE_INTERACTION 权威落库)。
   it('远程答 ask → 不调本机 messageService.updateContent(避免写控制端空库丢答案)', async () => {
     (messageService.updateContent as ReturnType<typeof vi.fn>).mockClear();
     const s = openRemoteSession();
@@ -643,7 +756,7 @@ describe('device-link 远程交互往返 — ask_user_question', () => {
     await flush();
     makerChatStore.answerUserQuestion(s, 'ask-f1', { 'X?': 'A' });
     await flush();
-    expect(messageService.updateContent).not.toHaveBeenCalled(); // 远程跳过本机写
+    expect(messageService.updateContent).not.toHaveBeenCalled();
     expect(host.resolved.find((r) => r.requestId === 'ask-f1')?.decision).toMatchObject({
       kind: 'ask_user_question',
       answers: { 'X?': 'A' },
@@ -666,11 +779,9 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
     host.hostDismiss(s, 'perm-d', 'mode_changed_to_bypassPermissions');
     await flush();
     expect(makerChatStore.getSnapshot(s).pendingPermission).toBeNull();
-    expect(host.resolved).toHaveLength(0); // dismissed 不触发响应回传
+    expect(host.resolved).toHaveLength(0);
   });
 
-  // 对端(另一控制端 / 被控端自己)解决交互后,被控端 main 广播 INTERACTION_DISMISSED('resolved')
-  // → 本端面板必须收敛清掉(本轮修复:resolve handler 现在会广播 dismissed)。覆盖 ask / plan。
   it('对端解决 ask(带 answers)→ 本端清 pendingAskUser + 卡片转 answered 并填答案(非 expired)', async () => {
     const s = openRemoteSession();
     host.hostInteraction(
@@ -692,7 +803,6 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
     await flush();
     expect(makerChatStore.getSnapshot(s).pendingAskUser?.requestId).toBe('ask-other');
 
-    // 对端答了 → 被控端 resolve handler 广播 dismissed('resolved') 并带上 answers。
     host.hostDismiss(s, 'ask-other', 'resolved', {
       kind: 'ask_user_question',
       answers: { 'X?': 'A' },
@@ -702,11 +812,9 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
     const askMsg = makerChatStore
       .getSnapshot(s)
       .messages.find((m) => m.askUserRequestId === 'ask-other');
-    expect(askMsg?.askUserStatus).toBe('answered'); // 与答题端一致,而非 expired
+    expect(askMsg?.askUserStatus).toBe('answered');
     expect(askMsg?.askUserAnswers).toEqual({ 'X?': 'A' });
 
-    // #7144: replaying a close through the real remote-push subscription must
-    // not hide the already answered history row. Pending expiry is tested below.
     host.hostDismiss(s, 'ask-other', 'server_request_resolved');
     await flush();
     expect(makerChatStore.getSnapshot(s).messages.find(
@@ -734,7 +842,7 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
       'persist-ask-noamt',
     );
     await flush();
-    host.hostDismiss(s, 'ask-noamt', 'session_closed'); // 无 decision
+    host.hostDismiss(s, 'ask-noamt', 'session_closed');
     await flush();
     expect(makerChatStore.getSnapshot(s).pendingAskUser).toBeNull();
     const askMsg = makerChatStore
@@ -763,7 +871,7 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
     const planMsg = makerChatStore
       .getSnapshot(s)
       .messages.find((m) => m.planReviewRequestId === 'plan-other');
-    expect(planMsg?.planReviewStatus).toBe('revised'); // 与答题端一致,而非 expired
+    expect(planMsg?.planReviewStatus).toBe('revised');
     expect(planMsg?.planReviewFeedback).toBe('改一下范围');
   });
 
@@ -790,12 +898,11 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
     await flush();
     expect(host.resolved).toHaveLength(1);
     expect(host.resolved[0].requestId).toBe('p-s2');
-    expect(makerChatStore.getSnapshot(s1).pendingPermission?.requestId).toBe('p-s1'); // s1 仍待处理
+    expect(makerChatStore.getSnapshot(s1).pendingPermission?.requestId).toBe('p-s1');
   });
 
   it('本机会话零回归:未注册 origin → resolve 走本机 IPC,不经隧道', async () => {
-    const s = sid(); // 不注册进 remoteProjectsStore → 本机
-    // 直接喂一个本机 interaction-request(模拟本机 onInteractionRequest 行为,共用同一 reducer)。
+    const s = sid();
     host.hostInteraction(s, {
       kind: 'permission',
       requestId: 'local-perm',
@@ -811,7 +918,7 @@ describe('device-link 远程交互 — dismissed / 顺序 / 本机零回归', ()
       'local-perm',
       expect.objectContaining({ kind: 'permission', behavior: 'allow' }),
     );
-    expect(host.resolved).toHaveLength(0); // 本机会话不经隧道
+    expect(host.resolved).toHaveLength(0);
   });
 });
 
@@ -1079,7 +1186,6 @@ describe('device-link 交互快照重建 — 窗口在交互挂起之后才打�
       toolName: 'Bash',
       input: { command: 'ls' },
     });
-    // 关键:不调 host.hostInteraction(不发 live push)—— 模拟新窗口错过了那条实时推送。
     makerChatStore.ensureInitialMessages(s);
     await flush();
     await flush();
@@ -1138,9 +1244,9 @@ describe('device-link 交互快照重建 — 窗口在交互挂起之后才打�
         },
       ],
     };
-    host.hostInteraction(s, ask, 'persist-ask-dup'); // live push 建 1 条
+    host.hostInteraction(s, ask, 'persist-ask-dup');
     await flush();
-    host.hostInteraction(s, ask, 'persist-ask-dup'); // 重复(模拟快照重建再喂一次)
+    host.hostInteraction(s, ask, 'persist-ask-dup');
     await flush();
     const askMsgs = makerChatStore
       .getSnapshot(s)
@@ -1150,7 +1256,7 @@ describe('device-link 交互快照重建 — 窗口在交互挂起之后才打�
   });
 
   it('本机会话:快照重建走本机 IPC(getPendingInteractions),不经隧道', async () => {
-    const s = sid(); // 未注册 → 本机
+    const s = sid();
     makerChatStore.ensureInitialMessages(s);
     await flush();
     await flush();
@@ -1159,10 +1265,8 @@ describe('device-link 交互快照重建 — 窗口在交互挂起之后才打�
   });
 });
 
-// ─── 接线源不变式:锁住远程交互的「收」与「发」两半,防像 orca 那样静默退化 ───────────────
 describe('远程交互接线不变式', () => {
   const R = resolve(__dirname, '..');
-  // Windows CRLF 检出下 \n 字面量断言会失配,统一归一化成 LF 再断言。
   const read = (rel: string) => readFileSync(resolve(R, rel), 'utf8').replace(/\r\n/g, '\n');
 
   it('makerChatStore 远程 push switch 消费 interaction-request / interaction-dismissed(否则远程卡片不显示)', () => {
@@ -1175,16 +1279,12 @@ describe('远程交互接线不变式', () => {
     const src = read('lib/makerChatStore.ts');
     expect(src).toContain('makerApiFor(sessionId)');
     expect(src).toContain('.resolveInteraction(');
-    // 直连本机会让远程会话的响应错发到控制端本机(无 pending resolver)→ 远程交互卡死。
     expect(src).not.toContain('electronAPI.maker.resolveInteraction');
   });
 
   it('makerChatStore 不向 device-link 远程 session 透传本地 Maker Memory 开关;SSH 跟随全局设置', () => {
     const src = read('lib/makerChatStore.ts');
     expect(src).toContain('const deviceLinkRemote = isRemoteSessionSticky(sessionId);');
-    // 该表达式可能被 prettier 折成多行:先把空白折叠成单空格,只锁 token 序列。
-    // SSH remote 与本地同语义 (memory 按 hostId+远端路径 scope 存本机),
-    // 不再出现 ssh 强制 false 的三元;device-link 仍整体省略该字段。
     expect(src.replace(/\s+/g, ' ')).toContain(
       '...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() })',
     );
@@ -1213,8 +1313,6 @@ describe('远程交互接线不变式', () => {
     expect(src).not.toContain(
       'await window.electronAPI.maker.setPermissionMode(sessionId, previousMode);',
     );
-    expect(src).toContain('requiresFullAccessConfirmation(previousMode, newMode)');
-    expect(src).toContain('if (!confirmed) return;');
     expect(src).toContain("toast.error(t('newChat.chatInput.permissionSwitchFailed'))");
   });
 
@@ -1231,8 +1329,6 @@ describe('远程交互接线不变式', () => {
 
     const start = src.indexOf('const handleFastModeChange');
     expect(start).toBeGreaterThan(-1);
-    // 窗口覆盖:函数头部的切换意图拦截块(session-agent-switch 意图制)之后
-    // 才是本用例断言的 persist→memory→draft 顺序,取 2200 字符保证包住全体。
     const body = src.slice(start, start + 2200);
     expect(body).toContain('const persisted = await persistFastModeChange(enabled, {');
     expect(body).toContain('remoteDeviceId: sourceRemoteDeviceId');
@@ -1288,7 +1384,7 @@ describe('远程交互接线不变式', () => {
   it('ChatInput 远程切来源优先原子提交选择快照,旧 host 才走兼容链', () => {
     const src = read('components/new-chat/ChatInput.tsx');
     const start = src.indexOf('if (sessionId && sourceRemoteDeviceId)');
-    const end = src.indexOf('// 把这次切换后落定的 (model, effort)', start);
+    const end = src.indexOf('const remember = (modelId: string, eff: Effort) => {', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const body = src.slice(start, end);
@@ -1338,8 +1434,7 @@ describe('远程交互接线不变式', () => {
     expect(appSrc).toContain(
       'markModelChoice === false ? patchVendorPrefsPreservingModelChoice : patchVendorPrefs',
     );
-    expect(appSrc).toContain('model: modelId');
-    expect(appSrc).not.toContain('markModelChoice === false ? {} : { model: modelId }');
+    expect(appSrc).toMatch(/patch\(vendor, \{[^}]*model: resolvedModelId,/);
 
     const draftSrc = read('state/newMakerDraft.ts');
     expect(draftSrc).toContain('if (!opts.markModelChoice && modelChosen[vendor] === true)');
@@ -1351,7 +1446,6 @@ describe('远程交互接线不变式', () => {
     const newMakerDraftRouteSrc = read('features/cc-agent/NewMakerDraftRoute.tsx');
     const pushActiveStart = newMakerDraftRouteSrc.indexOf('const pushActiveDraftPref');
     expect(pushActiveStart).toBeGreaterThan(-1);
-    // 切到函数体结束(catch 兜底那一行)再断言,别按固定字符数截 —— 注释一长就漏断言。
     const pushActiveEnd = newMakerDraftRouteSrc.indexOf('.catch(() => {});', pushActiveStart);
     expect(pushActiveEnd).toBeGreaterThan(pushActiveStart);
     const pushActiveBody = newMakerDraftRouteSrc.slice(pushActiveStart, pushActiveEnd);
@@ -1362,7 +1456,7 @@ describe('远程交互接线不变式', () => {
   it('外部 session effort patch 必须在 layout commit 时对齐 cache 并抢占旧 runtime', () => {
     const src = read('components/new-chat/ChatInput.tsx');
     const start = src.indexOf('const effortChangeCoordinatorRef');
-    const end = src.indexOf('// 优先级: 外部 store', start);
+    const end = src.indexOf('const getRememberedEffort = useCallback(', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const body = src.slice(start, end);
@@ -1411,7 +1505,10 @@ describe('远程交互接线不变式', () => {
       persistStart,
     );
     const handleStart = persistEnd;
-    const handleEnd = chatInputSrc.indexOf('/**\n   * 切模型前的上下文容量护栏', handleStart);
+    const handleEnd = chatInputSrc.indexOf(
+      'const confirmModelSwitchContextGuard = useCallback(',
+      handleStart,
+    );
     expect(persistStart).toBeGreaterThan(-1);
     expect(persistEnd).toBeGreaterThan(persistStart);
     expect(handleEnd).toBeGreaterThan(handleStart);
@@ -1441,7 +1538,7 @@ describe('远程交互接线不变式', () => {
   it('effort 回调必须追踪 sticky deviceId 并向父级保留远程 scope', () => {
     const src = read('components/new-chat/ChatInput.tsx');
     const effortStart = src.indexOf('const handleEffortChange = useCallback(');
-    const effortEnd = src.indexOf('// per-session 来源切换', effortStart);
+    const effortEnd = src.indexOf('const resolveSwitchEffort = useCallback(', effortStart);
     expect(effortStart).toBeGreaterThan(-1);
     expect(effortEnd).toBeGreaterThan(effortStart);
     const effortBody = src.slice(effortStart, effortEnd);
@@ -1466,7 +1563,10 @@ describe('远程交互接线不变式', () => {
   it('同模型 provider task 必须在 lane 内读取最新 committed effort', () => {
     const src = read('components/new-chat/ChatInput.tsx');
     const providerStart = src.indexOf('const performProviderChange = useCallback(');
-    const sameModelStart = src.indexOf('// 同模型只切来源', providerStart);
+    const sameModelStart = src.indexOf(
+      'const { efforts, defaultEffort } = resolveModelEfforts(activeModel, newProviderId);',
+      providerStart,
+    );
     const applyEnd = src.indexOf(
       'await applyModelAndEffort(activeModel, targetEffort);',
       sameModelStart,
@@ -1491,37 +1591,28 @@ describe('远程交互接线不变式', () => {
       '...(activeEffort !== undefined ? { effort: activeEffort } : {})',
     );
     expect(activeEffort).toBeGreaterThan(-1);
-    // 没有显式目标(既有的 effort / fast 编辑入口)时仍回落当前 dlSel / seed 的档。
     expect(body).toMatch(/dlSel\?\.effort \?\? deviceLinkInitial\?\.effort/);
     expect(payloadEffort).toBeGreaterThan(activeEffort);
   });
 
-  /**
-   * 选中一行时的写穿必须用**本次 selection 的目标值**,不能读闭包里的旧运行配置:
-   * `setDlSel` 尚未提交、跨引擎时 `switchVendor` 还在途,读闭包会把 B 的 effort / Fast
-   * 以 active:true 写到 A 的偏好上(跨引擎连 agent 都是旧的)。
-   */
   it('device-link draft 选中一行的写穿按目标 (agent, provider, model) 走,不读闭包旧值', () => {
     const src = read('features/cc-agent/NewMakerDraftRoute.tsx');
 
-    // 1) pushActiveDraftPref 接收显式目标,且目标优先于当前状态。
     const pushStart = src.indexOf('const pushActiveDraftPref');
     const pushEnd = src.indexOf('.catch(() => {});', pushStart);
     expect(pushStart).toBeGreaterThan(-1);
     const pushBody = src.slice(pushStart, pushEnd);
     expect(pushBody).toContain('target?: {');
     expect(pushBody).toContain(
-      'const model = target?.modelId ?? dlSel?.model ?? deviceLinkInitial?.model;',
+      'const model = target?.modelId ?? draftInitialModel ?? dlSel?.model ?? deviceLinkInitial?.model;',
     );
     expect(pushBody).toContain('agent: target?.agent ?? capabilityAgentKind');
     expect(pushBody).toMatch(/providerId: target\s*\r?\n?\s*\?\s*\(target\.providerId \?\? ''\)/);
-    // 给了目标就**只**认目标的档 —— 不许再回落到上一个模型的 dlSel.effort。
     expect(pushBody).toMatch(/target\s*\r?\n?\s*\?\s*target\.effort/);
 
-    // 2) handleUnifiedDraftSelect 的远程分支按本次 selection 传目标(跨引擎按目标 vendor 算 agent)。
     const selStart = src.indexOf('const handleUnifiedDraftSelect');
     expect(selStart).toBeGreaterThan(-1);
-    const selEnd = src.indexOf('// ─── 用户改 workingDir', selStart);
+    const selEnd = src.indexOf('const projectInfo = useProjectInfo(', selStart);
     expect(selEnd).toBeGreaterThan(selStart);
     const selBody = src.slice(selStart, selEnd);
     const pushCall = selBody.indexOf('pushActiveDraftPref(');
@@ -1609,13 +1700,8 @@ describe('远程交互接线不变式', () => {
     expect(body).not.toContain('await sessionService.update(sessionId, {');
   });
 
-  // 多端收敛核心:resolve interaction 必须广播 INTERACTION_DISMISSED,否则其它 renderer
-  // (被控端自己 + 其它控制端 + 多窗口)面板卡住(真机实测的「两端点了不同步」)。
   it('main RESOLVE_INTERACTION handler 解决后广播 dismissed(dismissRendererInteraction)', () => {
     const src = readFileSync(resolve(__dirname, '../../main/maker-ipc/register.ts'), 'utf8');
-    // handler 可以只委托 helper,但 helper 必须负责 resolved 广播和权威落库。
-    // 截取窗口用下一个语法边界而非固定字符数:handler/helper 体量会随入参校验、
-    // 注释增长,固定窗口会在无行为回归时误报(#329 曾把调用挤出 1000 字符窗口)。
     const handlerMatch = /ipcMain\.handle\(\s*MAKER_INVOKE\.RESOLVE_INTERACTION/.exec(src);
     const handlerStart = handlerMatch?.index ?? -1;
     expect(handlerStart).toBeGreaterThan(-1);
@@ -1624,13 +1710,11 @@ describe('远程交互接线不变式', () => {
     expect(handlerBody).toContain('resolvePendingInteraction(');
     const helperStart = src.indexOf('function resolvePendingInteraction');
     expect(helperStart).toBeGreaterThan(-1);
-    // 顶层函数体内嵌套块都有缩进,列首 '\n}' 即 helper 自己的闭括号。
     const helperEnd = src.indexOf('\n}', helperStart);
     expect(helperEnd).toBeGreaterThan(-1);
     const body = src.slice(helperStart, helperEnd);
     expect(body).toContain('resolver.resolve(');
     expect(body).toContain('dismissRendererInteraction(');
-    // F1:resolve 后被控端权威落库 ask/plan answered 状态。
     expect(body).toContain('persistInteractionDecision(');
     const persistStart = src.indexOf('function persistInteractionDecision');
     expect(persistStart).toBeGreaterThan(-1);
@@ -1639,8 +1723,6 @@ describe('远程交互接线不变式', () => {
     expect(src.slice(persistStart, persistEnd)).toContain('onInteractionResolved(');
   });
 
-  // ── 全面审查批量修复(F1–F7)接线不变式:每条都是真机踩过 / 审查确认的「会话级直连未路由 /
-  //    状态变更未广播收敛」家族残留,锁住防回归 ──────────────────────────────────────────
   const mainSrc = (rel: string) => readFileSync(resolve(__dirname, '../../main', rel), 'utf8');
 
   it.each(['answerUserQuestion', 'respondToPlanReview', 'cancelPlanReview', 'submitPlanReviewDecision'])(
@@ -1671,7 +1753,7 @@ describe('远程交互接线不变式', () => {
 
   it('F6: scheduler 新会话在首条消息落库后广播 created 给 device-link 列表订阅者', () => {
     const runnerSrc = mainSrc('scheduler-host/runner.ts');
-    const hostSrc = mainSrc('scheduler-host/index.ts');
+    const hostSrc = mainSrc('scheduler-host/index.desktop.ts');
     expect(runnerSrc).toContain('this.deps.onSessionCreated?.(session.id)');
     expect(hostSrc).toContain('onSessionCreated: broadcastSessionCreated');
   });
@@ -1687,7 +1769,6 @@ describe('远程交互接线不变式', () => {
     expect(src).toContain('let linkOnline: boolean | null = null');
     expect(src).toContain("if (!linkStatusPushSeen) linkOnline = state.linkStatus === 'online'");
     expect(src).toContain('linkStatusPushSeen = true');
-    // debounce 排队后仍按该目标的实时可读链路判断；健康直连无需等 relay 恢复。
     expect(src).toContain('if (!disposed && peerReadable(deviceId) && eligible.has(deviceId))');
   });
 

@@ -18,13 +18,10 @@ const native = Platform.OS === 'android'
   : null;
 let nextRegistration = 0;
 
-/** Keeps RN Text as the native carrier; old installations retain their system copy menu. */
 export function SelectionMenuText({ onLayout, ...props }: TextProps) {
   const ctx = useContext(SelectionQuoteContext);
   const latestContext = useRef(ctx);
   useLayoutEffect(() => { latestContext.current = ctx; }, [ctx]);
-  // The quote callback identifies the host/draft scope. A changing side-chat
-  // callback in the same task must not detach a menu that is already on screen.
   const quoteCallback = ctx?.commitQuote;
   const textRef = useRef<TextInstance>(null);
   const [tag, setTag] = useState<number | null>(null);
@@ -39,8 +36,6 @@ export function SelectionMenuText({ onLayout, ...props }: TextProps) {
         commitSelectionMenuAction(event.action, event.text, current);
       }
     });
-    // Layout has committed, so Fabric can resolve the native TextView by its tag.
-    // A view disappearing during navigation must not produce an unhandled rejection.
     void native.attach(tag, registration, quoteLabel, sideChatLabel).catch(() => {});
     return () => {
       subscription.remove();
@@ -49,7 +44,7 @@ export function SelectionMenuText({ onLayout, ...props }: TextProps) {
   }, [tag, props.selectable, quoteCallback, quoteLabel, sideChatLabel]);
 
   return <Text {...props} ref={textRef} onLayout={(event) => {
-    if (native && ctx && props.selectable) setTag(findNodeHandle(textRef.current) ?? null);
+    if (native) setTag(findNodeHandle(textRef.current) ?? null);
     onLayout?.(event);
   }} />;
 }

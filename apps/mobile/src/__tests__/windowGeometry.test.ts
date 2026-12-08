@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { keyboardControlRegion, controlRegion, floatingTopRow, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
+import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth';
+import { navigationChrome } from '@/theme/tokens';
 import { foldDesktopLayout } from '@/remote-desktop/foldDesktopLayout';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 
@@ -8,9 +10,6 @@ const window = (patch: Partial<WindowGeometry> = {}): WindowGeometry => ({
   regularWidth: true, regularHeight: true, barEdge: 'right', regions: [], reservedRegionsSupported: true, ...patch,
 });
 describe('adaptive window regions', () => {
-  // Android FoldingFeature reports a crease as a zero-width/height line.
-  // Existing Duo cases only cover positive-area hinges. Exercise the production
-  // pane/control layouts so Android cannot silently fall back to one pane.
   it('splits at zero-thickness Android folds without inventing a hinge gap', () => {
     const g = window({ width: 700, height: 900, insets: { top: 24, bottom: 24, left: 0, right: 0 },
       regions: [{ kind: 'division', x: 340, y: 0, width: 0, height: 900 }] });
@@ -38,8 +37,6 @@ describe('adaptive window regions', () => {
     expect(p.detail.x).toBe(p.sidebarWidth);
     expect(p.detail.x + p.detail.width).toBe(840);
   });
-  // Unit: Duo resize request (2026-10-23). Existing tests cover fixed panes only;
-  // dragging beyond either edge must not squeeze the list or message composer away.
   it('clamps manual column widths and reserves at least 400pt for the conversation', () => {
     for (const [requested, expected] of [[100, 300], [360, 360], [900, 420]]) {
       const p = sessionPaneLayout(window(), requested);
@@ -90,8 +87,6 @@ describe('adaptive window regions', () => {
 
 describe('folded desktop keyboard geometry', () => {
   const folded = window({ width: 600, barEdge: 'none', regions: [{ kind: 'division', x: 0, y: 300, width: 600, height: 30 }] });
-  // Unit: 2026-10-23 product correction. A landscape half-fold must use the
-  // ordinary full-width desktop, even though the window reports a division.
   it('never splits a landscape desktop into video and trackpad', () => {
     for (const region of [
       { kind: 'division' as const, x: 430, y: 0, width: 30, height: 700 },
@@ -109,9 +104,6 @@ describe('folded desktop keyboard geometry', () => {
   it('keeps an input sheet in the upper region when the keyboard covers the lower half', () => {
     expect(keyboardControlRegion(folded, 350)).toEqual({ x: 0, y: 0, width: 540, height: 300 });
   });
-  // Unit: 2026-10-23 Duo feedback replaces the old upper-screen fallback.
-  // With 100pt remaining below the hinge, the 60pt keyboard toolbar must stay
-  // above the system keyboard in that lower screen, leaving video unchanged.
   it('keeps the keyboard toolbar below the hinge even with less than 140pt remaining', () => {
     const layout = foldDesktopLayout(folded, 270, 60, true)!;
     expect(layout.controls).toEqual({ x: 0, y: 330, width: 540, height: 100 });
@@ -128,8 +120,6 @@ describe('folded desktop keyboard geometry', () => {
   });
 });
 
-// Regression: #7008. Duo portrait's top bar shares the status row, so the task-list drawer header
-// sat 72pt too low under safeArea.top; measured on the Duo simulator (safe top 82, bar height 82).
 describe('task-list drawer top when the system bar shares the status row', () => {
   it('lands the header on the shared row for Duo and leaves ordinary bars alone', () => {
     expect(sharedStatusRowDrawerTop(82, 82)).toBe(10);
@@ -139,8 +129,6 @@ describe('task-list drawer top when the system bar shares the status row', () =>
   });
 });
 
-// Regression: Duo file preview (2026-10-29). Its floating close/title/menu row sat under the whole
-// status area in portrait, and against the top screen edge (clipped) beside the landscape rail.
 describe('floating top row beside the Duo status area', () => {
   const portrait = (patch: Partial<WindowGeometry> = {}) => window({ width: 662, height: 942, barEdge: 'none',
     insets: { top: 82, left: 0, right: 0, bottom: 20 },
@@ -160,9 +148,6 @@ describe('floating top row beside the Duo status area', () => {
   });
 });
 
-// Regression: Duo portrait home (2026-11-03). The native bar moved its trailing items left of the
-// status area (wider with a Live Activity), but the title view kept the full-bar width and the
-// device name ran under the remote-desktop / display pill.
 describe('native bar trailing reserve beside the Duo status area', () => {
   const portrait = (statusX: number, patch: Partial<WindowGeometry> = {}) => window({ width: 662, height: 942, barEdge: 'none',
     insets: { top: 82, left: 0, right: 0, bottom: 20 },
@@ -177,14 +162,26 @@ describe('native bar trailing reserve beside the Duo status area', () => {
     expect(sharedStatusRowTrailingReserve(portrait(520, { regions: [{ kind: 'occlusion', x: 270, y: 0, width: 120, height: 37 }] }), 82)).toBe(0);
     expect(sharedStatusRowTrailingReserve(window(), 44)).toBe(0);
   });
-  // Unit regression for the A. title: existing cases omit full-width top occlusions.
-  // A 402pt phone with a bar below its 62pt status area must keep its title width.
   it('does not subtract the status area from a native bar below it or before measurement', () => {
     const phone = portrait(0, { width: 402, regularWidth: false,
       insets: { top: 62, left: 0, right: 0, bottom: 34 },
       regions: [{ kind: 'occlusion', x: 0, y: 0, width: 402, height: 62 }] });
     expect(sharedStatusRowTrailingReserve(phone, 116)).toBe(0);
     expect(sharedStatusRowTrailingReserve(portrait(520), 0)).toBe(0);
+  });
+  it('keeps the task title between its toolbars and the status area as that area resizes', () => {
+    const duo = (statusX: number) => window({ width: 669, height: 951, barEdge: 'none',
+      insets: { top: 82, left: 0, right: 0, bottom: 34 },
+      regions: [{ kind: 'occlusion', x: statusX, y: 0, width: 669 - statusX, height: 82 }] });
+    const title = (statusX: number, detailsOnly = false) => sessionNavigationTitleMaxWidth({ barWidth: 669,
+      additionalListButton: false, detailsOnly, statusRowReserve: sharedStatusRowTrailingReserve(duo(statusX), 82) });
+    const gap = (statusX: number, actions = 3) => statusX - 64 - navigationChrome.target * actions;
+    expect(title(443)).toBeGreaterThan(navigationChrome.target * 2);
+    expect(title(443)).toBeLessThanOrEqual(gap(443));
+    expect(title(535)).toBeGreaterThan(title(443));
+    expect(title(535)).toBeLessThanOrEqual(gap(535));
+    expect(title(443, true)).toBeLessThanOrEqual(gap(443, 1));
+    expect(sessionNavigationTitleMaxWidth({ barWidth: 402, additionalListButton: false, detailsOnly: false })).toBe(170);
   });
 
 });

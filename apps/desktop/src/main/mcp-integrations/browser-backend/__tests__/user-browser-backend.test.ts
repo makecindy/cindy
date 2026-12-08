@@ -1,17 +1,6 @@
-/**
- * user-browser-backend.test — 用户浏览器执行端对 BrowserControlRequest 的翻译。
- *
- * 测试价值
- * - 生产入口与可观察结果:UserBrowserBackend.call;MCP 层看到的 status / tabs / open /
- *   snapshot / act / extract 数据形状,以及不支持操作的明确拒绝。
- * - 规则依据:2026-10-27 融合决定——扩展权限不扩大、能力不足明确拒绝、不悄悄换浏览器;
- *   扩展按 URL 寻址,页面跳转须报 PAGE_CHANGED 而不是猜新页。
- * - 现有覆盖缺口:新后端。
- * - 最小失败输入:未装页面控制插件;多连接未指定 profile;标签页 URL 与记录不一致;
- *   evaluate 不带 domRead。
- * - tier:unit(假桥接);实测耗时 < 1 秒。
- */
-
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { BrowserControlRequest } from '@cindy/browser-control-runtime';
@@ -68,7 +57,7 @@ function fakeControl(
         connected: true,
       })),
     }),
-    act: vi.fn(async (action: string, payload: Record<string, unknown>) => {
+    act: vi.fn(async (action: string, payload: Record<string, unknown>, _options?: { taskId?: string }) => {
       jobs.push([action, payload]);
       const scripted = responses.get(action);
       if (scripted) return scripted(payload);
@@ -102,7 +91,6 @@ const call = (b: UserBrowserBackend, req: Record<string, unknown>) =>
   b.call(req as unknown as BrowserControlRequest);
 
 describe('UserBrowserBackend · 就绪与连接', () => {
-  // Actual absence and temporarily unavailable selection must not share the old-plugin advice.
   it.each(['plugin-updating', 'plugin-selection-required'] as const)('status preserves %s from the plugin slot', async reason => {
     const b = new UserBrowserBackend({ getPageControl: () => null, getUnavailableReason: () => reason,
       logger: { info: vi.fn(), warn: vi.fn() } });
@@ -174,8 +162,37 @@ describe('UserBrowserBackend · 就绪与连接', () => {
 });
 
 describe('UserBrowserBackend · 标签页与寻址', () => {
-  // 2026-11-06: the agent kept working in the user's own ChatGPT tab (snapshot, clicks, two
-  // navigations) because tabs listed it like any page Cindy had opened.
+  it.each([
+    ['EXTENSION_TIMEOUT', 'unknown'],
+    ['BROWSER_TIMEOUT', 'not_executed'],
+  ])(
+    'tabs reports a single-page route on %s and keeps the original error',
+    async (error, execution) => {
+      const fake = fakeControl({ version: '0.4.70' });
+      fake.responses.set('tabs', () => ({ ok: false, error, message: 'Timed out.', execution }));
+
+      const result = await call(backend(fake.control), { action: 'tabs' });
+
+      expect(result).toMatchObject({
+        ok: false,
+        errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+        data: { error, execution },
+        message: expect.stringContaining(`${error}:Timed out.`),
+      });
+      expect(result.message).toMatch(/read.*url.*open.*targetId/);
+    },
+  );
+
+  it('tabs advises updating extensions whose single-page commands still depend on tabs', async () => {
+    const fake = fakeControl({ version: '0.4.42' });
+    fake.responses.set('tabs', () => ({ ok: false, error: 'EXTENSION_TIMEOUT' }));
+
+    const result = await call(backend(fake.control), { action: 'tabs' });
+
+    expect(result.message).toMatch(/更新.*Cindy.*扩展.*重试 tabs/);
+    expect(result.message).not.toMatch(/read|open/);
+  });
+
   it('tabs 标出页签归属:Cindy 窗口里的是 cindy,其余是用户自己的', async () => {
     const fake = fakeControl({
       version: '0.4.43',
@@ -216,7 +233,6 @@ describe('UserBrowserBackend · 标签页与寻址', () => {
       active: true,
     });
     expect(tabs[1]).toMatchObject({ targetId: 'client-a:9', redacted: true });
-    // An extension that does not mark Cindy's window gets no guessed owner.
     expect(tabs[0]).not.toHaveProperty('owner');
     fake.tabs['client-aaaaaaaa'].push({ id: 11, url: 'https://example.test/b', title: 'B' });
     const opened = await call(b, {
@@ -237,7 +253,6 @@ describe('UserBrowserBackend · 标签页与寻址', () => {
       url: 'https://example.test/b',
       browser: 'client-aaaaaaaa',
     });
-    // navigate 可能落到另一个标签页:返回新 targetId 并标明替换。
     fake.tabs['client-aaaaaaaa'].push({ id: 12, url: 'https://example.test/c' });
     const navigated = await call(b, {
       action: 'navigate',
@@ -317,7 +332,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
       },
     ]);
     expect(snap.data).not.toHaveProperty('refs');
-    // maxChars bounds the whole observation (refs first); interactive:true drops the page text.
     fake.responses.set('snapshot', () => ({ ok: true, title: 'A', text: 'x'.repeat(5000), elements: `[${ref}] button Submit` }));
     const bounded = await call(b, { action: 'snapshot', targetId: 'client-a:7', maxChars: 600 });
     expect((bounded.data as { snapshot: string }).snapshot.length).toBeLessThanOrEqual(600);
@@ -364,18 +378,15 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', timeMs: 1 } }),
     ).toMatchObject({ ok: true, data: { kind: 'wait', waitedMs: 1 } });
-    // Review 2026-10-30 (Codex P2): older extensions run one wait condition per call, so a combination is refused.
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', selector: '.ready', timeMs: 500 } }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('组合') });
-    // Review 2026-10-30 (Codex P2): a text wait is not something an older extension can run either.
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', selector: '.ready', text: '完成' } }),
     ).toMatchObject({ ok: false });
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', loadState: 'networkidle' } }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('networkidle') });
-    // Review 2026-10-30 (Codex P2): a loadState wait on an older extension must not navigate the tab.
     fake.responses.set('tabs', () => ({ ok: true, tabs: [{ id: 7, url: 'https://example.test/a', status: 'complete' }] }));
     const navigatesBefore = fake.jobs.filter(([name]) => name === 'navigate').length;
     expect(
@@ -467,9 +478,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
         maxChars: 6000,
       },
     ]);
-    // Bug regression: a whole-page read (`body` / `:scope`, no `from`) came back
-    // null because the extension resolves fields against document.body and only
-    // knows ':self'; a single-record `from` was ignored for the same reason.
     await call(b, {
       action: 'act',
       targetId: 't1',
@@ -520,6 +528,21 @@ describe('UserBrowserBackend · 读取与动作', () => {
       ok: true,
       data: { result: { password: false, code: false, unavailable: true } },
     });
+    const before = fake.jobs.length;
+    fake.responses.set('extract', () => ({ ok: true, record: { text: 'Shown   \n\n\n\ntext on the page' } }));
+    expect(
+      await call(b, {
+        action: 'act',
+        targetId: 't1',
+        request: { kind: 'evaluate', fn: 'x', domRead: { kind: 'text', text: { selector: 'main', offset: 7, maxChars: 4 } } },
+      }),
+    ).toMatchObject({
+      ok: true,
+      data: { result: { ok: true, readyState: 'complete', found: true, length: 23, text: 'text' } },
+    });
+    expect(fake.jobs.slice(before).map(([action]) => action)).not.toContain('evaluate');
+    expect(fake.jobs.at(-1)).toMatchObject(['extract', { selector: 'main', fields: { text: { selector: ':self' } }, maxChars: 30000 }]);
+    fake.responses.delete('extract');
     expect(
       fake.jobs.filter(
         ([action, payload]) =>
@@ -537,8 +560,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(userBrowserCapabilities(fakeControl({ version: '0.4.43' }).control)).toBe(
       USER_BROWSER_PARITY_CAPABILITIES,
     );
-    // Not connected (reloading, reconnecting) means unknown, not "old": the backend reports the
-    // disconnect per job instead of the tool layer refusing screenshots with a misleading hint.
     expect(userBrowserCapabilities(null)).toBe(USER_BROWSER_PARITY_CAPABILITIES);
     expect(userBrowserCapabilities(fakeControl({ clients: [] }).control)).toBe(
       USER_BROWSER_PARITY_CAPABILITIES,
@@ -638,7 +659,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     });
     await act({ kind: 'clickCoords', x: 10, y: 20, button: 'right' });
     expect(fake.jobs.at(-1)).toEqual(['clickCoords', { ...base, x: 10, y: 20, button: 'right' }]);
-    // 元素定位的坐标点击把 ref / selector 交给扩展,由它点元素中心。
     await act({ kind: 'clickCoords', ref: 'r2' });
     expect(fake.jobs.at(-1)).toEqual(['clickCoords', { ...base, ref: 'r2' }]);
     await act({ kind: 'clickCoords', selector: '#menu' });
@@ -666,6 +686,48 @@ describe('UserBrowserBackend · 读取与动作', () => {
       ok: true,
     });
     expect(fake.jobs.at(-1)?.[0]).toBe('evaluate');
+    expect(
+      await act({ kind: 'evaluate', fn: 'ignored', domRead: { kind: 'text', text: { maxChars: 50 } } }),
+    ).toMatchObject({ ok: true });
+    expect(fake.jobs.at(-1)?.[0]).toBe('evaluate');
+    expect(String(fake.jobs.at(-1)?.[1].fn)).toContain('innerText');
+    expect(String(fake.jobs.at(-1)?.[1].fn)).not.toContain('ignored');
+    fake.responses.set('evaluate', () => ({ ok: false, error: 'EVAL_BLOCKED_BY_PAGE', execution: 'not_executed' }));
+    fake.responses.set('extract', () => ({ ok: true, record: { text: 'Visible text' } }));
+    expect(
+      await act({ kind: 'evaluate', fn: 'ignored', domRead: { kind: 'text', text: { maxChars: 7 } } }),
+    ).toMatchObject({ ok: true, data: { result: { ok: true, found: true, length: 12, text: 'Visible' } } });
+    expect(fake.jobs.slice(-2).map(([action]) => action)).toEqual(['evaluate', 'extract']);
+    fake.responses.delete('evaluate');
+    fake.responses.delete('extract');
+    fake.responses.set('evaluate', () => ({ ok: false, error: 'EVAL_BLOCKED_BY_PAGE', execution: 'not_executed' }));
+    fake.responses.set('extract', () => ({ ok: true, truncated: true, record: { text: 'y'.repeat(4000) } }));
+    expect(
+      await act({ kind: 'evaluate', fn: 'ignored', domRead: { kind: 'text', text: { maxChars: 20000 } } }),
+    ).toMatchObject({ ok: true, data: { result: { ok: true, length: 4000, capped: true } } });
+    fake.responses.delete('evaluate');
+    fake.responses.delete('extract');
+  });
+
+  it('「我的浏览器」文字读取遵守 timeoutMs:页面无响应时按失败返回,两条路径共用剩余时间', async () => {
+    const fake = fakeControl({ version: '0.4.43' });
+    const b = backend(fake.control);
+    await call(b, { action: 'tabs' });
+    const act = (request: Record<string, unknown>) => call(b, { action: 'act', targetId: 't1', request });
+    const hang = () => new Promise(() => {}) as never;
+    fake.responses.set('evaluate', hang);
+    const started = Date.now();
+    expect(
+      await act({ kind: 'evaluate', fn: 'x', timeoutMs: 150, domRead: { kind: 'text', text: {} } }),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('BROWSER_TIMEOUT') });
+    expect(Date.now() - started).toBeLessThan(3000);
+    fake.responses.set('evaluate', () => ({ ok: false, error: 'EVAL_BLOCKED_BY_PAGE', execution: 'not_executed' }));
+    fake.responses.set('extract', hang);
+    const second = Date.now();
+    expect(
+      await act({ kind: 'evaluate', fn: 'x', timeoutMs: 150, domRead: { kind: 'text', text: {} } }),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('BROWSER_TIMEOUT') });
+    expect(Date.now() - second).toBeLessThan(3000);
   });
 
   it('新版扩展:上传只读会话允许目录里的文件,并以字节交给扩展', async () => {
@@ -694,7 +756,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
         ref: 'r9',
         files: [{ name: 'a.png', data: 'AQID', mimeType: 'image/png' }],
       });
-      // Review 2026-10-29: a batch over the extension's ~30 MB limit is refused before any file is read.
       const big = pathMod.join(root, 'big.bin');
       const bigBytes = Buffer.alloc(9_000_000, 7);
       await fsp.writeFile(big, '');
@@ -704,7 +765,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
         await call(b, { action: 'upload', targetId: 't1', paths: [big], __mcpSessionId: 's1' }),
       ).toMatchObject({ ok: false, message: expect.stringContaining('30 MB') });
       expect(fake.jobs.length).toBe(jobsBefore);
-      // 2026-11-01: from 0.4.61 larger files go in pieces; Chrome's debugger is never needed.
       await fsp.writeFile(big, bigBytes);
       await fsp.appendFile(big, Buffer.alloc(22_000_000, 8));
       const newer = fakeControl({ version: '0.4.61' });
@@ -726,11 +786,9 @@ describe('UserBrowserBackend · 读取与动作', () => {
       const rebuilt = Buffer.concat(pieces.map((step) => Buffer.from(step.data as string, 'base64')));
       expect(rebuilt.length).toBe(31_000_000);
       expect(rebuilt.equals(await fsp.readFile(big))).toBe(true);
-      // Small files still fit one job, without any path.
       await call(nb, { action: 'upload', targetId: 't1', paths: [file], __mcpSessionId: 's1' });
       expect(newer.jobs.at(-1)?.[1]).toMatchObject({ files: [{ name: 'a.png', data: 'AQID' }] });
       expect(newer.jobs.at(-1)?.[1]).not.toHaveProperty('paths');
-      // A piece the page refuses ends the transfer: the input stays as it was and memory is released.
       const failing = fakeControl({ version: '0.4.61' });
       failing.responses.set('upload', (payload) =>
         payload.op === 'chunk' ? { ok: false, error: 'UPLOAD_EXPIRED', message: 'page changed' } : { ok: true });
@@ -742,13 +800,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
       });
       await vi.waitFor(() => expect(failing.jobs.at(-1)?.[1]).toMatchObject({ op: 'abort' }));
       expect(failing.jobs.some(([, payload]) => payload.op === 'finish')).toBe(false);
-      // A file over the 1 GB bound is refused before any file is read.
-      const huge = pathMod.join(root, 'huge.bin');
-      await fsp.writeFile(huge, '');
-      await fsp.truncate(huge, 1024 * 1024 * 1024 + 1);
-      const beforeHuge = newer.jobs.length;
-      expect(await call(nb, { action: 'upload', targetId: 't1', paths: [huge], __mcpSessionId: 's1' })).toMatchObject({ ok: false });
-      expect(newer.jobs.length).toBe(beforeHuge);
       expect(
         await call(b, {
           action: 'upload',
@@ -762,7 +813,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     }
   });
 
-  // Review 2026-10-30 (Codex P2): navigating an explicit targetId that no longer resolves must fail.
   it('navigate 的显式 targetId 解析不了时报错,不新开页面', async () => {
     const fake = fakeControl({ version: '0.4.56', tabs: { 'client-aaaaaaaa': [{ id: 1, url: 'https://a.test/' }] } });
     const b = backend(fake.control);
@@ -775,7 +825,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.length).toBe(jobsBefore);
   });
 
-  // Review 2026-10-30 (Codex P2): fn gets its own full wait after the earlier conditions used up time.
   it('wait 的 fn 在前置条件耗时之后重新计时', async () => {
     let clock = 0;
     const fake = fakeControl({ version: '0.4.56' });
@@ -798,7 +847,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(evaluations).toBe(2);
   });
 
-  // Review 2026-10-30 (Codex P2): connections whose ids share a prefix must not share targetIds.
   it('前缀相同的两个连接各有自己的 targetId', async () => {
     const fake = fakeControl({
       version: '0.3.9',
@@ -815,7 +863,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(new Set(tabs.map((t) => t.targetId)).size).toBe(2);
   });
 
-  // Review 2026-10-30 (Codex P1): every action that names a tab refuses a profile of another connection.
   it('act 的 targetId 与 profile 不属于同一连接时拒绝', async () => {
     const fake = fakeControl({
       version: '0.4.56',
@@ -833,13 +880,11 @@ describe('UserBrowserBackend · 读取与动作', () => {
     ).toMatchObject({ ok: false, message: expect.stringContaining('不一致') });
     expect(await call(b, { action: 'snapshot', targetId, profile: 'client-bbbbbbbb' })).toMatchObject({ ok: false });
     expect(fake.jobs.length).toBe(jobsBefore);
-    // The matching profile (or none) still works.
     expect(
       await call(b, { action: 'act', targetId, profile: 'client-aaaa', request: { kind: 'click', ref: 'r1' } }),
     ).toMatchObject({ ok: true });
   });
 
-  // Review 2026-10-30 (Codex P1): a profile that disagrees with the tab's own connection must be refused.
   it('navigate 的 targetId 与 profile 属于不同连接时拒绝', async () => {
     const fake = fakeControl({
       version: '0.4.56',
@@ -859,7 +904,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.length).toBe(jobsBefore);
   });
 
-  // Review 2026-10-30 (Codex P1): an abbreviated profile that matches two connections must not pick one.
   it('缩写的 profile 匹配多个连接时拒绝,精确 id 优先', async () => {
     const fake = fakeControl({
       clients: ['client-aaaa1111', 'client-aaaa2222', 'client-aaaa'],
@@ -902,29 +946,56 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(await call(ob, { action: 'snapshot', targetId: 't1', frame: 'iframe' })).toMatchObject({ ok: false });
   });
 
-  it('分块上传的批次上限:超过 500 MiB 但不超过 1 GiB 的文件能通过校验,其他调用方仍是原限制', async () => {
-    const os = await import('node:os');
-    const fsp = await import('node:fs/promises');
-    const pathMod = await import('node:path');
-    const { resolveUploadFiles } = await import('../rsb-webview-upload-policy');
-    const root = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'cindy-upload-limit-'));
+  it('上传超限按单件或整批指引原页手选，恰好 1 GiB 可以开始分块', async () => {
+    const gib = 1024 ** 3;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-upload-limit-'));
+    const sizes = new Map<string, number>();
+    const file = (name: string, size: number) => {
+      const input = path.join(root, name);
+      fs.writeFileSync(input, '');
+      sizes.set(fs.realpathSync(input), size);
+      return input;
+    };
+    const statSync = fs.statSync;
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof statSync>) => {
+      const result = statSync(...args);
+      const size = sizes.get(String(args[0]));
+      if (result && size !== undefined) Object.assign(result, { size });
+      return result;
+    }) as typeof statSync);
     try {
-      const gib = 1024 * 1024 * 1024;
-      const big = pathMod.join(root, 'big.bin');
-      await fsp.writeFile(big, '');
-      await fsp.truncate(big, 600 * 1024 * 1024);
-      const other = pathMod.join(root, 'other.bin');
-      await fsp.writeFile(other, '');
-      await fsp.truncate(other, 400 * 1024 * 1024);
-      // Windows may spell the same folder with its 8.3 short name, so compare names, not whole paths.
-      const resolved = await resolveUploadFiles([big], [root], gib, gib);
-      expect(resolved.map((file) => pathMod.basename(file))).toEqual(['big.bin']);
-      expect(await resolveUploadFiles([big, other], [root], gib, gib)).toHaveLength(2);
-      await expect(resolveUploadFiles([big], [root])).rejects.toThrow(/exceeds/);
-      await expect(resolveUploadFiles([big], [root], gib)).rejects.toThrow(/batch exceeds/);
-      await expect(resolveUploadFiles([big, big], [root], gib, 1024 * 1024 * 1024)).rejects.toThrow(/batch exceeds/);
+      const half = file('half', gib / 2);
+      const extra = file('extra', gib / 2 + 1);
+      const huge = file('huge', gib + 1);
+      const exact = file('exact', gib);
+      const { resolveUploadFiles } = await import('../rsb-webview-upload-policy');
+      await expect(resolveUploadFiles([extra], [root])).rejects.toThrow(/file exceeds/);
+      await expect(resolveUploadFiles([extra], [root], gib)).rejects.toThrow(/batch exceeds/);
+      for (const version of ['0.4.61', '0.4.60']) {
+        const fake = fakeControl({ version });
+        const b = backend(fake.control, async () => [root]);
+        await call(b, { action: 'tabs' });
+        const upload = (paths: string[]) => call(b, { action: 'upload', targetId: 't1', paths, __mcpSessionId: 's1' });
+        for (const paths of [[huge], [half, extra, huge]]) {
+          const result = await upload(paths);
+          expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/单个文件超过 1 GiB.*原浏览器的当前页面手动选择/) });
+          expect(result.message).not.toMatch(/分批|更新/);
+        }
+        expect(await upload([half, extra])).toMatchObject({ ok: false, message: expect.stringMatching(/合计超过 1 GiB.*分批.*当前页面手动选择/) });
+        expect(fake.jobs.some(([kind]) => kind === 'upload')).toBe(false);
+        if (version === '0.4.60') {
+          expect(await upload([exact])).toMatchObject({ ok: false, message: expect.stringMatching(/30 MB.*更新到 0.4.61/) });
+          expect(fake.jobs.some(([kind]) => kind === 'upload')).toBe(false);
+        } else {
+          for (const paths of [[exact], [half, half]]) {
+            expect(await upload(paths)).toMatchObject({ ok: true });
+            expect(fake.jobs.at(-1)).toMatchObject(['upload', { op: 'finish', tabId: 7 }]);
+          }
+        }
+      }
     } finally {
-      await fsp.rm(root, { recursive: true, force: true });
+      stat.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -1009,8 +1080,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     });
   });
 
-  // Regression: live-client filtering removed the expired client, skipping reconnect grace.
-  // Unit tier: production call(), empty status list then reconnect, fake clock (no real sleep).
   it.each([false, true])('waits for an expired client omitted from status (first read: %s)', async (firstRead) => {
     vi.useFakeTimers();
     try {
@@ -1053,10 +1122,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Review 2026-10-29: an installed but unpaired extension waited 8 s and was then told to install
-  // the extension; it must be reported at once with its real reason.
-  // Review 2026-10-29 (Greptile P1): {kind:'wait', timeMs, text} was treated as a pure sleep and
-  // returned success without ever checking that the text appeared.
   it('带文字条件的等待交给页面检查,不当作纯睡眠', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, window: 500, url: payload.url, title: 'T' }));
@@ -1069,8 +1134,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.at(-1)).toMatchObject(['wait', { text: '上传完成', tabId: 42 }]);
   });
 
-  // Review 2026-10-29: with many tabs the list is cut at its limit, and the handle of a tab the
-  // agent had just opened vanished because it was not in the truncated list.
   it('标签页列表被截断时不丢掉没列出来的已记住标签', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, window: 500, url: payload.url, title: 'New' }));
@@ -1086,8 +1149,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.at(-1)).toMatchObject(['click', { tabId: 42 }]);
   });
 
-  // Review 2026-10-29: tab ids start over after a browser restart while the client id stays, so a
-  // remembered handle could act on a tab the user restored.
   it('浏览器重启(启动 id 变化)后忘掉之前记住的标签页', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     let boot = '11111111-1111-1111-1111-111111111111';
@@ -1103,7 +1164,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     const result = await call(b, { action: 'act', targetId: 'n', request: { kind: 'click', ref: 'r1' } });
     expect(result.ok).toBe(false);
     expect(fake.jobs.slice(before).some(([action]) => action === 'click')).toBe(false);
-    // A restored tab with the same number gets a new handle; the old full id stays unknown.
     fake.responses.set('tabs', () => ({ ok: true, tabs: [{ id: 42, url: 'https://example.test/restored', title: 'R' }] }));
     const listed = await call(b, { action: 'tabs' });
     const relisted = (listed.data as { tabs: Array<{ targetId: string }> }).tabs[0].targetId;
@@ -1134,5 +1194,377 @@ describe('UserBrowserBackend · 读取与动作', () => {
     const started = Date.now();
     expect(await call(b, { action: 'status' })).toMatchObject({ ok: true, data: { connected: false } });
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+
+describe('automatic browser startup', () => {
+  it('shares one launch and waits for connection before dispatching simultaneous operations', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.68' });
+      fake.responses.set('open', payload => ({ ok: true, tabId: 8, url: payload.url }));
+      const startBrowser = vi.fn(async () => { setTimeout(() => clients.push('chrome'), 1000); });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+      const first = b.call({ action: 'tabs' }), second = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      expect(fake.jobs).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await first).ok).toBe(true); expect((await second).ok).toBe(true);
+      expect(fake.jobs.filter(([action]) => action === 'open')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['status', 'doctor', 'profiles', 'stop'] as const)('%s never starts Chrome', async action => {
+    const fake = fakeControl({ clients: [] }), startBrowser = vi.fn();
+    const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+    await b.call({ action }); expect(startBrowser).not.toHaveBeenCalled();
+  });
+
+  it('does not launch for a missing plugin, a named profile, or an unsupported proxy', async () => {
+    const startBrowser = vi.fn();
+    const fake = fakeControl({ clients: [] });
+    for (const [control, req] of [
+      [null, { action: 'start' }],
+      [fake.control, { action: 'start', profile: 'specific-account' }],
+      [fake.control, { action: 'start', proxyServer: 'http://proxy.test' }],
+    ] as const) {
+      const b = new UserBrowserBackend({ getPageControl: () => control, startBrowser, startupWaitMs: 0, logger: { info: vi.fn(), warn: vi.fn() } });
+      await b.call(req);
+    }
+    expect(startBrowser).not.toHaveBeenCalled();
+  });
+
+  it('does not launch an alternative browser while pairing is pending', async () => {
+    const fake = fakeControl({ clients: [] }), startBrowser = vi.fn();
+    const status = await fake.control.bridge.status();
+    if (!status.ok) throw new Error('fixture status failed');
+    fake.control.bridge.status = vi.fn(async () => ({ ...status, clients: [{
+      id: 'pending', browser: 'chrome' as const, version: '0.4.68', protocolVersion: '0.4.13',
+      connected: false, trusted: false, identitySupported: true, nativeBindingRequired: true,
+      origin: 'chrome-extension://fixture', extensionId: 'fixture',
+    }] }));
+    const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+    expect((await b.call({ action: 'start' })).ok).toBe(false);
+    expect(startBrowser).not.toHaveBeenCalled(); expect(fake.jobs).toHaveLength(0);
+  });
+
+  it('launches the default browser for a profile-less request that joins a profile request already waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.68' });
+      fake.responses.set('open', payload => ({ ok: true, tabId: 8, url: payload.url }));
+      const startBrowser = vi.fn(async () => { setTimeout(() => clients.push('chrome'), 1000); });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+      const named = b.call({ action: 'tabs', profile: 'specific-account' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(startBrowser).not.toHaveBeenCalled();
+      const unnamed = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      expect((await unnamed).ok).toBe(true);
+      await named;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops waiting as soon as the launched browser reports an extension that still needs pairing', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl({ clients: [] }), startBrowser = vi.fn(async () => {});
+      const empty = await fake.control.bridge.status();
+      if (!empty.ok) throw new Error('fixture status failed');
+      let pairing = false;
+      fake.control.bridge.status = vi.fn(async () => ({ ...empty, clients: pairing ? [{
+        id: 'pending', browser: 'chrome' as const, version: '0.4.68', protocolVersion: '0.4.13',
+        connected: false, trusted: false, identitySupported: true, nativeBindingRequired: true,
+        origin: 'chrome-extension://fixture', extensionId: 'fixture',
+      }] : [] }));
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+      const call = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(600);
+      pairing = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      const result = await call;
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).toContain('配对');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports disconnected when startup completes but no extension arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl({ clients: [] }), startBrowser = vi.fn(async () => {});
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, startupWaitMs: 1000, logger: { info: vi.fn(), warn: vi.fn() } });
+      const call = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await call).ok).toBe(false); expect(fake.jobs).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('waits during reconnect grace for a previously-connected extension without re-launching Chrome', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.68' });
+      const baseStatus = await fake.control.bridge.status();
+      if (!baseStatus.ok) throw new Error('fixture status failed');
+      fake.control.bridge.status = vi.fn(async () => ({
+        ...baseStatus,
+        hadConnectedClient: true,
+        clients: clients.map((id) => ({
+          id,
+          browser: 'chrome' as const,
+          version: '0.4.68',
+          protocolVersion: '0.4.13',
+          connected: true,
+          trusted: true,
+          identitySupported: true,
+          nativeBindingRequired: false,
+          origin: 'chrome-extension://fixture',
+          extensionId: 'fixture',
+        })),
+      }));
+      const startBrowser = vi.fn(async () => {});
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        reconnectWaitMs: 4000,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      const pending = b.call({ action: 'tabs' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(startBrowser).not.toHaveBeenCalled();
+      clients.push('client-aaaaaaaa');
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).ok).toBe(true);
+      expect(startBrowser).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('never launches a duplicate browser when the user browser is already running', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl({ clients: [] });
+      const startBrowser = vi.fn(async () => {});
+      const isBrowserRunning = vi.fn(async () => true);
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        isBrowserRunning,
+        reconnectWaitMs: 1000,
+        startupWaitMs: 1000,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      const first = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(1500);
+      const firstResult = await first;
+      expect(firstResult.ok).toBe(false);
+      expect(firstResult.message).toContain('已在运行');
+      expect(startBrowser).not.toHaveBeenCalled();
+
+      const second = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1500);
+      const secondResult = await second;
+      expect(secondResult.ok).toBe(false);
+      expect(secondResult.message).toContain('已在运行');
+      expect(startBrowser).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('wakes a macOS 0-window browser immediately and enforces cooldown if waking fails to connect', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.73' });
+      fake.responses.set('open', (payload) => ({ ok: true, tabId: 9, url: payload.url }));
+      const startBrowser = vi.fn(async () => {
+        setTimeout(() => clients.push('client-aaaaaaaa'), 300);
+      });
+      const inspectBrowserState = vi.fn(async () => ({ running: true, hasWindow: false }));
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        inspectBrowserState,
+        reconnectWaitMs: 8_000,
+        startupWaitMs: 2_000,
+        launchCooldownMs: 30_000,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+
+      const woken = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await woken).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+
+      const disconnected = fakeControl({ clients: [], version: '0.4.73' });
+      const stuckStart = vi.fn(async () => {});
+      const b2 = new UserBrowserBackend({
+        getPageControl: () => disconnected.control,
+        startBrowser: stuckStart,
+        inspectBrowserState: async () => ({ running: true, hasWindow: false }),
+        reconnectWaitMs: 8_000,
+        startupWaitMs: 1_000,
+        launchCooldownMs: 30_000,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      const firstFail = b2.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await firstFail).ok).toBe(false);
+      expect(stuckStart).toHaveBeenCalledTimes(1);
+
+      const cooled = await b2.call({ action: 'start' });
+      expect(cooled.ok).toBe(false);
+      expect(cooled.message).toContain('避免反复重试启动');
+      expect(stuckStart).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('enforces a cooldown after a timed-out launch and resets once an extension connects', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.68' });
+      const startBrowser = vi.fn(async () => {});
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        isBrowserRunning: async () => false,
+        startupWaitMs: 1000,
+        launchCooldownMs: 30_000,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      const first = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await first).ok).toBe(false);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+
+      const second = await b.call({ action: 'start' });
+      expect(second.ok).toBe(false);
+      expect(second.message).toContain('避免反复重试启动');
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const third = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await third).ok).toBe(false);
+      expect(startBrowser).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('clears targets, sessionTabs, clientBoots, everReady, and recipePumps on dispose()', async () => {
+    const fake = fakeControl({ version: '0.4.68' });
+    const origConnected = fake.control.bridge.connectedClients.bind(fake.control.bridge);
+    fake.control.bridge.connectedClients = () =>
+      origConnected().map((c) => ({ ...c, boot: 'boot-dispose-1' }));
+    fake.responses.set('cdp', () => ({ ok: true }));
+
+    const b = backend(fake.control);
+    const internals = b as unknown as {
+      targets: Map<string, unknown>;
+      sessionTabs: Map<string, unknown>;
+      clientBoots: Map<string, unknown>;
+      everReady: Set<string>;
+      recipePumps: Map<string, unknown>;
+    };
+
+    expect((await call(b, { action: 'tabs' })).ok).toBe(true);
+    expect(
+      (await call(b, { action: 'snapshot', targetId: 't1', __mcpSessionId: 's-dispose' } as unknown as Parameters<typeof call>[1])).ok,
+    ).toBe(true);
+    const begun = await call(b, {
+      action: 'recipeCommand',
+      targetId: 't1',
+      __mcpSessionId: 's-dispose',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as unknown as Parameters<typeof call>[1]);
+    expect(begun.ok).toBe(true);
+
+    expect(internals.targets.size).toBeGreaterThan(0);
+    expect(internals.sessionTabs.size).toBeGreaterThan(0);
+    expect(internals.clientBoots.size).toBeGreaterThan(0);
+    expect(internals.everReady.size).toBeGreaterThan(0);
+    expect(internals.recipePumps.size).toBeGreaterThan(0);
+
+    await b.dispose();
+
+    expect(internals.targets.size).toBe(0);
+    expect(internals.sessionTabs.size).toBe(0);
+    expect(internals.clientBoots.size).toBe(0);
+    expect(internals.everReady.size).toBe(0);
+    expect(internals.recipePumps.size).toBe(0);
+
+    const jobsBeforeClear = fake.jobs.length;
+    await b.clearSessionMarks('s-dispose');
+    expect(fake.jobs.slice(jobsBeforeClear)).toEqual([]);
+
+    expect(await call(b, { action: 'tabs' })).toMatchObject({
+      ok: false,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+  });
+
+  it('does not repopulate recipePumps or sessionTabs when an in-flight Cindy.begin settles after dispose()', async () => {
+    const fake = fakeControl({ version: '0.4.68' });
+    let resolveBegin!: (value: { ok: boolean; [key: string]: unknown }) => void;
+    const origAct = fake.control.bridge.act.bind(fake.control.bridge);
+    fake.control.bridge.act = vi.fn(async (action: unknown, payloadInput?: unknown) => {
+      const payload = (payloadInput ?? {}) as Record<string, unknown>;
+      if (action === 'cdp' && payload.op === 'begin') {
+        fake.jobs.push([String(action), payload]);
+        return await new Promise<{ ok: boolean; [key: string]: unknown }>((resolve) => {
+          resolveBegin = resolve;
+        });
+      }
+      return origAct(action, payloadInput);
+    });
+    fake.responses.set('cdp', () => ({ ok: true }));
+
+    const b = backend(fake.control);
+    const internals = b as unknown as {
+      sessionTabs: Map<string, unknown>;
+      recipePumps: Map<string, unknown>;
+    };
+    await call(b, { action: 'tabs' });
+    const pendingBegin = call(b, {
+      action: 'recipeCommand',
+      targetId: 't1',
+      __mcpSessionId: 's-race',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as unknown as Parameters<typeof call>[1]);
+    await vi.waitFor(() => expect(resolveBegin).toBeDefined());
+
+    await b.dispose();
+    resolveBegin({ ok: true });
+    const res = await pendingBegin;
+
+    expect(res).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' });
+    expect(internals.recipePumps.size).toBe(0);
+    expect(internals.sessionTabs.size).toBe(0);
+    expect(fake.jobs.some(([action, payload]) => action === 'cdp' && payload.op === 'end')).toBe(true);
+  });
+
+  it('forwards __mcpSessionId as bridge.act options.taskId without polluting job payloads', async () => {
+    const fake = fakeControl({ version: '0.4.73' });
+    fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, url: payload.url, title: 'Opened' }));
+    const b = backend(fake.control);
+    const actMock = fake.control.bridge.act as ReturnType<typeof vi.fn>;
+
+    await call(b, { action: 'tabs', __mcpSessionId: 'task-1' });
+    await call(b, { action: 'open', url: 'https://example.test/work', __mcpSessionId: 'task-1' });
+    await call(b, { action: 'snapshot', targetId: 't1', __mcpSessionId: 'task-1' });
+    await call(b, { action: 'act', targetId: 't1', request: { kind: 'click', ref: 'r1' }, __mcpSessionId: 'task-1' });
+    await b.clearSessionMarks('task-1');
+
+    const calls = actMock.mock.calls as Array<[string, Record<string, unknown>, { taskId?: string } | undefined]>;
+    expect(calls.find(([action]) => action === 'tabs')?.[2]).toBeUndefined();
+    for (const action of ['open', 'snapshot', 'click', 'unmark']) {
+      const match = calls.find(([kind]) => kind === action);
+      expect(match?.[2]).toEqual({ taskId: 'task-1' });
+      expect('taskId' in (match?.[1] ?? {})).toBe(false);
+    }
   });
 });

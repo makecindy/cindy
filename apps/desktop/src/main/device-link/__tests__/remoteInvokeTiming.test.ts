@@ -10,7 +10,6 @@ it('records failed stages without changing the error and separates subsequent wo
   expect(JSON.stringify(timing)).not.toContain('private');
 });
 
-// Unit: a hanging handler used to produce no stage evidence at default INFO.
 it('reports the live stage before completion and preserves the eventual result', async () => {
   vi.useFakeTimers();
   try {
@@ -27,5 +26,19 @@ it('reports the live stage before completion and preserves the eventual result',
       activeStage: null, stagesMs: { handler: 5000 } });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(report).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it('does not report a long poll that stays within its intended hold', async () => {
+  vi.useFakeTimers();
+  try {
+    let now = 0;
+    const report = vi.fn();
+    const finish = observeRemoteInvoke(new RemoteInvokeTiming(() => now), report, () => now, 10_000);
+    now = 10_500; await vi.advanceTimersByTimeAsync(10_500); finish();
+    expect(report).not.toHaveBeenCalled();
+    const late = observeRemoteInvoke(new RemoteInvokeTiming(() => now), report, () => now, 10_000);
+    now += 15_000; await vi.advanceTimersByTimeAsync(15_000); late();
+    expect(report.mock.calls.map(([fields]) => fields.outcome)).toEqual(['waiting', 'settled']);
   } finally { vi.useRealTimers(); }
 });

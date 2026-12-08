@@ -42,6 +42,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: mocks.getOverrides,
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: () => () => {},
 }));
 
@@ -102,8 +103,6 @@ import { APP_SHORTCUT_DEFINITIONS, isAppShortcutAvailableOnPlatform } from '../.
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 
 describe('KeyboardShortcutsSection mutation ordering', () => {
-  // Unit contract regression (#8481): page-level IDs let unrelated shortcut rows
-  // pass discovery coverage. Resolve each real rendered action back to its catalog target.
   it('binds edit, delete and reset to each visible shortcut search entry', () => {
     const definitions = APP_SHORTCUT_DEFINITIONS.filter(def => !def.hiddenInSettings && isAppShortcutAvailableOnPlatform(def.id, 'darwin'));
     mocks.getOverrides.mockReturnValue(Object.fromEntries(definitions.map(def => [def.id, combo])));
@@ -170,8 +169,8 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
     });
 
     render(<KeyboardShortcutsSection />);
-    fireEvent.click(screen.getAllByTitle('settings.shortcuts.delete')[0]!);
-    fireEvent.click(screen.getByTitle('settings.shortcuts.reset'));
+    fireEvent.click(screen.getAllByLabelText('settings.shortcuts.deleteAria')[0]!);
+    fireEvent.click(screen.getByLabelText('settings.shortcuts.reset'));
     await vi.waitFor(() => expect(clearOverride).toHaveBeenCalledTimes(1));
 
     await act(async () => {
@@ -204,8 +203,8 @@ describe('KeyboardShortcutsSection mutation ordering', () => {
     });
 
     render(<KeyboardShortcutsSection />);
-    fireEvent.click(screen.getAllByTitle('settings.shortcuts.delete')[0]!);
-    fireEvent.click(screen.getAllByTitle('settings.shortcuts.edit')[1]!);
+    fireEvent.click(screen.getAllByLabelText('settings.shortcuts.deleteAria')[0]!);
+    fireEvent.click(screen.getAllByLabelText('settings.shortcuts.editAria')[1]!);
     await vi.waitFor(() => expect(document.body.dataset.appShortcutRecording).toBe('1'));
     fireEvent.keyDown(window, { key: 'q', code: 'KeyQ' });
     await vi.waitFor(() => {

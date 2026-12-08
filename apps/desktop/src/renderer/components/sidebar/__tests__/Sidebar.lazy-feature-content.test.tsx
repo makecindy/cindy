@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 
 import { useMemo, type ReactNode } from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { FeatureSidebarSlotProvider, useRegisterSidebarUpper } from '@/features/feature-context';
+import {
+  FeatureSidebarSlotProvider,
+  useOwnTopNavScrollableRows,
+  useRegisterSidebarUpper,
+} from '@/features/feature-context';
 import type { SidebarPeekState } from '@/hooks/useSidebarPeek';
 import { Sidebar } from '../Sidebar';
 
@@ -42,13 +46,20 @@ vi.mock('../UserInfoSection', () => ({
   UserInfoSection: () => null,
 }));
 
+vi.mock('@/components/title-bar/ChromeIconButton', () => ({
+  ChromeIconButton: ({ tooltip: _tooltip, tooltipSide: _side, ...props }: Record<string, unknown>) => (
+    <button type="button" {...props} />
+  ),
+}));
+
 function UpperProbe() {
   return <div data-testid="sidebar-upper" />;
 }
 
-function RegisterUpper() {
+function RegisterUpper({ ownsTopNav = false }: { ownsTopNav?: boolean }) {
   const upper = useMemo(() => <UpperProbe />, []);
   useRegisterSidebarUpper(upper);
+  useOwnTopNavScrollableRows(ownsTopNav);
   return null;
 }
 
@@ -57,6 +68,7 @@ interface HarnessProps {
   isRail?: boolean;
   peekState?: SidebarPeekState | null;
   forceMountFeatureContent?: boolean;
+  ownsTopNav?: boolean;
 }
 
 function Harness({
@@ -64,10 +76,11 @@ function Harness({
   isRail = false,
   peekState = null,
   forceMountFeatureContent = false,
+  ownsTopNav = false,
 }: HarnessProps) {
   return (
     <FeatureSidebarSlotProvider isCollapsed={peekState != null ? false : isCollapsed || isRail}>
-      <RegisterUpper />
+      <RegisterUpper ownsTopNav={ownsTopNav} />
       <Sidebar
         isCollapsed={isCollapsed}
         isRail={isRail}
@@ -139,9 +152,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
-  // Unit integration: retained frost must follow the actual painted region,
-  // not the saved expanded width. Existing mounting cases never exercise the
-  // native bridge. Layout/animation pixels are checked in the desktop fixture.
   it('sends visible sidebar width, deduplicates it and clears material on unmount', () => {
     const previous = window.electronAPI;
     const send = vi.fn();
@@ -180,5 +190,94 @@ describe('Sidebar secondary-window lazy feature content', () => {
     }
     expect(send).toHaveBeenLastCalledWith(0);
     expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('');
+  });
+
+  it('ignores bubbled child transitions and avoids post-write getAnimations during own transitions', () => {
+    const previous = window.electronAPI;
+    const send = vi.fn();
+    let rect = { left: 0, right: 260, height: 800 };
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => rect as DOMRect);
+    const getAnimations = vi.fn(() => [{ playState: 'running' }]);
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    window.electronAPI = { ...previous, platform: 'darwin',
+      theme: { ...previous?.theme, setSidebarWidth: send } } as typeof previous;
+    const view = render(<Harness isCollapsed={false} />);
+    try {
+      const aside = view.container.querySelector('aside')!;
+      Object.defineProperty(aside, 'getAnimations', { configurable: true, value: getAnimations });
+      const child = aside.querySelector('div')!;
+
+      const childTransition = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(childTransition, 'propertyName', { value: 'width' });
+      child.dispatchEvent(childTransition);
+      child.dispatchEvent(new Event('animationstart', { bubbles: true }));
+      expect(rafCallbacks).toHaveLength(0);
+
+      const colorTransition = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(colorTransition, 'propertyName', { value: 'background-color' });
+      aside.dispatchEvent(colorTransition);
+      expect(rafCallbacks).toHaveLength(0);
+
+      const widthRun = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(widthRun, 'propertyName', { value: 'width' });
+      aside.dispatchEvent(widthRun);
+      expect(rafCallbacks).toHaveLength(1);
+
+      rect = { left: 0, right: 140, height: 800 };
+      act(() => rafCallbacks.shift()!(16));
+      expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('140px');
+      expect(getAnimations).not.toHaveBeenCalled();
+
+      const widthEnd = new Event('transitionend', { bubbles: true });
+      Object.defineProperty(widthEnd, 'propertyName', { value: 'width' });
+      rect = { left: 0, right: 0, height: 800 };
+      aside.dispatchEvent(widthEnd);
+      expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('0px');
+      expect(window.cancelAnimationFrame).toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      window.electronAPI = previous;
+      bounds.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the inbox toggle in the top row only for the task list, outside the rail', () => {
+    mocks.isSecondaryWindow = false;
+    localStorage.removeItem('sidebar.taskListMode');
+    localStorage.removeItem('featureIntro.taskInbox.seen');
+    const intro = () => document.querySelector('[data-feature-intro]');
+    const toggle = () => document.querySelector<HTMLButtonElement>('[data-task-list-mode-toggle]');
+    const view = render(<Harness isCollapsed={false} />);
+    expect(toggle()).toBeNull();
+    view.rerender(<Harness isCollapsed={false} isRail ownsTopNav />);
+    expect(toggle()).toBeNull();
+    view.rerender(<Harness isCollapsed={false} ownsTopNav />);
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
+    expect(toggle()!.querySelector('[data-mode-icon="inbox"] svg')).not.toBeNull();
+    expect(toggle()!.querySelector('[data-mode-icon="tasks"] svg')).not.toBeNull();
+    act(() => { fireEvent.click(toggle()!); });
+    expect(localStorage.getItem('sidebar.taskListMode')).toBe('inbox');
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle()!.getAttribute('data-mode')).toBe('inbox');
+    expect(intro()).not.toBeNull();
+    act(() => { fireEvent.keyDown(intro()!, { key: 'Escape' }); });
+    expect(intro()).toBeNull();
+    act(() => { fireEvent.click(toggle()!); });
+    expect(localStorage.getItem('sidebar.taskListMode')).toBe('tasks');
+    expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
+    act(() => { fireEvent.click(toggle()!); });
+    expect(intro()).toBeNull();
   });
 });

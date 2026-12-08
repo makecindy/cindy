@@ -4,6 +4,8 @@
   "license": "Apache-2.0",
   "main": "index.js",
   "dependencies": {
+    "@cindy/agent-net": "workspace:*",
+    "@cindy/agent-net-protocol": "workspace:*",
     "@cindy/auth-client": "workspace:*",
     "@cindy/device-link": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
@@ -26,6 +28,7 @@
     "expo-auth-session": "~58.0.17",
     "expo-blur": "~58.0.5",
     "expo-build-properties": "~58.0.12",
+    "expo-camera": "~58.0.14",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.15",
     "expo-crypto": "~58.0.7",
@@ -121,6 +124,15 @@
     "test:e2e:local:visual:offline": "node scripts/local-device-link-smoke.mjs --mock-host --mock-host-scenario visual --mock-host-device-id mobile-e2e-host-offline --flow visual_session_offline.yaml",
     "test:e2e:local:full": "node scripts/local-device-link-smoke.mjs --mock-host --flow-suite full",
     "test:e2e:local:full:ios": "node scripts/local-device-link-smoke.mjs --start-server --start-expo --mock-host --flow-suite full --profile ios-iphone-17-pro-expo-go --api-base http://localhost:3333"
+  },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": [
+          "expo-image"
+        ]
+      }
+    }
   },
   "private": true
 }

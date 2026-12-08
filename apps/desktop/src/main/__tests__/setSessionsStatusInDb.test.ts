@@ -1,11 +1,3 @@
-/**
- * setSessionsStatusInDb 回归测试。
- *
- * 批量归档/取消归档必须原子:走单个 sessions.setStatus 事务,成功后才逐个广播
- * sessions:patched + 通知 agent-island;事务抛错(任一 id 不存在)时整批回滚,
- * 不能广播任何部分成功的 patch。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,10 +23,12 @@ const h = vi.hoisted(() => ({
   hasRegisteredWorktreeForSession: vi.fn(),
   recycleWorktreeForRemovedSession: vi.fn(),
   isOwnerScopeCurrent: vi.fn(),
+  isTurnRunning: vi.fn<(id: string) => boolean>(),
   upsertRecentWorkdir: vi.fn(async () => true),
   captureOwnerScope: false,
   drizzle: {},
   readBindings: vi.fn(),
+  getRemoteWorkerByProxySession: vi.fn(),
   requestRecycle: vi.fn(),
   userDataPath: '',
   agentIslandService: {
@@ -49,7 +43,6 @@ vi.mock('electron', () => ({
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.webContentsSend } }],
   },
 }));
-// These broadcast fixtures represent mounted, trusted app windows.
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: (w: { isDestroyed: () => boolean }) => !w.isDestroyed(),
@@ -57,6 +50,7 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+vi.mock('../localDb/orcaTeamStore.js', () => ({ getRemoteWorkerByProxySession: h.getRemoteWorkerByProxySession }));
 vi.mock('../localDb/client/current', () => ({
   getDbClient: () => ({ tx: h.tx, drizzle: h.drizzle }),
 }));
@@ -80,7 +74,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 vi.mock('../agent-island/service.js', () => ({
   getAgentIslandService: () => h.agentIslandService,
 }));
-vi.mock('../imageCacheStore', () => ({ removeSession: vi.fn() }));
+vi.mock('../imageCacheStore.desktop', () => ({ removeSession: vi.fn() }));
 vi.mock('../maker-host/index.js', () => ({
   getMakerIfReady: () => ({ closeSession: h.closeSession, isSessionAlive: h.isSessionAlive }),
 }));
@@ -97,11 +91,25 @@ import {
   scheduleWorktreeRecycleForStatusChange,
   setSessionWorktreeRecycle,
   setSessionRuntimeCleanup,
-  setSessionsStatusInDb,
+  setSessionsStatusInDb as writeSessionStatuses,
 } from '../localDb/ipc/sessions.js';
 import { setSessionRouteLockImplementation } from '../localDb/sessionRouteLock.js';
+import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js';
 import { queueSessionWorktreeRecycle } from '../worktree/recycleQueue';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
+import {
+  configureTaskArchivePlatform,
+  configureTaskArchiveRuntime,
+  isTaskBusyForArchive,
+} from '../task-management/service.js';
+
+function setSessionsStatusInDb(
+  sessionIds: string[],
+  status: 'active' | 'archived',
+  beforeMutation?: () => Promise<void>,
+) {
+  return writeSessionStatuses(sessionIds, status, { isBusyForArchive: isTaskBusyForArchive, beforeMutation });
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -116,7 +124,14 @@ beforeEach(() => {
   h.upsertRecentWorkdir.mockResolvedValue(true);
   h.captureOwnerScope = false;
   h.readBindings.mockReset().mockResolvedValue([]);
+  h.getRemoteWorkerByProxySession.mockReset().mockResolvedValue(null);
   h.requestRecycle.mockReset().mockResolvedValue(undefined);
+  h.isTurnRunning.mockReset().mockReturnValue(false);
+  configureTaskArchiveRuntime({
+    busy: h.isTurnRunning,
+    waiting: () => false,
+    pending: async () => false,
+  });
   Object.assign(h.drizzle, {
     select: () => ({ from: () => ({ where: () => ({ limit: h.readBindings }) }) }),
   });
@@ -126,7 +141,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Finish queued cleanup before removing its hooks or resetting the next test's mocks.
+  configureTaskArchivePlatform(null);
+  configureTaskArchiveRuntime(null);
+  setSessionRestoreObserver(null);
   await queueSessionWorktreeRecycle(async () => {});
   setSessionWorktreeRecycle(null);
   setSessionRuntimeCleanup(null);
@@ -135,8 +152,83 @@ afterEach(async () => {
 });
 
 describe('setSessionsStatusInDb', () => {
-  // #6399, unit: existing lifecycle tests do not revoke the admitted input while
-  // route/resource preparation or recycle intent waits. No status write may follow.
+  it('binds the task-management restore observer only while the platform is configured', async () => {
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
+    expect(h.tx).toHaveBeenCalledTimes(1);
+
+    configureTaskArchivePlatform({
+      canRun: () => false,
+      protection: () => ({ ready: false, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+      notice: () => {},
+      settingsChanged: () => {},
+    });
+    await expect(setSessionsStatusInDb(['target'], 'active')).rejects.toThrow(
+      '[PRECONDITION_FAILED] Task owner is not ready',
+    );
+    expect(h.tx).toHaveBeenCalledTimes(1);
+
+    configureTaskArchivePlatform(null);
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
+    expect(h.tx).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an entire archive batch containing a remote Orca Worker proxy before side effects', async () => {
+    h.getRemoteWorkerByProxySession.mockImplementation(async id =>
+      id === 'worker-proxy' ? { workerId: 'worker', deviceId: 'execution', remoteSessionId: 'remote' } : null);
+    await expect(setSessionsStatusInDb(['ordinary', 'worker-proxy'], 'archived')).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('archive_worker'),
+    });
+    expect(h.getRemoteWorkerByProxySession.mock.calls).toEqual([['ordinary'], ['worker-proxy']]);
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.tx).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.closeSharedTask).not.toHaveBeenCalled();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('does not look up remote Worker mappings for restoration', async () => {
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['ordinary'], 'active')).resolves.toEqual([]);
+    expect(h.getRemoteWorkerByProxySession).not.toHaveBeenCalled();
+  });
+
+  it('rejects the whole batch when a target starts running during archive preparation', async () => {
+    h.readBindings.mockImplementationOnce(async () => {
+      h.isTurnRunning.mockImplementation(id => id === 'running');
+      return [];
+    });
+    h.tx.mockImplementationOnce(async () => []);
+
+    try {
+      await expect(setSessionsStatusInDb(['finished', 'running'], 'archived')).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining('still running'),
+      });
+      expect(h.requestRecycle).not.toHaveBeenCalled();
+      expect(h.tx).not.toHaveBeenCalled();
+      expect(h.runtimeCleanup).not.toHaveBeenCalled();
+      expect(h.closeSharedTask).not.toHaveBeenCalled();
+      expect(h.closeSession).not.toHaveBeenCalled();
+      expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+    } finally {
+      h.tx.mockReset();
+    }
+  });
+
+  it('rechecks authorization after persisting restore retention', async () => {
+    let current = true;
+    setSessionRestoreObserver(async () => { current = false; });
+    await expect(setSessionsStatusInDb(['target'], 'active', async () => {
+      if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(current).toBe(false);
+    expect(h.tx).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
   it.each([
     ['archived', 'read'],
     ['active', 'read'],
@@ -164,8 +256,14 @@ describe('setSessionsStatusInDb', () => {
 
   it('returns batch status changes promptly and serializes their cleanup chains', async () => {
     const ids = ['one', 'two', 'three'];
+    const archivedAtMs = 1_786_500_000_000;
     h.tx.mockResolvedValueOnce(
-      ids.map((sessionId) => ({ sessionId, status: 'archived', workingDir: null })),
+      ids.map((sessionId) => ({
+        sessionId,
+        status: 'archived',
+        workingDir: null,
+        archivedAt: archivedAtMs,
+      })),
     );
     let finish!: () => void;
     h.recycleWorktreeForRemovedSession.mockImplementationOnce(
@@ -182,7 +280,12 @@ describe('setSessionsStatusInDb', () => {
       for (const sessionId of ids)
         expect(h.webContentsSend).toHaveBeenCalledWith('local-db:sessions:patched', {
           sessionId,
-          patch: { status: 'archived' },
+          patch: {
+            status: 'archived',
+            snoozedUntil: null,
+            snoozedAt: null,
+            archivedAt: new Date(archivedAtMs).toISOString(),
+          },
         });
     } finally {
       finish?.();
@@ -275,6 +378,7 @@ describe('setSessionsStatusInDb', () => {
         title: 'T1',
         workingDir: '/repo',
         workspaceKind: 'project',
+        archivedAt: null,
         status: 'active',
       },
       {
@@ -282,6 +386,7 @@ describe('setSessionsStatusInDb', () => {
         title: 'T2',
         workingDir: null,
         workspaceKind: 'dialogue',
+        archivedAt: null,
         status: 'active',
       },
     ]);
@@ -292,14 +397,12 @@ describe('setSessionsStatusInDb', () => {
       sessionIds: ['s1', 's2'],
       status: 'active',
     });
-    // 提交后逐个广播
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(2);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 's1',
-      patch: { status: 'active' },
+      patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null },
     });
     expect(h.webContentsSend).toHaveBeenCalledTimes(2);
-    // 返回值是精简后的行(不含 workspaceKind)
     expect(result).toEqual([
       { sessionId: 's1', title: 'T1', workingDir: '/repo', status: 'active' },
       { sessionId: 's2', title: 'T2', workingDir: null, status: 'active' },
@@ -500,8 +603,6 @@ describe('setSessionsStatusInDb', () => {
       expect(h.isSessionStillRemovable).toHaveBeenCalledWith('s1', h.drizzle);
     });
 
-    // The status transaction itself is serialized; the delayed cleanup exits
-    // before acquiring a second lock because the task is no longer removable.
     expect(h.withSendToSessionLock).toHaveBeenCalledTimes(1);
     expect(h.withSendToSessionLock).toHaveBeenCalledWith('s1', expect.any(Function));
     expect(h.closeSession).not.toHaveBeenCalled();
@@ -538,8 +639,6 @@ describe('setSessionsStatusInDb', () => {
   });
 
   it('broadcasts worktree:changed only after the recycle chain finishes', async () => {
-    // renderer 靠这条推送按 sessionId 查询回收后的真实状态；状态 IPC 返回时
-    // store 条目仍可能存在，不能提前发送。
     h.tx.mockResolvedValueOnce([
       {
         sessionId: 's1',
@@ -570,7 +669,6 @@ describe('setSessionsStatusInDb', () => {
       );
     });
 
-    // 回收还没结束 —— 此时只该有 sessions:patched，不能提前报 worktree 已变。
     expect(h.webContentsSend).not.toHaveBeenCalledWith('worktree:changed', expect.anything());
 
     finishRecycle();
@@ -580,7 +678,6 @@ describe('setSessionsStatusInDb', () => {
   });
 
   it('still broadcasts worktree:changed when the recycle chain fails', async () => {
-    // 回收失败时条目仍在 store 里，单条查询拿到「徽标还在」也是真实状态。
     h.tx.mockResolvedValueOnce([
       {
         sessionId: 's1',
@@ -815,7 +912,6 @@ describe('recycleSessionWorktreeForStatusChange', () => {
     await recycleSessionWorktreeForStatusChange('shared', 'archived');
 
     expect(h.closeSession).toHaveBeenCalledWith('owner');
-    // Close errors are caught (.catch(() => undefined)), so owner is still recycled.
     expect(h.recycleWorktreeForRemovedSession).toHaveBeenCalledTimes(2);
     expect(h.recycleWorktreeForRemovedSession).toHaveBeenCalledWith(
       'shared',

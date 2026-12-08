@@ -1,16 +1,8 @@
-/**
- * Source side of new-computer setup: builds the non-secret configuration snapshot another
- * computer of the same account asked for (docs/product-rules/new-device-setup-migration.md).
- *
- * Reads only; never writes this computer's state. Every section is collected independently,
- * so one unreadable store marks that section unavailable instead of failing the snapshot.
- * Credentials are reported as presence-only hints and never read into the snapshot.
- */
 import {
   SETUP_SNAPSHOT_MAX_BYTES,
   SETUP_SNAPSHOT_LIMITS,
   SETUP_SNAPSHOT_VERSION,
-  SETUP_TRANSFER_VERSION,
+  SETUP_TRANSFER_SKILLS_VERSION,
   isPortableGitUrl,
   serializedSetupSnapshotBytes,
   type SetupSnapshot,
@@ -30,7 +22,6 @@ import {
 
 import type { SetupSettingsGroup } from './settingsGroups.js';
 
-/** One installed plugin instance on the source computer. */
 export interface SourceGhostFact {
   ghostId: string;
   name: string;
@@ -41,7 +32,6 @@ export interface SourceGhostFact {
   builtin: boolean;
 }
 
-/** An installed entry from the marketplace view (server or custom market). */
 export interface SourceMarketFact {
   pluginId: string;
   ghostId: string;
@@ -50,6 +40,19 @@ export interface SourceMarketFact {
   sourceType: 'server' | 'git-market' | 'local-market';
   sourceMarketName: string | null;
   defaultInstall: boolean;
+}
+
+export interface SourceInstalledServerRecord {
+  pluginId: string;
+  ghostId: string;
+  namespace?: string | null;
+}
+
+export interface SourcePluginFacts {
+  ghosts: SourceGhostFact[];
+  market: SourceMarketFact[];
+  catalogUnavailable?: boolean;
+  installedServerRecords?: SourceInstalledServerRecord[];
 }
 
 export interface SourceMarketSourceFact {
@@ -79,20 +82,17 @@ export interface SetupSnapshotSourceDeps {
   now(): number;
   settingsGroups: readonly SetupSettingsGroup[];
   readRendererPrefs(): Promise<Record<string, string> | null>;
-  readPlugins(): Promise<{ ghosts: SourceGhostFact[]; market: SourceMarketFact[] }>;
-  /** `true` when the plugin's accounts/keys are set up here; null when unknown. */
+  readPlugins(): Promise<SourcePluginFacts>;
   pluginSetupReady(instanceKey: string): boolean | null;
   pluginHasUserSecrets?(instanceKey: string): boolean;
   readMarketSources(): Promise<SourceMarketSourceFact[]>;
   readSkills(): Promise<SetupSnapshotSkill[]>;
   readMcpServers(): Promise<SourceMcpFact[]>;
   readProviders(): Promise<SourceProviderFact[]>;
-  /** False for providers owned by an organization, BYOK or managed local runtimes. */
   isUserProvider(id: string): boolean;
   readBuiltinToolOverrides(): Promise<SetupSnapshotBuiltinTool[]>;
   readAccess(): SetupSnapshotAccess;
   readHints(): Promise<SetupSnapshotHints>;
-  /** Servers Cindy shows here: how to reach them and the trusted host key, nothing else. */
   readSshHosts(): Promise<SetupSnapshotSshHost[]>;
 }
 
@@ -114,9 +114,11 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
     deps.readRendererPrefs(),
   );
   if (rendererPrefs === null) unavailable.add('rendererPrefs');
-  const plugins = await guard('plugins', [] as SetupSnapshotPlugin[], async () =>
-    projectPlugins(await deps.readPlugins(), deps.pluginSetupReady, deps.pluginHasUserSecrets),
-  );
+  const plugins = await guard('plugins', [] as SetupSnapshotPlugin[], async () => {
+    const facts = await deps.readPlugins();
+    if (facts.catalogUnavailable) unavailable.add('plugins');
+    return projectPlugins(facts, deps.pluginSetupReady, deps.pluginHasUserSecrets);
+  });
   const marketSources = await guard('plugins', [] as SetupSnapshotMarketSource[], async () =>
     projectMarketSources(await deps.readMarketSources()),
   );
@@ -160,7 +162,7 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
     access,
     hints,
     sshHosts: sshHosts.slice(0, SETUP_SNAPSHOT_LIMITS.sshHosts),
-    transfer: SETUP_TRANSFER_VERSION,
+    transfer: SETUP_TRANSFER_SKILLS_VERSION,
     unavailable: [],
   };
   return fitSetupSnapshotBudget(snapshot, unavailable);
@@ -190,19 +192,35 @@ async function collectSettings(
 }
 
 export function projectPlugins(
-  facts: { ghosts: SourceGhostFact[]; market: SourceMarketFact[] },
+  facts: SourcePluginFacts,
   setupReady: (instanceKey: string) => boolean | null,
   hasUserSecrets: (instanceKey: string) => boolean = () => false,
 ): SetupSnapshotPlugin[] {
   const installedMarket = facts.market.filter((item) => item.installed);
+  const recorded: SourceMarketFact[] = facts.catalogUnavailable
+    ? (facts.installedServerRecords ?? [])
+      .filter((record) => !installedMarket.some((item) => item.pluginId === record.pluginId))
+      .map((record) => ({
+        pluginId: record.pluginId,
+        ghostId: record.ghostId,
+        ...(record.namespace !== undefined ? { namespace: record.namespace } : {}),
+        installed: true,
+        sourceType: 'server' as const,
+        sourceMarketName: null,
+        defaultInstall: false,
+      }))
+    : [];
+  const matchMarket = (candidates: SourceMarketFact[], ghostId: string, namespace: string | null) => {
+    const sameId = candidates.filter((item) => item.ghostId === ghostId);
+    return sameId.find((item) => item.namespace !== undefined && (item.namespace ?? null) === namespace) ??
+      (sameId.length === 1 && sameId[0].namespace === undefined ? sameId[0] : undefined);
+  };
   const out: SetupSnapshotPlugin[] = [];
   for (const ghost of facts.ghosts) {
     if (out.length >= SETUP_SNAPSHOT_LIMITS.plugins) break;
     const namespace = ghost.namespace ?? null;
-    const sameId = installedMarket.filter((item) => item.ghostId === ghost.ghostId);
-    const market =
-      sameId.find((item) => item.namespace !== undefined && (item.namespace ?? null) === namespace) ??
-      (sameId.length === 1 && sameId[0].namespace === undefined ? sameId[0] : undefined);
+    const market = matchMarket(installedMarket, ghost.ghostId, namespace) ??
+      (namespace === 'local' ? undefined : matchMarket(recorded, ghost.ghostId, namespace));
     let ready: boolean | null = null;
     try {
       ready = setupReady(ghost.instanceKey);
@@ -213,7 +231,6 @@ export function projectPlugins(
     try {
       transferableKeys = hasUserSecrets(ghost.instanceKey);
     } catch {
-      // An unreadable presence probe is not evidence of transferable keys.
     }
     const base = {
       hasUserSecrets: transferableKeys,
@@ -238,7 +255,6 @@ export function projectPlugins(
     } else if (market.sourceType === 'git-market') {
       out.push({ ...base, pluginId: market.pluginId, source: 'custom-market', marketName: market.sourceMarketName });
     } else {
-      // A local-folder market only exists on that computer.
       out.push({ ...base, pluginId: null, source: 'manual', marketName: market.sourceMarketName });
     }
   }
@@ -262,11 +278,6 @@ export function projectMarketSources(sources: SourceMarketSourceFact[]): SetupSn
     .slice(0, SETUP_SNAPSHOT_LIMITS.pluginSources);
 }
 
-/**
- * Besides the stored token, request headers (`Authorization`, `x-api-key`…) and the URL's user
- * and query parts can carry credentials, so none of them leave this computer. A server that
- * had any of them is marked as needing its credentials entered again on the other computer.
- */
 function projectMcpServer(server: SourceMcpFact): SetupSnapshotMcpServer | null {
   try {
     new URL(server.url);
@@ -289,11 +300,6 @@ function projectMcpServer(server: SourceMcpFact): SetupSnapshotMcpServer | null 
   };
 }
 
-/**
- * The user, password, query and fragment parts of a URL can carry credentials
- * (`?api_key=…`). Absolute URLs lose all of them; a relative request path loses everything
- * from its query on.
- */
 function withoutUrlSecrets(value: string): { value: string; removed: boolean } {
   let parsed: URL;
   try {
@@ -317,7 +323,6 @@ export function providerAuthKind(config: SourceProviderFact): SetupSnapshotProvi
   return 'apiKey';
 }
 
-/** Address fields of a custom provider; any of them may carry credentials in its URL. */
 const PROVIDER_RUNTIME_URL_KEYS = ['baseUrl', 'modelsUrl', 'requestPath'] as const;
 const PROVIDER_ROUTE_URL_KEYS = ['baseUrl', 'requestPath'] as const;
 const PROVIDER_OAUTH_URL_KEYS = ['deviceAuthorizationUrl', 'tokenUrl', 'authorizeUrl', 'modelsDiscoveryUrl'] as const;
@@ -338,7 +343,6 @@ function projectProvider(config: SourceProviderFact): SetupSnapshotProvider {
   for (const runtime of Object.values((copy.runtimes as Record<string, unknown> | undefined) ?? {})) {
     if (!runtime || typeof runtime !== 'object') continue;
     const record = runtime as Record<string, unknown>;
-    // Runtime headers are credential material kept in the secret store; never export them.
     delete record.headers;
     delete record.headersState;
     clean(record, PROVIDER_RUNTIME_URL_KEYS);
@@ -352,12 +356,10 @@ function projectProvider(config: SourceProviderFact): SetupSnapshotProvider {
     name: config.name,
     auth: providerAuthKind(config),
     config: copy,
-    // The addresses arrive without those parts; the user enters them again on that computer.
     ...(urlSecretsRemoved ? { urlSecretsRemoved: true } : {}),
   };
 }
 
-/** Drops whole optional sections (marked unavailable) until the reply fits one relay frame. */
 export function fitSetupSnapshotBudget(
   snapshot: SetupSnapshot,
   unavailable: Set<SetupSnapshotSection>,

@@ -1,0 +1,132 @@
+import type {
+  ModelGroupAppliedException,
+  ModelGroupAgentKind,
+  ModelGroupResolveResult,
+  ModelGroupRouteNote,
+  ModelGroupTraceEntry,
+} from './modelGroups.js';
+
+export function modelGroupHarnessLabel(agentKind: ModelGroupAgentKind): string | undefined {
+  switch (agentKind) {
+    case 'cc': return 'Claude Code';
+    case 'codex': return 'Codex';
+    case 'pi': return 'Pi';
+    case 'acp': return undefined;
+  }
+}
+
+export type ModelGroupTranslate = (key: string, values?: Record<string, unknown>) => string;
+
+export type ModelGroupLocationName = (agentDeviceId: string) => string;
+
+export type ModelGroupRouteNoteBody = ModelGroupRouteNote;
+
+function formatReset(ms: number, locale: string): string {
+  return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(ms);
+}
+
+export function modelGroupWhyText(
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs'>,
+  t: ModelGroupTranslate,
+  locale: string,
+  picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
+): string {
+  const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
+  const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
+  if (entry.why === 'expiring') {
+    return left !== null && reset
+      ? t('modelGroups.why.expiringQuota', { left, reset })
+      : t('modelGroups.why.expiring');
+  }
+  if (entry.why === 'usageHabit') {
+    return left !== null
+      ? t('modelGroups.why.usageHabitQuota', { left })
+      : t('modelGroups.why.usageHabit');
+  }
+  if (entry.why === 'autoBalance') {
+    return left !== null
+      ? t('modelGroups.why.autoBalanceQuota', { left })
+      : t('modelGroups.why.autoBalance');
+  }
+  if (entry.why === 'limited' || entry.why === 'soonest') {
+    return entry.limitedUntilMs
+      ? t(`modelGroups.why.${entry.why}Until`, { reset: formatReset(entry.limitedUntilMs, locale) })
+      : t(`modelGroups.why.${entry.why}`);
+  }
+  if (entry.why === 'headroom' && left !== null) return t('modelGroups.why.headroomQuota', { left });
+  if (entry.why === 'standby' && left !== null && reset) {
+    const resetsLaterThanPicked = !picked
+      || (picked.why === 'expiring'
+        && typeof picked.quota?.resetAtMs === 'number'
+        && typeof entry.quota?.resetAtMs === 'number'
+        && entry.quota.resetAtMs > picked.quota.resetAtMs);
+    return resetsLaterThanPicked
+      ? t('modelGroups.why.standbyQuota', { left, reset })
+      : t('modelGroups.why.standbyQuotaNeutral', { left, reset });
+  }
+  return t(`modelGroups.why.${entry.why}`);
+}
+
+export function modelGroupExceptionText(exceptions: readonly ModelGroupAppliedException[] | undefined, t: ModelGroupTranslate): string {
+  return (exceptions ?? []).map((item) => (item.type === 'hours'
+    ? t('modelGroups.why.exceptionHours', { name: item.viaRouteName ?? '' })
+    : t(`modelGroups.why.${item.type === 'image' ? 'exceptionImage' : 'exceptionImageFallback'}`))).join(t('modelGroups.why.separator'));
+}
+
+export function modelGroupSourceLabel(
+  entry: { sourceName: string; agentDeviceId?: string | null },
+  locationName: ModelGroupLocationName,
+  t: ModelGroupTranslate,
+): string {
+  return entry.agentDeviceId
+    ? t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device: locationName(entry.agentDeviceId) })
+    : entry.sourceName;
+}
+
+export function modelGroupSwitchOfferModelLabel(
+  offer: { modelName: string; sourceName: string; agentDeviceId?: string | null },
+  locationName: ModelGroupLocationName,
+  t: ModelGroupTranslate,
+): string {
+  return `${offer.modelName} · ${modelGroupSourceLabel(offer, locationName, t)}`;
+}
+
+export function modelGroupSkippedSourcesText(
+  trace: readonly ModelGroupTraceEntry[] | undefined,
+  t: ModelGroupTranslate,
+  locale: string,
+  locationName: ModelGroupLocationName,
+): string {
+  return (trace ?? []).filter((entry) => entry.state === 'skipped').map((entry) => t('modelGroups.picker.skippedSource', {
+    source: modelGroupSwitchOfferModelLabel(entry, locationName, t),
+    reason: modelGroupWhyText(entry, t, locale),
+  })).join(t('modelGroups.why.separator'));
+}
+
+export function buildModelGroupRouteNote(
+  result: ModelGroupResolveResult | null,
+  keptModelName: string,
+  t: ModelGroupTranslate,
+  locale: string,
+  locationName: ModelGroupLocationName,
+): ModelGroupRouteNoteBody | null {
+  if (!result || result.outcome === 'missing') return null;
+  if (result.outcome !== 'routed') {
+    return { pluginName: result.groupName, outcome: 'kept', modelName: keptModelName, why: 'unavailable-route', source: 'model-group' };
+  }
+  return {
+    pluginName: result.groupName,
+    outcome: 'routed',
+    modelName: [
+      result.modelName,
+      modelGroupSourceLabel({ sourceName: result.sourceName, agentDeviceId: result.route.agentDeviceId }, locationName, t),
+      modelGroupHarnessLabel(result.route.agentKind),
+    ].filter(Boolean).join(' · '),
+    ...(result.route.effort ? { effort: result.route.effort } : {}),
+    reason: [
+      modelGroupExceptionText(result.exceptions, t),
+      modelGroupWhyText({ why: result.why, quota: result.quota, limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs }, t, locale),
+    ].filter(Boolean).join(t('modelGroups.why.separator')),
+    source: 'model-group',
+  };
+}

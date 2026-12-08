@@ -18,7 +18,16 @@ import {
   SEND_TO_LEAD_TOOL_DESCRIPTION,
   type OrcaBridgeMcpDeps,
   type OrcaWorkerLink,
+  type OrcaWorkerReportQueueBridge,
+  type OrcaWorkerReportQueueStatus,
+  type OrcaWorkerReportReceipt,
 } from '../orca-bridge-mcp';
+import { renderOrcaWorkerSystemPrompt } from '../orca-bridge-prompt';
+
+const WORKER_BRIDGE_TOOLS = [
+  'send_to_lead', 'read_lead_history', 'read_lead', 'lead_status',
+  'get_lead_queue_status', 'update_queued_report', 'cancel_queued_report', 'merge_queued_reports',
+];
 
 interface FakeSession {
   id: string;
@@ -274,10 +283,6 @@ function parseToolJson(result: unknown): Record<string, unknown> {
 }
 
 describe('orca_worker_bridge MCP helpers', () => {
-  // PR #6659 discussion_r4335862026: ordinary Claude contexts also have a runtime
-  // accessor. Existing caller checks covered tool errors, not MCP exposure. Unit:
-  // the public provider must omit this server for ordinary/Lead Claude sessions,
-  // while preserving local/remote Workers and shared Codex/Pi bridge factories.
   it.each<{
     name: string; agentKind: AgentKind; vendorOptions?: Record<string, unknown>; enabled: boolean;
   }>([
@@ -300,14 +305,17 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(provider.isEnabled?.(ctx)).toBe(enabled);
     const config = provider.toClaudeSdkConfig?.(ctx) as { instance: FakeMcpServer } | null;
     if (!enabled) expect(config).toBeNull();
-    else expect(Object.keys(config!.instance._registeredTools)).toEqual([
-      'send_to_lead', 'read_lead_history', 'read_lead', 'lead_status',
-    ]);
+    else expect(Object.keys(config!.instance._registeredTools)).toEqual(WORKER_BRIDGE_TOOLS);
   });
 
-  // Live cross-device probe: an authenticated Worker with no local role could see
-  // send_to_lead but was rejected. Forward before local-link resolution, preserving
-  // local handler behavior and the four existing MCP definitions (unit tier).
+  it('registers exactly the tools the Worker prompt lists', () => {
+    const prompt = renderOrcaWorkerSystemPrompt({
+      workerId: 'w', sessionId: 's', workflowId: 'f', leadSessionId: 'l',
+    });
+    const listed = /^Tools: ([^.]+)\./m.exec(prompt)?.[1]?.split(', ');
+    expect(listed).toEqual(WORKER_BRIDGE_TOOLS);
+  });
+
   it('forwards a remote session report before resolving a local Worker link', async () => {
     const { maker } = makeProvider({});
     const forward = vi.fn(async () => ({ content: [{ type: 'text' as const,
@@ -319,7 +327,7 @@ describe('orca_worker_bridge MCP helpers', () => {
     const result = await server._registeredTools.send_to_lead.handler({ worker_id: 'worker-on-pc', message: 'result' });
     expect(parseToolJson(result)).toMatchObject({ ok: true, queued: true, lead_session_id: 'lead-on-pc' });
     expect(forward).toHaveBeenCalledTimes(1);
-    expect(Object.keys(server._registeredTools)).toEqual(['send_to_lead', 'read_lead_history', 'read_lead', 'lead_status']);
+    expect(Object.keys(server._registeredTools)).toEqual(WORKER_BRIDGE_TOOLS);
   });
 
   it('keeps the caller policy and model-only report contract concise', () => {
@@ -366,6 +374,14 @@ describe('orca_worker_bridge MCP helpers', () => {
     };
     const getWorkerLink = vi.fn(async () => workerLink);
     const dispatchInterAgentMessage = vi.fn();
+    const workerReportQueue = {
+      list: vi.fn<OrcaWorkerReportQueueBridge['list']>(async () => ({
+        leadIsWorking: true, willQueue: true, queuePaused: false, queuedCount: 1, reports: [],
+      })),
+      update: vi.fn<OrcaWorkerReportQueueBridge['update']>(),
+      cancel: vi.fn<OrcaWorkerReportQueueBridge['cancel']>(),
+      merge: vi.fn<OrcaWorkerReportQueueBridge['merge']>(),
+    };
     const { createSessionCalls, maker, persisted, statusUpdates } = makeProvider({
       activeSessions: { 'lead-1': lead },
       workerLink,
@@ -378,6 +394,7 @@ describe('orca_worker_bridge MCP helpers', () => {
       },
       wireSession: () => undefined,
       dispatchInterAgentMessage,
+      workerReportQueue,
       orcaTeamStore: {
         getWorkerLink,
         async updateWorkerStatus(workerId, status) {
@@ -411,7 +428,22 @@ describe('orca_worker_bridge MCP helpers', () => {
       worker_id: 'forged-worker-id',
       message: 'partial child result',
     }))).toMatchObject({ code: expectedCode });
-    expect(getWorkerLink).toHaveBeenCalledTimes(lookupCount);
+    for (const [tool, args] of [
+      ['update_queued_report', { queued_message_id: 'q1', message: 'child rewrite' }],
+      ['cancel_queued_report', { queued_message_id: 'q1' }],
+      ['merge_queued_reports', { queued_message_ids: ['q1', 'q2'], message: 'child merge' }],
+    ] as const) {
+      expect(expectToolError(await server._registeredTools[tool].handler({
+        worker_id: 'worker-1', ...args,
+      }))).toMatchObject({ code: expectedCode });
+    }
+    expect(workerReportQueue.update).not.toHaveBeenCalled();
+    expect(workerReportQueue.cancel).not.toHaveBeenCalled();
+    expect(workerReportQueue.merge).not.toHaveBeenCalled();
+    expect(parseToolJson(await server._registeredTools.get_lead_queue_status.handler({
+      worker_id: 'worker-1',
+    }))).toMatchObject({ lead_queued_count: 1, your_queued_reports: [] });
+    expect(getWorkerLink).toHaveBeenCalledTimes(lookupCount + 1);
     expect(dispatchInterAgentMessage).not.toHaveBeenCalled();
     expect(createSessionCalls).toEqual([]);
     expect(persisted).toEqual([]);
@@ -480,6 +512,7 @@ describe('orca_worker_bridge MCP helpers', () => {
       leadSessionId: 'lead-1',
       fromMs: 123,
       limit: 50,
+      order: 'asc',
       cursor: { createdAt: 234, id: 'previous', rowid: 9 },
     });
     expect(result).toMatchObject({
@@ -488,16 +521,28 @@ describe('orca_worker_bridge MCP helpers', () => {
       has_more: true,
       next_cursor: { created_at_ms: 456, id: 'message-1', rowid: 17 },
     });
+    await server._registeredTools.read_lead_history.handler({
+      worker_id: 'worker-1', limit: 8, order: 'desc',
+      cursor: { created_at_ms: 456, id: 'message-1', rowid: 17 },
+    });
+    expect(readLeadHistory).toHaveBeenLastCalledWith({
+      leadSessionId: 'lead-1', fromMs: null, limit: 8, order: 'desc',
+      cursor: { createdAt: 456, id: 'message-1', rowid: 17 },
+    });
     expect(base.createSessionCalls).toEqual([]);
 
     expect(expectToolError(await server._registeredTools.read_lead_history.handler({
       worker_id: 'forged-worker',
       limit: 50,
     }))).toMatchObject({ error: 'worker identity mismatch' });
-    expect(readLeadHistory).toHaveBeenCalledTimes(1);
+    expect(readLeadHistory).toHaveBeenCalledTimes(2);
   });
 
-  function makeWorkerBridgeLeadHarness(lead: FakeSession, dispatchInterAgentMessage?: OrcaBridgeMcpDeps['dispatchInterAgentMessage']) {
+  function makeWorkerBridgeLeadHarness(
+    lead: FakeSession,
+    dispatchInterAgentMessage?: OrcaBridgeMcpDeps['dispatchInterAgentMessage'],
+    workerReportQueue?: OrcaWorkerReportQueueBridge,
+  ) {
     const logger = makeLogger();
     const workerLink: OrcaWorkerLink = {
       workerId: 'worker-1',
@@ -516,11 +561,12 @@ describe('orca_worker_bridge MCP helpers', () => {
       logger,
       workerLink,
     });
-    const finishReport = vi.fn<(accepted: boolean) => Promise<void>>(async () => {});
+    const finishReport = vi.fn<(accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>>(async () => {});
     const captureLocalWorkerReport = vi.fn(() => finishReport);
     const workerProvider = createOrcaWorkerBridgeMcpProvider({
       captureLocalWorkerReport,
       dispatchInterAgentMessage,
+      workerReportQueue,
       getMaker: () => base.maker as unknown as Maker,
       logger: logger as never,
       persistUserMessage: async (sessionId, message) => {
@@ -625,6 +671,73 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(lead.sent).toHaveLength(1);
   });
 
+  it('hands a report to the host without starting the missing Lead runtime', async () => {
+    const dispatch = vi.fn<NonNullable<OrcaBridgeMcpDeps['dispatchInterAgentMessage']>>(async () => ({
+      ok: true, mode: 'queued', clientId: 'report-1',
+    }));
+    const h = makeWorkerBridgeLeadHarness(makeSession('lead-1'), dispatch);
+    delete h.activeSessions['lead-1'];
+    const start = vi.spyOn(h.maker, 'createSession').mockRejectedValue(new Error(
+      '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_unknown] [SHARED_TASK_STAGE_allocation]',
+    ));
+    const result = await h.server._registeredTools.send_to_lead.handler({ worker_id: 'worker-1', message: 'Review complete' });
+    expect(parseToolJson(result)).toMatchObject({ ok: true, queued: true, lead_session_id: 'lead-1' });
+    expect(start).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ rawContent: 'Review complete', targetSessionId: 'lead-1' }));
+    expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(true, {
+      delivered: false, queuedMessageId: 'report-1',
+    });
+  });
+
+  it('keeps an uncertain report out of automatic retry without claiming delivery', async () => {
+    const dispatch = vi.fn<NonNullable<OrcaBridgeMcpDeps['dispatchInterAgentMessage']>>(async () => ({
+      ok: false, dispatchOutcome: { kind: 'host-send', code: 'DELIVERY_UNKNOWN' },
+    }));
+    const h = makeWorkerBridgeLeadHarness(makeSession('lead-1'), dispatch);
+    const result = await h.server._registeredTools.send_to_lead.handler({ worker_id: 'worker-1', message: 'Review complete' });
+    expect(expectToolError(result)).toMatchObject({ code: 'DELIVERY_UNKNOWN', lead_session_id: 'lead-1' });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(true, { delivered: false });
+  });
+
+  it.each([false, true])('captures the host-owned Lead reply before the first read, cold=%s', async cold => {
+    const lead = makeSession('lead-1');
+    const dispatch = vi.fn<NonNullable<OrcaBridgeMcpDeps['dispatchInterAgentMessage']>>(async params => {
+      h.activeSessions['lead-1'] = lead;
+      await params.onAccepted?.();
+      lead.emit({ type: 'text', data: { text: 'Lead reply', isFinal: true } } as AgentEvent);
+      lead.emit({ type: 'done', data: {} } as AgentEvent);
+      return { ok: true, mode: 'dispatched', clientId: 'report-client' };
+    });
+    const h = makeWorkerBridgeLeadHarness(lead, dispatch);
+    if (cold) delete h.activeSessions['lead-1'];
+    await h.server._registeredTools.send_to_lead.handler({ worker_id: 'worker-1', message: 'Review complete' });
+    expect(parseToolJson(await h.server._registeredTools.read_lead.handler({ worker_id: 'worker-1' })))
+      .toMatchObject({ status: 'done', result: 'Lead reply' });
+  });
+
+  it.each(['failed', 'thrown', 'queued', 'new-result'] as const)('rolls back only the cancelled host acceptance: %s', async mode => {
+    const lead = makeSession('lead-1');
+    let consume: (() => Promise<void>) | undefined;
+    const dispatch = vi.fn<NonNullable<OrcaBridgeMcpDeps['dispatchInterAgentMessage']>>(async params => {
+      consume = async () => {
+        await params.onAccepted?.();
+        if (mode === 'new-result') lead.emit({ type: 'done', data: { result: 'New result' } } as AgentEvent);
+        await params.onAcceptedRollback?.();
+      };
+      if (mode === 'queued') return { ok: true, mode: 'queued', clientId: 'report-client' };
+      await consume();
+      if (mode === 'thrown') throw new Error('cancelled');
+      return { ok: false };
+    });
+    const h = makeWorkerBridgeLeadHarness(lead, dispatch);
+    await h.seedExistingLeadResult();
+    await h.server._registeredTools.send_to_lead.handler({ worker_id: 'worker-1', message: 'Review complete' });
+    if (mode === 'queued') await consume?.();
+    expect(parseToolJson(await h.server._registeredTools.read_lead.handler({ worker_id: 'worker-1' })))
+      .toMatchObject({ status: 'done', result: mode === 'new-result' ? 'New result' : 'Existing lead result' });
+  });
+
   it.each(['dispatched', 'queued', 'steered'] as const)('settles host-owned %s reports without waiting for lead completion', async mode => {
     const lead = makeSession('lead-1');
     lead.turnRunning = true;
@@ -646,12 +759,85 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(lead.isTurnRunning()).toBe(true);
     expect(lead.sent).toEqual([]);
     expect(h.statusUpdates).toEqual([]);
-    // A retained queue row can drain after the worker has received a new task.
-    // Its old accepted callback must not settle that newer task again.
     await accepted?.();
     expect(h.statusUpdates).toHaveLength(0);
     expect(h.captureLocalWorkerReport).toHaveBeenCalledWith('worker-session-1');
-    expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(true);
+    expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(
+      true,
+      mode === 'queued' ? { delivered: false, queuedMessageId: 'report-client' } : { delivered: true },
+    );
+  });
+
+  const queueStatus = (reports: OrcaWorkerReportQueueStatus['reports']): OrcaWorkerReportQueueStatus => ({
+    leadIsWorking: true, willQueue: true, queuePaused: false, queuedCount: reports.length + 1, reports,
+  });
+  const makeReportQueue = (status: OrcaWorkerReportQueueStatus) => ({
+    list: vi.fn<OrcaWorkerReportQueueBridge['list']>(async () => status),
+    update: vi.fn<OrcaWorkerReportQueueBridge['update']>(async p => ({ ok: true, queuedMessageId: p.queuedMessageId })),
+    cancel: vi.fn<OrcaWorkerReportQueueBridge['cancel']>(async () => ({
+      ok: false, errorCode: 'LAST_REPORT', message: 'only report',
+    })),
+    merge: vi.fn<OrcaWorkerReportQueueBridge['merge']>(async () => ({
+      ok: false, errorCode: 'QUEUE_CHANGED', message: 'not consecutive', status,
+    })),
+  });
+  const attested = { workerId: 'worker-1', workerSessionId: 'worker-session-1', leadSessionId: 'lead-1' };
+
+  it('tells the Worker which of its earlier reports the Lead has not read when a report queues', async () => {
+    const queue = makeReportQueue(queueStatus([
+      { queuedMessageId: 'earlier', position: 1, content: 'Full report\nwith details', consuming: false },
+      { queuedMessageId: 'report-client', position: 2, content: 'Verdict unchanged', consuming: false },
+    ]));
+    const h = makeWorkerBridgeLeadHarness(makeSession('lead-1'), async () => ({
+      ok: true, mode: 'queued', clientId: 'report-client',
+    }), queue);
+
+    expect(parseToolJson(await h.server._registeredTools.send_to_lead.handler({
+      worker_id: 'worker-1', message: 'Verdict unchanged',
+    }))).toEqual({
+      ok: true,
+      queued: true,
+      queued_message_id: 'report-client',
+      queue_position: 2,
+      lead_queued_count: 3,
+      other_queued_reports: [{ queued_message_id: 'earlier', position: 1, starts: 'Full report with details' }],
+      worker_id: 'worker-1',
+      lead_session_id: 'lead-1',
+    });
+    expect(queue.list).toHaveBeenCalledExactlyOnceWith(attested);
+  });
+
+  it('manages queued reports only under the attested Worker identity', async () => {
+    const queue = makeReportQueue(queueStatus([
+      { queuedMessageId: 'q1', position: 0, content: 'stale', consuming: false },
+    ]));
+    const h = makeWorkerBridgeLeadHarness(makeSession('lead-1'), undefined, queue);
+    const tools = h.server._registeredTools;
+
+    expect(parseToolJson(await tools.get_lead_queue_status.handler({ worker_id: 'worker-1' }))).toEqual({
+      worker_id: 'worker-1',
+      lead_session_id: 'lead-1',
+      lead_is_working: true,
+      will_queue: true,
+      queue_paused: false,
+      lead_queued_count: 2,
+      your_queued_reports: [{ queued_message_id: 'q1', position: 0, content: 'stale', consuming: false }],
+    });
+    expect(parseToolJson(await tools.update_queued_report.handler({
+      worker_id: 'worker-1', queued_message_id: 'q1', message: 'current',
+    }))).toEqual({ ok: true, queued_message_id: 'q1' });
+    expect(queue.update).toHaveBeenCalledExactlyOnceWith({ ...attested, queuedMessageId: 'q1', message: 'current' });
+    expect(expectToolError(await tools.cancel_queued_report.handler({
+      worker_id: 'worker-1', queued_message_id: 'q1',
+    }))).toEqual({ error: 'only report', code: 'LAST_REPORT' });
+    expect(expectToolError(await tools.merge_queued_reports.handler({
+      worker_id: 'worker-1', queued_message_ids: ['q1', 'q2'], message: 'merged',
+    }))).toMatchObject({ code: 'QUEUE_CHANGED', your_queued_reports: [{ queued_message_id: 'q1' }] });
+
+    expect(expectToolError(await tools.update_queued_report.handler({
+      worker_id: 'worker-2', queued_message_id: 'q1', message: 'x',
+    }))).toMatchObject({ error: 'worker identity mismatch' });
+    expect(queue.update).toHaveBeenCalledTimes(1);
   });
 
   it('forwards explicit send_to_lead delivery and omits it when the worker keeps the default', async () => {
@@ -702,7 +888,7 @@ describe('orca_worker_bridge MCP helpers', () => {
     }));
     expectToolError(await h.server._registeredTools.send_to_lead.handler({ worker_id: 'worker-1', message: 'result' }));
     expect(h.statusUpdates).toEqual([]);
-    expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(false, { delivered: false });
   });
 
   it('hydrates lead provider route before cold send_to_lead creates the lead session', async () => {
@@ -796,10 +982,6 @@ describe('orca_worker_bridge MCP helpers', () => {
   });
 
   it('carries lead remoteHostId into rehydration createSession (remote worker → inactive remote lead)', async () => {
-    // codex-connector P1 回归:远端 worker send_to_lead 且 lead 不活跃 (关闭 /
-    // app 重启) 时, 持久化快照必须把 remoteHostId 带进 createSession — 缺失
-    // 会以远端 workingDir 在本机重建 (workdir check 失败 / 建出错误的本地
-    // session), 而不是在 SSH 主机上重连 lead。
     const workerLink: OrcaWorkerLink = {
       workerId: 'worker-1',
       workflowId: 'workflow-1',
@@ -845,16 +1027,10 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(parseToolJson(result)).toMatchObject({ ok: true, lead_session_id: 'lead-1' });
     expect(createSessionCalls).toHaveLength(1);
     expect(createSessionCalls[0]).toMatchObject({ id: 'lead-1', remoteHostId: 'host-remote-1' });
-    // R6 P2:未注入 ensureRemoteSessionStart (老宿主 / no-op) 时按 false 保守
-    // 处理 — 记忆开关必须经宿主 preflight 归一化后才允许开。
     expect(createSessionCalls[0]).toMatchObject({ makerMemoryEnabled: false });
   });
 
   it('runs the injected remote preflight before rehydrating an inactive remote lead', async () => {
-    // codex-connector R17 P1 回归:bridge 直调 core createSession 不经
-    // maker-ipc, 远端 preflight (SSH 重连 / agent install / MCP 注入) 必须
-    // 由 deps.ensureRemoteSessionStart 补齐并先于 createSession — 缺失时
-    // app 重启后 worker 回报在 SSH 未重连 / 无协同 MCP 的状态重建 lead。
     const order: string[] = [];
     const workerLink: OrcaWorkerLink = {
       workerId: 'worker-1',
@@ -917,14 +1093,10 @@ describe('orca_worker_bridge MCP helpers', () => {
       workingDir: '/remote/repo',
     });
     expect(order).toEqual(['ensure', 'create']);
-    // preflight 返回 void (老宿主形态) → 记忆保守关闭。
     expect(base.createSessionCalls[0]).toMatchObject({ makerMemoryEnabled: false });
   });
 
   it('applies the preflight-normalized Maker Memory flag to remote rehydration (R6 P2)', async () => {
-    // SSH remote 与 IPC create/send 同语义:全局开着时远端 rehydrate 不再
-    // 硬编码 false;开关值 = 宿主 preflight 归一化 (backfill + stale-bridge
-    // 钳制) 后回传的结果。
     const workerLink: OrcaWorkerLink = {
       workerId: 'worker-1',
       workflowId: 'workflow-1',
@@ -977,7 +1149,6 @@ describe('orca_worker_bridge MCP helpers', () => {
   });
 
   it('does not run the remote preflight when rehydrating a local lead', async () => {
-    // 本地 lead (无 remoteHostId) 不触发 preflight — 回调只对远端有意义。
     const workerLink: OrcaWorkerLink = {
       workerId: 'worker-1',
       workflowId: 'workflow-1',
@@ -1677,6 +1848,72 @@ describe('orca_worker_bridge MCP helpers', () => {
     const result = await server._registeredTools.lead_status.handler({});
 
     expect(JSON.stringify(result)).toContain('not an orca worker session');
+  });
+
+  it('send_to_lead forwards silent=true to dispatchInterAgentMessage', async () => {
+    const { maker } = makeProvider();
+    const dispatchInterAgentMessage = vi.fn(async () => ({
+      ok: true as const,
+      mode: 'queued' as const,
+      clientId: 'silent-report-1',
+    }));
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => maker as unknown as Maker,
+      logger: makeLogger() as never,
+      persistUserMessage: async () => undefined,
+      wireSession: () => undefined,
+      orcaTeamStore: {
+        async getWorkerLink() {
+          return {
+            workerId: 'worker-1',
+            workflowId: 'wf-1',
+            workerSessionId: 'worker-sess-1',
+            leadSessionId: 'lead-1',
+            leadSession: {
+              sessionId: 'lead-1',
+              agentKind: 'codex',
+              workingDir: '/repo',
+              model: 'gpt-5',
+            },
+          };
+        },
+        async updateWorkerStatus() {
+          return undefined;
+        },
+      },
+      dispatchInterAgentMessage,
+    });
+    const server = getServer(provider, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'worker-sess-1',
+      mcpCallerAttested: true,
+      mcpCallerKind: 'root',
+      vendorOptions: {
+        orcaRole: 'worker',
+        orcaWorkerId: 'worker-1',
+        orcaLeadSessionId: 'lead-1',
+        orcaWorkerSessionId: 'worker-sess-1',
+      },
+    });
+
+    const result = await server._registeredTools.send_to_lead.handler({
+      worker_id: 'worker-1',
+      message: 'routine heartbeat',
+      silent: true,
+    });
+    expect(parseToolJson(result)).toMatchObject({
+      ok: true,
+      queued: true,
+      silent: true,
+      worker_id: 'worker-1',
+      lead_session_id: 'lead-1',
+    });
+    expect(dispatchInterAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'lead-1',
+      rawContent: 'routine heartbeat',
+      silent: true,
+    }));
   });
 });
 

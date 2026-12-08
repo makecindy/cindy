@@ -1,15 +1,4 @@
-/**
- * slack-hook-protocol/parse.ts
- * ---------------------------------------------------------------------------
- * 协议帧的运行时校验(规则 9: 确定性用代码保证, 不靠对端自觉)。
- *
- * parseHookMessage 是两端收帧的唯一入口: 任何来源的原始数据(WS 文本帧或已
- * JSON.parse 的对象)先过这里, 通过才进入业务; 坏帧返回 ok:false + 具体原因,
- * 绝不抛异常 —— 调用方按需记日志/断连, 不需要 try/catch。
- *
- * 手写校验、零依赖: 校验规则即协议规范本身, 每个分支的错误信息都带字段路径,
- * 方便两端联调时直接定位是哪个字段不合法。
- */
+import { validateFeishuCardFrame } from './feishuCards';
 
 import {
   BIND_UPDATE_STATES,
@@ -44,22 +33,18 @@ import {
   type TurnEndPayload,
 } from './types';
 
-/** 非空字符串。 */
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
 
-/** 纯对象(排除 null / 数组)。 */
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/** string 数组(允许空数组, 元素必须是非空字符串)。 */
 function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => isNonEmptyString(x));
 }
 
-/** `string | null` 字段(缺省 undefined 不算合法 —— 协议字段必须显式给 null)。 */
 function isNullableString(v: unknown): v is string | null {
   return v === null || typeof v === 'string';
 }
@@ -68,12 +53,10 @@ function isNullableNonEmptyString(v: unknown): v is string | null {
   return v === null || isNonEmptyString(v);
 }
 
-/** Positive unix-millisecond timestamp. */
 function isPositiveTimestamp(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 }
 
-/** Provider links are always HTTPS; provider-specific allowlists live in the host. */
 function isSafeHttpsUrl(v: unknown): v is string {
   if (!isNonEmptyString(v)) return false;
   try {
@@ -89,7 +72,6 @@ function isSafeHttpsUrl(v: unknown): v is string {
   }
 }
 
-/** One-time bind code: 4-32 uppercase letters or digits, inner hyphens allowed. */
 const PROVIDER_BIND_CODE_PATTERN = /^[A-Z0-9][A-Z0-9-]{2,30}[A-Z0-9]$/;
 
 function isProviderBindCode(v: unknown): v is string {
@@ -110,7 +92,6 @@ function validateProviderBehaviorProvider(v: unknown, path: string): string | nu
   return null;
 }
 
-/** Telegram group/channel ids are canonical negative integers within Bot API's 52-bit range. */
 const TELEGRAM_CHAT_ID_MAX_CHARS = 32;
 const TELEGRAM_GROUP_CHAT_ID_PATTERN = /^-[1-9][0-9]*$/;
 const TELEGRAM_ID_MAX = (1n << 52n) - 1n;
@@ -128,13 +109,6 @@ function isTelegramGroupChatId(v: unknown): v is string {
   return BigInt(v) >= TELEGRAM_CHAT_ID_MIN;
 }
 
-/**
- * Optional nullable-enum patch field (provider.behavior.set's three global
- * fields): undefined = untouched; null = explicit clear (revert to whatever
- * DEFAULT_TELEGRAM_BEHAVIOR carries for this field); a string must be a known
- * enum member (set as an explicit override, persisted even if it happens to
- * equal the current default — see ProviderBehaviorSetPayload's docblock).
- */
 function validateOptionalNullableEnum(
   v: unknown,
   allowed: readonly string[],
@@ -151,16 +125,12 @@ function fail(error: string): HookParseResult {
   return { ok: false, error };
 }
 
-// ── 各消息 payload 校验 ──────────────────────────────────────────────────────
-// 每个校验器返回 null 表示通过, 否则返回带字段路径的错误描述。
-
 function validateHello(p: Record<string, unknown>): string | null {
   if (typeof p.protocolVersion !== 'number') return 'hello.protocolVersion must be a number';
   if (!isNonEmptyString(p.deviceId)) return 'hello.deviceId must be a non-empty string';
   if (!isNonEmptyString(p.deviceName)) return 'hello.deviceName must be a non-empty string';
   if (!isStringArray(p.workspaces)) return 'hello.workspaces must be an array of non-empty strings';
   if (!isStringArray(p.agents)) return 'hello.agents must be an array of non-empty strings';
-  // features 可选(旧 desktop 不发 = 无能力)
   if (p.features !== undefined && !isStringArray(p.features)) {
     return 'hello.features must be an array of non-empty strings when present';
   }
@@ -183,9 +153,6 @@ function validateHello(p: Record<string, unknown>): string | null {
       return 'hello.statusReactions must contain bounded reaction names and non-empty pools';
     }
   }
-  // defaultWorkspace 可选(旧 desktop 不发 = 无默认)。成员关系在协议层卡死:
-  // server 只能派发 workspaces 内的别名, 默认值若能指向清单外的别名, 等于给
-  // 这条约束开了后门 —— 而它恰恰是 server 侧派发校验的唯一依据。
   if (p.defaultWorkspace !== undefined && p.defaultWorkspace !== null) {
     if (!isNonEmptyString(p.defaultWorkspace)) {
       return 'hello.defaultWorkspace must be a non-empty string or null when present';
@@ -210,7 +177,6 @@ function validateLifecyclePreference(p: Record<string, unknown>): string | null 
   return null;
 }
 
-/** ping / pong: payload 必须是空对象(有多余键 = 对端实现有误, 拒收暴露问题)。 */
 function validateEmpty(p: Record<string, unknown>, label: string): string | null {
   if (Object.keys(p).length > 0) return `${label}.payload must be an empty object`;
   return null;
@@ -227,12 +193,10 @@ function validateDispatchOptions(v: unknown): string | null {
   return null;
 }
 
-/** 附件数组上限(粗防御, 精细限额在生产端)。 */
 const MAX_ATTACHMENTS = 16;
 const MAX_X_MEDIA_IDS = 4;
 const X_MEDIA_ID_RE = /^\d{1,19}$/;
 
-/** 附件数组校验(入站 task.dispatch 与出站 turn.end 共用, label 定位错误)。 */
 function validateAttachments(v: unknown, label: string): string | null {
   if (v === undefined) return null;
   if (!Array.isArray(v)) return `${label}.attachments must be an array when present`;
@@ -301,6 +265,12 @@ function validateSource(v: unknown): string | null {
           (entry.replyToMessageId !== undefined && !isNullableNonEmptyString(entry.replyToMessageId))) {
         return `task.dispatch.source.threadContext[${i}] has invalid message identity`;
       }
+      if (entry.ownerPrincipalId !== undefined && (!isNonEmptyString(entry.ownerPrincipalId) || entry.ownerPrincipalId.length > 128)) {
+        return `task.dispatch.source.threadContext[${i}].ownerPrincipalId must be a non-empty string of at most 128 chars`;
+      }
+      if (entry.ownerName !== undefined && (!isNonEmptyString(entry.ownerName) || entry.ownerName.length > 128)) {
+        return `task.dispatch.source.threadContext[${i}].ownerName must be a non-empty string of at most 128 chars`;
+      }
     }
   }
   return null;
@@ -312,7 +282,6 @@ function validateDispatch(p: Record<string, unknown>): string | null {
     return 'task.dispatch.externalKey must be a non-empty string';
   if (!isNullableString(p.workspace)) return 'task.dispatch.workspace must be a string or null';
   if (!isNullableString(p.sessionId)) return 'task.dispatch.sessionId must be a string or null';
-  // 会话定位二选一: 无 sessionId(默认路径)时 workspace 必填
   if (p.sessionId === null && !isNonEmptyString(p.workspace)) {
     return 'task.dispatch.workspace is required when sessionId is null';
   }
@@ -333,7 +302,6 @@ function validateAck(p: Record<string, unknown>): string | null {
     return `task.ack.result must be one of: ${TASK_ACK_RESULTS.join(', ')}`;
   }
   const result = p.result as TaskAckPayload['result'];
-  // reason 与 result 联动: 仅 rejected 时必填且必须在枚举内
   if (result === 'rejected') {
     if (!TASK_REJECT_REASONS.includes(p.reason as never)) {
       return `task.ack.reason must be one of: ${TASK_REJECT_REASONS.join(', ')} when rejected`;
@@ -345,7 +313,6 @@ function validateAck(p: Record<string, unknown>): string | null {
       return 'task.ack.sessionId must be a non-empty string when accepted/queued';
     }
   }
-  // queuePosition 与 result 联动: 仅 queued 时非 null
   if (result === 'queued') {
     if (
       typeof p.queuePosition !== 'number' ||
@@ -370,7 +337,6 @@ function validateTurnEnd(p: Record<string, unknown>): string | null {
     return `turn.end.status must be one of: ${TURN_END_STATUSES.join(', ')}`;
   }
   if (typeof p.finalText !== 'string') return 'turn.end.finalText must be a string';
-  // errorMessage 与 status 联动: 仅 error 时必填非空, ok / cancelled 恒 null
   if (p.status === 'error') {
     if (!isNonEmptyString(p.errorMessage)) {
       return 'turn.end.errorMessage must be a non-empty string when status is error';
@@ -517,11 +483,6 @@ function validateTurnProgress(p: Record<string, unknown>): string | null {
   return null;
 }
 
-/**
- * turn.reopen: requestId 与 reopenOf 必须都在且**不相等** —— 复用同一个 id 会让
- * server 侧把新一轮登记成它自己的前身, 幂等表状态不可推理(见 types.ts 第 18 条:
- * 续跑刻意换新 id)。reason 是开放集合, 只校验非空串, 未知值由消费方兜底。
- */
 function validateTurnReopen(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.requestId)) return 'turn.reopen.requestId must be a non-empty string';
   if (!isNonEmptyString(p.reopenOf)) return 'turn.reopen.reopenOf must be a non-empty string';
@@ -534,33 +495,39 @@ function validateTurnReopen(p: Record<string, unknown>): string | null {
   return null;
 }
 
-/** msg.op 各 purpose 允许的动作(见 types.ts MessageOpPurpose)。 */
 const MESSAGE_OP_PURPOSE_KINDS: Record<string, readonly string[]> = {
   'turn-progress': ['send', 'edit', 'delete'],
   'turn-final': ['send', 'media'],
   'interaction-card': ['send', 'edit'],
+  'turn-notice': ['send', 'edit'],
 };
 
-/**
- * purpose 及其附属字段的联动。附属字段只认对应 purpose: 带错位置的字段一律拒收,
- * 免得执行器把一条普通 send 当成终稿段 / 卡片登记。
- */
 function validateMessageOpPurpose(p: Record<string, unknown>, kind: unknown): string | null {
   const purpose = p.purpose;
+  if (p.purpose !== 'turn-notice' && p.questionMode !== undefined) return 'questionMode only applies to turn-notice';
+  if (p.purpose === 'turn-notice') {
+    const action = p.action as Record<string, unknown>;
+    if (!isNonEmptyString(p.requestId) || !isNonEmptyString(p.interactionId)
+      || (p.questionMode !== 'blocking' && p.questionMode !== 'async')
+      || !['send', 'edit'].includes(String(kind)) || !['html', 'plain'].includes(String(action.tier))
+      || !Array.isArray(action.buttons) || action.delivery !== undefined
+      || action.replyToMessageId !== undefined || action.effectId !== undefined || action.silent !== undefined
+      || p.finalPart !== undefined || (p.interactionClosed !== undefined
+        && (kind !== 'edit' || typeof p.interactionClosed !== 'boolean'))) {
+      return 'turn-notice requires a question identity and a card send/edit without placement fields';
+    }
+  }
   if (purpose === undefined) {
     if (p.finalPart !== undefined || p.interactionId !== undefined || p.interactionClosed !== undefined) {
       return 'msg.op.finalPart / interactionId / interactionClosed require a matching purpose';
     }
     return null;
   }
-  // 只认自有键: 'constructor' / '__proto__' 这类继承属性不能当成合法 purpose。
   const kinds =
     typeof purpose === 'string' && Object.hasOwn(MESSAGE_OP_PURPOSE_KINDS, purpose)
       ? MESSAGE_OP_PURPOSE_KINDS[purpose]
       : undefined;
-  if (!kinds) return 'msg.op.purpose must be one of: turn-progress, turn-final, interaction-card';
-  // purpose 按 requestId 归属到一轮(服务端据此核验设备归属并登记消息), 缺了它服务端
-  // 无从判断这条消息归谁清理。
+  if (!kinds) return 'msg.op.purpose must be one of: turn-progress, turn-final, interaction-card, turn-notice';
   if (!isNonEmptyString(p.requestId)) return `msg.op.requestId is required when purpose is ${purpose}`;
   if (!kinds.includes(kind as string)) {
     return `msg.op.purpose ${purpose} only applies to ${kinds.join('/')}`;
@@ -572,7 +539,7 @@ function validateMessageOpPurpose(p: Record<string, unknown>, kind: unknown): st
   } else if (p.finalPart !== undefined) {
     return 'msg.op.finalPart only applies to purpose turn-final';
   }
-  if (purpose === 'interaction-card') {
+  if (purpose === 'interaction-card' || purpose === 'turn-notice') {
     if (!isNonEmptyString(p.interactionId)) {
       return 'msg.op.interactionId is required when purpose is interaction-card';
     }
@@ -585,15 +552,6 @@ function validateMessageOpPurpose(p: Record<string, unknown>, kind: unknown): st
   return null;
 }
 
-/**
- * msg.op: 内容面上收客户端后的消息操作动词。
- *
- * 校验刻意只到"形状"为止 —— 服务端是哑执行器, 不解释内容, 所以正文长度、
- * 分块、文案一律不在这里判(那些由客户端负责)。但两件事必须校严:
- *   - `opId` 是断连重发下不产生重复消息的唯一依据(Telegram 无发送端幂等键),
- *     缺失即拒收, 不能让服务端"尽力而为"地猜;
- *   - `scope.externalKey` 是多租户授权的锚点, 缺失即拒收。
- */
 function validateMessageOp(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.opId)) return 'msg.op.opId must be a non-empty string';
   if (p.requestId !== undefined && !isNonEmptyString(p.requestId)) {
@@ -604,10 +562,6 @@ function validateMessageOp(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(scope.externalKey)) {
     return 'msg.op.scope.externalKey must be a non-empty string';
   }
-  // 寻址字段一律拒收: externalKey 是唯一授权锚点, 目标 chat 必须由服务端从
-  // 自己那份 lane 记录里取。放行一个客户端指定的 chat_id, 一台被攻陷或有 bug
-  // 的桌面就能越过自己 lane 的边界往任意聊天发消息 —— 静默忽略不够, 因为那会
-  // 让发送方以为寻址生效了。
   if (scope.chatId !== undefined || scope.threadId !== undefined) {
     return 'msg.op.scope must not carry chatId/threadId: the server resolves the target from externalKey';
   }
@@ -660,7 +614,6 @@ function validateMessageOp(p: Record<string, unknown>): string | null {
     if (!isNonEmptyString(action.targetMessageId)) {
       return 'msg.op.action.targetMessageId must be a non-empty string';
     }
-    // 空串是**撤销**语义, 合法; 只拒非字符串。
     return typeof action.emoji === 'string' ? null : 'msg.op.action.emoji must be a string';
   }
   if (kind === 'typing') return null;
@@ -685,16 +638,9 @@ function validateMessageOp(p: Record<string, unknown>): string | null {
   return `msg.op.action.kind is unknown: ${String(kind)}`;
 }
 
-/**
- * msg.op.result: 操作回执。`messageId` 是客户端做后续 edit / delete / react 的
- * 唯一依据 —— 没有它整个动词集只能发不能改, 所以 ok=true 的 send / media 必须带。
- * 这里只能校验形状(是否为串), "该不该带"由动作类型决定, 交给消费方。
- */
 function validateMessageOpResult(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.opId)) return 'msg.op.result.opId must be a non-empty string';
   if (typeof p.ok !== 'boolean') return 'msg.op.result.ok must be a boolean';
-  // messageId / error 都是**可选**字段: typing、delete 的回执没有 message id,
-  // 成功回执也没有 error。缺席与显式 null 同义, 都不算格式错误。
   if (p.messageId !== undefined && !isNullableString(p.messageId)) {
     return 'msg.op.result.messageId must be a string or null';
   }
@@ -726,13 +672,6 @@ function validateMessageOpResult(p: Record<string, unknown>): string | null {
   return null;
 }
 
-// ── v2 增量帧校验 ────────────────────────────────────────────────────────────
-
-/**
- * 阶段 4 起 email 可选(新端发空对象 {}); 若携带则粗校验为"含 @ 的非空串",
- * 以便 server 能正常收下老客户端的帧并识别为旧版回升级提示(坏 email 直接
- * 拒收会丢帧, server 就无从判断)。
- */
 function validateBindStart(p: Record<string, unknown>): string | null {
   if (p.purpose !== undefined && p.purpose !== 'communications') return 'bind.start.purpose must be communications';
   if (p.email !== undefined && (!isNonEmptyString(p.email) || !p.email.includes('@'))) {
@@ -756,7 +695,6 @@ function validateBindUpdate(p: Record<string, unknown>): string | null {
   if (p.authorizeUrl !== undefined && !isNullableString(p.authorizeUrl)) {
     return 'bind.update.authorizeUrl must be a string or null';
   }
-  // reason 只校验形状不校验取值: 新 server 推出新 reason 时老客户端照常收下并忽略
   if (p.reason !== undefined && !isNullableString(p.reason)) {
     return 'bind.update.reason must be a string or null';
   }
@@ -770,8 +708,6 @@ function validateBindUpdate(p: Record<string, unknown>): string | null {
     return 'bind.update.teamId must be a string or null';
   }
   const state = p.state as BindUpdatePayload['state'];
-  // 字段联动: confirmed 必须带身份 slackUserId; pending(OIDC)必须带授权链接;
-  // failed 必须说明原因
   if (state === 'confirmed' && !isNonEmptyString(p.slackUserId)) {
     return 'bind.update.slackUserId must be a non-empty string when state is confirmed';
   }
@@ -784,10 +720,6 @@ function validateBindUpdate(p: Record<string, unknown>): string | null {
   return null;
 }
 
-/**
- * bind.revoke: 从空对象放宽为 { teamId?, pendingOnly? }(multi-team 按 team
- * 解绑 / 取消在途授权)。未知键仍拒收 —— 保留"对端实现有误即拒收"的暴露性。
- */
 function validateBindRevoke(p: Record<string, unknown>): string | null {
   for (const key of Object.keys(p)) {
     if (key !== 'teamId' && key !== 'pendingOnly') {
@@ -803,7 +735,6 @@ function validateBindRevoke(p: Record<string, unknown>): string | null {
   return null;
 }
 
-/** bind.state(multi-team): 绑定全量快照。 */
 function validateBindState(p: Record<string, unknown>): string | null {
   if (p.communications !== undefined) {
     if (!Array.isArray(p.communications)) return 'bind.state.communications must be an array';
@@ -863,9 +794,14 @@ function validateProviderBindRevoke(p: Record<string, unknown>): string | null {
 function validateProviderBindSelect(p: Record<string, unknown>): string | null {
   return validateProviderBindRevoke(p)?.replaceAll('provider.bind.revoke', 'provider.bind.select') ?? null;
 }
+function validWorkingDevice(value: unknown): boolean {
+  return isPlainObject(value) && isNullableNonEmptyString(value.name) && typeof value.isCurrent === 'boolean';
+}
 function validateProviderBindSelection(p: Record<string, unknown>): string | null {
   return validateProviderBindRevoke(p)?.replaceAll('provider.bind.revoke', 'provider.bind.selection')
-    ?? (typeof p.ok === 'boolean' ? null : 'provider.bind.selection.ok must be boolean');
+    ?? (typeof p.ok === 'boolean' ? null : 'provider.bind.selection.ok must be boolean')
+    ?? (p.workingDevice !== undefined && (p.provider !== 'feishu' || p.ok !== true || !validWorkingDevice(p.workingDevice))
+      ? 'provider.bind.selection.workingDevice is invalid' : null);
 }
 
 const PROVIDER_BIND_ID_FIELDS = [
@@ -885,7 +821,22 @@ const PROVIDER_BIND_FAILURE_STATES = [
   'superseded',
 ] as const;
 
-/** provider.bind.update/state share one strict, replacement-safe snapshot shape. */
+function sameProviderBindingProjection(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const fields = ['provider', 'state', 'attemptId', 'bindingId', 'principalId', 'principalName',
+    'scopeId', 'scopeName', 'connectUrl', 'bindCode', 'expiresAt', 'reason', 'remediationUrl', 'tenantKey'] as const;
+  if (!fields.every((field) => (a[field] ?? null) === (b[field] ?? null))) return false;
+  if (!Array.isArray(a.actions) || !Array.isArray(b.actions)
+    || a.actions.length !== b.actions.length || a.actions.some((action, index) => action !== (b.actions as unknown[])[index])) return false;
+  const aDevice = isPlainObject(a.workingDevice) ? a.workingDevice : null;
+  const bDevice = isPlainObject(b.workingDevice) ? b.workingDevice : null;
+  if (aDevice === null || bDevice === null) { if (aDevice !== bDevice) return false; }
+  else if (aDevice.name !== bDevice.name || aDevice.isCurrent !== bDevice.isCurrent) return false;
+  const left = isPlainObject(a.appInfo) ? a.appInfo : null;
+  const right = isPlainObject(b.appInfo) ? b.appInfo : null;
+  if (left === null || right === null) return left === right;
+  return ['appId', 'brand', 'appType', 'botName', 'organization', 'tenantName'].every((key) => left[key] === right[key]);
+}
+
 function validateProviderBindStatus(
   p: Record<string, unknown>,
   label: 'provider.bind.update' | 'provider.bind.state',
@@ -906,7 +857,6 @@ function validateProviderBindStatus(
   if (p.connectUrl !== null && !isSafeHttpsUrl(p.connectUrl)) {
     return `${label}.connectUrl must be a safe HTTPS URL or null`;
   }
-  // Optional field: peers that predate it omit it entirely.
   const bindCode = p.bindCode === undefined ? null : p.bindCode;
   if (bindCode !== null && !isProviderBindCode(bindCode)) {
     return `${label}.bindCode must be 4-32 uppercase letters, digits or inner hyphens, or null`;
@@ -926,6 +876,81 @@ function validateProviderBindStatus(
   if (p.actions.length > 16) return `${label}.actions must have at most 16 items`;
   if (new Set(p.actions).size !== p.actions.length) {
     return `${label}.actions must not contain duplicates`;
+  }
+
+  if (p.workingDevice !== undefined && (p.provider !== 'feishu' || p.state !== 'confirmed' || !validWorkingDevice(p.workingDevice))) {
+    return `${label}.workingDevice is invalid`;
+  }
+  const validApp = (app: unknown): app is Record<string, unknown> => isPlainObject(app)
+    && isNonEmptyString(app.appId) && ['feishu', 'lark'].includes(app.brand as string)
+    && ['self_built', 'store'].includes(app.appType as string)
+    && (app.botName === null || typeof app.botName === 'string')
+    && (app.organization === null || typeof app.organization === 'string')
+    && (app.tenantName === undefined || app.tenantName === null || isNonEmptyString(app.tenantName));
+  if (p.appInfo !== undefined && (p.provider !== 'feishu' || !validApp(p.appInfo) || p.appInfo.appId !== p.scopeId)) return `${label}.appInfo is invalid`;
+  if (p.applications !== undefined) {
+    if (label !== 'provider.bind.state' || p.provider !== 'feishu' || !Array.isArray(p.applications)
+      || p.applications.length > 16) return `${label}.applications is invalid`;
+    if (p.applications.length === 0) {
+      if (p.state !== 'none' || p.scopeId !== null || p.scopeName !== null || p.appInfo !== undefined || p.actions.length !== 0
+        || (p.bindings !== undefined && (!Array.isArray(p.bindings) || p.bindings.length !== 0))) return `${label}.applications empty set must have an empty legacy projection`;
+    } else {
+      const apps = new Set<string>(); const ids = new Set<string>();
+      for (const entry of p.applications) {
+        if (!isPlainObject(entry) || !validApp(entry.app) || !Array.isArray(entry.bindings)
+          || apps.has(entry.app.appId as string)) return `${label}.applications contains an invalid app`;
+        apps.add(entry.app.appId as string);
+        const principals = new Set<string>();
+        for (const row of entry.bindings) {
+          if (!isPlainObject(row) || row.applications !== undefined || row.bindings !== undefined
+            || row.provider !== 'feishu' || row.state !== 'confirmed' || row.completedAttemptId !== undefined
+            || row.scopeId !== entry.app.appId || validateProviderBindStatus(row, label) !== null
+            || ids.has(row.bindingId as string) || principals.has(row.principalId as string)) return `${label}.applications contains an invalid binding`;
+          const info = row.appInfo;
+          const enclosingApp = entry.app;
+          if (isPlainObject(info) && ['appId', 'brand', 'appType'].some((key) => info[key] !== enclosingApp[key])) {
+            return `${label}.applications binding appInfo must match the enclosing app identity`;
+          }
+          ids.add(row.bindingId as string); principals.add(row.principalId as string);
+        }
+        if (entry.app.appType === 'self_built' && entry.bindings.length > 1) return `${label}.applications self-built apps have one identity`;
+      }
+      if (!apps.has(p.scopeId as string)) return `${label}.applications must include the legacy scope`;
+      const projection = p.applications.find((entry: Record<string, unknown>) => (entry.app as Record<string, unknown>).appId === p.scopeId)!.bindings as Array<Record<string, unknown>>;
+      if (p.state === 'confirmed' ? (projection.length === 0 || !sameProviderBindingProjection(p, projection[0]!))
+        : p.state !== 'none' || projection.length !== 0) return `${label}.applications must agree with the legacy state`;
+      if (p.bindings !== undefined && (!Array.isArray(p.bindings) || p.bindings.length !== projection.length
+        || p.bindings.some((row: unknown, index: number) => !isPlainObject(row) || !sameProviderBindingProjection(row, projection[index]!)))) return `${label}.applications must agree with bindings`;
+    }
+  }
+  if (p.tenantKey !== undefined && (p.provider !== 'feishu' || !isNullableNonEmptyString(p.tenantKey))) {
+    return `${label}.tenantKey must be a Feishu installation tenant or null`;
+  }
+  if (p.completedAttemptId !== undefined && (p.provider !== 'feishu' || p.state !== 'confirmed'
+    || !isNonEmptyString(p.completedAttemptId))) {
+    return `${label}.completedAttemptId must identify a completed Feishu attempt`;
+  }
+  if (p.bindings !== undefined) {
+    if (label !== 'provider.bind.state' || p.provider !== 'feishu' || !Array.isArray(p.bindings)) {
+      return `${label}.bindings is only valid on a Feishu state snapshot`;
+    }
+    const ids = new Set<string>();
+    const principals = new Set<string>();
+    for (const row of p.bindings) {
+      if (!isPlainObject(row) || row.bindings !== undefined || row.applications !== undefined || row.completedAttemptId !== undefined
+        || row.provider !== 'feishu' || row.state !== 'confirmed' || row.scopeId !== p.scopeId
+        || validateProviderBindStatus(row, label) !== null) {
+        return `${label}.bindings must contain confirmed bindings in the same scope`;
+      }
+      const id = row.bindingId as string;
+      const principal = row.principalId as string;
+      if (ids.has(id) || principals.has(principal)) return `${label}.bindings must not contain duplicate identities`;
+      ids.add(id); principals.add(principal);
+    }
+    if (p.bindings.length === 0 ? p.state !== 'none' : p.state !== 'confirmed'
+      || !sameProviderBindingProjection(p, p.bindings[0] as Record<string, unknown>)) {
+      return `${label}.bindings must agree with the legacy binding`;
+    }
   }
 
   const state = p.state as ProviderBindStatusPayload['state'];
@@ -1030,7 +1055,6 @@ function validateQueryRequest(p: Record<string, unknown>): string | null {
   return null;
 }
 
-/** agents 数组(kind=models 响应体)的形状校验。 */
 function validateAgentModels(v: unknown): string | null {
   if (!Array.isArray(v)) return 'query.response.agents must be an array';
   for (let i = 0; i < v.length; i++) {
@@ -1052,8 +1076,10 @@ function validateAgentModels(v: unknown): string | null {
       if (m.group !== undefined && !isNullableString(m.group)) {
         return `${path}.group must be a string or null when present`;
       }
+      if (m.provider !== undefined && !isNullableString(m.provider)) {
+        return `${path}.provider must be a string or null when present`;
+      }
     }
-    // permissionModes 可选(旧版 desktop 不发); present 时校验形状
     if (g.permissionModes !== undefined) {
       if (!Array.isArray(g.permissionModes)) {
         return `query.response.agents[${i}].permissionModes must be an array when present`;
@@ -1116,7 +1142,7 @@ function validateQueryResponse(p: Record<string, unknown>): string | null {
     if (!isNonEmptyString(p.error)) {
       return 'query.response.error must be a non-empty string when ok is false';
     }
-    return null; // 失败响应不要求携带清单
+    return null;
   }
   const kind = p.kind as QueryResponsePayload['kind'];
   if (kind === 'workspaces') {
@@ -1144,8 +1170,6 @@ function validateSessionArchive(p: Record<string, unknown>): string | null {
   return null;
 }
 
-// ── 阶段 10(v2): 执行中交互 ─────────────────────────────────────────────────
-
 const BUTTON_STYLES = ['primary', 'danger', 'default'] as const;
 
 function validateInteractionRequest(p: Record<string, unknown>): string | null {
@@ -1157,7 +1181,11 @@ function validateInteractionRequest(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.kind)) return 'interaction.request.kind must be a non-empty string';
   if (!isNonEmptyString(p.title)) return 'interaction.request.title must be a non-empty string';
   if (typeof p.body !== 'string') return 'interaction.request.body must be a string';
-  if (!Array.isArray(p.buttons) || p.buttons.length === 0) {
+  if (p.questionMode !== undefined && (p.kind !== 'ask_user_question'
+    || !['blocking', 'async'].includes(p.questionMode as string)
+    || typeof p.questionCode !== 'string' || !/^Q[0-9a-f]{16}$/.test(p.questionCode))) return 'invalid question metadata';
+  if (p.questionCode !== undefined && p.questionMode === undefined) return 'questionCode requires questionMode';
+  if (!Array.isArray(p.buttons) || (p.buttons.length === 0 && p.questionMode === undefined)) {
     return 'interaction.request.buttons must be a non-empty array';
   }
   if (p.buttons.length > MAX_INTERACTION_BUTTONS) {
@@ -1169,7 +1197,6 @@ function validateInteractionRequest(p: Record<string, unknown>): string | null {
     const path = `interaction.request.buttons[${i}]`;
     if (!isPlainObject(b)) return `${path} must be an object`;
     if (!isNonEmptyString(b.id)) return `${path}.id must be a non-empty string`;
-    // '|' 是 server 侧 value 复合编码的分隔符, id 带它会破坏回传解析
     if (b.id.includes('|')) return `${path}.id must not contain '|'`;
     if (seen.has(b.id)) return `${path}.id must be unique within the card`;
     seen.add(b.id);
@@ -1182,6 +1209,8 @@ function validateInteractionRequest(p: Record<string, unknown>): string | null {
 }
 
 function validateInteractionDecision(p: Record<string, unknown>): string | null {
+  if (p.answerText !== undefined && (p.buttonId !== 'question:reply' || typeof p.answerText !== 'string'
+    || !p.answerText.trim() || p.answerText.length > 4096)) return 'invalid question answerText';
   if (!isNonEmptyString(p.requestId))
     return 'interaction.decision.requestId must be a non-empty string';
   if (!isNonEmptyString(p.interactionId)) {
@@ -1202,11 +1231,8 @@ function validateInteractionCancel(p: Record<string, unknown>): string | null {
   return null;
 }
 
-// ── 阶段 12(v2): Slack 网关工具 ────────────────────────────────────────────
-
 function validateToolRequest(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.requestId)) return 'tool.request.requestId must be a non-empty string';
-  // tool 是开放集合: 只校验形状, 未知工具名由 server 业务层回 UNKNOWN_TOOL
   if (!isNonEmptyString(p.tool)) return 'tool.request.tool must be a non-empty string';
   if (p.args !== undefined && !isPlainObject(p.args)) {
     return 'tool.request.args must be an object when present';
@@ -1220,7 +1246,6 @@ function validateToolRequest(p: Record<string, unknown>): string | null {
 function validateToolResponse(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.replyTo)) return 'tool.response.replyTo must be a non-empty string';
   if (typeof p.ok !== 'boolean') return 'tool.response.ok must be a boolean';
-  // 字段联动: 失败必须给结构化错误, 成功不得携带 error(result 形状不限)
   if (p.ok === false) {
     if (!isPlainObject(p.error)) {
       return 'tool.response.error must be an object when ok is false';
@@ -1237,9 +1262,6 @@ function validateToolResponse(p: Record<string, unknown>): string | null {
   return null;
 }
 
-// ── 阶段 11(v2): 目录偏好远程读写 ──────────────────────────────────────────
-
-/** prefs.set 可部分更新的偏好字段(shape 校验共用)。 */
 const PREFS_PATCH_FIELDS = ['model', 'effort', 'agentKind', 'permissionMode'] as const;
 
 function validatePrefsGet(p: Record<string, unknown>): string | null {
@@ -1250,7 +1272,6 @@ function validatePrefsGet(p: Record<string, unknown>): string | null {
 function validatePrefsSet(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.requestId)) return 'prefs.set.requestId must be a non-empty string';
   if (!isNonEmptyString(p.workspace)) return 'prefs.set.workspace must be a non-empty string';
-  // 部分更新语义: 缺席 = 不动, null = 显式清空; 值合法性不在协议层校验
   for (const field of PREFS_PATCH_FIELDS) {
     if (p[field] !== undefined && !isNullableString(p[field])) {
       return `prefs.set.${field} must be a string or null when present`;
@@ -1266,7 +1287,6 @@ function validatePrefsState(p: Record<string, unknown>): string | null {
   if (!isNullableString(p.replyTo)) return 'prefs.state.replyTo must be a string or null';
   if (typeof p.bound !== 'boolean') return 'prefs.state.bound must be a boolean';
   if (!Array.isArray(p.prefs)) return 'prefs.state.prefs must be an array';
-  // 字段联动: 未绑定时不该有任何偏好行
   if (!p.bound && p.prefs.length > 0) return 'prefs.state.prefs must be empty when bound is false';
   for (let i = 0; i < p.prefs.length; i++) {
     const entry: unknown = p.prefs[i];
@@ -1274,7 +1294,6 @@ function validatePrefsState(p: Record<string, unknown>): string | null {
     if (!isPlainObject(entry)) return `${path} must be an object`;
     if (!isNonEmptyString(entry.workspace)) return `${path}.workspace must be a non-empty string`;
     for (const field of PREFS_PATCH_FIELDS) {
-      // 快照条目字段必须显式给出(null 而非缺席), 与 UserPrefsRow 同形
       if (!isNullableString(entry[field])) return `${path}.${field} must be a string or null`;
     }
     if (entry.teamId !== undefined && !isNullableString(entry.teamId)) {
@@ -1358,14 +1377,6 @@ function validateProviderPrefsState(p: Record<string, unknown>): string | null {
   return null;
 }
 
-// ── Provider-neutral behavior (Telegram, append-only v1) ───────────────────
-// 见文件头第 19 条。groupActivation 不另设条目上限：每次合法 set 都必须能在
-// 后续 state 全量快照中表达；整帧仍受 HOOK_MAX_FRAME_CHARS 的统一上限保护。
-
-/**
- * provider.behavior.* 选择器: 与 provider.prefs.* 不同, 只认 bindingId
- * (非空必填), 不支持 scopeId —— 行为配置在绑定成立前没有意义。
- */
 function validateProviderBehaviorSelector(
   p: Record<string, unknown>,
   label: 'provider.behavior.get' | 'provider.behavior.set' | 'provider.behavior.state',
@@ -1385,10 +1396,6 @@ function validateProviderBehaviorGet(p: Record<string, unknown>): string | null 
   return validateProviderBehaviorSelector(p, 'provider.behavior.get');
 }
 
-/**
- * groupActivation patch/clear 的形状校验(set 与 state 共用大部分逻辑不同,
- * 这里只做 set 的单条 patch 校验; state 的 map 校验在 validateProviderBehaviorState)。
- */
 function validateGroupActivationPatch(v: unknown): string | null {
   if (!isPlainObject(v)) {
     return 'provider.behavior.set.groupActivation must be an object when present';
@@ -1435,7 +1442,6 @@ function validateProviderBehaviorSet(p: Record<string, unknown>): string | null 
     hasGroupActivationPatch = true;
   }
 
-  // 至少一个实际 patch: 空 set 没有可观察反馈, 直接拒收比静默 no-op 更安全
   const hasBehaviorPatch =
     p.emojiReactions !== undefined ||
     p.replyQuoteDm !== undefined ||
@@ -1449,10 +1455,6 @@ function validateProviderBehaviorSet(p: Record<string, unknown>): string | null 
 const TELEGRAM_COMMAND_NAME = /^[a-z0-9_]{1,32}$/;
 const TELEGRAM_LANGUAGE_CODE = /^[a-z]{2}$/;
 
-/**
- * provider.commands.set: 只校验 Telegram setMyCommands 的硬限制与"默认菜单有且仅有
- * 一份"。文案与命令集合由 desktop 注册表决定, 不在协议层判。
- */
 function validateProviderCommandsSet(p: Record<string, unknown>): string | null {
   if (p.provider !== 'telegram') return 'provider.commands.set.provider must be telegram';
   if (!Array.isArray(p.menus) || p.menus.length === 0) {
@@ -1511,10 +1513,6 @@ function validateProviderBehaviorState(p: Record<string, unknown>): string | nul
     return 'provider.behavior.state.groupActivation must be an object';
   }
   let hasGroupActivation = false;
-  // Do not use Object.entries/Object.keys here: a valid state may contain a
-  // large accumulated map, and materializing a second tuple/key array can
-  // roughly double peak memory after JSON.parse. The frame-size guard remains
-  // the cardinality bound; this pass adds only constant memory.
   for (const chatId in p.groupActivation) {
     if (!Object.prototype.hasOwnProperty.call(p.groupActivation, chatId)) continue;
     hasGroupActivation = true;
@@ -1527,7 +1525,6 @@ function validateProviderBehaviorState(p: Record<string, unknown>): string | nul
     }
   }
 
-  // 字段联动(parse 强制): 未绑定没有主体持有 per-chat 覆盖, 必须收敛为默认快照
   if (!p.bound) {
     if (
       p.emojiReactions !== DEFAULT_TELEGRAM_BEHAVIOR.emojiReactions ||
@@ -1543,17 +1540,9 @@ function validateProviderBehaviorState(p: Record<string, unknown>): string | nul
   return null;
 }
 
-// ── 阶段 14: 群消息中继 ──────────────────────────────────────────────────────
-
 const GROUP_MESSAGE_TEXT_MAX = 8_192;
 const GROUP_MESSAGE_FILE_NAMES_MAX = 20;
 const GROUP_MESSAGE_FILE_NAME_CHARS_MAX = 256;
-/**
- * author.id / author.username 按 Telegram 当前实际契约收紧(见 types.ts
- * GroupMessageAuthor 的文档注释): id 是 Telegram 数字 user id 的规范十进制
- * 正整数字符串(无前导零,在 Bot API 52-bit 范围内), username 是 Telegram @handle(仅
- * [A-Za-z0-9_], 1~32 位)。
- */
 const GROUP_MESSAGE_AUTHOR_ID_PATTERN = /^[1-9][0-9]*$/;
 const GROUP_MESSAGE_AUTHOR_USERNAME_PATTERN = /^[A-Za-z0-9_]{1,32}$/;
 
@@ -1594,12 +1583,23 @@ function validateGroupMessage(p: Record<string, unknown>): string | null {
   if (p.author.isBot !== undefined && typeof p.author.isBot !== 'boolean') {
     return 'group.message.author.isBot must be a boolean';
   }
-  // id / username 可选(旧生产端不发时省略), present 时按 Telegram 契约校验
   if (p.author.id !== undefined && !isGroupMessageAuthorId(p.author.id)) {
     return 'group.message.author.id must be a canonical positive Telegram user id within the 52-bit Bot API range';
   }
   if (p.author.username !== undefined && !isGroupMessageAuthorUsername(p.author.username)) {
     return 'group.message.author.username must match [A-Za-z0-9_]{1,32}';
+  }
+  if (
+    p.author.ownerPrincipalId !== undefined &&
+    (!isNonEmptyString(p.author.ownerPrincipalId) || p.author.ownerPrincipalId.length > 128)
+  ) {
+    return 'group.message.author.ownerPrincipalId must be a non-empty string of at most 128 chars';
+  }
+  if (
+    p.author.ownerName !== undefined &&
+    (!isNonEmptyString(p.author.ownerName) || p.author.ownerName.length > 128)
+  ) {
+    return 'group.message.author.ownerName must be a non-empty string of at most 128 chars';
   }
   if (typeof p.text !== 'string' || p.text.length > GROUP_MESSAGE_TEXT_MAX) {
     return `group.message.text must be a string of at most ${GROUP_MESSAGE_TEXT_MAX} chars`;
@@ -1678,6 +1678,10 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'query.response': validateQueryResponse,
   'task.cancel': validateTaskCancel,
   'session.archive': validateSessionArchive,
+  'feishu.card.request': (p) => validateFeishuCardFrame('feishu.card.request', p),
+  'feishu.card.result': (p) => validateFeishuCardFrame('feishu.card.result', p),
+  'feishu.card.submit': (p) => validateFeishuCardFrame('feishu.card.submit', p),
+  'feishu.card.receipt': (p) => validateFeishuCardFrame('feishu.card.receipt', p),
   'interaction.request': validateInteractionRequest,
   'interaction.decision': validateInteractionDecision,
   'interaction.cancel': validateInteractionCancel,
@@ -1697,11 +1701,6 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'provider.commands.set': validateProviderCommandsSet,
 };
 
-/**
- * 解析并校验一帧协议消息。
- * 接受 WS 原始文本帧(string)或已 JSON.parse 的对象(unknown); 通过后返回
- * 判别联合 HookMessage, 调用方按 `message.type` 分发即可获得完整类型收窄。
- */
 export function parseHookMessage(raw: unknown): HookParseResult {
   let data: unknown = raw;
   if (typeof raw === 'string') {
@@ -1739,11 +1738,9 @@ export function parseHookMessage(raw: unknown): HookParseResult {
   return { ok: true, message: data as unknown as HookMessage };
 }
 
-/** 类型收窄辅助: 判断字符串是否为 v1 已知消息类型。 */
 export function isHookMessageType(v: string): v is HookMessageType {
   return HOOK_MESSAGE_TYPES.includes(v as never);
 }
 
-// 类型层自检: payload 校验器覆盖的字段与类型定义保持同步时, 这两个别名不会报错
 type _AssertDispatchShape = keyof TaskDispatchPayload;
 type _AssertTurnEndShape = keyof TurnEndPayload;

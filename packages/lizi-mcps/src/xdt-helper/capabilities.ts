@@ -1,22 +1,3 @@
-/**
- * xdt-helper/capabilities.ts
- * ---------------------------------------------------------------------------
- * Cindy 用户视角能力清单的"单一事实源"。
- *
- * 编辑规则:
- *  - one-liner 给模型用,要让模型一眼判断要不要拉 detail。控制在 ~50 字。
- *  - detail 是模型回答用户时的事实素材,不是写给用户读的。3-6 句,讲清:能做什么、
- *    用户怎么触达、当前限制(如有)。模型自己组织语言转述。
- *  - 半成品 / 未启用功能不要进这个清单(用户问的是"现在能做什么")。
- *  - 新增 bucket 时 key 用英文短 slug,与 router 路径 / IPC channel 名近似但不强绑定。
- *
- * Bucket 分类原则:
- *  - "用户产品功能" 一类一个 bucket(ai-chat / session-management / scheduler 等)
- *  - "外部数据源 / 服务接入" 各自独立 bucket(jira / google / ai-art);大多已迁为插件,经 ghost_* 调用
- *  - 飞书较特殊:"基础接入(机器人/通知/xd-feishu 插件)" 与 "IM 接管桌面任务" 拆两个 bucket,
- *    因为后者是 Cindy 最差异化的能力,值得独立索引项让模型一眼能查到。
- */
-
 import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
@@ -40,7 +21,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     oneLiner: 'Grok 有浏览器跳转和设备短码两种登录方式；agent 可发授权页与短码并查询完成状态。',
     detail: [
       '浏览器跳转登录在「设置 → 模型供应商」的 Grok 连接中可用；仅伙伴对话可调用 cindy 网关的 connect_account({kind:"host", id:"grok"}) 弹出连接卡，普通任务请使用设置页或下述设备码登录。',
-      '设备码登录适合远程协助：agent 通过 cindy_helper 的 ask_owner（kind="connect"，service="grok"）取得 xAI 授权页和短码，发给用户；用户在授权页输入短码并确认，Cindy 在本机自动轮询并保存凭证。',
+      '设备码登录适合远程协助：agent 通过 cindy_helper 的 start_grok_device_login 取得 xAI 授权页和短码，发给用户；用户在授权页输入短码并确认，Cindy 在本机自动轮询并保存凭证。',
       'agent 可用 get_grok_login_status 查询连接状态，用户要求停止时可用 cancel_grok_device_login。长期 access token 和 refresh token 不会出现在工具返回值或聊天里；不要要求用户粘贴长期凭证。',
     ].join(' '),
   },
@@ -59,12 +40,12 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
   },
   {
     key: 'computer-use',
-    title: 'Computer Use(操作本机桌面:窗口、点击、输入、截图)',
+    title: '自动操作电脑（Computer automation）',
     oneLiner:
-      '桌面操作只走 cindy_computer;工具列表里没有它就是 Computer Use 没开,引导用户到「设置 → 内置工具」开启并授权,不用 shell 模拟键鼠。',
+      '桌面操作使用 cindy_computer。当前任务缺少桌面工具时，说明可用状态并提供任务电脑「设置 → 自动操作 → 自动操作电脑」的入口。',
     detail: [
-      `【怎么判断没开】cindy_computer 这个 MCP 只在 Computer Use 开启时注册;当前工具列表里找不到 mcp__cindy_computer__* 时,说明用户没开,不是 ${BRAND_NAME} 没有这个能力。不要改用 osascript 按键、cliclick、CGEvent 脚本或 cua-driver CLI 代替,这些会被拒绝。`,
-      '【怎么引导】告诉用户这一步需要操作桌面,请在「设置 → 内置工具 → Computer Use」打开开关;macOS 还会要求授予「辅助功能」和「屏幕录制」权限,设置页里有逐步引导。给用户这条链接可直接跳到那一页:cindy://settings/builtin-tools(桌面端点击即打开;手机或 IM 里收到时回到电脑上点)。开关和权限都要用户本人操作,agent 不能代为开启。',
+      '【状态】用 get_capabilities({scope:"runtime", server:"cindy_computer"}) 查询当前任务的工具状态。按宿主返回的状态和原因说明；仅凭工具缺失无法判断开关、驱动或系统权限。工具可用时，用 cindy_computer 的 status 和 check_permissions 查看驱动及权限。不要用 osascript 按键、cliclick、CGEvent 脚本或 cua-driver CLI 代替。',
+      '【设置】需要用户检查时，调用 get_settings_link(page="computer-use")，展示返回的任务电脑 Markdown 链接。位置是「设置 → 自动操作 → 自动操作电脑」（Settings → Automation → Computer automation）。若宿主无法生成链接，说明原因。由用户本人操作开关，并按 macOS 页面提示授予辅助功能和屏幕录制权限。',
       '【开启之后】Codex 任务的工具桥会自动刷新;Claude Code 任务的 MCP 列表在任务启动时固定,开启后让用户再发一条消息或新建任务,然后用 cindy_computer 的 list_tools 确认它已出现,再继续。',
       '【能做什么】list_windows / get_window_state 读窗口与无障碍树和截图,click / set_value / type_text / press_key / hotkey / scroll 操作目标窗口。Electron 与网页里的文本用 set_value;iOS 模拟器窗口不接受合成输入,用 xcrun simctl 或 AXe;有人正在用电脑时前台输入会被拒(USER_INPUT_ACTIVE),此时先改走后台(后台点击、菜单、set_value、文件或命令行),都不行才等待或询问;锁屏类快捷键被拒(HOTKEY_BLOCKED)。',
     ].join(' '),
@@ -76,8 +57,9 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '先用 cindy_helper.list_tools({category:"settings"})。普通任务和伙伴共用入口，Claude Code、Codex、Pi 走相同宿主服务。工具是否可见取决于实时宿主接线；请以 list_tools 为准。',
       'list_app_settings 列出当前已接通的分类和操作；get_app_settings 返回当前值与严格 schema；update_app_settings 只提交要改的字段；reset_app_settings 只对声明支持恢复默认的分类可用。结果说明仅本机及生效时点，不把保存成功说成所有在途任务都已切换。',
-      'get_app_default_model / set_app_default_model 管新任务默认；list_model_providers 包含关闭的型号和完整供应商；get_model_configuration / set_model_configuration 管单模型高级参数；configure_model_provider 管名称、顺序、开关和重新发现。当前任务换模型继续使用 control 类的 set_session_runtime。',
+      'get_app_default_model / set_app_default_model 管新任务默认（支持自定义路由 id="model-group:<routeId>" 与具体型号）；manage_custom_routes 查看、新建、修改、删除本机智能路由（自定义路由与合并供应商路由，改的是全局定义而非当前任务）；configure_provider_group / configure_provider_policy 修改供应组（账号池）与供应商级开关（允许使用 Fast、分享可见内容，全局设置，支持 device）；codex-compaction 与 teammate-default-model 两个设置分类分别管 Codex 服务器压缩与伙伴默认模型；list_model_providers 先返回全部供应商的摘要（含停用的），传 providerId 再分页读取该供应商的型号（含关闭的）；get_model_configuration / set_model_configuration 管单模型高级参数；configure_model_provider 管名称、顺序、开关和重新发现。当前任务换模型（含自定义路由 model_group，model_group=null 退出智能路由）继续使用 control 类的 set_session_runtime；单个任务的上下文窗口用 get_session_context_window / set_session_context_window（与上下文环「调整窗口」同一档位，支持 deviceId::sessionId 与协同 Worker）。',
       'configure_model_connection 直接添加 API 供应商、通过加密代输入填写密钥、获取与设置型号及测试已保存连接，无需 Computer Use。保存和实际推理验证分别返回；凭证只交给宿主，不进对话。',
+      '自带图片/视频模型先用 configure_model_connection 的 setModels/setRuntime 声明 mode 和 modalities；manage_media_guide 每次按需获取，自定义优先，官方后备。缺失时据用户资料生成并 validate/save，不存在加载或重载。实际生成仍用正式媒体工具并走当前任务权限，不能用 shell/raw HTTP 绕过；媒体交付前不宣称接入验证成功。',
       'SSH 使用 cindy_ssh 的 ssh_list_hosts / ssh_update_host / ssh_remove_host；改显示名只传 id 和 displayName，不用桌面点击，也不改系统 hostname。',
       '没有一个额外的“AI 全开”设置。已提供的操作沿用任务权限、账号归属及群成员/共享访客规则；缺接口不能靠提高权限获得。此入口不提供任意 IPC、文件键值写入、密钥回读或当前任务自行提权。需要账号登录、密钥或原生系统授权时，仍使用 Cindy 的安全输入和授权流程。',
     ].join(' '),
@@ -88,16 +70,17 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     oneLiner:
       '用户本人能对自己的任务、定时任务、项目、伙伴做的操作，Agent 有哪些对应工具、哪些能管到另一台电脑。',
     detail: [
-      '【任务链接】已知任务 id 时调用 history/get_task_digest，返回的 sessionUrl 可直接写成 [任务标题](sessionUrl)。list_sessions、search_chat_history、get_chat_history 的任务元数据也附带 sessionUrl，含所属电脑，支持桌面与手机打开。',
+      '【任务链接】已知任务 id 时调用 history/get_task_digest，返回的 sessionUrl 可直接写成 [任务标题](sessionUrl)。list_sessions、search_chat_history、get_chat_history 的任务元数据以及 send_to_session 的成功回执也附带 sessionUrl，含所属电脑，支持桌面与手机打开。',
+      '【同事共享给我的任务】在已加入的共享任务菜单点「复制任务链接」，在自己的任务里交给 history/get_shared_task_progress。每次读取该任务的运行状态和近期记录，可翻页看更早记录，也可在用户指定的定时任务中重复查询。',
       '【邀请协助当前任务】control 类 create_shared_task_invitation / get_shared_task_state 生成原生共享邀请或查询状态；只针对调用工具的原任务，在任务宿主执行，手机或同账号另一台电脑控制该任务时也适用。访客能读完整历史、附件与工具结果，使用同一 Agent 和既有任务权限；链接可转发，不绑定收件人。工具不发通知、不另建任务，不能指定其他任务。将回执中的 invitationLink 原样交给发送流程；通知插件负责收件人、预览与发送确认。结果未知时先查询状态再决定是否重试，不自动重复。',
       '【机器】cindy_helper 的顶层工具 list_machines（不经 list_tools）：看账号下所有电脑的实时 CPU、可用内存、磁盘、空闲时长和在跑任务，以及这台电脑配置的 SSH 主机；只报事实，放哪台由你决定。',
       '【原则】用户本人能做的操作(含跨电脑)，Agent 也应有对应工具；是否执行由权限档与自动审核决定。数据保存在各自的电脑上：下结论「没有 / 没人在跟」之前，先确认查的是不是只有本机。',
-      '【任务】cindy_helper history 类：list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、已持续分钟、最后的要求与回答、待答问题、错误、模型路线与建议换到的下一条、PR、排队数；deviceId::sessionId 只读)、list_history_devices 可跨电脑；list_workdirs、list_session_queue 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，新建任务仅本机。control 类 archive_sessions / unarchive_sessions 可跨电脑(deviceId::sessionId，单次限定一台电脑)；改名、移动、标签、排队消息、插话、停止、运行设置、list_projects 与项目增删改仅本机。',
+      '【任务】cindy_helper history 类：list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、已持续分钟、最后的要求与回答、待答问题、错误、模型路线、runtime_generation、PR、排队数；deviceId::sessionId 只读)、list_session_queue(deviceId::sessionId)、list_history_devices 可跨电脑；list_workdirs 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，支持的宿主也可用完整复制任务链接发给当前账号已加入的共享任务；新建任务用 device 选择任务电脑；支持 silent=true 静默投递（不弹窗/不亮未读绿点/不进收件箱待处理）。control 类 archive_sessions / unarchive_sessions / pin_sessions / unpin_sessions / snooze_sessions / delete_session / fork_session / rewind_session 以及排队消息控制、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session）、运行探针与设置（get_session_runtime / set_session_runtime，含权限档与退出智能路由）、任务上下文窗口（get_session_context_window / set_session_context_window）均支持跨电脑(deviceId::sessionId)；改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）与项目移除仅本机；list_projects(device) 与 create/get/update_project_info 支持跨电脑。usage 类 get_subscription_usage / get_provider_usage_history / get_provider_group 均支持 device 指定同账号已授权电脑。',
       '【定时任务】cindy_scheduler：schedule_list / get / list_runs(device=local|all|<deviceId>，list 可用 query 做文本筛选)与 schedule_update / pause / resume / delete / run_now / schedule_create(device=<deviceId>)可跨电脑；schedule_set_pre_run_hook、当前运行的通知设置仅本机；本机定时任务可用 agentDeviceId 让每次新建的任务在其它电脑或分享来的供应商上运行（schedule_list_models 查位置与模型）。',
-      '【伙伴】cindy_helper bots 类(仅伙伴任务可见)：list_agents / send_to_agent 可跨电脑(deviceId::botId)；get_teammate_home / move_teammate_home 查看与更换任一伙伴的主力电脑(跨电脑，更换按权限档)；资料、能力、待办、后台任务仅本机。list_teammate_projects / set_teammate_project 读取与修改自身关联项目，资料按需读取，关联不授予任务责任或执行权限。',
-      '【自动跟进】宿主在任务卡住、等主人、出错、撞用量上限、做完时叫醒负责跟进的伙伴(内置例行任务)。伙伴先 get_task_digest 读摘要，再用 continue_workbench_task 让任务继续、send_to_session 代答低风险问题、set_session_runtime 换到 suggested_route(仅本机)、update_teammate_todo 记下要主人处理的事。get_workbench 是工作台「一眼」(等你 / 在做，仅本机投影)；负责「自动跟进所有任务」的伙伴可读取与继续另一台在线电脑上的任务(read_workbench_task / continue_workbench_task 传 deviceId::sessionId)，别的伙伴开的任务默认只读不继续(TASK_FOLLOWED_BY_OTHER_BOT，主人可在那位伙伴的设置里交出来)；其它伙伴只碰自己开的或接手的任务。',
-      '【跨电脑的前提】对方电脑在线、同一账号、已开启远程控制。离线、未开启、版本不支持或超时会按电脑写明原因，结果里的 partial=true 表示有电脑没查到。主力电脑在别处的伙伴是例外：它和主人的对话存在云端，那台电脑离线时 search_chat_history 也能查到（cloud_hits，关键词子串匹配）。',
-      '【尚无工具】在另一台电脑上新建任务、管理另一台电脑上的任务(改名 / 停止 / 队列)与项目；这些用户可在远程控制里手动完成。定时任务可以 schedule_create(device=) 新建到另一台电脑。新任务的 Agent 可用 send_to_session create 的 agent_device_id 选另一台电脑的远程或分享供应商，任务与文件仍在本机。',
+      '【伙伴】cindy_helper bots 类：普通任务也可用 list_agents 可跨电脑发现伙伴，返回伙伴主对话的 session_id(另一台电脑上为 deviceId::sessionId)，发消息用 send_to_session；get_teammate_home / move_teammate_home 查看与更换任一伙伴的主力电脑(跨电脑，更换按权限档)；资料、能力仅本机。list_teammate_projects / set_teammate_project 读取与修改自身关联项目，资料按需读取，关联不授予任务责任或执行权限。',
+      '【群聊消息】仅用于多人群聊（查老对话/历史任务请用上方 history 类）：cindy_helper groups 类以登录用户本人身份读、搜、写云端群消息与话题/表情，群内可省略 group_id，共用宿主云端群聊连接。',
+      '【跨电脑的前提】对方电脑在线、同一账号、已开启远程控制。离线、未开启、版本不支持或超时会按电脑写明原因，结果里的 partial=true 表示有电脑没查到。主力电脑在别处的伙伴是例外：它和用户的对话存在云端，那台电脑离线时 search_chat_history 也能查到（cloud_hits，关键词子串匹配）。',
+      '【跨电脑】send_to_session 不传 target_session_id 时新建普通任务，device 选择任务和文件所在电脑；list_projects(device) 查该电脑项目，list_available_models(device, provider_device_id) 查模型；provider_device_id 仅选择模型供应商位置。list_agents 可由普通任务发现已有伙伴，使用其 session_id 发消息。定时任务仍用 schedule_create(device=)。',
     ].join(' '),
   },
   {
@@ -117,7 +100,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '在输入框的模型选择里换到另一 Harness 的模型即切换;会弹「切换 Agent？」确认(可勾「下次不再提醒」):新 Agent 引擎通过交接摘要续接,思考内容等不能保证完美继承;切回时仍可继续原引擎会话;切换会让 prompt 缓存中断一次,可能增加 Token 消耗。',
       '任务正在运行时切换会先登记,下一条消息发出时生效。SSH 远程任务暂不支持切换 Harness(可换同一 Harness 下的模型,或新建所需 Harness 的 SSH 任务)。',
-      'agent 可用 cindy_helper control 类 set_session_runtime(harness + model)为本机任务登记切换,下一条消息发送时生效。',
+      'agent 可用 cindy_helper control 类 set_session_runtime(harness + model)为本机或同账号已授权电脑上的任务（deviceId::sessionId）登记切换,下一条消息发送时生效。',
     ].join(' '),
   },
   {
@@ -126,11 +109,11 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     oneLiner: 'Lead session 旁起一个独立完整的 Worker session, Lead 通过 worker_* MCP 工具向 Worker 派活, agent 可自行开/关。',
     detail: [
       `【是什么】${BRAND_NAME} 业务层在用户的 Lead session 旁边独立创建一个完整的 Worker session(独立 SDK 进程、独立对话历史、独立工具集), Lead 通过 worker_* MCP 工具向 Worker 派任务。UI 上以 split-pane 双栏呈现。`,
-      '【怎么开】用户表达"用 worker / 协同模式 / 独立 agent / 派一个 agent 帮我 X"等意图时, Lead 调 start_team 工具创建 team, 再调 create_worker 工具添加 worker。worker 创建后可通过 send_to_worker 派活, 通过 list_workers 查看所有 worker, 通过 switch_focus 切换 focused worker。',
+      '【怎么开】用户表达"用 worker / 协同模式 / 独立 agent / 派一个 agent 帮我 X"等意图时, Lead 调 start_team 工具创建 team, 再调 create_worker 工具添加 worker。worker 创建后可通过 send_to_worker 派活, 通过 list_workers 查看所有 worker, 通过 switch_focus 切换 focused worker, 通过 set_worker_runtime 给 worker 换引擎、模型或来源(撞用量上限时不必归档重建)。',
       '【怎么关】用户表达"够了 / 关掉 worker / 不要协同了"时, Lead 调 end_team 结束整个 team(归档所有 worker), 或调 archive_worker 归档单个 worker。Lead 自身保留可继续单 session 对话。',
       '【硬边界】Worker session 不能再开 team(嵌套禁止, 返 WORKER_CANNOT_NEST);Claude Code / Codex / Pi 本地项目或对话 session 都可以作为 Lead 调 start_team,也都可以作为 Worker;SSH 远程 Lead 与 Worker 当前只支持 Claude Code / Codex;Worker 不能结束自己所在 team(返 WORKER_CANNOT_DISABLE);要求 Lead session 有 workingDir。',
       '【Worker 放在哪】create_worker / create_workers 可让 Worker 继承 Lead 目录、用显式 working_dir 共用已有目录、或 new_worktree 新建独立 worktree(仅本机,归档时回收);也可用 execution_device_id 放到同账号另一台在线且开启远程控制的电脑上运行(get_workspace_info 的 execution_devices 列出可选电脑)。',
-      '【工具归属】18 个 team 工具(start_team / create_worker / create_workers / send_to_worker / interrupt_worker / get_worker_queue_status / update_queued_message / cancel_queued_message / merge_queued_messages / steer_queued_message / move_queued_message / list_workers / switch_focus / idle_worker / end_team / archive_worker / update_worker / list_available_models)及诊断用的 get_workspace_info / worker_status / read_worker(Worker 完成会自动回报,不要用后两者轮询)在独立的 cindy_orca server 直接顶层注册, 对应可关的「协同模式」开关(设置 →「工具」→「内置工具」)。通用 session handoff 原语 send_to_session 在 essential 的 cindy_helper 的 handoff 类目下(走 call_tool, 常开, 供 skill 路由用)。',
+      '【工具归属】19 个 team 工具(start_team / create_worker / create_workers / send_to_worker / interrupt_worker / get_worker_queue_status / update_queued_message / cancel_queued_message / merge_queued_messages / steer_queued_message / move_queued_message / list_workers / switch_focus / idle_worker / end_team / archive_worker / update_worker / set_worker_runtime / list_available_models)及诊断用的 get_workspace_info / worker_status / read_worker(Worker 完成会自动回报,不要用后两者轮询)在独立的 cindy_orca server 直接顶层注册, 对应可关的「协同模式」开关(设置 →「工具」→「内置工具」)。通用 session handoff 原语 send_to_session 在 essential 的 cindy_helper 的 handoff 类目下(走 call_tool, 常开, 供 skill 路由用)。',
       `【与 Claude Code Task tool / Codex subagent 的区别】Task / subagent 是 agent 框架内的子任务派发机制(子 agent 跑在同一 SDK 进程内、有限工具集、生命周期短、对话历史归属父 turn);${BRAND_NAME} 协同模式是业务层的 session 级编排(Lead/Worker 都是完整独立的 ${BRAND_NAME} session, 独立进程、UI 栏位、完整工具、独立对话历史, 长生命周期, 通过 main 进程 IPC + MCP bridge 通信)。两者不互斥, Worker 内部仍可用 Task/subagent 派子任务。`,
       '【手动入口】ChatInput「+」菜单里的「协同模式」项,开启态用橙色 UsersRound 图标与文字标识;用户也能在这里手动开/关,与本工具走同一份业务代码。',
     ].join(' '),
@@ -143,8 +126,9 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       `【是什么】get_current_session_id(cindy_helper 自省类)+ send_to_worker(cindy_orca team 工具)/ send_to_session(cindy_helper handoff 类, 走 call_tool)配合使用。前者返回当前 ${BRAND_NAME} session 的 business id / agent_kind / project_path / working_dir, 后两者把一条控制层消息投递到指定 session;目标不在内存时会自动 resume, 投递成功即返回。`,
       '【典型场景】自动化 skill 首次处理某个外部业务对象(issue / jira / pr / 任意自定义 key)时, 先调 get_current_session_id 拿 session_id 并把它和外部 key 做持久化绑定;后续二次处理同一对象时, 调 send_to_worker(team 内 worker)或 send_to_session(任意已知 session)把增量信息 handoff 回那个 session, 保留原始上下文、决策链和历史工具调用。',
       '【skill 端伪代码】first_seen -> sid = get_current_session_id(); store(key, sid.session_id); later -> sid = load(key); if sid then send_to_worker / send_to_session({ target_session_id: sid, message: "...增量..." }) else fallback normal flow。',
-      '【跨电脑】target_session_id 传 deviceId::sessionId(list_sessions 用 device 参数查到的 id)可发给另一台电脑上的既有任务,对方电脑需在线并开启远程控制;不能在另一台电脑新建任务。新建的任务与文件在本机,create 时可用 agent_device_id 选另一台电脑的远程或分享供应商作为 Agent 位置(取 list_available_models 的 locations[].agent_device_id;SSH 任务不支持,那台没有所需模型或连不上返回 PROVIDER_ROUTE_UNAVAILABLE,不会自动换电脑)。',
-      '【硬规则】send_to_session 发给已有任务时 target_session_id 必传；不知道 id 先用 history/list_sessions 查。新建任务省略 project_path 继承来源归属，传已有项目路径切换项目，传 null 创建不绑项目的任务；可用 title 指定标题。get_current_session_id 可查询归属，control/list_projects 可选择其他项目。working_dir 只决定执行位置，不登记项目；新增或恢复项目单独用 create_project。无法确定来源归属时返回 INVALID_ARGS；成功创建返回 wake_kind=created 和 note，不等于投给既有任务。',
+      '【收到的共享任务】支持的宿主可把完整「复制任务链接」作为 target_session_id，沿当前账号已加入的访客身份发送显式 message；不转发本机历史或工具，不改原任务执行配置。返回 delivery_id 与 pending/accepted 回执；结果不明时用同一目标及 delivery_id 只对账、不重发。退出、撤权或不支持时不能退回房主设备 ID、本机任务或新建。以 send_to_session 实时 schema 为准。',
+      '【跨电脑】target_session_id 传 deviceId::sessionId(list_sessions 用 device 参数查到的 id)可发给另一台电脑上的既有任务,对方电脑需在线并开启远程控制。不传 target_session_id 时可用 device 在另一台电脑新建普通任务；项目、目录和默认模型在那台电脑解析。provider_device_id（兼容旧名 agent_device_id）只选模型供应商位置(取 list_available_models 的 locations[].provider_device_id;SSH 任务不支持,那台没有所需模型或连不上返回 PROVIDER_ROUTE_UNAVAILABLE,不会自动换电脑)。',
+      '【硬规则】send_to_session 发给已有任务时 target_session_id 必传；不知道 id 先用 history/list_sessions 查。本机新建任务省略 project_path 继承来源归属；远程不继承本机路径，传已有项目路径切换项目，传 null 创建不绑项目的任务；可用 title 指定标题。get_current_session_id 可查询归属，control/list_projects 可选择其他项目。working_dir 只决定执行位置，不登记项目；新增或恢复项目单独用 create_project。无法确定来源归属时返回 INVALID_ARGS；成功创建返回 wake_kind=created 和 note，不等于投给既有任务。成功回执附带 sessionUrl，向用户提及该任务时直接写成 [任务标题](sessionUrl)；共享任务使用回执中的 task_link。',
       '【失败码】NOT_FOUND / DELETED 通常表示绑定失效,skill 应清掉绑定并回退; ARCHIVED 表示 session 已归档，在已有恢复授权时可先用 control/unarchive_sessions 恢复，再发送新消息，不能自行推翻用户归档意图; 传了 id 但目标不存在只会返 NOT_FOUND,绝不自动新建。jump 撞上目标正在跑 turn 时不再返 BUSY,而是入队并成功返回 wake_kind=queued(可用 update/cancel_session_queued_message 管理);BUSY 仅是 create 模式的罕见兜底。',
       '【边界】它不是普通聊天入口,而是 session 间 handoff 的控制层能力;不会自动关闭当前 dispatcher session,也不会替 skill 管理绑定键的存储语义。',
     ].join(' '),
@@ -153,14 +137,15 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'session-control',
     title: '任务控制面(队列 / 插话 / 停止 / 运行探针)',
     oneLiner:
-      'agent 可观察本机任务的队列与运行状态，并控制自己投递的队列消息、same-turn 插话或请求优雅停止(仅本机任务)。',
+      'agent 可观察本机或同账号已授权电脑任务的队列与运行状态，并控制队列消息、same-turn 插话、暂停/恢复/重试/压缩或请求优雅停止。',
     detail: [
-      '【授权】主人私聊输入及宿主实时核验的群内主人请求沿用普通任务权限流程，不另加行动确认卡。访客、转入消息及群授权核验暂不可用不算主人输入。自动唤醒、跟进责任与可用工具不增加操作授权。观察可以自动进行；发消息、插话、队列修改、停止、代答、恢复及模型/账号变更必须符合主人已委托的任务与动作范围，否则先展示目标、动作和内容并等待确认。',
-      '【入口】cindy_helper 的 history 类 list_sessions / list_session_queue 提供 queuedCount、队列位置、来源、入队时间、正文摘要与 consuming 状态；control 类提供 update_session_queued_message、cancel_session_queued_message、steer_session_queued_message、move_session_queued_message、steer_session、stop_session_turn、get_session_runtime。',
-      '【伙伴入口】伙伴可发现通用 control 类；主人请求沿用普通权限流程，自动轮次的实际写入须通过 Host 行动授权。自己的后台任务优先用专属入口：message_session_task 的 queue / steer / resume 分别表示排队、同轮插话、恢复暂停；stop_session_task 的 cancel / request-stop / pause 分别表示取消任务、请求当前轮停止、保留任务与队列的可恢复暂停。check_session_task 的 control 区分 pausing / paused；requested 或 unconfirmed 不能当作已停。不支持的引擎明确返回失败。',
+      '【授权】用户私聊输入及宿主实时核验的群内用户请求沿用普通任务权限流程，不另加行动确认卡。访客、转入消息及群授权核验暂不可用不算用户输入。自动唤醒、跟进责任与可用工具不增加操作授权。观察可以自动进行；发消息、插话、队列修改、停止、代答、恢复及模型/账号变更必须符合用户已委托的任务与动作范围，否则先展示目标、动作和内容并等待确认。',
+      '【入口】cindy_helper 的 history 类 list_sessions / list_session_queue 提供 queuedCount、队列位置、来源、入队时间、正文摘要与 consuming 状态；control 类提供 update_session_queued_message、cancel_session_queued_message、steer_session_queued_message、move_session_queued_message、steer_session、stop_session_turn、get_session_runtime、set_session_runtime、control_session（暂停、恢复、重试、压缩）。以上均支持本机及同账号已授权电脑（deviceId::sessionId）。',
+      '【伙伴入口】伙伴可发现通用 control 类；用户请求沿用普通权限流程，自动轮次的实际写入须通过 Host 行动授权。',
       '【队列所有权】只能修改或撤回当前调用 session 自己通过 send_to_session 投递、且尚未进入 consuming 的消息；Orca、scheduler、用户或其它 session 的消息都会 fail-closed 拒绝。Orca worker 队列控制与这里复用同一底层生命周期实现。steer_session_queued_message / move_session_queued_message 把排队消息转为插话或调整顺序,可操作范围另含自己任务队列里由其它任务 / 协同成员发来的机器消息;没插成时消息留在队列并返回 reason。',
       '【插话】steer_session 只对正在运行且支持 same-turn steer 的 session 生效，在 provider 的下一个输入间隙注入当前 turn；若 turn 已结束会明确失败，不会退化成下一 turn。',
       '【停止】stop_session_turn 是请求式优雅停止：当前并行工具全部收尾后才发送 provider 软中断；不关闭 transport、不重建 session、不硬杀进程，超时未确认会返回 unconfirmed。',
+      '【插件】已安装启用且声明 control 的插件用真实插件身份查看、撤回、调序或插话所有来源的待发消息，编辑范围与任务界面一致；consuming 和已消费项仍不可修改或撤回。执行暂停不打断在途模型或工具；送达未知的消息不会自动重放，显式恢复／重试沿用用户入口，调用前须核实投递状态。',
       '【探针】get_session_runtime 返回统一 phase、记录状态、标题工作流语义、turn generation、开始时间、最后活动时间、当前动作摘要和停止状态；动作摘要有界且不包含提示词正文、工具参数或凭证。',
     ].join(' '),
   },
@@ -169,15 +154,15 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     title: '任务管理(含查看已归档 / Fork / Rewind / 批量整理)',
     oneLiner: '新建、搜索、置顶、改名、移动、归档 / 取消归档、删除任务,查看已归档任务;从某条消息开新任务(Fork)或回退(Rewind);agent 可批量改名与归档。',
     detail: [
-      '【列表】左侧主列表可按项目 / 对话 / 电脑分组。主列表标题(「全部任务 ▾」,按范围显示「本机任务」、设备名等)旁的「侧边栏显示设置」(滑杆图标,鼠标悬停标题行时出现;也可从标题下拉菜单里的「侧边栏显示设置」或侧栏空白处右键打开)管理分组、排序、筛选与显示。',
+      '【列表】左侧主列表可按项目 / 对话 / 电脑分组。主列表标题(「全部任务 ▾」,按范围显示「本机任务」、设备名等)旁的「侧边栏显示设置」(滑杆图标,鼠标悬停标题行时出现;也可右键侧栏空白处打开)管理分组、排序、筛选与显示。',
       '【右键菜单】置顶、重命名、移动任务、复制任务链接、在新窗口打开、归档、删除;已归档任务显示「取消归档」。删除后无法恢复。',
       '【查看已归档】归档后任务从默认的「活跃」列表移除。查看方式:「侧边栏显示设置」→「任务状态」→「已归档」(只看已归档)或「全部」;处于「已归档」时设置按钮常驻并带圆点提醒。侧栏「搜索」的状态默认为「全部」,按标题或内容能直接搜到已归档任务,也可在「搜索条件」→「状态」里只看「已归档」。用户要找某个具体的已归档任务时,直接给 list_sessions / search_chat_history 结果里的 sessionUrl 链接([任务标题](sessionUrl)),用户点开即可,不必先切筛选。',
       '【恢复】右键「取消归档」,或项目菜单「全部取消归档」;用户在桌面端打开已归档任务直接发消息,会自动取消归档回到「活跃」。agent 用 send_to_session 发给已归档任务则返回 ARCHIVED,不会自动恢复。',
       '【归档限制】运行中、正被远程接管的任务不能归档;项目 / 对话组「全部归档」与多选归档会跳过已置顶和运行中的任务;worktree 有未提交改动时归档前自动保存 git 快照。',
       'Fork:消息操作栏「开启一个新任务」,用到该点为止的上下文创建独立新任务,原任务不变。Rewind:「回到此处」移除这条消息之后的对话记录,有 Git 保存点 / 文件 checkpoint 时可同时把工作目录文件回退到那一刻;任务运行中会先停止;远端 Claude Code 任务暂不支持。Rewind 会丢弃后续对话,确认前会提示影响范围。',
-      'agent 批量整理:control 类 rename_sessions(批量改名)、move_session(移动)、任务标签工具、archive_sessions / unarchive_sessions(每批 ≤50,把 status 在 active↔archived 间切换;跨电脑传 deviceId::sessionId,单次限定一台电脑;改名 / 移动 / 标签仅本机)。agent 没有删除、Fork、Rewind 任务的工具。',
+      'agent 批量整理:control 类 rename_sessions(批量改名)、move_session(移动)、任务标签工具、archive_sessions / unarchive_sessions(每批 ≤50,把 status 在 active↔archived 间切换)、snooze_sessions(与收件箱同一「稍后处理 / 取回」:until 传时间、indefinite 或 cancel;不归档);pin_sessions / unpin_sessions（置顶 / 取消置顶，可查回 pinned）、归档与稍后处理跨电脑传 deviceId::sessionId,单次限定一台电脑;改名 / 移动 / 标签仅本机。delete_session 删除明确任务；fork_session 从指定消息分叉，rewind_session 恢复指定消息前的检查点，均支持 deviceId::sessionId。删除与回退固定走逐次确认；不能删除当前调用任务。',
       '归档可逆、不删数据,经统一权威出口写库并广播 sessions:patched,侧栏即时收敛;不能归档调用方自己所在的任务。恢复不启动执行、不发旧消息、不恢复暂停自动化；之后可用 send_to_session 发送新消息。',
-      '本机批次原子写入；远程逐项执行，失败即停并返回已完成、失败与未执行项，不保证跨项事务；回执未知时先查状态再决定重试。',
+      '本机归档与取消归档整批原子写入；稍后处理先确认整批存在且未删除，再逐个写入，中途失败即停并返回已完成项；远程逐项执行，失败即停并返回已完成、失败与未执行项，不保证跨项事务；回执未知时先查状态再决定重试。',
       '更细的界面操作说明可查 get_capabilities({scope:"help", key:"sidebar"})。',
     ].join(' '),
   },
@@ -236,7 +221,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【典型用法】"帮我总结这周和 agent 的讨论, 写成 memory 条目" → list_sessions({from: 周一 ISO, time_field: "activity"}) 拿 sessionId 列表 → get_chat_history({session_ids: [...]}) 拿对话 → LLM 提炼成 memory。"我之前聊过 X / 上次怎么解决那个 bug"(只记得内容、不知道在哪) → search_chat_history({query}) 直接语义召回。"我在 xxx 项目里都聊过啥" → list_sessions({workdir}) → get_chat_history。',
       '【伙伴跨渠道】get_teammate_state 返回本机连接；list_sessions / search_chat_history 使用 teammate_id=profile.id 匹配已保存的归属，含归档、旧历史和话题。按话题搜索不默认限制 workdir 或创建时间。旧 IM 未关联记录仍可在原有账号权限内按内容查询，结果 companion=null 不代表属于当前伙伴；当前连接、目录或名字都不能补造归属。source 是原始任务来源，伙伴渠道看 companion.channel 和消息来源。',
       '【跨设备】list_history_devices 发现设备；list_sessions / search_chat_history 传 device="all" 查询本机与在线已授权电脑，或 device=<设备 ID> 指定电脑。结果按设备分组，每组独立翻页，partial 表示有设备未查到。远程任务 ID 带 deviceId:: 前缀，可直接传给 get_chat_history；不读取离线缓存，旧端不支持会明确报告。默认 device="local" 保持原本机查询。',
-      '【云端伙伴对话】主力电脑在别处的伙伴，它和主人的对话存在云端。search_chat_history 默认 device="local" 时首页也带 cloud_hits，那台电脑离线也能查；cloud_failed 是没查到的伙伴，cloud_incomplete 表示可能还有更多，cloud_continue_to 可作为 to 续读。云端只做关键词子串匹配。伙伴受限身份和共享任务访客不查云端。',
+      '【云端伙伴对话】主力电脑在别处的伙伴，它和用户的对话存在云端。search_chat_history 默认 device="local" 时首页也带 cloud_hits，那台电脑离线也能查；cloud_failed 是没查到的伙伴，cloud_incomplete 表示可能还有更多，cloud_continue_to 可作为 to 续读。云端只做关键词子串匹配。伙伴受限身份和共享任务访客不查云端。',
       '【向量是增益不是依赖】search_chat_history 在用户没开 embedding / sqlite-vec 不可用时静默退化为纯 FTS, 搜索照常工作; 响应里 vector_used 标明向量是否生效。',
       '【分页】任务列表与聊天读取可用 hasMore + nextCursor 持续翻页；跨设备时每台电脑独立翻页。搜索受候选池上限约束，pool_capped=true 时应缩小查询范围，不能声称已经穷尽全部匹配。',
       '【权限】遵循宿主授予的账号历史权限与设备授权；仅有归属范围权限的调用方不能扩大范围，远程查询保留任务可见性限制。',
@@ -261,7 +246,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '输入框处随时可调:换模型(当前账号与供应商可用的模型)、「推理强度」、「速度」(标准 / 快速 / 超快;只在模型支持时出现,目前快速主要由 GPT / Codex 系模型提供,超快取决于当前账号的 Codex 目录)。',
       '权限模式:「默认权限」「自动审批」「完全访问」,Claude Code 另有「允许编辑」;另可开「计划模式」。',
-      '模型、推理强度、速度的修改对下一条消息生效(运行中则在当前轮结束后)。agent 可用 cindy_helper control 类 set_session_runtime 调整本机任务的模型来源、模型、推理强度与速度(get_session_runtime 先读);普通任务与伙伴共用 settings 类 get_app_default_model / set_app_default_model 读改以后新建任务的默认模型;agent 不能切换权限模式。',
+      '模型、推理强度、速度的修改对下一条消息生效(运行中则在当前轮结束后)。agent 可用 cindy_helper control 类 set_session_runtime 调整本机或同账号已授权电脑任务（deviceId::sessionId）的模型来源、模型、推理强度与速度(先用 get_session_runtime 或 get_task_digest 读取 generation);普通任务与伙伴共用 settings 类 get_app_default_model / set_app_default_model 读改以后新建任务的默认模型;permission_mode 变更走宿主原权限提交路径，需逐次确认。',
     ].join(' '),
   },
   {
@@ -269,8 +254,8 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     title: '飞书集成(基础接入)',
     oneLiner: '飞书 / Lark 机器人(私聊与群聊使用 Cindy、任务完成通知);飞书数据读写由企业档 xd-feishu 插件经 ghost 网关提供。',
     detail: [
-      `飞书已不是 ${BRAND_NAME} 的登录方式(用 ${BRAND_NAME} 账号登录)。机器人在 设置 →「IM 机器人」→「个人」→「飞书 / Lark 机器人」配置:填自建应用的 App ID / App Secret 绑定,再私聊机器人一次完成主人绑定;可开「任务完成通知」(窗口失焦时私聊推送)与上下线「消息通知」。群里 @ 机器人会开话题回复,读群上下文需在飞书开放平台额外开通群消息权限。`,
-      '出站通道 cindy_feishu_bot:普通桌面任务里经其 list_tools / call_tool 调 send_message_to_user / send_file_to_user,发到机器人主人的私聊(用户明确要求「发飞书给我」时才用);飞书轮次内另有作用域钉在当前对话的 send_text / send_markdown / send_file / 表情 / get_chat / get_message / 置顶 / call_api 等直通工具。',
+      `飞书已不是 ${BRAND_NAME} 的登录方式(用 ${BRAND_NAME} 账号登录)。机器人在 设置 →「IM 机器人」→「个人」→「飞书 / Lark 机器人」配置:填自建应用的 App ID / App Secret 绑定,再私聊机器人一次完成用户绑定;可开「任务完成通知」(窗口失焦时私聊推送)与上下线「消息通知」。群里 @ 机器人会开话题回复,读群上下文需在飞书开放平台额外开通群消息权限。`,
+      '出站通道 cindy_feishu_bot:普通桌面任务里经其 list_tools / call_tool 调 send_message_to_user / send_file_to_user,发到机器人绑定用户的私聊(用户明确要求「发飞书给我」时才用);飞书轮次内另有作用域钉在当前对话的 send_text / send_markdown / send_file / 表情 / get_chat / get_message / 置顶 / call_api 等直通工具。',
       '读写飞书数据(云文档 docx / 多维表格 bitable / Wiki 知识库 / IM 消息搜索阅读 / 联系人 / 日程 / 审批 / 会议纪要)属于企业档 xd-feishu 插件:',
       '需在侧边栏「插件」安装并启用 xd-feishu、在其详情页连接账号;机器人绑定成功不等于该插件可用。',
       '这些操作不注册为顶层 MCP 工具——agent 须经 ghost 网关发现与调用(ghost_info({ghost_id:"xd-feishu"}) 查实时工具清单,再 ghost_call 执行)。',
@@ -294,8 +279,8 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     title: '自动更新',
     oneLiner: '后台检测并下载新版本,提示重启安装;可开「空闲时自动安装更新」;agent 可在用户确认后代为更新。',
     detail: [
-      '内置更新器在后台检测并下载新版本(断点续传 + SHA256 校验),下载完成后提示用户重启应用来安装,不会意外重启。「设置 → 关于」有「空闲时自动安装更新」开关,开启后在空闲时自动安装并重启(Linux 只在用户选择重启时应用)。',
-      'agent 工具(cindy_helper app_update 类):check_app_update 只读检查;install_app_update 由宿主弹确认卡(写明目标版本、会重启、会中断哪些任务),用户确认后才经内置更新器下载、安装并重启,重启后结果写回发起任务;set_app_auto_update 同样经确认卡开关上述设置。只有主人本人发起的轮次能触发。',
+      '内置更新器在后台检测并下载新版本(断点续传 + SHA256 校验),下载完成后提示用户重启应用来安装,不会意外重启。「设置 → 关于」有「空闲时自动安装更新」开关,开启后在空闲时自动安装并重启(Linux 支持用户目录安装和已免密授权的系统 .deb;需要系统密码的 .deb 只在用户选择重启时应用,开关不显示)。',
+      'agent 工具(cindy_helper app_update 类):check_app_update 只读检查;install_app_update 由宿主弹确认卡(写明目标版本、会重启、会中断哪些任务),用户确认后才经内置更新器下载、安装并重启,重启后结果写回发起任务;set_app_auto_update 同样经确认卡开关上述设置。只有用户本人发起的轮次能触发。',
       '不要用 shell 下载安装包或替换应用;开发版、个人版等不支持应用内更新的构建会明确返回原因。',
     ].join(' '),
   },
@@ -305,7 +290,8 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     oneLiner: '插件为 agent 增加工具、右侧栏面板和应用页;GitHub / GitLab / Google / Atlassian / 网页搜索等外部服务大多以插件提供,agent 经 ghost_* 网关发现与调用。',
     detail: [
       '入口:主界面侧边栏「插件」(与「技能」同一管理界面),可安装、启用 / 停用、卸载,在插件详情页连接账号;也可在设置 →「插件」管理。停用后工具与面板休眠,插件仍保留。',
-      'agent 侧(cindy 网关):ghost_list 看已装插件、ghost_info({ghost_id}) 查实时工具清单、ghost_call 执行;插件工具不注册为顶层 MCP 工具。没有合适插件时 ghost_market_search 搜插件市场、ghost_market_install 按当前任务权限安装;需要连接账号时 connect_account({kind:"plugin", id}) 弹连接卡,不要向用户索要令牌。',
+      'Agent 侧（cindy 网关）：ghost_list 看已装插件、ghost_info 查实时工具、ghost_call 执行。ghost_market_search 查市场，ghost_market_install 安装，ghost_market_update 更新一个已装实例。ghost_plugin_settings 查询和操作插件声明的设置，ghost_automation_host 查询和切换插件的自动化主机。跨电脑指定 list_machines 返回的 device；运行验证继续用原定时任务。账号连接用 connect_account({kind:"plugin", id})。',
+      '用户要求卸载时，用 ghost_plugin_uninstall 并等待宿主确认。传 ghost_id；遇到同名安装，按返回的候选补 namespace 或 instance_id。内置包请由用户在插件页管理。跨电脑结果未知时，先用原 device 和 operation_id 调 ghost_plugin_operation 查回执，再决定是否重试。',
       '常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、企业档 xd-feishu(飞书数据)。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。',
       '用户想自己做插件:ghost_forge_guide / ghost_forge_scaffold / ghost_forge_pack / ghost_forge_install / ghost_forge_publish 提供编写、打包、安装与发布流程。',
     ].join(' '),
@@ -332,10 +318,10 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
     key: 'ai-art',
     title: 'AI 绘画 / 视频生成(media 工具)',
-    oneLiner: 'agent 通过 cindy 网关的 media 工具做文生图、改图、文生视频、图生视频,也用它把已有图片交付给用户。',
+    oneLiner: 'agent 通过 Cindy Core 的 media 工具调用 Cindy AI 或用户自带连接做文生图、改图、文生视频、图生视频,也用它交付已有图片。',
     detail: [
-      '旧 lizi_art 的 image_generate / video_generate 等工具已不再提供。现在统一走 cindy 网关的 media 工具:list_models 查当前账号可用的生图 / 视频模型(能力 image.generate / image.edit / video.generate / video.image_to_video),prepare → request 发起生成,异步任务按 recommended_poll_after_ms 调 poll。',
-      '可用模型取决于当前账号的模型权限,不要猜模型名;prepare 返回的 invocation_id 是一次性付费令牌,超时或结果未知时不要自动重提以免重复扣费。',
+      '旧 lizi_art 的 image_generate / video_generate 等工具已不再提供。统一走 Cindy Core 的 media 工具:list_models 查当前连接已声明的生图 / 视频模型(能力 image.generate / image.edit / video.generate / video.image_to_video),prepare → request 发起生成,异步任务按 recommended_poll_after_ms 调 poll。自带模型不要求开启 Cindy AI；空清单时先核对供应商停用状态及实际 runtime 的媒体声明，缺 Guide 时通过 manage_media_guide 补齐。',
+      '不要猜模型名或实际连接；prepare 固定 Guide 快照。原调用已付费但 Guide 解析不适配时，补好 Guide，重新 prepare 并传 source_invocation_id 复用原回执，随后直接 request/poll；所有配置、调用和文件交接仍走当前任务权限，不得自动重新生成。',
       '结果是 cindy-media:// / xdt-image:// / xdt-video:// 受管地址,在回复里直接嵌入展示一次即可,手机端也能看;把已有截图或本地图片发给用户用 import_image。生成结果不自动附图给模型,是否查看图片或视频由 Agent 按任务需要决定。需要查看、抽帧或分析媒体时可主动用 resolve_local_path 按当前权限取得 Host 本机路径,再自行选择已有工具;无需用户先问存储位置,也不要把 Host 路径当作 SSH 工作区路径。',
     ].join(' '),
   },

@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { createElement, useCallback, useEffect } from 'react';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrdinaryViewedSessionSource } from '@/hooks/useSessionRunningStatus';
 import { BOT_GROUP_LANE_SESSION, findSessionNotificationSession, isBackgroundTaskNotificationTarget } from '@/lib/sessionEventNotification';
 import { isReviewSessionSource } from '../../../../shared/sessionSource';
 import {
@@ -46,13 +48,11 @@ const emitted = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
-// PR #6196: helper tests cover receipt routing, but cannot catch the sidebar
-// forgetting to call it. Reuse this component's parsed source and run its actual
-// route/focus effects and row-click callback with React, not source assertions.
 const attentionStatements = expanded.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
-      ts.isIdentifier(declaration.name) && declaration.name.text === 'handleSessionClick',
+      ts.isIdentifier(declaration.name)
+        && ['handleSessionClick', 'viewingOrdinarySession'].includes(declaration.name.text),
     );
   }
   if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false;
@@ -61,10 +61,9 @@ const attentionStatements = expanded.body!.statements.filter(statement => {
   const dependencies = call.arguments[1];
   if (!dependencies || !ts.isArrayLiteralExpression(dependencies)) return false;
   const names = dependencies.elements.map(dependency => dependency.getText(source));
-  return names.includes('activeRemoteAttentionRev')
-    || names.length === 1 && names[0] === 'viewedSessionId';
+  return names.includes('viewedSessionId') && names.includes('viewingOrdinarySession');
 });
-if (attentionStatements.length !== 3) throw new Error('Missing production sidebar attention consumers');
+if (attentionStatements.length !== 4) throw new Error('Missing production sidebar attention consumers');
 const attentionCode = ts.transpileModule(
   attentionStatements.map(statement => statement.getText(source)).join('\n')
     .replaceAll('import.meta', 'importMeta'),
@@ -74,25 +73,42 @@ const attentionCode = ts.transpileModule(
 function attentionSidebar() {
   const clearAttention = vi.fn();
   const bindings = {
-    useCallback, useEffect, window,
+    useCallback, useStableCallback, useEffect, window, isOrdinaryViewedSessionSource,
     activeSessionRemoteReceiptKey: undefined, activeRemoteAttentionRev: 0,
+    scheduleSessionIndex: new Map(), remoteScheduleIndex: new Map(),
     markAutomationSessionRunsRead: vi.fn(), clearSystemSessionAttention: clearAttention,
-    hasSessionSelectionModifier: () => false,
+    resolveSidebarSessionClickAction: ({ id }: { id: string }) => ({ kind: 'navigate', anchorId: id, clearSelection: false }),
+    isRemoteSessionWriteBlocked: () => false,
+    openTargetInNewWindow: vi.fn(),
+    toast: { warning: vi.fn() },
+    t: (key: string) => key,
+    sidebarScrollRef: { current: null },
+    getVisibleSidebarSessionIds: () => [],
+    selectionAnchorSessionIdRef: { current: null },
     selectedSessionIdsRef: { current: new Set<string>() }, setSelectedSessionIds: vi.fn(),
     setSelectionAnchorSessionId: vi.fn(), urgentSetRef: { current: new Set<string>() },
-    attentionKindsRef: { current: new Map() }, sessionsByIdRef: { current: new Map() },
+    attentionKindsRef: { current: new Map() },
+    sessionsByIdRef: { current: new Map([
+      ['shown', { id: 'shown', source: 'desktop' }],
+      ['clicked', { id: 'clicked', source: 'desktop' }],
+      ['plugin-page', { id: 'plugin-page', source: 'plugin-page' }],
+    ]) },
+    getRemoteSessionActivity: () => undefined,
     runningSessionIdsRef: { current: new Set() }, sidebarNotificationsRef: { current: new Set() },
+    remoteWaitingRowsRef: { current: new Set<string>() },
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };
-  const consume = new Function(...Object.keys(bindings), 'viewedSessionId',
+  const consume = new Function(...Object.keys(bindings), 'viewedSessionId', 'viewedSessionSource',
     attentionCode + '\nreturn handleSessionClick;') as (...args: unknown[]) => (id: string) => void;
-  function SidebarAttention({ viewedSessionId, clickedSessionId = 'clicked' }: { viewedSessionId: string | null; clickedSessionId?: string }) {
-    const onSessionClick = consume(...Object.values(bindings), viewedSessionId);
-    // The row is a DOM boundary adapter; its callback and both effects above are
-    // the production ExpandedView code. Receipt payloads stay in helper tests.
+  function SidebarAttention({ viewedSessionId, clickedSessionId = 'clicked', viewedSessionSource = 'desktop' }: {
+    viewedSessionId: string | null;
+    clickedSessionId?: string;
+    viewedSessionSource?: string;
+  }) {
+    const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
   return { Component: SidebarAttention, clearAttention };
@@ -106,10 +122,12 @@ type NotificationSession = {
   deviceLinkDeviceId?: string;
   hiddenAt?: string | null;
   orcaRole?: 'lead' | 'worker';
+  orcaLeadSessionId?: string;
+  companion?: { role: 'canonical' | 'history' | 'thread' | 'routine' | 'group' | 'channel' } | null;
 };
 const send = vi.fn();
 const reviewTarget = vi.fn(async () => false);
-const botTitle = vi.fn(async (): Promise<string | null> => null);
+const botTitle = vi.fn(async (): Promise<string | null | typeof BOT_GROUP_LANE_SESSION> => null);
 const leadOfWorker = vi.fn<(workerSessionId: string) => string | null>(() => null);
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(cleanup);
@@ -119,6 +137,7 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
     useMemo: (factory: () => unknown) => factory(),
     useRef: (current: unknown) => ({ current }),
     useCallback: (callback: unknown) => callback,
+    useStableCallback: (callback: unknown) => callback,
     sessionsHook: { sessions: local.filter(session => session.status !== 'archived') },
     allSessionsForAttention: local.filter(session => !isCindyMakeSource(session.source)),
     allSessionsForNotification: local,
@@ -141,13 +160,11 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
   };
   return new Function(...Object.keys(bindings), emitted)(...Object.values(bindings)) as (
     sessionId: string, kind: 'done' | 'error' | 'needs-reply',
-    options?: { inputHandoff: true; inputHandoffRequestId: string },
+    options?: { inputHandoff?: true; inputHandoffRequestId?: string; alertEventId?: string },
   ) => void;
 }
 
 describe('disabled Make notification dispatch', () => {
-  // #6754 / unit: run the production sidebar callback to protect the event ID
-  // through each local dispatch branch, including the async hidden-bot fallback.
   it.each(['ordinary', 'worker', 'unknown'] as const)('forwards handoff request identity for %s tasks', async route => {
     const options = { inputHandoff: true as const, inputHandoffRequestId: 'request-1' };
     const fire = dispatcher(route === 'unknown' ? [] : [{
@@ -158,6 +175,20 @@ describe('disabled Make notification dispatch', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(send).toHaveBeenCalledExactlyOnceWith(route, expect.any(String), 'needs-reply', expect.objectContaining(options));
+  });
+
+  it.each(['ordinary', 'worker', 'unknown'] as const)('forwards the alert identity for %s tasks', async route => {
+    const options = { alertEventId: 'turn:100:ask:1' };
+    const fire = dispatcher(route === 'unknown' ? [] : [{
+      id: route, title: 'Task', source: 'desktop',
+      ...(route === 'worker' ? { orcaRole: 'worker' as const } : {}),
+    }]);
+    fire(route, 'needs-reply', options);
+    fire(route, 'error', { alertEventId: 'turn:100:error' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledWith(route, expect.any(String), 'needs-reply', expect.objectContaining(options));
+    expect(send).toHaveBeenCalledWith(route, expect.any(String), 'error', expect.objectContaining({ alertEventId: 'turn:100:error' }));
   });
 
   it.each(['cindy-make', 'cindy-make-merge'].flatMap(source =>
@@ -206,6 +237,51 @@ describe('disabled Make notification dispatch', () => {
   });
 });
 
+describe('bot lane notification dispatch', () => {
+  it.each((['group', 'channel'] as const).flatMap(role =>
+    (['local', 'archived', 'remote'] as const).flatMap(location =>
+      (['done', 'error', 'needs-reply'] as const).map(kind => ({ role, location, kind })),
+    ),
+  ))('suppresses $kind for a $location $role lane without another lookup', async ({ role, location, kind }) => {
+    const session: NotificationSession = {
+      id: 'lane', title: 'Group reply', source: 'bot', companion: { role },
+      status: location === 'archived' ? 'archived' : 'active',
+      ...(location === 'remote' ? { deviceLinkDeviceId: 'host' } : {}),
+    };
+    const fire = dispatcher(location === 'remote' ? [] : [session], location === 'remote' ? [session] : []);
+    fire('lane', kind);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalled();
+    expect(reviewTarget).not.toHaveBeenCalled();
+    expect(botTitle).not.toHaveBeenCalled();
+  });
+
+  it.each((['canonical', 'history', 'thread', 'routine', null, undefined] as const).flatMap(role =>
+    (['done', 'error', 'needs-reply'] as const).map(kind => ({ role, kind })),
+  ))('preserves $kind notifications for companion role $role', ({ role, kind }) => {
+    dispatcher([{ id: 'task', title: 'Task reply', source: 'bot', companion: role == null ? role : { role } }])('task', kind);
+    expect(send).toHaveBeenCalledExactlyOnceWith('task', 'Task reply', kind, {
+      remoteDevice: false, remoteDeviceId: undefined,
+    });
+  });
+
+  it.each(['done', 'error', 'needs-reply'] as const)('keeps the hidden-lane fallback silent for %s', async kind => {
+    botTitle.mockResolvedValueOnce(BOT_GROUP_LANE_SESSION);
+    dispatcher([])('hidden-lane', kind);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalled();
+    expect(botTitle).toHaveBeenCalledWith('hidden-lane');
+
+    botTitle.mockResolvedValueOnce('Buddy');
+    dispatcher([])('private-chat', kind);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledExactlyOnceWith('private-chat', 'Buddy', kind);
+  });
+});
+
 describe('sidebar system attention consumers', () => {
   it('clears the viewed task on opening and window focus, replacing and removing its focus listener', () => {
     const { Component, clearAttention } = attentionSidebar();
@@ -227,6 +303,16 @@ describe('sidebar system attention consumers', () => {
     clearAttention.mockClear();
     view.unmount();
     fireEvent(window, new Event('focus'));
+    expect(clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('leaves plugin task attention for the page readiness handler', async () => {
+    const { Component, clearAttention } = attentionSidebar();
+    render(createElement(Component, {
+      viewedSessionId: 'plugin-page', viewedSessionSource: 'plugin-page', clickedSessionId: 'plugin-page',
+    }));
+    fireEvent(window, new Event('focus'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
     expect(clearAttention).not.toHaveBeenCalled();
   });
 
@@ -261,6 +347,22 @@ describe('Orca Worker notification dispatch', () => {
     dispatcher([lead, worker])('worker', kind);
     expect(leadOfWorker).toHaveBeenCalledWith('worker');
     expect(send).toHaveBeenCalledWith('worker', '重构登录 · Worker · developer', kind);
+  });
+
+  it('preserves interaction and error alerts for a remote row with only a Lead link', () => {
+    const fire = dispatcher([], [{
+      id: 'unresolved-role', title: 'Remote task', source: 'desktop',
+      deviceLinkDeviceId: 'host', orcaLeadSessionId: 'lead',
+    }]);
+    const handoff = { inputHandoff: true as const, inputHandoffRequestId: 'request' };
+    fire('unresolved-role', 'needs-reply', handoff);
+    fire('unresolved-role', 'error', { alertEventId: 'turn:100:error' });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'needs-reply', {
+      remoteDevice: true, remoteDeviceId: 'host', ...handoff,
+    });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'error', {
+      remoteDevice: true, remoteDeviceId: 'host', alertEventId: 'turn:100:error',
+    });
   });
 
   it('找不到 Lead 时退回 Worker 标题', () => {

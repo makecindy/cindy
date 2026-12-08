@@ -1,7 +1,3 @@
-/**
- * 搜索筛选面板。对照桌面 SearchFilterMenu:
- * 排序 / 状态 / 项目 / Agent / 最近活动。排序不计入红点。
- */
 import { Check } from 'lucide-react-native';
 import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,7 +22,7 @@ import type {
 
 const SORT_OPTIONS: ConversationSearchSortBy[] = ['relevance', 'activityDesc', 'activityAsc'];
 const STATUS_OPTIONS: ConversationSearchStatusFilter[] = ['active', 'archived', 'all'];
-const AGENT_OPTIONS: ConversationSearchAgentFilter[] = ['all', 'cc', 'codex', 'pi'];
+const AGENT_OPTIONS: ConversationSearchAgentFilter[] = ['all', 'cc', 'codex', 'pi', 'acp'];
 const LAST_ACTIVITY_OPTIONS: ConversationSearchLastActivityFilter[] = ['1d', '3d', '7d', '30d', 'all'];
 
 export function ConversationSearchFilterSheet({

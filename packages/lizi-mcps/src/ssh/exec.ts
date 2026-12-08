@@ -1,14 +1,3 @@
-/**
- * ssh/exec.ts — ssh_exec tool
- *
- * 在已配置主机上执行一次性命令：resolveHost → ensureReady（自动连接，幂等）
- * → RemoteHost.exec。认证 / 转义 / 连接管理全部走 desktop 已有的 SSH 能力，
- * agent 不需要（也不应该）手拼 ssh 命令行。
- *
- * 红线：error payload / 日志一律不携带 command 原文（可能内联密钥），
- * exec 侧用 label 提供上下文。
- */
-
 import { z } from 'zod';
 
 import type { SshMcpDeps } from '../types.js';
@@ -24,12 +13,6 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_TIMEOUT_MS = 600_000;
-/**
- * 源头字节上限（per-stream，传给 RemoteHost.exec 边读边生效）：越界即终止
- * 远端命令，防止 `cat 多 GB 文件` 之类把 main 进程内存攒爆——_shared 的
- * truncateOutput 是 await 之后的字符级二次截断，管不住内存。512KB 远大于
- * 32k 字符的最终展示上限，正常输出不受影响。
- */
 const MAX_OUTPUT_BYTES = 512 * 1024;
 
 export function registerSshExecTool(
@@ -94,7 +77,6 @@ export function registerSshExecTool(
           stderr: stderr.text,
           ...(stdout.truncated ? { stdoutTruncated: true } : {}),
           ...(stderr.truncated ? { stderrTruncated: true } : {}),
-          // 源头字节 cap 生效 = 命令被提前终止,输出不完整,exitCode 不可信。
           ...(result.truncated
             ? {
                 remoteOutputCapped: true,
@@ -103,7 +85,6 @@ export function registerSshExecTool(
             : {}),
         });
       } catch (err) {
-        // 不回显 command 原文，只落 host + 分类结果。
         const classified = classifySshError(err, deps, resolved.snapshot);
         deps.logger?.warn?.(
           `[cindy_ssh] ssh_exec on "${hostId}" failed: ${classified.errorCode}`,

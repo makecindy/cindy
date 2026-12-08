@@ -1,9 +1,8 @@
-/** Provider-neutral binding, preferences, and recent-session query contract. */
-
 import { describe, expect, it } from 'vitest';
 
 import {
   HOOK_FEATURE_PROVIDER_BIND,
+  HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
@@ -124,6 +123,7 @@ describe('provider feature negotiation constants', () => {
     expect(HOOK_FEATURE_PROVIDER_TELEGRAM).toBe('provider:telegram');
     expect(HOOK_FEATURE_PROVIDER_X).toBe('provider:x');
     expect(HOOK_FEATURE_PROVIDER_FEISHU).toBe('provider:feishu');
+    expect(HOOK_FEATURE_PROVIDER_DISCORD).toBe('provider:discord');
   });
 
   it('does not alter the legacy Slack bind.start payload', () => {
@@ -164,8 +164,6 @@ describe('provider.bind frames', () => {
   });
 
   it('round-trips the x provider through bind and prefs frames', () => {
-    // 'x' is an append-only HOOK_PROVIDERS value: the frames are identical to
-    // Telegram's, only the provider id (and its connect-URL host) differ.
     roundTrip(makeProviderBindStart({ requestId: 'request-x-1', provider: 'x' }));
     roundTrip(
       makeProviderBindCancel({ requestId: 'request-x-2', provider: 'x', attemptId: 'attempt-x' }),
@@ -203,9 +201,6 @@ describe('provider.bind frames', () => {
   });
 
   it('carries the feishu bind code only on a pending attempt', () => {
-    // Feishu / Lark pending attempts carry both the web authorization URL and
-    // a short code the user can send to the bot when web authorization is
-    // unavailable (users outside the app tenant).
     const feishuPending: ProviderBindStatusPayload = {
       ...PENDING,
       provider: 'feishu',
@@ -234,10 +229,42 @@ describe('provider.bind frames', () => {
     );
   });
 
+  it('round-trips the discord bind code attempt and confirmed binding', () => {
+    const discordPending: ProviderBindStatusPayload = {
+      ...PENDING,
+      provider: 'discord',
+      scopeId: '100000000000000001',
+      scopeName: 'Cindy',
+      connectUrl: 'https://discord.com/oauth2/authorize?client_id=100000000000000001',
+      bindCode: 'K7Q4-M2XD',
+      actions: ['copy_bind_code', 'open_connect_url', 'copy_connect_url', 'cancel'],
+    };
+    roundTrip(makeProviderBindStart({ requestId: 'request-d-1', provider: 'discord' }));
+    roundTrip(makeProviderBindUpdate(discordPending));
+    roundTrip(
+      makeProviderBindState({
+        ...CONFIRMED,
+        provider: 'discord',
+        principalId: '200000000000000002',
+        scopeId: '100000000000000001',
+        scopeName: 'Cindy',
+        remediationUrl: null,
+      }),
+    );
+    roundTrip(
+      makeProviderPrefsGet({
+        requestId: 'prefs-d-1',
+        provider: 'discord',
+        bindingId: 'binding-d',
+        scopeId: null,
+      }),
+    );
+  });
+
   it('rejects unknown providers and unsafe links', () => {
     const start = makeProviderBindStart({ requestId: 'request-1', provider: 'telegram' });
     expectReject(
-      { ...start, payload: { ...start.payload, provider: 'discord' } },
+      { ...start, payload: { ...start.payload, provider: 'matrix' } },
       'provider.bind.start.provider',
     );
     const state = makeProviderBindState(PENDING);
@@ -518,7 +545,6 @@ describe('query.kind=sessions', () => {
   });
 });
 
-// The select_device action is the opt-in capability; selection acknowledgments never imply a binding.
 describe('working computer selection', () => {
   it('round-trips an exact binding request and boolean result, rejecting incomplete identities', () => {
     const payload = { requestId: 'select-1', provider: 'feishu' as const, bindingId: 'binding-1' };
@@ -528,4 +554,76 @@ describe('working computer selection', () => {
     expectReject({ ...makeProviderBindSelect(payload), payload: { ...payload, bindingId: '' } }, 'bindingId');
     expectReject({ ...makeProviderBindSelection({ ...payload, ok: true }), payload: { ...payload, ok: 'true' } }, 'ok');
   });
+});
+
+
+describe('Feishu store multi-account contract', () => {
+  it('round-trips distinct identities and rejects nested, duplicate, cross-app or mismatched snapshots', () => {
+    const first: ProviderBindStatusPayload = { ...CONFIRMED, provider: 'feishu', tenantKey: 'tenant-a' };
+    const second: ProviderBindStatusPayload = { ...first, bindingId: 'binding-2', principalId: 'ou_second', tenantKey: 'tenant-b' };
+    roundTrip(makeProviderBindState({ ...first, bindings: [first, second] }));
+    roundTrip(makeProviderBindUpdate({ ...second, completedAttemptId: 'attempt-2' }));
+    for (const rows of [[first, first], [first, { ...second, scopeId: 'different-app' }],
+      [first, { ...second, bindings: [] }], [second], [second, first],
+      [{ ...first, principalName: 'different-name' }, second], [{ ...first, actions: [] }, second]]) {
+      expectReject(makeProviderBindState({ ...first, bindings: rows }), 'bindings');
+    }
+    expectReject(makeProviderBindUpdate({ ...first, bindings: [first] }), 'bindings');
+    expectReject(makeProviderBindState({ ...first, provider: 'telegram', tenantKey: undefined, bindings: [first] }), 'bindings');
+  });
+});
+
+describe('Feishu application coexistence contract', () => {
+  it.each(['brand', 'appType'] as const)('rejects contradictory nested app %s metadata', (field) => {
+    const app = { appId: CONFIRMED.scopeId!, brand: 'feishu' as const, appType: 'store' as const, botName: 'Cindy', organization: null };
+    const contradictory = field === 'brand' ? { ...app, brand: 'lark' as const } : { ...app, appType: 'self_built' as const };
+    const row: ProviderBindStatusPayload = { ...CONFIRMED, provider: 'feishu', appInfo: contradictory };
+    expectReject(makeProviderBindState({ ...row, applications: [{ app, bindings: [row] }] }), 'applications');
+  });
+
+  it('accepts two app scopes and rejects duplicated apps, foreign bindings and nested authority', () => {
+    const first: ProviderBindStatusPayload = { ...CONFIRMED, provider: 'feishu' };
+    const org: ProviderBindStatusPayload = { ...first, scopeId: 'cli_org', bindingId: 'org-binding', principalId: 'org-user' };
+    const app = { appId: first.scopeId!, brand: 'feishu' as const, appType: 'store' as const, botName: 'Cindy', organization: null };
+    const other = { ...app, appId: 'cli_org', appType: 'self_built' as const, botName: 'Acme Cindy', tenantName: 'Feishu Acme' };
+    const applications = [{ app, bindings: [first] }, { app: other, bindings: [org] }];
+    roundTrip(makeProviderBindState({ ...first, applications }));
+    const enriched = { ...first, appInfo: { ...app, botName: null, organization: 'saved-owner' } };
+    roundTrip(makeProviderBindState({ ...enriched, applications: [{ app, bindings: [enriched] }, applications[1]!] }));
+    roundTrip(makeProviderBindState(first));
+    const secondary = { ...first, bindingId: 'store-second', principalId: 'store-user-2' };
+    expectReject(makeProviderBindState({ ...secondary, applications: [{ app, bindings: [first, secondary] }, applications[1]!] }), 'applications');
+    expectReject(makeProviderBindState({ ...first, applications: [{ app, bindings: [{ ...first, principalName: 'different-name' }] }, applications[1]!] }), 'applications');
+    expectReject(makeProviderBindState({ ...first, bindings: [secondary, first], applications: [{ app, bindings: [first, secondary] }, applications[1]!] }), 'applications');
+    for (const invalid of [
+      [applications[0], applications[0]],
+      [{ app, bindings: [org] }, applications[1]],
+      [{ app, bindings: [{ ...first, applications }] }, applications[1]],
+      [applications[0], { app: other, bindings: [org, { ...org, bindingId: 'org-2', principalId: 'org-user-2' }] }],
+      [applications[1]],
+    ]) expectReject({ ...makeProviderBindState(first), payload: { ...first, applications: invalid } }, 'applications');
+    expectReject(makeProviderBindUpdate({ ...first, applications }), 'applications');
+  });
+});
+
+describe('Feishu working computer metadata', () => {
+  it('round-trips optional names and rejects malformed or contradictory metadata', () => {
+    const row = { ...CONFIRMED, provider: 'feishu' as const, workingDevice: { name: 'Office PC', isCurrent: false } };
+    roundTrip(makeProviderBindState({ ...row, bindings: [row] }));
+    for (const workingDevice of [{ name: 42, isCurrent: false }, { name: 'Office PC', isCurrent: 'yes' }, null]) {
+      expectReject({ ...makeProviderBindState(row), payload: { ...row, workingDevice } }, 'workingDevice');
+    }
+    expectReject(makeProviderBindState({ ...row, bindings: [{ ...row, workingDevice: { name: 'Other PC', isCurrent: true } }] }), 'bindings');
+    roundTrip(makeProviderBindSelection({ requestId: 'select', provider: 'feishu', bindingId: 'b', ok: true, workingDevice: { name: null, isCurrent: true } }));
+    expectReject({ ...makeProviderBindSelection({ requestId: 'select', provider: 'feishu', bindingId: 'b', ok: false }), payload: { requestId: 'select', provider: 'feishu', bindingId: 'b', ok: false, workingDevice: row.workingDevice } }, 'workingDevice');
+  });
+});
+
+it('accepts an empty Feishu application set only with an empty legacy projection', () => {
+  const empty: ProviderBindStatusPayload = { ...CONFIRMED, provider: 'feishu', state: 'none', bindingId: null,
+    principalId: null, principalName: null, scopeId: null, scopeName: null, remediationUrl: null, actions: [], applications: [], bindings: [] };
+  roundTrip(makeProviderBindState(empty));
+  expectReject(makeProviderBindState({ ...empty, scopeId: 'stale-app' }), 'applications');
+  expectReject(makeProviderBindState({ ...empty, actions: ['open_provider'] }), 'applications');
+  expectReject(makeProviderBindState({ ...empty, bindings: [{ ...CONFIRMED, provider: 'feishu' }] }), 'applications');
 });

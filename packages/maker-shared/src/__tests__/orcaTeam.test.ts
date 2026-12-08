@@ -3,8 +3,12 @@ import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   buildDraftWorkerInitialTask,
   createWorkerLabel,
+  getActiveOrcaWorkersForLead,
+  indexActiveOrcaWorkersByLead,
+  normalizeOrcaDeviceId,
   normalizeOrcaWorkerLabel,
   normalizeOrcaWorkerRole,
+  orcaLeadSessionKey,
   orcaWorkerSessionTitle,
   orcaWorkerSlotState,
   parseOrcaCollaborationSettings,
@@ -21,7 +25,6 @@ describe('orca team shared helpers', () => {
     expect(createWorkerLabel('developer', ['developer', 'Developer-2'])).toBe('developer-3');
     expect(createWorkerLabel('   ', [])).toBe('worker');
     expect(createWorkerLabel('--- lead ---', [])).toBe('lead');
-    // 大量连字符也是线性处理(CodeQL:避免可回溯正则)。
     expect(createWorkerLabel(`${'-'.repeat(50_000)}x`, [])).toBe('x');
     expect(shouldShowWorkerLabel('developer', 'developer-2')).toBe(true);
     expect(shouldShowWorkerLabel('developer', 'developer')).toBe(false);
@@ -45,7 +48,6 @@ describe('orca team shared helpers', () => {
       message: 'role must be 1-32 chars',
     });
     expect(orcaWorkerSessionTitle('reviewer', 'reviewer-2')).toBe('Worker · reviewer · reviewer-2');
-    // role 与 label（忽略大小写）相同时只写一次，与创建侧 orcaWorkerTitle 同一形态。
     expect(orcaWorkerSessionTitle('reader', 'reader')).toBe('Worker · reader');
     expect(orcaWorkerSessionTitle('reader', 'READER')).toBe('Worker · reader');
   });
@@ -80,8 +82,16 @@ describe('orca team shared helpers', () => {
       deviceName: 'Mac mini',
       reachable: false,
     });
-    // 缺真实任务 id 的不当成远端 Worker(旧被控端或异常数据按本机处理)。
     expect(partial).not.toHaveProperty('executionDevice');
+  });
+
+  it('marks a plugin engine Worker by its engine, and only that kind', () => {
+    const [engine, builtIn] = parseOrcaTeamWorkers([
+      { id: 'w-1', sessionId: 's-1', session: { agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'dsh-pro' } },
+      { id: 'w-2', sessionId: 's-2', session: { agentKind: 'codex', providerId: 'openai' } },
+    ]);
+    expect(engine!.pluginEngineProviderId).toBe('acp-plugin:dsh-acp:dsh');
+    expect(builtIn).not.toHaveProperty('pluginEngineProviderId');
   });
 
   it('parses worker records defensively and drops rows without identity', () => {
@@ -158,5 +168,47 @@ describe('orca team shared helpers', () => {
   it('reads the Lead id from a team record', () => {
     expect(readOrcaTeamLeadSessionId({ leadSessionId: 'lead-1' })).toBe('lead-1');
     expect(readOrcaTeamLeadSessionId(null)).toBeNull();
+  });
+
+  it('indexes active local, remote and retained Orca workers per device-scoped lead and skips released or archived rows', () => {
+    const index = indexActiveOrcaWorkersByLead(
+      [
+        { id: 'w-local', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'lead-1' },
+        { id: 'w-archived', status: 'archived', orcaRole: 'worker', orcaLeadSessionId: 'lead-1' },
+        { id: 'w-other-dev', status: 'active', deviceLinkDeviceId: 'dev-b', orcaRole: 'worker', orcaLeadSessionId: 'lead-1' },
+        {
+          id: 'w-remote-for-local',
+          status: 'active',
+          deviceLinkDeviceId: 'dev-b',
+          orcaRemoteLead: { leadDeviceId: 'dev-self', leadSessionId: 'lead-1' },
+        },
+        {
+          id: 'w-released',
+          status: 'active',
+          deviceLinkDeviceId: 'dev-b',
+          orcaRemoteLead: { leadDeviceId: 'dev-self', leadSessionId: 'lead-1', releasedAt: 1700000000000 },
+        },
+      ],
+      {
+        selfDeviceId: 'dev-self',
+        retainedProjections: [
+          ['lead-1', null, [
+            { sessionId: 'w-local', deviceId: null },
+            { sessionId: 'w-retained', deviceId: 'dev-c' },
+          ]],
+        ],
+      },
+    );
+
+    expect(normalizeOrcaDeviceId('dev-self', 'dev-self')).toBeNull();
+    expect(orcaLeadSessionKey('lead-1', 'dev-self', 'dev-self')).toBe(orcaLeadSessionKey('lead-1', null, 'dev-self'));
+    expect(getActiveOrcaWorkersForLead(index, { id: 'lead-1' }, 'dev-self')).toEqual([
+      { sessionId: 'w-local', deviceId: null },
+      { sessionId: 'w-remote-for-local', deviceId: 'dev-b' },
+      { sessionId: 'w-retained', deviceId: 'dev-c' },
+    ]);
+    expect(getActiveOrcaWorkersForLead(index, { id: 'lead-1', deviceLinkDeviceId: 'dev-b' }, 'dev-self')).toEqual([
+      { sessionId: 'w-other-dev', deviceId: 'dev-b' },
+    ]);
   });
 });

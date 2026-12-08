@@ -8,7 +8,13 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/makerChatStore', () => { const running = new Map(); return { makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => running } }; });
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => mocks.running,
+    ensureInitialMessages: (...args: [string]) => mocks.ensureInitialMessages(...args),
+  },
+}));
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -23,15 +29,19 @@ vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: mocks.dataOwnerId }), useOptionalAuthDeviceId: () => null }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate, i18n: { resolvedLanguage: 'en' } }),
 }));
 
 const mocks = vi.hoisted(() => ({
+  dataOwnerId: 'fixture-owner' as string | null,
+  realStore: false,
   navigate: vi.fn(),
+  ensureInitialMessages: vi.fn(),
   observeSession: vi.fn(),
   profiles: [] as unknown[],
+  running: new Map<string, { isRunning: boolean }>(),
   remoteBots: [] as import('../remoteBotRoster').RemoteBot[],
   devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean }>,
   health: new Map<string, string>(),
@@ -42,11 +52,16 @@ const mocks = vi.hoisted(() => ({
   setBotHidden: vi.fn(async () => undefined),
   setBotPinned: vi.fn(async () => undefined),
   duplicateBotProfile: vi.fn(async () => ({ id: 'copy' })),
-  /** 灵动岛活动镜像:sessionId -> phase。侧栏据此显示「正在输入…」。 */
+  toastError: vi.fn(),
+  logToMain: vi.fn(),
   islandActivity: new Map<string, { sessionId: string; phase: string; compactDetail?: string }>(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
 }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
+vi.mock('@/lib/toast', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/toast')>();
+  return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
+});
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -56,8 +71,6 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
 }));
-// The section must never observe session transitions: the task sidebar is the only
-// notification owner (CCAgentSidebarUpper), also on /bots routes.
 vi.mock('@/hooks/useSessionRunningStatus', () => ({
   useSessionRunningStatus: (sessionId: string | undefined) => {
     mocks.observeSession(sessionId);
@@ -76,10 +89,16 @@ vi.mock('react-router-dom', async importOriginal => ({
     ? `/bots/remote/${mocks.params.deviceId}/${mocks.params.botId}`
     : mocks.params.botId ? `/bots/${mocks.params.botId}` : '/bots', search: '', hash: '' }),
 }));
-vi.mock('../botStore', () => ({
-  useBotProfiles: () => mocks.profiles,
+vi.mock('../botStore', async importOriginal => {
+  const actual = await importOriginal<typeof import('../botStore')>();
+  return ({
+  ...actual,
+  getBotProfiles: () => mocks.realStore ? actual.getBotProfiles() : mocks.profiles,
+  useBotProfiles: () => mocks.realStore ? actual.useBotProfiles() : mocks.profiles,
+  useBotProfilesLoadState: () => mocks.realStore ? actual.useBotProfilesLoadState() : 'ready',
+  hasLoadedBotProfiles: () => mocks.realStore ? actual.hasLoadedBotProfiles() : true,
   useBotUnreadCounts: () => mocks.unread,
-  refreshBotProfiles: mocks.refreshBotProfiles,
+  refreshBotProfiles: () => mocks.realStore ? actual.refreshBotProfiles() : mocks.refreshBotProfiles(),
   setBotHidden: mocks.setBotHidden,
   setBotPinned: mocks.setBotPinned,
   duplicateBotProfile: mocks.duplicateBotProfile,
@@ -87,16 +106,19 @@ vi.mock('../botStore', () => ({
     sessions?: Array<{ id: string; role?: string; kind?: string }>;
   }) =>
     bot.sessions?.find((session) => session.role === 'canonical' || session.kind === 'chat')?.id,
-}));
+});
+});
 vi.mock('../BotDeleteDialog', () => ({
   BotDeleteDialog: ({ bot }: { bot: { name: string } | null }) =>
     bot ? <div data-testid="bot-delete-dialog">{bot.name}</div> : null,
 }));
 
 import { TeammatesSection } from '../TeammatesSection';
+import { botListSubtitleText } from '../botListDisplay';
+import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
-import { readTeammatesSectionCollapsed } from '../teammatesSectionPrefs';
+import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 interface BotFixture {
@@ -105,6 +127,7 @@ interface BotFixture {
   description?: string;
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
+  hiddenAt?: number | null;
   needsAttention?: boolean;
 }
 
@@ -134,11 +157,14 @@ async function renderSidebar() {
 }
 
 beforeEach(() => {
+  mocks.realStore = false;
   messageListeners = [];
   window.localStorage.clear();
   resetBotReadStateForTests();
+  mocks.dataOwnerId = 'fixture-owner';
   setDataOwnerGeneration('fixture-owner', 1);
   mocks.navigate.mockReset();
+  mocks.ensureInitialMessages.mockReset();
   mocks.observeSession.mockReset();
   mocks.refreshBotProfiles.mockReset();
   mocks.setBotHidden.mockReset();
@@ -147,11 +173,14 @@ beforeEach(() => {
   mocks.setBotHidden.mockResolvedValue(undefined);
   mocks.setBotPinned.mockResolvedValue(undefined);
   mocks.duplicateBotProfile.mockResolvedValue({ id: 'copy' });
+  mocks.toastError.mockReset();
+  mocks.logToMain.mockReset();
   mocks.health = new Map();
   mocks.unread = {};
   mocks.groupMessages = new Map();
   mocks.params = {};
   mocks.profiles = [];
+  mocks.running = new Map();
   mocks.remoteBots = [];
   mocks.devices = [];
   mocks.islandActivity = new Map();
@@ -171,8 +200,21 @@ beforeEach(() => {
           },
         },
       },
+      logToMain: mocks.logToMain,
     },
   });
+});
+
+it('starts a task-style window drag from the companion name', async () => {
+  mocks.profiles = [bot({ id: 'mate', name: 'Mate' })];
+  const { getByText } = await renderSidebar();
+  const data = new Map<string, string>();
+  const name = getByText('Mate');
+  const row = name.closest('button')!;
+  expect(row.draggable).toBe(true);
+  fireEvent.dragStart(name, { dataTransfer: { setData: (key: string, value: string) => data.set(key, value) } });
+  expect([...data.values()]).toEqual(['/bots/mate']);
+  fireEvent.dragEnd(row);
 });
 
 afterEach(() => {
@@ -181,6 +223,16 @@ afterEach(() => {
 });
 
 describe('one Cindy entry across devices', () => {
+  it('keeps cloud recovery separate from the legacy Cindy picker', async () => {
+    mocks.profiles = [{ ...bot({ id: 'legacy-local', name: 'Legacy local' }), templateId: 'cindy' },
+      bot({ id: 'cindy-default', name: 'Recovered Cindy' })];
+    mocks.remoteBots = [{ ...remote('legacy-desk', 'Legacy desk'), id: 'legacy-remote', templateId: 'cindy' }];
+    mocks.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: ['cindy-default'], actors: [
+      { id: 'actor-cindy', externalId: 'cindy-default', name: 'Recovered Cindy', avatar: null, homeDeviceId: 'desk' }] };
+    await renderSidebar();
+    fireEvent.click(screen.getByRole('button', { name: /Recovered Cindy/ }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk/cindy-default');
+  });
   const remote = (deviceId: string, deviceName: string, extra = {}) => ({
     id: 'cindy-default', deviceId, deviceName, name: 'Cindy', avatar: '🤖', avatarColor: 'violet',
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
@@ -281,8 +333,6 @@ describe('one Cindy entry across devices', () => {
     expect(row.querySelector('[data-teammate-running-preview]')).toBeNull();
   });
 
-  // The selected remote Cindy can retain only its running snapshot after refresh.
-  // Other-computer coverage does not exercise this current-row fallback (unit).
   it('keeps selected remote work visible with only a running snapshot', async () => {
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy' })];
     mocks.remoteBots = [remote('cloud', 'Cloud', { teammateActivity: { phase: 'running' } })];
@@ -367,9 +417,6 @@ describe('one Cindy entry across devices', () => {
 });
 
 describe('teammate host labels', () => {
-  // PR #8714: after a resource refresh fails, the remote activity snapshot remains
-  // running without generation details. The real row must still show work, then
-  // restore its message after completion (unit; prior cases only cover merged Cindy).
   it('keeps standalone remote work visible when only the running snapshot remains', async () => {
     mocks.remoteBots = [{ id: 'remote-bot', deviceId: 'studio', deviceName: 'Studio',
       name: 'Writer', avatar: '🤖', avatarColor: 'violet', description: '', preview: 'Previous reply',
@@ -481,65 +528,112 @@ describe('teammate host labels', () => {
 describe('TeammatesSection header', () => {
   const header = () => screen.getByRole('button', { name: 'bots.title' });
 
-  // #6444: six rows used to shrink to five before SectionCollapse could animate.
-  // Existing tests cover the avatar end state, not the closing interval. Unit tier:
-  // render the real section with six entries and advance fake time (no real wait).
-  it('keeps the full list mounted until the section collapse finishes', () => {
-    vi.useFakeTimers();
-    mocks.profiles = Array.from({ length: 6 }, (_, index) => bot({
-      id: `mate-${index}`, name: `Mate ${index}`, lastMessagePreview: 'Ready',
-    }));
-    render(<TeammatesSection />);
-    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.showAllSessions:{"count":6}' }));
-    expect(screen.getAllByText('Ready')).toHaveLength(6);
-    fireEvent.click(header());
-    expect(screen.getAllByText('Ready')).toHaveLength(6);
-    act(() => vi.advanceTimersByTime(200));
-    expect(screen.queryByText('Ready')).toBeNull();
-    fireEvent.click(header());
-    expect(screen.getAllByText('Ready')).toHaveLength(5);
-  });
-
-  it('starts expanded and collapses into a row of avatars that is remembered per account', async () => {
-    mocks.profiles = [
-      bot({ id: 'bot-1', name: 'PR steward', lastMessagePreview: 'Two checks are still red' }),
-      bot({ id: 'bot-2', name: 'Writer' }),
-    ];
-    mocks.unread = { 'bot-2': 1 };
+  it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
+    mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' })];
+    mocks.unread = { unread: 1 };
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', true);
     await renderSidebar();
-    expect(header().getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByText('Two checks are still red')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'PR steward' })).toBeNull();
-    expect(readTeammatesSectionCollapsed('fixture-owner')).toBe(false);
-
-    fireEvent.click(header());
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+    expect(screen.queryByText('Idle')).toBeNull();
+    const openViewMenu = () => {
+      fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    };
+    const toggleAvatars = (checked: boolean) => {
+      openViewMenu();
+      const option = screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' });
+      expect(option.getAttribute('aria-checked')).toBe(String(checked));
+      fireEvent.click(option);
+    };
+    toggleAvatars(false);
     expect(header().getAttribute('aria-expanded')).toBe('false');
-    expect(readTeammatesSectionCollapsed('fixture-owner')).toBe(true);
-    // Collapsed: one avatar per chat; an unread teammate says so in its label.
-    fireEvent.click(screen.getByRole('button', { name: 'PR steward' }));
-    expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/bot-1');
-    expect(screen.getByRole('button', { name: 'Writer · bots.avatarStatus.unread' })).toBeTruthy();
-    // The full rows leave once the collapse animation has finished.
-    await waitFor(() => expect(screen.queryByText('Two checks are still red')).toBeNull());
-
-    // A fresh mount (another route, a relaunch) restores the saved choice.
+    expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+    expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(true);
+    expect(readTeammatesViewMode('fixture-owner')).toBe('list');
     cleanup();
     await renderSidebar();
-    expect(header().getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('Two checks are still red')).toBeNull();
-    expect(screen.getByRole('button', { name: 'PR steward' })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'bots.list.sectionExpand' }));
+    expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+    fireEvent.click(header());
     expect(header().getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByText('Two checks are still red')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'PR steward' })).toBeNull();
-    expect(readTeammatesSectionCollapsed('fixture-owner')).toBe(false);
-    expect(window.localStorage.getItem('sidebar.teammatesSection.v1.owner.fixture-owner')).toBe('expanded');
+    expect(screen.getByText('Idle')).toBeTruthy();
+    fireEvent.click(header());
+
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+    expect(readTeammatesViewMode('fixture-owner')).toBe('icons');
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Unread ·/ })).toBeTruthy();
+    openViewMenu();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+
+    toggleAvatars(true);
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+    expect(screen.queryByText('Idle')).toBeNull();
+    expect(screen.getByText('Unread')).toBeTruthy();
+    expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(false);
   });
 
-  it('keeps the collapsed row on one line and folds the rest into +N', async () => {
+  it('collapses fully while retaining unread and pending feedback across remounts', async () => {
+    mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' }), bot({ id: 'waiting', name: 'Waiting' })];
+    mocks.unread = { unread: 1 };
+    mocks.islandActivity = new Map([['waiting-chat', { sessionId: 'waiting-chat', phase: 'needs-interaction' }]]);
+    const view = await renderSidebar();
+    fireEvent.click(header());
+    expect(screen.queryByText('Idle')).toBeNull();
+    expect(screen.getByText('Unread')).toBeTruthy();
+    expect(screen.getByText('Waiting')).toBeTruthy();
+    expect(readTeammatesSectionCollapsed('fixture-owner')).toBe(true);
+    mocks.unread = {};
+    mocks.islandActivity = new Map();
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByText('Waiting')).toBeNull());
+    cleanup();
+    await renderSidebar();
+    expect(screen.queryByText('Idle')).toBeNull();
+    fireEvent.click(header());
+    expect(screen.getByText('Idle')).toBeTruthy();
+  });
+
+  it.each(['list', 'icons'] as const)('keeps the read chat until navigation leaves it in %s mode', async (mode) => {
+    mocks.profiles = [bot({ id: 'reader', name: 'Reader' }), bot({ id: 'other', name: 'Other' })];
+    mocks.unread = { reader: 1 };
+    mocks.params = { botId: 'reader' };
+    writeTeammatesViewMode('fixture-owner', mode);
+    const view = await renderSidebar();
+    fireEvent.click(header());
+    const reader = () => mode === 'icons'
+      ? screen.queryByRole('button', { name: /^Reader(?: ·|$)/ })
+      : screen.queryByText('Reader');
+    expect(reader()).not.toBeNull();
+    mocks.unread = {};
+    view.rerender(<TeammatesSection />);
+    expect(reader()).not.toBeNull();
+    fireEvent.click(header());
+    fireEvent.click(header());
+    await waitFor(() => expect(reader()).toBeNull());
+    mocks.unread = { reader: 1 };
+    view.rerender(<TeammatesSection />);
+    expect(reader()).not.toBeNull();
+    mocks.unread = {};
+    view.rerender(<TeammatesSection />);
+    expect(reader()).not.toBeNull();
+    mocks.params = { botId: 'other' };
+    view.rerender(<TeammatesSection />);
+    expect(reader()).toBeNull();
+    mocks.params = { botId: 'reader' };
+    mocks.islandActivity = new Map([['reader-chat', { sessionId: 'reader-chat', phase: 'needs-interaction' }]]);
+    view.rerender(<TeammatesSection />);
+    mocks.params = { botId: 'other' };
+    view.rerender(<TeammatesSection />);
+    expect(reader()).not.toBeNull();
+  });
+
+  it.each([false, true])('folds avatar overflow into +N and opens the full list (collapsed avatars: %s)', async collapsedAvatars => {
     const original = globalThis.ResizeObserver;
-    // 5 slots: 4 avatars + the +N chip (40px target, 4px gap).
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
       observe() { this.callback([{ contentRect: { width: 216 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
@@ -550,27 +644,62 @@ describe('TeammatesSection header', () => {
       mocks.profiles = Array.from({ length: 6 }, (_, index) => bot({ id: `bot-${index}`, name: `Mate ${index}` }));
       mocks.unread = { 'bot-5': 1 };
       mocks.params = { botId: 'bot-4' };
+      if (collapsedAvatars) {
+        writeCollapsedTeammateAvatars('fixture-owner', true);
+        writeTeammatesSectionCollapsed('fixture-owner', true);
+      } else {
+        writeTeammatesViewMode('fixture-owner', 'icons');
+      }
       await renderSidebar();
-      fireEvent.click(header());
       const avatars = screen.getAllByRole('button', { name: /^Mate \d$/ });
       expect(avatars).toHaveLength(4);
-      // The open chat keeps a slot even when it sorts past the cut.
       expect(screen.getByRole('button', { name: 'Mate 4' }).getAttribute('aria-current')).toBe('page');
       const more = screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' });
       fireEvent.click(more);
       expect(header().getAttribute('aria-expanded')).toBe('true');
+      expect(readTeammatesViewMode('fixture-owner')).toBe('list');
+      expect(screen.getByText('Mate 5')).toBeTruthy();
     } finally {
       globalThis.ResizeObserver = original;
     }
   });
 
-  it('marks the open chat in the collapsed avatar row', async () => {
+  it('measures icon rows after empty states and list-mode remounts', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width: 216 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      mocks.profiles = Array.from({ length: 6 }, (_, index) => bot({ id: `bot-${index}`, name: `Mate ${index}` }));
+      writeTeammatesViewMode('fixture-owner', 'icons');
+      writeTeammatesSectionCollapsed('fixture-owner', true);
+      const view = await renderSidebar();
+      expect(screen.queryByRole('button', { name: 'Mate 0' })).toBeNull();
+      fireEvent.click(header());
+      expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).not.toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' }));
+      fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+      expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).not.toBeNull();
+      mocks.profiles = [];
+      view.rerender(<TeammatesSection />);
+      mocks.profiles = Array.from({ length: 6 }, (_, index) => bot({ id: `bot-${index}`, name: `Mate ${index}` }));
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).not.toBeNull();
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('marks the open chat in icon mode', async () => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' }), bot({ id: 'bot-2', name: 'Writer' })];
     mocks.unread = { 'bot-1': 2 };
     mocks.params = { botId: 'bot-1' };
+    writeTeammatesViewMode('fixture-owner', 'icons');
     await renderSidebar();
-    fireEvent.click(header());
-    // Routing alone does not acknowledge a reply; the existing read receipt owns clearing.
     expect(screen.getByRole('button', { name: 'PR steward · bots.avatarStatus.unread' }).getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('button', { name: 'Writer' }).hasAttribute('aria-current')).toBe(false);
   });
@@ -581,7 +710,6 @@ describe('TeammatesSection header', () => {
     mocks.islandActivity = new Map([['bot-1-chat', { sessionId: 'bot-1-chat', phase: 'completed' }]]);
     const view = await renderSidebar();
     expect(view.container.querySelector('[data-teammate-status="done"]')).not.toBeNull();
-    // Idle is represented by no activity entry, not an AgentIslandSessionPhase.
     mocks.islandActivity = new Map();
     view.rerender(<TeammatesSection />);
     expect(view.container.querySelector('[data-teammate-status="done"]')).not.toBeNull();
@@ -602,7 +730,7 @@ describe('TeammatesSection header', () => {
     expect(view.container.querySelector('[data-teammate-status="error"]')).toBeNull();
   });
 
-  it('keeps pending attention ahead of errors in the collapsed overflow', async () => {
+  it('keeps pending attention ahead of errors in the icon overflow', async () => {
     const original = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
@@ -613,8 +741,8 @@ describe('TeammatesSection header', () => {
     try {
       mocks.profiles = [bot({ id: 'waiting', name: 'Waiting' }), bot({ id: 'failed', name: 'Failed', needsAttention: true })];
       mocks.islandActivity = new Map([['waiting-chat', { sessionId: 'waiting-chat', phase: 'needs-interaction' }]]);
+      writeTeammatesViewMode('fixture-owner', 'icons');
       await renderSidebar();
-      fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
       const overflow = screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' });
       expect(overflow.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
       expect(overflow.querySelector('[data-teammate-status="error"]')).toBeNull();
@@ -645,7 +773,6 @@ describe('TeammatesSection 「正在输入…」', () => {
     const view = await renderSidebar();
 
     expect(view.container.textContent).toContain('ccAgent.agentStatus.processing');
-    // 进行中时不再同时挂上一句说过什么 —— 这一行只回答「TA 现在怎么样」。
     expect(view.container.textContent).not.toContain('Two checks are still red');
   });
 
@@ -658,7 +785,6 @@ describe('TeammatesSection 「正在输入…」', () => {
         lastMessageAt: Date.now(),
       }),
     ];
-    // completed 不是 running:同一份镜像里的终态不该继续显示「正在输入…」。
     mocks.islandActivity = new Map([
       ['bot-1-chat', { sessionId: 'bot-1-chat', phase: 'completed' }],
     ]);
@@ -725,8 +851,6 @@ describe('TeammatesSection rows', () => {
     ];
 
     await renderSidebar();
-    // Search moved to the sidebar-wide search (teammateSearchResults.test); the section
-    // keeps hidden teammates out of the list and offers no search box of its own.
     expect(screen.queryByText('Hidden release steward')).toBeNull();
     expect(screen.queryByLabelText('bots.list.search')).toBeNull();
   });
@@ -763,6 +887,96 @@ describe('TeammatesSection rows', () => {
     expect(screen.getByText('bots.list.startChat')).toBeTruthy();
   });
 
+  const remoteRow = (extra: Record<string, unknown> = {}) => ({
+    id: 'remote-bot', deviceId: 'studio', deviceName: 'Studio', name: 'Remote steward',
+    avatar: '🤖', avatarColor: 'violet', description: '', preview: 'Remote reply',
+    activityAt: 1, sessionId: 'remote-session', online: true, ...extra,
+  });
+
+  it('uses the start-chat prompt when a remote preview is only whitespace', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '   ' })];
+
+    await renderSidebar();
+
+    const row = screen.getByText('Remote steward').closest('button')!;
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('uses the start-chat prompt when a remote description is only whitespace', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '', description: ' \n\t ' })];
+
+    await renderSidebar();
+
+    const row = screen.getByText('Remote steward').closest('button')!;
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('uses the start-chat prompt when the selected remote Cindy row has no preview field', async () => {
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
+    const remoteCindy: Record<string, unknown> = {
+      id: 'cindy-default', deviceId: 'cloud', deviceName: 'Cloud', name: 'Cindy',
+      avatar: '🤖', avatarColor: 'violet', description: '',
+      activityAt: 1, sessionId: 'cloud-chat', online: true,
+    };
+    mocks.remoteBots = [remoteCindy as unknown as import('../remoteBotRoster').RemoteBot];
+    mocks.params = { deviceId: 'cloud', botId: 'cindy-default' };
+
+    await renderSidebar();
+
+    const row = screen.getByTestId('cindy-device-row');
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('keeps a real remote preview instead of the fallback', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '  Remote reply  ', description: 'Remote steward' })];
+
+    await renderSidebar();
+
+    expect(screen.getByText('Remote reply')).toBeTruthy();
+    expect(screen.queryByText('bots.list.startChat')).toBeNull();
+  });
+
+  it('logs the preview shape for a blank row without leaking its text', async () => {
+    mocks.profiles = [
+      bot({ id: 'log-bot', name: 'Quiet steward', lastMessagePreview: '   ', description: 'Delivery steward' }),
+    ];
+
+    await renderSidebar();
+
+    const rows = mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateRowPreview')
+      .map(([, , message]) => String(message));
+    expect(rows).toContain(`row preview ${JSON.stringify({
+      botId: 'log-bot', previewLen: 3, previewFirstChar: ' ', source: 'local',
+    })}`);
+    expect(JSON.stringify(rows)).not.toContain('Delivery steward');
+  });
+
+  it('logs each distinct preview shape once when the row and the island alternate', () => {
+    const logged = () => mocks.logToMain.mock.calls.filter(([, scope, message]) =>
+      scope === 'teammateRowPreview' && String(message).includes('dedupe-bot'));
+    for (let round = 0; round < 3; round += 1) {
+      botListSubtitleText({ id: 'dedupe-bot', lastMessagePreview: 'a reply' }, 'Start chat');
+      botListSubtitleText({ id: 'dedupe-bot', lastMessagePreview: null }, 'Start chat');
+    }
+    expect(logged()).toHaveLength(2);
+  });
+
+  it('logs two computers listing the same bot id separately', () => {
+    const logged = () => mocks.logToMain.mock.calls.filter(([, scope, message]) =>
+      scope === 'teammateRowPreview' && String(message).includes('shared-bot'));
+    for (let round = 0; round < 2; round += 1) {
+      botListSubtitleText({ id: 'shared-bot', deviceId: 'desk', preview: 'alpha' }, 'Start chat');
+      botListSubtitleText({ id: 'shared-bot', deviceId: 'laptop', preview: 'bravo' }, 'Start chat');
+    }
+    const messages = logged().map(([, , message]) => String(message));
+    expect(messages).toHaveLength(2);
+    expect(messages).toEqual([
+      expect.stringContaining('"botId":"shared-bot","previewLen":5,"previewFirstChar":"a","source":"remote"'),
+      expect.stringContaining('"botId":"shared-bot","previewLen":5,"previewFirstChar":"b","source":"remote"'),
+    ]);
+  });
+
   it('never marks a row with the hands-on ⚠ badge', async () => {
     mocks.profiles = [
       bot({ id: 'bot-asks', name: 'Asks first' }),
@@ -771,9 +985,6 @@ describe('TeammatesSection rows', () => {
 
     await renderSidebar();
 
-    // 产品裁决 2026-08-18:伙伴列表是聊天列表,不是权限看板。
-    // 2026-08-19:BotTrustedBadge 与 bots.trustedBadge.* 已删除,所以改查 ⚠
-    // 图标本身 —— 按已不存在的 i18n key 断言等于没有守卫。
     expect(document.querySelector('.lucide-triangle-alert')).toBeNull();
   });
 
@@ -786,8 +997,6 @@ describe('TeammatesSection rows', () => {
 
     await renderSidebar();
 
-    // 一行右侧同时挂「未读数 + 待办点 + 状态图标」时三处右对齐元素互相抢注意力。
-    // 异常态另有出口:待办点(收件箱)与 TA 的设置页「健康与历史」。
     await waitFor(() => expect(screen.getByText('Attention')).toBeTruthy());
     for (const status of ['attention', 'recovering', 'paused', 'healthy']) {
       expect(screen.queryByLabelText(`bots.lifecycle.healthStatus.${status}`)).toBeNull();
@@ -809,13 +1018,21 @@ describe('TeammatesSection rows', () => {
 
     await renderSidebar();
 
-    // 进设置的入口收敛到对话顶栏;导入下沉到创建面板与「设置 › 伙伴」。
     expect(screen.queryByRole('button', { name: 'bots.settings' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'bots.portability.import' })).toBeNull();
 
     fireEvent.click(screen.getByText('PR steward'));
     expect(mocks.navigate).toHaveBeenCalledTimes(1);
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1');
+  });
+
+  it('opens a healthy main chat straight from the row', async () => {
+    mocks.profiles = [{ ...bot({ id: 'bot-1', name: 'PR steward' }), sessions: [
+      { id: 'main', kind: 'chat', role: 'canonical', status: 'active', title: '', updatedAt: 1 },
+    ] }];
+    await renderSidebar();
+    fireEvent.click(screen.getByText('PR steward'));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/main', { state: { botDirectEntry: true } });
   });
 
   it('keeps legacy stopped Bots reachable for deletion without presenting archive or restore', async () => {
@@ -865,7 +1082,6 @@ describe('TeammatesSection rows', () => {
 
     expect(screen.getAllByLabelText('bots.avatarStatus.unread')).toHaveLength(2);
     expect(screen.queryByText('99+')).toBeNull();
-    // A read Bot carries no badge at all — zero must never render as "0".
     expect(screen.queryByLabelText('bots.list.unread:{"count":0}')).toBeNull();
     expect(screen.getByText('Nothing new').className).not.toContain('font-medium');
     expect(screen.getByText('Fresh reply').className).not.toContain('font-medium');
@@ -884,7 +1100,6 @@ describe('TeammatesSection rows', () => {
     fireEvent.contextMenu(screen.getByText('PR steward'), { clientX: 120, clientY: 180 });
     const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
 
-    // On macOS the context menu can open before the original button is released.
     fireEvent(pin, new MouseEvent('pointerup', { bubbles: true, cancelable: true, ...pointer }));
     if (pointer.button !== 0 || pointer.ctrlKey) fireEvent.click(pin, pointer);
     expect(mocks.setBotPinned).not.toHaveBeenCalled();
@@ -914,6 +1129,44 @@ describe('TeammatesSection rows', () => {
     expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
   });
 
+  it.each([
+    { item: 'bots.list.pin', write: () => mocks.setBotPinned, message: 'bots.list.pinFailed' },
+    { item: 'bots.list.hide', write: () => mocks.setBotHidden, message: 'bots.list.hideFailed' },
+  ])('reports a failed $item instead of silently doing nothing', async ({ item, write, message }) => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    mocks.params = { botId: 'bot-1' };
+    write().mockRejectedValueOnce(new Error('ipc down'));
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: item }));
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(message));
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { error: new BotModelSelectionRequiredError(), message: 'bots.list.duplicateModelRequired' },
+    { error: new Error('create failed'), message: 'bots.list.duplicateFailed' },
+  ])('shows duplicate progress in the row, then explains $message', async ({ error, message }) => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    let reject!: (reason: unknown) => void;
+    mocks.duplicateBotProfile.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.duplicate' }));
+    expect(await screen.findByRole('status', { name: 'bots.list.duplicating' })).toBeTruthy();
+
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const again = await screen.findByRole('menuitem', { name: 'bots.list.duplicate' });
+    expect(again.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(again);
+    expect(mocks.duplicateBotProfile).toHaveBeenCalledTimes(1);
+
+    await act(async () => { reject(error); });
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(message);
+    expect(screen.queryByRole('status', { name: 'bots.list.duplicating' })).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
   it('re-reads the list when a Bot conversation is marked read', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
@@ -927,8 +1180,102 @@ describe('TeammatesSection rows', () => {
       markBotRead('bot-1', 2_000);
       vi.advanceTimersByTime(2000);
     });
-    // Debounced the same way as the message feed: one refresh per burst.
     expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a pending message refresh when an older list response replaces profiles', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const old = bot({ id: 'bot-1', name: 'PR steward', lastMessagePreview: 'Old reply' });
+    mocks.profiles = [old];
+    const view = render(<><UnreadSync /><TeammatesSection /></>);
+    mocks.refreshBotProfiles.mockImplementation(() => {
+      mocks.profiles = [{ ...old, lastMessagePreview: 'New reply' }];
+    });
+
+    act(() => { for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat' }); });
+    mocks.profiles = [{ ...old }];
+    view.rerender(<><UnreadSync /><TeammatesSection /></>);
+    expect(screen.getByText('Old reply')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(120); });
+    view.rerender(<><UnreadSync /><TeammatesSection /></>);
+    expect(screen.getByText('New reply')).toBeTruthy();
+    expect(screen.queryByText('Old reply')).toBeNull();
+  });
+
+  it('coalesces read and message updates and ignores tool activity', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    mocks.running = new Map([['bot-1-chat', { isRunning: true }]]);
+    render(<UnreadSync />);
+    mocks.refreshBotProfiles.mockClear();
+    act(() => {
+      for (const role of ['tool_use', 'tool_result', 'thinking']) {
+        for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat', message: { role } });
+      }
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).not.toHaveBeenCalled();
+    act(() => {
+      for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat', message: { role: 'assistant' } });
+      markBotRead('bot-1', 2_000);
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces a turn stop with its final message and still accepts late tool rows', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const old = bot({ id: 'bot-1', name: 'PR steward', lastMessagePreview: 'Old reply' });
+    mocks.profiles = [old];
+    mocks.running = new Map([['bot-1-chat', { isRunning: true }]]);
+    const view = render(<><UnreadSync /><TeammatesSection /></>);
+    mocks.refreshBotProfiles.mockImplementation(() => {
+      mocks.profiles = [{ ...old, lastMessagePreview: 'Sealed reply' }];
+    });
+    mocks.refreshBotProfiles.mockClear();
+    mocks.running = new Map();
+    view.rerender(<><UnreadSync /><TeammatesSection /></>);
+    act(() => {
+      for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat', message: { role: 'assistant' } });
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+    view.rerender(<><UnreadSync /><TeammatesSection /></>);
+    expect(screen.getByText('Sealed reply')).toBeTruthy();
+
+    mocks.refreshBotProfiles.mockClear();
+    act(() => {
+      for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat', message: { role: 'tool_result' } });
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses current session membership and drops pending refreshes after an owner change or unmount', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    const view = render(<UnreadSync />);
+    mocks.profiles = [bot({ id: 'bot-2', name: "New buddy" })];
+    view.rerender(<UnreadSync />);
+    mocks.refreshBotProfiles.mockClear();
+    act(() => {
+      for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat' });
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).not.toHaveBeenCalled();
+    act(() => {
+      for (const listener of messageListeners) listener({ sessionId: 'bot-2-chat' });
+      setDataOwnerGeneration('next-owner', 2);
+      vi.advanceTimersByTime(120);
+    });
+    expect(mocks.refreshBotProfiles).not.toHaveBeenCalled();
+    view.rerender(<UnreadSync />);
+    mocks.refreshBotProfiles.mockClear();
+    act(() => { for (const listener of messageListeners) listener({ sessionId: 'bot-2-chat' }); });
+    view.unmount();
+    act(() => { vi.advanceTimersByTime(120); });
+    expect(mocks.refreshBotProfiles).not.toHaveBeenCalled();
+    expect(messageListeners).toHaveLength(0);
   });
 
   it('refreshes the list when a message lands in a Bot task, and ignores other tasks', async () => {
@@ -950,7 +1297,6 @@ describe('TeammatesSection rows', () => {
       for (const listener of messageListeners) listener({ sessionId: 'bot-1-chat' });
       vi.advanceTimersByTime(2000);
     });
-    // Debounced: a burst of rows from one turn triggers a single refresh.
     expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
   });
 });
@@ -986,5 +1332,354 @@ describe('cloud companions in the roster', () => {
     expect(screen.queryByText('Local preview')).toBeNull();
     expect(screen.queryByTestId('cindy-device-row')).toBeNull();
     expect(screen.getByText('Laptop preview')).toBeTruthy();
+  });
+});
+
+describe('startup roster read failures', () => {
+  it.each(['list', 'icons', 'collapsed'] as const)('keeps failed startup distinct from empty and recovers through the visible retry (%s)', async mode => {
+    mocks.realStore = true;
+    writeTeammatesViewMode('fixture-owner', mode === 'icons' ? 'icons' : 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', mode === 'collapsed');
+    const store = await vi.importActual<typeof import('../botStore')>('../botStore');
+    setDataOwnerGeneration(`startup-failed-${mode}`);
+    const list = vi.fn().mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DbClient not ready'))
+      .mockResolvedValue([bot({ id: 'existing', name: 'Existing buddy' })]);
+    window.electronAPI.localDb!.bots = { list } as never;
+    await store.ensureBotProfilesLoaded();
+    const view = await renderSidebar();
+    expect(screen.queryByRole('button', { name: 'bots.add' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.rosterReload' }));
+    await waitFor(() => expect(store.getBotProfiles().map(row => row.id)).toEqual(['existing']));
+    expect(screen.queryByRole('alert')).toBeNull();
+    if (mode === 'collapsed') fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
+    if (mode === 'icons') expect(screen.getByRole('button', { name: 'Existing buddy' })).toBeTruthy();
+    else expect(view.container.textContent).toContain('Existing buddy');
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a successful empty snapshot before offering empty-roster creation', async () => {
+    mocks.realStore = true;
+    const store = await vi.importActual<typeof import('../botStore')>('../botStore');
+    setDataOwnerGeneration('startup-empty');
+    let finish!: (rows: unknown[]) => void;
+    const list = vi.fn(() => new Promise<unknown[]>(resolve => { finish = resolve; }));
+    window.electronAPI.localDb!.bots = { list } as never;
+    const pending = store.ensureBotProfilesLoaded();
+    await renderSidebar();
+    try {
+      expect(screen.queryByRole('button', { name: 'bots.add' })).toBeNull();
+      expect(screen.getByRole('status').textContent).toContain('ccAgent.common.loading');
+    } finally {
+      await act(async () => { finish([]); await pending; });
+    }
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.add' })).toBeTruthy();
+    expect(list).toHaveBeenCalledOnce();
+  });
+});
+
+it.each(['list', 'icons', 'collapsed'] as const)('shows the pending roster until its current-owner read succeeds (%s)', async mode => {
+  mocks.realStore = true;
+  writeTeammatesViewMode('fixture-owner', mode === 'icons' ? 'icons' : 'list');
+  writeTeammatesSectionCollapsed('fixture-owner', mode === 'collapsed');
+  const store = await vi.importActual<typeof import('../botStore')>('../botStore');
+  setDataOwnerGeneration(`startup-pending-${mode}`);
+  let finish!: (rows: unknown[]) => void;
+  const list = vi.fn(() => new Promise<unknown[]>(resolve => { finish = resolve; }));
+  window.electronAPI.localDb!.bots = { list } as never;
+  const pending = store.ensureBotProfilesLoaded();
+  await renderSidebar();
+  try {
+    expect(screen.getByRole('status').textContent).toContain('ccAgent.common.loading');
+    expect(screen.queryByRole('button', { name: 'bots.add' })).toBeNull();
+  } finally {
+    await act(async () => { finish([bot({ id: 'existing', name: 'Existing buddy' })]); await pending; });
+  }
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(store.getBotProfiles().map(row => row.id)).toEqual(['existing']);
+  expect(list).toHaveBeenCalledOnce();
+});
+
+it('opens local, remote and icon-strip teammates in a new window on primary-mod click, middle click, and context menu', async () => {
+  const openSessionInNewWindow = vi.fn(async () => undefined);
+  const prevApi = window.electronAPI;
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    ...(prevApi as unknown as Record<string, unknown>),
+    platform: 'darwin',
+    maker: {
+      ...((prevApi as { maker?: Record<string, unknown> } | undefined)?.maker ?? {}),
+      openSessionInNewWindow,
+    },
+  };
+  try {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    mocks.remoteBots = [
+      {
+        id: 'cloud-1',
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        name: 'Cloud helper',
+        avatar: '🤖',
+        avatarColor: 'blue',
+        description: '',
+        preview: '',
+        sessionId: null,
+        online: true,
+        connectionKnown: true,
+        activityAt: 2,
+      },
+    ];
+    await renderSidebar();
+
+    const localRow = screen.getByText('PR steward').closest('button')!;
+    const remoteRow = screen.getByText('Cloud helper').closest('button')!;
+
+    fireEvent.click(localRow, { metaKey: true });
+    fireEvent(remoteRow, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    fireEvent.click(localRow, { ctrlKey: true });
+
+    expect(openSessionInNewWindow).toHaveBeenNthCalledWith(1, '/bots/bot-1', undefined, undefined);
+    expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, '/bots/remote/mac-mini/cloud-1', undefined, undefined);
+    expect(openSessionInNewWindow).toHaveBeenCalledTimes(2);
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
+
+    fireEvent.contextMenu(localRow);
+    const menuItem = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    fireEvent.click(menuItem);
+    expect(openSessionInNewWindow).toHaveBeenNthCalledWith(3, '/bots/bot-1', undefined, undefined);
+  } finally {
+    (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+  }
+});
+
+it('hides remote companions locally, merges them into the hidden section, opens and restores them', async () => {
+  localStorage.clear();
+  mocks.profiles = [
+    bot({ id: 'local-visible', name: 'Local Writer' }),
+  ];
+  mocks.remoteBots = [
+    {
+      id: 'remote-1',
+      deviceId: 'studio-a',
+      deviceName: 'Mac Studio',
+      name: 'Studio Ops',
+      avatar: '🤖',
+      avatarColor: 'blue',
+      description: 'Remote helper',
+      preview: 'Ready on Studio',
+      sessionId: 'remote-s1',
+      online: true,
+      connectionKnown: true,
+      activityAt: 20,
+    },
+  ];
+  mocks.params = { deviceId: 'studio-a', botId: 'remote-1' };
+
+  const view = await renderSidebar();
+  const remoteRow = screen.getByText('Studio Ops').closest('button')!;
+
+  remoteRow.focus();
+  fireEvent.keyDown(remoteRow, { key: 'F10', shiftKey: true });
+  const openItem = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+  expect(screen.getByRole('menuitem', { name: 'bots.list.hide' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'bots.list.duplicate' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'bots.lifecycle.delete' })).toBeNull();
+  fireEvent.keyDown(openItem, { key: 'Escape' });
+  await waitFor(() => expect(document.activeElement).toBe(remoteRow));
+
+  fireEvent.contextMenu(remoteRow);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.hide' }));
+
+  expect(mocks.setBotHidden).not.toHaveBeenCalled();
+  expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual(['studio-a:remote-1']);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/local-visible');
+  expect(screen.queryByText('Ready on Studio')).toBeNull();
+
+  expect(screen.getByRole('button', { name: 'bots.list.showHidden' })).toBeTruthy();
+  const hiddenToggle = screen.getByRole('button', { name: 'bots.list.hidden:{"count":1}' });
+  expect(hiddenToggle.getAttribute('aria-expanded')).toBe('false');
+
+  fireEvent.click(hiddenToggle);
+  expect(hiddenToggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('Studio Ops')).toBeTruthy();
+  expect(screen.getByText('Mac Studio')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'bots.lifecycle.deleteTitle' })).toBeNull();
+
+  mocks.navigate.mockClear();
+  fireEvent.click(screen.getByText('Studio Ops').closest('button')!);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/studio-a/remote-1');
+
+  mocks.profiles = [
+    bot({ id: 'local-visible', name: 'Local Writer' }),
+    bot({ id: 'local-hidden', name: 'Hidden Local', hiddenAt: 5 }),
+  ];
+  view.rerender(<TeammatesSection />);
+  expect(screen.getByRole('button', { name: 'bots.list.hidden:{"count":2}' })).toBeTruthy();
+  expect(screen.getByText('Hidden Local')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'bots.lifecycle.deleteTitle' })).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"Studio Ops"}' }));
+  expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual([]);
+  expect(screen.getByText('Ready on Studio')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'bots.list.hidden:{"count":1}' })).toBeTruthy();
+});
+
+it('respects hidden remote bots in icon mode, isolates accounts, and converges migrated entries', async () => {
+  localStorage.clear();
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  mocks.profiles = [bot({ id: 'local-1', name: 'Local One' })];
+  const hiddenRemote = {
+    id: 'remote-hide',
+    deviceId: 'studio-a',
+    deviceName: 'Mac Studio',
+    name: 'Studio Hide',
+    avatar: '🤖',
+    avatarColor: 'violet',
+    description: '',
+    preview: '',
+    sessionId: null,
+    online: true,
+    connectionKnown: true,
+    activityAt: 10,
+  };
+  mocks.remoteBots = [
+    {
+      id: 'remote-keep',
+      deviceId: 'studio-a',
+      deviceName: 'Mac Studio',
+      name: 'Studio Keep',
+      avatar: '🤖',
+      avatarColor: 'blue',
+      description: '',
+      preview: '',
+      sessionId: null,
+      online: true,
+      connectionKnown: true,
+      activityAt: 20,
+    },
+    hiddenRemote,
+  ];
+
+  const firstMount = await renderSidebar();
+  const hideAvatar = screen.getByRole('button', { name: 'Studio Hide' });
+  fireEvent.contextMenu(hideAvatar);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.hide' }));
+
+  expect(screen.queryByRole('button', { name: 'Studio Hide' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.list.showHidden' }));
+  expect(screen.getByText('Studio Hide')).toBeTruthy();
+
+  firstMount.unmount();
+  const secondMount = await renderSidebar();
+  expect(screen.queryByRole('button', { name: 'Studio Hide' })).toBeNull();
+
+  mocks.dataOwnerId = 'other-owner';
+  setDataOwnerGeneration('other-owner', 2);
+  secondMount.rerender(<TeammatesSection />);
+  expect(screen.getByText('Studio Hide')).toBeTruthy();
+  expect(readHiddenRemoteBotKeys('other-owner')).toEqual([]);
+  expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual(['studio-a:remote-hide']);
+
+  mocks.dataOwnerId = 'fixture-owner';
+  setDataOwnerGeneration('fixture-owner', 3);
+  mocks.remoteBots = [mocks.remoteBots[0]];
+  secondMount.rerender(<TeammatesSection />);
+  expect(screen.queryByRole('button', { name: 'bots.list.showHidden' })).toBeNull();
+  expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual(['studio-a:remote-hide']);
+
+  mocks.remoteBots = [mocks.remoteBots[0], hiddenRemote];
+  secondMount.rerender(<TeammatesSection />);
+  expect(screen.queryByRole('button', { name: 'Studio Hide' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'bots.list.showHidden' })).toBeTruthy();
+
+  mocks.remoteBots = [mocks.remoteBots[0]];
+  mocks.profiles = [bot({ id: 'local-1', name: 'Local One' }), bot({ id: 'remote-hide', name: 'Studio Hide' })];
+  mocks.cloud = {
+    enabled: true,
+    selfDeviceId: 'self-mac',
+    humanActorId: 'human',
+    demotedBotIds: [],
+    actors: [{ id: 'actor-1', externalId: 'remote-hide', name: 'Studio Hide', avatar: null, homeDeviceId: 'self-mac' }],
+  };
+  secondMount.rerender(<TeammatesSection />);
+  await waitFor(() => expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual([]));
+  expect(screen.getByRole('button', { name: 'Studio Hide' })).toBeTruthy();
+});
+
+it('opens canonical chat directly from avatar strip and prefetches on primary pointerDown only', async () => {
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  mocks.profiles = [
+    {
+      ...bot({ id: 'active-bot', name: 'Active Mate' }),
+      sessions: [{ id: 'active-bot-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+    {
+      ...bot({ id: 'other-bot', name: 'Other Mate' }),
+      sessions: [{ id: 'other-bot-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+  ];
+  mocks.params = { botId: 'active-bot' };
+
+  await renderSidebar();
+
+  const activeButton = screen.getByRole('button', { name: 'Active Mate' });
+  const otherButton = screen.getByRole('button', { name: 'Other Mate' });
+
+  fireEvent.pointerDown(activeButton, { button: 0 });
+  fireEvent.pointerDown(otherButton, { button: 2 });
+  fireEvent.pointerDown(otherButton, { button: 0, metaKey: true });
+  fireEvent.pointerDown(otherButton, { button: 0, shiftKey: true });
+  expect(mocks.ensureInitialMessages).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(otherButton, { button: 0 });
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledTimes(1);
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledWith('other-bot-chat');
+
+  fireEvent.click(otherButton);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/other-bot/session/other-bot-chat', {
+    state: { botDirectEntry: true },
+  });
+});
+
+it('opens local Cindy directly to canonical chat from the merged device row', async () => {
+  mocks.devices = [
+    { deviceId: 'self-mac', name: 'This Mac', isSelf: true },
+    { deviceId: 'studio-a', name: 'Mac Studio', isSelf: false },
+  ];
+  mocks.profiles = [
+    {
+      ...bot({ id: 'cindy-default', name: 'Cindy' }),
+      templateId: 'cindy',
+      sessions: [{ id: 'cindy-default-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+  ];
+  mocks.remoteBots = [
+    {
+      id: 'cindy-default',
+      deviceId: 'studio-a',
+      deviceName: 'Mac Studio',
+      name: 'Cindy',
+      avatar: '🧭',
+      avatarColor: 'violet',
+      description: '',
+      preview: '',
+      sessionId: 'remote-cindy-chat',
+      online: true,
+      connectionKnown: true,
+      activityAt: 10,
+    },
+  ];
+  mocks.params = {};
+
+  await renderSidebar();
+
+  const cindyButton = screen.getByRole('button', { name: 'Cindy · bots.devicePicker.local' });
+  fireEvent.pointerDown(cindyButton, { button: 0 });
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledWith('cindy-default-chat');
+
+  fireEvent.click(cindyButton);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/cindy-default/session/cindy-default-chat', {
+    state: { botDirectEntry: true },
   });
 });

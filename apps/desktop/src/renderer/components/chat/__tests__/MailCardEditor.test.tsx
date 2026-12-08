@@ -1,15 +1,25 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MailCardEditor } from '../GhostToolCard';
+import { GhostCardPreview, MailCardEditor } from '../GhostToolCard';
+import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
 import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const labels = vi.hoisted(() => ({ t: (key: string) => key }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => '' }));
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
+  useInstalledGhosts: () => [{
+    instanceKey: 'xd-sites',
+    manifest: { id: 'xd-sites', name: 'XD Sites', card: { externalLinks: true } },
+    enabled: true,
+    iconDataUrl: null,
+  }],
+}));
 vi.mock('@/features/right-sidebar/lib/mailPreview', () => ({ openMailCard: vi.fn() }));
 const prStatuses = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => ({ eligible: true, checkEligibility: () => true }),
@@ -18,8 +28,6 @@ vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }))
 vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// User regression (unit): syncing between pointerdown/click lost Send, and
-// sending changed the editor key. Existing tests never rerendered these states.
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   let finish!: (result: { ok: boolean }) => void;
@@ -48,15 +56,12 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
   view.rerender(<MailCardEditor {...props} html={renderMailCard(mail)} />);
-  // A save echo must retain both visual feedback and the delivery lock.
   expect(send.style.opacity).toBe('0.5');
   expect(send.style.pointerEvents).toBe('none');
   fireEvent.click(send);
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
   await act(async () => finish({ ok: true }));
-  // Another view can cancel preparation by editing. The acked view must
-  // remain editable even if the provider only publishes syncing/draft again.
   const changed = { ...mail, fields: mail.fields.map(f => f.name === 'subject' ? { ...f, value: 'Other view edit' } : f) };
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...changed, state: 'syncing' })} />);
   expect((screen.getByLabelText('subject') as HTMLInputElement).disabled).toBe(false);
@@ -82,7 +87,6 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   }
 });
 
-// Regression: an old useId must not block chat after the failed editor is gone.
 it('releases a failed view on unmount and allows the remounted editor to sync', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
@@ -105,8 +109,28 @@ it('releases a failed view on unmount and allows the remounted editor to sync', 
   expect(pendingGhostCardFormDelivery(props.sessionId)).toBeUndefined();
 });
 
-// Regression boundary (unit): two views of one draft. Form-only tests do not
-// cover the send bridge: sending from the stale view must use the delivered edit.
+it('still delivers Send with full form values after a transient edit sync failure in the same view', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '40000000-0000-0000-0000-000000000000',
+    from: 'sender', fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '', multiline: name === 'body' })),
+    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From' };
+  render(<MailCardEditor callId="retry-send" sessionId="retry-send-session" height={80} html={renderMailCard(mail)} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  fireEvent.change(screen.getByLabelText('body'), { target: { value: 'Unsynced edit' } });
+  await act(async () => {});
+  expect(await pendingGhostCardFormDelivery('retry-send-session')).toBe(false);
+  fireEvent.click(frame.contentDocument!.querySelector('[data-ghost-submit]')!);
+  await act(async () => {});
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(dispatch.mock.calls[1][1]).toBe(`mail:send:${mail.key}`);
+  expect(dispatch.mock.calls[1][3].body).toBe('Unsynced edit');
+  expect(pendingGhostCardFormDelivery('retry-send-session')).toBeUndefined();
+});
+
 it('sends the latest delivered text when the other view has not repainted yet', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '10000000-0000-0000-0000-000000000000',
@@ -141,10 +165,6 @@ it('sends the latest delivered text when the other view has not repainted yet', 
   expect(dispatch.mock.calls[1][3].body).toBe('Edited in sidebar');
 });
 
-// #9118 (unit): exercise the shared production GhostCardCanvas through its
-// existing editor entry. Prior tests only loaded complete iframe documents.
-// A Document with no root during srcdoc replacement must not crash the task;
-// the subsequent load must still bind actions exactly once.
 it('waits for the iframe root and body and binds actions after each document loads', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValue({ ok: true });
@@ -177,9 +197,6 @@ it('waits for the iframe root and body and binds actions after each document loa
   }
 });
 
-// Review of PR 9147: a card replaced in place by content without any PR marker must withdraw its own
-// auto-archive eligibility, or the task-level "pending" and "seen" state outlives the card's declaration.
-// Production entry: the card canvas, rerendered with the new card HTML (card-update).
 it('withdraws auto-archive when the card is replaced by content without PR markers', () => {
   prStatuses.set('octo/repo#9', { ok: true, owner: 'octo', repo: 'repo', prNumber: 9, status: 'merged', title: 'T', htmlUrl: '', branch: 'b', unresolvedCount: 0, checks: { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 } });
   const disable = enableGhostCardTaskAutoArchive('review-session');
@@ -198,4 +215,141 @@ it('withdraws auto-archive when the card is replaced by content without PR marke
   expect(isGhostCardTaskAutoArchivePending('review-session')).toBe(false);
   disable();
   prStatuses.clear();
+});
+
+it('reveals the copy-link button and copies its link without dispatching a card action', async () => {
+  const writeText = vi.fn(() => Promise.resolve());
+  const dispatch = vi.fn();
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  render(<MailCardEditor callId="copy-card" sessionId="copy-session" height={80}
+    html={'<div><button data-ghost-copy-link="https://github.com/octo/repo/pull/9" type="button" style="display:none"></button></div>'} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const button = frame.contentDocument!.querySelector<HTMLElement>('button[data-ghost-copy-link]')!;
+  expect(button.style.display).toBe('inline-flex');
+  expect(button.getAttribute('aria-label')).toBe('sharing.copyLink');
+  fireEvent.click(button);
+  await act(async () => {});
+  expect(writeText).toHaveBeenCalledExactlyOnceWith('https://github.com/octo/repo/pull/9');
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s) and refreshes labels', async (ended) => {
+  const props = { callId: 'copy-status', sessionId: 'copy-status-session', height: 80,
+    html: '<button data-ghost-pr-open-only="octo/repo#9" data-ghost-copy-link="https://github.com/octo/repo/pull/9" style="display:none"></button>' };
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  const originalT = labels.t;
+  prStatuses.set('octo/repo#9', { ok: true, status: ended });
+  const view = render(<MailCardEditor {...props} />);
+  try {
+    const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+    frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+    fireEvent.load(frame);
+    const button = frame.contentDocument!.querySelector('button')!;
+    expect(button.style.display).toBe('none');
+    prStatuses.set('octo/repo#9', { ok: true, status: 'open' });
+    labels.t = (key: string) => key === 'sharing.copyLink' ? '复制链接' : key;
+    view.rerender(<MailCardEditor {...props} />);
+    expect(button.style.display).toBe('inline-flex');
+    expect(button.getAttribute('aria-label')).toBe('复制链接');
+    expect(button.title).toBe('复制链接');
+    fireEvent.click(button);
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('https://github.com/octo/repo/pull/9');
+    prStatuses.set('octo/repo#9', { ok: true, status: ended });
+    labels.t = originalT;
+    view.rerender(<MailCardEditor {...props} />);
+    expect(button.style.display).toBe('none');
+  } finally {
+    labels.t = originalT;
+    prStatuses.clear();
+  }
+});
+
+it('reconciles non-mail card updates in place without reloading srcdoc and clears click locks', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  const closed = '<div><button data-ghost-action="prui:settings" aria-label="PR 设置"><span data-ghost-icon="settings">g</span></button></div>';
+  const opened = '<div><button data-ghost-action="prui:settings" aria-label="收起 PR 设置"><span data-ghost-icon="settings">g</span></button><div data-ghost-pr-settings="PR 设置"><button data-ghost-action="prset:scope:repo">本仓库</button></div></div>';
+  const props = { callId: 'pr-fast-card', sessionId: 'pr-fast-session', height: 120 };
+  const view = render(<MailCardEditor {...props} html={closed} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const initialSrcDoc = frame.srcdoc;
+  const gear = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prui:settings"]')!;
+  const iconSlot = gear.querySelector('[data-ghost-icon="settings"]')!;
+  fireEvent.click(gear);
+  expect(gear.getAttribute('aria-disabled')).toBe('true');
+  expect(gear.style.opacity).toBe('0.5');
+
+  view.rerender(<MailCardEditor {...props} html={opened} />);
+  expect(frame.srcdoc).toBe(initialSrcDoc);
+  expect(frame.contentDocument!.querySelector('button[data-ghost-action="prui:settings"]')).toBe(gear);
+  expect(gear.querySelector('[data-ghost-icon="settings"]')).toBe(iconSlot);
+  expect(gear.getAttribute('aria-disabled')).toBeNull();
+  expect(gear.style.opacity).toBe('');
+  expect(gear.getAttribute('aria-label')).toBe('收起 PR 设置');
+  const repoTab = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prset:scope:repo"]')!;
+  expect(repoTab).not.toBeNull();
+  fireEvent.click(repoTab);
+  await act(async () => {});
+  expect(dispatch).toHaveBeenLastCalledWith('pr-fast-card', 'prset:scope:repo');
+});
+
+it('opens the appended card image at its current position in the task gallery', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const callId = 'photo-card';
+  const images = ['a', 'b'].map((char, index) => ({
+    src: `cindy-media://blobs/${char.repeat(64)}.png`,
+    galleryId: `ghost-card:${callId}:${index}`,
+  }));
+  const card = (count: number) => (
+    <ImageGalleryContext.Provider value={images.slice(0, count)}>
+      <MailCardEditor callId={callId} sessionId="photo-session" height={120} html={images.slice(0, count).map(({ src }) => `<img src="${src}">`).join('')} />
+    </ImageGalleryContext.Provider>
+  );
+  const view = render(card(1));
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  const complete = vi.spyOn(Object.getPrototypeOf(doc.createElement('img')), 'complete', 'get').mockReturnValue(true);
+  try {
+    fireEvent.load(frame);
+    const first = doc.querySelector('img');
+    view.rerender(card(2));
+    const [retained, appended] = doc.querySelectorAll('img');
+    expect(retained).toBe(first);
+    fireEvent.click(appended);
+    expect(screen.getByText('2 / 2')).toBeTruthy();
+  } finally {
+    complete.mockRestore();
+  }
+});
+
+it('opens plugin card external web links directly without confirmation dialog', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const openExternal = vi.fn().mockResolvedValue({ success: true });
+  vi.stubGlobal('electronAPI', { openExternal });
+  const url = 'https://powder-holiday.workers.xd-sites.com';
+  render(
+    <GhostCardPreview
+      callId="site-link-card"
+      ghostId="xd-sites"
+      sessionId="site-session"
+      html={`<button data-ghost-link="${url}">打开</button>`}
+    />,
+  );
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const button = frame.contentDocument!.querySelector<HTMLElement>('[data-ghost-link]')!;
+  fireEvent.click(button);
+  await act(async () => {});
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
 });

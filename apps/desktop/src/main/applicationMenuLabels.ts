@@ -1,21 +1,3 @@
-/**
- * macOS 原生应用菜单的四语标签。
- *
- * 单独成模块是为了**能被术语门禁扫到**。它和 i18next 的 locale JSON 一样是用户可见
- * 文案,但不走 i18next,check-i18n-glossary.mjs 只读 locale JSON 扫不到它——引入术语表
- * 时这里就漏掉了「议题」(Issue 的禁用译法)和三处 ASCII 省略号,而这是 macOS 上一直
- * 挂在屏幕顶端的菜单栏。
- *
- * 覆盖它的是 __tests__/applicationMenuLabels.test.ts,与 mobile 影子 catalog 同一套路子:
- * vitest 直接 import 运行时对象,复用 scripts/shared/glossary-rules.mjs 的判定。
- * 之所以要抽出来,是因为原先它嵌在 bootstrap-electron.ts 里,测试一 import 就会拉起
- * 整个 Electron 主进程模块。
- *
- * `installCli*` 一组里的 `{{cmd}}` 是**命令名占位符**,由调用侧按本构建 edition 品牌
- * 替换(global/cn → `cindy`,dev → `cindydev`,见 installCliCommand.ts 的
- * CLI_COMMAND_NAME);`{{path}}` 替换为 symlink 安装路径。文案里的 “Cindy” 指产品/应用
- * 本身,不随命令名变化,故保留。
- */
 import type { SupportedLocale } from '../shared/locale.js';
 
 export type ApplicationMenuLocale = SupportedLocale;
@@ -166,6 +148,39 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
       'Cindy is running from a temporary location (not the Applications folder). A command installed now would point at that temporary path and break as soon as the app quits or the volume is ejected. Move Cindy to the Applications folder, then install the command.',
     installCliMoveToApplications: 'Move to Applications',
   },
+  "id": {
+    "about": "Tentang {{appName}}",
+    "hide": "Sembunyikan {{appName}}",
+    "quit": "Keluar dari {{appName}}",
+    "settings": "Pengaturan…",
+    "checkForUpdates": "Periksa pembaruan…",
+    "fileMenu": "Berkas",
+    "newMaker": "Sesi baru",
+    "viewMenu": "Tampilan",
+    "toggleSidebar": "Alihkan sidebar",
+    "windowMenu": "Jendela",
+    "helpMenu": "Bantuan",
+    "performanceTrace": "Jejak performa…",
+    "help": "Bantuan",
+    "releaseNotes": "Yang baru",
+    "issues": "Issue",
+    "installCli": "Pasang perintah '{{cmd}}' di PATH",
+    "installCliConfirmTitle": "Pasang perintah '{{cmd}}' di PATH-mu?",
+    "installCliConfirmDetail": "Tautan simbolik ke Cindy akan dibuat di {{path}}; jika sudah ada berkas di sana, berkas itu akan diganti. Setelah itu kamu bisa menjalankan `{{cmd}} .` di terminal untuk membuka direktori saat ini sebagai direktori kerja di Cindy. Kamu akan diminta kata sandi administrator untuk menulis ke lokasi tersebut.",
+    "installCliConfirmOk": "Pasang",
+    "installCliCancel": "Batal",
+    "installCliSuccessTitle": "Perintah '{{cmd}}' terpasang",
+    "installCliSuccessDetail": "Terpasang di {{path}}. Buka jendela terminal baru lalu jalankan `{{cmd}} .`. Jika perintahnya tidak ditemukan, pastikan direktori itu ada di PATH-mu.",
+    "installCliErrorTitle": "Pemasangan gagal",
+    "installCliErrorDetail": "Tidak bisa memasang perintah '{{cmd}}'.",
+    "installCliDevOnlyTitle": "Hanya di versi terpaket",
+    "installCliDevOnlyDetail": "Alat baris perintah tidak bisa dipasang dalam mode pengembangan: executable-nya menunjuk ke runtime Electron, bukan aplikasi Cindy. Gunakan ini dari Cindy yang sudah terpasang.",
+    "installCliUnsupportedTitle": "Tidak didukung di sistem ini",
+    "installCliUnsupportedDetail": "Pemasangan perintah '{{cmd}}' saat ini hanya didukung di macOS.",
+    "installCliNotInApplicationsTitle": "Pindahkan Cindy ke folder Applications dulu",
+    "installCliNotInApplicationsDetail": "Cindy berjalan dari lokasi sementara (bukan folder Applications). Perintah yang dipasang sekarang akan menunjuk ke path sementara itu dan langsung rusak begitu aplikasi ditutup atau volume dilepas. Pindahkan Cindy ke folder Applications, lalu pasang perintahnya.",
+    "installCliMoveToApplications": "Pindahkan ke Applications"
+  },
   ja: {
     about: '{{appName}} について',
     hide: '{{appName}}を隠す',
@@ -289,7 +304,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "performanceTrace": "Suivi des performances…",
     "help": "Aide",
     "releaseNotes": "Nouveautés",
-    "issues": "Issues",
+    "issues": "Signaler un problème",
     "installCli": "Installer la commande '{{cmd}}' dans le PATH",
     "installCliConfirmTitle": "Installer la commande '{{cmd}}' dans votre PATH ?",
     "installCliConfirmDetail": "Un lien symbolique vers Cindy sera créé dans {{path}} ; si un fichier existe déjà à cet emplacement, il sera remplacé. Vous pourrez ensuite exécuter `{{cmd}} .` dans un terminal pour ouvrir le répertoire courant comme répertoire de travail dans Cindy. Votre mot de passe administrateur vous sera demandé pour écrire à cet emplacement.",
@@ -322,7 +337,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "performanceTrace": "Leistungsaufzeichnung…",
     "help": "Hilfe",
     "releaseNotes": "Neuigkeiten",
-    "issues": "Issues",
+    "issues": "Problem melden",
     "installCli": "Befehl „{{cmd}}“ in PATH installieren",
     "installCliConfirmTitle": "Befehl „{{cmd}}“ in deinem PATH installieren?",
     "installCliConfirmDetail": "Unter {{path}} wird ein symbolischer Link zu Cindy angelegt. Eine dort bereits vorhandene Datei wird ersetzt. Anschließend kannst du `{{cmd}} .` im Terminal ausführen, um das aktuelle Verzeichnis als Arbeitsverzeichnis in Cindy zu öffnen. Zum Schreiben an diesem Speicherort wirst du nach deinem Administratorpasswort gefragt.",
@@ -355,7 +370,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "performanceTrace": "Registo de desempenho…",
     "help": "Ajuda",
     "releaseNotes": "Novidades",
-    "issues": "Issues",
+    "issues": "Comunicar um problema",
     "installCli": "Instalar comando '{{cmd}}' no PATH",
     "installCliConfirmTitle": "Instalar o comando '{{cmd}}' no seu PATH?",
     "installCliConfirmDetail": "Será criada uma ligação simbólica para a Cindy em {{path}}. Se já existir um ficheiro nesse local, será substituído. Depois poderá executar `{{cmd}} .` num terminal para abrir o diretório atual como diretório de trabalho na Cindy. Para escrever nesse local, será pedida a palavra-passe de administrador.",
@@ -388,7 +403,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "performanceTrace": "Rastreamento de desempenho…",
     "help": "Ajuda",
     "releaseNotes": "Novidades",
-    "issues": "Issues",
+    "issues": "Relatar um problema",
     "installCli": "Instalar comando '{{cmd}}' no PATH",
     "installCliConfirmTitle": "Instalar o comando '{{cmd}}' no seu PATH?",
     "installCliConfirmDetail": "Será criado um link simbólico para a Cindy em {{path}}. Se já existir um arquivo nesse local, ele será substituído. Depois você poderá executar `{{cmd}} .` em um terminal para abrir o diretório atual como diretório de trabalho na Cindy. Para gravar nesse local, será solicitada a senha de administrador.",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatQuoteForSend } from '@cindy/maker-shared/chat-quotes';
+import { buildTodoReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendComposerNode,
   composerDocumentFromEncodedMessage,
@@ -25,7 +26,6 @@ import {
   sessionLinkComposerNode,
   slashCommandTextNode,
   textComposerDocument,
-  todoReferenceComposerNode,
 } from '@/session/composerDocument';
 
 describe('mobile composer document', () => {
@@ -199,7 +199,6 @@ describe('mobile composer document', () => {
       text: `${wire} 看看`,
       slashCommandRanges: [{ start: 0, end: wire.length }],
     });
-    // Typing over the command drops its mark; whatever the user typed is sent as-is.
     const retyped = replaceComposerTextRange(document, 1, 3, [{ type: 'text', text: 'help' }]);
     expect(serializeComposerDocument(restoreComposerSlashRuntimeAliases(retyped, aliases)).text)
       .toBe('/help 跟进');
@@ -219,7 +218,6 @@ describe('mobile composer document', () => {
     expect(composerDocumentProjectedText(document)).toBe('/pr then /pr');
     expect(serializeComposerDocument(restoreComposerSlashRuntimeAliases(document, aliases)).text).toBe(text);
 
-    // Removing one of two ambiguous `/pr` commands must not guess which plugin is left.
     const removed = replaceComposerTextRange(document, 0, 3, [{ type: 'text', text: '' }]);
     expect(composerDocumentProjectedText(restoreComposerSlashRuntimeAliases(removed, aliases)))
       .toBe(' then /pr');
@@ -332,9 +330,9 @@ describe('mobile composer document', () => {
     expect(serializeComposerDocument(restored)).toEqual(serialized);
   });
 
-  // 近况里点一条待办：与桌面同一 wire（[标题](cindy://bot-todo/…)）与结构化 todo 引用，伙伴才知道是哪一条。
-  it('sends a quoted todo as the same structured reference as Desktop and restores it for editing', () => {
-    const node = todoReferenceComposerNode({ botId: 'bot-1', todoId: 't 1', title: 'Reply [Lizi]' });
+  it('keeps an older quoted todo as the same structured reference as Desktop and restores it for editing', () => {
+    const href = buildTodoReferenceHref('bot-1', 't 1');
+    const node = { type: 'mention' as const, kind: 'todo' as const, label: 'Reply [Lizi]', raw: `[Reply \\[Lizi\\]](${href})`, href };
     const serialized = serializeComposerDocument({ version: 1, nodes: [node, { type: 'text', text: ' 改到周五' }] });
     expect(serialized.text).toBe(`[Reply \\[Lizi\\]](${node.href}) 改到周五`);
     expect(serialized.agentReferences).toEqual([expect.objectContaining({
@@ -343,7 +341,6 @@ describe('mobile composer document', () => {
     const restored = composerDocumentFromSerializedMessage(serialized.text, { agentReferences: serialized.agentReferences });
     expect(restored.nodes[0]).toMatchObject({ type: 'mention', kind: 'todo', label: 'Reply [Lizi]' });
     expect(serializeComposerDocument(restored)).toEqual(serialized);
-    // A stored draft keeps the chip; a forged link is not accepted as a todo.
     expect(parseStoredComposerDocument({ version: 1, nodes: [node] })?.nodes[0]).toMatchObject({ kind: 'todo' });
     expect(parseStoredComposerDocument({ version: 1, nodes: [{ ...node, href: 'https://example.com' }] })?.nodes).toEqual([]);
   });
@@ -385,6 +382,10 @@ describe('mobile composer document', () => {
       { type: 'text', text: 'x' },
       { type: 'quote', quote: { text: 'q' } },
       { type: 'text', text: 'b' },
+    ]);
+    expect(replaceComposerTextRange(document, 0, 2, [{ type: 'text', text: 'x' }]).nodes).toEqual([
+      { type: 'text', text: 'x' },
+      { type: 'quote', quote: { text: 'q' } },
     ]);
   });
 

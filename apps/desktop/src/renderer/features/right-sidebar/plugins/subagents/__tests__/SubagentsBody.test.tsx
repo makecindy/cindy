@@ -15,15 +15,18 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  COMPOSER_SEND_SHORTCUT_STORAGE_KEY,
+  _resetComposerSendShortcutPreferenceForTests,
+} from '@/hooks/useComposerSendShortcutPreference';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) =>
+      options?.shortcut ? `${key} ${String(options.shortcut)}` : key,
+  }),
 }));
 
-// The stubs record `allowPrivilegedLinks` so the remote boundary can be asserted
-// where it has to arrive. They default it to `true` exactly as the real
-// components do, so "not passed" is indistinguishable from "passed true" —
-// which is the failure being guarded against.
 vi.mock('@/components/chat/MarkdownRenderer', () => ({
   MarkdownRenderer: ({ content, allowPrivilegedLinks = true }: {
     content: string; allowPrivilegedLinks?: boolean;
@@ -56,6 +59,9 @@ vi.mock('@/components/chat/AssistantMessage', () => ({
 
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { toast } from '@/lib/toast';
+
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
   buildErrorDiagnosisPrompt: (_t: unknown, url: string, source: { details: string }) => `${url}\n${source.details}`,
@@ -147,14 +153,8 @@ describe('SubagentsBody', () => {
     loadDetail.mockClear();
     stopAgentTask.mockClear();
     controlPiSubagent.mockClear();
-    // mockClear keeps implementations, so a persistent mockResolvedValue would
-    // leak across tests. Reset and re-establish the default instead, which lets
-    // a test model "every read returns this page" without relying on exactly one
-    // read happening.
     loadTranscript.mockReset();
     loadTranscript.mockResolvedValue({ supported: false, entries: [] });
-    // Same reason as loadTranscript: mockClear keeps implementations, so a test
-    // that models a slow or failing link would leak into the next one.
     deviceInvoke.mockReset();
     deviceInvoke.mockImplementation(defaultDeviceInvoke);
     Object.defineProperty(window, 'electronAPI', {
@@ -209,10 +209,6 @@ describe('SubagentsBody', () => {
   });
 
   it('polls a local run to completion when no change push ever arrives', async () => {
-    // The local view is push-driven, and the push dies with the root Pi
-    // process: `onExit` ends its event queue, so a detached run that finishes
-    // afterwards emits no `agent_task_update` and no change push. The row sat at
-    // `running` until the panel was remounted.
     vi.useFakeTimers();
     try {
       currentDetail = { ...detail('still working'), status: 'running' };
@@ -230,12 +226,10 @@ describe('SubagentsBody', () => {
       const readsAfterMount = list.mock.calls.length;
       expect(readsAfterMount).toBeGreaterThan(0);
 
-      // The run finishes with nobody left to announce it.
       currentDetail = { ...detail('done'), status: 'completed' };
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
       expect(list.mock.calls.length).toBeGreaterThan(readsAfterMount);
 
-      // And once nothing is unfinished the polling stops: no further reads.
       const readsAfterSettle = list.mock.calls.length;
       await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
       expect(list.mock.calls.length).toBe(readsAfterSettle);
@@ -245,10 +239,6 @@ describe('SubagentsBody', () => {
   });
 
   it('refreshes the transcript from the fallback poll, not just the detail', async () => {
-    // Same silence as the test above: the root Pi is gone, so nothing pushes.
-    // The poll refreshed the detail record only, which left the conversation
-    // frozen on the page read before the exit — every later tool call and reply
-    // the runner wrote was unreachable until the panel was remounted.
     vi.useFakeTimers();
     try {
       const running = {
@@ -279,7 +269,6 @@ describe('SubagentsBody', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(screen.getByText('first generation answer')).toBeTruthy();
 
-      // The runner keeps working and finishes, with nobody to announce it.
       currentDetail = { ...running, status: 'completed', returnedResult: 'second generation answer' };
       loadTranscript.mockResolvedValue({
         supported: true,
@@ -302,12 +291,6 @@ describe('SubagentsBody', () => {
   });
 
   it('carries the remote boundary into the Pi conversation and its fallbacks', async () => {
-    // `allowPrivilegedLinks` is false for a device-link task, and the Pi detail
-    // renders through the same session components the main chat uses — which
-    // trust their content by default. Dropping the flag here let a remote
-    // transcript's `file:` target or Cindy deep link open a resource on the
-    // *control* machine, and made an @-chip resolve the remote author's path
-    // against this filesystem.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -344,7 +327,6 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // Both entry points: a transcript bubble, and the durable-result fallback.
     expect(await screen.findByText('remote assignment')).toBeTruthy();
     expect(await screen.findByText('durable result from the other machine')).toBeTruthy();
     for (const node of [
@@ -451,10 +433,6 @@ describe('SubagentsBody', () => {
   });
 
   it('never overlaps remote poll rounds while a device-link read is slow', async () => {
-    // deviceLink.invoke defaults to ~30s and the breaker only trips after that,
-    // so an unfenced 1s interval could stack ~90 in-flight invokes before the
-    // first failure — starving the reliable-transport queue the user's own
-    // stop/steer controls share.
     let releaseList: (() => void) | undefined;
     const listGate = new Promise<void>((resolve) => { releaseList = resolve; });
     let listCalls = 0;
@@ -480,13 +458,11 @@ describe('SubagentsBody', () => {
     );
 
     await waitFor(() => expect(listCalls).toBe(1));
-    // Several poll periods elapse while the first read is still outstanding.
     // real-wait: exercise the production polling interval while the request remains pending.
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     expect(listCalls).toBe(1);
 
     releaseList!();
-    // The chain resumes once the slow round settles.
     await waitFor(() => expect(listCalls).toBeGreaterThan(1), { timeout: 5_000 });
   }, 15_000);
 
@@ -511,7 +487,6 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // A failing round must still arm the next one.
     await waitFor(() => expect(listCalls).toBeGreaterThan(1), { timeout: 5_000 });
 
     view.unmount();
@@ -521,7 +496,7 @@ describe('SubagentsBody', () => {
     expect(listCalls).toBe(afterUnmount);
   }, 15_000);
 
-  it('does not expose Claude or Codex runs through the new remote PI path', async () => {
+  it('shows the remote Codex run in the connected device list', async () => {
     currentDetail = { ...detail('remote codex'), provider: 'codex', title: 'Remote Codex run' };
     render(
       <SubagentsBody
@@ -534,7 +509,7 @@ describe('SubagentsBody', () => {
       />,
     );
     await waitFor(() => expect(deviceInvoke).toHaveBeenCalled());
-    expect(screen.queryByText('Remote Codex run')).toBeNull();
+    expect(await screen.findByText('Remote Codex run')).toBeTruthy();
   });
 
   it('renders the detail with the normal Session message components', async () => {
@@ -639,16 +614,72 @@ describe('SubagentsBody', () => {
     expect(await screen.findByText('immutable completed result')).toBeTruthy();
     expect(screen.queryByLabelText('rightSidebar.subagents.controlActions.steer')).toBeNull();
     expect(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up')).toBeTruthy();
-    // The composer never asks the user to pick a delivery mode; the settled
-    // reply flips the placeholder to the follow-up wording instead.
     expect(
       screen.getByPlaceholderText('rightSidebar.subagents.composerPlaceholders.follow_up'),
     ).toBeTruthy();
     expect(screen.queryByText('rightSidebar.subagents.controlActions.follow_up')).toBeNull();
   });
 
+  it.each([
+    { platform: 'win32', modifierLabel: 'Ctrl+Enter' },
+    { platform: 'darwin', modifierLabel: '⌘+Enter' },
+  ] as const)(
+    'updates the subagent composer send hint from Enter to $modifierLabel when switching to multiline in smart mode ($platform)',
+    async ({ platform, modifierLabel }) => {
+      localStorage.clear();
+      _resetComposerSendShortcutPreferenceForTests();
+      localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: {
+          ...window.electronAPI,
+          platform,
+        },
+      });
+      currentDetail = {
+        ...detail('still wrapping up'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true },
+        children: [{
+          id: 'child-1', role: 'worker', title: 'Active worker', status: 'running',
+        }],
+      };
+      try {
+        render(
+          <SubagentsBody
+            state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }}
+            ctx={{
+              tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace',
+              remoteHostId: null, deviceLinkDeviceId: null, patchState: vi.fn(),
+              onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+            }}
+          />,
+        );
+        const input = (await screen.findByLabelText(
+          'rightSidebar.subagents.sendDirection',
+        )) as HTMLTextAreaElement;
+
+        fireEvent.change(input, { target: { value: 'Single line' } });
+        expect(input.title).toBe('rightSidebar.subagents.sendShortcutHint Enter');
+
+        fireEvent.change(input, { target: { value: 'Line 1\nLine 2' } });
+        expect(input.title).toBe(`rightSidebar.subagents.sendShortcutHint ${modifierLabel}`);
+
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(controlPiSubagent).not.toHaveBeenCalled();
+        fireEvent.keyDown(
+          input,
+          platform === 'darwin' ? { key: 'Enter', metaKey: true } : { key: 'Enter', ctrlKey: true },
+        );
+        await waitFor(() => expect(controlPiSubagent).toHaveBeenCalledTimes(1));
+      } finally {
+        localStorage.clear();
+        _resetComposerSendShortcutPreferenceForTests();
+      }
+    },
+  );
+
   it.each(['claude-code', 'codex'] as const)(
-    'does not expose a persisted %s selection through the Pi-only sidebar',
+    'restores the supported read-only provider detail for a persisted %s selection',
     async (provider) => {
       currentDetail = {
         ...detail('legacy summary'),
@@ -669,14 +700,10 @@ describe('SubagentsBody', () => {
           }}
         />,
       );
-      await screen.findByText('rightSidebar.subagents.empty');
-      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeNull();
-      expect(screen.queryByText('legacy assignment')).toBeNull();
-      expect(screen.queryByText('legacy result')).toBeNull();
-      expect(screen.queryByTestId('session-user-message')).toBeNull();
-      expect(screen.queryByTestId('session-assistant-message')).toBeNull();
+      expect(await screen.findByText('legacy assignment')).toBeTruthy();
+      expect(screen.getByText('legacy result')).toBeTruthy();
+      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeTruthy();
       expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
-      expect(container.textContent).not.toContain('$9.99');
     },
   );
 
@@ -722,11 +749,6 @@ describe('SubagentsBody', () => {
   });
 
   it('keeps a resumed child\'s earlier generations in its conversation', async () => {
-    // A resume mints a fresh `childId` for the task it carries over, and the
-    // detail auto-selects that new child. Filtering the transcript on the new
-    // id alone threw away the generations the Host had just read across — the
-    // original assignment, its reply and its tool cards — leaving the default
-    // view of a resumed run showing only the follow-up.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -809,11 +831,6 @@ describe('SubagentsBody', () => {
   });
 
   it('keeps a chip selection pointed at the same child after that child is resumed', async () => {
-    // The selection holds the id of the generation the user clicked. A resume
-    // renames the child underneath it, so resolving on the current id alone
-    // returned undefined — which this view reads as "nothing selected" and, in
-    // a parallel run, put every sibling's transcript back on screen under a chip
-    // the user had picked precisely to narrow it.
     const beforeResume = {
       ...detail('unused'),
       status: 'completed' as const,
@@ -844,12 +861,10 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // The user narrows to one child while it is still on its first generation.
     fireEvent.click(await screen.findByRole('button', { name: 'Scout' }));
     expect(await screen.findByText('scout first generation')).toBeTruthy();
     expect(screen.queryByText('reviewer first generation')).toBeNull();
 
-    // That child is resumed: same conversation, new id, old id kept as an alias.
     currentDetail = {
       ...beforeResume,
       children: [
@@ -864,22 +879,14 @@ describe('SubagentsBody', () => {
       );
     });
 
-    // Still that child, both generations, and still no sibling.
     expect(await screen.findByText('scout resumed')).toBeTruthy();
     expect(screen.getByText('scout first generation')).toBeTruthy();
     expect(screen.queryByText('reviewer first generation')).toBeNull();
-    // And the chip the user picked is still the lit one, so the narrowed view
-    // and the control it came from do not disagree.
     expect(screen.getByRole('button', { name: 'Scout' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'Reviewer' }).getAttribute('aria-pressed')).toBe('false');
   });
 
   it('falls back to the sole child when the selected one is no longer listed', async () => {
-    // Resuming one child of a parallel run carries only that child forward, so
-    // the sibling the user had selected is gone from the next generation. An
-    // unresolvable selection must degrade to what no selection does — here, the
-    // one child there is — and not to "show everything", which would put the
-    // departed sibling's transcript back on screen.
     const parallel = {
       ...detail('unused'),
       status: 'completed' as const,
@@ -912,7 +919,6 @@ describe('SubagentsBody', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Reviewer' }));
     expect(await screen.findByText('reviewer first generation')).toBeTruthy();
 
-    // Only the scout is resumed; the reviewer the user had selected is gone.
     currentDetail = {
       ...parallel,
       children: [
@@ -932,10 +938,6 @@ describe('SubagentsBody', () => {
   });
 
   it('drops the waiting notice for a settled child while its siblings keep the run running', async () => {
-    // A parallel run stays `running` until the last child settles. Keying the
-    // waiting notice off the run status put a spinner under a child that had
-    // already finished, contradicting its own terminal label and its disabled
-    // composer on the same screen.
     currentDetail = {
       ...detail('parallel running'),
       capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true },
@@ -956,7 +958,6 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // Overview: the run really is still running, so the notice stays.
     expect(await screen.findByText('rightSidebar.subagents.waitingForReply')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Scout' }));
@@ -965,7 +966,6 @@ describe('SubagentsBody', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }));
     expect(screen.queryByText('rightSidebar.subagents.waitingForReply')).toBeNull();
 
-    // The child that is genuinely still working keeps it.
     fireEvent.click(screen.getByRole('button', { name: 'Worker' }));
     expect(screen.getByText('rightSidebar.subagents.waitingForReply')).toBeTruthy();
   });
@@ -1002,7 +1002,6 @@ describe('SubagentsBody', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Scout' }));
     const restoredScoutInput = screen.getByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
     expect((restoredScoutInput as HTMLTextAreaElement).value).toBe('scout draft');
-    // Plain Enter is the session's queue keystroke — it must follow up, not steer.
     fireEvent.keyDown(restoredScoutInput, { key: 'Enter' });
     await waitFor(() => {
       expect(controlPiSubagent).toHaveBeenCalledWith({
@@ -1114,11 +1113,6 @@ describe('SubagentsBody', () => {
   });
 
   it('still renders the durable result when the transcript holds no assistant reply', async () => {
-    // A long run can hit the 50MB transcript cap, or keep its reply outside the
-    // eagerly paged window, leaving only task and tool items behind. Gating the
-    // durable-result fallback on "any conversation item" swallowed a finished
-    // result the durable record still had — and counted it as a reply, so the
-    // missing-reply notice did not appear either.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -1151,25 +1145,12 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // The tool card is still on screen, and so is the result the record kept.
-    // Both waits are `findBy`: the durable result comes straight from the detail
-    // record, the transcript items arrive from a separate async page load, and a
-    // synchronous read of the second one only happened to pass while that load
-    // resolved inside the first tick. Under CI load it did not, and the case
-    // failed on timing rather than on what it is testing.
     expect(await screen.findByText('durable completed result')).toBeTruthy();
     expect(await screen.findByText('go and research')).toBeTruthy();
-    // A reply is visible, so the "no reply" notice must stay away.
     expect(screen.queryByText('rightSidebar.subagents.completedNoReply')).toBeNull();
   });
 
   it('shows the durable result when only an older generation carried a reply', async () => {
-    // The transcript now aggregates every generation of a child permanently, so
-    // "some assistant line exists" stopped meaning "this run answered". A
-    // resumed generation whose reply is missing — 50MB cap, unreadable page,
-    // outside the paged window — was left showing the *previous* generation's
-    // answer with the new `returnedResult` nowhere on screen, and no
-    // missing-reply notice either.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -1179,8 +1160,6 @@ describe('SubagentsBody', () => {
         viewReturnedResult: true,
       },
       returnedResult: 'the resumed answer',
-      // A selected child shows its own returned output; the run-level result is
-      // what the overview uses.
       children: [{
         id: 'run-2-1', identityAliases: ['run-1-1'], role: 'scout', status: 'completed',
         output: 'the resumed answer',
@@ -1210,12 +1189,6 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // The older generation stays readable, and the newest run's own result is
-    // on screen rather than suppressed by it.
-    // Wait for the transcript to land first. Before it does, there is no
-    // conversation at all and the fallback renders for a moment on every
-    // implementation — asserting into that window would pass without testing
-    // anything.
     expect(await screen.findByText('the follow-up')).toBeTruthy();
     expect(screen.getByText('the first generation answer')).toBeTruthy();
     expect(screen.getByText('read b.txt')).toBeTruthy();
@@ -1224,13 +1197,6 @@ describe('SubagentsBody', () => {
   });
 
   it('shows the durable result when the transcript was truncated before the newest reply', async () => {
-    // A follow-up gives the same child a second `message_end`, and the runner
-    // overwrites `task.output` each time — so the durable result is the newest
-    // reply while the transcript may still be showing an earlier one. The
-    // runner also stops appending at its byte cap, which always loses the
-    // *tail*. "Some assistant line exists" then stopped meaning "the newest
-    // reply is on screen", and the user read a stale answer with the current
-    // one nowhere.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -1272,8 +1238,6 @@ describe('SubagentsBody', () => {
   });
 
   it('shows the durable result while the transcript tail is still unread', async () => {
-    // Same gap from the other direction: paging is head-first with a page
-    // bound, so a long transcript can stop short with more still to load.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -1287,8 +1251,6 @@ describe('SubagentsBody', () => {
         output: 'the newest answer',
       }],
     };
-    // `nextCursor` on every page: the eager loop stops at its page bound and
-    // leaves `transcriptCursor` set.
     loadTranscript.mockResolvedValue({
       supported: true,
       entries: [entry({ id: 'e1', childId: 'run-1-1', content: 'the first answer' })],
@@ -1306,9 +1268,6 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // The eager loop re-reads the same page up to its bound, so the transcript
-    // legitimately holds repeats of that entry; the assertion that matters is
-    // that the durable result is on screen next to them.
     expect((await screen.findAllByText('the first answer')).length).toBeGreaterThan(0);
     expect(screen.getByText('the newest answer')).toBeTruthy();
   });
@@ -1347,16 +1306,11 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // Settled state only, for the same reason as above.
     expect(await screen.findByText('the first generation answer')).toBeTruthy();
-    // Exactly once: the transcript carried it, so the fallback must not repeat it.
     expect(screen.getAllByText('the resumed answer')).toHaveLength(1);
   });
 
   it('counts a reply with no childId as the current generation', async () => {
-    // Single-generation records, and any older wire format, carry no `childId`.
-    // Before aliases existed every entry was the current generation, and that
-    // has to stay literally true.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -1393,8 +1347,6 @@ describe('SubagentsBody', () => {
   });
 
   it('reads the overview by every current child, not by one generation of one', async () => {
-    // No selection: the reply may belong to any of the children, and only their
-    // *current* ids count — an older generation of either must not stand in.
     currentDetail = {
       ...detail('unused'),
       status: 'completed',
@@ -1428,9 +1380,6 @@ describe('SubagentsBody', () => {
       />,
     );
 
-    // Settled state: the transcript is in, and neither current generation
-    // replied — so the durable result is what the user has, and it must be on
-    // screen next to the older generations.
     expect(await screen.findByText('scout first generation answer')).toBeTruthy();
     expect(screen.getByText('reviewer first generation answer')).toBeTruthy();
     expect(screen.getByText('the batch result')).toBeTruthy();
@@ -1501,6 +1450,39 @@ describe('SubagentsBody', () => {
     expect(await screen.findByText('rightSidebar.subagents.completedNoReply')).toBeTruthy();
   });
 
+  it('reloads a revised Claude transcript from the first page and skips unchanged history', async () => {
+    currentDetail = {
+      ...detail('running'), provider: 'claude-code', transcriptRevision: 'before',
+      capabilities: { ...detail('running').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Old summary' })], tailCursor: '5',
+    }).mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Completed output' })], tailCursor: '5',
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'claude-code' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Old summary')).toBeTruthy();
+    const changed = () => act(() => onChanged({
+      sessionId: 'session-1', runId: 'run-1', created: false, firstForSession: false,
+    }, OWNER_STAMP));
+    const initialDetailReads = loadDetail.mock.calls.length;
+    changed();
+    await waitFor(() => expect(loadDetail.mock.calls.length).toBeGreaterThan(initialDetailReads));
+    expect(loadTranscript).toHaveBeenCalledTimes(1);
+    currentDetail = { ...currentDetail, transcriptRevision: 'after' };
+    changed();
+    expect(await screen.findByText('Completed output')).toBeTruthy();
+    expect(screen.queryByText('Old summary')).toBeNull();
+    expect(loadTranscript).toHaveBeenNthCalledWith(2, {
+      sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'run-1', limit: 200,
+    });
+  });
+
   it('appends from tailCursor after a change instead of duplicating entries', async () => {
     currentDetail = {
       ...detail('running'),
@@ -1512,8 +1494,6 @@ describe('SubagentsBody', () => {
         entries: [entry({ id: 'entry-1', content: 'first answer' })],
         tailCursor: 'cursor-tail-1',
       })
-      // An overlapping tail page replays the last known entry; the merge is by
-      // id so the conversation must not grow a duplicate row.
       .mockResolvedValueOnce({
         supported: true,
         entries: [
@@ -1559,7 +1539,6 @@ describe('SubagentsBody', () => {
         entries: [entry({ id: 'entry-1', content: 'first answer' })],
         tailCursor: 'cursor-tail-1',
       })
-      // The host rejects the kept cursor (the record was rewritten under it).
       .mockRejectedValueOnce(new Error('PI Subagent transcript cursor exceeds file size'))
       .mockResolvedValueOnce({
         supported: true,
@@ -1598,7 +1577,6 @@ describe('SubagentsBody', () => {
       }, OWNER_STAMP);
     });
     expect(await screen.findByText('recovered answer')).toBeTruthy();
-    // The failed cursor was dropped, so the retry reads from the start again.
     expect(loadTranscript).toHaveBeenNthCalledWith(3, {
       sessionId: 'session-1', provider: 'pi', runIdOrAlias: 'run-1', limit: 200,
     });
@@ -1651,19 +1629,14 @@ describe('SubagentsBody', () => {
       'also check b',
     ]);
 
-    // The steer chip marks a parent line the user typed into this run.
     expect(screen.getByText('rightSidebar.subagents.controlBadges.steer')).toBeTruthy();
-    // start + end fold into one card, already settled.
     expect(container.querySelectorAll('[data-subagent-tool-card]')).toHaveLength(1);
     expect(container.querySelector('[data-subagent-tool-card]')?.getAttribute('data-subagent-tool-card'))
       .toBe('done');
-    // The tool result lives behind the fold, not in the reading flow.
     expect(screen.queryByText('file body')).toBeNull();
     fireEvent.click(screen.getByText('read(/tmp/a.ts)'));
     expect(await screen.findByText('file body')).toBeTruthy();
 
-    // Runtime noise stays out of the conversation and lands under technical
-    // details instead.
     expect(screen.queryByText('raw runner noise')).toBeNull();
     fireEvent.click(screen.getByText('rightSidebar.subagents.technicalDetails'));
     expect(screen.getByText('raw runner noise')).toBeTruthy();
@@ -1851,7 +1824,6 @@ describe('SubagentsBody', () => {
     });
     expect(await screen.findByText('after refresh')).toBeTruthy();
     expect(loadTranscript).toHaveBeenCalledTimes(2);
-    // Without a tailCursor the second read must be a full read, not a tail read.
     expect(loadTranscript).toHaveBeenNthCalledWith(2, {
       sessionId: 'session-1', provider: 'pi', runIdOrAlias: 'run-1', limit: 200,
     });
@@ -1879,7 +1851,6 @@ describe('SubagentsBody', () => {
     );
     const input = await screen.findByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
     fireEvent.change(input, { target: { value: 'check the fallback too' } });
-    // The modifier send is the session's interjection keystroke while running.
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
     await waitFor(() => {
       expect(controlPiSubagent).toHaveBeenCalledWith({
@@ -1887,7 +1858,6 @@ describe('SubagentsBody', () => {
         message: 'check the fallback too',
       });
     });
-    // The visible send button is the plain queue path.
     expect(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up')).toBeTruthy();
   });
 
@@ -1935,7 +1905,6 @@ describe('SubagentsBody', () => {
       fireEvent.change(input, { target: { value: 'Use the corrected target' } });
       fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
       await expectControl(expectedAction, 'Use the corrected target');
-      // Explicit readiness changes interjection eligibility, never plain send.
       fireEvent.change(input, { target: { value: 'Then verify the result' } });
       fireEvent.keyDown(input, { key: 'Enter' });
       await expectControl('follow_up', 'Then verify the result');
@@ -2069,6 +2038,53 @@ describe('SubagentsBody', () => {
     });
     expect(stopAgentTask).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['UNSUPPORTED_CAPABILITY', 'rightSidebar.subagents.controlFailed'],
+  ] as const)(
+    'explains remote Pi control refusal (%s) without clearing the draft', async (code, notice) => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      const input = await screen.findByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
+      fireEvent.change(input, { target: { value: 'keep this draft' } });
+      fireEvent.click(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up'));
+      expect((await screen.findByRole('alert')).textContent).toBe(notice);
+      expect((input as HTMLTextAreaElement).value).toBe('keep this draft');
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+    },
+  );
+
+  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'])(
+    'explains old Host Pi stop refusal (%s) and keeps the run retryable', async code => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      await screen.findByText('still running');
+      fireEvent.click(screen.getByLabelText('chat.agentTask.stop'));
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('chat.backgroundActivity.remoteStopUnsupported'));
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+      await waitFor(() => expect((screen.getByLabelText('chat.agentTask.stop') as HTMLButtonElement).disabled).toBe(false));
+    },
+  );
 
   it('removes stale list and detail content after a session boundary invalidation', async () => {
     render(

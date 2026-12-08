@@ -37,7 +37,6 @@ vi.mock("@/session/remoteAbsFileFetch", () => ({
 vi.mock("@/device-link/remoteRetry", () => ({
   withTransientRemoteRetry: (operation: () => unknown) => operation(),
 }));
-// Releasing a direct-transfer result deletes its staged file, as the real registry does.
 vi.mock("@/device-link/peerFileRegistry", () => ({
   releasePeerMedia: (uri: string) => {
     mocks.released.push(uri);
@@ -66,7 +65,6 @@ vi.mock("expo-file-system", () => {
     async bytes() {
       return mocks.contents.get(this.uri);
     }
-    // Asynchronous like expo-file-system's File.copy: the source is read after a tick.
     async copy(target: { uri: string }) {
       await new Promise((done) => setTimeout(done, 0));
       const source = mocks.contents.get(this.uri);
@@ -120,7 +118,6 @@ function setup() {
   };
   return { deps, listDir, caps };
 }
-/** Files above the inline limit arrive as a staged local file owned by the peer registry. */
 async function stagedDirectTransfer(_deps: unknown, path: string) {
   const url = "file:///peer/" + path.split("/").pop();
   mocks.contents.set(url, bytes);
@@ -171,8 +168,6 @@ function previewCache() {
 }
 
 describe('persistent HTML preview cache', () => {
-  // Unit regression: explicit reload previously restored stale bytes again. Both
-  // native APIs must display fresh bytes on this attempt and preserve them for offline reopening.
   it.each([false, true])('bypasses cached bytes on explicit reload (onDemand=%s)', async (demand) => {
     mocks.demand = demand;
     const { deps, listDir, caps } = setup();
@@ -191,8 +186,6 @@ describe('persistent HTML preview cache', () => {
     await reopened.close();
   });
 
-  // Unit regression: old transfer-cache HTML can be invalid UTF-8 even after the
-  // remote document is repaired. Exercise both native preparation entry points.
   it.each([false, true])('replaces undecodable cached entries and reopens offline (onDemand=%s)', async (demand) => {
     mocks.demand = demand;
     const { deps, caps, listDir } = setup();
@@ -222,7 +215,6 @@ describe('persistent HTML preview cache', () => {
       mocks.listeners.get('resourceRequest')!({ token: '01'.repeat(24), id: 'second', path: 'second.html' });
       await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith('01'.repeat(24), 'second', expect.any(String), 'text/html', 200));
     } else {
-      // Legacy servers publish only valid restored files; refresh repairs the next open.
       expect(mocks.start.mock.calls[0][4].map((item: string[]) => item[0])).toEqual(['index.html']);
     }
     await vi.waitFor(() => expect(saved.get('second.html')).toEqual(bytes));
@@ -245,7 +237,6 @@ describe('persistent HTML preview cache', () => {
     expect(mocks.contents.size).toBe(0);
   });
 
-  // Behavioral timing contract: a cache hit must resolve before an unresolved remote operation.
   it.each([false, true])('opens cached content before network checks, including old native mode (onDemand=%s)', async (demand) => {
     mocks.demand = demand;
     const { deps, caps } = setup();
@@ -282,7 +273,6 @@ describe('persistent HTML preview cache', () => {
     expect(saved.get('index.html')).toEqual(updated);
     expect(new TextDecoder().decode(mocks.contents.get('file:///cache/html-previews/' + '01'.repeat(24) + '/0'))).toContain(html);
     expect(new TextDecoder().decode(mocks.contents.get('file:///cache/html-previews/' + '02'.repeat(24) + '/0'))).toContain('Updated page');
-    // The visible replacement owns the whole visit, including its old server.
     await replacement!.close();
     expect(mocks.contents.size).toBe(0);
     expect(mocks.stop).toHaveBeenCalledTimes(2);
@@ -327,7 +317,6 @@ describe('persistent HTML preview cache', () => {
     mocks.demand = demand;
     const { deps, caps } = setup();
     const { cache, saved } = previewCache();
-    // No directory manifest: a missing companion cache must not hide the cached entry.
     saved.set('index.html', bytes);
     mocks.remote.mockRejectedValue(new Error('offline'));
     caps.mockRejectedValue(new Error('offline'));
@@ -515,8 +504,6 @@ describe("on-demand mobile HTML previews", () => {
   const request = (id: string, path: string) => mocks.listeners.get("resourceRequest")!({ token, id, path });
   beforeEach(() => { mocks.demand = true; });
 
-  // Unit regression: a slow entry must finish before WebView can request it. Previously
-  // preparation returned immediately, leaving WebKit's request waiting on the network.
   it("keeps a slow entry in preparation, reports bytes, then serves it without another download", async () => {
     vi.useFakeTimers();
     const { deps } = setup();
@@ -623,10 +610,15 @@ describe("on-demand mobile HTML previews", () => {
     await preview.close();
   });
 
-  it("isolates missing resources and refuses paths outside the preview root", async () => {
+  it.each([
+    'NOT_FOUND',
+    'ENOENT',
+    '[MEDIA_SOURCE_MISSING] Media source is missing on this Host',
+    'Error invoking remote method: [MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] Media source is missing on this Host',
+  ])("isolates missing resources (%s) and refuses paths outside the preview root", async (message) => {
     const { deps } = setup();
     const preview = await prepareMobileHtmlPreview("/site/index.html", deps, new AbortController().signal);
-    mocks.remote.mockRejectedValueOnce(new Error("NOT_FOUND"));
+    mocks.remote.mockRejectedValueOnce(new Error(message));
     request("missing", "missing.js");
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, "missing", "", "", 404));
     request("escape", "../secret.html");
@@ -636,6 +628,21 @@ describe("on-demand mobile HTML previews", () => {
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, "page", "2", "text/html", 200));
     await preview.close();
   });
+
+  it.each(['[PERMISSION_DENIED] Access denied', 'FILE_PEER_CHANGED', 'Network request failed'])(
+    'keeps non-missing resource failures as 502 (%s) and serves the next resource', async (message) => {
+      const { deps } = setup();
+      const preview = await prepareMobileHtmlPreview('/site/index.html', deps, new AbortController().signal);
+      mocks.remote.mockRejectedValueOnce(new Error(message));
+      request('failed', 'asset.js');
+      await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, 'failed', '', '', 502));
+      request('page', 'second.html');
+      await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, 'page', '2', 'text/html', 200));
+      await preview.close();
+      expect(mocks.contents.size).toBe(0);
+      expect(mocks.listeners.size).toBe(0);
+    },
+  );
 
   it("cancels closed requests before publishing and drains cleanup before removing its directory", async () => {
     const { deps } = setup();
@@ -662,14 +669,18 @@ describe("on-demand mobile HTML previews", () => {
     expect(deps.deleteOssObject).toHaveBeenCalledOnce();
   });
 
-  it("keeps SSH identity and rejects an entry outside its workdir", async () => {
+  it.each([
+    ["/project/site/index.html", "/project/site"],
+    ["/other/index.html", "/other"],
+  ])("keeps SSH identity and enforces baseDir for %s in on-demand mode", async (entryPath, expectedBaseDir) => {
     const { deps } = setup();
     const ssh = { workdir: "/project", remoteHostId: "ssh-a", sessionId: "session-a" };
-    await expect(prepareMobileHtmlPreview("/other/index.html", { ...deps, ssh }, new AbortController().signal)).rejects.toThrow("OUTSIDE_WORKDIR");
-    const preview = await prepareMobileHtmlPreview("/project/site/index.html", { ...deps, ssh }, new AbortController().signal);
+    const preview = await prepareMobileHtmlPreview(entryPath, { ...deps, ssh }, new AbortController().signal);
     request("ssh", "index.html");
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledOnce());
+    expect(mocks.remote.mock.calls[0][1]).toBe(entryPath);
     expect(mocks.remote.mock.calls[0][2]).toEqual(ssh);
+    expect(mocks.remote.mock.calls[0][4]).toMatchObject({ baseDir: expectedBaseDir });
     await preview.close();
   });
 });

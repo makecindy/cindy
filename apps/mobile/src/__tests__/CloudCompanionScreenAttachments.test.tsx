@@ -1,20 +1,38 @@
 // @vitest-environment jsdom
+import { contrastRatio, compositeFill } from './wallpaperContrast';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ScrollViewProps } from 'react-native';
 
 const h = vi.hoisted(() => ({
+  platform: 'ios' as 'ios' | 'android',
+  selected: 'none' as 'none' | 'custom',
+  mode: 'dark' as 'dark' | 'light',
+  timeline: undefined as ScrollViewProps | undefined,
+  scrollToEnd: vi.fn(),
   stub: (_name: string) => () => null,
-  room: { status: 'ready', messages: [] as unknown[], before: null, loadingOlder: false, reload: vi.fn(), loadOlder: vi.fn(), media: vi.fn() },
+  room: { status: 'ready', messages: [] as unknown[], before: null as string | null, loadingOlder: false, reload: vi.fn(), loadOlder: vi.fn(), media: vi.fn() },
   strips: [] as Array<{ messageId: string; align: string; names: string[]; resolve: unknown; previewServerImages: boolean }>,
+  roster: { items: [] as unknown[], online: false },
+  openTeammate: vi.fn(),
+  navState: undefined as undefined | { index: number; routes: Array<{ name: string; params?: unknown }> },
 }));
 vi.mock('react-native', async () => {
-  const { createElement: el } = await import('react');
+  const { createElement: el, useImperativeHandle } = await import('react');
   const view = ({ children, testID, style }: any) => el('div', { 'data-testid': testID, 'data-style': JSON.stringify(style ?? null) }, children);
-  return { View: view, ScrollView: view, ActivityIndicator: view, Platform: { OS: 'ios', select: (o: any) => o.ios ?? o.default },
+  const ScrollView = (props: ScrollViewProps & { ref?: React.Ref<{ scrollToEnd: typeof h.scrollToEnd }> }) => {
+    h.timeline = props;
+    useImperativeHandle(props.ref, () => ({ scrollToEnd: h.scrollToEnd }));
+    return view(props);
+  };
+  return { View: view, Pressable: view, ScrollView, ActivityIndicator: view, Platform: { get OS() { return h.platform; }, select: (o: any) => o[h.platform] ?? o.default },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } };
 });
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useRouter: () => ({}) }));
+vi.mock('expo-router', () => ({ Stack: {
+  Screen: ({ options }: any) => createElement('i', { 'data-native-bar': options.headerShown, 'data-fill': options.headerStyle?.backgroundColor, 'data-material': options.headerBlurEffect }),
+  Toolbar: Object.assign(({ children }: any) => children, { View: ({ children }: any) => children }),
+}, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -29,12 +47,18 @@ vi.mock('@/device-link/devices', () => ({ toDeviceListItems: () => [] }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ cachedBotItem: () => null }));
 vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set() }));
 vi.mock('@/theme', async () => {
-  const colors = new Proxy({}, { get: () => '#777777' });
-  return { useTheme: () => ({ colors }), useThemedStyles: (make: any) => make(colors) };
+  const tokens = await import('@/theme/tokens');
+  const { palettes } = tokens;
+  return { ...tokens, useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }), useThemedStyles: (make: any) => make(palettes[h.mode]) };
 });
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => null }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
+}));
 vi.mock('@/theme/userBubblePreference', () => ({ useUserBubbleAppearance: () => ({ colors: null }) }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => vi.fn() }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402 }) }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28 }));
 vi.mock('@/session/BotGroupMessageText', async () => {
   const { createElement: el } = await import('react');
@@ -52,12 +76,15 @@ vi.mock('@/session/ImageLightbox', async () => {
   return { ImageLightbox: ({ images, onClose }: any) => el('button', { 'data-testid': 'shared-viewer', onClick: onClose }, el('video', { src: images[0]?.url })) };
 });
 vi.mock('@/session/messageContentLayout', () => ({ buildMessageContentLayout: () => ({}) }));
-vi.mock('@/session/ChatIdentityHeader', () => ({ CHAT_HEADER_MARK_SIZE: 32, ChatIdentityHeader: h.stub('header'), ChatIdentitySubtitle: h.stub('subtitle') }));
+vi.mock('lucide-react-native', () => ({ Settings2: h.stub('settings') }));
+vi.mock('@/platform/chrome/NativeChromeBackButton', () => ({ NativeChromeBackButton: h.stub('back') }));
+vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: h.stub('button') }));
 vi.mock('@/session/CompanionCardButton', () => ({ CompanionCardActions: h.stub('actions'), CompanionCardButton: h.stub('button') }));
 vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: h.stub('row') }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: h.stub('sheet') }));
-vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: vi.fn() }) }));
-vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates', useTeammateRoster: () => ({ items: [], refresh: vi.fn(), isOnline: () => false }) }));
+vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: h.openTeammate }) }));
+vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates',
+  useTeammateRoster: () => ({ items: h.roster.items, refresh: vi.fn(), isOnline: () => h.roster.online }) }));
 vi.mock('@/session/BotGroupMessageAttachments', async () => {
   const { createElement: el } = await import('react');
   return { BotGroupMessageAttachments: (props: any) => {
@@ -74,14 +101,57 @@ const message = (n: number, authorId: string, content: unknown[]) => ({ id: id(n
 let root: Root;
 let container: HTMLElement;
 beforeEach(() => {
-  h.strips.length = 0; h.room.status = 'ready';
+  h.platform = 'ios'; h.selected = 'none'; h.mode = 'dark';
+  h.strips.length = 0; h.room.status = 'ready'; h.room.before = null;
+  h.timeline = undefined; h.scrollToEnd.mockClear(); h.room.loadOlder.mockClear();
+  h.roster = { items: [], online: false }; h.openTeammate.mockReset(); h.navState = undefined;
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => act(() => root.unmount()));
 const render = () => act(async () => root.render(createElement(CloudCompanionScreen, { actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' })));
 
-// Unit regression #8085: cloud rich answers had no open-payload callback after
-// inline playback moved into the shared viewer. Tapping must open that viewer.
+it.each(['light', 'dark'] as const)('protects the offline cloud identity in its native title in %s mode', async mode => {
+  h.mode = mode;
+  const { palettes } = await import('@/theme/tokens');
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    expect(container.querySelector('[data-testid="cloudCompanion.identity"]')?.textContent).toContain('Mia');
+    const bar = container.querySelector('[data-native-bar="true"]')!;
+    if (selected === 'none') {
+      expect(bar.getAttribute('data-fill')).toBe('transparent');
+      expect(bar.hasAttribute('data-material')).toBe(false);
+    } else {
+      expect(bar.getAttribute('data-material')).toBe(mode === 'dark' ? 'systemMaterialDark' : 'systemMaterialLight');
+      const background = compositeFill(bar.getAttribute('data-fill')!, mode === 'dark' ? '#ffffff' : '#000000');
+      expect(contrastRatio(palettes[mode].textPrimary, background)).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
+it.each(['dark', 'light'] as const)('protects offline cloud replies over fully visible wallpaper in %s mode', async mode => {
+  h.platform = 'android';
+  h.mode = mode;
+  const { palettes } = await import('@/theme/tokens');
+  const rich = '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"hello"}}\n```';
+  h.room.messages = [message(2, id(1), [{ type: 'text', text: 'hello' }]), message(3, id(1), [{ type: 'text', text: rich }])];
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    for (const selector of ['[data-kind="reply-text"]', '[data-testid="open-rich-video"]']) {
+      const parent = container.querySelector(selector)!.parentElement!;
+      const style = JSON.parse(parent.dataset.style!);
+      const fill = Object.assign({}, ...[style].flat()).backgroundColor;
+      if (selected === 'none') {
+        expect(fill).toBeUndefined();
+      } else {
+        const frame = mode === 'dark' ? '#ffffff' : '#000000';
+        expect(contrastRatio(palettes[mode].textPrimary, compositeFill(fill, frame))).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
 it('opens a cloud rich video in the existing media viewer and closes it', async () => {
   const text = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: 'https://media.test/cloud.mp4' } }) + '\n```';
   h.room.messages = [message(2, id(1), [{ type: 'text', text }])];
@@ -92,8 +162,6 @@ it('opens a cloud rich video in the existing media viewer and closes it', async 
   expect(container.querySelector('video')).toBeNull();
 });
 
-// Tier: behavior. The offline cloud conversation drew only message.text, so an owner's file or a
-// companion's deliverable (media blocks of the room message) never appeared; an attachment-only message vanished.
 it('shows the owner\'s and the companion\'s attachments under their messages, including messages without text', async () => {
   h.room.messages = [
     message(2, id(9), [{ type: 'text', text: 'please summarise' }, { type: 'media', mediaId: id(20), caption: 'notes.pdf' }]),
@@ -109,18 +177,13 @@ it('shows the owner\'s and the companion\'s attachments under their messages, in
     { messageId: id(4), align: 'left', names: ['extra.zip'] },
     { messageId: id(5), align: 'right', names: ['photo.jpg'] },
   ]);
-  // Each strip fetches its addresses from the room hook.
   expect(h.strips.every(strip => strip.resolve === h.room.media)).toBe(true);
-  // cloud-companions.md §3.1: signed private URLs are acquired only on an explicit tap.
   expect(h.strips.every(strip => strip.previewServerImages === false)).toBe(true);
   expect(container.querySelectorAll('[data-testid="cloudCompanion.message.user"]')).toHaveLength(2);
   expect(container.querySelectorAll('[data-testid="cloudCompanion.message.companion"]')).toHaveLength(3);
-  // Captions are the attachments' names, not text repeated beside them; an attachment-only message has no empty bubble.
   expect([...container.querySelectorAll('p')].map(node => node.textContent)).toEqual(['please summarise', 'done', 'plain']);
 });
 
-// Tier: behavior. The owner's bubble sat in a content-sized column capped at 86%; the bubble itself had no cap,
-// so long text was laid out wider than the cap and clipped. The cap must live on the bubble, inside a full-width column.
 it('caps the owner\'s bubble at 86% of a full-width column so long text wraps', async () => {
   h.room.messages = [message(2, id(9), [{ type: 'text', text: 'a long message '.repeat(20) }])];
   await render();
@@ -131,3 +194,57 @@ it('caps the owner\'s bubble at 86% of a full-width column so long text wraps', 
   expect(style(column).maxWidth).toBeUndefined();
   expect(style(column).alignItems).toBe('flex-end');
 });
+
+it('hands back to the live chat once the main computer answers, unless opened from that chat', async () => {
+  h.room.messages = [];
+  const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
+  h.roster = { items: [row], online: false };
+  await render();
+  expect(h.openTeammate).not.toHaveBeenCalled();
+
+  h.roster = { items: [row], online: true };
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledTimes(1);
+  expect(h.openTeammate).toHaveBeenCalledWith(row, { replace: true });
+
+  act(() => root.unmount()); root = createRoot(container); h.openTeammate.mockReset();
+  h.navState = { index: 1, routes: [{ name: 'resources/[collectionId]/[resourceId]', params: { resourceId: 'mia', deviceId: 'mac' } },
+    { name: 'companions/cloud/[actorId]' }] };
+  await render();
+  expect(h.openTeammate).not.toHaveBeenCalled();
+});
+
+
+it.each(['drag end', 'momentum end', 'native scroll'] as const)(
+  'keeps reading history after %s without mistaking a layout change for input', async (source) => {
+    h.room.messages = [message(2, id(1), [{ type: 'text', text: 'latest' }])];
+    await render();
+    const timeline = h.timeline!;
+    const event = (y: number, height = 1000) => ({ nativeEvent: {
+      contentOffset: { x: 0, y }, contentSize: { width: 400, height },
+      layoutMeasurement: { width: 400, height: 400 },
+    } }) as Parameters<NonNullable<ScrollViewProps['onScroll']>>[0];
+
+    timeline.onScroll?.(event(600));
+    timeline.onScroll?.(event(600, 1200));
+    timeline.onContentSizeChange?.(400, 1200);
+    expect(h.scrollToEnd).toHaveBeenCalledOnce();
+    h.scrollToEnd.mockClear();
+    timeline.onScroll?.(event(800, 1200));
+    h.room.before = 'older-page';
+
+    if (source === 'drag end') {
+      timeline.onScrollBeginDrag?.(event(800, 1200));
+      timeline.onScrollEndDrag?.(event(80, 1200));
+    } else if (source === 'momentum end') {
+      timeline.onMomentumScrollBegin?.(event(800, 1200));
+      timeline.onMomentumScrollEnd?.(event(80, 1200));
+    } else {
+      timeline.onScroll?.(event(80, 1200));
+    }
+    expect(h.room.loadOlder).toHaveBeenCalledOnce();
+    timeline.onContentSizeChange?.(400, 1400);
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+  },
+);

@@ -1,28 +1,18 @@
 // @vitest-environment jsdom
 
-/**
- * Private-chat topic panel resizing (#8751).
- *
- * 测试价值
- * - 生产入口与可观察结果：渲染真实的 `BotDmThreadHost` → `BotDmThreadPanel` → `ThreadPanel`，
- *   用 `useBotDmThreads().openThread` 打开话题（即「创建话题」按钮走的路径），再拖动
- *   `role="separator"` 手柄；可观察结果是面板 `<aside>` 的 inline width 与 maxWidth 变化、
- *   手柄的 aria 数值跟随，即宽表格不再被 28rem 上限裁切。
- * - Bug／规则依据：#8751；群聊话题在 #6721 已支持拖拽/方向键调宽，#7193 把两侧收敛到共享
- *   `ThreadPanel`，但私聊宿主从未传入 `resize`，因此手柄根本不渲染。
- * - 现有覆盖缺口：`BotGroupChatView.test.tsx` 只覆盖群聊分支；既有私聊用例
- *   （botSessionPresentation 等）把 `BotDmThreadHost` 整个 mock 掉了。
- * - 最小失败输入：修复前私聊面板没有 separator，`getByRole('separator')` 直接抛错。
- * - tier：unit（jsdom + 与群聊用例同款 geometry stub；无真实窗口、无网络）。
- */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useCallback } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   ensure: vi.fn(),
+  around: vi.fn(),
+  list: vi.fn(),
+  pushListeners: new Set<(payload: { sessionId: string }) => void>(),
+  running: new Map(),
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
+  detached: false,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -32,33 +22,44 @@ vi.mock('react-i18next', () => ({
 vi.mock('react-router-dom', () => ({
   useSearchParams: () => [h.params, vi.fn()],
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => 1,
-  isDataOwnerGenerationCurrent: () => true,
-}));
+vi.mock('@/lib/messageService', () => ({ aroundClientId: h.around }));
 vi.mock('@/lib/makerChatStore', () => ({
+  mapServerMessages: (rows: unknown[]) => rows,
   makerChatStore: {
     getSnapshot: (sessionId: string) => h.snapshots.get(sessionId) ?? { messages: [] },
     subscribe: () => () => {},
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => h.running,
   },
 }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => [] }));
-vi.mock('../botReadState', () => ({ botDmThreadReadKey: () => 'dm-thread-read', markBotRead: vi.fn() }));
-vi.mock('../botDmThreads', () => ({
+vi.mock('../botReadState', () => ({
+  botDmThreadReadKey: () => 'dm-thread-read',
+  markBotRead: vi.fn(),
   isBotDmThreadUnread: () => false,
-  useBotDmThreadList: () => ({ threads: new Map(), reload: vi.fn(), readVersion: 0 }),
+  subscribeBotReadState: () => () => {},
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: () => <div data-thread-session="rendered" />,
+  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader }: { hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode }) => <div data-thread-session="rendered">
+    {messageStreamHeader}
+    {!hideRuntimeControls && <button type="button">Switch model</button>}
+  </div>,
 }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
-  BotGroupTimelineItem: ({ content }: { content: string }) => <p>{content}</p>,
+  BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
 }));
 
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { BotDmThreadHost } from '../BotDmThreadHost';
+import { BotDmThreadPanel } from '../BotDmThreadViews';
+import { useBotDmThreadList } from '../botDmThreads';
 
-/** The production entry the header's 创建话题 button uses. */
+function SummaryProbe({ visible }: { visible: boolean }) {
+  const { threads } = useBotDmThreadList('bot', 'chat', ['thread-1'], visible);
+  return <span>{threads.get('c1')?.replyCount ?? 0} replies</span>;
+}
+
 function OpenThreadButton({ rootClientId }: { rootClientId: string }) {
   const threads = useBotDmThreads() as BotDmThreadsValue;
   const open = useCallback(() => threads.openThread(rootClientId), [threads, rootClientId]);
@@ -69,10 +70,19 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
+  h.around.mockReset().mockResolvedValue([]);
+  h.list.mockReset().mockResolvedValue([]);
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
-    localDb: { bots: { dmThread: { ensure: h.ensure } } },
+    localDb: {
+      bots: { dmThread: { ensure: h.ensure, list: h.list } },
+      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string }) => void) => {
+        h.pushListeners.add(listener);
+        return () => h.pushListeners.delete(listener);
+      } },
+    },
   } });
 
   const observed = new Map<Element, ResizeObserverCallback>();
@@ -107,6 +117,80 @@ afterEach(() => {
 });
 
 describe('private topic panel resize', () => {
+  it('fetches just the old root when a detached topic becomes visible', async () => {
+    h.detached = true;
+    h.around.mockResolvedValue([{ clientId: 'older', role: 'assistant', content: 'old root message' }]);
+    const panel = (visible: boolean) => <BotDmThreadPanel embedded visible={visible}
+      bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" rootClientId="older"
+      state={{ kind: 'ready', sessionId: 'thread-1' }} mentions={[]} lastAssistantAt={null}
+      onClose={vi.fn()} onRetry={vi.fn()} />;
+    const view = render(panel(false));
+    expect(h.around).not.toHaveBeenCalled();
+    view.rerender(panel(true));
+    expect(h.around).toHaveBeenCalledExactlyOnceWith('chat', 'older', { radius: 0 });
+    expect(await screen.findByText('old root message')).toBeTruthy();
+  });
+
+  it('shares a single summary with visible consumers and stops when the last hides', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      h.list.mockResolvedValue([{ rootClientId: 'c1', replyCount: 1 }]);
+      const topics = (visible: boolean) => <><SummaryProbe visible={visible} /><SummaryProbe visible={visible} /></>;
+      const view = render(topics(true));
+      await act(async () => {});
+      expect(h.list).toHaveBeenCalledTimes(1);
+      expect(h.pushListeners.size).toBe(1);
+      expect(screen.getAllByText('1 replies')).toHaveLength(2);
+
+      h.list.mockResolvedValue([{ rootClientId: 'c1', replyCount: 2 }]);
+      await act(async () => {
+        for (const listener of h.pushListeners) listener({ sessionId: 'unrelated' });
+        vi.advanceTimersByTime(120);
+        expect(h.list).toHaveBeenCalledTimes(1);
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'thread-1' });
+          listener({ sessionId: 'thread-1' });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(2);
+      expect(screen.getAllByText('2 replies')).toHaveLength(2);
+
+      const pending = Promise.withResolvers<{ rootClientId: string; replyCount: number }[]>();
+      h.list.mockReturnValueOnce(pending.promise);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(3);
+      view.rerender(topics(false));
+      expect(h.pushListeners.size).toBe(0);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(3);
+      view.rerender(topics(true));
+      expect(h.list).toHaveBeenCalledTimes(3);
+      h.list.mockResolvedValue([{ rootClientId: 'c1', replyCount: 3 }]);
+      await act(async () => pending.resolve([{ rootClientId: 'c1', replyCount: 99 }]));
+      expect(h.list).toHaveBeenCalledTimes(4);
+      expect(screen.getAllByText('3 replies')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each([false, true])('preserves embedded replies and only hides model switching in the detached window (%s)', async (detached) => {
+    h.detached = detached;
+    const view = render(
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' } as never} rootSessionId="chat" mentions={[]}>
+        <OpenThreadButton rootClientId="c1" />
+      </BotDmThreadHost>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
+    await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+    expect(Boolean(screen.queryByRole('button', { name: 'Switch model' }))).toBe(!detached);
+  });
   it('renders a drag handle that widens the panel past its CSS cap', async () => {
     render(
       <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' } as never} rootSessionId="chat"
@@ -121,7 +205,6 @@ describe('private topic panel resize', () => {
     const handle = within(panel).getByRole('separator', { name: 'diffPanel.shell.resizeHandleAria' });
     Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
 
-    // Before the first drag the shared panel keeps its CSS default.
     expect(panel.style.width).toBe('');
     expect(panel.style.maxWidth).toBe('');
 

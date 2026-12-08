@@ -1,0 +1,121 @@
+import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
+import { deviceDisplayName, isMobilePlatform } from '@cindy/maker-shared/device-list';
+import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
+import type { MenubarDevice } from '../../shared/menubarQuota.js';
+import {
+  resolveMenubarDeviceIcon,
+  type MenubarDeviceIconPrefsState,
+  type MenubarDeviceIconSource,
+} from './deviceIcons.js';
+import type { MenubarTranslate } from './snapshot.js';
+
+export interface MenubarDeviceController {
+  deviceId: string;
+  name: string;
+}
+
+export interface MenubarDeviceInput {
+  directory: readonly DeviceLinkDeviceView[] | null;
+  controllers: readonly MenubarDeviceController[];
+  selfName: string;
+  selfPlatform: string;
+  selfDeviceId: string | null;
+  iconPrefs: MenubarDeviceIconPrefsState | null;
+  privacy: boolean;
+  t: MenubarTranslate;
+}
+
+export interface MenubarDeviceList {
+  devices: MenubarDevice[];
+  deviceIcons: Record<string, string>;
+}
+
+const SYSTEMS: Record<string, string> = {
+  darwin: 'macOS', macos: 'macOS', win32: 'Windows', windows: 'Windows', linux: 'Linux', android: 'Android',
+};
+
+export function buildMenubarDevices(input: MenubarDeviceInput): MenubarDeviceList {
+  const controlling = new Map(input.controllers.map((controller) => [controller.deviceId, controller.name]));
+  const listed = (input.directory ?? []).filter((device) =>
+    device.isSelf || controlling.has(device.deviceId)
+    || (!isProviderSharePeer(device.deviceId) && !isSharedTaskPeer(device.deviceId)));
+  if (!listed.length && !controlling.size) return { devices: [], deviceIcons: {} };
+  const iconSources = new Map<string, MenubarDeviceIconSource>(listed.map((device) => [device.deviceId, {
+    deviceId: device.deviceId,
+    platform: device.platform,
+    modelLabel: device.deviceInfo?.modelLabel,
+    osVersion: device.deviceInfo?.osVersion,
+    name: device.isSelf ? device.selfName || device.name : device.name,
+    app: device.app,
+  }]));
+  const rows = listed.map((device): MenubarDevice => {
+    const kind = kindOf(device);
+    return {
+      id: device.deviceId,
+      name: controlling.get(device.deviceId) ?? device.name,
+      kind,
+      system: device.platform === 'ios' ? (kind === 'tablet' ? 'iPadOS' : 'iOS') : SYSTEMS[device.platform ?? ''] ?? '',
+      online: device.isSelf || device.online || controlling.has(device.deviceId),
+      busy: device.busy,
+      isSelf: device.isSelf,
+      controlling: controlling.has(device.deviceId),
+      lastSeenAtMs: parseTime(device.lastSeenAt),
+    };
+  });
+  for (const [deviceId, name] of controlling) {
+    if (rows.some((row) => row.id === deviceId)) continue;
+    rows.push({ id: deviceId, name, kind: 'computer', system: '', online: true, busy: false, isSelf: false, controlling: true, lastSeenAtMs: null });
+  }
+  if (!rows.some((row) => row.isSelf)) {
+    rows.push({ id: 'self', name: input.selfName, kind: 'computer', system: '', online: true, busy: false, isSelf: true, controlling: false, lastSeenAtMs: null });
+  }
+  const ordered = rows.sort(compareRows);
+  const deviceIcons: Record<string, string> = {};
+  const iconKeys = new Map<string, string>();
+  for (const row of ordered) {
+    const source = iconSources.get(row.id)
+      ?? (row.id === 'self'
+        ? { deviceId: input.selfDeviceId ?? row.id, platform: input.selfPlatform, name: input.selfName }
+        : { deviceId: row.id, platform: null });
+    const icon = resolveMenubarDeviceIcon(source, input.iconPrefs, input.privacy);
+    if (!icon) continue;
+    deviceIcons[icon.key] = icon.value;
+    iconKeys.set(row.id, icon.key);
+  }
+  const generic = (row: MenubarDevice) => row.isSelf
+    ? input.t('ui.deviceThisComputer')
+    : input.t(row.kind === 'phone' ? 'ui.devicePhone' : row.kind === 'tablet' ? 'ui.deviceTablet' : 'ui.deviceComputer');
+  const named = ordered.map((row) => ({ deviceId: row.id, name: input.privacy ? generic(row) : row.name }));
+  return {
+    devices: ordered.map((row, index) => {
+      const icon = iconKeys.get(row.id);
+      return {
+        ...row,
+        name: deviceDisplayName(row.id, named[index]!.name, row.id.slice(0, 8), named),
+        ...(icon ? { icon } : {}),
+      };
+    }),
+    deviceIcons,
+  };
+}
+
+function compareRows(a: MenubarDevice, b: MenubarDevice): number {
+  return Number(b.isSelf) - Number(a.isSelf)
+    || Number(b.controlling) - Number(a.controlling)
+    || Number(b.online) - Number(a.online)
+    || (a.online ? 0 : (b.lastSeenAtMs ?? 0) - (a.lastSeenAtMs ?? 0))
+    || a.name.localeCompare(b.name)
+    || a.id.localeCompare(b.id);
+}
+
+function kindOf(device: DeviceLinkDeviceView): MenubarDevice['kind'] {
+  const hints = [device.deviceInfo?.modelLabel, device.selfName, device.name].filter(Boolean).join('\n');
+  if (isMobilePlatform(device.platform)) return /ipad|tablet|\btab\b/i.test(hints) ? 'tablet' : 'phone';
+  return /book|laptop|notebook|thinkpad|surface laptop/i.test(device.deviceInfo?.modelLabel ?? '') ? 'laptop' : 'computer';
+}
+
+function parseTime(value: string | null): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}

@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * OpenAI 向导必须以本次显式授权结果为完成边界。
- *
- * 系统 ~/.codex/auth.json 可能已登录，但当前 Cindy 账号尚未绑定该凭证。仅观察到
- * 已登录快照时不能自动关闭向导；否则从 CLI 检测建议进入
- * OpenAI 会出现弹窗一闪即逝，且 provider 仍保持未连接。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React, { useState } from 'react';
 import userEvent from '@testing-library/user-event';
@@ -106,7 +98,7 @@ const providerOAuthLogin = vi.fn();
 const providerOAuthCancel = vi.fn();
 const subscriptionLogin = vi.fn();
 const subscriptionCancel = vi.fn();
-const poolView = { providerId: 'openai', configured: true, strategy: 'least', accounts: [{ id: 'default', identity: 'existing@example.com', status: 'ready', directory: '/default', running: 0, paused: false, limit: 4, weight: 1 }] };
+const poolView = { providerId: 'openai', configured: true, strategy: 'expiring', accounts: [{ id: 'default', identity: 'existing@example.com', status: 'ready', directory: '/default', running: 0, paused: false, limit: 4, weight: 1 }] };
 type ProviderOAuthProgress = {
   providerId: string;
   phase: 'device-code';
@@ -120,8 +112,10 @@ type ProviderOAuthProgress = {
   url: string | null;
 };
 let providerOAuthProgressListener: ((progress: ProviderOAuthProgress) => void) | null = null;
+let listedProviders: ProviderView[] = [];
 
 beforeEach(() => {
+  listedProviders = [];
   createAccount.mockReset().mockResolvedValue(undefined);
   deleteAccount.mockReset().mockResolvedValue(undefined);
   providerOAuthLogin.mockReset().mockResolvedValue({ ok: true });
@@ -132,12 +126,15 @@ beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     subscriptionAccounts: {
       command: vi.fn(async (command: SubscriptionAccountCommand) => {
-        if (command.action === 'connect') return subscriptionLogin(command);
+        if (command.action === 'connect' || command.action === 'create' || command.action === 'add')
+          return subscriptionLogin(command);
         if (command.action === 'cancel') return subscriptionCancel(command);
         return poolView;
       }),
+      onChanged: vi.fn(() => () => {}),
     },
     maker: {
+      listProviders: vi.fn(async () => ({ providers: listedProviders })),
       listProviderPresets: vi.fn(async () => ({ presets: [] })),
       localModelList: vi.fn(async () => ({
         status: { runtime: 'ollama', kind: 'absent', appInstalled: false },
@@ -163,8 +160,54 @@ afterEach(() => {
 });
 
 describe('AddProviderWizard — OpenAI 授权边界', () => {
-  // Unit regression: cancellation must own the selected default/new CLI operation,
-  // not a different provider's login. Late completions must not close a retry.
+  it('offers an independent account when Codex delegates authentication to its provider', async () => {
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    command.mockImplementation(async request => request.action === 'preview'
+      ? {
+          ...poolView,
+          providerId: 'openai',
+          strategy: 'expiring',
+          accounts: [{
+            ...poolView.accounts[0],
+            status: 'signed-out',
+            authIssue: 'codex-provider-managed-auth',
+          }],
+        }
+      : subscriptionLogin(request));
+    render(<AddProviderWizard providers={[OPENAI_PROVIDER]}
+      entry={{ kind: 'builtin', providerId: 'openai' }} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+    expect(await screen.findByText('subscriptionAccounts.providerManagedAuth')).toBeTruthy();
+    expect(screen.queryByText('subscriptionAccounts.signIn.useCodex')).toBeNull();
+    fireEvent.click(screen.getByText('subscriptionAccounts.signIn.anotherAccount'));
+    await waitFor(() => expect(subscriptionLogin).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'create', providerId: 'openai' })));
+  });
+
+  it.each([
+    { pick: 0, expected: { action: 'create', providerId: 'openai' }, opened: 'openai-created' },
+    { pick: 1, expected: { action: 'connect', providerId: 'openai', target: 'new' }, opened: 'openai' },
+    { pick: 2, expected: { action: 'add', providerId: 'work' }, opened: 'work' },
+  ])('asks where another account goes before signing in (option $pick)', async ({ pick, expected, opened }) => {
+    listedProviders = [
+      { ...OPENAI_PROVIDER, connected: true },
+      { ...OPENAI_PROVIDER, id: 'work', name: 'Work GPT', subscriptionPool: 'openai', connected: true },
+      { ...OPENAI_PROVIDER, id: 'idle', name: 'Idle GPT', subscriptionPool: 'openai', connected: false },
+    ];
+    subscriptionLogin.mockResolvedValue({ ...poolView, providerId: opened });
+    const onDone = vi.fn();
+    render(<AddProviderWizard providers={[OPENAI_PROVIDER]}
+      entry={{ kind: 'builtin', providerId: 'openai' }} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={onDone} />);
+    fireEvent.click(await screen.findByText('subscriptionAccounts.signIn.anotherAccount'));
+    const choices = await screen.findAllByRole('radio');
+    expect(choices).toHaveLength(3);
+    expect(choices[0].getAttribute('aria-checked')).toBe('true');
+    expect(subscriptionLogin).not.toHaveBeenCalled();
+    if (pick) fireEvent.click(choices[pick]!);
+    fireEvent.click(screen.getByText('subscriptionAccounts.placement.signInContinue'));
+    await waitFor(() => expect(subscriptionLogin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(expected)));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(opened));
+  });
+
   it('keeps the inline cancel action named and enabled during authorization', async () => {
     let finish!: (value: unknown) => void;
     subscriptionLogin.mockReturnValue(new Promise(resolve => { finish = resolve; }));
@@ -199,9 +242,9 @@ describe('AddProviderWizard — OpenAI 授权边界', () => {
     expect(onDone).not.toHaveBeenCalled();
     expect(createAccount).not.toHaveBeenCalled();
   });
-  it.each(['anthropic', 'openai'].flatMap(providerId => ['SUBSCRIPTION_ACCOUNT_FAILED', 'SUBSCRIPTION_LOGIN_CANCELLED']
+  it.each(['anthropic', 'openai'].flatMap(providerId => ['SUBSCRIPTION_ACCOUNT_FAILED', 'SUBSCRIPTION_LOGIN_CANCELLED', 'SUBSCRIPTION_CODEX_PROVIDER_AUTH']
     .map(reason => ({ providerId, reason }))))('reports $providerId $reason without completing', async ({ providerId, reason }) => {
-    subscriptionLogin.mockRejectedValue(new Error(reason));
+    subscriptionLogin.mockRejectedValue(new Error(`Error invoking remote method: Error: [${reason}] Account operation failed`));
     const onDone = vi.fn();
     render(<AddProviderWizard providers={[{ ...OPENAI_PROVIDER, id: providerId }]}
       entry={{ kind: 'builtin', providerId }} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={onDone} />);
@@ -209,7 +252,8 @@ describe('AddProviderWizard — OpenAI 授权边界', () => {
     await waitFor(() => expect(subscriptionLogin).toHaveBeenCalledOnce());
     await screen.findByText('subscriptionAccounts.signIn.useAccount');
     if (reason === 'SUBSCRIPTION_LOGIN_CANCELLED') expect(toast.error).not.toHaveBeenCalled();
-    else expect(toast.error).toHaveBeenCalledExactlyOnceWith('subscriptionAccounts.failed');
+    else expect(toast.error).toHaveBeenCalledExactlyOnceWith(reason === 'SUBSCRIPTION_CODEX_PROVIDER_AUTH'
+      ? 'subscriptionAccounts.providerManagedAuth' : 'subscriptionAccounts.failed');
     expect(onDone).not.toHaveBeenCalled();
   });
   it.each(['xai'].flatMap(id =>
@@ -477,7 +521,6 @@ it('wizard focuses search, contains Tab, restores its opener and lets a top dial
   expect(document.activeElement).toBe(custom);
   await user.tab();
   expect(document.activeElement).toBe(search);
-  // Open a second Radix layer without moving focus outside the first modal.
   fireEvent.click(screen.getByRole('button', { name: 'Open child', hidden: true }));
   await user.keyboard('{Escape}');
   expect(screen.getByRole('dialog')).toBeTruthy();

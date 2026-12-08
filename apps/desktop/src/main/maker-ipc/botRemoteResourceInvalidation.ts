@@ -26,20 +26,14 @@ const log = createLogger('maker-ipc:bot-remote-resource');
 
 const localListeners = new Set<(botId: string) => void>();
 
-/** In-process observers of the same invalidation (e.g. cloud companion sync). */
 export function onBotRemoteResourceChanged(listener: (botId: string) => void): () => void {
   localListeners.add(listener);
   return () => { localListeners.delete(listener); };
 }
 
-/**
- * Notify every controller that a host-owned teammate projection must be re-read.
- * `local: false` skips in-process observers: a read position changes no profile or
- * conversation, so it must not wake the cloud mirror and profile upload.
- */
 export function broadcastBotRemoteResourceChanged(botId: string, options: { local?: boolean } = {}): void {
   if (options.local !== false) for (const listener of localListeners) {
-    try { listener(botId); } catch { /* observers never block the broadcast */ }
+    try { listener(botId); } catch { }
   }
   const payload = {
     collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
@@ -76,10 +70,6 @@ function isOwnerScopeCurrent(ownerScope: string): boolean {
   }
 }
 
-/**
- * Message previews are projected from the canonical Session. Resolve ownership
- * after the persistence stack unwinds so ordinary message hot paths stay O(1).
- */
 export function scheduleBotRemoteResourceChangedForSession(
   sessionId: string,
   ownerScopeAtMutation?: string,
@@ -120,39 +110,6 @@ export function scheduleBotRemoteResourceChangedForSession(
   });
 }
 
-/**
- * A background task the teammate started is one it looks after: once the task exists,
- * remote task rows need the roster's follow links again.
- */
-export function scheduleBotRemoteResourceChangedForDelegation(delegationId: string, childSessionId: string | null): void {
-  if (!childSessionId) return;
-  let ownerScope: string;
-  try {
-    ownerScope = activeOwnerScopeKey();
-  } catch {
-    return;
-  }
-  void getDbClient().drizzle
-    .select({ botId: botDelegations.requestingBotId })
-    .from(botDelegations)
-    .where(eq(botDelegations.id, delegationId))
-    .limit(1)
-    .then(([row]) => {
-      if (!row?.botId || !isOwnerScopeCurrent(ownerScope)) return;
-      broadcastBotRemoteResourceChanged(row.botId);
-    })
-    .catch((error: unknown) => {
-      log.warn('resolve teammate delegation invalidation failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
-}
-
-/**
- * Roster rows link only open tasks, so archiving or restoring a task changes the rows of the
- * teammates that started it or took it over. Extra rows re-read harmlessly; a missed one
- * would leave the mark stale.
- */
 export function scheduleBotRemoteResourceChangedForFollowedSession(sessionId: string): void {
   let ownerScope: string;
   try {
@@ -170,7 +127,6 @@ export function scheduleBotRemoteResourceChangedForFollowedSession(sessionId: st
     const botIds = new Set(started.map((row) => row.botId));
     const root = ownerScopedUserDataPath();
     await Promise.all(bots.filter(({ id }) => !botIds.has(id)).map(async ({ id }) => {
-      // A damaged store follows nothing (readFollowedTaskIds), so there is no row to refresh.
       const records = await readTaskResponsibilities(root, id).catch(() => ({}));
       if (Object.hasOwn(records, sessionId)) botIds.add(id);
     }));

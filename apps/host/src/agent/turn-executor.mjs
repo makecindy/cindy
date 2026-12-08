@@ -1,0 +1,1671 @@
+import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
+import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
+import { EventEmitter, addAbortListener } from 'node:events';
+import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
+import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
+import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
+import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
+import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
+import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
+import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
+import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
+import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
+import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
+import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
+import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
+import { createHostLearnInvocationCapture } from './learn-capture.ts';
+import { createHostEventPersistence } from './event-persistence.ts';
+import { createHostContextRecovery } from './context-recovery.ts';
+import { createHostSilentStop } from './silent-stop.ts';
+import { createHostWorkingDirectory } from './working-directory.ts';
+import { clearSealedCodexPlanState, readCodexPlanState } from '../../../desktop/src/main/localDb/codexPlanState.ts';
+import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
+import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
+import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
+import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
+import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
+import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSummary.logic.ts';
+import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/maker-ipc/sessionProviderBootstrap.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
+import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
+import { eq } from 'drizzle-orm';
+import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
+import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
+import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
+import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
+import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
+import { beginTurnChangeSetAtDispatch } from '../../../desktop/src/main/turn-change-set/dispatchBoundary.ts';
+import { setSessionProvider, clearSessionProvider, getSessionProvider, hydrateSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
+import { setSessionEffort } from '../../../desktop/src/main/maker-host/session-effort-store.ts';
+import { applyQueuedSessionSettings, rememberLiveSessionSettings } from './session-settings.mjs';
+import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
+import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
+import { isQuietScheduledOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
+import { stampTurnCompletionPolicy, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
+import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInteractionDismissedEvent, localizeRuntimeRecoveryEvent, routeStandaloneTextEvent } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
+import { uiText } from '../../../desktop/src/main/uiText.ts';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
+import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
+import { contextSnapshotForStatus, isContextCompactionSnapshot } from '../../../desktop/src/main/maker-ipc/sessionContextSnapshot.ts';
+import { recordHostContextSnapshot } from './context-usage.ts';
+import { readTerminalTurnErrorSignals } from '../../../desktop/src/main/maker-ipc/terminalTurnErrorSignals.ts';
+import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnStarted, settleAutoResumeAttemptOnDone,
+  settleAutoResumeAttemptOnTerminalError } from '../../../desktop/src/main/maker-ipc/sessionEventAutoResumeSteps.ts';
+import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
+import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
+
+const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
+const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
+const errorText = error => error instanceof Error ? error.message : String(error);
+
+const RUNTIME_RETIREMENT_FAILED_EN = 'Pi extensions could not be refreshed. Restart Cindy before using Pi again.';
+
+export function publishAgentEvent(hub, sessionId, event, fields) {
+  const clientEvent = redactEventForRenderer(event);
+  hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
+}
+
+export function createTurnExecutor(deps) {
+  const turns = new Map();
+  const pendingExclusiveTurns = new Map();
+
+  const histories = new Map();
+  const bindings = new Map();
+  const wireNotes = createWireNoteMemory();
+  const log = createLogger('host-input');
+  const assertHostTaskExecutionSupported = (facts, stored = facts) => {
+    const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+    if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
+      throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
+    const ssh = stored.remoteHostId ? requireSshTaskDispatch(stored.id, stored) : checkSshDispatch(stored.id, stored);
+    if (ssh && (facts.remoteHostId !== stored.remoteHostId || facts.agentKind !== 'codex'
+        || (facts.workDir ?? facts.workingDir) !== ssh.workingDir)) {
+      throwIpcError('PRECONDITION_FAILED', 'The stored SSH task route changed');
+    }
+    assertSupported(ssh ? { ...facts, remoteHostId: null } : facts, Boolean(deps.getOrca?.()),
+      facts.companionReady === true || deps.assertGroupLaneAdmission?.(stored.id, facts) === true,
+      scheduledDeviceAgent);
+  };
+  const assertLocalProvider = (id, facts) => {
+    if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+  };
+  const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
+    isRecoverable: deps.isContextRecoveryOpen, isErrorSuppressed: deps.isSessionErrorSuppressed,
+    publish: (id, event, fields) => publishAgentEvent(deps.hub, id, event, fields), log }) : null;
+  const silentStop = deps.silentStopCoordinator ? createHostSilentStop({
+    coordinator: deps.silentStopCoordinator,
+    guard: () => deps.getAutoResume?.()?.silentStopAutoResumeGuard ?? null,
+    listActivity: () => deps.productTurn?.listActivity ?? null,
+    isProfileHeld: () => deps.isProfileHeld?.() === true,
+    isStopping: () => deps.isStoppingRuntime() === true,
+    writeRow: (id, message, options) => behindDurableWrites(id, `silent-stop-row:${id}`, () => deps.persistMessage(id, message, options)),
+    publishFailure: (id, turn, data) => publishAgentEvent(deps.hub, id, { type: 'error', data, source: 'claude-code' }, turnStreamFields(turn)),
+    isTurnCurrent: (id, turn) => turns.get(id) === turn,
+    isAwaitingDecision: (id, turn) => turns.get(id) === turn && turn.silentStopPending === true && !turn.terminal,
+    adoptGeneration: (turn, generation) => {
+      turn.preContinuationGeneration = turn.generation;
+      turn.generation = generation;
+      turn.continuedSilentStopDoneAt = turn.silentStopDoneAt;
+      turn.silentStopDoneAt = undefined;
+      turn.silentStopPending = false;
+    },
+    rollbackGeneration: (turn, generation) => {
+      if (turn.generation !== generation) return;
+      turn.generation = turn.preContinuationGeneration;
+      turn.silentStopDoneAt = turn.continuedSilentStopDoneAt;
+      turn.silentStopPending = true;
+    },
+    finalizeChangeSet: (id, turn) => { if (turn.changeRecordStarted) void finalizeTurnChangeSet(id, null, 'complete'); },
+    endTurn: (id, turn, reason) => endSilentStopTurn(id, turn, reason),
+    usageTrackers: () => deps.usage ?? null,
+    log,
+  }) : null;
+  const turnStreamFields = turn => ({ inputClientId: turn.clientId, ...(turn.resumeOf ? { autoResumeOf: turn.resumeOf } : {}) });
+  const pendingFailedTurnAssistantPersistId = new Map();
+  function autoResumeStepDeps() {
+    const autoResume = deps.getAutoResume?.();
+    return autoResume ? { autoResumeBookkeeping: autoResume.autoResumeBookkeeping, pendingFailedTurnAssistantPersistId,
+      silentStopAutoResumeGuard: autoResume.silentStopAutoResumeGuard,
+      interruptedTurnAutoResumeGuard: autoResume.interruptedTurnAutoResumeGuard, usageLimitAutoResume: undefined } : null;
+  }
+  function historyFor(id) {
+    let history = histories.get(id);
+    if (!history) {
+      history = createHostEventPersistence({ getOwner: deps.getOwner, isCurrent: deps.isCurrent,
+        persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
+        getOrcaTeam: () => deps.getOrca?.()?.team,
+        onPersistenceError: error => {
+          const turn = turns.get(id);
+          if (turn) turn.persistenceError = errorText(error);
+          deps.onPersistenceError(id, errorText(error));
+        },
+      });
+      histories.set(id, history);
+    }
+    return history;
+  }
+
+  function assertExclusiveMarkerCanBeReplaced(id) {
+    const active = turns.get(id);
+    if (active?.exclusiveKind === 'Learn' && active.exclusiveReservation && !active.learnDrainConfirmed) {
+      throwIpcError('PRECONDITION_FAILED', 'The previous Learn turn has not drained');
+    }
+    const turn = pendingExclusiveTurns.get(id);
+    if (turn && !turn.exclusiveEndDurable) {
+      throwIpcError('PRECONDITION_FAILED', `Resume the task to finish saving the previous ${turn.exclusiveKind} turn`);
+    }
+  }
+
+  async function retryHistoryWrites(id, history, turn) {
+    await history.retryFailedWrites();
+    if (turn) turn.persistenceError = null;
+    if (!turn?.terminal || turn.interruptedByShutdown) return;
+    if (turn.assertMarkerCurrent) {
+      if (turn.withdrawnOnBoundary || turn.exclusiveEndDurable || turns.get(id) !== turn || deps.isProfileHeld?.()) return;
+      await markExclusiveTurnEnded(id, turn);
+    } else {
+      deps.assertCurrent();
+      await markOrdinaryTurnEnded(id, turn);
+    }
+  }
+
+  async function markOrdinaryTurnEnded(id, turn) {
+    await deps.markEnded?.(id, turn.endedAt);
+    turn.endDurable = Boolean(deps.markEnded);
+    if (turn.endDurable) turn.learnEnd?.resolve(true);
+  }
+
+  function matchesLearnRevision(session, event, turn) {
+    return turn?.session === session && !turn.assertMarkerCurrent && deps.isCurrent()
+      && event.turnScope !== 'background' && !event.hostProjection
+      && event.sessionInstanceId === session.instanceId
+      && typeof turn.generation === 'number' && event.sessionTurnGeneration === turn.generation;
+  }
+
+  async function markExclusiveTurnEnded(id, turn) {
+    const check = () => {
+      turn.assertMarkerCurrent();
+      if (turns.get(id) !== turn || pendingExclusiveTurns.get(id) !== turn) throw new Error(`${turn.exclusiveKind} turn marker was replaced`);
+    };
+    check();
+    await deps.markEnded(id, turn.endedAt, check);
+    turn.exclusiveEndDurable = true;
+  }
+
+  function settleGitBaseline(sessionId, turn, kind) {
+    const git = turn.gitBaseline;
+    if (!git) return;
+    const snapshot = deps.getGitSnapshot?.();
+    if (kind === 'end') {
+      if (git.ended) return;
+      git.ended = true;
+      void snapshot?.onTurnEnd(sessionId);
+    } else if (kind === 'abort' || kind === 'discard') {
+      if (git.ended) return;
+      if (kind === 'discard') git.ended = true;
+      if (git.aborted) return;
+      git.aborted = true;
+      snapshot?.onTurnAbort(sessionId);
+    } else {
+      if (!git.aborted && !git.ended) void snapshot?.onTurnEnd(sessionId);
+      git.aborted = git.ended = true;
+    }
+  }
+
+  function startGitBaseline(sessionId, signal, prepareSnapshot) {
+    const turn = turns.get(sessionId);
+    const snapshot = deps.getGitSnapshot?.();
+    if (!turn || !snapshot) return;
+    turn.gitBaseline = { aborted: false, ended: false };
+    return prepareSnapshot ? prepareSnapshot(snapshot) : snapshot.onTurnStart(sessionId, signal);
+  }
+
+  async function refreshListPreview(sessionId) {
+    const owner = deps.getOwner?.();
+    try {
+      const preview = await latestVisiblePreview(sessionId);
+      if (!deps.isCurrent() || (deps.getOwner && deps.getOwner() !== owner)) return;
+      deps.hub.publish({ type: 'session_changed', sessionId, patch: sessionListPreviewPatch(preview) });
+    } catch (error) {
+      log.warn('refresh session list preview failed (swallowed)', { sessionId, error: String(error) });
+    }
+  }
+
+  function sealLastReply(sessionId, history, failed, event) {
+    const sealId = history.consumeLastTopLevelAssistantPersistId(sessionId);
+    if (!sealId || (!failed && !event)) return;
+    const succeeded = !failed && event?.type === 'done'
+      && isSuccessfulAssistantReplyDoneData(event.data)
+      && (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data));
+    const nativeForkAnchor = succeeded ? event.agentMeta?.nativeForkAnchor : undefined;
+    void (succeeded
+      ? history.markAssistantTurnCompleted(sessionId, sealId, nativeForkAnchor ? { nativeForkAnchor } : undefined)
+      : history.markAssistantTurnFailed(sessionId, sealId)).catch(() => {});
+  }
+
+  function settleTurnBoundary(sessionId, history, event, usageSlot = null) {
+    const agentMeta = event.agentMeta ?? null;
+    history.flushAssistantBlock(sessionId, agentMeta);
+    const consumed = history.consumeLastAssistantPersistId(sessionId);
+    if (usageSlot) usageSlot.consumed = consumed;
+    history.flushOrphanToolResults(sessionId, agentMeta);
+    sealLastReply(sessionId, history, event.type !== 'done', event);
+    history.preserveTurnPersistStateForBackground(sessionId);
+    history.resetTurnPersistState(sessionId);
+    if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
+      void history.drain().then(() => { if (deps.isCurrent()) return refreshListPreview(sessionId); }, () => {});
+    }
+  }
+
+  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
+    if (turn.terminal) return turn.settlement;
+    turn.terminal = true;
+    if (!event && turn.silentStopDoneAt !== undefined && turn.exclusiveSilentStop
+      && !turn.abortRequested && !deps.isStoppingRuntime()) {
+      turn.observeExclusiveEvent?.(turn.exclusiveSilentStop, 'settled-segment');
+      settleGitBaseline(sessionId, turn, 'end');
+    }
+    if (!event && !error && turn.abortRequested && !deps.isStoppingRuntime()) {
+      settleGitBaseline(sessionId, turn, turn.assertMarkerCurrent && !turn.exclusiveReservation ? 'discard' : 'stopped');
+    }
+    turn.endedAt = turn.silentStopDoneAt ?? Date.now();
+    turn.interruptedByShutdown = deps.isStoppingRuntime();
+    const history = historyFor(sessionId);
+    history.flushAssistantBlock(sessionId);
+    const consumed = history.consumeLastAssistantPersistId(sessionId);
+    if (usageSlot) usageSlot.consumed = consumed;
+    history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
+    sealLastReply(sessionId, history, Boolean(error), event);
+    if (error && !recoveryOwnsError) {
+      if (event && deps.isSessionErrorSuppressed?.(sessionId, event) === true && deps.holdSuppressedError) {
+        history.saveTurnStartedAtForDeferred(sessionId);
+        const orcaTerminal = productOwner && isTerminalTurnErrorEvent(event)
+          ? deps.productTurn?.peekWorkerTerminal?.(productOwner) ?? null
+          : null;
+        if (deps.holdSuppressedError(sessionId, { ...event.data, message: error }, orcaTerminal) === true && productOwner && orcaTerminal) {
+          deps.productTurn?.markWorkerTerminalSettled?.(productOwner);
+        }
+      } else {
+        history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
+        if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
+      }
+    }
+    if (error) history.persistCodexPlanOnTerminalError(sessionId);
+    else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
+    history.preserveTurnPersistStateForBackground(sessionId);
+    history.resetTurnPersistState(sessionId);
+    turn.settlement = history.drain().then(async () => {
+      if (!history.hasFailedWrites() && !turn.persistenceError && !turn.interruptedByShutdown
+        && !turn.withdrawnOnBoundary && deps.isCurrent()
+        && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
+        try {
+          if (turn.assertMarkerCurrent) await markExclusiveTurnEnded(sessionId, turn);
+          else await markOrdinaryTurnEnded(sessionId, turn);
+        }
+        catch (failure) {
+          if (!turn.assertMarkerCurrent || (!deps.isProfileHeld?.() && deps.isCurrent() && !deps.isStoppingRuntime())) {
+            turn.persistenceError = errorText(failure);
+            deps.onPersistenceError(sessionId, turn.persistenceError);
+          }
+        }
+      }
+      if (event?.type === 'done' && deps.isCurrent()) void refreshListPreview(sessionId);
+      turn.running = false;
+      if (turns.get(sessionId) === turn) {
+        if (!event && turn.abortRequested && typeof turn.clientId === 'string'
+          && !turn.interruptedByShutdown && deps.isCurrent()) {
+          deps.hub.publish({ type: 'input_receipt', sessionId, inputClientId: turn.clientId,
+            clientId: turn.clientId, status: 'interrupted' });
+        }
+        const failure = event?.data ?? error;
+        const groupClientId = turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+        const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
+        const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
+          sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
+          resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
+          resultMessageClientId: consumed,
+          ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
+        } : undefined;
+        deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
+          turn.terminalHandedOver === true, groupTerminal);
+      }
+    });
+    turn.learnTerminal?.resolve(true);
+    if (turn.exclusiveKind === 'Learn') {
+      const checkDrain = () => confirmLearnDrain(turn, turn.session, history);
+      void turn.settlement.then(checkDrain, checkDrain);
+    } else if (turn.confirmExclusiveDrain) {
+      void turn.settlement.then(turn.confirmExclusiveDrain, turn.confirmExclusiveDrain);
+    }
+    return turn.settlement;
+  }
+
+  function confirmLearnDrain(turn, session, history, source = 'idle') {
+    if (turn?.exclusiveKind !== 'Learn' || turn.session !== session || !turn.exclusiveReservation || turn.learnDrainConfirmed) return;
+    if (source === 'closed') turn.learnEnd?.resolve(false);
+    const confirm = () => {
+      if (turn.learnDrainConfirmed) return;
+      if (source !== 'closed') {
+        const generation = session.getTurnGeneration?.();
+        if (!turn.terminal || turns.get(session.id) !== turn || deps.getMaker()?.getSession(session.id) !== session
+          || session.hasStartedClosing?.() || session.isTurnRunning?.() !== false
+          || (generation !== turn.generation && !(source === 'abandoned' && generation < turn.generation))) return;
+      }
+      turn.learnDrainConfirmed = true;
+      turn.running = false;
+      turn.confirmExclusiveDrain();
+    };
+    void Promise.resolve(turn.settlement ?? history?.drain()).then(confirm, confirm);
+  }
+
+  function releaseBinding(sessionId) {
+    if (!bindings.has(sessionId)) return;
+    deps.getGitSnapshot?.()?.onSessionClosed(sessionId);
+    clearPendingTurnChangeSets(sessionId);
+    deps.productTurn?.closed(sessionId, bindings.get(sessionId).session);
+    listActivityInTurn.delete(sessionId);
+    deps.usage?.clear(sessionId);
+    pendingFailedTurnAssistantPersistId.delete(sessionId);
+    const bound = bindings.get(sessionId).session;
+    silentStop?.released(sessionId, bound.instanceId);
+    const turn = turns.get(sessionId);
+    if (turn?.silentStopPending && !turn.terminal && turn.session === bound) {
+      turn.silentStopPending = false;
+      void finish(sessionId, turn);
+    }
+    if (turn?.session === bound) {
+      turn.learnTerminal?.resolve(false);
+      turn.learnEnd?.resolve(false);
+    }
+  }
+
+  function settleSilentStopSegment(sessionId, turn, session, history, event, usageSlot = null) {
+    turn.silentStopPending = true;
+    turn.silentStopDoneAt = Date.now();
+    settleTurnBoundary(sessionId, history, event, usageSlot);
+    silentStop.decideLater(session, turn, event);
+  }
+
+  const silentStopSettled = new EventEmitter();
+  function endSilentStopTurn(sessionId, turn, reason) {
+    turn.silentStopPending = false;
+    if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
+    void finish(sessionId, turn).then(() => {
+      if (deps.isCurrent()) {
+        for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
+          try {
+            listener.call(silentStopSettled, sessionId, reason);
+          } catch {
+            log.warn('Silent-stop settlement listener failed');
+          }
+        }
+      }
+      if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
+        || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
+      deps.hub.publish({ type: 'input_receipt', sessionId, ...turnStreamFields(turn), clientId: turn.clientId, status: 'recorded' });
+    }, () => {});
+  }
+
+  const listActivityInTurn = new Set();
+  const activityIdentity = (session, event) => event.sessionTurnGeneration === undefined ? undefined
+    : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`;
+
+  function noteBackgroundActivity(session, event) {
+    if (silentStop?.isScheduled(event)) {
+      noteClaudeSessionTurnState(session.id, true);
+      return;
+    }
+    const continuation = isTurnContinuationBoundaryEvent(event);
+    if (event.type === 'status' && event.data?.isRunning === true && event.turnScope !== 'background') {
+      noteClaudeSessionTurnState(session.id, true);
+    } else if ((event.type === 'done' && !continuation) || isTerminalTurnErrorEvent(event)
+      || (event.type === 'status' && event.data?.isRunning === false && !continuation && event.turnScope !== 'background')) {
+      syncBackgroundCommandWork(session);
+      noteClaudeSessionTurnState(session.id, false);
+    } else if (event.type === 'agent_task_update') {
+      syncBackgroundCommandWork(session);
+    }
+  }
+
+  function handTerminalToCoordinator(sessionId, event, session) {
+    if (!deps.handTerminal) return false;
+    const meta = { sessionTurnGeneration: event.sessionTurnGeneration, sessionInstanceId: event.sessionInstanceId };
+    if (event.type === 'done') {
+      if (isTurnContinuationBoundaryEvent(event) || event.data?.silentStop === true) return false;
+      deps.handTerminal(sessionId, 'done', undefined, undefined, meta);
+      return true;
+    }
+    if (!isTerminalTurnErrorEvent(event)) return false;
+    const { message, signals } = readTerminalTurnErrorSignals(event, redactEventForRenderer(event), {
+      providerId: getSessionProvider(sessionId),
+      hasRecoverableSessionContext:
+        session?.resumedFromNativeSession === true ||
+        autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true,
+    });
+    deps.handTerminal(sessionId, 'error', message, signals, meta);
+    return true;
+  }
+
+  function noteAutoResumeEventBeforeTerminal(session, event) {
+    const steps = autoResumeStepDeps();
+    if (!steps) return;
+    if (typeof event.turnAttemptToken === 'number') steps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
+    if (event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
+      noteForegroundTurnStarted(steps, session, event, { noteTurnStarted: () => {}, noteSubagentObservationTurnStarted: () => {} });
+    }
+    if (event.type === 'done') settleAutoResumeAttemptOnDone(steps, session, event, isTurnContinuationBoundaryEvent(event));
+    if (isTerminalTurnErrorEvent(event)) settleAutoResumeAttemptOnTerminalError(steps, session, event);
+  }
+
+  function standaloneTextPorts(session) {
+    return { redactEventForRenderer, agentInputCoordinatorHolder: {
+      getActiveInputClientId(id, generation) {
+        const turn = turns.get(id);
+        if (!turn || turn.session !== session || turn.terminal || !turn.clientId) return null;
+        return typeof generation === 'number' && typeof turn.generation === 'number' && generation !== turn.generation
+          ? null : turn.clientId;
+      },
+      getAcceptedInputProvenance: () => null,
+    } };
+  }
+  function interactionDismissedPorts(sessionId, history) {
+    return {
+      handleAgentIslandInteractionDismissed: () => {},
+      clearPendingInteraction: requestId => deps.interactions?.clearPending(requestId, sessionId) ?? null,
+      defaultDecisionForPending,
+      persistInteractionDecision: (id, persistId, kind, request, decision) => {
+        if (kind === 'ask_user_question' || kind === 'plan_review') history.onInteractionResolved(id, persistId, kind, request, decision);
+      },
+      broadcastToAllWindows: (channel, payload) => {
+        if (channel === MAKER_PUSH.INTERACTION_DISMISSED) deps.hub.publish({ type: 'interaction_dismissed', ...payload });
+      },
+    };
+  }
+
+  function guardProductTurn(sessionId, step) {
+    try {
+      return step() ?? null;
+    } catch (error) {
+      (deps.productTurnLog ?? log).warn('product turn bookkeeping failed', { sessionId, error: error instanceof Error ? error.name : typeof error });
+      return null;
+    }
+  }
+
+  function settleProductTurn(session, event, owner, claim) {
+    const sessionId = session.id;
+    const productTurn = deps.productTurn;
+    const suppressed = deps.isSessionErrorSuppressed?.(sessionId, event) === true;
+    const recoveryOwns = claim !== 'idle';
+    if (suppressed) productTurn.defer(owner);
+    listActivityInTurn.delete(sessionId);
+    const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
+    if (event.turnOrigin?.kind !== 'goal') {
+      if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedTurnEvent(sessionId, event)) {
+        productTurn.listActivity.deleteSession(sessionId);
+      } else {
+        productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event),
+          hold: suppressed || recoveryOwns || resumeHeld || silentStop?.isScheduled(event) === true });
+      }
+    }
+    const successfulReply = event.type === 'done' && isSuccessfulAssistantReplyDoneData(event.data);
+    if (successfulReply && !recoveryOwns && !resumeHeld
+      && deps.getAutoResume?.()?.autoResumeBookkeeping.hasSuppressedError(sessionId) !== true) {
+      if (event.turnScope !== 'background' && event.data?.silentStop !== true
+        && (event.source !== 'codex' || historyFor(sessionId).isSuccessfulCodexDoneEventData(event.data))
+        && typeof event.data?.result === 'string' && event.data.result.trim()) {
+        deps.getAutoResume?.()?.silentStopAutoResumeGuard?.noteProgress(sessionId);
+      }
+      productTurn.finish(owner);
+    }
+    if (!successfulReply && !recoveryOwns && !suppressed) productTurn.interrupt(sessionId, owner);
+  }
+
+  function recordTurnUsage(session, event, history, consumed) {
+    const usage = deps.usage;
+    if (!usage) return;
+    const terminalError = isTerminalTurnErrorEvent(event);
+    const target = event.type === 'done' || terminalError
+      ? usage.usageTarget(session.id, event, consumed, pendingFailedTurnAssistantPersistId, terminalError) : undefined;
+    usage.record(session, event, target, history, deps.runtimeOwner?.());
+  }
+  function noteUsageTurnState(session, event) {
+    const usage = deps.usage;
+    if (!usage || event.turnScope === 'background') return;
+    const boundary = isTurnContinuationBoundaryEvent(event);
+    if (event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) usage.noteRunningStatus(session, event);
+    else if (event.type === 'status' && event.data?.isRunning === false && !boundary) usage.noteTurnEnded(session.id);
+    if (isTerminalTurnErrorEvent(event)) {
+      usage.noteTerminalError(event, session.id);
+      usage.noteTurnEnded(session.id);
+    } else if (event.type === 'done' && !boundary && event.data?.silentStop !== true) usage.noteTurnEnded(session.id);
+  }
+
+  function listen(sessionId, session) {
+    if (bindings.get(sessionId)?.session === session) return;
+    if (bindings.has(sessionId)) clearPendingTurnChangeSets(sessionId);
+    bindings.get(sessionId)?.unsubscribe();
+    const history = historyFor(sessionId);
+    const standalonePorts = standaloneTextPorts(session);
+    const dismissedPorts = interactionDismissedPorts(sessionId, history);
+    history.noteSessionAgentKind(sessionId, dbKind(session.agentKind ?? turns.get(sessionId)?.dbKind));
+    deps.interactions?.attach(session, sessionId, { history, isCurrent: deps.isCurrent,
+      isPaused: () => deps.isExecutionPaused?.(sessionId) === true });
+    const ownerDb = deps.getOwner?.() ?? null;
+    const unsubscribe = session.onEvent(event => {
+      const learnTurn = turns.get(sessionId);
+      if (learnTurn?.exclusiveKind === 'Learn' && learnTurn.running && learnTurn.exclusiveReservation
+        && event.turnScope !== 'background' && event.sessionInstanceId !== session.instanceId) return;
+      if (event.type === 'plan_mode_changed') {
+        deps.persistAgentPlanModeChange?.({ ownerDb, sessionBindings: { getSession: id => bindings.get(id)?.session } }, session, event);
+        return;
+      }
+      const prepared = !event.hostProjection && deps.isCurrent();
+      if (prepared) {
+        if (routeStandaloneTextEvent(standalonePorts, session, event, history.onStandaloneTextEvent)) return;
+        const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
+        if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
+      }
+      if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
+      const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
+      if (prepared) {
+        if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
+        if (event.type === 'image' && event.source === 'codex' && deps.deliverCodexGeneratedImage) {
+          if (!isQuietScheduledOutput(event)) session.holdEventStream(deps.deliverCodexGeneratedImage(sessionId, event));
+          return;
+        }
+      }
+      const turn = turns.get(sessionId);
+      if (!turn || turn.session !== session || !deps.isCurrent()) return;
+      const contextSnapshot = event.type === 'status' && event.data
+        ? contextSnapshotForStatus(isContextCompactionSnapshot(session, event, event.data), event.data)
+        : null;
+      const recordContextSnapshot = () => {
+        if (contextSnapshot) void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
+      };
+      if (event.turnScope !== 'background') {
+        if (event.hostProjection) return;
+        if (typeof event.sessionTurnGeneration === 'number' && (typeof turn.generation === 'number'
+          ? event.sessionTurnGeneration !== turn.generation : event.sessionTurnGeneration === turn.previousGeneration)) {
+          recordTurnUsage(session, event, history, undefined);
+          return;
+        }
+        if (turn.assertMarkerCurrent && !turn.exclusiveReservation) return;
+        if (turn.exclusiveKind === 'Learn' && turn.terminal && !isTurnContinuationBoundaryEvent(event)
+          && (event.type === 'done' || isTerminalTurnErrorEvent(event) || (event.type === 'status' && event.data?.isRunning === false))
+          && event.sessionInstanceId === session.instanceId && event.sessionTurnGeneration === turn.generation) {
+          confirmLearnDrain(turn, session, history);
+        }
+        if (!turn.terminal && silentStop?.schedule(session, event) === 'duplicate') return;
+        noteBackgroundActivity(session, event);
+        noteUsageTurnState(session, event);
+        if (deps.productTurn && event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
+          if (!listActivityInTurn.has(sessionId) || event.sessionTurnGeneration !== undefined) {
+            deps.productTurn.listActivity.start(sessionId, activityIdentity(session, event));
+          }
+          listActivityInTurn.add(sessionId);
+        }
+        if (event.type === 'status' && event.data?.isRunning === true
+          && !(event.source === 'codex' && event.data?.manualCompact === true)) {
+          deps.turnNotificationRegistry?.bindProjectKey?.(
+            sessionId,
+            sessionHostProjectKey({
+              workingDir: session.workDir,
+              projectDir: session.projectDir,
+              workspaceKind: session.workspaceKind,
+              remoteHostId: session.remoteHostId,
+            }),
+          );
+          if (typeof event.sessionTurnGeneration === 'number') {
+            deps.turnNotificationRegistry?.bindTurnGeneration(sessionId, event.sessionTurnGeneration);
+          }
+        }
+        if (turn.terminal) {
+          recordContextSnapshot();
+          if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) settleGitBaseline(sessionId, turn, 'end');
+          else if (isTerminalTurnErrorEvent(event)) settleGitBaseline(sessionId, turn, 'abort');
+          recordTurnUsage(session, event, history, undefined);
+          return;
+        }
+        if (turn.observeExclusiveEvent && event.sessionInstanceId === session.instanceId
+          && event.sessionTurnGeneration === turn.generation) {
+          if (silentStop?.isScheduled(event)) {
+            turn.exclusiveSilentStop = event;
+            turn.observeExclusiveEvent(event, 'segment');
+          } else {
+            turn.observeExclusiveEvent(event);
+          }
+        }
+      }
+      if (event.turnScope === 'background') noteBackgroundActivity(session, event);
+      if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
+      noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
+      if (event.type === 'turn_diff') return;
+      if (turn.changeRecordStarted && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
+        const rawTurn = event.data?.raw;
+        if (event.data?.silentStop === true) { if (!silentStop?.isScheduled(event)) void finalizeTurnChangeSet(sessionId, null, 'complete'); }
+        else void finalizeTurnChangeSet(sessionId, typeof rawTurn?.id === 'string' ? rawTurn.id : null,
+          rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete');
+      }
+      if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) void finalizeTurnChangeSet(sessionId, null, 'partial');
+      const stream = history.event(session, event);
+      const steps = autoResumeStepDeps();
+      if (steps) noteAutoResumeProgress(steps, session, event);
+      const gatewayKeyRejected = isGatewayProxyTokenRecoveryErrorEventForProvider(getSessionProvider(sessionId), event);
+      if (gatewayKeyRejected) deps.reportAgentCindyGatewayKeyRejected?.();
+      const fields = { ...stream, ...turnStreamFields(turn) };
+      if (silentStop?.isScheduled(event)) fields.silentStopPending = true;
+      if (handedOver && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
+        const pending = deps.autoResumePendingOf?.(sessionId, turn.resumeOf ?? turn.clientId);
+        if (pending) {
+          fields.autoResumePending = pending;
+          turn.groupResumeHeld = true;
+        }
+      }
+      const productOwner = deps.productTurn && (event.type === 'done' || isTerminalTurnErrorEvent(event))
+        && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)
+        ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event)) : null;
+      const recoveryTerminal = recovery && !turn.assertMarkerCurrent && event.type === 'error' && isTerminalTurnErrorEvent(event)
+        && event.turnScope !== 'background'
+        ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
+          deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
+          notifyProductTurn: () => {
+            if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
+            if (turn.groupInputId && !turn.interruptedByShutdown && deps.isCurrent()) {
+              void history.drain().then(() => {
+                if (history.hasFailedWrites() || !deps.isCurrent()) return;
+                deps.onGroupRecoveryFailed?.({ sessionId, activeInputClientId: turn.groupInputId, outcome: 'error', resultText: '',
+                  failureCode: botGroupRuntimeFailureCode(event.data),
+                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId) });
+              });
+            }
+          } }
+        : null;
+      const isSuccessfulForegroundDoneForSilence =
+        event.type === 'done' &&
+        event.turnScope !== 'background' &&
+        !isTurnContinuationBoundaryEvent(event) &&
+        !isTerminalTurnErrorEvent(event) &&
+        !silentStop?.isScheduled(event) &&
+        isSuccessfulAssistantReplyDoneData(event.data) &&
+        (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data));
+      if (isSuccessfulForegroundDoneForSilence) {
+        event = stampTurnCompletionPolicy(deps.turnNotificationRegistry, sessionId, event);
+      }
+      const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
+      if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);
+      recordContextSnapshot();
+      if (deps.productTurn && event.type === 'status' && event.data?.isRunning === false && event.turnScope !== 'background'
+        && !isTurnContinuationBoundaryEvent(event) && listActivityInTurn.delete(sessionId)
+        && event.turnOrigin?.kind !== 'goal' && !isSilencedTurnEvent(sessionId, event)) {
+        deps.productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event), statusOnly: true,
+          hold: deps.isAutoResumeHeld?.(sessionId) === true });
+      }
+      if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)
+        && (!turn.exclusiveReservation || !silentStop?.isScheduled(event))) settleGitBaseline(sessionId, turn, 'end');
+      if (isTerminalTurnErrorEvent(event)) settleGitBaseline(sessionId, turn, 'abort');
+      const usageSlot = { consumed: undefined };
+      if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
+        && (event.turnScope === 'background' || isTurnContinuationBoundaryEvent(event))) settleTurnBoundary(sessionId, history, event, usageSlot);
+      if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
+        && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)) {
+        if (silentStop?.isScheduled(event)) {
+          if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
+          settleSilentStopSegment(sessionId, turn, session, history, event, usageSlot);
+          recordTurnUsage(session, event, history, usageSlot.consumed);
+          return;
+        }
+        silentStop?.supersede(sessionId);
+        turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId };
+        if (turn.resumeOf !== undefined && !fields.autoResumePending) deps.resumeAnswered?.(sessionId, turn.resumeOf);
+        const error = event.type === 'error'
+          ? event.data?.message || event.message || (typeof event.data === 'string' ? event.data : 'Agent error')
+          : undefined;
+        if (handedOver) turn.terminalHandedOver = true;
+        if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
+        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
+        if (claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) && deps.turnNotificationRegistry) {
+          const settled = deps.turnNotificationRegistry.settleTurn(
+            sessionId,
+            isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
+            event.sessionTurnGeneration,
+          );
+          if (settled.silenced && settled.quietArchive && settled.turnToken) {
+            const quietArchive = settled.quietArchive;
+            const turnToken = settled.turnToken;
+            void turn.settlement.then(() => {
+              if (!deps.isCurrent()) return;
+              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken);
+            }, () => {
+              deps.onSilentTurnSettled?.(sessionId, turnToken);
+            });
+          } else {
+            if (!settled.silenced && settled.presetSilent) {
+              deps.onPresetSilentTurnNotified?.(sessionId);
+            }
+            if (settled.turnToken) {
+              deps.onSilentTurnSettled?.(sessionId, settled.turnToken);
+            }
+          }
+        }
+        if (claim !== 'idle') recovery.settle(recoveryTerminal, claim, () => turn.settlement);
+      }
+      recordTurnUsage(session, event, history, usageSlot.consumed);
+    });
+    const unsubscribeStatus = session.onStatusChange?.(status => {
+      if (status === 'closed' && bindings.get(sessionId)?.session === session) {
+        releaseBinding(sessionId);
+        confirmLearnDrain(turns.get(sessionId), session, history, 'closed');
+      }
+    });
+    const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {
+      if (!deps.isCurrent() || bindings.get(sessionId)?.session !== session) return;
+      const localized = localizeRuntimeRecoveryEvent(event, key => uiText(key, RUNTIME_RETIREMENT_FAILED_EN));
+      const stream = history.event(session, localized);
+      publishAgentEvent(deps.hub, sessionId, localized, stream);
+    });
+    bindings.set(sessionId, { session, unsubscribe: () => { unsubscribe(); unsubscribeStatus?.(); unsubscribeRecovery?.(); } });
+    deps.productTurn?.rebind(sessionId, session);
+  }
+
+  async function readExecutionSession(id) {
+    deps.assertCurrent();
+    const row = await deps.readSession(id);
+    deps.assertCurrent();
+    assertHostTaskExecutionSupported({ ...row, id });
+    await deps.getOrca?.()?.assertLocalExecution(id, row);
+    deps.assertCurrent();
+    assertLocalProvider(id, row);
+    return row;
+  }
+
+  async function assertPiSkillPreparationReady(id, dir, assertCurrent, maySwitchHarness = false) {
+    assertCurrent();
+    const row = await deps.readSession(id);
+    assertCurrent();
+    if (row.source === 'review' || row.workingDir !== dir || row.remoteHostId || row.agentDeviceId || row.orcaRole ||
+        (!maySwitchHarness && makerKind(row.agentKind) !== 'pi') ||
+        turns.get(id)?.running || deps.getMaker()?.getSession(id)?.isTurnRunning?.()) {
+      throwIpcError('PRECONDITION_FAILED', maySwitchHarness ? 'The selected Pi route is not ready' : 'Pi session is unavailable');
+    }
+    assertHostTaskExecutionSupported(row);
+    assertLocalProvider(id, row);
+  }
+
+  async function persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride = null, settleAccess) {
+    let accessSettled = false;
+    try {
+      await settleAccess?.();
+      accessSettled = true;
+      const db = getDbClient().drizzle;
+      await persistAndHydrateSessionProvider({
+        sessionId: session.id,
+        providerId: runtimeOverride ? undefined : opts.providerId,
+        updateProviderId: async (targetSessionId, providerId) => {
+          deps.assertCurrent();
+          const update = db.update(sessions).set({ providerId }).where(eq(sessions.id, targetSessionId));
+          assertAccess?.();
+          update.run();
+        },
+        readProviderId: async (targetSessionId) => {
+          const [pRow] = await db
+            .select({ providerId: sessions.providerId })
+            .from(sessions)
+            .where(eq(sessions.id, targetSessionId))
+            .limit(1);
+          return pRow?.providerId;
+        },
+        hydrateSessionProvider: (...args) => { assertAccess?.(); hydrateSessionProvider(...args); },
+      });
+    } catch (err) {
+      log.warn('session provider persistence failed; refusing task startup', {
+        sessionId: session.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await deps.getMaker().closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true }).catch((closeError) => {
+        log.warn('failed to close task after provider persistence failure', {
+          sessionId: session.id, error: String(closeError),
+        });
+      });
+      if (!accessSettled) throw err;
+      throwIpcError('PRECONDITION_FAILED', 'Could not save the selected model provider. Retry the task.');
+    }
+  }
+
+  async function readAutoReviewHistory(id) {
+    deps.assertCurrent();
+    await historyFor(id).drain();
+    deps.assertCurrent();
+    const rows = await (deps.readAuthorizationHistory
+      ? deps.readAuthorizationHistory(id)
+      : listMessagesForAgentHandoff(id, null, undefined, 'authorization'));
+    deps.assertCurrent();
+    return rows;
+  }
+
+  async function closeRuntime(id, onlyIfCurrent = false) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    const turn = turns.get(id);
+    deps.interactions?.detach(id);
+    releaseBinding(id);
+    bindings.get(id)?.unsubscribe();
+    bindings.delete(id);
+    wireNotes.reset(id);
+    if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
+    else await maker.closeSession(id);
+    if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
+  }
+
+  function bindTurnSession(id, session) {
+    const turn = turns.get(id);
+    turn?.check();
+    if (turn) { turn.session = session; turn.dbKind = dbKind(session.agentKind); }
+    listen(id, session);
+  }
+
+  function behindDurableWrites(id, label, fn) {
+    return historyFor(id).enqueueDurableWrite(label, () => Promise.resolve().then(fn)
+      .then(value => ({ value }), error => ({ error })))
+      .then(result => { if ('error' in result) throw result.error; return result.value; });
+  }
+
+  const reconcileCreateOptsWithDb = createSessionOptionsReconciler({ log, readSession: readExecutionSession });
+  const workingDirectory = createHostWorkingDirectory({
+    stat: deps.statDirectory,
+    readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
+      await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
+    listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],
+    log,
+  });
+  const statDirectory = workingDirectory.statDirectory;
+  const transactionDeps = {
+    applyPendingAgentSwitch: deps.applyPendingAgentSwitch,
+    readDispatchRoute: deps.readDispatchRoute,
+    prepareUnhealthySession: deps.prepareUnhealthySession,
+    prepareRuntimeTurn(id, message, signal) {
+      const turn = turns.get(id);
+      if (!turn) return;
+      return deps.getTaskRuntimePlugins?.()?.prepareRuntimeTurn(id, message, signal, turn.check);
+    },
+    prepareRuntimePrompt: id => deps.getTaskRuntimePlugins?.()?.prepareTaskPromptForSend(id),
+    composeRuntimeContext: (id, text, signal) => deps.getTaskRuntimePlugins?.()?.composeRuntimeContext(id, text, signal),
+    getResolvedMainLocale: deps.getResolvedMainLocale ?? (() => null),
+    getMainClassicalStyle: deps.getMainClassicalStyle ?? (() => DEFAULT_CLASSICAL_REPLY_STYLE),
+    readAutoReviewHistory,
+    readMcpAppModelContext: deps.readMcpAppModelContext ?? (async () => ({ text: '', async assertCurrent() {}, consume() {} })),
+    getSession: id => deps.getMaker().getSession(id),
+    closeSession: id => closeRuntime(id),
+    closeSessionIfCurrent: id => closeRuntime(id, true),
+    preflightBotRuntimeResources: async opts => { await readExecutionSession(opts.id); },
+    getSessionMeta: id => deps.getMaker().getSessionMeta(id),
+    ensureRemoteReadyForSessionStart: async ({ session, createOpts }) => {
+      const deviceId = session?.agentDeviceId ?? createOpts?.agentDeviceId;
+      const stored = deviceId || session?.remoteHostId || createOpts?.remoteHostId
+        ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
+      if (session) assertHostTaskExecutionSupported(session, stored ?? session);
+      if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
+    },
+    checkWorkDirExists: async (id, workingDir, agentKind, remoteHostId, options) => {
+      const row = await readExecutionSession(id);
+      if (row.remoteHostId) {
+        assertHostTaskExecutionSupported({ remoteHostId, agentKind, workingDir }, row);
+        return true;
+      }
+      return workingDirectory.checkWorkDirExists(id, workingDir, agentKind, remoteHostId, options);
+    },
+    resolveRecoveredWorkingDir: workingDirectory.resolveRecoveredWorkingDir,
+    isPersistedWorktreeFallback: workingDirectory.isPersistedWorktreeFallback,
+    peekWorkingDirectoryRecoveryNote: workingDirectory.peekWorkingDirectoryRecoveryNote,
+    consumeWorkingDirectoryRecoveryNote: workingDirectory.consumeWorkingDirectoryRecoveryNote,
+    statDirectory,
+    readSessionWorkingDirFromDb: async id => (await readExecutionSession(id)).workingDir ?? null,
+    readSessionWorkingDirState: async id => ({ exists: true, workingDir: (await readExecutionSession(id)).workingDir ?? null }),
+    isOrcaMcpHydrated: id => deps.getOrca?.()?.isHydrated(id) ?? true,
+    synthesizeOrcaVendorOptionsFromDb: async (id, opts) => {
+      const row = await readExecutionSession(id);
+      assertHostTaskExecutionSupported(opts, row);
+      return deps.getOrca?.()?.synthesize(id, opts, row) ?? false;
+    },
+    markOrcaRoleIfNeeded: async (id, role) => {
+      if (role && (await readExecutionSession(id)).orcaRole !== role)
+        throwIpcError('PERMISSION_DENIED', 'Task collaboration role changed');
+    },
+    buildCreateOptsWithStderr: createSessionStderrOptions(log),
+    readSessionExtraDirsFromDb: deps.readSessionExtraDirs ?? (async () => []),
+    readSessionWritableDirsFromDb: deps.readSessionWritableDirs ?? (async () => []),
+    withRehydrateCloseSuppressed,
+    bootstrapSession: async (opts, assertAccess, nativeHistoryResume = false, routeStartupSignal) => {
+      const previous = turns.get(opts.id);
+      const turn = previous?.running ? previous : undefined;
+      turn?.check();
+      assertAccess?.();
+      if (nativeHistoryResume) opts.vendorOptions = { ...opts.vendorOptions, _cindyRequireNativeResume: true };
+      const preparing = (async () => {
+        const stored = await readExecutionSession(opts.id);
+        assertHostTaskExecutionSupported(opts, stored);
+        if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
+          preservePersistedGrants: true,
+          statDirectory,
+          readPersistedWritableDirs: deps.readSessionWritableDirs ?? (async () => []),
+          persistExistingSession: async () => { throw new Error('Host must not rewrite directory grants at startup'); },
+        });
+        deps.assertCurrent();
+        assertAccess?.();
+        turn?.check();
+        opts.resumeSessionId = opts.resumeSessionId ?? (opts.agentKind === makerKind(stored.agentKind) ? stored.sdkSessionId || undefined : undefined);
+        const runtimeOverride = applySessionRuntimeOverrideForStart(opts, false);
+        if (!opts.agentDeviceId && !opts.remoteHostId) await deps.admitLocalRoute(opts);
+        assertAccess?.();
+        turn?.check();
+        const turnSignal = turn?.sendOpts.signal;
+        const signal = routeStartupSignal && turnSignal ? AbortSignal.any([routeStartupSignal, turnSignal])
+          : routeStartupSignal ?? turnSignal;
+        const taskPlugins = deps.getTaskRuntimePlugins?.();
+        const session = await (taskPlugins
+          ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
+          : deps.getMaker().createSession({ ...opts }, signal));
+        deps.assertCurrent();
+        turn?.check();
+        if (opts.requireRemoteRuntimeSelection) assertAccess?.();
+        else await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
+        if (typeof opts.modelGroupStartToken === 'string' && opts.modelGroupStartToken) {
+          deps.onModelGroupSessionAttached?.(opts.id, opts.modelGroupStartToken);
+        }
+        turn?.check();
+        rememberLiveSessionSettings(session, opts);
+        Object.assign(session, {
+          sessionReadHint: resolveAgentSessionReadHint({
+            agentKind: session.agentKind,
+            remoteHostId: session.remoteHostId,
+            supportsRemote: false,
+            supportsTaskDigest: false,
+            hasHelperMcp: session.agentKind === 'acp'
+              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+              : undefined,
+          }),
+        });
+        setSessionProvider(opts.id, opts.providerId ?? null);
+        wireNotes.reset(opts.id);
+        if (turn) bindTurnSession(opts.id, session);
+        else listen(opts.id, session);
+        return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      })();
+      if (turn) turn.preparing = preparing;
+      return preparing;
+    },
+    broadcastSessionCreated: id => deps.hub.publish({ type: 'session_changed', sessionId: id }),
+    readReplyQuoteNote,
+    readBotThreadNote: readBotDmThreadContextNote,
+    prepareSendUserMessage: deps.prepareUserMessage ?? prepareHostUserMessage,
+    captureCindyLearnInvocation: deps.captureCindyLearnInvocation ?? createHostLearnInvocationCapture({ getMaker: deps.getMaker }),
+    createDbMessage: async (id, message, options) => {
+      const turn = turns.get(id);
+      turn?.check();
+      const autoResume = deps.getAutoResume?.();
+      if (!autoResume) throw new Error('user row write requires the auto-resume runtime (input-queue.mjs)');
+      return autoResume.createUserMessage(id, { ...message, agentKind: turn?.dbKind }, options);
+    },
+    isSessionRunningError,
+    reconcileCreateOptsWithDb,
+    readWorkingDirectoryRecoveryCreateOpts: async id => {
+      const stored = await readExecutionSession(id);
+      const turn = turns.get(id);
+      if (!turn?.running || !turn.createOpts) return deps.storedSessionOptions(stored);
+      return { ...turn.createOpts, workingDir: stored.workingDir,
+        resumeSessionId: turn.createOpts.agentKind === makerKind(stored.agentKind) ? stored.sdkSessionId || undefined : undefined };
+    },
+    readScheduledPermissions: async id => {
+      const row = await readExecutionSession(id);
+      return { permissionMode: row.permissionMode, planModeEnabled: row.planModeEnabled };
+    },
+    assertScheduledDispatchRoute: async id => { await readExecutionSession(id); },
+    beforeProviderStart: async id => {
+      assertTaskAcceptsInput(id);
+      deps.getTaskRuntimePlugins?.()?.assertTaskPromptCurrent(id);
+      const turn = turns.get(id);
+      turn.check();
+      await turn.sendOpts.beforeProviderStart?.();
+      await readExecutionSession(id);
+      assertLocalProvider(id, turn.createOpts);
+      turn.check();
+      historyFor(id).noteTurnStarted(id);
+      await deps.markStarted?.(id);
+      turn.check();
+    },
+    assertBeforeVendorDispatch: id => {
+      assertTaskAcceptsInput(id);
+      const turn = turns.get(id);
+      turn.check();
+      assertLocalProvider(id, turn.createOpts);
+    },
+    ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
+    peekPendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.peek(id) : undefined,
+    consumePendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.consume(id) : undefined,
+    isClearBoundaryCurrent: deps.isClearBoundaryCurrent,
+    rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
+    readPiUserEntry: deps.readPiUserEntry ? async (id, clientId) => {
+      deps.assertCurrent();
+      const entry = await deps.readPiUserEntry(id, clientId);
+      deps.assertCurrent();
+      return entry;
+    } : undefined,
+    linkPiUserEntry: deps.linkPiUserEntry ? (id, clientId, entryId) =>
+      historyFor(id).enqueueDurableWrite(`pi-entry-link:${id}:${clientId}`, async () => {
+        deps.assertCurrent();
+        try {
+          return await deps.linkPiUserEntry(id, clientId, entryId);
+        } catch (error) {
+          log.warn('send: Pi transcript entry link failed (non-fatal)', {
+            sessionId: id, clientId, err: errorText(error),
+          });
+        }
+      }) : undefined,
+    readTaskSource: async id => (await readExecutionSession(id)).source ?? null,
+    restoreArchivedSessionForSend: deps.restoreArchivedSessionForSend,
+    beforeDispatchDirectUserTurn: startGitBaseline,
+    onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
+    readHostDeviceIdentity: deps.readHostDeviceIdentity,
+    planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
+    peekPlanReconcileNote: async id => {
+      const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
+      if (!snapshot) return null;
+      if (snapshot.state === 'sealed') return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+      const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
+      if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
+      return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
+    },
+    consumeSealedPlanReconcileNote: (id, turnId) =>
+      behindDurableWrites(id, `plan-seal-consume:${id}:${turnId}`, () => clearSealedCodexPlanState(id, turnId)),
+    peekGoalInactiveNote: id => behindDurableWrites(id, `goal-inactive-read:${id}`, () => peekGoalInactiveNote(id)),
+    onModelDispatched: (id, clientId) => {
+      deps.onModelGroupDispatched?.(id, clientId);
+      createTurnModelAttribution({
+        maker: deps.getMaker(), getSessionProvider,
+        captureDataOwnerBroadcastScope: () => deps.getOwner?.() ?? null,
+        isDataOwnerBroadcastScopeCurrent: owner => (deps.getOwner?.() ?? null) === owner && deps.isCurrent(),
+        enqueueDurableWrite: (label, write) => behindDurableWrites(id, label, write),
+        patchMessageAgentMeta: async (sessionId, messageClientId, patch) =>
+          (await patchMessageAgentMetaWithResultRow(getDbClient(), sessionId, messageClientId, patch)) !== null,
+        createDbMessage: (sessionId, body) => deps.persistMessage(sessionId, body),
+        log,
+      })(id, clientId);
+    },
+    log,
+  };
+  const transaction = createMakerSendTransaction(transactionDeps);
+
+  function assertSteerCurrent(id, opts) {
+    deps.assertCurrent();
+    opts.signal?.throwIfAborted();
+    if (opts.expectedClearBoundaryMs !== undefined
+      && !deps.isClearBoundaryCurrent(id, opts.expectedClearBoundaryMs, opts.expectedInputGeneration)) {
+      throw new Error('[STALE_INPUT] Task history changed before steer delivery');
+    }
+    if (opts.expectedInputGeneration !== undefined
+      && !deps.isInputGenerationCurrent(id, opts.expectedInputGeneration)) {
+      throw new Error('[STALE_INPUT] Input generation changed before steer delivery');
+    }
+  }
+
+  const steerTransaction = createMakerSteerTransaction({
+    maker: {
+      getSession: id => deps.getMaker().getSession(id),
+      getSessionMeta: id => deps.getMaker().getSessionMeta(id),
+    },
+    assertInputAllowed: async id => { await readExecutionSession(id); },
+    assertInputCurrent: assertSteerCurrent,
+    prepareUserMessageForAgent: deps.prepareUserMessage ?? prepareHostUserMessage,
+    readReplyQuoteNote,
+    readAutoReviewHistory,
+    readSessionSource: async id => (await readExecutionSession(id)).source ?? null,
+    getHostSourceDevice: () => deps.readHostDeviceIdentity?.(),
+    getResolvedMainLocale: deps.getResolvedMainLocale ?? (() => null),
+    getMainClassicalStyle: deps.getMainClassicalStyle ?? (() => DEFAULT_CLASSICAL_REPLY_STYLE),
+    wireNoteMemory: wireNotes,
+    inputHandoffSteerNote: () => null,
+    inputHandoffNoteDelivered: () => {},
+    mcpAppModelContext: deps.readMcpAppModelContext ?? (async () => ({ text: '', async assertCurrent() {}, consume() {} })),
+    publishUiSessionIntervention,
+    log,
+  });
+
+  async function steer(id, message, opts) {
+    opts.signal?.throwIfAborted();
+    await opts[MCP_APP_MESSAGE_GUARD]?.();
+    await opts.beforeProviderStart?.();
+    assertSteerCurrent(id, opts);
+    const session = deps.getMaker().getSession(id);
+    if (!session) throw new Error('NO_ACTIVE_TURN');
+    const generation = session.getTurnGeneration();
+    const assertTurnCurrent = () => {
+      assertSteerCurrent(id, opts);
+      if (deps.getMaker().getSession(id) !== session || session.getTurnGeneration() !== generation) {
+        throw new Error('[STALE_TURN] Session changed turns before steer delivery');
+      }
+    };
+    await steerTransaction(id, message, { ...opts,
+      expectedTurnSession: opts.expectedTurnSession ?? session,
+      expectedTurnGeneration: opts.expectedTurnGeneration ?? generation,
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: opts[AUTO_REVIEW_DELEGATED_CONTINUATION] === true
+        || typeof opts[MCP_APP_MESSAGE_GUARD] === 'function' ? true : undefined,
+      beforeProviderStart: async () => {
+        await opts.beforeProviderStart?.();
+        assertTurnCurrent();
+      },
+    });
+  }
+
+  function openTurn(sessionId, createOpts, sendOpts, clientId) {
+    assertExclusiveMarkerCanBeReplaced(sessionId);
+    const group = deps.groupInput?.(sessionId);
+    const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
+      createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
+      clientId, groupInputId: group?.clientId,
+      previousGeneration: turns.get(sessionId)?.generation };
+    turns.get(sessionId)?.learnTerminal?.resolve(false);
+    turns.get(sessionId)?.learnEnd?.resolve(false);
+    turns.set(sessionId, turn);
+    const ownerGeneration = getActiveAppSession().generation;
+    turn.check = () => {
+      if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
+      deps.assertCurrent();
+      checkSshDispatch(sessionId, createOpts);
+      group?.assertCurrent();
+      sendOpts.signal?.throwIfAborted();
+      sendOpts.assertOrcaAuthority?.();
+      if (turns.get(sessionId) !== turn) throw new Error('input runtime was replaced');
+    };
+    return turn;
+  }
+
+  async function dispatchTurn(sessionId, turn, message, dispatch) {
+    try {
+      await turn.preparing;
+      turn.check();
+      return await dispatch(sessionId, message, turn.createOpts, {
+        ...turn.sendOpts,
+        onVendorTurnReserved: generation => {
+          turn.check();
+          bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
+          silentStop?.supersede(sessionId);
+          turn.generation = generation;
+          turn.sendOpts.onVendorTurnReserved?.(generation);
+        },
+      });
+    } catch (error) {
+      turn.running = false;
+      throw error;
+    }
+  }
+
+  function send(sessionId, message, createOpts, sendOpts, lockSignal) {
+    return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts),
+      undefined, lockSignal);
+  }
+
+  async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
+    createOpts = { ...createOpts, id: sessionId };
+    sendOpts = sendOpts ?? {};
+    if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+    const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
+    if (sendOpts.persistUserMessage?.autoResume === true) turn.resumeOf = deps.resumeOriginOf?.(sessionId);
+    const check = turn.check;
+    turn.preparing = (async () => {
+      await sendOpts[MCP_APP_MESSAGE_GUARD]?.();
+      check();
+      const stored = await readExecutionSession(sessionId);
+      const queuedPlan = createOpts.planMode;
+      await reconcileCreateOptsWithDb(sessionId, createOpts);
+      createOpts.planMode = queuedPlan;
+      createOpts.workingDir = stored.workingDir || '';
+      turn.dbKind = dbKind(createOpts.agentKind);
+      check();
+      assertHostTaskExecutionSupported(createOpts, stored);
+      assertLocalProvider(sessionId, createOpts);
+      check();
+      let session = deps.getMaker().getSession(sessionId);
+      if (session?.agentKind && session.agentKind !== createOpts.agentKind) {
+        await closeRuntime(sessionId);
+        check();
+        session = null;
+      }
+      if (session) {
+        if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
+        await applyQueuedSessionSettings(session, createOpts, stored);
+        check();
+        bindTurnSession(sessionId, session);
+      }
+      setSessionProvider(sessionId, createOpts.providerId ?? null);
+    })();
+    const result = await dispatchTurn(sessionId, turn, message,
+      (...args) => transaction.sendToAgentAccepted(...args));
+    try {
+      if (!result.accepted) {
+        turn.running = false;
+        if (deps.isCurrent()) await deps.markEnded?.(sessionId, Date.now());
+      } else if (deps.isCurrent() && deps.sent) {
+        await historyFor(sessionId).enqueueDurableWrite(`draft-commit:${sessionId}`,
+          () => deps.sent(sessionId)).catch(() => {});
+      }
+      return result.outcome;
+    } catch (error) {
+      turn.running = false;
+      throw error;
+    }
+  }
+
+  async function replay(sessionId, message, createOpts, sendOpts = {}) {
+    if (turns.get(sessionId)?.running || deps.getMaker().getSession(sessionId)) return { accepted: false };
+    createOpts = { ...createOpts, id: sessionId };
+    const turn = openTurn(sessionId, createOpts, sendOpts, recovery?.replayClientId(sessionId));
+    turn.preparing = (async () => {
+      const stored = await readExecutionSession(sessionId);
+      assertHostTaskExecutionSupported(createOpts, stored);
+      assertLocalProvider(sessionId, createOpts);
+      turn.check();
+    })();
+    const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args));
+    if (!result.accepted) {
+      turn.running = false;
+      if (deps.isCurrent()) await deps.markEnded?.(sessionId, Date.now());
+    }
+    return result;
+  }
+
+  return {
+    send,
+    startPorts: {
+      buildCreateOptsWithStderr: transactionDeps.buildCreateOptsWithStderr,
+      checkWorkDirExists: transactionDeps.checkWorkDirExists,
+      synthesizeOrcaVendorOptionsFromDb: transactionDeps.synthesizeOrcaVendorOptionsFromDb,
+      readSessionExtraDirsFromDb: transactionDeps.readSessionExtraDirsFromDb,
+      readSessionWritableDirsFromDb: transactionDeps.readSessionWritableDirsFromDb,
+      ensureRemoteReadyForSessionStart: transactionDeps.ensureRemoteReadyForSessionStart,
+      bootstrapSession: transactionDeps.bootstrapSession,
+      bindSession: listen,
+      broadcastSessionCreated: transactionDeps.broadcastSessionCreated,
+    },
+    discardWorkingDirectoryRecovery: id => workingDirectory.discardWorkingDirectoryRecovery(id),
+    sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
+    liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
+    drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),
+    noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
+    replay,
+    async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
+    resetWireNotes: id => wireNotes.reset(id),
+    closeRuntime: id => closeRuntime(id),
+    boundSession: id => bindings.get(id)?.session,
+    startGitBaseline,
+    async beforeDispatchUserTurn(id, item, signal, prepareSnapshot) {
+      const turn = turns.get(id);
+      const live = deps.getMaker()?.getSession(id);
+      if (live) {
+        await beginTurnChangeSetAtDispatch(live, item.clientId);
+        turn.changeRecordStarted = true;
+      }
+      turn.check();
+      await startGitBaseline(id, signal, prepareSnapshot);
+    },
+    onUndispatchedUserTurn(id) {
+      const turn = turns.get(id);
+      if (!turn) return;
+      if (turn.changeRecordStarted) clearPendingTurnChangeSets(id);
+      settleGitBaseline(id, turn, 'abort');
+    },
+    wireHostSession(session) {
+      deps.assertCurrent();
+      if (deps.getMaker()?.getSession(session.id) !== session) throw new Error('Host Session was replaced');
+      listen(session.id, session);
+    },
+    noteSilentStopUserSend(id) {
+      deps.getAutoResume?.()?.silentStopAutoResumeGuard.noteUserSend(id);
+    },
+    onSilentStopSettled(id, listener) {
+      const event = 'task:' + id;
+      silentStopSettled.on(event, listener);
+      return () => silentStopSettled.off(event, listener);
+    },
+    async cancelUndispatchedHostTurn(id) {
+      const turn = turns.get(id);
+      if (turn?.direct && turn.running) await finish(id, turn);
+    },
+    reserveExclusiveTurn(id, session, generation, observe, kind) {
+      const turn = turns.get(id);
+      if (!turn?.direct || turn.session !== session || !turn.running || turn.terminal) {
+        throw new Error(`${kind} turn reservation is no longer current`);
+      }
+      turn.generation = generation;
+      const { reservation, confirm, confirmDrained } = createExclusiveTurnReceipt(session, () => turn.generation);
+      turn.exclusiveReservation = reservation;
+      turn.observeExclusiveEvent = observe;
+      turn.confirmExclusiveSettlement = confirm;
+      turn.confirmExclusiveDrain = confirmDrained;
+      return reservation;
+    },
+    recheckLearnDrain(id, reservation) {
+      const turn = turns.get(id);
+      if (turn?.exclusiveReservation === reservation && turn?.terminal) {
+        confirmLearnDrain(turn, reservation.session, histories.get(id));
+      }
+    },
+    pendingExclusiveSettlement(id) {
+      const turn = pendingExclusiveTurns.get(id);
+      return turn?.terminal && !turn.running ? turn : undefined;
+    },
+    confirmExclusiveSettlement(id, turn) {
+      if (pendingExclusiveTurns.get(id) !== turn || !turn.exclusiveEndDurable) return;
+      pendingExclusiveTurns.delete(id);
+      turn.confirmExclusiveSettlement?.();
+    },
+    async beginHostTurn(id, assertAdmission, assertMarkerCurrent, exclusiveKind) {
+      deps.assertCurrent();
+      assertTaskAcceptsInput(id);
+      const session = deps.getMaker()?.getSession(id);
+      if (!session) throw new Error('Host Session is unavailable');
+      assertExclusiveMarkerCanBeReplaced(id);
+      const previous = turns.get(id);
+      const generation = session.getTurnGeneration?.();
+      if (previous?.running) {
+        if (previous.session === session && previous.generation === generation) return;
+        throw new Error('Host turn is already running');
+      }
+      const turn = { session, generation, direct: true, running: true, terminal: false,
+        dbKind: dbKind(session.agentKind), assertMarkerCurrent, exclusiveKind };
+      turns.get(id)?.learnTerminal?.resolve(false);
+      turns.get(id)?.learnEnd?.resolve(false);
+      turns.set(id, turn);
+      const abandon = async () => {
+        if (turns.get(id) !== turn || turn.session !== session
+          || (!assertAdmission && turn.generation !== generation)) return;
+        const live = deps.getMaker()?.getSession(id);
+        if (!assertMarkerCurrent && live && live !== session) return;
+        if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
+        if (!turn.running || turn.terminal) {
+          confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
+          return;
+        }
+        try { (assertMarkerCurrent ?? assertAdmission)?.(); }
+        catch {
+          turn.withdrawnOnBoundary = true;
+          if (pendingExclusiveTurns.get(id) === turn) pendingExclusiveTurns.delete(id);
+        }
+        await finish(id, turn);
+        confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
+      };
+      turn.preparing = (async () => {
+        listen(id, session);
+        historyFor(id).noteTurnStarted(id);
+        await deps.markStarted?.(id, assertAdmission);
+        if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
+        if (assertMarkerCurrent) pendingExclusiveTurns.set(id, turn);
+        deps.assertCurrent();
+        if (deps.getMaker()?.getSession(id) !== session) throw new Error('Host Session was replaced');
+      })();
+      try { await turn.preparing; }
+      catch (error) {
+        if (pendingExclusiveTurns.get(id) === turn) await abandon();
+        else turn.running = false;
+        throw error;
+      }
+      return abandon;
+    },
+    steer,
+    readExecutionSession,
+    readAutoReviewHistory,
+    assertPiSkillPreparationReady,
+    async preparePiSkillRuntime(id, dir, preferences, assertStartupCurrent) {
+      await assertPiSkillPreparationReady(id, dir, assertStartupCurrent);
+      assertStartupCurrent();
+      const maker = deps.getMaker();
+      const initial = maker.getSession(id);
+      try {
+        await transaction.preparePiSkillRuntime(id, dir, preferences, assertStartupCurrent);
+        assertStartupCurrent();
+      } catch (error) {
+        try { assertStartupCurrent(); }
+        catch (admissionError) {
+          const started = maker.getSession(id);
+          if (started && started !== initial) await maker.closeSessionIfCurrent(started, 'runtime-refresh', { onlyIfIdle: true });
+          throw admissionError;
+        }
+        throw error;
+      }
+    },
+    async restoreSession(id, options, assertCurrent) {
+      deps.assertCurrent(); await assertCurrent();
+      const stored = await readExecutionSession(id);
+      assertHostTaskExecutionSupported(options, stored);
+      assertLocalProvider(id, options);
+      await assertCurrent();
+      const maker = deps.getMaker();
+      let session = maker.getSession(id);
+      if (!session) {
+        const start = { ...options, id };
+        const runtimeOverride = applySessionRuntimeOverrideForStart(start, false);
+        if (!start.agentDeviceId) await deps.admitLocalRoute(start);
+        deps.assertCurrent();
+        const settling = assertCurrent();
+        await settling;
+        session = await maker.createSession({ ...start });
+        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
+          settling ? assertCurrent : undefined);
+        rememberLiveSessionSettings(session, start);
+        Object.assign(session, {
+          sessionReadHint: resolveAgentSessionReadHint({
+            agentKind: session.agentKind,
+            remoteHostId: session.remoteHostId,
+            supportsRemote: false,
+            supportsTaskDigest: false,
+            hasHelperMcp: session.agentKind === 'acp'
+              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+              : undefined,
+          }),
+        });
+      }
+      deps.assertCurrent(); await assertCurrent();
+      listen(id, session);
+      return session;
+    },
+    behindDurableWrites,
+    enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
+    autoResumeHistory: id => historyFor(id),
+    persistTerminalSendError(id, message, inputClientId) {
+      const history = historyFor(id);
+      const persistId = history.onTurnErrorEvent(id, {
+        message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+      }, null);
+      if (typeof inputClientId === 'string') {
+        void history.drain().then(() => {
+          if (history.hasFailedWrites() || !deps.isCurrent()) return;
+          deps.hub.publish({ type: 'input_receipt', sessionId: id, inputClientId, clientId: inputClientId, status: 'interrupted' });
+        });
+      }
+      return persistId;
+    },
+    onPersistedSendRejected(id, message) {
+      if (!isPiPromptRpcTimeoutError({ message })) return;
+      void closeRuntime(id).catch(error => {
+        log.warn('failed to close unhealthy PI session after prompt timeout', { sessionId: id, error: errorText(error) });
+      });
+    },
+    recordRuntimeControlError(id, data) { historyFor(id).onTurnErrorEvent(id, data, null); },
+    isRunning(id) { return turns.get(id)?.running === true; },
+    isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
+    isInputRunning(id, clientId) {
+      const turn = turns.get(id);
+      return turn?.running && (turn.clientId === clientId || turn.groupInputId === clientId);
+    },
+    isInputRecovering(id, clientId) {
+      return recovery?.replayClientId(id) === clientId
+        || (recovery?.isRecovering(id) === true && turns.get(id)?.groupInputId === clientId);
+    },
+    recoveryGroupInputId(id) { return recovery?.isRecovering(id) ? turns.get(id)?.groupInputId : undefined; },
+    isRecovering(id) { return recovery?.isRecovering(id) === true; },
+    reconcileIdle(id) {
+      const turn = turns.get(id);
+      if (!turn?.abortRequested || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      void finish(id, turn);
+      return false;
+    },
+    async abort(id, exclusiveReservation, allowProfileHold = false, checkRevision) {
+      checkRevision?.();
+      const turn = turns.get(id);
+      const ownsReservation = () => turns.get(id) === turn && turn?.exclusiveReservation === exclusiveReservation
+        && deps.isCurrent() && (allowProfileHold || !deps.isProfileHeld?.())
+        && deps.getMaker()?.getSession(id) === exclusiveReservation.session
+        && exclusiveReservation.session.getTurnGeneration?.() === exclusiveReservation.generation;
+      const ownsExclusiveTurn = () => ownsReservation() && (turn.exclusiveKind === 'Learn'
+        ? !turn.learnDrainConfirmed : turn.running && !turn.terminal);
+      if (exclusiveReservation && !ownsReservation()) return;
+      const learn = turn?.exclusiveKind === 'Learn' && turn.exclusiveReservation;
+      if (learn && turn.learnStop) return turn.learnStop;
+      if (exclusiveReservation && (!ownsExclusiveTurn() || (!learn && turn.abortRequested))) return;
+      const stop = async () => {
+        if (exclusiveReservation && !ownsExclusiveTurn()) return;
+        if (turn) turn.abortRequested = true;
+        deps.hub.publish({ type: 'turn_stop_requested', sessionId: id });
+        deps.interactions?.cancelHostWaits?.(id);
+        await turn?.preparing?.catch(() => {});
+        if (exclusiveReservation && !ownsExclusiveTurn()) return;
+        try { checkRevision?.(); }
+        catch (error) { if (turn) turn.abortRequested = false; throw error; }
+        const session = deps.getMaker()?.getSession(id);
+        try {
+          if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
+          if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
+              && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
+            const closed = await deps.getMaker().closeSessionIfCurrent(session);
+            if (closed === 'closed') {
+              if (turns.get(id) === turn) await finish(id, turn);
+              confirmLearnDrain(turn, session, histories.get(id), 'closed');
+            }
+          }
+        } catch (error) {
+          if (turn) turn.abortRequested = false;
+          deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });
+          throw error;
+        }
+        deps.hub.publish({ type: 'turn_stopped', sessionId: id });
+        if (turn && session?.isTurnRunning?.() !== true &&
+            !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
+        if (session) confirmLearnDrain(turn, session, histories.get(id));
+      };
+      if (!learn) return stop();
+      turn.learnStop = Promise.resolve().then(stop);
+      try { await turn.learnStop; }
+      finally { turn.learnStop = undefined; }
+    },
+    learnRevisionActive(session, event) {
+      const turn = turns.get(session.id);
+      return turn?.running === true && !turn.terminal && matchesLearnRevision(session, event, turn);
+    },
+    async learnRevisionSettled(session, event) {
+      await Promise.resolve();
+      const turn = turns.get(session.id);
+      if (!matchesLearnRevision(session, event, turn) || !turn.settlement) return false;
+      await turn.settlement;
+      if (turns.get(session.id) !== turn || !deps.isCurrent()) return false;
+      if (turn.endDurable) return true;
+      if (turn.interruptedByShutdown) return false;
+      turn.learnEnd ??= Promise.withResolvers();
+      return turn.learnEnd.promise;
+    },
+    async drainLearnRevision(session, signal, assertAuthority) {
+      const id = session.id;
+      const turn = turns.get(id);
+      const generation = session.getTurnGeneration();
+      const check = () => {
+        assertAuthority();
+        if (turns.get(id) !== turn || deps.getMaker()?.getSession(id) !== session
+          || session.getTurnGeneration() !== generation || (turn && turn.session !== session)) {
+          throwIpcError('PRECONDITION_FAILED', 'Learn revision was replaced');
+        }
+      };
+      check();
+      if (turn?.running && !turn.terminal) {
+        const terminal = turn.learnTerminal ??= Promise.withResolvers();
+        await this.abort(id, undefined, false, check);
+        check();
+        if (!turn.settlement) {
+          const cancelled = Promise.withResolvers();
+          const listener = addAbortListener(signal, () => cancelled.resolve(false));
+          try {
+            if (!await Promise.race([terminal.promise, cancelled.promise])) {
+              check();
+              throwIpcError('PRECONDITION_FAILED', 'Learn revision stopped without a terminal receipt');
+            }
+          } finally {
+            listener[Symbol.dispose]();
+          }
+        }
+      }
+      await turn?.settlement;
+      await histories.get(id)?.drain();
+      check();
+      if (session.isTurnRunning()) throwIpcError('PRECONDITION_FAILED', 'Learn revision is still running');
+      if (turn && !turn.exclusiveEndDurable && !turn.endDurable) {
+        throwIpcError('PRECONDITION_FAILED', 'Resume the task to finish saving the Learn revision');
+      }
+    },
+    whenTurnErrorPersisted(id, persistId) {
+      return histories.get(id)?.whenTurnErrorPersisted(id, persistId) ?? Promise.resolve();
+    },
+    getHistoryToolName(id, toolUseId) {
+      return histories.get(id)?.getHistoryToolName(id, toolUseId) ?? '';
+    },
+    async retryPersistence(id) {
+      const turn = turns.get(id);
+      if (!turn) return;
+      if (turn.assertMarkerCurrent) await turn.settlement;
+      const history = historyFor(id);
+      await history.drain();
+      await retryHistoryWrites(id, history, turn);
+    },
+    async close(id, canRetryPersistence, { deleted = false } = {}) {
+      deps.interactions?.detach(id);
+      const turn = turns.get(id);
+      const history = histories.get(id);
+      if (!deleted) {
+        await turn?.settlement;
+        await history?.drain();
+        if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
+          if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
+          deps.assertCurrent();
+          try { await retryHistoryWrites(id, history, turn); }
+          catch (error) {
+            if (turn) turn.persistenceError = errorText(error);
+            deps.onPersistenceError(id, error);
+            throw error;
+          }
+        }
+      }
+      releaseBinding(id);
+      bindings.get(id)?.unsubscribe();
+      bindings.delete(id);
+      history?.clearSessionPersistState(id);
+      histories.delete(id);
+      wireNotes.reset(id);
+      clearSessionProvider(id);
+      setSessionEffort(id, null);
+      const maker = deps.getMaker();
+      const session = turn?.exclusiveKind === 'Learn' ? maker?.getSession(id) : null;
+      await maker?.closeSession?.(id);
+      if (session) confirmLearnDrain(turn, session, history, 'closed');
+      turn?.learnEnd?.resolve(false);
+      turns.delete(id);
+      pendingExclusiveTurns.delete(id);
+    },
+  };
+}

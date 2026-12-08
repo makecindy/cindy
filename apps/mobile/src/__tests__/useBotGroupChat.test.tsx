@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  disk: new Map<string, unknown>(),
+  disk: new Map<string, unknown>(), media: vi.fn(),
   accountGeneration: 1, focused: true,
   appState: { currentState: 'active', listeners: new Set<(state: string) => void>() },
   listeners: new Set<(deviceId: string, payload: { collectionId: string; resourceRefs?: { id: string; kind: string; collectionId: string }[] }) => void>(),
@@ -21,7 +21,7 @@ vi.mock('expo-router', async () => { const { useEffect } = await import('react')
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' }, accountGeneration: h.accountGeneration }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {} }) }));
+vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {}, media: h.media }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => ({ accountId: 'owner', generation: h.accountGeneration }),
   isMobileAuthOwnerCurrent: (owner: { generation: number }) => owner.generation === h.accountGeneration,
@@ -40,7 +40,9 @@ vi.mock('@/session/remoteHistoryDiskCache', () => ({
 vi.mock('@/device-link/remoteStatus', async () => ({ formatRemoteError: (await import('@cindy/maker-shared/device-link-contract')).formatRemoteError }));
 
 import { useBotGroupChat } from '@/session/useBotGroupChat';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { readConversationDisk } from '@/session/remoteHistoryDiskCache';
+import { botGroupViewTopic } from '@cindy/device-link';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const host = { deviceId: 'mac', deviceName: 'Mac' };
@@ -65,6 +67,7 @@ async function push(payload: Parameters<typeof h.listeners extends Set<infer L> 
 }
 
 beforeEach(() => {
+  localNetworkStore.update();
   h.focused = true; h.accountGeneration++; h.disk.clear(); h.appState.currentState = 'active'; h.appState.listeners.clear();
   vi.clearAllMocks(); h.listeners.clear(); h.link.status = 'online';
   h.link.getPresenceAvailability.mockReturnValue(true);
@@ -86,7 +89,6 @@ it('reads the group with the chat primitive and follows its change pushes', asyn
   await push({ collectionId: 'teammates' });
   await push({ collectionId: 'bot-groups' }, 'pc');
   expect(reads()).toHaveLength(1);
-  // A burst of pushes for this group is read once.
   await act(async () => {
     for (let index = 0; index < 3; index += 1) h.listeners.forEach((listener) => listener('mac', { collectionId: 'bot-groups', resourceRefs: [{ collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }] }));
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -95,19 +97,56 @@ it('reads the group with the chat primitive and follows its change pushes', asyn
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '新名字' } });
 });
 
-// Integration tier: reopen the real hook with an unavailable host; the saved
-// conversation must render before the pending remote read can settle.
+it('exposes server media only after a current read-only group detail is verified', async () => {
+  let resolveRead!: (snapshot: unknown) => void;
+  h.link.invoke.mockImplementation((_, channel) => channel === 'maker:remote-resources:get'
+    ? new Promise(resolve => { resolveRead = resolve; }) : Promise.resolve({ effects: [] }));
+  await render();
+  expect(result.media).toBeUndefined();
+  expect(h.media).not.toHaveBeenCalled();
+  const snapshot = resource('Cloud group');
+  snapshot.blocks[0]!.primitive = 'bot-group-chat-read-only';
+  Object.assign(snapshot.blocks[0]!.data, { serverBacked: true, supportsGroupExecution: false });
+  await act(async () => { resolveRead(snapshot); });
+  expect(result.media).toBe(h.media);
+  expect(result.verified).toBe(true);
+  expect(h.media).not.toHaveBeenCalled();
+  h.link.getPresenceAvailability.mockReturnValue(false);
+  await render();
+  expect(result.media).toBeUndefined();
+});
+
+it('reads back the group assistant after a remote write', async () => {
+  let enabled = true;
+  h.link.invoke.mockImplementation(async (device, channel, args) => {
+    expect(device).toBe(host.deviceId);
+    const snapshot = resource('Room');
+    if (channel === 'maker:remote-resources:get') {
+      expect(args[0].ref.id).toBe('g1');
+      Object.assign(snapshot.blocks[0].data, { supportsGroupAssistant: true, assistantEnabled: enabled, supportsAssistantManagement: true });
+      return snapshot;
+    }
+    expect(args[0]).toMatchObject({ actionId: 'set-assistant', resourceRef: { id: 'g1' }, input: { assistant: false, expectedRevision: 5 } });
+    enabled = false;
+    return { effects: [] };
+  });
+  await render();
+  expect(result.state).toMatchObject({ kind: 'ready', group: { assistantEnabled: true } });
+  await act(async () => { await result.act('set-assistant', { assistant: false, expectedRevision: 5 }); });
+  expect(result.state).toMatchObject({ kind: 'ready', group: { assistantEnabled: false } });
+});
+
 it('reopens a saved legacy group while the computer read remains pending', async () => {
   await render();
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '官网' } });
+  expect(result.verified).toBe(true);
   act(() => root?.unmount()); root = undefined;
   h.link.invoke.mockReturnValue(new Promise(() => {}));
   await render();
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '官网' } });
+  expect(result.verified).toBe(false);
 });
 
-// Unit regressions: warm group hydration could roll a newer in-memory view back to an
-// older disk snapshot; equal network refreshes also rebuilt the whole timeline.
 it('reuses the warm group without reading an older disk snapshot', async () => {
   await render();
   act(() => root?.unmount()); root = undefined;
@@ -170,10 +209,22 @@ it('runs actions on the group and re-reads after success and refusal', async () 
   expect(reads()).toHaveLength(3);
 });
 
-it('treats a computer known to be offline as unavailable for actions', async () => {
+it('treats a computer known to be offline as unavailable for actions and distinguishes confirmed hostOffline from phone network loss', async () => {
   h.link.getPresenceAvailability.mockReturnValue(false);
   await render();
   expect(result.online).toBe(false);
+  expect(result.hostOffline).toBe(true);
+
+  act(() => localNetworkStore.update({ type: 'NONE', isConnected: false }));
+  await render();
+  expect(result.online).toBe(false);
+  expect(result.hostOffline).toBe(false);
+
+  act(() => localNetworkStore.update({ type: 'WIFI', isConnected: true }));
+  h.link.status = 'connecting';
+  await render();
+  expect(result.online).toBe(false);
+  expect(result.hostOffline).toBe(false);
 });
 
 it('forwards only the measured message to a read-capable host without a re-read loop', async () => {
@@ -197,8 +248,6 @@ async function pushRecovery() {
   });
 }
 
-// #7099: existing push tests required another push after a failed read. Through the production
-// hook, a timeout after the last completion push must recover the displayed result (unit tier).
 it.each(['[REQUEST_TIMEOUT] timed out', '[SERVICE_ERROR] temporarily unavailable'])('recovers a failed refresh without another push: %s', async message => {
   vi.useFakeTimers();
   await render();
@@ -252,6 +301,24 @@ it('does not recover off-screen or in the background, and resumes on foreground'
   h.link.invoke.mockResolvedValue(resource('已完成'));
   await act(async () => { h.appState.currentState = 'active'; h.appState.listeners.forEach(fn => fn('active')); });
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '已完成' } });
+});
+
+it('holds on-device group interest through a quiet interval and releases on background and blur', async () => {
+  vi.useFakeTimers();
+  await render();
+  const topic = botGroupViewTopic('g1');
+  const viewCalls = (calls: unknown[][]) => calls.filter(call => (call[2] as string[]).includes(topic));
+  expect(viewCalls(h.link.subscribe.mock.calls)).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+  expect(reads()).toHaveLength(1);
+  expect(viewCalls(h.link.unsubscribe.mock.calls)).toHaveLength(0);
+
+  await act(async () => { h.appState.currentState = 'background'; h.appState.listeners.forEach(fn => fn('background')); });
+  expect(viewCalls(h.link.unsubscribe.mock.calls)).toHaveLength(1);
+  await act(async () => { h.appState.currentState = 'active'; h.appState.listeners.forEach(fn => fn('active')); });
+  expect(viewCalls(h.link.subscribe.mock.calls)).toHaveLength(2);
+  h.focused = false; await render();
+  expect(viewCalls(h.link.unsubscribe.mock.calls)).toHaveLength(2);
 });
 
 it('forgets the previous owner recovery and stops reading after unmount', async () => {

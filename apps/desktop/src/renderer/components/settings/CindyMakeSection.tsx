@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Switch } from '@/components/ui/switch';
 import { SettingsCard, SettingsPageHeader, SettingsRow } from '@/components/ui/settings-rows';
 import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -46,7 +47,6 @@ export function CindyMakeSection() {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<CindyMakeSettingsTab>('versions');
   const tabId = useId();
-  const tabButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const { forceManagedTools, setForceManagedTools } = useCindyMakeSettings();
   const [createOpen, setCreateOpen] = useState(false);
   const [report, setReport] = useState<MakeDoctorReport>();
@@ -70,7 +70,6 @@ export function CindyMakeSection() {
   const [sourceRunPending, setSourceRunPending] = useState(false);
   const personalRemote = useCindyMakePersonalRemote();
   const [storageOffered, setStorageOffered] = useState(false);
-  // Saving needs a prepared personal source; prepare it first, then save once it is ready.
   const [saveAfterPrepare, setSaveAfterPrepare] = useState(false);
   const saveAfterPrepareStarted = useRef(false);
   const remoteState = personalRemote.state;
@@ -91,7 +90,6 @@ export function CindyMakeSection() {
   const syncState = makeState.personalSync;
   const [syncPending, setSyncPending] = useState(false);
   const [abandoning, setAbandoning] = useState(false);
-  // Giving up the conflict Sync waits for keeps both personal versions as they were.
   const abandonSync = async () => {
     if (abandoning) return;
     const owner = getDataOwnerGeneration();
@@ -113,7 +111,6 @@ export function CindyMakeSection() {
     }
   };
   const [accepting, setAccepting] = useState(false);
-  // Using a result that lost changes is the user's decision; both originals stay backed up.
   const acceptSync = async () => {
     if (accepting) return;
     const owner = getDataOwnerGeneration();
@@ -137,7 +134,6 @@ export function CindyMakeSection() {
     }
   };
   const [keeping, setKeeping] = useState<'github' | 'local'>();
-  // Keeping one side replaces the other; both stay backed up, so it asks once.
   const keepSide = async (side: 'github' | 'local') => {
     if (keeping) return;
     const owner = getDataOwnerGeneration();
@@ -178,8 +174,6 @@ export function CindyMakeSection() {
   const personalVersion = versionsState?.versions.find((version) => version.kind === 'personal');
   const sameCommit = (a?: string, b?: string) =>
     !!a && !!b && (a.startsWith(b) || b.startsWith(a));
-  // The source moved since the last generation (a Sync, a retrieved change, an undo), or a
-  // computer that never generated has personal changes to use.
   const needsGenerate =
     sourceStatus?.status === 'ready' &&
     !!sourceStatus.commit &&
@@ -189,7 +183,6 @@ export function CindyMakeSection() {
       ? !!personalVersion.commit && !sameCommit(personalVersion.commit, sourceStatus.commit)
       : !!sourceStatus.baseCommit && !sameCommit(sourceStatus.commit, sourceStatus.baseCommit));
   const syncSubmitting = useRef(false);
-  // One Sync for every personal version; conflicts open their task without another prompt.
   const startSync = async () => {
     if (syncSubmitting.current || syncState?.running || buildRunningRef.current) return;
     const owner = getDataOwnerGeneration();
@@ -233,8 +226,6 @@ export function CindyMakeSection() {
     const controller = new AbortController();
     startMakeDoctor(
       (sourceReport) => {
-        // Progress arrives through the global broadcast. This callback only
-        // catches a start that never reached Main (e.g. the IPC itself failed).
         if (sourceReport.status === 'running' || sourceReport.source) return;
         setSourceRunPending(false);
         toast.error(t('cindyMakeDoctor.failed'));
@@ -308,69 +299,30 @@ export function CindyMakeSection() {
             : 'settings.cindyMake.description',
         )}
       />
-      {/* 页面标题以下的内容保持原来 18px 的节奏。 */}
-      <div className="flex flex-col gap-[18px]">
+      <div className="flex flex-col gap-4">
         {createOpen && <CindyMakeCreateDialog onOpenChange={setCreateOpen} />}
-        <div
+        <SegmentedControl
+          data-settings-search-action="Switch between the Cindy Make versions and environment pages"
           role="tablist"
           aria-label={t('settings.cindyMake.title')}
-          className="flex flex-wrap gap-1"
-        >
-          {CINDY_MAKE_SETTINGS_TABS.map((tab, index) => (
-            <Button
-              key={tab}
-              ref={(button) => {
-                tabButtons.current[index] = button;
-              }}
-              id={tabId + '-' + tab + '-tab'}
-              role="tab"
-              aria-selected={activeTab === tab}
-              aria-controls={tabId + '-' + tab + '-panel'}
-              tabIndex={activeTab === tab ? 0 : -1}
-              className={
-                activeTab === tab
-                  ? undefined
-                  : 'border-transparent bg-transparent text-[var(--text-secondary)] enabled:hover:border-[var(--surface-hover)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)]'
-              }
-              onClick={() => setActiveTab(tab)}
-              onKeyDown={(event) => {
-                const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
-                let next: number;
-                switch (event.key) {
-                  case 'ArrowRight':
-                    next = index + (rtl ? -1 : 1);
-                    break;
-                  case 'ArrowLeft':
-                    next = index + (rtl ? 1 : -1);
-                    break;
-                  case 'Home':
-                    next = 0;
-                    break;
-                  case 'End':
-                    next = CINDY_MAKE_SETTINGS_TABS.length - 1;
-                    break;
-                  default:
-                    return;
-                }
-                event.preventDefault();
-                next = (next + CINDY_MAKE_SETTINGS_TABS.length) % CINDY_MAKE_SETTINGS_TABS.length;
-                tabButtons.current[next]?.focus();
-                setActiveTab(CINDY_MAKE_SETTINGS_TABS[next]);
-              }}
-            >
-              {t('settings.cindyMake.tabs.' + tab)}
-            </Button>
-          ))}
-        </div>
+          className="self-start"
+          value={activeTab}
+          onValueChange={setActiveTab}
+          options={CINDY_MAKE_SETTINGS_TABS.map((tab) => ({
+            value: tab,
+            label: t('settings.cindyMake.tabs.' + tab),
+            id: tabId + '-' + tab + '-tab',
+            'aria-controls': tabId + '-' + tab + '-panel',
+          }))}
+        />
 
-        {/* Keep both panels mounted so tab navigation preserves checks and local UI state. */}
         <div
           role="tabpanel"
           id={tabId + '-environment-panel'}
           aria-labelledby={tabId + '-environment-tab'}
           hidden={activeTab !== 'environment'}
         >
-          <div className="flex flex-col gap-[18px]">
+          <div className="flex flex-col gap-4">
             {import.meta.env.DEV && (
               <SettingsCard>
                 <SettingsRow
@@ -387,8 +339,6 @@ export function CindyMakeSection() {
                     <Switch
                       checked={forceManagedTools}
                       onCheckedChange={(checked) => {
-                        // Toggling the developer switch is a diagnostic recheck. Never
-                        // let it restart an in-progress preparation run implicitly.
                         setRunMode('check');
                         setTrackedPreparationId(undefined);
                         setForceManagedTools(checked);
@@ -445,7 +395,7 @@ export function CindyMakeSection() {
           aria-labelledby={tabId + '-versions-tab'}
           hidden={activeTab !== 'versions'}
         >
-          <div className="flex flex-col gap-[18px]">
+          <div className="flex flex-col gap-4">
             <Button className="self-start" onClick={() => setCreateOpen(true)}>
               {t('settings.cindyMake.create.title')}
             </Button>
@@ -584,7 +534,6 @@ function CindyMakeSourceStatusCard({
   onResume,
 }: {
   status?: MakeSourceStatus;
-  /** This computer's changes included in the personal version, from the history. */
   changes?: number;
   preparing?: boolean;
   onPrepare?: () => void;
@@ -595,7 +544,6 @@ function CindyMakeSourceStatusCard({
   buildRunning?: boolean;
   updating?: boolean;
   sync?: CindyMakeSyncState;
-  /** A Sync request is pending or running. */
   syncing?: boolean;
   onSync?: () => void;
   onAbandon?: () => void;
@@ -611,10 +559,7 @@ function CindyMakeSourceStatusCard({
 }) {
   const { t } = useTranslation();
   const displayStatus = preparing ? 'preparing' : status?.status;
-  // A click is pending before Main publishes the new run. Never reuse the last
-  // run's phase, counters or error in that window.
   const activeStatus = preparing && status?.status === 'preparing' ? status : undefined;
-  // A retained source operation is shown and handled by Sync's line below the summary.
   const pendingMerge =
     !!merge && merge.status !== 'merged' && merge.status !== 'cancelled' && !!merge.hasWorkspace;
   const statusClass = updating
@@ -734,11 +679,13 @@ function CindyMakeSourceStatusCard({
                     {onClear && status && !preparing && status.status !== 'missing' && (
                       <Tip text={t('settings.cindyMake.source.reset')}>
                         <Button
+                          data-settings-search-action="Deletes the managed Cindy Make source checkout after confirmation"
                           variant="secondary"
+                          tone="danger"
                           onClick={() => void onClear()}
                           disabled={mergeBlocked}
                           aria-label={t('settings.cindyMake.source.reset')}
-                          className="w-8 border-transparent bg-transparent px-0 text-[var(--text-tertiary)]"
+                          className="w-8 px-0 [--button-face-border:var(--border-default)]"
                         >
                           <Trash2 size={14} aria-hidden />
                         </Button>

@@ -29,7 +29,6 @@ const canLinkFile = (() => {
   }
 })();
 
-/** Temp session workingDir for path-boundary-constrained tools (recording/replay). */
 async function makeWorkingDir(): Promise<string> {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'computer-wd-')));
 }
@@ -75,8 +74,48 @@ async function makeHarness(
 }
 
 describe('createComputerMcpServer', () => {
-  // Audit regression: discovery returned every schema even when only one was
-  // needed. Exercise the real MCP list entry with no driver/process side effects.
+  it('dispatches explicit desktop capture/click/drag without inventing a window target', async () => {
+    const capture = { capture_id: 'desktop-capture', screenshot_frame_valid: true };
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async () => capture) };
+    const h = await makeHarness(deps, { sessionId: 'desktop-test' });
+    try {
+      for (const [name, args] of [
+        ['get_desktop_state', { max_image_dimension: 1600 }],
+        ['click', { target: { kind: 'desktop', display_id: 'primary' }, capture_id: capture.capture_id, delivery_mode: 'foreground', x: 12, y: 8 }],
+        ['drag', { target: { kind: 'desktop', display_id: 'primary' }, capture_id: capture.capture_id, delivery_mode: 'foreground', from_x: 12, from_y: 8, to_x: 40, to_y: 8, modifier: ['cmd'] }],
+      ] as const) {
+        expect(textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name, args } }))).toMatchObject({ ok: true });
+        expect(deps.callTool).toHaveBeenLastCalledWith(name, { ...args, session: 'desktop-test' }, expect.objectContaining({ sessionId: 'desktop-test' }));
+      }
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    { pid: 42 }, { window_id: 7 }, { element_token: 's00000001:3' },
+    { snapshot_id: 'ws-old' }, { from_zoom: true }, { action: 'press' },
+    { capture_id: undefined }, { delivery_mode: 'background' }, { delivery_mode: undefined },
+    { observe: {} }, { x: undefined },
+  ])('rejects ambiguous or ungrounded desktop click before input: %j', async (extra) => {
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn() };
+    const h = await makeHarness(deps);
+    try {
+      const result = await h.client.callTool({ name: 'call_tool', arguments: { name: 'click', args: {
+        target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'desktop-capture',
+        delivery_mode: 'foreground', x: 12, y: 8, ...extra,
+      } } });
+      expect(textPayload(result)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(deps.callTool).not.toHaveBeenCalled();
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([{ screenshot_frame_valid: false, capture_id: 'failed' }, {}])('does not report an unusable desktop capture as success: %j', async (data) => {
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: vi.fn(async () => data) });
+    try {
+      expect(textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'get_desktop_state', args: {} } })))
+        .toMatchObject({ ok: false, errorCode: 'CUA_UNAVAILABLE' });
+    } finally { await h.cleanup(); }
+  });
+
   it('returns only requested schemas for focused discovery', async () => {
     const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn() };
     const h = await makeHarness(deps);
@@ -500,9 +539,6 @@ describe('createComputerMcpServer', () => {
     await h.cleanup();
   });
 
-  // CU-018: driver errors suggested unsupported x/y or a foreground retry.
-  // Unit: real MCP entry, both returned refusals and thrown adapter errors;
-  // verify guidance and partial-delivery evidence without dispatching another input.
   it.each(['throw', 'return'] as const)('normalizes input failure advice (%s)', async mode => {
     for (const code of ['background_unavailable', 'type_text_incomplete']) {
       const progress = { completed_chars: 2, remaining_chars: 3 };
@@ -515,7 +551,6 @@ describe('createComputerMcpServer', () => {
         const refusal = { ok: false, code, message: rawMessage, hint: rawMessage,
           next_call: { tool: 'type_text', arguments: { x: 1, y: 2 } },
           outcome_unknown: true, input_progress: progress };
-        // Chunked long text nests the raw refused chunk under lastResult.
         return { ...refusal, lastResult: refusal };
       }) };
       const h = await makeHarness(deps);
@@ -538,10 +573,6 @@ describe('createComputerMcpServer', () => {
     }
   });
 
-  // CU-019 (2026-11-06, Xcode on macOS 27): a background click result told the
-  // Agent to retry in the foreground, which USER_INPUT_ACTIVE refused while the
-  // person worked; an AXSelected-only row write was reported as confirmed although
-  // Xcode never opened the row. Unit: real MCP entry, one dispatch per case.
   it.each([
     ['foreground retry advice', { effect: 'unverifiable', route: 'synthetic_events',
       summary: '✅ Posted click to pid 1 (not driver-verified — confirm via screenshot and retry with delivery_mode:"foreground" if nothing changed).' },
@@ -824,6 +855,53 @@ describe('createComputerMcpServer', () => {
     await h.cleanup();
   });
 
+  it('discovers and dispatches window-local scroll coordinates in the owning session', async () => {
+    const deps: ComputerMcpDeps = {
+      getStatus: vi.fn(),
+      callTool: vi.fn(async () => ({ effect: 'unverifiable', summary: 'Wheel delivered' })),
+    };
+    const h = await makeHarness(deps, { sessionId: 'scroll-owner' });
+    try {
+      const catalogue = textPayload(await h.client.callTool({
+        name: 'list_tools', arguments: { names: ['scroll'] },
+      })) as { tools: Array<{ inputSchema: { properties: Record<string, unknown> } }> };
+      const args = { pid: 123, window_id: 7, x: 1055.5, y: 609, direction: 'down', amount: 1, by: 'line', delivery_mode: 'foreground' };
+      const payload = textPayload(await h.client.callTool({
+        name: 'call_tool', arguments: { name: 'scroll', args },
+      })) as { ok: boolean; outcome: { status: string } };
+      expect(payload.ok).toBe(true);
+      expect(payload.outcome.status).toBe('unknown');
+      expect(deps.callTool).toHaveBeenCalledWith('scroll', { ...args, session: 'scroll-owner' }, {
+        signal: expect.any(AbortSignal), sessionId: 'scroll-owner',
+      });
+      expect(catalogue.tools[0].inputSchema.properties).toMatchObject({
+        x: { type: 'number' }, y: { type: 'number' },
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it.each([
+    { window_id: 7, x: 10 },
+    { window_id: 7, y: 20 },
+    { x: 10, y: 20 },
+    { window_id: 7, x: 10, y: 20, element_index: 2 },
+    { window_id: 7, x: 10, y: 20, element_token: 's1:2' },
+  ])('refuses incomplete or ambiguous scroll coordinates before dispatch: %j', async (target) => {
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn() };
+    const h = await makeHarness(deps);
+    try {
+      const payload = textPayload(await h.client.callTool({
+        name: 'call_tool', arguments: { name: 'scroll', args: { pid: 123, direction: 'down', ...target } },
+      })) as { ok: boolean; errorCode: string };
+      expect(payload).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(deps.callTool).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('injects the current session id into session-aware action tools', async () => {
     const deps: ComputerMcpDeps = {
       getStatus: vi.fn(),
@@ -951,8 +1029,6 @@ describe('createComputerMcpServer', () => {
       getStatus: vi.fn(),
       callTool: vi.fn(async () => ({ ok: true })),
     };
-    // output_dir is a local write path → constrained to the session workingDir;
-    // a relative arg resolves to an absolute path inside it before dispatch.
     const root = await makeWorkingDir();
     const h = await makeHarness(deps, {
       getSessionContext: () => ({
@@ -1986,20 +2062,13 @@ describe('createComputerMcpServer', () => {
   });
 });
 
-/**
- * 2026-10-31 audit (CU-014/017/018): session-level shortcuts, unexplained
- * observation failures and discovery-flooded errors. Each case drives the
- * public call_tool entry; gap: none of these outcomes existed before.
- */
 describe('createComputerMcpServer desktop guards', () => {
   it('refuses lock / log-out / sleep chords before the driver sees them', async () => {
     const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async () => ({ ok: true })) };
     const h = await makeHarness(deps, { sessionId: 'hotkey-guard' });
     try {
       for (const keys of [['ctrl', 'cmd', 'q'], ['Command', 'Shift', 'Q'], ['win', 'l'],
-        // review: restart / shut down chords reached the driver
         ['ctrl', 'cmd', 'power'], ['ctrl', 'alt', 'cmd', 'power'], ['control', 'option', 'command', 'eject'], ['ctrl', 'power'],
-        // review: one canonical form (repeats, "a+b" entries, stray spaces, case)
         ['ctrl', 'ctrl', 'cmd', 'q'], ['ctrl+cmd', 'q'], [' Ctrl ', 'CMD', 'Q'], ['cmd', 'q', 'ctrl', 'q']]) {
         const blocked = textPayload(await h.client.callTool({ name: 'call_tool', arguments: {
           name: 'hotkey', args: { pid: 1, window_id: 2, keys },
@@ -2013,7 +2082,6 @@ describe('createComputerMcpServer desktop guards', () => {
       expect(deps.callTool).not.toHaveBeenCalledWith('hotkey', expect.anything(), expect.anything());
       expect(deps.callTool).not.toHaveBeenCalledWith('press_key', expect.anything(), expect.anything());
 
-      // an ordinary chord that shares keys with a blocked one stays allowed
       await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: { pid: 1, window_id: 2, keys: ['ctrl', 'q'] } } });
       expect(deps.callTool).toHaveBeenCalledWith('hotkey', expect.objectContaining({ keys: ['ctrl', 'q'] }), expect.anything());
       await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: { pid: 1, window_id: 2, keys: ['cmd', 'c'] } } });
@@ -2080,8 +2148,6 @@ describe('createComputerMcpServer desktop guards', () => {
 });
 
 describe('unavailable observations get window state without an identity error', () => {
-  // Review (#8227 round 14): a minimized or other-Space window still has an AX tree, so the
-  // failed capture carries no window_id_not_found; window_not_on_screen must still be reachable.
   const captureFailed = { degraded: true, elements: [], tree_markdown: '', screenshot_frame_valid: false,
     screenshot_error: { code: 'px_capture_unavailable' } };
 
@@ -2112,9 +2178,51 @@ describe('unavailable observations get window state without an identity error', 
   });
 });
 
+describe('a target app macOS refuses to the driver is named as a permission problem', () => {
+  const denied = "ax_window_unresolved: window_id 9 exists and is owned by pid 7, but reading that pid's AXWindows failed with AXError -25211 (kAXErrorAPIDisabled). The tree is returned EMPTY on purpose";
+  const onScreen = { windows: [{ pid: 7, window_id: 9, app_name: 'Notes', is_on_screen: true }] };
+
+  it.each([
+    ['a degraded read', () => ({ degraded: true, degraded_reason: denied, elements: [], tree_markdown: '' }), 'app_control_not_allowed'],
+    ['a thrown read', () => { throw Object.assign(new Error(denied), { code: 'ax_window_unresolved' }); }, 'app_control_not_allowed'],
+    ['an unanswered read', () => ({ degraded: true, degraded_reason: denied.replace('-25211 (kAXErrorAPIDisabled)', '-25204 (kAXErrorCannotComplete)'), elements: [], tree_markdown: '' }), 'driver_error'],
+  ])('get_window_state: %s', async (_label, read, reason) => {
+    const callTool = vi.fn(async (name: string) => name === 'list_windows' ? onScreen : read());
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, describeDesktop: async () => ({ screen_locked: false }) }, { sessionId: `denied-${reason}` });
+    try {
+      const result = textPayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false },
+      } })) as { reason?: string; hint?: string; data?: { hint?: string; next_step?: string }; recovery?: unknown };
+      expect(result.reason).toBe(reason);
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual(
+        reason === 'app_control_not_allowed' ? ['get_window_state'] : ['get_window_state', 'list_windows'],
+      );
+      if (reason === 'app_control_not_allowed') {
+        expect(result.recovery).toBeUndefined();
+        expect(result.hint ?? result.data?.hint).toContain('System & App Protection Override');
+      }
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ['thrown', () => { throw new Error('click failed: AXUIElementPerformAction returned AXError -25211 (kAXErrorAPIDisabled)'); }],
+    ['returned', () => ({ ok: false, degraded_reason: denied })],
+  ])('points a %s refused action at check_permissions instead of a retry', async (_label, refuse) => {
+    const callTool = vi.fn(async (_name: string) => refuse());
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, describeDesktop: async () => ({ screen_locked: false }) }, { sessionId: 'denied-click' });
+    try {
+      const result = textPayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'click', args: { pid: 7, window_id: 9, x: 10, y: 10 },
+      } })) as { errorCode?: string; reason?: string; data?: { next_step?: string; hint?: string }; recovery?: unknown };
+      expect(result).toMatchObject({ errorCode: 'COMPUTER_DRIVER_ERROR', reason: 'app_control_not_allowed' });
+      expect(result.data).toMatchObject({ next_step: 'check_permissions' });
+      expect(result.recovery).toBeUndefined();
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual(['click']);
+    } finally { await h.cleanup(); }
+  });
+});
+
 describe('thrown window identity failures carry the same reason', () => {
-  // 2026-10-31 dev-build run: a dead window_id made the driver throw
-  // window_id_not_found, which skipped the CUA_UNAVAILABLE classification.
   it('names window_gone for a thrown window_id_not_found with discovery', async () => {
     const callTool = vi.fn(async (name: string) => {
       if (name === 'list_windows') return { windows: [{ pid: 7, window_id: 99, is_on_screen: true }] };
@@ -2128,5 +2236,318 @@ describe('thrown window identity failures carry the same reason', () => {
       expect(result).toMatchObject({ errorCode: 'window_id_not_found', reason: 'window_gone' });
       expect(result.data?.hint).toContain('no longer exists');
     } finally { await h.cleanup(); }
+  });
+});
+
+describe('window utilities, schema alignment, and guarded run_steps', () => {
+  it('exposes invoke_menu, bring_to_front, set_window_frame and accepts session on read tools', async () => {
+    const callTool = vi.fn(async (name: string, _args: Record<string, unknown>) =>
+      name === 'verify_state' ? { status: 'satisfied' } : { ok: true, effect: 'confirmed' },
+    );
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'util-sess' });
+    try {
+      for (const [name, args] of [
+        ['invoke_menu', { pid: 7, window_id: 9, path: ['File', 'Save'] }],
+        ['bring_to_front', { pid: 7, window_id: 9 }],
+        ['set_window_frame', { pid: 7, window_id: 9, x: 10, y: 20, width: 800, height: 600 }],
+        ['list_windows', { process_name: 'Notes', session: 'caller-ignored' }],
+        ['verify_state', { pid: 7, window_id: 9, expect: [{ window: { exists: true } }], session: 'caller-ignored' }],
+        ['get_agent_cursor_state', { session: 'caller-ignored' }],
+      ] as const) {
+        const res = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name, args } })) as { ok: boolean; errorCode?: string };
+        expect(res.ok, `${name} should succeed`).toBe(true);
+      }
+
+      const badAction = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'click', args: { pid: 7, window_id: 9, x: 10, y: 10, action: 'raise' } },
+      })) as { ok: boolean; errorCode?: string };
+      expect(badAction).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(callTool).not.toHaveBeenCalledWith('click', expect.anything(), expect.anything());
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('runs bounded window-scoped run_steps through Cindy guards with one final observation', async () => {
+    const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let reads = 0;
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      dispatched.push({ name, args });
+      if (name === 'get_window_state') {
+        reads += 1;
+        return {
+          snapshot_id: `drv-${reads}`,
+          tree_markdown: '[0] AXTextField "Name"\n[1] AXButton "Submit"',
+          elements: [
+            { element_index: 0, element_token: `drv-${reads}:0`, role: 'AXTextField', frame: { x: 10, y: 10, w: 80, h: 20 } },
+            { element_index: 1, element_token: `drv-${reads}:1`, role: 'AXButton', frame: { x: 10, y: 40, w: 80, h: 20 } },
+          ],
+        };
+      }
+      return { ok: true, effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'batch-ok' });
+    try {
+      const initial = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, query: 'AXTextField', include_screenshot: false } },
+      })) as { snapshot_id: string };
+      expect(initial.snapshot_id).toBeTruthy();
+
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            session_goal: 'Submit form',
+            steps: [
+              { tool: 'set_value', args: { element_token: 'drv-1:0', value: 'Alice' } },
+              { tool: 'click', args: { element_token: 'drv-1:1' } },
+            ],
+            observe: {},
+          },
+        },
+      })) as {
+        ok: boolean;
+        outcome?: { status: string };
+        data?: { attempted: number; succeeded: number; failed: number };
+        observation?: { ok: boolean; snapshot_id?: string };
+      };
+
+      expect(batch).toMatchObject({
+        ok: true,
+        outcome: { status: 'confirmed', next_step: 'done' },
+        data: { attempted: 2, succeeded: 2, failed: 0 },
+        observation: { ok: true },
+      });
+      expect(batch.observation?.snapshot_id).toBeTruthy();
+      expect(dispatched.map((call) => call.name)).toEqual([
+        'get_window_state',
+        'set_value',
+        'click',
+        'get_window_state',
+      ]);
+      expect(dispatched[1]?.args).toMatchObject({ pid: 7, window_id: 9, session_goal: 'Submit form', value: 'Alice' });
+      expect(dispatched[2]?.args).not.toHaveProperty('session_goal');
+      expect(dispatched[3]?.args).toMatchObject({ pid: 7, window_id: 9, query: 'AXTextField', include_screenshot: false });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it.each([
+    { result: { effect: 'unverifiable', hint: 'The key was sent but its effect is not confirmed.' }, continues: true, unverified: [0, 1] },
+    { result: { effect: 'confirmed', summary: 'Selected nearest AXRow; confirmed AXSelected=true.' }, continues: true, unverified: [0] },
+    { result: { effect: 'suspected_noop' }, continues: false, unverified: [] },
+    { result: { effect: 'partial' }, continues: false, unverified: [] },
+  ])('run_steps continues past delivered steps without confirmed effect, but stops on $result.effect when not', async ({ result, continues, unverified }) => {
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          snapshot_id: 'batch-view',
+          tree_markdown: '[0] AXRow',
+          elements: [{ element_index: 0, element_token: 'batch-view:0', role: 'AXRow' }],
+        }
+      : result);
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-unknown' });
+    try {
+      await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'click', args: { element_token: 'batch-view:0' } },
+              { tool: 'press_key', args: { key: 'Enter' } },
+            ],
+            observe: {},
+          },
+        },
+      })) as { data: { steps: Array<{ data: Record<string, unknown> }> } };
+      if (continues) {
+        expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'press_key', 'get_window_state']);
+        expect(batch).toMatchObject({
+          ok: true,
+          outcome: { status: 'unknown', next_step: 'verify_state' },
+          data: { attempted: 2, succeeded: 2, failed: 0, unverified_steps: unverified },
+          observation: { ok: true },
+        });
+        expect(batch.data.steps[0]!.data).not.toHaveProperty('hint');
+      } else {
+        expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
+        expect(batch).toMatchObject({
+          ok: false,
+          errorCode: 'ACTION_OUTCOME_UNKNOWN',
+          outcome: { status: 'unknown', next_step: 'fresh_state' },
+          data: { attempted: 1, succeeded: 0, failed: 1, stopped_at_step: 0, outcome_unknown: true },
+          observation: { ok: true },
+        });
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('rewrites the driver batching advice into run_steps steps Cindy accepts', async () => {
+    const nudge = 'Send known next actions in one run_steps call with observe:{} (no separate read): it runs them in order, stops at the first failure and returns what changed. Ready: run_steps({pid:7,window_id:9,steps:[{click:{role,name}},{type_text:{text}}],observe:{}})';
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? { snapshot_id: 'nudge-view', tree_markdown: '- [0] AXTextField' }
+      : { effect: 'unverifiable', hint: `Read what changed before sending it again. ${nudge}` });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-nudge' });
+    try {
+      const direct = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'press_key', args: { pid: 7, window_id: 9, key: 'a' } },
+      })) as { data: { hint: string } };
+      expect(direct.data.hint).toMatch(/^Read what changed before sending it again\. Send the known next actions/);
+      expect(direct.data.hint).toContain('steps:[{tool:"click",args:{element_token:"…"}}');
+      expect(direct.data.hint).not.toContain('{click:{role,name}}');
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: [{ tool: 'press_key', args: { key: 'a' } }, { tool: 'press_key', args: { key: 'b' } }] } },
+      }));
+      expect(JSON.stringify(batch)).not.toContain('run_steps call');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it.each([
+    {
+      label: 'thrown dropdown refusal',
+      tool: 'click', args: { pid: 7, window_id: 9, element_token: 'v:0' },
+      driver: () => { throw Object.assign(new Error('select menu would raise the window'), { code: 'select_menu_would_raise_window' }); },
+      hint: 'set_value({pid:7,window_id:9,element_token:"v:0",value:"<exact option text>"})',
+    },
+    {
+      label: 'returned dropdown refusal',
+      tool: 'click', args: { pid: 7, window_id: 9, element_token: 'v:0' },
+      driver: () => ({ ok: false, code: 'select_menu_would_raise_window', effect: 'refused' }),
+      hint: 'set_value({pid:7,window_id:9,element_token:"v:0"',
+    },
+    {
+      label: 'Safari dropdown without JavaScript from Apple Events',
+      tool: 'set_value', args: { pid: 7, window_id: 9, element_token: 'v:0', value: '广州' },
+      driver: () => { throw new Error("set_value failed: osascript failed: You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'. (8)"); },
+      hint: 'type_text({pid:7,window_id:9,element_token:"v:0",text:',
+    },
+    {
+      label: 'shifted symbol key',
+      tool: 'press_key', args: { pid: 7, window_id: 9, key: '*' },
+      driver: () => { throw Object.assign(new Error('Unknown key name: *. Use a key name such as return'), { code: 'delivery_failed' }); },
+      hint: 'keys:["shift","8"]',
+    },
+  ])('gives the supported route for a $label', async ({ tool, args, driver, hint }) => {
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? { snapshot_id: 'v', tree_markdown: '- [0] AXPopUpButton', elements: [{ element_index: 0, element_token: 'v:0', role: 'AXPopUpButton' }] }
+      : driver());
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'refusal-route' });
+    try {
+      await h.client.callTool({ name: 'call_tool', arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9 } } });
+      const result = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: tool, args } })) as { ok: boolean; data: { hint?: string } };
+      expect(result.ok).toBe(false);
+      expect(result.data.hint).toContain(hint);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('sends browser key names as the driver key they mean', async () => {
+    const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ effect: 'unverifiable' }));
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'key-names' });
+    try {
+      await h.client.callTool({ name: 'call_tool', arguments: { name: 'press_key', args: { pid: 7, window_id: 9, key: 'ArrowDown' } } });
+      await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: { pid: 7, window_id: 9, keys: ['shift', 'ArrowUp'] } } });
+      const keys = callTool.mock.calls.filter(([name]) => name === 'press_key' || name === 'hotkey');
+      expect(keys.map(([name, args]) => [name, args.key ?? args.keys])).toEqual([
+        ['press_key', 'down'],
+        ['hotkey', ['shift', 'up']],
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('rejects invalid or forbidden run_steps upfront and halts immediately on runtime refusal', async () => {
+    const callTool = vi.fn(async (name: string) => {
+      if (name === 'get_window_state') {
+        return {
+          snapshot_id: 'drv-1',
+          tree_markdown: '[0] AXTextField\n[1] AXSecureTextField',
+          elements: [
+            { element_index: 0, element_token: 'drv-1:0', role: 'AXTextField' },
+            { element_index: 1, element_token: 'drv-1:1', role: 'AXSecureTextField' },
+          ],
+        };
+      }
+      return { ok: true, effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-guard' });
+    try {
+      const blocked = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'click', args: { x: 10, y: 10 } },
+              { tool: 'hotkey', args: { keys: ['cmd', 'ctrl', 'q'] } },
+            ],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(blocked).toMatchObject({ ok: false, errorCode: 'HOTKEY_BLOCKED' });
+      expect(callTool).not.toHaveBeenCalled();
+
+      for (const badSteps of [
+        [{ tool: 'click', args: { target: { kind: 'desktop', display_id: 'primary' }, x: 1, y: 1, delivery_mode: 'foreground', capture_id: 'c1' } }],
+        [{ tool: 'click', args: { window_id: 99, x: 1, y: 1 } }],
+      ]) {
+        const res = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: badSteps } },
+        })) as { ok: boolean; errorCode?: string };
+        expect(res).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+      expect(callTool).not.toHaveBeenCalled();
+
+      await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      const halted = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'set_value', args: { element_token: 'drv-1:0', value: 'user' } },
+              { tool: 'set_value', args: { element_token: 'drv-1:1', value: 'secret' } },
+              { tool: 'click', args: { x: 5, y: 5 } },
+            ],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string; data?: { attempted: number; succeeded: number; failed: number; stopped_at_step: number } };
+      expect(halted).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD',
+        data: { attempted: 2, succeeded: 1, failed: 1, stopped_at_step: 1 },
+      });
+      expect(callTool).not.toHaveBeenCalledWith('click', expect.anything(), expect.anything());
+    } finally {
+      await h.cleanup();
+    }
   });
 });

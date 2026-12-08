@@ -1,4 +1,3 @@
-/** Adapt existing Maker sessions, without importing a second agent loop or transcript store. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -21,16 +20,28 @@ import {
   registerLocalAgentVisibleRuntime,
 } from './visibleSessions.js';
 import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
+import {
+  bindHostedSessionProvider,
+  getSessionProvider,
+} from '../maker-host/session-provider-store.js';
 import { buildMessageSourceNote } from '@cindy/maker-shared/message-source';
+
+const localClaudeSessions = new Map<string, Session>();
+
+export function resolveLocalAgentClaudeSessionId(requestSessionId: string): string | null {
+  if (!requestSessionId || requestSessionId === '<pending>') return null;
+  for (const [id, session] of localClaudeSessions) {
+    if (session.requestSessionId === requestSessionId && getSessionProvider(id)) return id;
+  }
+  return null;
+}
 
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 const string = (v: unknown) => (typeof v === 'string' ? v : '');
 
-/** How long a usage-less terminal error waits for its paired done before ending the turn. */
 const ERROR_USAGE_GRACE_MS = 250;
 
-/** Final snapshots must not repeat already-streamed text/thinking. */
 export function createEventProjection(
   emit: (event: unknown) => void,
   mcpName = 'client',
@@ -56,8 +67,6 @@ export function createEventProjection(
     }
   };
   const addEventUsage = (data: Record<string, unknown>) => {
-    // Claude's raw result usage can be cumulative over several turns. Its
-    // translated request segments are already deltas and include cache writes.
     if (Array.isArray(data.usageSegments)) {
       for (const segment of data.usageSegments) addUsage(segment);
     } else addUsage(data.usage);
@@ -94,8 +103,6 @@ export function createEventProjection(
     },
     accept(event: AgentEvent, terminal = true) {
       const d = object(event.data);
-      // The normal Session owns stale-tail and continuation attribution. Background child
-      // events cannot settle this product turn or become the application's final answer.
       if (event.turnScope === 'background' || event.agentMeta?.parentUuid) return;
       if (ended) {
         if (event.type === 'done' && !usageReported && d.usage) {
@@ -114,8 +121,6 @@ export function createEventProjection(
             emit({ type: 'text', data: text });
           }
         } else {
-          // The wire is append-only: a final snapshot can only supply the tail that
-          // was never streamed (held citation boundary, final-only notices).
           const sent = streamed.get(key) ?? '';
           streamed.delete(key);
           if (text.length > sent.length && text.startsWith(sent)) {
@@ -152,8 +157,6 @@ export function createEventProjection(
           addEventUsage(d);
           reportUsage();
         } else if (pendingError === undefined) {
-          // Claude reports a failed result as error then a paired done carrying the usage;
-          // other engines may stop at the error, so the wait is bounded.
           pendingError = failed;
           errorGrace = setTimeout(settleError, ERROR_USAGE_GRACE_MS);
           errorGrace.unref?.();
@@ -192,7 +195,6 @@ export function createEventProjection(
         });
       }
     },
-    /** Fail this turn at its real native boundary, after the engine has settled. */
     failAtEnd(message: string) {
       if (!ended) failure ??= message;
     },
@@ -207,7 +209,7 @@ export function createEventProjection(
 }
 
 export async function openLocalAgentRuntime(
-  maker: Pick<Maker, 'startLocalAgentSession'>,
+  maker: Pick<Maker, 'startLocalAgentSession' | 'recyclePiRuntimeIfResourcesDrifted'>,
   directory: string,
   input: LocalAgentOpen,
   bridge: { url: string; token: string; emit(event: unknown): void },
@@ -219,7 +221,6 @@ export async function openLocalAgentRuntime(
   try { resumeBinding = readLocalAgentResumeId(input.resume); }
   catch { throw new LocalAgentError('RESUME_UNAVAILABLE', 'Cindy 原会话无法恢复，请在调用应用中开始新的任务。'); }
   let instructions = input.instructions;
-  // The effort last applied by send.effort survives an instructions rebuild.
   let effort = input.effort;
   const visibleHost = input.visibleSession
     ? localAgentVisibleSessionHost(maker as Maker)
@@ -243,7 +244,6 @@ export async function openLocalAgentRuntime(
       ],
     };
   };
-  // start assigns this under the send lock; close also handles failed startup.
   let handle!: Session;
   let notifyLoad = () => {};
   let closed = false,
@@ -251,7 +251,6 @@ export async function openLocalAgentRuntime(
     preparing = false,
     resumed = false;
   let closing: Promise<void> | undefined;
-  // Instructions are read when a Session starts; only that applied version is clean.
   let instructionsVersion = 0,
     appliedInstructions = 0;
   let epoch = 0,
@@ -265,13 +264,10 @@ export async function openLocalAgentRuntime(
   await fs.mkdir(applicationDirectory, { recursive: true, mode: 0o700 });
   const temporary = await fs.mkdtemp(path.join(applicationDirectory, 'input-'));
   const projection = createEventProjection(bridge.emit, input.mcpName, localize);
-  // Pin the actual execution location across instruction rebuilds/native resume.
-  // A thread id must never be resumed on a newly selected group member.
   let selectedRoute: Promise<LocalAgentExecutionRoute> | undefined;
   let executionRoute: LocalAgentExecutionRoute;
-  // Only stable public remote codes cross the API, never peer diagnostics.
   const remoteFailure = (error: unknown): never => {
-    const code = error instanceof Error ? /^\[(REMOTE_AGENT_PEER_TOO_OLD|REMOTE_AGENT_SHARE_PAUSED|REMOTE_AGENT_SHARE_REMOVED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_UNAVAILABLE)\]/.exec(error.message)?.[1] : undefined;
+    const code = error instanceof Error ? /^\[(REMOTE_AGENT_PEER_TOO_OLD|REMOTE_AGENT_SHARE_PAUSED|REMOTE_AGENT_SHARE_REMOVED|REMOTE_AGENT_SHARE_UNAVAILABLE|REMOTE_AGENT_SHARE_LEGACY_DISABLED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_UNAVAILABLE)\]/.exec(error.message)?.[1] : undefined;
     if (code) throw new LocalAgentError(code, localize(code, '远程供应商暂不可用，请在 Cindy 中检查连接或更新远端版本。'));
     throw error;
   };
@@ -279,13 +275,10 @@ export async function openLocalAgentRuntime(
     visibleHost ? withSendToSessionLock(sessionId, task) : task();
   let unregisterVisibleRuntime: (() => void) | undefined;
   const close = (sendLockHeld = false): Promise<void> => {
-    // Fence app calls immediately, even while waiting for a Cindy send/route lock.
     closed = true;
     ++epoch;
     busy = false;
     const finish = () => {
-      // Assign only after acquiring the lock. A normal close queued behind a
-      // takeover must not make that takeover await its own lock release.
       if (closing) return closing;
       closing = (async () => {
         if (handle) {
@@ -309,8 +302,6 @@ export async function openLocalAgentRuntime(
       agentDeviceId: input.model[LOCAL_AGENT_ROUTE]?.deviceId,
     };
     const route = await (selectedRoute ??= resumeBinding.native
-      // A pre-group binding ran directly on its original source. Never assign
-      // a new location to an existing native thread, including legacy bindings.
       ? Promise.resolve(resumeBinding.route ?? initialRoute)
       : resolveRoute
         ? resolveRoute({ ...initialRoute, sessionId, agentKind: input.model.engine, model: input.model.model })
@@ -344,16 +335,35 @@ export async function openLocalAgentRuntime(
       },
     };
     resumed = Boolean(resume);
-    const next = visibleHost
-      ? await visibleHost.open({
-          ...opts,
-          agentDeviceId: route.agentDeviceId,
-          id: sessionId,
-          agentKind: input.model.engine,
-          title: input.visibleSession!.title,
-          workspaceKind: 'dialogue',
-        }).catch(remoteFailure)
-      : await maker.startLocalAgentSession(input.model.engine, opts).catch(remoteFailure);
+    const isClaude = input.model.engine === 'claude-code';
+    const providerBinding = !visibleHost && !route.agentDeviceId && (isClaude || input.model.engine === 'codex')
+      ? bindHostedSessionProvider(sessionId, route.providerId)
+      : undefined;
+    let next: Session;
+    try {
+      next = visibleHost
+        ? await visibleHost.open({
+            ...opts,
+            agentDeviceId: route.agentDeviceId,
+            id: sessionId,
+            agentKind: input.model.engine,
+            title: input.visibleSession!.title,
+            workspaceKind: 'dialogue',
+          })
+        : await maker.startLocalAgentSession(input.model.engine, opts);
+    } catch (error) {
+      providerBinding?.release();
+      return remoteFailure(error);
+    }
+    if (providerBinding) {
+      const release = () => {
+        if (localClaudeSessions.get(sessionId) === next) localClaudeSessions.delete(sessionId);
+        providerBinding.release();
+      };
+      if (isClaude) localClaudeSessions.set(sessionId, next);
+      if (next.getStatus() === 'closed') release();
+      else next.onStatusChange((status) => { if (status === 'closed') release(); });
+    }
     handle = next;
     try {
       assertCurrent(expected);
@@ -386,8 +396,6 @@ export async function openLocalAgentRuntime(
           reason: 'The authorized client controls this session tool surface.',
         };
       }
-      // Native interactive prompts cannot be answered on behalf of the user. The dismissal
-      // goes back to the engine first; the turn fails once it actually settles.
       projection.failAtEnd(
         localize('INTERACTION_UNAVAILABLE', 'Cindy 引擎需要交互确认，当前应用无法接收。'),
       );
@@ -429,7 +437,6 @@ export async function openLocalAgentRuntime(
     await fs.rm(temporary, { recursive: true, force: true });
     throw error;
   }
-  // Images are written per message; a message the engine never took must not leave them behind.
   const discard = async (content: UserMessage) => {
     if (Array.isArray(content.content))
       await Promise.all(
@@ -438,7 +445,6 @@ export async function openLocalAgentRuntime(
         ),
       ).catch(() => {});
   };
-  // Inputs the engine took during the current turn; it no longer reads them once the turn settles.
   let turnInputs: UserMessage[] = [];
   const releaseInputs = () => {
     for (const content of turnInputs.splice(0)) void discard(content);
@@ -459,8 +465,6 @@ export async function openLocalAgentRuntime(
     for (const raw of parts) {
       const part = object(raw);
       if (part.type === 'text' && typeof part.text === 'string') {
-        // A tool policy is not an input blacklist: paths and slash-prefixed text
-        // remain usable. Escape the CLI command prefix only for client-only calls.
         blocks.push({
           type: 'text',
           text: input.access === 'none' && part.text.startsWith('/') ? ` ${part.text}` : part.text,
@@ -570,6 +574,24 @@ export async function openLocalAgentRuntime(
           handle = await start(previous.sdkSessionId, current);
           appliedInstructions = applying;
         }
+        if (handle.hasRecyclableProjectResourceDrift()) {
+          const previous = handle;
+          let rebuild = false;
+          if (visibleHost) {
+            try {
+              rebuild = await maker.recyclePiRuntimeIfResourcesDrifted(previous);
+            } catch {
+              rebuild = previous.getStatus() !== 'active';
+            }
+          } else {
+            await previous.close();
+            rebuild = true;
+          }
+          if (rebuild) {
+            assertCurrent(current);
+            handle = await start(previous.sdkSessionId, current);
+          }
+        }
         if (params.effort !== undefined) {
           await handle.setEffort(params.effort as Parameters<Session['setEffort']>[0]);
           effort = string(params.effort);
@@ -578,7 +600,6 @@ export async function openLocalAgentRuntime(
         preparing = false;
         const generation = ++turn;
         projection.begin();
-        // Some harnesses await the entire turn; acceptance must not block tool delivery/control RPCs.
         const sending = content;
         releaseInputs();
         turnInputs.push(sending);
@@ -608,11 +629,9 @@ export async function openLocalAgentRuntime(
             busy = false;
             projection.fail(localize('EXECUTION_FAILED', 'Cindy 未能完成本次发送。'));
           } else {
-            // An interrupt cancelled the turn before the supplier saw it: no native terminal follows.
             projection.fail('', 'interrupted');
           }
         });
-        // send reserves the turn before its first await, even without engine output.
         notifyLoad();
         return {};
       } catch (error) {

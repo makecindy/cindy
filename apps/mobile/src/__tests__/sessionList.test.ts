@@ -172,15 +172,16 @@ describe('sessionList', () => {
 
   it('builds home card previews: running shows running/automation text, otherwise latest message', () => {
     const base = toRemoteSessionListItem(session('base', {
+      summary: '置顶任务摘要',
       preview: '任务摘要',
       lastMessagePreview: '最近消息',
     } as Partial<RemoteSession>), Date.now(), undefined, 0, '索引消息');
 
-    // 非运行态:显示最近消息预览(纯字符串契约,与 maker-shared 一致)。
     expect(buildRemoteSessionCardPreview(base)).toBe('索引消息');
-    // 运行态:显示「运行中」。
+    expect(buildRemoteSessionCardPreview(base, { running: true, pinnedCard: true })).toBe('置顶任务摘要');
+    expect(buildRemoteSessionCardPreview({ ...base, session: { ...base.session, summary: ' ' } },
+      { running: true, pinnedCard: true })).toBe('索引消息');
     expect(buildRemoteSessionCardPreview(base, { running: true })).toBe('运行中');
-    // 运行态 + 自动化:显示「自动化执行中」。
     expect(buildRemoteSessionCardPreview({
       ...base,
       scheduleInfo: { scheduleId: 's', scheduleName: '巡检', unreadRunIds: [], unreadCount: 0, running: true, latestRunAt: 0 },
@@ -207,8 +208,6 @@ describe('sessionList', () => {
   });
 
   it('shows the device-link preview on idle rows, null when the session has no message', () => {
-    // 首页未打开的会话消息未 load,改由 device-link 会话列表带的 session.preview(桌面产出),
-    // 经 sessionRowMessagePreview 流入 item.messagePreview;真正零消息会话则留空。
     const empty = toRemoteSessionListItem(session('empty', { title: '打招呼' }), Date.now(), undefined, 0, null);
     expect(buildRemoteSessionCardPreview(empty)).toBeNull();
 
@@ -216,6 +215,24 @@ describe('sessionList', () => {
     expect(sessionRowMessagePreview(withPreview)).toBe('你好，帮我看下登录失败');
     const item = toRemoteSessionListItem(withPreview, Date.now(), undefined, 0, sessionRowMessagePreview(withPreview));
     expect(buildRemoteSessionCardPreview(item)).toBe('你好，帮我看下登录失败');
+  });
+
+  it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
+    const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
+    const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
+      const [section] = buildRemoteSessionSections([{ ...page, pluginPageActivityPhase: phase, preview }], Date.now(), {
+        liveActivityIndex: new Map(doneUnread ? [['page', {
+          sessionId: 'page', phase: 'completed', attention: true, compactDetail: '',
+        }]] : []),
+      });
+      const item = section.data[0];
+      return [buildRemoteSessionCardPreview(item, { running: item.liveActivity?.phase === 'running' }),
+        resolveMobileSessionRowStatus(item, false).status];
+    };
+    expect(render('running', '正在检查第 2 页')).toEqual(['正在检查第 2 页', 'running']);
+    expect(render('needs-interaction', '上一步进展')).toEqual(['等待你处理', 'awaiting']);
+    expect(render('completed', '已检查 3 页', true)).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页')).toEqual(['已检查 3 页', 'time']);
   });
 
   it('shows and searches collaboration roles in session rows', () => {

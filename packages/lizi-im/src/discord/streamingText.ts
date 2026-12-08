@@ -1,5 +1,5 @@
 import type { StreamingTextHandle } from '../types.js';
-import type { chunkDiscordText } from './chunk.js';
+import type { chunkDiscordFinalText } from './chunk.js';
 import type { markdownToDiscord } from './markdown.js';
 
 export const UPDATE_THROTTLE_MS = 1300;
@@ -12,7 +12,7 @@ export function startStreaming(
     edit: (messageId: string, text: string) => Promise<void>;
     remove: (messageId: string) => Promise<void>;
     markdownToDiscord: typeof markdownToDiscord;
-    chunk: typeof chunkDiscordText;
+    chunk: typeof chunkDiscordFinalText;
     resolveImageUrl?: (url: string) => string;
     uploadImages: (messageId: string, absPaths: string[]) => Promise<void>;
   },
@@ -76,12 +76,9 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
 
-    // 正文图与 tool_result 账本图按 absPath 去重——同一张图两个来源都到场时
-    // (ghost 读文档 xdt_media_inline 内联场景)只上传一份。
     const imageAbsPaths = [...this.extraImageAbsPaths];
     const seenAbsPaths = new Set(imageAbsPaths);
     const { text, imageUrls } = this.deps.markdownToDiscord(finalText);
@@ -93,26 +90,33 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         seenAbsPaths.add(absPath);
         imageAbsPaths.push(absPath);
       } catch {
-        /* best-effort */
       }
     }
 
-    const chunks = this.deps.chunk(text);
-    const firstChunk = chunks[0] ?? '';
-    if (firstChunk.trim().length > 0) {
-      await this.deps.edit(this.messageId, firstChunk);
+    const [firstChunk, ...remainingChunks] = this.deps.chunk(text);
+    if (firstChunk !== undefined) {
+      await this.settleFirstMessage(firstChunk);
     } else if (imageAbsPaths.length > 0) {
-      await this.deps.edit(this.messageId, IMAGE_ONLY_PLACEHOLDER);
+      await this.settleFirstMessage(IMAGE_ONLY_PLACEHOLDER);
     } else {
       await this.deps.remove(this.messageId);
       return;
     }
-    for (const chunk of chunks.slice(1)) {
+    for (const chunk of remainingChunks) {
       await this.deps.send(chunk);
     }
 
     if (imageAbsPaths.length > 0) {
       await this.deps.uploadImages(this.messageId, imageAbsPaths);
+    }
+  }
+
+  private async settleFirstMessage(text: string): Promise<void> {
+    try {
+      await this.deps.edit(this.messageId, text);
+    } catch {
+      await this.deps.send(text);
+      await this.deps.remove(this.messageId).catch(() => undefined);
     }
   }
 
@@ -129,7 +133,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
     if (this.done || this.buffer === this.flushed) return;
@@ -141,7 +144,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         await this.deps.edit(this.messageId, next);
         this.flushed = next;
       } catch {
-        /* retry on the next scheduled flush */
       } finally {
         this.inFlight = null;
       }

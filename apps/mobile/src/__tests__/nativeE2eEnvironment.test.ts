@@ -63,14 +63,11 @@ describe('native e2e environment', () => {
       await expect(execution).rejects.toThrow('exit:1');
       expect(error).toHaveBeenCalledWith(expect.stringContaining('8082 is already in use'));
       expect(spawn).not.toHaveBeenCalled();
-      // A refused start must not wipe the running Metro's log.
       expect(prepareMetroLog).not.toHaveBeenCalled();
       expect(writeMetroOwner).not.toHaveBeenCalled();
       expect(clearMetroOwner).not.toHaveBeenCalled();
     } else if (mode === 'owner-write-fails') {
-      // Review #8560: without an owner record nothing can claim this Metro, so stop it and drop its log.
       await expect(execution).rejects.toThrow('exit:1');
-      // Review #8560: on Windows the child is only the pnpm/cmd wrapper, so stop the whole tree.
       expect(terminateMetro).toHaveBeenCalledWith(4242, { worktreeRoot: '/repo' });
       expect(removeMetroLog).toHaveBeenCalledWith('/tmp/cindy-metro-log-x/metro-8082.log');
       expect(exitCallbacks).toHaveLength(1);
@@ -80,14 +77,11 @@ describe('native e2e environment', () => {
       expect(spawn).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
         env: expect.objectContaining({ CINDY_METRO_LOG_PATH: '/tmp/cindy-metro-log-x/metro-8082.log' }),
       }));
-      // logcheck finds the log only through the owner record of this launch.
       expect(writeMetroOwner).toHaveBeenCalledWith(8082, expect.objectContaining({ pid: 4242, metroLogPath: '/tmp/cindy-metro-log-x/metro-8082.log' }));
       for (const callback of exitCallbacks) callback();
       expect(clearMetroOwner).toHaveBeenCalledWith(8082, 4242);
-      // Review #8560: Ctrl-C reaches the launcher too; forward it so Metro's exit runs the cleanup above.
       signalHandlers.SIGINT?.();
       expect(child.kill).toHaveBeenCalledWith('SIGINT');
-      // Review #8560: the raw log may carry credentials, so it goes away with its Metro.
       expect(removeMetroLog).toHaveBeenCalledWith('/tmp/cindy-metro-log-x/metro-8082.log');
     }
     expect(portInUse).toHaveBeenCalledWith(8082);
@@ -99,7 +93,6 @@ describe('native e2e environment', () => {
       expect(flow).toContain('id: "files.row.about.txt"');
       expect(flow).toMatch(/- extendedWaitUntil:\s+visible:\s+id: "filePreview.sourceReady"\s+timeout: 10000/);
       expect(flow).not.toContain('filePreview.markdownRendered');
-      // The app defaults to a grid; select list view before looking for rows.
       const listView = flow.indexOf('id: "files.menu.view.list"');
       expect(listView).toBeGreaterThan(flow.indexOf('id: "files.titleMenuButton"'));
       expect(listView).toBeLessThan(flow.indexOf('id: "files.row.about.txt"'));
@@ -227,8 +220,6 @@ describe('native e2e environment', () => {
   });
 });
 
-// These execute existing developer entry points; the old shape-only checks could pass
-// while process environments, deferred switching, or recovery ownership were broken.
 function scriptBody(file: string, entry: string) {
   const source = readFileSync(resolve(process.cwd(), file), 'utf8');
   const start = source.indexOf(entry);
@@ -354,9 +345,53 @@ describe('native e2e developer workflows', () => {
     expect(await host.invoke('device-link:voice:dictionary-learning', [])).toMatchObject({ ok: true, ignoreReason: 'mock-host' });
   });
 
+  it('serves idempotent v1 fork receipts keyed by requestId without duplicating forks on status', async () => {
+    const host = mockHost();
+    host.state.messages.set('session', [{ id: 'm1', role: 'user', content: 'seed' }]);
+    expect(await host.invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({
+      forkRequestVersion: 1,
+      historyHandoff: true,
+    });
+    const req = {
+      version: 1,
+      requestId: '33333333-3333-4333-8333-333333333333',
+      sourceSessionId: 'session',
+      messageClientId: 'm1',
+    };
+    expect(await host.invoke('maker:fork', [{ ...req, action: 'status' }])).toEqual({ state: 'not-sent' });
+    expect(host.state.sessions).toHaveLength(1);
+    const created = await host.invoke('maker:fork', [{ ...req, action: 'create' }]);
+    expect(created).toMatchObject({
+      state: 'complete',
+      outcome: 'native',
+      session: { parentSessionId: 'session', forkedAtMessageId: 'm1' },
+    });
+    expect(host.state.sessions).toHaveLength(2);
+    expect(host.state.messages.get(created.session.id)).toEqual([{ id: 'm1', role: 'user', content: 'seed' }]);
+    expect(await host.invoke('maker:fork', [{ ...req, action: 'status' }])).toEqual(created);
+    expect(await host.invoke('maker:fork', [{ ...req, action: 'create' }])).toEqual(created);
+    expect(host.state.sessions).toHaveLength(2);
+    await expect(host.invoke('maker:fork', [{ ...req, action: 'status', messageClientId: 'm2' }])).rejects.toMatchObject({
+      code: 'INVALID_PARAMS',
+    });
+    const handoff = await host.invoke('maker:fork', [{
+      version: 1,
+      action: 'create',
+      requestId: '44444444-4444-4444-8444-444444444444',
+      sourceSessionId: 'session',
+      messageClientId: 'm1',
+      target: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: null },
+    }]);
+    expect(handoff).toMatchObject({
+      state: 'complete',
+      outcome: 'history-handoff',
+      session: { agentKind: 'codex', model: 'gpt-5.4', parentSessionId: 'session' },
+    });
+  });
+
   it.each(['safe controller', 'transcribeVoice(', 'DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL', 'device-link:voice:transcribe'])('runs the mobile scope gate against %s', (fixture) => {
     const error = vi.fn();
-    const execute = () => runInNewContext(scriptBody('scripts/mobile-scope-guard.mjs', 'const forbiddenFiles ='), {
+    const execute = () => runInNewContext(scriptBody('scripts/mobile-scope-guard.mjs', 'const contentRules ='), {
       mobileRoot: '/mobile', resolve: posix.resolve, join: posix.join, relative: posix.relative, basename: posix.basename,
       existsSync: (path: string) => ['/mobile/app', '/mobile/app/composer.tsx'].includes(path),
       statSync: (path: string) => ({ isFile: () => path.endsWith('.tsx'), isDirectory: () => path === '/mobile/app' }),

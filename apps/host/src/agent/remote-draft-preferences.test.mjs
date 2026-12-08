@@ -1,0 +1,262 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { configureUserDataDir, configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
+import { configureHostOwner } from './claude-auth.mjs';
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-draft-preferences-'));
+configureUserDataDir(profile);
+configureAppDataDir(profile);
+configureHostOwner({ userDataDir: profile, ownerId: 'draft-preferences-test' });
+import {
+  applyHostNewMakerDraftPref,
+  applyHostNewMakerWorktreePref,
+  getHostNewMakerDefaults,
+  resetHostDraftPreferencesForTest,
+  resetHostDraftPreferencesReadCacheForTest,
+} from './remote-draft-preferences.ts';
+import { applyNewMakerWorktreeBranchPreference, getNewMakerWorktreeBranchPreference } from './worktree-branch-preferences.ts';
+import { getRemoteNewMakerDefaults } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.ts';
+
+test('draft preferences update the shared defaults reader and preserve later choices', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(async () => { await resetHostDraftPreferencesForTest(); fs.rmSync(profile, { recursive: true, force: true }); });
+
+  const selected = await applyHostNewMakerDraftPref({
+    agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
+    markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,
+  });
+  assert.equal(selected.model, 'kimi-k3.1-pro');
+  assert.equal(selected.providerId, 'inferx');
+  assert.equal(selected.effort, 'max');
+  assert.equal(selected.fastMode, true);
+  assert.equal(selected.modelChosenByUser, true);
+  assert.equal(selected.selectedAgentKind, 'pi');
+  assert.equal(selected.providerModelMemory['pi:*'].effortByModel['kimi-k3.1-pro'], 'max');
+  assert.equal(selected.providerModelMemory['pi:*'].thinkingByModel['kimi-k3.1-pro'], false);
+  const persisted = JSON.parse(fs.readFileSync(ownerScopedPath('host-new-maker-defaults.json'), 'utf8'));
+  assert.equal(persisted.lastByVendor.pi.model, 'kimi-k3.1-pro');
+  assert.equal(persisted.providerModelMemory['pi:*'].effortByModel['kimi-k3.1-pro'], 'max');
+
+  const worktree = await applyHostNewMakerWorktreePref({ worktreeEnabled: true });
+  assert.equal(worktree.pi.worktreeEnabled, true);
+
+  const later = await applyHostNewMakerDraftPref({
+    agent: 'pi', providerId: 'inferx', modelId: 'deepseek-flash', active: false, effort: 'low',
+  });
+  assert.equal(later.model, 'kimi-k3.1-pro', 'a memory-only update must not replace the selection');
+  assert.equal(later.providerModelMemory['pi:*'].effortByModel['deepseek-flash'], 'low');
+  assert.equal(getRemoteNewMakerDefaults('pi').worktreeEnabled, true);
+});
+
+test('the first read after a restart reloads persisted model and worktree preferences', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+  await applyHostNewMakerDraftPref({
+    agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
+    markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,
+  });
+  await applyHostNewMakerWorktreePref({ worktreeEnabled: true });
+
+  configureHostOwner({ userDataDir: profile, ownerId: 'second-owner' });
+  try {
+    const other = await getHostNewMakerDefaults('pi');
+    assert.equal(other.model, undefined);
+    assert.equal(other.providerModelMemory?.['pi:*'], undefined);
+    await applyHostNewMakerWorktreePref({ worktreeEnabled: false });
+  } finally {
+    configureHostOwner({ userDataDir: profile, ownerId: 'draft-preferences-test' });
+  }
+  resetHostDraftPreferencesReadCacheForTest();
+  const selected = await getHostNewMakerDefaults('pi');
+  assert.equal(selected.model, 'kimi-k3.1-pro');
+  assert.equal(selected.providerId, 'inferx');
+  assert.equal(selected.effort, 'max');
+  assert.equal(selected.fastMode, true);
+  assert.equal(selected.worktreeEnabled, true);
+  assert.equal(selected.selectedAgentKind, 'pi');
+  assert.equal(selected.providerModelMemory['pi:*'].thinkingByModel['kimi-k3.1-pro'], false);
+});
+
+test('draft preference validation rejects unsupported agents and missing model IDs', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+  await assert.rejects(applyHostNewMakerDraftPref({ agent: 'other', modelId: 'm' }), /INVALID_PARAMS/);
+  await assert.rejects(applyHostNewMakerDraftPref({ agent: 'pi', modelId: '' }), /INVALID_PARAMS/);
+  await assert.rejects(applyHostNewMakerWorktreePref({ worktreeEnabled: 'yes' }), /INVALID_PARAMS/);
+});
+
+test('a draft write that does not mark a choice keeps the model the user chose', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+  await applyHostNewMakerDraftPref({
+    agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true, markModelChoice: true, effort: 'max',
+  });
+  const sameModel = await applyHostNewMakerDraftPref({
+    agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true, markModelChoice: false, effort: 'low',
+  });
+  assert.equal(sameModel.modelChosenByUser, true, 'the choice mark survives an effort change');
+  assert.equal(sameModel.model, 'kimi-k3.1-pro');
+  assert.equal(sameModel.effort, 'low', 'an effort change on the chosen model applies');
+  const otherModel = await applyHostNewMakerDraftPref({
+    agent: 'pi', providerId: 'llmhub', modelId: 'deepseek-flash', active: true, markModelChoice: false, effort: 'high',
+  });
+  assert.equal(otherModel.modelChosenByUser, true);
+  assert.equal(otherModel.model, 'kimi-k3.1-pro', 'an unmarked write never replaces the chosen model');
+  assert.equal(otherModel.providerId, 'inferx', 'or its source');
+  assert.equal(otherModel.effort, 'low', 'and the other model effort does not land on the chosen one');
+});
+
+test('overlapping preference writes are all kept, in order', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+  await Promise.all([
+    applyHostNewMakerDraftPref({ agent: 'pi', providerId: 'inferx', modelId: 'a', active: false, effort: 'low' }),
+    applyHostNewMakerDraftPref({ agent: 'pi', providerId: 'inferx', modelId: 'b', active: false, effort: 'max' }),
+    applyHostNewMakerWorktreePref({ worktreeEnabled: true }),
+  ]);
+  const persisted = JSON.parse(fs.readFileSync(ownerScopedPath('host-new-maker-defaults.json'), 'utf8'));
+  assert.deepEqual(persisted.effortByModel, { a: 'low', b: 'max' });
+  assert.equal(persisted.worktreeEnabled, true);
+
+  const repo = path.join(profile, 'branch-repo');
+  const before = (await getNewMakerWorktreeBranchPreference(repo))?.revision ?? 0;
+  const [first, second] = await Promise.all([
+    applyNewMakerWorktreeBranchPreference({ baseRepo: repo, sourceBranch: 'main' }),
+    applyNewMakerWorktreeBranchPreference({ baseRepo: repo, sourceBranch: 'dev' }),
+  ]);
+  assert.deepEqual([first.revision, second.revision], [before + 1, before + 2]);
+  assert.equal((await getNewMakerWorktreeBranchPreference(repo)).sourceBranch, 'dev');
+});
+
+test('persists and clears local custom modelGroup defaults across restarts and rejects invalid shapes', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  const setRoute = await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-fast' },
+  });
+  assert.deepEqual(setRoute.selectedModelGroup, { type: 'route', id: 'route-fast' });
+
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloaded = await getHostNewMakerDefaults('pi');
+  assert.deepEqual(reloaded.selectedModelGroup, { type: 'route', id: 'route-fast' });
+
+  const builtIn = await applyHostNewMakerDraftPref({
+    agent: 'codex',
+    providerId: 'openai',
+    modelId: 'gpt-5.4',
+    active: true,
+    markModelChoice: true,
+    modelGroup: null,
+  });
+  assert.equal(builtIn.model, 'gpt-5.4');
+  assert.equal(builtIn.selectedModelGroup, null);
+
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.equal((await getHostNewMakerDefaults('claude-code')).selectedModelGroup, null);
+
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: false, modelGroup: { type: 'route', id: 'route-fast' } }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'pi', modelId: 'm1', active: true, taskProviderId: 'p1', modelGroup: null,
+    }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'src:merged:opus' } }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'auto:openai' } }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'route-fast', deviceId: 'pc-2' } }),
+    /INVALID_PARAMS/,
+  );
+});
+
+test('persists selectedPluginEngine across restarts, clears on mutually exclusive choices, and validates ACP writes', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-fast' },
+  });
+
+  const acpSelected = await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    effort: 'high',
+    deviceId: 'studio-mac',
+    active: true,
+  });
+  assert.deepEqual(acpSelected.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    effort: 'high',
+    deviceId: 'studio-mac',
+  });
+  assert.equal(acpSelected.selectedModelGroup, null, 'selecting a plugin engine clears selectedModelGroup');
+
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloadedCodex = await getHostNewMakerDefaults('codex');
+  assert.deepEqual(reloadedCodex.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    effort: 'high',
+    deviceId: 'studio-mac',
+  });
+
+  const builtIn = await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    selectDraftAgent: true,
+    modelGroup: null,
+  });
+  assert.equal(builtIn.selectedPluginEngine, null);
+  assert.equal(builtIn.model, 'claude-opus-4-6');
+
+  await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    active: true,
+  });
+  const routeSwitch = await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-fast' },
+  });
+  assert.deepEqual(routeSwitch.selectedModelGroup, { type: 'route', id: 'route-fast' });
+  assert.equal(routeSwitch.selectedPluginEngine, null);
+
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', active: false }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'anthropic', modelId: 'gemini-3-pro', active: true }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'bogus', active: true }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', taskProviderId: 'p1', active: true }),
+    /INVALID_PARAMS/,
+  );
+});

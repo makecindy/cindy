@@ -1,51 +1,46 @@
-/**
- * prFollowWatch — 标题栏 PR 状态一变,立刻触发关注这个 PR 的定时任务。
- *
- * PR 跟进(GitHub 插件 /pr 技能)由定时任务的前置检查判断要不要叫醒 Agent,它按自己的节奏
- * 查 GitHub。宿主这边本来就为标题栏、侧栏、卡片状态位定时刷新 PR 状态(PrStatusService);
- * 这一份刷新看到某个 PR 变了(提交、检查、评论线程、合并状态、审批、合并/关闭)时,
- * 把引用这个 PR 的定时任务马上跑一轮,前置检查 stdin 里带 `trigger`,检查据此跳过自己的
- * 节奏与探测直接完整读取。宿主只认「定时任务的前置检查命令里写着这个 PR 的链接」,不懂跟进规则,
- * GitLab MR 同样适用。
- *
- * 约束:
- * - 第一次看到某个 PR 只记基线,不触发(启动后的首轮刷新不该把所有跟进都叫一遍);
- * - 只触发 active、按计划重复且此刻没有在跑的任务(提前跑会用掉一次性任务,手动任务不该被别人启动);
- *   同一任务两次触发至少间隔 MIN_RETRIGGER_MS;
- * - 被动调度实例(与另一实例共库,自动触发让位给对方)不触发;
- * - 没有空闲的并发名额时不抢(run-now 本身不排队):这个 PR 记为待触发,下一次状态刷新再试,计划本身也会兜底;
- * - 只看确定的结果(ok),失败或查不到不算变化,也不清掉基线;
- * - 全部是尽力而为:出错只记日志,不影响状态查询本身。
- */
 import type { PrStatusResult } from '@cindy/maker-shared';
-import { prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
-import type { Schedule, ScheduleRunTrigger } from '@cindy/maker-scheduler';
+import { parseSessionPrUrl, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
+import { schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
+import type { MrRunObservation, Schedule, ScheduleRunTrigger } from '@cindy/maker-scheduler';
+import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization';
+import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 
 import type { PrStatusQuery } from './prStatusService';
 
 export const PR_WATCH_SOURCE = 'pr-status';
-/** Two host triggers of one schedule at least this far apart; the cron covers the rest. */
 export const MIN_RETRIGGER_MS = 60_000;
-/** How many PR baselines are kept (LRU by insertion). */
+export const MAX_DEFER_BACKOFF_MS = 15 * 60_000;
+const CAPACITY_RETRY_MS = 5_000;
+export const RECONCILE_FALLBACK_MS = 30 * 60_000;
 const MAX_TRACKED = 500;
 
+export function computeDeferredBackoffMs(deferCount: number): number {
+  if (deferCount <= 1) return MIN_RETRIGGER_MS;
+  return Math.min(MAX_DEFER_BACKOFF_MS, MIN_RETRIGGER_MS * 2 ** (deferCount - 1));
+}
+
 export interface PrFollowWatchDeps {
-  /** Active schedules (CRUD view, bot routines excluded). */
   listActive(): Promise<Schedule[]>;
-  /** Runs of this schedule in flight right now. */
+  hasSuccessfulPrRunSince?(id: string, since: number): Promise<boolean>;
+  lastSuccessfulMrObservation?(id: string): Promise<MrRunObservation | null>;
   inflight(id: string): number;
-  /** False on a passive instance: automatic runs belong to another instance sharing the data. */
   autoRunAllowed(): boolean;
-  /** The scheduler has a free concurrency slot right now. */
   hasCapacity(): boolean;
-  runNow(id: string, trigger: ScheduleRunTrigger): Promise<unknown>;
+  isSessionBusy?(sessionId: string): boolean;
+  runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
 }
 
 type OkStatus = Extract<PrStatusResult, { ok: true }>;
 
-/** What a follow-up cares about; volatile fields (revision, observedAt) stay out. */
+const ACTIONABLE_GITHUB_MERGE_STATES = new Set(['DIRTY', 'BEHIND']);
+
+function normalizeMergeState(mergeState: string | null | undefined): string {
+  if (!mergeState) return '';
+  return mergeState.toUpperCase() === 'UNKNOWN' ? '' : mergeState;
+}
+
 export function prStatusSignature(result: PrStatusResult): string | null {
   if (!result.ok) return null;
   const ok = result as OkStatus;
@@ -57,74 +52,503 @@ export function prStatusSignature(result: PrStatusResult): string | null {
     ok.headSha ?? '',
     checks,
     ok.unresolvedCount ?? '',
-    ok.mergeState ?? '',
+    ok.provider === 'gitlab' ? (ok.mergeState ?? '') : normalizeMergeState(ok.mergeState),
     ok.conflicts ?? '',
     ok.reviewDecision ?? '',
+    ...(ok.provider === 'gitlab' ? [
+      ok.metadata?.user_notes_count ?? '', ok.metadata?.pipeline_status ?? '',
+      ok.metadata?.blocking_discussions_resolved ?? '', ok.metadata?.pipeline_id ?? '',
+      ok.metadata?.pipeline_finished_at ?? '',
+    ] : []),
   ].join('|');
+}
+
+function withKnownMrSummary(signature: string, fallback: string | undefined): string {
+  if (!fallback) return signature;
+  const [status, head, checks, threads, ...rest] = signature.split('|');
+  const [, otherHead, otherChecks, otherThreads] = fallback.split('|');
+  if (!head || head !== otherHead) return signature;
+  return [status, head, checks || otherChecks, threads || otherThreads, ...rest].join('|');
+}
+
+function withKnownGithubSummary(signature: string, fallback: string | undefined): string {
+  if (!fallback) return signature;
+  const parts = signature.split('|');
+  const other = fallback.split('|');
+  if (!parts[1] || parts[1] !== other[1]) return signature;
+  for (const idx of [2, 3, 4, 5, 6] as const) {
+    if (!parts[idx] && other[idx]) parts[idx] = other[idx];
+  }
+  return parts.join('|');
+}
+
+function withBenignGithubBaseline(previous: string, current: string): string {
+  const parts = previous.split('|');
+  const next = current.split('|');
+  if (!parts[1] || parts[1] !== next[1]) return previous;
+  if (!parts[4] && next[4] && !ACTIONABLE_GITHUB_MERGE_STATES.has(next[4].toUpperCase())) {
+    parts[4] = next[4];
+  }
+  if (!parts[5] && next[5] === 'false') {
+    parts[5] = next[5];
+  }
+  return parts.join('|');
+}
+
+function parseCheckCounts(checks: string): [number, number, number, number, number] | null {
+  if (!checks) return null;
+  const parts = checks.split(',').map(Number);
+  if (parts.length !== 5 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts as [number, number, number, number, number];
+}
+
+function isNonActionableCiProgress(oldChecks: string, checks: string): boolean {
+  const prev = parseCheckCounts(oldChecks);
+  const next = parseCheckCounts(checks);
+  if (!prev || !next) return false;
+  const [, oldFailed, , oldPending] = prev;
+  const [, failed, , pending] = next;
+  if (failed !== oldFailed || pending === 0) return false;
+  return oldPending >= 0 && pending > 0;
+}
+
+export function changesBetween(previous: string | undefined, current: string | undefined, provider?: PrStatusQuery['provider']): PrChange[] {
+  if (!previous || !current || previous === current) return [];
+  if (provider === 'gitlab') {
+    current = withKnownMrSummary(current, previous);
+    previous = withKnownMrSummary(previous, current);
+    if (previous === current) return [];
+  } else {
+    current = withKnownGithubSummary(current, previous);
+    previous = withBenignGithubBaseline(previous, current);
+    if (previous === current) return [];
+  }
+  const [oldStatus, oldHead, oldChecks, oldThreads, oldMergeState, oldConflicts, oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
+  const [status, head, checks, threads, mergeState, conflicts, review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
+  const onlyChecksOrMergeabilityChanged =
+    oldStatus === status &&
+    oldHead === head &&
+    oldThreads === threads &&
+    oldReview === review &&
+    oldNotes === notes &&
+    oldPipeline === pipeline &&
+    oldBlocking === blocking &&
+    oldPipelineId === pipelineId &&
+    oldFinishedAt === finishedAt;
+  if (oldStatus === 'draft' && status === 'draft' && onlyChecksOrMergeabilityChanged) {
+    return [];
+  }
+  if (
+    onlyChecksOrMergeabilityChanged &&
+    oldMergeState === mergeState &&
+    oldConflicts === conflicts &&
+    oldChecks !== checks &&
+    isNonActionableCiProgress(oldChecks, checks)
+  ) {
+    return [];
+  }
+  const changes: PrChange[] = ['any'];
+  if (oldStatus !== status && status === 'merged') changes.push('merged');
+  if ((checks && checks !== oldChecks) || (pipeline && pipeline !== oldPipeline) ||
+      (pipelineId && pipelineId !== oldPipelineId) || (finishedAt && finishedAt !== oldFinishedAt)) changes.push('ci');
+  if ((review && review !== oldReview) || (threads && threads !== oldThreads) || (notes && notes !== oldNotes) || (blocking && blocking !== oldBlocking)) changes.push('review');
+  return changes;
 }
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** A schedule watches the PR when its pre-run check names the PR's URL (not a longer number). */
-export function watchesPr(schedule: Schedule, url: string): boolean {
-  const command = schedule.preRunHook?.command;
-  if (!command || !url) return false;
-  return new RegExp(`${escapeRegExp(url)}(?![0-9])`, 'i').test(command);
+type WatchChange = PrChange | 'reconcile';
+
+interface MrRecovery {
+  signature: string;
+  actionable: boolean;
+}
+
+function hasNewMrWork(previous: string, current: string): boolean {
+  if (changesBetween(previous, current, 'gitlab').length) return true;
+  const [, , oldChecks, oldThreads] = previous.split('|');
+  const [, , checks, threads] = current.split('|');
+  return (!oldChecks && Number(checks?.split(',')[1]) > 0) || (!oldThreads && Number(threads) > 0);
+}
+
+function watchesChange(schedule: Schedule, url: string, changes: readonly WatchChange[]): boolean {
+  if (schedulePrTriggers(schedule).some(rule => rule.url.toLowerCase() === url.toLowerCase() && (changes.includes(rule.change)
+    || (changes.includes('reconcile') && rule.change === 'any' && !!schedule.preRunHook?.command)))) return true;
+  return !url.toLowerCase().startsWith('https://github.com/') && schedule.prTrigger === undefined
+    && !!schedule.preRunHook && new RegExp(`${escapeRegExp(url)}(?![0-9])`, 'i').test(schedule.preRunHook.command);
+}
+
+interface PendingWakeup {
+  retry: () => Promise<void>;
+  notBefore: number;
+  targetSessionId?: string;
+  busyDeferred?: boolean;
+}
+
+interface ObservedMergedState {
+  mergedAt: number;
+  observedAt: number;
 }
 
 export class PrFollowWatch {
   private readonly signatures = new Map<string, string>();
+  private readonly mergedStateByKey = new Map<string, ObservedMergedState>();
+  private readonly reconciledUpdatedAt = new Map<string, string>();
+  private readonly lastReconciledAt = new Map<string, number>();
   private readonly lastTriggered = new Map<string, number>();
-  /** PR URLs whose trigger found no free slot; retried on the next observation. */
-  private readonly pending = new Set<string>();
+  private readonly consecutiveDeferrals = new Map<string, number>();
+  private readonly pending = new Map<string, PendingWakeup>();
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimerAt: number | undefined;
+  private drainingPending = false;
+  private retryPendingAgain = false;
   private readonly now: () => number;
 
   constructor(private readonly deps: PrFollowWatchDeps) {
     this.now = deps.now ?? Date.now;
   }
 
-  /** Record a fresh status; trigger the watching schedules when it changed. Never throws. */
+  reset(): void {
+    this.signatures.clear();
+    this.mergedStateByKey.clear();
+    this.reconciledUpdatedAt.clear();
+    this.lastReconciledAt.clear();
+    this.lastTriggered.clear();
+    this.consecutiveDeferrals.clear();
+    this.pending.clear();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retryTimerAt = undefined;
+    this.drainingPending = false;
+    this.retryPendingAgain = false;
+    this.generation++;
+  }
+
+  private generation = 0;
+
+  notifySessionIdle(sessionId: string): void {
+    if (!sessionId || this.pending.size === 0) return;
+    const now = this.now();
+    let matched = false;
+    for (const [id, entry] of this.pending) {
+      if (entry.targetSessionId !== sessionId) continue;
+      matched = true;
+      this.consecutiveDeferrals.delete(id);
+      if (entry.busyDeferred) {
+        this.lastTriggered.delete(id);
+      }
+      entry.notBefore = now;
+    }
+    if (matched) {
+      this.retryPending();
+    }
+  }
+
+  private recordMergedState(key: string, result: PrStatusResult): void {
+    if (!result.ok) return;
+    if (result.status !== 'merged') {
+      this.mergedStateByKey.delete(key);
+      return;
+    }
+    const now = this.now();
+    const existing = this.mergedStateByKey.get(key);
+    const parsedMergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
+    const mergedAt = Number.isFinite(parsedMergedAt) ? parsedMergedAt : existing?.mergedAt;
+    if (mergedAt === undefined) return;
+    this.mergedStateByKey.delete(key);
+    this.mergedStateByKey.set(key, {
+      mergedAt,
+      observedAt: existing?.observedAt ?? now,
+    });
+    if (this.mergedStateByKey.size > MAX_TRACKED) {
+      this.mergedStateByKey.delete(this.mergedStateByKey.keys().next().value!);
+    }
+  }
+
   observe(query: PrStatusQuery, result: PrStatusResult): void {
-    const signature = prStatusSignature(result);
-    if (signature === null) return;
-    this.retryPending();
+    const fresh = prStatusSignature(result);
+    if (fresh === null) return;
     const key = prStatusKey(query);
+    this.recordMergedState(key, result);
     const previous = this.signatures.get(key);
+    const signature = query.provider === 'gitlab'
+      ? withKnownMrSummary(fresh, previous)
+      : withKnownGithubSummary(fresh, previous);
     this.signatures.delete(key);
     this.signatures.set(key, signature);
     if (this.signatures.size > MAX_TRACKED) this.signatures.delete(this.signatures.keys().next().value!);
-    if (previous === undefined || previous === signature) return;
-    void this.trigger(sessionPrUrl(query)).catch((error) => {
+    const changes = changesBetween(previous, signature, query.provider);
+    if (!changes.length) {
+      if (
+        previous === undefined &&
+        this.deps.autoRunAllowed() &&
+        result.ok &&
+        typeof result.metadata?.updated_at === 'string' &&
+        result.metadata.updated_at
+      ) {
+        this.markCommentReconciled(query, result.metadata.updated_at);
+      }
+      this.retryPending();
+      if (previous === undefined && result.ok && (result.status === 'merged' || (query.provider === 'gitlab' && result.status === 'closed'))) {
+        const mergedAt = Date.parse(String((result.status === 'merged' ? result.metadata?.merged_at : result.metadata?.closed_at) ?? ''));
+        if (Number.isFinite(mergedAt)) {
+          const changes: PrChange[] = query.provider !== 'gitlab' ? ['merged'] : result.status === 'merged' ? ['merged', 'any'] : ['any'];
+          void this.trigger(sessionPrUrl(query), changes, undefined, undefined, mergedAt).catch(error =>
+            this.deps.log?.warn?.('PR merge reconciliation failed', { error: String(error) }));
+        }
+      }
+      return;
+    }
+    const url = sessionPrUrl(query);
+    if (this.deps.autoRunAllowed() && result.ok && typeof result.metadata?.updated_at === 'string' && result.metadata.updated_at) {
+      this.markCommentReconciled(query, result.metadata.updated_at);
+    }
+    void this.trigger(url, changes).catch((error) => {
       this.deps.log?.warn?.('pr follow watch trigger failed', {
         error: error instanceof Error ? error.message : String(error),
       });
     });
   }
 
-  private retryPending(): void {
-    for (const url of Array.from(this.pending)) {
-      this.pending.delete(url);
-      void this.trigger(url).catch(() => undefined);
+  async reconcileInitialMrWork(schedule: Schedule, result: OkStatus): Promise<void> {
+    const rule = schedule.prTrigger;
+    if (result.provider !== 'gitlab' || result.status !== 'open' || rule?.change !== 'any' ||
+        sessionPrUrl(result).toLowerCase() !== rule.url.toLowerCase()) return;
+    const observed = this.observedSignature(result);
+    const signature = observed ?? prStatusSignature(result)!;
+    const actionable = Boolean(result.conflicts || result.checks?.failed || result.unresolvedCount ||
+      result.metadata?.pipeline_status === 'failed' || result.metadata?.blocking_discussions_resolved === false);
+    const generation = this.generation;
+    const isCurrent = () => generation === this.generation && this.observedSignature(result) === observed;
+    await this.trigger(rule.url, ['any'], isCurrent, schedule.id, undefined, { signature, actionable });
+  }
+
+  observedSignature(query: PrStatusQuery): string | undefined {
+    return this.signatures.get(prStatusKey(query));
+  }
+
+  needsCommentReconcile(query: PrStatusQuery, updatedAt: string | undefined): boolean {
+    const key = prStatusKey(query);
+    if (updatedAt) {
+      return this.reconciledUpdatedAt.get(key) !== updatedAt;
+    }
+    const lastAt = this.lastReconciledAt.get(key);
+    return lastAt === undefined || this.now() - lastAt >= RECONCILE_FALLBACK_MS;
+  }
+
+  markCommentReconciled(query: PrStatusQuery, updatedAt: string | undefined): void {
+    const key = prStatusKey(query);
+    this.lastReconciledAt.delete(key);
+    this.lastReconciledAt.set(key, this.now());
+    if (this.lastReconciledAt.size > MAX_TRACKED) {
+      this.lastReconciledAt.delete(this.lastReconciledAt.keys().next().value!);
+    }
+    if (!updatedAt) return;
+    this.reconciledUpdatedAt.delete(key);
+    this.reconciledUpdatedAt.set(key, updatedAt);
+    if (this.reconciledUpdatedAt.size > MAX_TRACKED) {
+      this.reconciledUpdatedAt.delete(this.reconciledUpdatedAt.keys().next().value!);
     }
   }
 
-  private async trigger(url: string): Promise<void> {
-    if (!url || !this.deps.autoRunAllowed()) return;
-    const schedules = (await this.deps.listActive()).filter((schedule) => watchesPr(schedule, url));
+  async notify(url: string, isCurrent: () => boolean = () => true): Promise<void> {
+    await this.trigger(url, ['any'], isCurrent);
+  }
+
+  async notifyChange(url: string, change: WatchChange, isCurrent: () => boolean): Promise<void> {
+    await this.trigger(url, [change], isCurrent);
+  }
+
+  private scheduleRetryTimer(minDelayMs = 0): void {
+    if (this.pending.size === 0) {
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.retryTimerAt = undefined;
+      return;
+    }
     const now = this.now();
-    for (const schedule of schedules) {
-      if (schedule.status !== 'active' || !schedule.recurring || schedule.manual) continue;
-      if (this.deps.inflight(schedule.id) > 0) continue;
-      const last = this.lastTriggered.get(schedule.id);
-      if (last !== undefined && now - last < MIN_RETRIGGER_MS) continue;
-      if (!this.deps.hasCapacity()) {
-        this.pending.add(url);
-        break;
+    let earliest = Infinity;
+    for (const entry of this.pending.values()) {
+      if (entry.notBefore < earliest) earliest = entry.notBefore;
+    }
+    const targetAt = Math.max(earliest, now + minDelayMs);
+    if (this.retryTimer && this.retryTimerAt !== undefined && this.retryTimerAt <= targetAt) {
+      return;
+    }
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimerAt = targetAt;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.retryTimerAt = undefined;
+      this.retryPending();
+    }, Math.max(0, targetAt - now));
+    this.retryTimer.unref?.();
+  }
+
+  private retryPending(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retryTimerAt = undefined;
+    if (this.drainingPending) {
+      this.retryPendingAgain = true;
+      return;
+    }
+    if (this.pending.size === 0) return;
+    this.drainingPending = true;
+    const generation = this.generation;
+    void (async () => {
+      let capacityBlocked = false;
+      try {
+        do {
+          this.retryPendingAgain = false;
+          capacityBlocked = false;
+          const now = this.now();
+          for (const id of Array.from(this.pending.keys())) {
+            if (generation !== this.generation) return;
+            const entry = this.pending.get(id);
+            if (!entry || entry.notBefore > now) continue;
+            if (!this.deps.hasCapacity()) {
+              capacityBlocked = true;
+              return;
+            }
+            this.pending.delete(id);
+            await entry.retry().catch(() => undefined);
+          }
+        } while (this.retryPendingAgain && this.pending.size > 0 && generation === this.generation);
+      } finally {
+        if (generation === this.generation) {
+          this.drainingPending = false;
+          if (this.pending.size > 0) {
+            this.scheduleRetryTimer(capacityBlocked ? CAPACITY_RETRY_MS : 0);
+          }
+        }
       }
+    })();
+  }
+
+  private defer(
+    id: string,
+    retry: () => Promise<void>,
+    opts: { notBefore: number; targetSessionId?: string; busyDeferred?: boolean },
+  ): void {
+    this.pending.set(id, {
+      retry,
+      notBefore: opts.notBefore,
+      targetSessionId: opts.targetSessionId,
+      busyDeferred: opts.busyDeferred,
+    });
+    this.scheduleRetryTimer();
+  }
+
+  private async trigger(url: string, changes: readonly WatchChange[], isCurrent: () => boolean = () => true, onlyScheduleId?: string, mergedAt?: number, mrRecovery?: MrRecovery): Promise<void> {
+    if (!url || !isCurrent() || !this.deps.autoRunAllowed()) return;
+    const ref = parseSessionPrUrl(url);
+    const signature = mrRecovery?.signature ?? (ref?.provider === 'gitlab' ? this.observedSignature(ref) : undefined);
+    const generation = this.generation;
+    const observation = signature ? { url: url.toLowerCase(), signature } : undefined;
+    if (mrRecovery && onlyScheduleId && observation) {
+      const last = await this.deps.lastSuccessfulMrObservation?.(onlyScheduleId);
+      if (!isCurrent() || this.generation !== generation) return;
+      if (last?.url === observation.url) {
+        if (!hasNewMrWork(last.signature, observation.signature)) return;
+        observation.signature = withKnownMrSummary(observation.signature, last.signature);
+      } else if (!mrRecovery.actionable) return;
+    }
+    const schedules = (await this.deps.listActive()).filter((schedule) =>
+      (!onlyScheduleId || schedule.id === onlyScheduleId) && watchesChange(schedule, url, changes));
+    const now = this.now();
+    const knownMerge =
+      mergedAt !== undefined
+        ? { mergedAt, observedAt: now }
+        : ref
+          ? this.mergedStateByKey.get(prStatusKey(ref))
+          : undefined;
+    for (const schedule of schedules) {
+      if (!isCurrent() || this.generation !== generation) return;
+      if (schedule.status !== 'active' || (schedule.expireAt !== undefined && schedule.expireAt <= now) || (!schedule.prTrigger && (!schedule.recurring || schedule.manual))) {
+        this.consecutiveDeferrals.delete(schedule.id);
+        continue;
+      }
+      if (knownMerge) {
+        const createdAfterMerge = schedule.createdAt >= knownMerge.mergedAt;
+        if (mergedAt !== undefined && createdAfterMerge) continue;
+        if (!createdAfterMerge && (mergedAt !== undefined || (schedule.recurring && !schedule.manual))) {
+          if (await this.deps.hasSuccessfulPrRunSince?.(schedule.id, knownMerge.mergedAt)) {
+            this.consecutiveDeferrals.delete(schedule.id);
+            continue;
+          }
+          if (!isCurrent() || this.generation !== generation) return;
+          if (
+            mergedAt === undefined &&
+            schedule.recurring &&
+            !schedule.manual &&
+            now - knownMerge.observedAt >= PR_FOLLOW_END_GRACE_MS
+          ) {
+            this.consecutiveDeferrals.delete(schedule.id);
+            continue;
+          }
+        }
+      }
+      if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
+      const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
+      const targetSessionId = schedule.targetSessionId;
+      if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
+        const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
+        this.consecutiveDeferrals.set(schedule.id, deferCount);
+        this.defer(schedule.id, retry, {
+          notBefore: now + computeDeferredBackoffMs(deferCount),
+          targetSessionId,
+          busyDeferred: true,
+        });
+        continue;
+      }
+      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity()) {
+        this.defer(schedule.id, retry, {
+          notBefore: now + CAPACITY_RETRY_MS,
+          targetSessionId,
+        });
+        continue;
+      }
+      const last = this.lastTriggered.get(schedule.id);
+      const minDelay = computeDeferredBackoffMs(this.consecutiveDeferrals.get(schedule.id) ?? 0);
+      if (last !== undefined && now - last < minDelay) {
+        this.defer(schedule.id, retry, {
+          notBefore: last + minDelay,
+          targetSessionId,
+        });
+        continue;
+      }
+      this.pending.delete(schedule.id);
       this.lastTriggered.set(schedule.id, now);
+      const isReconcileOnly = changes.length === 1 && changes[0] === 'reconcile';
       this.deps.log?.info?.('pr follow watch: status changed, running schedule now', { scheduleId: schedule.id, url });
-      void this.deps
-        .runNow(schedule.id, { kind: 'watch', source: PR_WATCH_SOURCE, detail: url })
+      void runTaskActionRequest(() =>
+        this.deps.runNow(
+          schedule.id,
+          {
+            kind: 'watch',
+            source: PR_WATCH_SOURCE,
+            detail: url,
+            ...(isReconcileOnly ? { reason: 'reconcile' as const } : {}),
+          },
+          schedule,
+          observation,
+        ))
+        .then(result => {
+          if (result?.deferred) {
+            if (isCurrent() && this.generation === generation && !this.pending.has(schedule.id)) {
+              const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
+              this.consecutiveDeferrals.set(schedule.id, deferCount);
+              this.defer(schedule.id, retry, {
+                notBefore: this.now() + computeDeferredBackoffMs(deferCount),
+                targetSessionId,
+                busyDeferred: true,
+              });
+            }
+          } else {
+            this.consecutiveDeferrals.delete(schedule.id);
+          }
+        })
         .catch((error) => {
           this.deps.log?.warn?.('pr follow watch runNow failed', {
             scheduleId: schedule.id,

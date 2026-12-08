@@ -10,14 +10,15 @@ import { useTranslation } from 'react-i18next';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { cn } from '@/lib/utils';
 import { Button } from './button';
+import { NoticeExplainPopover, type NoticeExplainContent } from './notice-explain-popover';
 import { Tip } from './tooltip';
 
 interface ErrorNoticeProps extends Omit<ComponentPropsWithoutRef<'div'>, 'children'> {
   message: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
+  explain?: NoticeExplainContent;
   details?: string;
-  /** Offered only after the user expands details; the caller decides where diagnosis happens. */
   onDiagnose?: () => void;
   icon?: ReactNode;
   onDismiss?: () => void;
@@ -25,12 +26,12 @@ interface ErrorNoticeProps extends Omit<ComponentPropsWithoutRef<'div'>, 'childr
   children?: ReactNode;
 }
 
-/** Shared error presentation; callers retain all recovery and dismissal decisions. */
 export const ErrorNotice = forwardRef<HTMLDivElement, ErrorNoticeProps>(function ErrorNotice(
   {
     message,
     description,
     actions,
+    explain,
     details,
     onDiagnose,
     icon,
@@ -61,13 +62,14 @@ export const ErrorNotice = forwardRef<HTMLDivElement, ErrorNoticeProps>(function
         {icon ?? <AlertCircle size={16} />}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="break-words text-13 leading-5 text-[var(--text-primary)]">{message}</div>
+        <div className="break-words text-13 leading-[1.54] text-[var(--text-primary)]">{message}</div>
         {description && (
-          <div className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">{description}</div>
+          <div className="mt-1 text-12 leading-[1.667] text-[var(--text-secondary)]">{description}</div>
         )}
         {children}
         <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
           {actions}
+          {explain && <NoticeExplainPopover content={explain} variant="action" />}
           {details && (
             <Button
               size="sm"
@@ -95,7 +97,7 @@ export const ErrorNotice = forwardRef<HTMLDivElement, ErrorNoticeProps>(function
           )}
         </div>
         {details && expanded && (
-          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--surface-hsl))] p-2 text-12 leading-5 text-[var(--text-secondary)]">
+          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--surface-hsl))] p-2 text-12 leading-[1.667] text-[var(--text-secondary)]">
             {redactSensitiveText(details)}
           </pre>
         )}

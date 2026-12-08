@@ -1,7 +1,6 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 import { getComposerModifierShortcutLabel } from '@/voice-input/composerShortcut';
 
-/** Search metadata for cards rendered inside the long settings pages. */
 export const personalizationDetailsSettings = defineSettings({
   composerSendShortcutLabel: {
     id: 'settings.composer.sendShortcut.label',
@@ -11,16 +10,53 @@ export const personalizationDetailsSettings = defineSettings({
     titleKey: 'settings.composer.sendShortcut.label',
     sectionKey: 'settings.sections.composer',
     descriptionKey: 'settings.composer.sendShortcut.hint',
+    keywordKeys: [
+      'settings.composer.sendShortcut.hintSmart',
+      'settings.composer.sendShortcut.hintModifierEnter',
+      'settings.composer.sendShortcut.ariaLabel',
+    ],
+    options: [
+      { value: 'enter', labelKey: 'settings.composer.sendShortcut.options.enter' },
+      { value: 'smart', labelKey: 'settings.composer.sendShortcut.options.smart' },
+      { value: 'modifier-enter', labelKey: 'settings.composer.sendShortcut.options.modifierEnter' },
+    ],
     textValues: (context) => ({ shortcut: getComposerModifierShortcutLabel(context?.platform) }),
     aliases: [
       'send shortcut',
       'enter to send',
+      'smart send',
       '发送快捷键',
+      '智能发送',
       'Ctrl+Enter',
       'Ctrl Enter',
       'Cmd+Enter',
       'Command+Enter',
       '⌘↵',
+    ],
+  },
+  composerFollowUpBehaviorLabel: {
+    id: 'settings.composer.followUp.label',
+    fallbackTargetId: 'settings-composer',
+    tab: 'general',
+    targetId: 'settings-composer-follow-up',
+    titleKey: 'settings.composer.followUp.label',
+    sectionKey: 'settings.sections.composer',
+    descriptionKey: 'settings.composer.followUp.hintQueue',
+    keywordKeys: ['settings.composer.followUp.ariaLabel'],
+    options: [
+      { value: 'queue', labelKey: 'settings.composer.followUp.options.queue' },
+      { value: 'steer', labelKey: 'settings.composer.followUp.options.steer' },
+    ],
+    textValues: () => ({ send: 'Enter' }),
+    aliases: [
+      'follow-up behavior',
+      'follow up',
+      'queue or steer',
+      'steer',
+      'queue message',
+      '运行中发送方式',
+      '排队',
+      '插话',
     ],
   },
   memoryMakerLabel: {
@@ -60,20 +96,38 @@ export const personalizationDetailsSettings = defineSettings({
     sectionKey: 'settings.sections.memory',
     descriptionKey: 'settings.memory.agents.pi.description',
   },
+  memoryTidyLabel: {
+    id: 'settings.memory.tidy.label',
+    fallbackTargetId: 'settings-search-target-personalization-memory',
+    tab: 'personalization',
+    targetId: 'settings-search-target-personalization-memory',
+    titleKey: 'settings.memory.tidy.label',
+    sectionKey: 'settings.sections.memory',
+    descriptionKey: 'settings.memory.tidy.description',
+    keywordKeys: ['settings.memory.tidy.cadenceLabel'],
+    options: [
+      { value: 'weekly', labelKey: 'settings.memory.tidy.cadences.weekly' },
+      { value: 'biweekly', labelKey: 'settings.memory.tidy.cadences.biweekly' },
+      { value: 'monthly', labelKey: 'settings.memory.tidy.cadences.monthly' },
+      { value: 'off', labelKey: 'settings.memory.tidy.cadences.off' },
+    ],
+    aliases: ['memory tidy', 'tidy memory', 'skill tidy', '记忆整理', '技能整理'],
+  },
   auxiliaryModelsTitle: {
     id: 'settings.auxiliaryModels.title',
     fallbackTargetId: 'settings-search-target-personalization-auxiliary-models',
-    tab: 'personalization',
+    tab: 'model-groups',
     targetId: 'settings-search-target-personalization-auxiliary-models',
     titleKey: 'settings.auxiliaryModels.title',
     sectionKey: 'settings.sections.auxiliaryModels',
     descriptionKey: 'settings.auxiliaryModels.description',
     aliases: ['auxiliary model', '辅助模型'],
+    keywordKeys: ['settings.auxiliaryModels.testingHint', 'settings.auxiliaryModels.claudeSubscriptionHint', 'settings.auxiliaryModels.compatibilityHint'],
   },
   auxiliaryModelsPreferredLabel: {
     id: 'settings.auxiliaryModels.preferred.label',
     fallbackTargetId: 'settings-search-target-personalization-auxiliary-models',
-    tab: 'personalization',
+    tab: 'model-groups',
     targetId: 'settings-search-target-personalization-auxiliary-models',
     titleKey: 'settings.auxiliaryModels.preferred.label',
     sectionKey: 'settings.sections.auxiliaryModels',
@@ -81,7 +135,7 @@ export const personalizationDetailsSettings = defineSettings({
   auxiliaryModelsFallback1Label: {
     id: 'settings.auxiliaryModels.fallback1.label',
     fallbackTargetId: 'settings-search-target-personalization-auxiliary-models',
-    tab: 'personalization',
+    tab: 'model-groups',
     targetId: 'settings-search-target-personalization-auxiliary-models',
     titleKey: 'settings.auxiliaryModels.fallback1.label',
     sectionKey: 'settings.sections.auxiliaryModels',
@@ -89,7 +143,7 @@ export const personalizationDetailsSettings = defineSettings({
   auxiliaryModelsFallback2Label: {
     id: 'settings.auxiliaryModels.fallback2.label',
     fallbackTargetId: 'settings-search-target-personalization-auxiliary-models',
-    tab: 'personalization',
+    tab: 'model-groups',
     targetId: 'settings-search-target-personalization-auxiliary-models',
     titleKey: 'settings.auxiliaryModels.fallback2.label',
     sectionKey: 'settings.sections.auxiliaryModels',

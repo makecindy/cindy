@@ -28,6 +28,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     type: string;
     epoch: string;
     sequence: number;
+    fieldTap?: boolean;
     events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
@@ -73,9 +74,11 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
           if (activeElement === this) activeElement = null;
         },
         setSelectionRange() {},
-        setAttribute() {},
+        attributes: new Set<string>(),
+        setAttribute(name: string) { this.attributes.add(name); },
         setPointerCapture() {},
-        removeAttribute() {},
+        removeAttribute(name: string) { this.attributes.delete(name); },
+        hasAttribute(name: string) { return this.attributes.has(name); },
         play: async () => {},
       },
     ]),
@@ -282,7 +285,6 @@ describe("display change with a kept stream", () => {
       height: "500px",
     });
     expect(negotiations()).toBe(before);
-    // Invalid geometry is ignored rather than distorting the layout.
     v.send({ type: "displayGeometry", width: 100, height: 1000 });
     expect(v.elements.video.style).toMatchObject({ width: "400px" });
   });
@@ -355,9 +357,6 @@ describe("native media overlay", () => {
 });
 
 describe("remote desktop viewport", () => {
-  // Unit: Duo folded-pad jitter (2026-10-23). Existing nativeTouchpad coverage
-  // sends no host cursor feedback. Interleave delayed native cursor packets with
-  // a held lower-screen gesture, including its first cursor packet and a pause.
   it.each(['touch', 'pointer'])('keeps folded-pad motion local across delayed host feedback in %s mode', (mode) => {
     const v = viewer(false, true, true);
     v.elements.stage.clientWidth = 800;
@@ -377,12 +376,10 @@ describe("remote desktop viewport", () => {
     v.send({ type: 'nativeTouchpad', dx: 80, dy: 0 });
     v.flush(); v.ack();
     expect(moves().at(-1)).toMatchObject({ x: 0.7, y: 0.5 });
-    // A resting finger still owns the gesture beyond the 200ms echo grace.
     v.frame(1000); hostCursor(0.3);
     v.send({ type: 'nativeTouchpad', dx: 80, dy: 0 });
     v.flush(); v.ack();
     expect(moves().at(-1)).toMatchObject({ x: expect.closeTo(0.8), y: 0.5 });
-    // Lifting after a long pause gets a fresh echo grace, not the last move's.
     v.frame(1000);
     v.send({ type: 'nativeTouchpad', phase: 'end' });
     v.frame(199);
@@ -399,8 +396,6 @@ describe("remote desktop viewport", () => {
     v.flush();
     expect(moves().at(-1)).toMatchObject({ x: expect.closeTo(0.3), y: 0.5 });
   });
-  // Unit: PR #6902 edge drift. Existing motion tests stay in the viewport center;
-  // a second contact at the desktop edge must apply only its relative delta.
   it.each(['touch', 'pointer'])('keeps repeated folded-pad strokes at the desktop edge in %s mode', (mode) => {
     const v = viewer(false, true, true);
     v.elements.stage.clientWidth = 800;
@@ -456,6 +451,7 @@ describe("remote desktop viewport", () => {
     v.send({ type: 'mouseButtons', native: true, enabled: true });
     v.send({ type: 'nativeMouse', control: 'left', event: 'pointerdown', id: 0, y: 100 });
     v.ack();
+    expect(v.messages.filter(m => m.type === 'input' && m.fieldTap)).toHaveLength(1);
     const beforeTap = v.messages.flatMap(m => m.events ?? []).length;
     v.send({ type: 'nativeTouchpad', tap: true });
     v.flush();
@@ -542,7 +538,6 @@ describe("remote desktop viewport", () => {
         epoch: "one",
       },
     );
-    // A congested channel does not take it: the parent uses the relay instead.
     v.dataChannel.bufferedAmount = 16384;
     const sends = v.dataChannel.send.mock.calls.length;
     v.send({ type: "channelRequest", id: "r2", request });
@@ -569,9 +564,6 @@ describe("remote desktop viewport", () => {
     expect(v.messages.filter((m) => m.type === 'input')).toHaveLength(0);
     expect(v.messages.filter((m) => m.type === 'inputOverflow')).toHaveLength(1);
   });
-  // Unit regression: the orientation policy can arrive after ResizeObserver and
-  // rail insets. The parent needs the final measurement even without another
-  // DOM resize, otherwise automatic fitting keeps the previous narrow width.
   it("reports the final usable width when orientation policy arrives last", () => {
     const v = viewer();
     v.send({ type: "init", epoch: "one", width: 800, height: 1000, fillHeight: true });
@@ -756,12 +748,12 @@ describe("remote desktop viewport", () => {
     v.flush();
     v.ack();
     v.flush();
-    v.ack(); // No new movement: still scrolls.
+    v.ack();
     v.mouse("wheel", "pointermove", 124);
     v.flush();
     v.ack();
     v.mouse("wheel", "pointermove", 100);
-    v.flush(); // Center dead zone stops scrolling.
+    v.flush();
     v.mouse("wheel", "pointerup", 100);
     v.flush();
     expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
@@ -794,9 +786,6 @@ describe("remote desktop viewport", () => {
       { kind: "scroll", dx: 0, dy: -30 },
     ]);
   });
-  // Unit: Duo Modern sometimes overlaps its skin rail after switching from a
-  // smaller retro canvas. Insets and WebView resize arrive independently; the
-  // previous test only sent insets after the final dimensions were available.
   it.each(["insets-first", "resize-first", "initial-layout"])("keeps Modern above the fold when switching skins (%s)", (order) => {
     const v = viewer(false, true, true);
     v.elements.stage.clientWidth = order === "initial-layout" ? 0 : 560;
@@ -919,7 +908,6 @@ describe("remote desktop viewport", () => {
       expect(parseFloat(v.elements.image.style.height)).toBeCloseTo(
         (800 - 50 - 80) * 1080 / 1920 * scale,
       );
-      // Removing the toolbar before the keyboard has a measured height must not shift the image.
       const originalLeft = v.elements.image.style.left;
       v.send({
         type: "mouseButtons",
@@ -932,7 +920,6 @@ describe("remote desktop viewport", () => {
         parseFloat(originalLeft),
       );
       const originalTop = parseFloat(v.elements.image.style.top);
-      // Header, computer keyboard, phone keyboard, and closing the keyboard.
       for (const bottomInset of [60, 260, 300, 0]) {
         const previousLeft = parseFloat(v.elements.image.style.left);
         const previousCursorX = previousLeft + cursorX * parseFloat(width);
@@ -962,7 +949,6 @@ describe("remote desktop viewport", () => {
         expect(parseFloat(image.left)).toBeCloseTo(
           previousLeft + expectedCursorX - previousCursorX,
         );
-        // A visible cursor holds still; a covered one moves just into view.
         const cursorY = parseFloat(image.top) + 0.85 * parseFloat(image.height);
         if (bottomInset > 0) {
           expect(cursorY).toBeCloseTo(
@@ -1082,7 +1068,6 @@ describe("remote desktop viewport", () => {
       expect(rect.scale).toBeCloseTo(2);
       expect(rect.width).toBeCloseTo(1512 * 2);
     }
-    // A display already shown larger than 2x at fit cannot zoom further.
     const small = desktopTransform(1366, 1024, 400, 320, 5, 0.5, 0.5);
     expect(small.maxZoom).toBe(1);
     expect(small.scale).toBeCloseTo(3.2);
@@ -1163,6 +1148,32 @@ describe("remote desktop viewport", () => {
       { kind: "key", code: "Enter", down: false },
     ]);
   });
+  it.each([
+    "中".repeat(4095) + "😀tail",
+    "中文Ab😀".repeat(819) + "\n",
+  ])("commits long IME text without splitting a surrogate pair", (text) => {
+    const v = viewer();
+    v.send({ type: "init", epoch: "unicode", width: 1280, height: 800 });
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "keyboard", enabled: true });
+    v.keyboardInput("compositionstart");
+    v.elements["keyboard-input"].value = "​" + text;
+    v.keyboardInput("input", { isComposing: true });
+    expect(v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind === "text")).toEqual([]);
+    v.keyboardInput("compositionend");
+    v.keyboardInput("input", { isComposing: false });
+    v.flush();
+    const chunks = v.messages
+      .flatMap((m) => m.events ?? [])
+      .filter((e) => e.kind === "text")
+      .map((e) => e.text!);
+    expect(chunks).toHaveLength(2);
+    expect(chunks.join("")).toBe(text);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(4096);
+      expect(chunk).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/);
+    }
+  });
   it("forwards hardware keys after the mobile keyboard input loses focus", () => {
     const v = viewer();
     v.send({ type: "init", epoch: "typing", width: 1920, height: 1080 });
@@ -1205,9 +1216,7 @@ describe("remote desktop viewport", () => {
       expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([]);
     },
   );
-  // Unit: the user's fit size is a recoverable resting point, not a lower
-  // zoom/pan boundary. Existing pinch tests only exercised zooming above fit.
-  it.each([false, true])("keeps a smaller, moved picture and correct touch coordinates (native=%s)", (native) => {
+  it.each([false, true])("keeps a smaller touch-mode picture centered and correct touch coordinates (native=%s)", (native) => {
     const v = viewer(false, true, native);
     v.send({ type: "init", epoch: "free", width: 1920, height: 1080 });
     v.send({ type: "control", enabled: true });
@@ -1229,10 +1238,9 @@ describe("remote desktop viewport", () => {
     v.pointer("pointerup", 1, 260, 270);
     for (let i = 0; i < 20; i++) v.frame(20);
     const r = v.elements.image.style;
-    expect(parseFloat(r.left)).toBeCloseTo(160);
-    expect(parseFloat(r.top)).toBeCloseTo(213.75);
+    expect(parseFloat(r.left)).toBeCloseTo(100);
+    expect(parseFloat(r.top)).toBeCloseTo(243.75);
     expect(parseFloat(r.width)).toBeCloseTo(200);
-    // Manual camera gestures must not ask automatic resolution fitting to undo them.
     expect(measurements()).toBe(before);
     const x = parseFloat(r.left) + parseFloat(r.width) * 0.25;
     const y = parseFloat(r.top) + parseFloat(r.height) * 0.75;
@@ -1242,23 +1250,74 @@ describe("remote desktop viewport", () => {
     expect(v.messages.flatMap(m => m.events ?? [])).toContainEqual({
       kind: "button", button: 0, down: true, x: 0.25, y: 0.75,
     });
-    // The fingers can start in the newly exposed space beside the picture.
-    // Keep their actual anchor instead of jumping to the nearest picture edge.
     v.pointer("pointerdown", 1, 60, 300);
     v.pointer("pointerdown", 2, 140, 300);
     v.pointer("pointermove", 1, 50, 300);
     v.pointer("pointermove", 2, 150, 300);
     v.frame(); v.frame(40);
     expect(parseFloat(r.width)).toBeCloseTo(250);
-    expect(parseFloat(r.left)).toBeCloseTo(175);
+    expect(parseFloat(r.left)).toBeCloseTo(75);
     v.pointer("pointerup", 1, 50, 300);
     v.pointer("pointerup", 2, 150, 300);
     v.send({ type: "fit" });
     expect(r.width).toBe("400px");
     expect(r.left).toBe("0px");
   });
-  // Unit: real pointer gestures must recover center from a visible offset,
-  // not only the previous 8pt zone, while preserving deliberate distant pans.
+  it("keeps the touch picture continuous across fit during an off-center pinch", () => {
+    const v = viewer();
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "mode", mode: "touch" });
+    const move = (center: number, span: number) => {
+      v.pointer("pointermove", 1, center - span / 2, 260);
+      v.pointer("pointermove", 2, center + span / 2, 260);
+      v.frame(); v.frame(40);
+    };
+    v.pointer("pointerdown", 1, 100, 260);
+    v.pointer("pointerdown", 2, 300, 260);
+    move(200, 100);
+    v.pointer("pointerup", 1, 150, 260);
+    v.pointer("pointerup", 2, 250, 260);
+    v.frame(400);
+
+    v.pointer("pointerdown", 1, 60, 260);
+    v.pointer("pointerdown", 2, 140, 260);
+    const style = v.elements.image.style;
+    move(100, 158.4);
+    expect(parseFloat(style.width)).toBeCloseTo(396);
+    expect(parseFloat(style.left)).toBeCloseTo(2);
+    move(100, 161.6);
+    expect(parseFloat(style.width)).toBeCloseTo(404);
+    expect(Math.abs(parseFloat(style.left))).toBeLessThan(4);
+    move(120, 208);
+    move(125, 161.6);
+    expect(Math.abs(parseFloat(style.left))).toBeLessThan(4);
+    move(125, 158.4);
+    expect(parseFloat(style.left)).toBeCloseTo(2);
+  });
+  it("pans in touch mode only after enlarging the desktop", () => {
+    const v = viewer();
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "mode", mode: "touch" });
+    const left = () => parseFloat(v.elements.image.style.left);
+    function drag() {
+      const before = left();
+      v.pointer("pointerdown", 1, 200, 300);
+      v.pointer("pointermove", 1, 240, 300);
+      const travel = left() - before;
+      v.pointer("pointerup", 1, 240, 300);
+      return travel;
+    }
+    expect(drag()).toBe(0);
+    v.pointer("pointerdown", 1, 150, 300);
+    v.pointer("pointerdown", 2, 250, 300);
+    v.pointer("pointermove", 1, 100, 300);
+    v.pointer("pointermove", 2, 300, 300);
+    v.frame(); v.frame(40);
+    v.pointer("pointerup", 1, 100, 300);
+    v.pointer("pointerup", 2, 300, 300);
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(800);
+    expect(drag()).toBeCloseTo(40);
+  });
   it("lets the fitted picture move freely and snaps a nearby release to center", () => {
     const v = viewer();
     const drag = (dx: number, dy: number) => {
@@ -1283,8 +1342,6 @@ describe("remote desktop viewport", () => {
     expect(parseFloat(v.elements.image.style.left)).toBeCloseTo(120);
     expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(187.5);
   });
-  // User trial: pinch stays continuous through fit in either direction. Only
-  // after both fingers lift does a nearby size animate back to centered fit.
   it.each([
     [1.5, 1.15, true], [1.5, 0.85, true], [1.5, 0.7, false],
     [0.6, 0.85, true], [0.6, 1.15, true], [0.6, 1.3, false],
@@ -1315,7 +1372,6 @@ describe("remote desktop viewport", () => {
     const left = parseFloat(style.left), top = parseFloat(style.top);
     v.pointer("pointerup", 1, 200 - span / 2, 250);
     v.frame(400);
-    // A remaining finger still owns the picture; no magnetic jump yet.
     expect(parseFloat(style.width)).toBeCloseTo(400 * target);
     expect(parseFloat(style.left)).toBeCloseTo(left);
     v.pointer("pointerup", 2, 200 + span / 2, 250);
@@ -1364,15 +1420,12 @@ describe("remote desktop viewport", () => {
     v.pointer("pointermove", 1, 0, 200);
     v.pointer("pointermove", 2, 400, 200);
     v.frame();
-    // 400px fit of a 1920px desktop; spreading 20x stops at 2 points per pixel.
     expect(width()).toBeCloseTo(1920 * 2);
     v.pointer("pointerup", 1, 0, 200);
     v.pointer("pointerup", 2, 400, 200);
-    // A wider viewport lowers the zoom limit; the picture stays at 2x.
     v.elements.stage.clientWidth = 800;
     v.send({ type: "viewport", fillHeight: false });
     expect(width()).toBeCloseTo(1920 * 2);
-    // Pinching in responds immediately instead of first unwinding the old zoom.
     v.pointer("pointerdown", 1, 300, 200);
     v.pointer("pointerdown", 2, 500, 200);
     v.pointer("pointermove", 1, 310, 200);
@@ -1449,7 +1502,6 @@ describe("remote desktop viewport", () => {
     const [move, scroll] = v.messages
       .flatMap((m) => m.events ?? [])
       .filter((e) => e.kind !== "release");
-    // A 1920x1080 desktop fits 400x225 inside the 600px-tall stage.
     expect(move).toEqual({
       kind: "move",
       x: expect.closeTo(0.375),
@@ -1463,7 +1515,6 @@ describe("remote desktop viewport", () => {
     v.send({ type: "mode", mode: "touch" });
     v.flush();
     v.ack();
-    // The desktop picture spans y 187.5..412.5; start above it.
     v.pointer("pointerdown", 1, 100, 150);
     v.pointer("pointerdown", 2, 200, 150);
     v.pointer("pointermove", 1, 100, 170);
@@ -1574,8 +1625,6 @@ describe("remote desktop viewport", () => {
     v.pointer("pointermove", 1, 1200, 1300);
     v.pointer("pointerup", 1, 1200, 1300);
     for (let i = 0; i < 30; i++) v.frame();
-    // 1.5x already allows the full reach: 40% of the 400pt width, and the
-    // 240pt cap beyond the vertically centered 337.5pt-high picture.
     expect(parseFloat(v.elements.image.style.left)).toBeCloseTo(160);
     expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(131.25 + 240);
   });
@@ -1611,8 +1660,6 @@ describe("portrait keyboard positioning", () => {
       expect(parseFloat(v.elements.image.style.top)).toBeCloseTo(originalTop);
     },
   );
-  // The keyboard shrinks the portrait stage; keeping the old viewport center
-  // used to push a zoomed desktop's cursor out of view.
   it.each([
     [200, 200, 200],
     [200, 500, 600 - 300 - 17],
@@ -1738,6 +1785,9 @@ describe("remote desktop network status layer", () => {
     expect(v.elements.image.style.width).not.toBe(width);
     expect(status.style.clipPath.endsWith(hole())).toBe(true);
     expect(layoutReads).toBe(readsBeforePinch);
+    v.send({ type: "networkStatus", text: "1.4 FPS · Loss 0%", quality: true });
+    expect(status.textContent).toBe("1.4 FPS · Loss 0%");
+    expect(status.style.clipPath).toBe("");
     v.send({ type: "nativeVideo", epoch: "native", active: false });
     expect(status.style.clipPath).toBe("");
   });
@@ -1932,7 +1982,6 @@ describe("remote desktop three-segment backdrop", () => {
     v.frame();
     expect(v.elements.bg.style.display).toBe("none");
     expect(drawsOf(v)).toHaveLength(0);
-    // Shrinking exposes the same ambient background even at matching ratios.
     v.pointer("pointerdown", 1, 100, 200);
     v.pointer("pointerdown", 2, 300, 200);
     v.pointer("pointermove", 1, 150, 200);
@@ -1967,7 +2016,6 @@ describe("remote desktop three-segment backdrop", () => {
       expect(drawsOf(v)).toHaveLength(3);
       v.bgDraws.length = 0;
       v.bgClear.mockClear();
-      // Receiving a frame schedules a cursor-driven repaint before JPEG load.
       v.send({ type: "frame", jpeg: "QUJD" });
       const image = Object.assign(v.elements.image, pending);
       v.frame();

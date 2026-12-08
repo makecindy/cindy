@@ -1,11 +1,3 @@
-/**
- * loadCodexRewindNativeBoundary 的真实 SQLite 回归 (#4994 review P2)。
- *
- * rewind.test.ts 按队列喂查询结果,不会执行 /clear 截断与 context_rebuild
- * rewind_at 豁免。这里用 drizzle + better-sqlite3 跑同一条 SQL,确认旧线程
- * 边界不会漏进第一轮判定。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -14,15 +6,12 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import type { DbClient } from '../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
-import { commitRewindAtMessage } from '../maker-orchestration/rewind';
+import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
 
-// Keep the real local rewind SQL and history helpers without starting the
-// unrelated device-link host (same boundary as rewind.test.ts, #6563).
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
 }));
 
-// Local SQL rewind reuses fork helpers without initializing the device-link host.
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
 }));
@@ -42,12 +31,13 @@ const {
 }));
 
 type FakeSession = {
-  agentKind: 'codex';
+  agentKind: 'codex' | 'pi' | 'claude-code';
   sdkSessionId: string;
   workDir: string;
   remoteHostId: string | null;
   isTurnRunning: () => boolean;
   commitRewindFiles: typeof commitRewindFilesMock;
+  previewRewindFiles: ReturnType<typeof vi.fn>;
 };
 
 const fakeSession: FakeSession = {
@@ -57,6 +47,7 @@ const fakeSession: FakeSession = {
   remoteHostId: null,
   isTurnRunning: isTurnRunningMock,
   commitRewindFiles: commitRewindFilesMock,
+  previewRewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: [] })),
 };
 
 vi.mock('../maker-host/index.js', () => ({
@@ -82,11 +73,11 @@ vi.mock('../worktree/WorktreeManager.js', () => ({
   detectCwd: detectCwdMock,
 }));
 
-vi.mock('../messagePersistBroadcaster.js', () => ({
+vi.mock('../messagePersistBroadcaster.desktop.js', () => ({
   setLastAssistantTranscriptUuid: vi.fn(),
 }));
 
-const txMock = vi.fn(async (): Promise<string[]> => []);
+const txMock = vi.fn(async (_name?: string, _args?: unknown): Promise<string[]> => []);
 
 let sqlite: Database.Database;
 let client: DbClient;
@@ -142,6 +133,7 @@ const oldAnchorMeta = JSON.stringify({
 });
 
 beforeEach(() => {
+  fakeSession.agentKind = 'codex';
   sqlite = new Database(':memory:');
   for (const table of [sessions, messages]) {
     const { name, columns } = getTableConfig(table);
@@ -233,6 +225,15 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       rewindAt: 2501,
       content: JSON.stringify({ reason: 'context-overflow' }),
     });
+    insertMessage({
+      id: 'context-rebuild-card:rebuild',
+      role: 'assistant',
+      createdAt: 2502,
+      content: '',
+      agentMeta: JSON.stringify({
+        contextRebuild: { reason: 'context-overflow', handoff: 'summary' },
+      }),
+    });
     insertMessage({ id: 'target', role: 'user', createdAt: 3000 });
 
     await commitRewindAtMessage('sess-1', 'target');
@@ -258,5 +259,150 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       code: 'REWIND_UNSUPPORTED_HISTORY',
     });
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('counts an Orca report batch as one native turn when rewinding an earlier user message (head deleted=%s)', async headDeleted => {
+    insertSession();
+    insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
+    insertMessage({ id: 'target-result', role: 'assistant', createdAt: 2000, agentMeta: oldAnchorMeta });
+    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn' };
+    insertMessage({ id: 'report-a', role: 'user', createdAt: 3000,
+      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-A', senderLabel: 'A' } }),
+      ...(headDeleted ? { rewindAt: 3500 } : {}) });
+    insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
+      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-B', senderLabel: 'B' } }) });
+    insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
+    for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
+      await expect(commitRewindAtMessage('sess-1', id)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+    }
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    await commitRewindAtMessage('sess-1', 'target');
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', expect.objectContaining({ tailTurnsToDrop: 2 }));
+    expect(txMock).toHaveBeenCalledWith('rewind.commit', expect.objectContaining({ targetClientId: 'target' }));
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    '%s: preview and commit either batch row at the shared native boundary', async agent => {
+      fakeSession.agentKind = agent;
+      insertSession();
+      insertMessage({ id: 'prior', role: 'user', createdAt: 1000 });
+      insertMessage({ id: 'prior-asst', role: 'assistant', createdAt: 2000,
+        agentMeta: JSON.stringify({
+          uuid: 'prior-uuid', sdkSessionId: fakeSession.sdkSessionId,
+          turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn',
+            sdkSessionId: fakeSession.sdkSessionId, id: 'prior-turn' },
+        }) });
+      const marker = { queuedBatchHeadClientId: 'head', delivery: 'turn', origin: { kind: 'session', senderSessionId: 'sender' } };
+      insertMessage({ id: 'head', role: 'user', createdAt: 3000, content: '"first message"',
+        agentMeta: JSON.stringify({ ...marker, uuid: 'head-uuid', sdkSessionId: fakeSession.sdkSessionId }) });
+      insertMessage({ id: 'follower', role: 'user', createdAt: 3200, content: '"second message"',
+        agentMeta: JSON.stringify(marker) });
+      insertMessage({ id: 'result', role: 'assistant', createdAt: 4000 });
+      await expect(commitRewindAtMessage('sess-1', 'follower', { requireLatestUser: true }))
+        .rejects.toMatchObject({ code: 'REWIND_TARGET_NOT_LATEST' });
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      for (const target of ['head', 'follower']) {
+        const preview = await previewRewindAtMessage('sess-1', target);
+        expect(preview.queuedBatchMessages).toEqual([
+          { clientId: 'head', content: 'first message' },
+          { clientId: 'follower', content: 'second message' },
+        ]);
+        await expect(commitRewindAtMessage('sess-1', target)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+        commitRewindFilesMock.mockClear();
+        txMock.mockClear();
+        await commitRewindAtMessage('sess-1', target, { confirmedBatchClientIds: ['head', 'follower'], allowFileRestore: true });
+        if (agent === 'claude-code') expect(commitRewindFilesMock).toHaveBeenCalledWith('head-uuid', 'prior-uuid');
+        else expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', expect.objectContaining({ tailTurnsToDrop: 1 }));
+        expect(txMock.mock.calls.find(call => call[0] === 'rewind.commit')?.[1]).toMatchObject({
+          targetClientId: 'head', targetMessageId: 'head', targetCreatedAt: 3000,
+        });
+      }
+    },
+  );
+
+  it('treats the first user turn after a pre-turn engine switch and route notice card as native thread start', async () => {
+    insertSession();
+    insertMessage({
+      id: 'switch-before-first-turn',
+      role: 'agent_switch',
+      createdAt: 1000,
+      content: JSON.stringify({
+        fromAgentKind: 'acp',
+        toAgentKind: 'codex',
+        fromModel: 'gemini-4-neon',
+        toModel: 'auto',
+        fromSdkSessionId: null,
+      }),
+    });
+    insertMessage({
+      id: 'model-group-turn:sess-1:n1',
+      role: 'assistant',
+      createdAt: 1003,
+      content: '',
+      agentMeta: JSON.stringify({
+        pluginModelRoute: {
+          pluginName: '专家',
+          outcome: 'routed',
+          modelName: 'Auto · Cindy AI · 心动',
+          reason: '本轮包含图片，自动切换到支持视觉的来源',
+          source: 'model-group',
+        },
+      }),
+    });
+    insertMessage({ id: 'first-user', role: 'user', createdAt: 6000 });
+
+    await commitRewindAtMessage('sess-1', 'first-user', {
+      requireLatestUser: true,
+      allowFileRestore: false,
+    });
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      rewindsToNativeThreadStart: true,
+    });
+  });
+
+  it('skips synthetic assistant cards when resolving the preceding Codex turn anchor', async () => {
+    insertSession();
+    insertMessage({ id: 'turn-1-user', role: 'user', createdAt: 1000 });
+    insertMessage({
+      id: 'turn-1-asst',
+      role: 'assistant',
+      createdAt: 2000,
+      agentMeta: JSON.stringify({
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: 'codex-thread-live',
+          id: 'turn-1',
+        },
+      }),
+    });
+    insertMessage({
+      id: 'model-group-turn:sess-1:n2',
+      role: 'assistant',
+      createdAt: 2500,
+      content: '',
+      agentMeta: JSON.stringify({
+        pluginModelRoute: {
+          pluginName: '专家',
+          outcome: 'routed',
+          modelName: 'Auto · Cindy AI · 心动',
+          source: 'model-group',
+        },
+      }),
+    });
+    insertMessage({ id: 'turn-2-user', role: 'user', createdAt: 3000 });
+
+    await commitRewindAtMessage('sess-1', 'turn-2-user', {
+      requireLatestUser: true,
+      allowFileRestore: false,
+    });
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      lastTurnId: 'turn-1',
+    });
   });
 });

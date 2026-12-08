@@ -1,19 +1,28 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
-import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
+import i18n from '@/i18n';
+import { AttachmentCollectionContext } from '@/components/chat/AttachmentCollection';
+import {
+  ImageGalleryContext,
+  ImageGalleryScopeContext,
+  type GalleryImage,
+} from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 
 afterEach(() => {
   cleanup();
 });
 
-describe('Ghost card ImageLightbox gallery positioning', () => {
+const blob = (char: string) => `cindy-media://blobs/${char.repeat(64)}.png`;
+const step = (key: 'chat.media.prevImage' | 'chat.media.nextImage') =>
+  fireEvent.click(screen.getByRole('button', { name: i18n.t(key) }));
+
+describe('ImageLightbox gallery positioning', () => {
   it('opens the exact duplicate image selected inside a plugin card iframe', () => {
-    const repeated = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const repeated = blob('a');
     render(
       <ImageGalleryContext.Provider
         value={[
@@ -31,5 +40,59 @@ describe('Ghost card ImageLightbox gallery positioning', () => {
     );
 
     expect(screen.getByText('2 / 2')).toBeTruthy();
+  });
+
+  it('browses the task gallery from an image+PDF message, starting at the clicked repeat', () => {
+    const repeated = blob('a');
+    const other = blob('b');
+    const gallery: GalleryImage[] = [
+      { src: repeated, scope: 'u1', name: 'first.png' },
+      { src: other, scope: 'u2', name: 'other.png' },
+      { src: repeated, scope: 'u3', name: 'again.png' },
+    ];
+    render(
+      <AttachmentCollectionContext.Provider
+        value={[
+          { id: 'img', name: 'again.png', source: repeated, kind: 'image', media: true },
+          { id: 'pdf', name: 'spec.pdf', source: '/work/spec.pdf', kind: 'pdf' },
+        ]}
+      >
+        <ImageGalleryContext.Provider value={gallery}>
+          <ImageGalleryScopeContext.Provider value="u3">
+            <ImageLightbox src={repeated} filename="again.png" enableGallery onClose={vi.fn()} />
+          </ImageGalleryScopeContext.Provider>
+        </ImageGalleryContext.Provider>
+      </AttachmentCollectionContext.Provider>,
+    );
+
+    expect(screen.getByText('3 / 3')).toBeTruthy();
+    step('chat.media.prevImage');
+    expect(screen.getByText('2 / 3')).toBeTruthy();
+    expect(screen.getByText('other.png')).toBeTruthy();
+    expect(screen.queryByText('again.png')).toBeNull();
+    step('chat.media.nextImage');
+    expect(screen.getByText('again.png')).toBeTruthy();
+  });
+
+  it('keeps a task with one image on the task collection, without navigation', () => {
+    const only = blob('a');
+    render(
+      <AttachmentCollectionContext.Provider
+        value={[
+          { id: 'img', name: 'only.png', source: only, kind: 'image', media: true },
+          { id: 'pdf', name: 'spec.pdf', source: '/work/spec.pdf', kind: 'pdf' },
+        ]}
+      >
+        <ImageGalleryContext.Provider value={[{ src: only, scope: 'u1', name: 'only.png' }]}>
+          <ImageGalleryScopeContext.Provider value="u1">
+            <ImageLightbox src={only} filename="only.png" enableGallery onClose={vi.fn()} />
+          </ImageGalleryScopeContext.Provider>
+        </ImageGalleryContext.Provider>
+      </AttachmentCollectionContext.Provider>,
+    );
+
+    expect(screen.getByText('only.png')).toBeTruthy();
+    expect(screen.queryByText('1 / 2')).toBeNull();
+    expect(screen.queryByRole('button', { name: i18n.t('chat.media.nextImage') })).toBeNull();
   });
 });

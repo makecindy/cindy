@@ -1,28 +1,3 @@
-/**
- * SidebarTabWindowLayout —— 右侧栏页签独立窗口的根组件(一扇窗 = 住在别的窗口里的页签组)。
- *
- * 窗口由 main/sidebar-tab-window/window.ts 打开(`?sidebarWindow=1&sidebarTabWindow=1`),
- * 由 sidebar-window-entry.tsx 分流进来。本组件:
- *   - 等 main 指派(预热的 spare 窗口在壳挂载后才收到指派;重载时主动 getAssignment
- *     拿回;页签加入 / 离开时 main 重发全量):登记本窗口承载的页签、导入不可持久化
- *     会话的内存快照,再把会话交给 RightSidebarShell(hostedTabIds 形态:只投影 / 挂载
- *     这些页签,页签条与「+」照常,激活位只在本窗口内存里)。
- *   - 双阶段就绪握手:mount → rendererReady;至少一个被指派页签在场 → presentationReady,
- *     main 这时才 show。
- *   - 46px 自绘 chrome 由 Shell 的合并顶栏承担:mac 左端红绿灯让位、页签条、右端
- *     「合并回侧边栏」(当前页签)+ win 端 WindowControls(close = 关闭全部页签)。
- *   - 「合并回侧边栏」(按钮 / 右键菜单 / 协同页签「在主窗查看」):按页签交回(不可持久化
- *     会话附内存态);窗口清空后 main 关窗。
- *   - 关窗 = 关闭全部页签(红绿灯 / Windows X / 原生关窗请求);⌘W = 关闭当前页签。
- *     都走 store.closeTab,与侧边栏里关页签同一流程(插件 onBeforeClose、确认拦截照常,
- *     被否决则留着)。页签从桶里消失后通知 main 从本窗口摘掉(不交回),最后一个离开即关窗。
- *   - 「+」新建的页签乐观登记为本窗口承载并请 main 收编,主窗不会把它画出来。
- *   - 显隐推送:隐藏时模糊焦点、重挂 chrome(复用隐藏窗口不继承上次 hover 态)。
- *
- * 与 SidebarWindowLayout 一样挂 useDeviceLinkRemoteProjects / makerChatStore 监听:
- * device-link 远程会话镜像是每个 renderer 一份,协同 / 后台任务等页签靠它路由。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
@@ -42,9 +17,11 @@ import {
   getSingleTabSnapshot,
   importTabSnapshot,
   isTabClosing,
+  patchTabState,
   refreshSessionFromDb,
   subscribe,
 } from '@/features/right-sidebar/store';
+import { topicKeyForTab } from '@/features/bots/botGroupSidebarSession';
 import {
   findGlobalTab,
   isGlobalTabId,
@@ -54,6 +31,7 @@ import {
 } from '@/features/right-sidebar/globalTabs';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import { useLocale } from '@/hooks/useLocale';
@@ -68,17 +46,14 @@ import type {
 
 const log = createLogger('SidebarTabWindowLayout');
 
-/** 新搬入页签在本窗口出现前的宽限:数据库刷新回来 / 主窗创建写入落定所需的时间。 */
 const NEW_TAB_GRACE_MS = 5000;
 
 export function SidebarTabWindowLayout() {
   const { t } = useTranslation();
-  const { effectiveLocale, setLocale } = useLocale();
+  const { setDisplayLocale } = useLocale();
   ensureGhostPanelsRegistered();
   useGhostPanelsSync();
   useEffect(() => {
-    // 弹出窗口需要实时事件维护页签内容,但认证失败后的凭证读取、会话重启与消息重发
-    // 必须只由主 renderer 执行。
     makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
   }, []);
   const isMac = window.electronAPI?.platform === 'darwin';
@@ -87,32 +62,29 @@ export function SidebarTabWindowLayout() {
   const [windowVisible, setWindowVisible] = useState(false);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const presentationReadySentRef = useRef(false);
-  /** 已向 main 报过「在本窗口里消失了」的页签,避免重复 close-for-tab。 */
   const reportedGoneRef = useRef(new Set<string>());
-  /** 本窗口见到过「在场」的页签:没见过的新搬入页签有一段宽限,不立刻当作已消失。 */
   const seenRef = useRef(new Set<string>());
-  /** 页签被指派给本窗口的时间(宽限起点)。 */
   const assignedAtRef = useRef(new Map<string, number>());
   const lastAssignedIdsRef = useRef<ReadonlySet<string> | null>(null);
   const [recheck, setRecheck] = useState(0);
   const [windowChromeRevision, setWindowChromeRevision] = useState(0);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [teardownSeq, setTeardownSeq] = useState(0);
+  const tearingDown = teardownSeq > 0;
+  const tearingDownRef = useRef(false);
 
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
+    if (tearingDownRef.current) return;
     const previousIds = lastAssignedIdsRef.current;
     const nextIds = new Set(next.tabs.map((tab) => tab.tabId));
     const addedIds = new Set([...nextIds].filter((id) => !previousIds?.has(id)));
     lastAssignedIdsRef.current = nextIds;
-    // 必须早于 Shell 的 ensureHydrated:不可持久化会话只能从这份快照水合。首次指派整桶导入;
-    // 后续指派(搬入新页签)只并入新增页签的数据,不抹掉窗口里已有页签刚改的状态。
     if (next.handoff) {
       importTabSnapshot(next.handoff, previousIds === null ? {} : { onlyTabIds: addedIds });
     }
     setHostedTabIds(next.tabs.map((tab) => tab.tabId));
     const now = Date.now();
     for (const id of addedIds) assignedAtRef.current.set(id, now);
-    // 搬入的任务页签在主窗刚改过的数据可能还没通过数据库广播传到本窗口缓存:按数据库强制取一次最新,
-    // 并让「已消失」判定等它回来(见下方宽限)。
     if (previousIds !== null) {
       const bySession = new Map<string, string[]>();
       for (const ref of next.tabs) {
@@ -131,11 +103,37 @@ export function SidebarTabWindowLayout() {
     for (const id of [...seenRef.current]) if (!nextIds.has(id)) seenRef.current.delete(id);
     setAssignment(next);
     if (next.sessionId && next.revealTabId && nextIds.has(next.revealTabId)) {
+      if (next.revealStatePatch) {
+        const rawPatch = next.revealStatePatch;
+        const targetTab = getBucket(next.sessionId).tabs.find((t) => t.id === next.revealTabId);
+        const filteredPatch: Record<string, unknown> = {};
+        if (targetTab?.kind === 'group-thread') {
+          if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
+            filteredPatch.focusMessageId = rawPatch.focusMessageId;
+          }
+          if (typeof rawPatch.focusNonce === 'number' && Number.isFinite(rawPatch.focusNonce)) {
+            filteredPatch.focusNonce = rawPatch.focusNonce;
+          }
+        } else if (targetTab?.kind === 'group-thread-list') {
+          if (rawPatch.filter === 'mine' || rawPatch.filter === 'all') {
+            filteredPatch.filter = rawPatch.filter;
+          }
+        }
+        if (Object.keys(filteredPatch).length > 0) {
+          void patchTabState(next.sessionId, next.revealTabId, (current) => {
+            if (current && typeof current === 'object' && !Array.isArray(current)) {
+              return { ...(current as Record<string, unknown>), ...filteredPatch };
+            }
+            return filteredPatch;
+          }).catch((err) =>
+            log.warn('apply reveal state patch failed', { tabId: next.revealTabId, err }),
+          );
+        }
+      }
       requestRevealSessionTab(next.sessionId, next.revealTabId);
     }
   }, []);
 
-  // mount:订阅指派推送 + 主动拉一次(重载 / 推送早于订阅)+ renderer-ready 握手。
   useEffect(() => {
     if (!api) return;
     let cancelled = false;
@@ -159,13 +157,10 @@ export function SidebarTabWindowLayout() {
 
   useEffect(() => {
     return (
-      api?.onLocaleChanged?.((locale) => {
-        if (locale !== effectiveLocale) setLocale(locale);
-      }) ?? undefined
+      api?.onLocaleChanged?.(setDisplayLocale) ?? undefined
     );
-  }, [api, effectiveLocale, setLocale]);
+  }, [api, setDisplayLocale]);
 
-  // 显隐:隐藏时模糊焦点 + 重挂 chrome;显示时同样先模糊,避免继承旧焦点。
   useEffect(() => {
     return (
       api?.onVisibilityChanged?.((payload) => {
@@ -188,7 +183,6 @@ export function SidebarTabWindowLayout() {
   const bucket = useSyncExternalStore(subscribeBucket, getBucketSnapshot);
   const globalTabs = useGlobalTabs();
   const hostedTabIds = useHostedTabIds();
-  // 任务桶水合后才知道任务页签在不在;只有全局页签的窗口不需要任务桶。
   const needsBucket = assignment?.tabs.some((tab) => tab.sessionId !== null) ?? false;
   const contentReady = assignment !== null && (!needsBucket || bucket.hydrated);
   const isPresent = useCallback(
@@ -203,19 +197,16 @@ export function SidebarTabWindowLayout() {
     [assignment, isPresent],
   );
 
-  // presentation-ready:至少一个被指派页签在场 → main 可以展示窗口。
   useEffect(() => {
-    if (presentationReadySentRef.current || !contentReady || presentTabs.length === 0) return;
+    if (presentationReadySentRef.current || tearingDown || !contentReady || presentTabs.length === 0) return;
     presentationReadySentRef.current = true;
     void api?.presentationReady?.().catch((err) => {
       log.warn('presentation-ready handshake failed', err);
     });
-  }, [api, contentReady, presentTabs.length]);
+  }, [api, contentReady, presentTabs.length, tearingDown]);
 
-  // 页签已不在桶 / 全局列表里(本窗口内被关闭 / 别处关掉):请 main 从本窗口摘掉,不交回;
-  // 最后一个离开时 main 销毁窗口。
   useEffect(() => {
-    if (!assignment || !contentReady) return;
+    if (!assignment || !contentReady || tearingDown) return;
     let recheckDelay: number | null = null;
     const needRecheck = (ms: number) => {
       recheckDelay = recheckDelay === null ? ms : Math.min(recheckDelay, ms);
@@ -226,13 +217,10 @@ export function SidebarTabWindowLayout() {
         continue;
       }
       if (reportedGoneRef.current.has(ref.tabId)) continue;
-      // 关闭还在进行(乐观移除已生效、close IPC / 状态写入在途):此刻销毁 renderer 会让删除请求
-      // 发不出去,记录留在数据库里下次又出现。等它收尾再判。
       if (isTabClosing(ref.tabId)) {
         needRecheck(150);
         continue;
       }
-      // 刚搬入、还没在本窗口见到过的页签:数据库刷新可能还没回来(或创建写入还在主窗途中),给一段宽限。
       if (!seenRef.current.has(ref.tabId)) {
         const waited = Date.now() - (assignedAtRef.current.get(ref.tabId) ?? 0);
         if (waited < NEW_TAB_GRACE_MS) {
@@ -249,7 +237,7 @@ export function SidebarTabWindowLayout() {
     if (recheckDelay === null) return;
     const timer = window.setTimeout(() => setRecheck((n) => n + 1), recheckDelay);
     return () => window.clearTimeout(timer);
-  }, [api, assignment, contentReady, isPresent, recheck]);
+  }, [api, assignment, contentReady, isPresent, recheck, tearingDown]);
 
   const refFor = useCallback(
     (tabId: string) => assignment?.tabs.find((tab) => tab.tabId === tabId) ?? null,
@@ -267,10 +255,9 @@ export function SidebarTabWindowLayout() {
     [refFor],
   );
 
-  // 关页签走与侧边栏同一条流程(插件 onBeforeClose / 确认拦截);页签真的消失后,
-  // 上面的 effect 再请 main 摘掉。
   const closeHostedTab = useCallback(
     async (tabId: string) => {
+      if (tearingDownRef.current) return;
       const ref = refFor(tabId);
       if (!ref) return;
       if (ref.sessionId === null || isGlobalTabId(tabId)) {
@@ -278,15 +265,13 @@ export function SidebarTabWindowLayout() {
         return;
       }
       await closeTab(ref.sessionId, tabId);
-      // closeTab 成功收尾后立刻重判:此时页签已真正关完,可以放心请 main 摘掉。
       setRecheck((n) => n + 1);
     },
     [refFor],
   );
 
-  /** 原生关窗(红绿灯 / Windows X):关闭窗口里的全部页签;有被否决的就留着。 */
   const closeAllHostedTabs = useCallback(() => {
-    if (!assignment) return;
+    if (!assignment || tearingDownRef.current) return;
     void (async () => {
       for (const ref of assignment.tabs) {
         try {
@@ -302,9 +287,26 @@ export function SidebarTabWindowLayout() {
     return api?.onCloseRequested?.(() => closeAllHostedTabs()) ?? undefined;
   }, [api, closeAllHostedTabs]);
 
-  // ⌘W / Ctrl+W:关闭当前页签(与侧边栏里 ⌘W 关当前页签同义)。
+  useEffect(() => {
+    return (
+      api?.onTeardown?.(() => {
+        tearingDownRef.current = true;
+        setHostedTabIds([]);
+        setTeardownSeq((n) => n + 1);
+      }) ?? undefined
+    );
+  }, [api]);
+
+  useEffect(() => {
+    if (teardownSeq === 0) return;
+    void api?.teardownDone?.().catch((err) => {
+      log.warn('teardown-done handshake failed', err);
+    });
+  }, [api, teardownSeq]);
+
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
+    if (tearingDownRef.current) return true;
     if (activeTabId) {
       void closeHostedTab(activeTabId).catch((err) => {
         log.warn('close active popped-out tab failed', { tabId: activeTabId, err });
@@ -313,14 +315,21 @@ export function SidebarTabWindowLayout() {
     return true;
   });
 
-  // 「+」新建的页签:乐观登记为本窗口承载,并请 main 收编(主窗据广播不画它)。
   const handleTabCreated = useCallback(
     (tabId: string) => {
       addHostedTabId(tabId);
       const created = isGlobalTabId(tabId) ? null : sessionId;
-      // 不可持久化会话的新页签只存在于本 renderer:带上内存态,窗口崩溃时 main 才能把它交回。
       const snapshot = created ? getSingleTabSnapshot(created, tabId) : null;
-      void api?.adoptTab?.({ tabId, sessionId: created, snapshot }).catch((err) => {
+      const createdTab = created
+        ? getBucket(created).tabs.find((candidate) => candidate.id === tabId)
+        : undefined;
+      const topicKey = createdTab ? topicKeyForTab(createdTab, created) : undefined;
+      void api?.adoptTab?.({
+        tabId,
+        sessionId: created,
+        snapshot,
+        ...(topicKey ? { topicKey } : {}),
+      }).catch((err) => {
         log.warn('adopt new tab failed', { tabId, err });
       });
     },
@@ -328,9 +337,12 @@ export function SidebarTabWindowLayout() {
   );
 
   const context = assignment?.context;
+  const pluginTitlebarEntries = readPluginUiEntries('window.titlebar');
   const topbarLeading = <div className={isMac ? 'w-[72px] shrink-0' : 'w-1 shrink-0'} />;
   const topbarTrailing = (
     <>
+      {pluginTitlebarEntries.length > 0 && <PluginUiSlotControls entries={pluginTitlebarEntries}
+        sessionId={sessionId} appearance="titlebar" />}
       {activeTabId && (
         <div
           className="flex h-full shrink-0 items-center gap-0.5"
@@ -358,7 +370,7 @@ export function SidebarTabWindowLayout() {
   return (
     <div className="flex h-screen flex-col bg-content-area text-foreground">
       <div className="relative flex flex-1 flex-col overflow-hidden">
-        {assignment && (
+        {assignment && !tearingDown && (
           <RightSidebarShell
             sessionId={sessionId}
             workdir={context?.workdir ?? ''}
@@ -376,10 +388,10 @@ export function SidebarTabWindowLayout() {
             topbarTrailing={topbarTrailing}
           />
         )}
-        {(!windowVisible || !assignment || presentTabs.length === 0) && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--panel-bg)]">
+        {(!windowVisible || !assignment || tearingDown || presentTabs.length === 0) && (
+          <div className="absolute inset-0 z-raised flex items-center justify-center bg-[var(--panel-bg)]">
             <span className="text-13 text-[var(--text-tertiary)]">
-              {assignment && contentReady && presentTabs.length === 0
+              {assignment && contentReady && (tearingDown || presentTabs.length === 0)
                 ? t('rightSidebar.tabWindow.closed')
                 : t('rightSidebar.tabWindow.loading')}
             </span>
@@ -387,10 +399,12 @@ export function SidebarTabWindowLayout() {
         )}
       </div>
       <ToastContainer />
-      <GhostMediaLightboxHost
-        key={windowVisible && sessionId ? sessionId : 'hidden'}
-        sessionId={windowVisible && sessionId ? sessionId : undefined}
-      />
+      {!tearingDown && (
+        <GhostMediaLightboxHost
+          key={windowVisible && sessionId ? sessionId : 'hidden'}
+          sessionId={windowVisible && sessionId ? sessionId : undefined}
+        />
+      )}
     </div>
   );
 }

@@ -1,40 +1,90 @@
-/** Read-only, owner-scoped directory continuity. Never used for execution grants or mutations. */
 import { createHash } from 'node:crypto';
-import { MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, readProviderMetadataContinuity, isProviderAccessDeniedError,
+import { CATALOG_SOURCE_PUSH_CHANNELS, MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_GROUP_STATUS_REQUEST, parseProviderSharePeer,
+  readProviderMetadataContinuity,
+  PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS,
   type Envelope, type InvokeResultPayload, type MetadataContinuityScope } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { MODEL_CATALOG_READ_CHANNELS } from '../../shared/controlledModelCatalog.js';
-import { PROVIDER_GROUP_IPC } from '../../shared/providerGroup.js';
+import { createLogger } from '../logger.js';
+import {
+  isProviderMetadataCapabilityRefusal, isProviderMetadataDenial, isTemporaryProviderMetadataFailure,
+} from './providerMetadataFailureCore.js';
 
+export { isTemporaryProviderMetadataFailure };
+import {
+  CONTROLLED_MODEL_CATALOG_CHANNEL,
+  CONTROLLED_MODEL_CATALOG_CHANGED,
+  MODEL_CATALOG_READ_CHANNELS,
+  modelCatalogKey,
+  parseModelCatalogKey,
+} from '../../shared/controlledModelCatalog.js';
+
+const log = createLogger('device-link:metadata');
 const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
-
-const TEMPORARY_CODES = new Set([
-  'NETWORK_ERROR', 'NOT_CONNECTED', 'DEVICE_LINK_NOT_CONNECTED', 'DEVICE_OFFLINE',
-  'DEVICE_UNRESPONSIVE', 'TIMEOUT', 'INVOKE_TIMEOUT', 'BACKPRESSURE', 'PEER_RESET',
-  'LINK_CLOSED', 'LINK_NOT_OPEN', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE',
+const FRESH_WINDOW_CHANNELS = new Set<string>([
+  'maker:provider:list', 'maker:get-capabilities', 'maker:list-available-agents',
 ]);
 
-export function isTemporaryProviderMetadataFailure(error: unknown): boolean {
-  const row = error && typeof error === 'object' ? error as { code?: unknown; status?: unknown; statusCode?: unknown; message?: unknown } : {};
-  const code = row.code === undefined || row.code === 'IPC_ERROR'
-    ? typeof row.message === 'string' ? /^\[([A-Z_]+)\]/.exec(row.message)?.[1] : undefined : row.code;
-  if (typeof code === 'string' && /REVOKED|DENIED|REMOVED|PAUSED|DISABLED|UNAUTHORIZED|FORBIDDEN|INVALID|SCOPE_CHANGED/.test(code)) return false;
-  if (typeof code === 'string' && TEMPORARY_CODES.has(code)) return true;
-  // dispatch uses [UNAVAILABLE] while the provider-group handler is still
-  // registering. That is a startup not-ready condition, not an authoritative
-  // directory denial. Keep Fast-policy errors terminal, matching the group
-  // continuity retry policy.
-  if (code === 'UNAVAILABLE') return !/Fast policy/i.test(String(row.message ?? ''));
-  const status = row.statusCode ?? row.status;
-  return status === 0 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600);
+interface ResolvedMetadataRead {
+  target: string;
+  hostTarget?: string;
+  channel: string;
+  freshEligible: boolean;
+}
+
+function isShareGroupStatusRead(channel: string, args: unknown[]): boolean {
+  if (channel !== 'maker:provider:list' || args.length !== 1) return false;
+  const options = args[0];
+  return !!options && typeof options === 'object' && !Array.isArray(options)
+    && (options as Record<string, unknown>)[PROVIDER_SHARE_GROUP_STATUS_REQUEST] === true;
+}
+
+function resolveMetadataRead(target: string, channel: string, args: unknown[]): ResolvedMetadataRead | null {
+  if (READ_CHANNELS.has(channel)) {
+    return {
+      target,
+      channel,
+      freshEligible: FRESH_WINDOW_CHANNELS.has(channel) && !isShareGroupStatusRead(channel, args),
+    };
+  }
+  if (channel === PROVIDER_GROUP_REMOTE_CHANNEL && args.length === 1
+    && !!args[0] && typeof args[0] === 'object' && (args[0] as { action?: unknown }).action === 'view') {
+    return { target, channel, freshEligible: false };
+  }
+  if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && args.length === 1
+    && !!args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+    const request = args[0] as { op?: unknown; agentDeviceId?: unknown; channel?: unknown; args?: unknown };
+    if (request.op !== 'read'
+      || typeof request.agentDeviceId !== 'string' || request.agentDeviceId.length === 0
+      || typeof request.channel !== 'string' || !READ_CHANNELS.has(request.channel)
+      || !Array.isArray(request.args)) {
+      return null;
+    }
+    const routedTarget = modelCatalogKey(request.agentDeviceId, target);
+    if (!routedTarget || routedTarget === request.agentDeviceId) return null;
+    return {
+      target: routedTarget,
+      hostTarget: target,
+      channel: request.channel,
+      freshEligible: FRESH_WINDOW_CHANNELS.has(request.channel) && !isShareGroupStatusRead(request.channel, request.args),
+    };
+  }
+  return null;
+}
+
+function sourceDeviceId(peer: string): string {
+  const share = parseProviderSharePeer(peer);
+  return share?.role === 'host' ? `share:${share.shareId}` : peer;
+}
+
+function retireAfterFailure(target: string, error: unknown): void {
+  if (isTemporaryProviderMetadataFailure(error) || isProviderMetadataCapabilityRefusal(error)) return;
+  invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
 }
 
 const reader = new MetadataContinuityReader({ retryable: isTemporaryProviderMetadataFailure });
 const directoryDenialListeners = new Set<() => void>();
-/** Denials fence already captured fallbacks without requesting a mutation retry. */
 let directoryDenialGeneration = 0;
-/** Renderer-wide invalidation for an authoritative directory denial. */
 export function onProviderDirectoryDenied(listener: () => void): () => void {
   directoryDenialListeners.add(listener);
   return () => { directoryDenialListeners.delete(listener); };
@@ -42,31 +92,28 @@ export function onProviderDirectoryDenied(listener: () => void): () => void {
 const directoryReader = new MetadataContinuityReader({
   retryable: isTemporaryProviderMetadataFailure,
   onDenied: (_resource, error) => {
-    const status = error && typeof error === 'object'
-      ? (error as { status?: unknown; statusCode?: unknown }).statusCode ?? (error as { status?: unknown }).status
-      : undefined;
-    if (!isProviderAccessDeniedError(error) && status !== 401 && status !== 403) return;
+    if (!isProviderMetadataDenial(error)) return;
     directoryDenialGeneration += 1;
     directoryReader.clear();
     for (const listener of directoryDenialListeners) {
-      try { listener(); } catch { /* Notification cannot restore the denied directory. */ }
+      try { listener(); } catch { }
     }
   },
 });
 let generation = 0;
 const TARGET_GENERATION_CAP = 1024;
-const targetGenerations = new Map<string, number>();
-function ensureTargetGeneration(target: string): number | undefined {
+interface TargetGeneration { permission: number; source: number; routedSource: number }
+const targetGenerations = new Map<string, TargetGeneration>();
+function ensureTargetGeneration(target: string): TargetGeneration | undefined {
   const existing = targetGenerations.get(target);
   if (existing !== undefined) return existing;
   if (targetGenerations.size >= TARGET_GENERATION_CAP) return undefined;
-  targetGenerations.set(target, 0);
-  return 0;
+  const initial = { permission: 0, source: 0, routedSource: 0 };
+  targetGenerations.set(target, initial);
+  return initial;
 }
-/** Directory mutations are independent of provider/group snapshots. */
 let directoryGeneration = 0;
 const denialListeners = new Set<(target: string) => void>();
-/** A late denial must retire displays which already received the bounded fallback. */
 export function onProviderMetadataDenied(listener: (target: string) => void): () => void {
   denialListeners.add(listener);
   return () => { denialListeners.delete(listener); };
@@ -75,6 +122,7 @@ export function onProviderMetadataDenied(listener: (target: string) => void): ()
 interface LiveFenceMeta {
   key: string;
   target: string;
+  hostTarget?: string;
   owner: string;
   endpoint: string;
   generation: number;
@@ -88,22 +136,45 @@ type LiveOnlyScope = MetadataContinuityScope & {
   liveOnly?: true;
   liveFence?: LiveFenceMeta;
 };
-/** Main push entry used by the controller's accepted frame handler. */
-const PROVIDER_METADATA_SOURCE_CHANGE_CHANNELS = new Set<string>([
-  'maker:provider:changed',
-  'maker:agents:changed',
-  PROVIDER_GROUP_IPC.CHANGED,
-]);
+const PROVIDER_METADATA_SOURCE_CHANGE_CHANNELS = CATALOG_SOURCE_PUSH_CHANNELS;
 
 export function handleProviderMetadataSourcePush(env: Envelope): boolean {
   if (env.kind !== 'push' || !env.src) return false;
   const payload = env.payload as { channel?: unknown } | undefined;
   if (!payload || typeof payload.channel !== 'string' || !PROVIDER_METADATA_SOURCE_CHANGE_CHANNELS.has(payload.channel)) return false;
-  invalidateProviderMetadataContinuity(env.src);
+  if (readProviderMetadataContinuity((env.payload as { payload?: unknown }).payload)?.remainingMs === 0) {
+    invalidateProviderMetadataContinuity(env.src);
+    if (payload.channel !== CONTROLLED_MODEL_CATALOG_CHANGED) {
+      const sourceId = sourceDeviceId(env.src);
+      for (const target of [...targetGenerations.keys()]) {
+        if (parseModelCatalogKey(target)?.agentDeviceId === sourceId) invalidateProviderMetadataContinuity(target);
+      }
+    }
+    return true;
+  }
+  if (payload.channel === CONTROLLED_MODEL_CATALOG_CHANGED) {
+    invalidateLiveFences(env.src, { routedOnly: true });
+    const current = targetGenerations.get(env.src);
+    if (current) targetGenerations.set(env.src, { ...current, routedSource: current.routedSource + 1 });
+    clearRoutedDenialsForHost(env.src);
+    return true;
+  }
+  invalidateLiveFences(env.src);
+  const current = targetGenerations.get(env.src);
+  if (current) targetGenerations.set(env.src, { ...current, source: current.source + 1 });
+  clearTargetDenials(env.src);
+  if (payload.channel === 'maker:provider:changed' || payload.channel === 'maker:agents:changed') {
+    const sourceId = sourceDeviceId(env.src);
+    for (const [target, gen] of [...targetGenerations.entries()]) {
+      if (parseModelCatalogKey(target)?.agentDeviceId !== sourceId) continue;
+      invalidateLiveFences(target);
+      targetGenerations.set(target, { ...gen, source: gen.source + 1 });
+      clearTargetDenials(target);
+    }
+  }
   return true;
 }
 
-/** Only in-flight capacity fallbacks live here; entries vanish when they settle. */
 const LIVE_FENCE_LIMIT = 256;
 const liveFences = new Map<string, LiveFence>();
 
@@ -127,12 +198,15 @@ function endLiveFence(fence: LiveFence): void {
   if (fence.active === 0 && liveFences.get(fence.meta.key) === fence) liveFences.delete(fence.meta.key);
 }
 
-function invalidateLiveFences(target: string): void {
+function invalidateLiveFences(target: string, options?: { routedOnly?: boolean }): void {
   const owner = activeOwnerScopeKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const epoch = generation;
   for (const fence of liveFences.values()) {
-    if (fence.meta.target === target && fence.meta.owner === owner
+    const matchesTarget = options?.routedOnly
+      ? fence.meta.hostTarget === target
+      : fence.meta.target === target || fence.meta.hostTarget === target;
+    if (matchesTarget && fence.meta.owner === owner
       && fence.meta.endpoint === endpoint && fence.meta.generation === epoch) fence.invalidated = true;
   }
 }
@@ -141,23 +215,8 @@ function invalidateAllLiveFences(): void {
   for (const fence of liveFences.values()) fence.invalidated = true;
 }
 
-/**
- * Denial episodes are tracked per target. Registered targets have a slot in
- * the existing bounded target registry; live-only targets use a separate
- * recent-episode ring. A live-only episode that is evicted is a new episode on
- * its next read, not a silent denial; the ring is a memory/backpressure budget,
- * not a claim about the total number of live targets.
- *
- * Keys deliberately exclude target generation: a refusal path invalidates the
- * target again and must not re-arm the same notification. Only a fresh
- * same-resource success or an explicit permission transition clears it.
- */
 const DENIAL_RESOURCES_PER_TARGET = 64;
-// Registered target episodes are bounded by the target registry itself; a
-// registered neighbour always has a slot because the registry includes it.
 const DENIAL_REGISTERED_TARGET_LIMIT = TARGET_GENERATION_CAP;
-// Live-only targets are not in the registry. Keep a bounded dedup ring of
-// recent live episodes; an evicted inactive target is a new read episode.
 const DENIAL_LIVE_TARGET_LIMIT = 256;
 interface DenialEpisode { target: string; resources: Set<string>; overflow: boolean; rearmed: Map<string, true>; visible: boolean }
 const deniedMetadataTargets = new Map<string, DenialEpisode>();
@@ -226,8 +285,6 @@ function markDenial(target: string, resource: string): boolean {
     return true;
   }
   if (state.resources.has(resource) || state.overflow) {
-    // Touch on every refusal so the live-only ring evicts the least recently
-    // denied inactive target, not a target still being refreshed.
     map.delete(key); map.set(key, state);
     return true;
   }
@@ -279,21 +336,22 @@ function clearTargetDenials(target: string): void {
   deniedMetadataTargets.delete(key);
   deniedLiveMetadataTargets.delete(key);
 }
+function clearRoutedDenialsForHost(hostTarget: string): void {
+  for (const map of [deniedMetadataTargets, deniedLiveMetadataTargets]) {
+    for (const [key, state] of [...map.entries()]) {
+      if (parseModelCatalogKey(state.target)?.taskDeviceId === hostTarget && denialTargetKey(state.target) === key) {
+        map.delete(key);
+      }
+    }
+  }
+}
 function fenceTarget(target: string): void {
   invalidateLiveFences(target);
   const current = targetGenerations.get(target);
-  if (current !== undefined) targetGenerations.set(target, current + 1);
+  if (current !== undefined) targetGenerations.set(target, { ...current, permission: current.permission + 1 });
 }
 
-function isDeniedError(error: unknown): boolean {
-  const status = error && typeof error === 'object'
-    ? (error as { status?: unknown; statusCode?: unknown }).statusCode
-      ?? (error as { status?: unknown }).status
-    : undefined;
-  return isProviderAccessDeniedError(error) || status === 401 || status === 403;
-}
 
-/** A single directory resource reached its own budget; this is not a target permission event. */
 class ProviderMetadataBudgetExpiredError extends Error {
   readonly code = 'MODEL_VISIBILITY_NOT_READY';
   constructor() {
@@ -308,23 +366,22 @@ function isProviderMetadataBudgetExpired(error: unknown): boolean {
 function notifyTargetDenial(target: string, resource: string): void {
   const duplicate = denialMarked(target, resource);
   fenceTarget(target);
-  // At the hard cap keep fencing reads, but do not turn an already-retired
-  // target into an unbounded notification loop. The target was cleared by the
-  // first episode; the resulting map is bounded.
   if (!markDenial(target, resource) || duplicate) return;
   for (const listener of denialListeners) {
-    try { listener(target); } catch { /* Notification cannot undo the permission fence. */ }
+    try { listener(target); } catch { }
   }
 }
 
-/** Known denials/permission edits invalidate even in-flight snapshots. Presence loss does not. */
 export function invalidateProviderMetadataContinuity(
   target?: string,
   options?: { keepDenialNotifications?: boolean },
 ): void {
   if (target !== undefined) {
     fenceTarget(target);
-    if (!options?.keepDenialNotifications) clearTargetDenials(target);
+    if (!options?.keepDenialNotifications) {
+      clearTargetDenials(target);
+      clearRoutedDenialsForHost(target);
+    }
     return;
   }
   generation++;
@@ -339,81 +396,178 @@ export function invalidateProviderMetadataContinuity(
 function scope(
   allowed: () => boolean = () => true,
   target?: string,
-  options?: { liveFallback?: boolean },
+  options?: { liveFallback?: boolean; ignoreSourceChanges?: boolean; hostTarget?: string },
 ): LiveOnlyScope {
   const owner = activeOwnerScopeKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const epoch = generation;
+  const hostTarget = options?.hostTarget;
   const scopeCurrent = (targetCurrent: boolean) => !isAppSessionBoundaryPending()
     && activeOwnerScopeKey() === owner
     && getClientEndpoint('deviceLinkApiBaseUrl') === endpoint && generation === epoch
     && targetCurrent && allowed();
-  const targetEpoch = target === undefined ? 0 : ensureTargetGeneration(target);
-  if (target !== undefined && targetEpoch === undefined) {
-    // The bounded target registry is full. A live read may still use the real
-    // authority, but must not mint a cache entry or claim a continuity budget.
-    // Scope captures for routing contexts stay fail-closed (no liveFallback).
+  const hostEpoch = hostTarget === undefined ? undefined : ensureTargetGeneration(hostTarget);
+  const targetEpoch = target === undefined ? undefined : ensureTargetGeneration(target);
+  if ((hostTarget !== undefined && hostEpoch === undefined)
+    || (target !== undefined && targetEpoch === undefined)) {
     if (options?.liveFallback) {
-      const key = JSON.stringify([owner, endpoint, epoch, target, 'capacity-live']);
+      const key = JSON.stringify([owner, endpoint, epoch, hostTarget ?? null, target, 'capacity-live']);
       return { key, current: () => scopeCurrent(true), signalingAvailable: () => true, validForMs: 0,
-        liveOnly: true, liveFence: { key, target, owner, endpoint, generation: epoch } };
+        liveOnly: true, liveFence: { key, target: target ?? hostTarget!, ...(hostTarget ? { hostTarget } : {}),
+          owner, endpoint, generation: epoch } };
     }
-    // Fail closed instead of retiring unrelated targets.
-    return { key: JSON.stringify([owner, endpoint, epoch, target, 'capacity']),
+    return { key: JSON.stringify([owner, endpoint, epoch, hostTarget ?? null, target, 'capacity']),
       current: () => false, signalingAvailable: () => true };
   }
   return {
-    key: JSON.stringify([owner, endpoint, epoch, target, targetEpoch]),
-    current: () => scopeCurrent(target === undefined
-      || (targetGenerations.has(target) && targetGenerations.get(target) === targetEpoch)),
-    // Live direct RPCs should refresh metadata even when cloud signaling is down.
+    key: hostTarget === undefined
+      ? JSON.stringify([owner, endpoint, epoch, target, targetEpoch ? { permission: targetEpoch.permission, source: targetEpoch.source } : undefined])
+      : JSON.stringify([owner, endpoint, epoch, hostTarget, hostEpoch?.permission, hostEpoch?.routedSource, target, targetEpoch ? { permission: targetEpoch.permission, source: targetEpoch.source } : undefined]),
+    current: () => scopeCurrent(
+      (hostTarget === undefined
+        || (targetGenerations.get(hostTarget)?.permission === hostEpoch?.permission
+          && (options?.ignoreSourceChanges || targetGenerations.get(hostTarget)?.routedSource === hostEpoch?.routedSource)))
+      && (target === undefined
+        || (targetGenerations.get(target)?.permission === targetEpoch?.permission
+          && (options?.ignoreSourceChanges || targetGenerations.get(target)?.source === targetEpoch?.source))),
+    ),
     signalingAvailable: () => true,
   };
 }
 
 export async function readProviderDirectoryContinuity<T>(request: () => Promise<T>) {
-  // handleListDevices already owns its 300ms coalescing and latest-response
-  // ordering; a later explicit refresh must not join a superseded directory.
   return directoryReader.read({ ...directoryScope(), joinPending: false }, 'device-directory', request);
 }
 
-/** A rename/delete changes only the directory; provider/group snapshots stay bounded. */
 export function invalidateProviderDirectoryContinuity(): void {
   directoryGeneration += 1;
   directoryReader.invalidate(scope(), 'device-directory');
 }
 
-/** Main can distinguish a stale in-flight directory response from a fresh one. */
 export function providerDirectoryGeneration(): number { return directoryGeneration; }
+
+function directoryRemainingTrustMs(value: unknown): number {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return PROVIDER_METADATA_TRUST_MS;
+  const rememberedUntilMs = (value as { rememberedUntilMs?: unknown }).rememberedUntilMs;
+  if (typeof rememberedUntilMs === 'number' && Number.isFinite(rememberedUntilMs)) {
+    return Math.max(0, rememberedUntilMs - Date.now());
+  }
+  return PROVIDER_METADATA_TRUST_MS;
+}
 
 function directoryScope(): MetadataContinuityScope {
   const base = scope();
   const captured = directoryGeneration;
   const capturedDenial = directoryDenialGeneration;
   return { ...base, current: () => base.current() && captured === directoryGeneration
-    && capturedDenial === directoryDenialGeneration };
+    && capturedDenial === directoryDenialGeneration,
+  remainingTrustMs: directoryRemainingTrustMs };
 }
 
-/** Other bounded routing snapshots share the same known-permission invalidation fence. */
 export function captureProviderMetadataContinuityScope(target: string): () => boolean {
   return scope(() => true, target).current;
 }
 
-/** Only the two explicit metadata reads below may use a snapshot. In particular caps, pick,
- * delegation checks, usage writes and Agent operations always reach their real authority. */
+export interface ProviderMetadataReadOptions {
+  ownFreshness?: true;
+}
+
 export async function invokeProviderMetadataContinuity(
   target: string, channel: string, args: unknown[], request: () => Promise<InvokeResultPayload>,
   allowed: () => boolean = () => true,
+  options?: ProviderMetadataReadOptions,
 ): Promise<InvokeResultPayload> {
-  const groupView = channel === PROVIDER_GROUP_REMOTE_CHANNEL && args.length === 1
-    && !!args[0] && typeof args[0] === 'object' && (args[0] as { action?: unknown }).action === 'view';
-  if (!READ_CHANNELS.has(channel) && !groupView) return request();
-  const resource = createHash('sha256').update(JSON.stringify([target, channel, args])).digest('hex');
-  const capturedScope = scope(allowed, target, { liveFallback: true });
+  const resolved = resolveMetadataRead(target, channel, args);
+  if (!resolved) return request();
+  const permissionScope = scope(allowed, resolved.target, {
+    ignoreSourceChanges: true,
+    ...(resolved.hostTarget ? { hostTarget: resolved.hostTarget } : {}),
+  });
+  const sourceVersion = () => ({
+    source: targetGenerations.get(resolved.target)?.source,
+    hostRoutedSource: resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.routedSource : undefined,
+  });
+  const originalSource = sourceVersion();
+  const captured = scopeFacts(resolved.target, resolved.hostTarget);
+  try {
+    return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
+    const latestSource = sourceVersion();
+    const sourceChanged = latestSource.source !== originalSource.source
+      || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
+    if (!permissionScope.current() || !sourceChanged) {
+      logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
+      throw error;
+    }
+    return readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
+  }
+}
+
+interface ScopeFacts {
+  owner: string;
+  endpoint: unknown;
+  generation: number;
+  permission?: number;
+  source?: number;
+  hostPermission?: number;
+  hostRoutedSource?: number;
+}
+function scopeFacts(target: string, hostTarget?: string): ScopeFacts {
+  const epoch = targetGenerations.get(target);
+  const hostEpoch = hostTarget ? targetGenerations.get(hostTarget) : undefined;
+  return {
+    owner: activeOwnerScopeKey(),
+    endpoint: getClientEndpoint('deviceLinkApiBaseUrl'),
+    generation,
+    permission: epoch?.permission,
+    source: epoch?.source,
+    ...(hostTarget ? { hostPermission: hostEpoch?.permission, hostRoutedSource: hostEpoch?.routedSource } : {}),
+  };
+}
+const scopeLogAt = new Map<string, number>();
+function logScopeChange(
+  target: string,
+  channel: string,
+  before: ScopeFacts,
+  allowed: () => boolean,
+  hostTarget?: string,
+): void {
+  const now = Date.now();
+  if (now - (scopeLogAt.get(target) ?? 0) < 60_000) return;
+  if (scopeLogAt.size >= 256) scopeLogAt.clear();
+  scopeLogAt.set(target, now);
+  const after = scopeFacts(target, hostTarget);
+  let allowedNow: boolean | 'threw';
+  try { allowedNow = allowed(); } catch { allowedNow = 'threw'; }
+  const changed = [
+    isAppSessionBoundaryPending() && 'session-boundary',
+    after.owner !== before.owner && 'owner',
+    after.endpoint !== before.endpoint && 'endpoint',
+    after.generation !== before.generation && 'all-targets',
+    (after.permission !== before.permission || after.hostPermission !== before.hostPermission) && 'target-fence',
+    (after.source !== before.source || after.hostRoutedSource !== before.hostRoutedSource) && 'source',
+    allowedNow !== true && 'local-precondition',
+  ].filter(Boolean);
+  log.debug(`metadata read fenced target=${target.slice(0, 8)} channel=${channel} by=${changed.join(',') || 'unknown'}`);
+}
+
+async function readProviderMetadataOnce(
+  wireTarget: string,
+  wireChannel: string,
+  args: unknown[],
+  resolved: ResolvedMetadataRead,
+  request: () => Promise<InvokeResultPayload>,
+  allowed: () => boolean,
+  options?: ProviderMetadataReadOptions,
+): Promise<InvokeResultPayload> {
+  const { target, hostTarget, channel, freshEligible } = resolved;
+  const resource = createHash('sha256').update(JSON.stringify([wireTarget, wireChannel, args])).digest('hex');
+  const capturedScope = scope(allowed, target, {
+    liveFallback: true,
+    ...(hostTarget ? { hostTarget } : {}),
+  });
   if (capturedScope.liveOnly) {
-    // Do not cache or stamp a result whose target could not enter the bounded
-    // continuity registry. The caller still gets the authoritative live read,
-    // fenced so a revocation observed by any concurrent read retires the rest.
     const meta = capturedScope.liveFence;
     if (!meta) throw new Error('Metadata scope changed');
     const fence = beginLiveFence(meta);
@@ -425,16 +579,16 @@ export async function invokeProviderMetadataContinuity(
         result = await request();
       } catch (error) {
         if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
-        if (isDeniedError(error)) notifyTargetDenial(target, resource);
-        else if (!isTemporaryProviderMetadataFailure(error)) invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
+        if (isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
+        else retireAfterFailure(target, error);
         throw error;
       }
       if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
       if (!result.ok) {
-        if (isDeniedError(result.error)) notifyTargetDenial(target, resource);
+        if (isProviderMetadataDenial(result.error)) notifyTargetDenial(target, resource);
         else {
           const failure = Object.assign(new Error(result.error.message), { code: result.error.code });
-          if (!isTemporaryProviderMetadataFailure(failure)) invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
+          retireAfterFailure(target, failure);
         }
         return result;
       }
@@ -447,7 +601,6 @@ export async function invokeProviderMetadataContinuity(
           requestedAt.mono + forwarded.remainingMs - performance.now(),
         );
         if (remainingMs <= 0) {
-          // Fence local live-read siblings, but do not advance a registered target's permission epoch.
           invalidateLiveFences(target);
           throw new ProviderMetadataBudgetExpiredError();
         }
@@ -463,12 +616,10 @@ export async function invokeProviderMetadataContinuity(
     }
   }
   capturedScope.remainingTrustMs = (value: unknown): number => {
-    // Legacy array/scalar replies cannot carry a forwarding budget without
-    // changing their shape. A missing stamp is also an old endpoint: it must
-    // stay live, not get a synthetic cache budget or a synthetic zero stamp.
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return readProviderMetadataContinuity(value)?.remainingMs ?? 0;
   };
+  if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
   let failure: InvokeResultPayload | undefined;
   try {
     const result = await reader.read(capturedScope, resource, async () => {
@@ -484,9 +635,7 @@ export async function invokeProviderMetadataContinuity(
         }
         return result.result;
       } catch (error) {
-        // This physical read can finish after reader.read returned its 2s fallback.
-        // Fence the captured owner/realm/permission generation before touching any target.
-        if (capturedScope.current() && isDeniedError(error)) notifyTargetDenial(target, resource);
+        if (capturedScope.current() && isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
         throw error;
       }
     });
@@ -494,8 +643,6 @@ export async function invokeProviderMetadataContinuity(
     const forwarded = value && typeof value === 'object' && !Array.isArray(value)
       ? readProviderMetadataContinuity(value) : undefined;
     if (!result.stale) {
-      // A fresh no-stamp object is an old endpoint. Never let an older stamped
-      // snapshot for the same resource satisfy a later failure.
       if (!forwarded && value && typeof value === 'object' && !Array.isArray(value)) {
         reader.invalidate(capturedScope, resource);
       }
@@ -506,10 +653,7 @@ export async function invokeProviderMetadataContinuity(
         || (value as { providerContinuity?: { stale?: unknown } }).providerContinuity?.stale === true,
       remainingMs: result.remainingMs } } : value };
   } catch (error) {
-    if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)
-      && !isTemporaryProviderMetadataFailure(error)) {
-      invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
-    }
+    if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)) retireAfterFailure(target, error);
     if (failure) return failure;
     throw error;
   }

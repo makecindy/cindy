@@ -1,4 +1,5 @@
 import { pickFileIcon } from '@/components/ui/file-type-icon';
+import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
 import { MENU_CURRENT_ROW_ATTR, MENU_ROW_ATTR, currentMarkedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
@@ -9,31 +10,6 @@ import {
   useMenuPanel,
   withMenuLabels,
 } from '@/components/ui/menu-row';
-/**
- * Unified composer suggestion panel (command-palette F2 / F5, `@` + `+`).
- *
- * 2026-08 unification (Codex Desktop pattern): this panel serves BOTH the
- * typed `@` trigger and the composer `+` button (synthetic activation — no
- * `@` char in the doc, typing still filters). It renders the union of:
- *   - action rows from the legacy `+` MorphPopover menu (attach files, new
- *     goal, plan mode, collaboration, add reference directory)
- *   - scanned resources (files / dirs / agents / tabs / windows / tasks)
- *   - installed plugins (unavailable ones stay visible but disabled)
- *   - the reference-directories management section (empty query only)
- *
- * All scanning / ranking / assembly lives in `atResourceService.ts` +
- * `composerSuggestion.ts`; ChatInput passes the final ordered `entries`.
- * This component handles:
- *   - focus-row tracking (↑↓ / hover; disabled rows are skipped by the host)
- *   - empty / loading / error states
- *   - root-query sections (Add / Plugins / Reference directories)
- *   - click-outside close (ignoring the `+` trigger button)
- *
- * Per F2 spec: 480px width and 44px row height. The 480px is owned by the
- * standalone `@` popover, or by MorphPopover's `panelWidth` when `embedded`.
- * Embedded content must be `w-full` — a second 480px inside the 1px-bordered
- * Morph shell overflows by 2px and flashes a 2s horizontal scrollbar.
- */
 import {
   useEffect,
   useLayoutEffect,
@@ -54,8 +30,8 @@ import {
   Paperclip,
   Plug,
   RotateCw,
-  Search,
   Sparkles,
+  Scissors,
   Target,
   UsersRound,
   X,
@@ -68,6 +44,7 @@ import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import type { AtResourceItem } from '@/lib/atResourceService';
 import {
   composerSuggestionEntryKey,
+  isComposerDirectoryAction,
   isComposerSuggestionEntryDisabled,
   nextEnabledSuggestionIndex,
   type ComposerSuggestionAction,
@@ -91,9 +68,8 @@ function isPluginEntry(entry: ComposerSuggestionEntry): boolean {
   return entry.kind === 'resource' && isPluginItem(entry.item);
 }
 
-function isAddDirEntry(entry: ComposerSuggestionEntry): boolean {
-  return entry.kind === 'action'
-    && entry.action.id === 'add-extra-dir';
+function isDirectoryActionEntry(entry: ComposerSuggestionEntry): boolean {
+  return entry.kind === 'action' && isComposerDirectoryAction(entry.action.id);
 }
 
 export type AtPanelState =
@@ -107,41 +83,31 @@ interface ReferenceDirsSection {
 }
 
 interface AtMentionPanelProps {
-  /** Query — text after the `@` trigger (typed) or the synthetic anchor (`+`). */
   query: string;
-  /** Scan state managed by the host (ChatInput) — drives loading/error/hints. */
   state: AtPanelState;
-  /** Final ordered entry list (actions + resources), assembled by the host. */
   entries: ComposerSuggestionEntry[];
   focusedIndex: number;
   onFocusedIndexChange: (i: number) => void;
   onSelect: (entry: ComposerSuggestionEntry) => void;
   onClose: () => void;
   onRetry: () => void;
-  /** Reference-directories management rows (empty query only; `+`-menu parity). */
   referenceDirs?: ReferenceDirsSection | null;
-  /** Explicit read-write directory grants (empty query only). */
   writableDirs?: ReferenceDirsSection | null;
-  /** `+` 的 MorphPopover 内嵌形态；容器、阴影与 outside-click 由 MorphPopover 负责。 */
   embedded?: boolean;
-  /**
-   * 面板内搜索框(合成「+」形态)：传了才渲染搜索框，否则底部只留静态提示行。
-   * 「+」面板是浮在输入框上方的,盖住了输入框本身 —— 让用户在看不见的输入框里盲打
-   * 是死路,所以这条形态自带一个可见的输入框。
-   */
   searchValue?: string;
   onSearchChange?: (value: string) => void;
-  /** Panel max-height in px. Defaults to 400 (chat view); NewMaker passes a smaller value so the popover doesn't cover the logo. */
   maxHeight?: number;
 }
 
-const ACTION_ICONS: Record<ComposerSuggestionAction['id'], typeof Paperclip> = {
+const ACTION_ICONS: Partial<Record<ComposerSuggestionAction['id'], typeof Paperclip>> = {
   'retry-plugins': RotateCw,
   'attach-files': Paperclip,
+  'capture-screenshot': Scissors,
   'new-goal': Target,
   'plan-mode': ClipboardList,
   collaboration: UsersRound,
   'add-extra-dir': FolderPlus,
+  'project-settings': FolderPlus,
 };
 
 export function AtMentionPanel({
@@ -162,14 +128,11 @@ export function AtMentionPanel({
 }: AtMentionPanelProps) {
   const { t } = useTranslation();
   const libraryReadOnlyLabel = t('extraDirs.libraryReadOnlyLabel');
-  // 搜索框的占位文字兼可访问名(五个语言都有,复用同一个 key 不新增词条)。
   const hint = t('newChat.atMention.typeToSearchFiles');
-  // 本形态自带搜索框:静态提示行与「继续输入」提示都让位给搜索框。
   const hasSearchBox = Boolean(onSearchChange);
   const rootRef = useRef<HTMLDivElement>(null);
   const focusedRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // Glide highlight on the focused index; arrow keys are pressed in the editor.
   const highlightPanelRef = useMenuPanel(panelRef, {
     lockWidth: false,
     options: {
@@ -179,19 +142,16 @@ export function AtMentionPanel({
     },
   });
   const tooltipRef = useRef<HTMLDivElement>(null);
-  // 搜索框是本面板的输入面:面板浮在编辑器上方、盖住了编辑器,所以打开就把焦点给它,
-  // 用户不用先点一下才能打字。
   const searchRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (!onSearchChange) return;
     searchRef.current?.focus();
   }, [onSearchChange]);
-  // 从「添加目录」二级页切回时，请「+」弹层按本面板重量尺寸(内容变高会被弹层高度钳住)。
-  // 首次打开时弹层尚未完成开场形变，会忽略这次请求。
+  const referencedDirCount = (referenceDirs?.dirs.length ?? 0) + (writableDirs?.dirs.length ?? 0);
   useLayoutEffect(() => {
     if (!embedded) return;
     rootRef.current?.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
-  }, [embedded]);
+  }, [embedded, searchValue, entries.length, referencedDirCount, state.kind]);
   const [panelScroll, setPanelScroll] = useState(0);
   const [tooltipMeasure, setTooltipMeasure] = useState<TooltipMeasure>({
     key: null,
@@ -200,23 +160,18 @@ export function AtMentionPanel({
   const [tooltipPos, setTooltipPos] = useState<{ top: number; maxHeight: number } | null>(null);
 
   const isEmptyRootQuery = !query.trim();
-  // Empty-query buckets (assembly order in composerSuggestion.ts guarantees
-  // add → plugins → add-extra-dir, so bucketing preserves entry indices).
   const indexed = entries.map((entry, index) => ({ entry, index }));
   const addEntries = isEmptyRootQuery
-    ? indexed.filter(({ entry }) => !isPluginEntry(entry) && !isAddDirEntry(entry))
+    ? indexed.filter(({ entry }) => !isPluginEntry(entry) && !isDirectoryActionEntry(entry))
     : [];
   const pluginEntries = isEmptyRootQuery ? indexed.filter(({ entry }) => isPluginEntry(entry)) : [];
-  const addDirEntry = isEmptyRootQuery
-    ? indexed.find(({ entry }) => entry.kind === 'action' && entry.action.id === 'add-extra-dir')
-    : undefined;
-  // Merge presentation only: removal keeps each persisted grant's original path.
+  const directoryActions = isEmptyRootQuery ? indexed.filter(({ entry }) => isDirectoryActionEntry(entry)) : [];
   const directoryRows = [referenceDirs, writableDirs].flatMap((section) =>
     section ? section.dirs.map((path) => ({ path, onRemove: section.onRemove })) : [],
   );
   const addSectionVisible = isEmptyRootQuery && addEntries.length > 0;
   const pluginSectionVisible = isEmptyRootQuery && pluginEntries.length > 0;
-  const directoriesVisible = isEmptyRootQuery && (directoryRows.length > 0 || !!addDirEntry);
+  const directoriesVisible = isEmptyRootQuery && (directoryRows.length > 0 || directoryActions.length > 0);
 
   useEffect(() => {
     if (entries.length === 0) return;
@@ -235,8 +190,6 @@ export function AtMentionPanel({
       if (!rootRef.current) return;
       const target = e.target as Node;
       if (rootRef.current.contains(target)) return;
-      // The `+` trigger toggles the panel itself — let its own click handler
-      // decide, otherwise mousedown-close + click-toggle would reopen it.
       if (
         target instanceof Element &&
         target.closest('[data-composer-suggestion-trigger]')
@@ -273,9 +226,6 @@ export function AtMentionPanel({
     const bottomBoundary = Math.min(panelRect.bottom, window.innerHeight - VIEWPORT_PAD);
     const maxTooltipHeight = Math.max(1, Math.min(maxHeight, bottomBoundary - VIEWPORT_PAD));
     const measuredHeight = Math.min(tooltipHeight, maxTooltipHeight);
-    // Anchor the flyout to the focused row's actual on-screen position — the
-    // section layout varies (Add / Plugins / Reference dirs headers), so
-    // arithmetic row offsets are no longer reliable.
     const rawTop = focusedEl.getBoundingClientRect().top - rootRect.top;
     const minTop = VIEWPORT_PAD - rootRect.top;
     const bottomBoundaryInRoot = bottomBoundary - rootRect.top;
@@ -308,7 +258,7 @@ export function AtMentionPanel({
   const renderSectionHeader = (label: string) => (
     <div
       className={cn(
-        'flex h-[24px] items-center px-[10px]',
+        'flex h-[24px] items-center px-2.5',
         'text-12 font-medium text-[var(--cmd-palette-item-meta)]',
       )}
     >
@@ -318,10 +268,8 @@ export function AtMentionPanel({
 
   const renderActionRow = (action: ComposerSuggestionAction, idx: number) => {
     const focused = idx === focusedIndex;
-    const Icon = ACTION_ICONS[action.id];
+    const Icon = ACTION_ICONS[action.id] ?? Plug;
     const isCheckbox = action.checked !== undefined;
-    // Collaboration keeps its Thinking-Orange enabled state from the legacy
-    // `+` menu (id-driven presentation; the data model stays lean).
     const emphasized = action.id === 'collaboration' && action.checked === true;
     const row = (
       <button
@@ -345,12 +293,10 @@ export function AtMentionPanel({
         onMouseEnter={() => {
           if (!action.disabled) onFocusedIndexChange(idx);
         }}
-        // Shared menu row: the panel's glide highlight follows the focused index, a checked
-        // action is the check and 500; collaboration's orange tints the text only.
         {...menuRowAttrs({ checked: action.checked === true, current: focused, disabled: action.disabled })}
         className={cn(
           COMPOSER_MENU_ROW,
-          'flex w-full items-center gap-2 px-3 py-2 text-left',
+          'flex w-full shrink-0 items-center gap-2 px-3 py-2 text-left',
           emphasized && 'text-[var(--warning-accent)]',
           action.disabled && 'cursor-not-allowed opacity-50',
         )}
@@ -397,8 +343,6 @@ export function AtMentionPanel({
     } else if (item.type === 'bot') {
       meta = t('newChat.atMention.bot');
     } else if (item.type === 'plugin-command') {
-      // Plugin rows follow the compact icon + name presentation used by the
-      // installed-plugin menu; the command remains an internal selection key.
       meta = '';
     } else if (item.type === 'plugin-resource') {
       meta = item.sourceLabel || t('newChat.atMention.pluginResource');
@@ -449,8 +393,8 @@ export function AtMentionPanel({
         {...menuRowAttrs({ current: focused, disabled })}
         className={cn(
           COMPOSER_MENU_ROW,
-          'flex w-full items-center gap-2',
-          'h-[44px] px-[10px] text-left',
+          'flex w-full shrink-0 items-center gap-2',
+          'h-[44px] px-2.5 text-left',
           disabled && 'cursor-not-allowed opacity-45',
         )}
       >
@@ -497,12 +441,7 @@ export function AtMentionPanel({
       ? renderActionRow(entry.action, index)
       : renderResourceRow(entry, index);
 
-  /**
-   * 面板内搜索框的按键：↑↓ 移动焦点行,Enter 选中,空框退格收面板。
-   * 搜索框拿到焦点后编辑器收不到按键,键盘导航必须在这里自己实现一份。
-   */
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    // 输入法组字期间的 Enter 属于候选词确认,不能当成选中条目。
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -518,8 +457,6 @@ export function AtMentionPanel({
       onSelect(entry);
       return;
     }
-    // 空框退格 = 往回退一步(收面板)。编辑器里同一条规则在 captureKey 里,
-    // 但搜索框拿到焦点后编辑器收不到按键,这里补一份。
     if (event.key === 'Backspace' && !searchValue) {
       event.preventDefault();
       onClose();
@@ -534,19 +471,16 @@ export function AtMentionPanel({
   return (
     <div
       ref={rootRef}
-      // 面板根标记:宿主(ChatInput)用它判定「关闭时焦点是否仍在本面板内」,
-      // 决定要不要把焦点交还编辑器(搜索框退格/Esc 收起 vs 用户 Tab 走)。
       data-composer-suggestion-panel=""
       onMouseDown={(event) => {
-        // 点面板空白/分组标题时别把焦点挪到面板容器:容器可聚焦(tabIndex=-1)且没有键盘
-        // 处理,焦点落它身上会让 ↑↓/Enter 无人接收(打字黑洞)。行与输入框不受影响。
         const target = event.target as Element | null;
         if (target?.closest(`input, textarea, [${MENU_ROW_ATTR}]`)) return;
         event.preventDefault();
       }}
+      {...(embedded ? { 'data-morph-scroll': 'inner' } : {})}
       className={cn(
         'pointer-events-auto',
-        embedded ? 'relative' : 'absolute left-0 bottom-full mb-2 z-50',
+        embedded ? 'relative flex min-h-0 max-h-full flex-1 flex-col' : 'absolute left-0 bottom-full mb-2 z-float',
       )}
     >
       <div
@@ -555,54 +489,34 @@ export function AtMentionPanel({
         {...menuPanelAttrs}
         className={cn(
           'relative',
-          // embedded: fill the Morph shell. A nested w-[480px] is 2px wider
-          // than the border-box panel and paints a horizontal scrollbar thumb
-          // for ~2s via the global .is-scrolling auto-hide.
-          embedded ? 'w-full min-w-0' : 'w-[480px]',
+          embedded ? 'flex min-h-0 w-full min-w-0 flex-1 flex-col' : 'w-[480px]',
           'overflow-x-hidden overflow-y-auto',
-          'p-[6px]',
+          'p-1.5',
           !embedded && [
-            'rounded-[12px] border',
+            'rounded-xl border',
             'bg-[var(--cmd-palette-bg)]',
             'border-[var(--cmd-palette-border)]',
           ],
         )}
-        // Registered floating-layer shadow, as on the shared menus (DESIGN §4 / §6).
-        style={{ boxShadow: embedded ? undefined : 'var(--shadow-menu)', maxHeight }}
+        style={{ boxShadow: embedded ? undefined : 'var(--shadow-menu)', maxHeight: embedded ? undefined : maxHeight }}
       >
         <MenuHighlightLayer />
         {hasSearchBox ? (
-          <div className="px-[4px] pb-[6px]">
-            <div className="relative">
-              <Search
-                size={12}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--cmd-palette-item-meta)]"
-              />
-              <input
-                ref={searchRef}
-                data-composer-suggestion-search=""
-                type="text"
-                value={searchValue}
-                onChange={(event) => onSearchChange?.(event.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder={hint}
-                aria-label={hint}
-                className={cn(
-                  'h-8 w-full rounded-full border border-[var(--cmd-palette-border)] bg-transparent',
-                  'pl-7 pr-2 text-13 text-[var(--cmd-palette-item-text)] outline-none',
-                  'placeholder:text-[var(--text-placeholder)]',
-                  // 聚焦描边走中性弱化 token（同 composer 输入框口径）。--focus-ring
-                  // 是强蓝且只用于键盘可达性环,拿来当输入框聚焦边框会突兀成蓝框
-                  // (DESIGN §2:Focus Blue「正常交互流里不出现」);文本输入框的
-                  // :focus-visible 恒成立,所以这里不能靠 focus-visible 区分鼠标/键盘。
-                  'focus:border-[var(--chat-input-border-focus)]',
-                )}
-              />
-            </div>
+          <div className="px-1 pb-1.5">
+            <SearchInput
+              surface="panel"
+              inputRef={searchRef}
+              data-composer-suggestion-search=""
+              value={searchValue}
+              onChange={(value) => onSearchChange?.(value)}
+              onKeyDown={handleSearchKeyDown}
+              placeholder={hint}
+              aria-label={hint}
+            />
           </div>
         ) : null}
         {showLoadingSkeleton && (
-          <div className="space-y-[4px] p-[4px]">
+          <div className="space-y-1 p-1">
             {[0, 1, 2].map((i) => (
               <div
                 key={i}
@@ -612,11 +526,11 @@ export function AtMentionPanel({
           </div>
         )}
         {showErrorState && (
-          <div className="flex flex-col items-center justify-center py-[16px] gap-[10px]">
+          <div className="flex flex-col items-center justify-center py-4 gap-2.5">
             <div className="text-13 text-[var(--error-fg)]">
               {t('newChat.atMention.scanFailed')}
             </div>
-            <div className="text-12 text-[var(--cmd-palette-item-meta)] px-[12px] text-center">
+            <div className="text-12 text-[var(--cmd-palette-item-meta)] px-3 text-center">
               {state.kind === 'error' ? state.message : ''}
             </div>
             <Button
@@ -635,7 +549,6 @@ export function AtMentionPanel({
             </Button>
           </div>
         )}
-        {/* 搜索形态下:空查询不占位(搜索框已经说明了怎么办),有查询但没命中才提示。 */}
         {showEmptyState && (!hasSearchBox || !isEmptyRootQuery) && (
           <div
             className={cn(
@@ -671,7 +584,7 @@ export function AtMentionPanel({
                           <div
                             key={p}
                             {...menuRowAttrs()}
-                            className={cn(COMPOSER_MENU_ROW, 'group flex h-[44px] items-center gap-2 px-[10px]')}
+                            className={cn(COMPOSER_MENU_ROW, 'group flex h-[44px] shrink-0 items-center gap-2 px-2.5')}
                           >
                             <FolderPlus
                               size={16}
@@ -707,7 +620,7 @@ export function AtMentionPanel({
                         ))}
                       </div>
                     )}
-                    {addDirEntry && renderEntryRow(addDirEntry)}
+                    {directoryActions.map(renderEntryRow)}
                   </>
                 )}
               </>
@@ -717,7 +630,7 @@ export function AtMentionPanel({
             {isEmptyRootQuery && !hasSearchBox && (
               <div
                 className={cn(
-                  'mt-2 border-t border-[var(--cmd-palette-border)] select-none px-[10px] py-[8px] text-12',
+                  'mt-2 border-t border-[var(--cmd-palette-border)] select-none px-2.5 py-2 text-12',
                   'text-[var(--cmd-palette-item-meta)]',
                 )}
               >
@@ -727,7 +640,7 @@ export function AtMentionPanel({
             {!isEmptyRootQuery && !hasSearchBox && state.kind === 'ready' && state.truncated && (
               <div
                 className={cn(
-                  'select-none px-[10px] py-[8px] text-12',
+                  'select-none px-2.5 py-2 text-12',
                   'text-[var(--cmd-palette-item-meta)]',
                 )}
               >
@@ -746,7 +659,7 @@ export function AtMentionPanel({
                 {...menuRowAttrs()}
                 className={cn(
                   COMPOSER_MENU_ROW,
-                  'flex w-full items-center gap-2 px-[10px] py-[8px] text-left',
+                  'flex w-full items-center gap-2 px-2.5 py-2 text-left',
                   'text-12 text-[var(--error-fg)]',
                 )}
               >
@@ -757,16 +670,14 @@ export function AtMentionPanel({
         )}
       </div>
 
-      {/* Agent tooltip — same pattern as SlashCommandPalette tooltip.
-           Only shown for resource entries that have a description. */}
       {showTooltip && tooltipPos && focusedItem && (
         <div
           ref={tooltipRef}
           className={cn(
-            'w-[280px] overflow-y-auto rounded-[12px] border p-[14px]',
+            'w-[280px] overflow-y-auto rounded-xl border p-3.5',
             'bg-[var(--cmd-palette-bg)]',
             'border-[var(--cmd-palette-border)]',
-            'absolute left-[488px]',  // 480 panel + 8 gap
+            'absolute left-[488px]',
           )}
           style={{
             boxShadow: 'var(--cmd-palette-shadow)',
@@ -777,7 +688,7 @@ export function AtMentionPanel({
           <div className="text-14 font-medium text-[var(--cmd-palette-item-text)]">
             {focusedItem.name}
           </div>
-          <div className="mt-[8px] text-13 leading-[1.5] text-[var(--cmd-palette-tooltip-body)]">
+          <div className="mt-2 text-13 leading-[1.5] text-[var(--cmd-palette-tooltip-body)]">
             {focusedItem.description}
           </div>
         </div>

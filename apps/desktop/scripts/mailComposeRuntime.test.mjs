@@ -11,8 +11,6 @@ const source = fs.readFileSync(new URL("../src/main/cindy-brain/runtime/mailComp
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const { DOMParser } = new JSDOM('').window;
 
-// Behavioral adapter contract, not real-provider integration. Exercise three
-// different identity/receipt shapes through the same production flow.
 function fixture({
   providerName = "QQ 邮箱",
   draftStorage = "server",
@@ -20,7 +18,11 @@ function fixture({
   write,
   read,
   remove,
+  selectAccount,
+  appContext,
   supportsDelete = true,
+  replyParent,
+  readReplyQuote,
   autoSend = true,
   acceptCard = true,
   richText = false,
@@ -47,6 +49,7 @@ function fixture({
         ? { folder: "草稿箱", uid: 42, uidValidity: "700" }
         : { id: "native-draft" },
     headers: {
+      ...(replyParent ? { "in-reply-to": replyParent } : {}),
       from: "self@example.test",
       to: "David <david@example.test>",
       cc: "",
@@ -88,11 +91,13 @@ function fixture({
       },
     },
     async fetch(url, options = {}) {
-      if (url === "/app-context")
+      if (url === "/app-context") {
+        if (appContext) await appContext();
         return {
           ok: true,
           json: async () => ({ context: { locale: "zh-CN" } }),
         };
+      }
       assert.equal(url, "/kv");
       if (options.method === "PUT") kv = JSON.parse(options.body);
       return { ok: true, json: async () => copy(kv) };
@@ -104,7 +109,6 @@ function fixture({
           const stored = cards.findLast(c => c.draft && c.callId === card.callId);
           if (!stored || !allowCardRead) return { ok: false };
           const draft = copy(stored.draft);
-          // Host persists status-only patches as part of the same card.
           for (const update of cards.slice(cards.indexOf(stored) + 1)) {
             if (update.callId === card.callId && update.statusOnly) Object.assign(draft, copy(update.statusOnly));
           }
@@ -124,6 +128,7 @@ function fixture({
   runInContext(source, context);
   const adapter = {
     providerName,
+    ...(readReplyQuote ? { readReplyQuote } : {}),
     draftStorage,
     richText,
     ...(supportsDelete ? { async deleteDraft(request) {
@@ -132,6 +137,10 @@ function fixture({
       return remove ? remove(request) : { ok: true, data: { deleted: true, draftId: current.draftId } };
     } } : {}),
     async selectAccount(id) {
+      if (selectAccount) {
+        const result = await selectAccount(id);
+        if (result) return result;
+      }
       return id === account.accountId
         ? account
         : { ok: false, message: "账号不存在" };
@@ -236,8 +245,8 @@ function fixture({
         else current.editor[name] = value;
       }
     },
-    present: () =>
-      flow.present({ callId: "card-call" }, account, copy(current)),
+    present: extra =>
+      flow.present({ callId: "card-call" }, account, { ...copy(current), ...extra }),
     tool: (operation, extra = {}) =>
       flow.beforeTool({
         operation,
@@ -274,8 +283,6 @@ function fixture({
   };
 }
 
-// Reading before an AI edit must not publish the old mail at the new tool call.
-// The saved revision is presented only after the provider update completes.
 for (const providerName of ['Gmail', 'QQ 邮箱']) test(providerName + ': unchanged reads keep the existing card until an update is ready', async () => {
   const f = fixture({ providerName, richText: true });
   await f.present();
@@ -300,7 +307,6 @@ test('a draft read in another task still presents its own card', async () => {
   assert.equal(f.cards.at(-1).callId, 'agent-call');
 });
 
-// The plain quote editor and HTML MIME alternative must describe the same reply.
 for (const quote of ['Updated <quote>\nSecond line', '']) test('editing the plain quote updates or clears its HTML alternative: ' + JSON.stringify(quote), async () => {
   const f = fixture({ richText: true });
   f.externalEdit({ quote: 'Original quote', quoteHtml: '<blockquote><b>Original quote</b></blockquote>' });
@@ -313,6 +319,98 @@ for (const quote of ['Updated <quote>\nSecond line', '']) test('editing the plai
   assert.equal(sent.quote, quote);
   assert.equal(sent.quoteHtml, quote ? '<div>Updated &lt;quote&gt;<br>Second line</div>' : '');
 });
+test('an omitted quote is visible and can be restored without sending; an intentional removal stays removed', async () => {
+  const original = { quote: '\n\nSender wrote:\n> Original', quoteHtml: '<blockquote>Original</blockquote>' };
+  const lookups = [];
+  const f = fixture({ richText: true, replyParent: '<parent@example.test>',
+    readReplyQuote: async request => { lookups.push(request); return original; } });
+  await f.present();
+  const card = () => f.cards.findLast(c => c.draft).draft;
+  assert.match(card().fields.find(field => field.name === 'quote').label, /未附原文/);
+  assert.ok(card().addQuoteLabel);
+  assert.equal(lookups.length, 0);
+  await f.card('quote', { ...f.values(), body: 'Edited here', bodyHtml: '<p>Edited here</p>' });
+  await f.tool('get');
+  assert.equal(lookups.length, 1);
+  assert.equal(f.current().editor.quoteHtml, original.quoteHtml);
+  assert.equal(f.current().editor.body, 'Edited here');
+  assert.match(card().fields.find(field => field.name === 'quote').label, /已附原文/);
+  assert.equal(f.writes.some(w => w.send), false);
+  await f.card('change', { ...f.values(), quote: '', quoteHtml: '' });
+  assert.ok((await f.tool('send')).ok);
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+  assert.equal(f.writes.at(-1).fields.quoteHtml, '');
+  assert.equal(lookups.length, 1);
+});
+
+test('an empty or unavailable optional original leaves pending card edits and a later explicit send usable', async () => {
+  for (const lookup of [async () => null, async () => { throw new Error('offline'); }]) {
+    const f = fixture({ richText: true, replyParent: '<parent@example.test>', readReplyQuote: lookup });
+    await f.present();
+    await f.card('quote', { ...f.values(), body: 'Keep my edit', bodyHtml: '<p>Keep my edit</p>' });
+    assert.match(f.cards.at(-1).statusOnly.status, /原邮件/);
+    await f.flush();
+    assert.equal(f.current().editor.body, 'Keep my edit');
+    assert.deepEqual(f.writes.map(w => w.send), [false]);
+    assert.ok((await f.tool('send')).ok);
+    assert.deepEqual(f.writes.map(w => w.send), [false, true]);
+    assert.equal(f.writes.at(-1).fields.quote, '');
+  }
+});
+
+test('a newly requested missing quote is saved and verified before the shared send countdown', async () => {
+  const original = { quote: '\n\nSender wrote:\n> Source', quoteHtml: '<blockquote>Source</blockquote>' };
+  const f = fixture({ richText: true, replyParent: '<parent@example.test>', readReplyQuote: async () => original });
+  await f.present({ replyQuoteExpected: true });
+  assert.ok((await f.tool('send')).ok);
+  assert.deepEqual(f.writes.map(w => w.send), [false, true]);
+  assert.equal(f.writes.at(-1).fields.quote, original.quote);
+  assert.ok(f.cards.some(c => c.statusOnly?.pendingSend));
+});
+
+for (const losesAgain of [false, true]) test('a confirmed save that drops the quote is repaired only once: ' + losesAgain, async () => {
+  const f = fixture({ richText: true, write: (request, number) => {
+    if (request.send || (number > 1 && !losesAgain)) return;
+    f.externalEdit({ body: request.fields.body, bodyHtml: request.fields.bodyHtml, quote: '', quoteHtml: '' });
+    return { ok: true, data: { readBack: f.current() } };
+  } });
+  f.externalEdit({ quote: '\nPrior text', quoteHtml: '<b>Prior text</b>' });
+  await f.present();
+  await f.card('change', { ...f.values(), body: 'Edited', bodyHtml: '<div>Edited</div>' });
+  const result = await f.tool('send');
+  assert.equal(result.ok, !losesAgain);
+  assert.equal(f.writes.filter(w => !w.send).length, 2);
+  assert.equal(f.writes.filter(w => w.send).length, losesAgain ? 0 : 1);
+  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), !losesAgain);
+});
+
+test('a provider that keeps reintroducing intentionally removed history cannot send it', async () => {
+  const f = fixture({ richText: true, write: request => {
+    if (!request.send) return { ok: true, data: { readBack: f.current() } };
+  } });
+  f.externalEdit({ quote: 'Prior text', quoteHtml: '<blockquote>Prior text</blockquote>' });
+  await f.present();
+  await f.card('change', { ...f.values(), quote: '', quoteHtml: '' });
+  assert.equal((await f.tool('send')).ok, false);
+  assert.deepEqual(f.writes.map(w => w.send), [false, false]);
+  assert.ok(!f.cards.some(c => c.statusOnly?.pendingSend));
+});
+
+test('an adapter can return a custom quote inside the verified body without duplicating it on send', async () => {
+  const f = fixture({ richText: true, write: request => {
+    if (request.send) return;
+    f.externalEdit({ body: request.fields.body + request.fields.quote, bodyHtml: request.fields.bodyHtml + request.fields.quoteHtml, quote: '', quoteHtml: '' });
+    return { ok: true, data: { readBack: f.current() } };
+  } });
+  f.externalEdit({ quote: 'Custom history', quoteHtml: '<div>Custom history</div>' });
+  await f.present();
+  await f.card('change', { ...f.values(), subject: 'Edited' });
+  assert.ok((await f.tool('send')).ok);
+  assert.deepEqual(f.writes.map(w => w.send), [false, true]);
+  assert.equal(f.writes.at(-1).fields.quote, 'Custom history');
+  assert.equal(f.current().editor.body.split('Custom history').length, 2);
+});
+
 test('editing other fields preserves authored HTML quotes byte for byte', async () => {
   const f = fixture({ richText: true });
   const quoteHtml = '<blockquote style="color:red"><b>Original quote</b></blockquote>';
@@ -323,9 +421,6 @@ test('editing other fields preserves authored HTML quotes byte for byte', async 
   assert.equal(f.writes.find(x => x.send).fields.quoteHtml, quoteHtml);
 });
 
-// Regression: the real sent reply nested a full HTML document inside its quote.
-// Existing adapter tests covered edits, not outgoing HTML structure or CID integrity.
-// Unit tier: production present/send entries, fake providers, no network or real sends.
 for (const providerName of ['Gmail', 'QQ 邮箱']) test(providerName + ': shared formatting repairs quoted documents before preview/save/send', async () => {
   const f = fixture({ providerName, richText: true });
   f.externalEdit({
@@ -355,7 +450,6 @@ test('shared send blocks broken inline images and permits an explicit correction
   assert.equal(blocked.ok, false);
   assert.equal(blocked.execution, 'not_executed');
   assert.equal(f.writes.length, 0);
-  // The assistant can correct the draft instead of being stuck behind validation.
   assert.equal(await f.tool('update'), null);
   await f.card('change', { ...f.values(), bodyHtml: '<p>Hello</p>' });
   assert.ok((await f.tool('send')).ok);
@@ -373,8 +467,6 @@ test('shared formatting derives missing plain text and replaces a preview URL wi
   assert.doesNotMatch(sent.bodyHtml, /cindy-media:/);
 });
 
-// #6404: src/background/inline-style tests missed stylesheet and srcset paths.
-// Production tool/card send entries must inspect body and quote using one policy.
 for (const name of ['bodyHtml', 'quoteHtml']) for (const syntax of ['css', 'srcset'])
   for (const url of ['cid:missing@test', 'file:///private/image.png'])
     test(`shared send validates ${name} ${syntax} image ${url}`, async () => {
@@ -502,8 +594,6 @@ test("card send alone continues with the provider receipt; model send does not s
       assert.equal(f.continuations[0].userActionToken, "host-click-token");
       assert.equal(f.continuations[0].event.provider, "Outlook");
       assert.equal(f.continuations[0].event.receipt.delivery_confirmed, false);
-      // Regression: the internal send receipt appeared as a user bubble. Use
-      // the shared desktop/mobile visibility rule while retaining Agent input.
       const request = f.continuations[0];
       const prompt = request.promptTemplate.replace(/\{\{user_message\}\}|\{\{event_json\}\}/g,
         key => key === "{{user_message}}" ? request.userMessage : JSON.stringify(request.event));
@@ -718,8 +808,6 @@ test('restart with an external change preserves local typing and never overwrite
   assert.match(f.cards.at(-1).draft.status, /正文/);
 });
 
-// Regression: restore/save treated every changed provider fingerprint as a
-// conflict. Exercise actual card/model entry points, including restart (unit).
 test('revision-only changes and one-sided edits reconnect without conflicts', async () => {
   for (const change of [{}, { subject: 'Remote subject' }]) {
     const f = fixture(); await f.present(); const original = f.values();
@@ -758,7 +846,7 @@ test('mailbox changes during countdown get a fresh preview and full undo period'
   const pending = f.tool('send'); await f.waitCountdown();
   f.externalEdit({ subject: 'Updated while waiting' });
   await f.advance(10000); await f.waitCountdown();
-  assert.equal(f.writes.length, 1); // Rejected precondition; no mail sent.
+  assert.equal(f.writes.length, 1);
   assert.equal(f.cards.findLast(c => c.draft).draft.fields.find(f => f.name === 'subject').value, 'Updated while waiting');
   await f.card('cancel');
   assert.equal((await pending).cancelled, true);
@@ -800,8 +888,6 @@ test('HTML style and typing changes merge while preview-only attachment changes 
   assert.equal(f.cards.at(-1).draft.state, 'draft');
 });
 
-// The whole-body editor emits a document; outgoing mail uses a fragment.
-// Saving between keystrokes must not look like a concurrent body replacement.
 test('typing across autosaves merges document HTML against its outgoing fragment', async () => {
   const f = fixture({ richText: true }); await f.present();
   const values = f.values();
@@ -843,7 +929,7 @@ test('normalizing HTML still refuses overlapping mailbox edits and preserves the
   assert.equal(f.current().editor.body, 'Remote');
   assert.equal(f.cards.at(-1).draft.state, 'error');
   assert.equal(f.cards.at(-1).draft.fields.find(f => f.name === 'body').value, 'Local');
-  assert.equal(f.writes.length, 1); // Rejected precondition, no overwrite/retry.
+  assert.equal(f.writes.length, 1);
 });
 
 
@@ -862,7 +948,6 @@ test('unknown writes allow inspecting the mailbox without unlocking or repeating
   assert.equal(f.writes.length, 1);
 });
 
-// Regression: both entry points must expose a real undo interval, not send first.
 test("send waits ten seconds; cancel retains draft; send-now and concurrent requests send once", async () => {
   for (const entry of ["card", "model"]) {
     const f = fixture({ autoSend: false });
@@ -993,8 +1078,6 @@ test('delete waits for an in-flight save and uses its replacement IMAP UID', asy
   assert.equal(f.cards.at(-1).statusOnly.state, 'deleted');
 });
 
-// Regression: an old card silently refused deletion on any provider revision
-// change. Discard targets the logical draft, including newer content (unit tier).
 test('old cards delete the latest draft after restart, without saving or sending edits', async () => {
   for (const fields of [{}, { bodyHtml: '<p>Updated</p>', attachments: [{ key: 'image', filename: 'card.png', bytes: 42 }] }]) {
     const f = fixture({ richText: true });
@@ -1052,4 +1135,252 @@ test('readonly or mismatched drafts are not deleted; unknown deletion is never r
   await legacy.present();
   assert.equal(legacy.cards.at(-1).draft.deleteLabel, undefined);
   assert.equal(await legacy.tool('delete'), null);
+});
+
+test('clicking Send during rich-text sync shows cancellable preparing state immediately, avoids duplicate writes, and enters countdown cleanly', async () => {
+  let release, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  const f = fixture({
+    richText: true,
+    autoSend: false,
+    write: async (request, number) => {
+      if (!request.send && number === 1) { started(); await wait; }
+    },
+  });
+  await f.present();
+  const edited = {
+    ...f.values(),
+    body: 'Updated body',
+    bodyHtml: '<html><head></head><body><p style="color:red">Updated body</p></body></html>',
+  };
+  await f.card('change', edited);
+  const saving = f.advance(2000);
+  await ready;
+  assert.equal(f.cards.at(-1).draft.state, 'syncing');
+
+  const firstSend = f.card('send', edited);
+  for (let i = 0; i < 50 && f.cards.at(-1).statusOnly?.state !== 'sending'; i++) await Promise.resolve();
+  const preparing = f.cards.at(-1).statusOnly;
+  assert.equal(preparing?.state, 'sending');
+  assert.equal(preparing?.cancelLabel, '撤销');
+  assert.match(preparing?.status || '', /正在同步草稿/);
+
+  const secondSend = f.card('send', edited);
+  const beforeRelease = f.cards.length;
+  release();
+  await saving;
+  await f.waitCountdown();
+
+  assert.equal(f.writes.filter(w => !w.send).length, 1);
+  assert.equal(f.writes.filter(w => w.send).length, 0);
+  const transitions = f.cards.slice(beforeRelease);
+  assert.equal(transitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
+  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+
+  await f.advance(10000);
+  await Promise.all([firstSend, secondSend]);
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+  assert.equal(f.continuations.length, 1);
+});
+
+test('cancelling a preparing send during an in-flight sync cancels sending while letting the draft save finish', async () => {
+  let release, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  const f = fixture({
+    autoSend: false,
+    write: async (request, number) => {
+      if (!request.send && number === 1) { started(); await wait; }
+    },
+  });
+  await f.present();
+  await f.card('change', { ...f.values(), body: 'Keep saving' });
+  const saving = f.advance(2000);
+  await ready;
+
+  const sending = f.card('send', { ...f.values(), body: 'Keep saving' });
+  for (let i = 0; i < 50 && f.cards.at(-1).statusOnly?.state !== 'sending'; i++) await Promise.resolve();
+  assert.equal(f.cards.at(-1).statusOnly?.cancelLabel, '撤销');
+
+  await f.card('cancel', undefined, { formValues: undefined });
+  assert.equal(f.cards.at(-1).draft.state, 'syncing');
+
+  release();
+  await saving;
+  await sending;
+  assert.equal(f.cards.at(-1).draft.state, 'draft');
+  assert.equal(f.current().editor.body, 'Keep saving');
+  assert.equal(f.writes.filter(w => w.send).length, 0);
+  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), false);
+});
+
+test('a slower change event never clobbers an immediate Send, and Send retries transient not_executed save errors', async () => {
+  let failSave = true;
+  const f = fixture({
+    autoSend: false,
+    write: async (request) => {
+      if (!request.send && failSave) {
+        return { ok: false, execution: 'not_executed', message: 'Temporary network error' };
+      }
+    },
+  });
+  await f.present();
+  const edited = { ...f.values(), body: 'Quick edit' };
+  const change = f.card('change', edited);
+  const send = f.card('send', edited);
+  await Promise.all([change, send]);
+  assert.equal(f.cards.at(-1).draft.state, 'error');
+  assert.equal(f.writes.length, 1);
+
+  failSave = false;
+  const retry = f.card('send', edited);
+  await f.waitCountdown();
+  assert.equal(f.writes.filter(w => !w.send).length, 2);
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  await f.advance(10000);
+  await retry;
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+});
+
+test('prepare() restores a retryable error state when runMailDraft fails early after showing preparingSend', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+  });
+  await f.present();
+  const edited = { ...f.values(), body: 'Unsaved before account drop' };
+  await f.card('change', edited);
+
+  rejectAccount = true;
+  await f.card('send', edited);
+  assert.ok(f.cards.some(c => c.statusOnly?.state === 'sending' && c.statusOnly?.cancelLabel === '撤销'));
+  const afterFailure = f.cards.at(-1).statusOnly;
+  assert.equal(afterFailure?.state, 'error');
+  assert.equal(afterFailure?.status, 'Gmail 账号未授权');
+  assert.equal(afterFailure?.cancelLabel, undefined);
+  assert.equal(afterFailure?.pendingSend, undefined);
+  assert.equal(f.writes.length, 0);
+
+  rejectAccount = false;
+  const retry = f.card('send', edited);
+  await f.waitCountdown();
+  assert.equal(f.writes.filter(w => !w.send).length, 1);
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  await f.advance(10000);
+  await retry;
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+
+  let holdSaveCopy = false;
+  let releaseSaveCopy;
+  let failQueuedSelect = false;
+  let saveCalls = 0;
+  const f2 = fixture({
+    autoSend: false,
+    selectAccount: async () => (failQueuedSelect ? { ok: false, message: 'Gmail 账号过期' } : undefined),
+    appContext: async () => {
+      if (!holdSaveCopy) return;
+      holdSaveCopy = false;
+      await new Promise((resolve) => { releaseSaveCopy = resolve; });
+    },
+    write: async (request) => {
+      if (!request.send) saveCalls++;
+    },
+  });
+  await f2.present();
+  const edited2 = { ...f2.values(), body: 'Syncing before queued selectAccount drops' };
+  await f2.card('change', edited2);
+  holdSaveCopy = true;
+  const autosave = f2.advance(2000);
+  while (!releaseSaveCopy) await new Promise((r) => setImmediate(r));
+
+  const queuedSend = f2.card('send', edited2);
+  for (let i = 0; i < 50 && f2.cards.at(-1).statusOnly?.state !== 'sending'; i++) await Promise.resolve();
+  assert.equal(f2.cards.at(-1).statusOnly?.cancelLabel, '撤销');
+
+  failQueuedSelect = true;
+  releaseSaveCopy();
+  await autosave;
+  await queuedSend;
+  assert.equal(saveCalls, 1);
+  const unlocked = f2.cards.at(-1).statusOnly;
+  assert.equal(unlocked?.state, 'error');
+  assert.equal(unlocked?.status, 'Gmail 账号过期');
+  assert.equal(unlocked?.cancelLabel, undefined);
+  assert.equal(unlocked?.pendingSend, undefined);
+});
+
+test('delayed mailCopy inside showMailDraft never overwrites a live send countdown or cancelled draft', async () => {
+  const heldContexts = [];
+  let holdAfter = -1;
+  let armHoldAfterOnSelect = -1;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => {
+      if (armHoldAfterOnSelect >= 0) {
+        holdAfter = armHoldAfterOnSelect;
+        armHoldAfterOnSelect = -1;
+      }
+      return undefined;
+    },
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => heldContexts.push(resolve));
+    },
+  });
+  await f.present();
+
+  const edited = { ...f.values(), body: 'Delayed change publish' };
+  armHoldAfterOnSelect = 0;
+  const changePromise = f.card('change', edited);
+  while (heldContexts.length === 0) await new Promise((r) => setImmediate(r));
+
+  const sendPromise = f.card('send', edited);
+  await f.waitCountdown();
+  const countdownUpdate = f.cards.at(-1);
+  assert.equal(countdownUpdate.statusOnly?.state, 'sending');
+  assert.ok(countdownUpdate.statusOnly?.pendingSend);
+
+  heldContexts.shift()();
+  await changePromise;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+
+  await f.card('cancel');
+  await sendPromise;
+  assert.equal(f.cards.at(-1).draft?.state, 'draft');
+
+  let selectCount = 0;
+  const f2 = fixture({
+    autoSend: false,
+    selectAccount: async () => {
+      selectCount++;
+      if (selectCount === 2) holdAfter = 1;
+      return undefined;
+    },
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => heldContexts.push(resolve));
+    },
+  });
+  await f2.present();
+  const send2 = f2.card('send', f2.values());
+  while (heldContexts.length === 0) await new Promise((r) => setImmediate(r));
+
+  await f2.card('cancel');
+  assert.equal(f2.cards.at(-1).draft?.state, 'draft');
+  const countAfterCancel = f2.cards.length;
+
+  heldContexts.shift()();
+  await send2;
+  assert.equal(f2.cards.length, countAfterCancel);
+  assert.equal(f2.cards.at(-1).draft?.state, 'draft');
+  assert.equal(f2.writes.filter(w => w.send).length, 0);
 });

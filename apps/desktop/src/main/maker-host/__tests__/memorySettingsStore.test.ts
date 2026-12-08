@@ -15,9 +15,16 @@ vi.mock('electron', () => ({
 }));
 
 describe('memory-settings-store', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-memory-settings-'));
     vi.resetModules();
+    const { configureUserDataDir } = await import('../../userDataPath.js');
+    const { configureOwnerContext } = await import('../../ownerContext.js');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: null, generation: 0, boundaryPending: false }),
+      fallbackBaseDir: () => userDataDir,
+    });
   });
 
   afterEach(() => {

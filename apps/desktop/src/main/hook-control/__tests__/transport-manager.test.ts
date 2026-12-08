@@ -1,11 +1,4 @@
-/**
- * transport + manager 集成测试(provider 独立连接 + JWT 形态): 对真实 ws server
- * (WebSocketServer, 端口 0)跑完整行为 —— 登录 token 鉴权头、hello 自报
- * 别名、welcome 后状态 connected、ping 自动回 pong、dispatch 的 stub ack、
- * 未登录不发起连接、setEnabled(false) 停线。依赖全部注入, 不需要 Electron。
- */
-
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
 
@@ -17,8 +10,12 @@ import {
   HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
   HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT,
   HOOK_FEATURE_MULTI_TEAM,
+  HOOK_FEATURE_IM_QUESTIONS,
   HOOK_FEATURE_PROVIDER_BIND,
+  HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_FEISHU_MULTI_APP,
   HOOK_FEATURE_PROVIDER_BEHAVIOR,
+  HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
@@ -62,18 +59,30 @@ import {
   telegramGroupMessageOwner,
   type HookControlManagerDeps,
 } from '../manager';
-import { computeBackoffDelayMs, createHookTransport, type HookTransportOpts } from '../transport';
+import {
+  computeBackoffDelayMs,
+  createHookTransport as createTransport,
+  type HookTransportOpts,
+  type HookTransportPorts,
+} from '../transport';
 import type { SlackHookStore, SlackHookConfigState } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
 
-/** 内存版单配置 store。 */
+function createHookTransport(
+  options: HookTransportOpts,
+  ports: HookTransportPorts = { resolveOutboundAgent: async () => undefined },
+) {
+  return createTransport(options, ports);
+}
+
 function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): SlackHookStore {
   let state: SlackHookConfigState = {
     enabled: initial.enabled ?? true,
     telegramEnabled: initial.telegramEnabled ?? false,
     xEnabled: initial.xEnabled ?? false,
     feishuEnabled: initial.feishuEnabled ?? false,
+    discordEnabled: initial.discordEnabled ?? false,
     urlOverride: initial.url,
     workspaces: initial.workspaces ?? {},
     bindingsCache: initial.bindingsCache ?? [],
@@ -84,6 +93,8 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
     xDefaultWorkspace: initial.xDefaultWorkspace ?? null,
     feishuBindingCache: initial.feishuBindingCache ?? null,
     feishuDefaultWorkspace: initial.feishuDefaultWorkspace ?? null,
+    discordBindingCache: initial.discordBindingCache ?? null,
+    discordDefaultWorkspace: initial.discordDefaultWorkspace ?? null,
   };
   return {
     get: () => ({
@@ -93,6 +104,7 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
       telegramBindingCache: state.telegramBindingCache ? { ...state.telegramBindingCache } : null,
       xBindingCache: state.xBindingCache ? { ...state.xBindingCache } : null,
       feishuBindingCache: state.feishuBindingCache ? { ...state.feishuBindingCache } : null,
+      discordBindingCache: state.discordBindingCache ? { ...state.discordBindingCache } : null,
     }),
     effectiveUrl: () => state.urlOverride ?? 'wss://unused.example',
     setEnabled(enabled) {
@@ -107,14 +119,26 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
             ? { ...state, xEnabled: enabled }
             : provider === 'feishu'
               ? { ...state, feishuEnabled: enabled }
-              : { ...state, telegramEnabled: enabled };
+              : provider === 'discord'
+                ? { ...state, discordEnabled: enabled }
+                : { ...state, telegramEnabled: enabled };
       return state;
     },
     anyProviderEnabled() {
-      return state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled;
+      return (
+        state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled
+      );
     },
     setWorkspaces(workspaces) {
       state = { ...state, workspaces };
+      return state;
+    },
+    applyProjectWorkspaces(plan) {
+      state = { ...state, workspaces: plan.workspaces, retiredWorkspaces: plan.retired };
+      return state;
+    },
+    markProjectCatalogMigrated() {
+      state = { ...state, projectCatalogMigrated: true };
       return state;
     },
     setBindingsCache(entries) {
@@ -125,26 +149,40 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
       state = { ...state, lifecycleAnnouncementOverride: enabled };
       return state;
     },
+    setFeishuBindingsCache(entries) {
+      state = { ...state, feishuBindingsCache: entries.map((row) => ({ ...row })), feishuBindingCache: entries[0] ?? null };
+      return state;
+    },
     setProviderBindingCache(provider, entry) {
       state =
         provider === 'x'
           ? { ...state, xBindingCache: entry ? { ...entry } : null }
           : provider === 'feishu'
             ? { ...state, feishuBindingCache: entry ? { ...entry } : null }
-            : { ...state, telegramBindingCache: entry ? { ...entry } : null };
+            : provider === 'discord'
+              ? { ...state, discordBindingCache: entry ? { ...entry } : null }
+              : { ...state, telegramBindingCache: entry ? { ...entry } : null };
       return state;
     },
     setXCompanionBotId(botId) {
       state = { ...state, xCompanionBotId: botId };
       return state;
     },
-    setProviderDefaultWorkspace(provider: 'telegram' | 'x' | 'feishu', alias: string | null) {
+    setCompanionBotId(provider, botId) {
+      state = provider === 'x'
+        ? { ...state, xCompanionBotId: botId }
+        : { ...state, companionBotIds: { ...state.companionBotIds, [provider]: botId } };
+      return state;
+    },
+    setProviderDefaultWorkspace(provider: 'telegram' | 'x' | 'feishu' | 'discord', alias: string | null) {
       state =
         provider === 'x'
           ? { ...state, xDefaultWorkspace: alias }
           : provider === 'feishu'
             ? { ...state, feishuDefaultWorkspace: alias }
-            : { ...state, telegramDefaultWorkspace: alias };
+            : provider === 'discord'
+              ? { ...state, discordDefaultWorkspace: alias }
+              : { ...state, telegramDefaultWorkspace: alias };
       return state;
     },
   };
@@ -158,9 +196,9 @@ function makeManager(
     store,
     createTransport: createHookTransport,
     getTelegramUrl: () => store.effectiveUrl(),
-    // X / 飞书 lane 默认不配端点(未部署形态), 相关用例用 overrides 显式注入。
     getXUrl: () => '',
     getFeishuUrl: () => '',
+    getDiscordUrl: () => '',
     getAuthToken: async () => 'jwt-token-1',
     refreshAuthToken: async () => false,
     deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'TestBox' }),
@@ -172,7 +210,6 @@ function makeManager(
   });
 }
 
-/** server 侧帧收集器: 逐帧 parse, 按需等待某类型消息。 */
 function collectFrames(sock: ServerSocket) {
   const frames: HookMessage[] = [];
   const waiters: Array<{ type: string; resolve: (m: HookMessage) => void }> = [];
@@ -264,7 +301,6 @@ describe('hook-control runtime capability gate', () => {
     opts.onStatus('connected', null);
     opts.onMessage(delivery, () => true);
     expect(handleTurnDelivery).toHaveBeenCalledWith(expect.stringMatching(/:x$/), delivery.payload);
-    // 分块转传的回执只认声明过能力的连接; 这里 welcome 未声明, 仍不进 dispatcher。
     opts.onMessage(mediaResult, () => true);
     expect(handleXMediaResult).not.toHaveBeenCalled();
     opts.onWelcome?.({ serverName: 'x-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
@@ -444,6 +480,22 @@ function transportOpts(url: string, overrides: Partial<HookTransportOpts> = {}):
 }
 
 describe('hook-control transport handshake recovery', () => {
+  it('drops invalid frames without logging a binding link', async () => {
+    const { wss, url } = await startServer();
+    const warnings: string[] = [];
+    const transport = createHookTransport(transportOpts(url, {
+      log: { info() {}, warn: message => warnings.push(message) },
+    }));
+    cleanups.push(() => transport.dispose());
+
+    const [socket] = (await once(wss, 'connection')) as [ServerSocket];
+    const bindingLink = 'https://t.me/SyntheticTestBot?start=' + 'X'.repeat(43);
+    socket.send(JSON.stringify({ ...makePing(), type: bindingLink }));
+
+    await expect.poll(() => warnings.length).toBe(1);
+    expect(warnings[0]).not.toContain(bindingLink);
+  });
+
   it('upgrade 401 只刷新一次凭证，并立即用新 token 重连', async () => {
     let upgrades = 0;
     const authHeaders: Array<string | undefined> = [];
@@ -464,6 +516,10 @@ describe('hook-control transport handshake recovery', () => {
     let token = 'stale-token';
     let refreshes = 0;
     const statuses: string[] = [];
+    const agent = new Agent();
+    cleanups.push(() => agent.destroy());
+    const createConnection = vi.spyOn(agent, 'createConnection');
+    const resolveOutboundAgent = vi.fn(async (_url: string) => agent);
     const transport = createHookTransport(
       transportOpts(url, {
         getAuthToken: async () => token,
@@ -474,6 +530,7 @@ describe('hook-control transport handshake recovery', () => {
         },
         onStatus: (status) => statuses.push(status),
       }),
+      { resolveOutboundAgent },
     );
     cleanups.push(() => transport.dispose());
 
@@ -482,6 +539,8 @@ describe('hook-control transport handshake recovery', () => {
     await expect.poll(() => statuses.at(-1), { timeout: 3000 }).toBe('connected');
     expect(refreshes).toBe(1);
     expect(authHeaders).toEqual(['Bearer stale-token', 'Bearer fresh-token']);
+    expect(resolveOutboundAgent.mock.calls).toEqual([[url], [url]]);
+    expect(createConnection).toHaveBeenCalledTimes(2);
   });
 
   it('服务端 close 4000 进入 standby，且仅按低频周期探测接管', async () => {
@@ -524,6 +583,27 @@ describe('hook-control transport handshake recovery', () => {
     expect(statuses).toContain('error');
     expect(statuses).not.toContain('standby');
   });
+
+  it('upgrade 403 preserves the terminal device identity result', async () => {
+    let upgrades = 0;
+    const { url } = await startUpgradeServer((_req, socket) => {
+      upgrades += 1;
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    });
+    const onIdentityRejected = vi.fn();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    cleanups.push(() => timers.mockRestore());
+    const transport = createHookTransport(transportOpts(url, {
+      timing: { backoffBaseMs: 13, backoffMaxMs: 91 },
+      random: () => 0.999999,
+      onIdentityRejected,
+    }));
+    cleanups.push(() => transport.dispose());
+
+    await expect.poll(() => onIdentityRejected.mock.calls).toEqual([[{ stage: 'upgrade', code: 403 }]]);
+    expect(upgrades).toBe(1);
+    expect(timers.mock.calls.some(([, delay]) => delay === 13)).toBe(false);
+  });
 });
 
 describe('hook-control transport backoff jitter', () => {
@@ -531,16 +611,12 @@ describe('hook-control transport backoff jitter', () => {
   const MAX = 30_000;
 
   it('抖动落在退避值的 [0.7, 1.0] 区间内', () => {
-    // random 的两个极端决定区间端点；中点用于确认是线性插值而非跳变。
     expect(computeBackoffDelayMs(0, BASE, MAX, () => 0)).toBe(700);
     expect(computeBackoffDelayMs(0, BASE, MAX, () => 0.5)).toBe(850);
-    // random() 取不到 1，但末尾 Math.round 会把逼近满值的比例舍入上去，
-    // 所以上端是闭的：延迟可以恰好等于退避值（这也是 maxMs 仍不被越过的边界）。
     expect(computeBackoffDelayMs(0, BASE, MAX, () => 0.999999)).toBe(BASE);
   });
 
   it('指数增长仍然成立，且 maxMs 是真实上限（抖动只向下）', () => {
-    // 高位 attempt 会让指数项远超 MAX，封顶后再抖动，绝不越过 MAX。
     for (const attempt of [0, 1, 2, 3, 4, 5, 10, 30]) {
       for (const r of [0, 0.25, 0.5, 0.75, 0.999999]) {
         const delay = computeBackoffDelayMs(attempt, BASE, MAX, () => r);
@@ -548,11 +624,9 @@ describe('hook-control transport backoff jitter', () => {
         expect(delay).toBeGreaterThan(0);
       }
     }
-    // 同一 random 下，未封顶区间应严格递增（抖动不掩盖退避本身）。
     const at = (n: number) => computeBackoffDelayMs(n, BASE, MAX, () => 0.5);
     expect(at(1)).toBeGreaterThan(at(0));
     expect(at(2)).toBeGreaterThan(at(1));
-    // 封顶后不再增长。
     expect(computeBackoffDelayMs(30, BASE, MAX, () => 0.5)).toBe(
       computeBackoffDelayMs(10, BASE, MAX, () => 0.5),
     );
@@ -564,6 +638,58 @@ describe('hook-control transport backoff jitter', () => {
     );
     expect(spread.size).toBeGreaterThan(1);
   });
+
+  it.each(['business frame', '30 seconds'] as const)(
+    'keeps increasing retry after brief welcomes until %s proves recovery',
+    async recovery => {
+      const { wss, url } = await startServer();
+      const timers = vi.spyOn(globalThis, 'setTimeout');
+      let now = 0;
+      const time = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      cleanups.push(() => { timers.mockRestore(); time.mockRestore(); });
+      let connections = 0;
+      let stableTimeAdvanced = false;
+      const onMessage = vi.fn();
+      wss.on('connection', socket => {
+        const attempt = ++connections;
+        if (attempt > 3) return;
+        socket.once('message', () => {
+          const welcome = serializeHookMessage(makeWelcome({ serverName: 'fixture', features: [] }));
+          socket.send(welcome);
+          socket.send(serializeHookMessage(makePing()));
+          socket.send(serializeHookMessage(makeBindState({ bindings: [] })));
+          if (attempt === 3) {
+            if (recovery === 'business frame') {
+              socket.send(serializeHookMessage(makeTaskDispatch({
+                requestId: 'recovered', externalKey: 'T1:C1:1.1', workspace: 'chat', prompt: 'fixture',
+              })));
+            } else {
+              socket.send(welcome);
+            }
+          }
+          socket.close(1011);
+        });
+      });
+      const transport = createHookTransport(transportOpts(url, {
+        timing: { backoffBaseMs: 13, backoffMaxMs: 91 },
+        random: () => 0.999999,
+        onMessage,
+        onStatus(status) {
+          if (status === 'connected' && connections === 3 && recovery === '30 seconds' && !stableTimeAdvanced) {
+            now += 30_000;
+            stableTimeAdvanced = true;
+          }
+        },
+      }));
+      cleanups.push(() => transport.dispose());
+
+      await expect.poll(() => connections).toBe(4);
+      const delays = timers.mock.calls.map(([, delay]) => delay).filter(delay => [13, 26, 52, 91].includes(delay ?? -1));
+      expect(delays).toEqual([13, 26, 13]);
+      expect(onMessage.mock.calls.filter(([message]) => message.type === 'task.dispatch'))
+        .toHaveLength(recovery === 'business frame' ? 1 : 0);
+    },
+  );
 
   it('生产缺省不注入 random 时也能建连（Math.random 兜底）', async () => {
     const { wss, url } = await startServer();
@@ -613,13 +739,13 @@ describe('provider dispatch boundary', () => {
     ).toBeNull();
     expect(
       providerForTaskDispatch({
-        externalKey: 'discord:channel-1',
-        source: { im: 'discord' },
+        externalKey: 'matrix:channel-1',
+        source: { im: 'matrix' },
       }),
     ).toBeNull();
     expect(
       providerForTaskDispatch({
-        externalKey: 'discord:channel-1',
+        externalKey: 'matrix:channel-1',
         source: { im: 'slack' },
       }),
     ).toBeNull();
@@ -634,7 +760,6 @@ describe('provider dispatch boundary', () => {
         source: { im: 'x' },
       }),
     ).toBe('x');
-    // source/key 任一缺失或错配一律 fail closed —— X 不得继承 Slack 语义。
     expect(providerForTaskDispatch({ externalKey: 'x:conv:999:conv-1:111:g1' })).toBeNull();
     expect(
       providerForTaskDispatch({
@@ -658,10 +783,9 @@ describe('provider dispatch boundary', () => {
   });
 
   it('routes official Feishu dispatches only when source and lane key agree', () => {
-    // Lark 共用 'feishu' provider 与 lane 前缀; 个人飞书 bot 不经 hook, 不受影响。
     for (const externalKey of [
-      'feishu:dm:cli_app:ou_user:g0',
-      'feishu:topic:cli_app:oc_chat:om_root:ou_user:g0',
+      'feishu:dm:cli_a000000000000001:ou_user:g0',
+      'feishu:topic:cli_a000000000000001:oc_chat:om_root:ou_user:g0',
     ]) {
       expect(providerForTaskDispatch({ externalKey, source: { im: 'feishu' } })).toBe('feishu');
       expect(providerForTaskDispatch({ externalKey })).toBeNull();
@@ -673,6 +797,20 @@ describe('provider dispatch boundary', () => {
     expect(providerForTaskDispatch({ externalKey: 'T1:C1:1.1', source: { im: 'feishu' } })).toBeNull();
   });
 
+  it('routes official Discord dispatches only when source and lane key agree', () => {
+    for (const externalKey of [
+      'discord:dm:100000000000000001:200000000000000002:g0',
+      'discord:ch:100000000000000001:300000000000000003:200000000000000002:g1',
+    ]) {
+      expect(providerForTaskDispatch({ externalKey, source: { im: 'discord' } })).toBe('discord');
+      expect(providerForTaskDispatch({ externalKey })).toBeNull();
+      expect(providerForTaskDispatch({ externalKey, source: { im: 'telegram' } })).toBeNull();
+    }
+    expect(
+      providerForTaskDispatch({ externalKey: 'telegram:dm:bot-1:user-1:g0', source: { im: 'discord' } }),
+    ).toBeNull();
+  });
+
   it('routes only known provider lane keys for session archive', () => {
     expect(providerForExternalKey('slack:dm:T1:U1:g2')).toBe('slack');
     expect(providerForExternalKey('dm:U1:g2')).toBe('slack');
@@ -681,8 +819,9 @@ describe('provider dispatch boundary', () => {
     expect(providerForExternalKey('T1:C1:1.1')).toBe('slack');
     expect(providerForExternalKey('telegram:dm:bot:user:g2')).toBe('telegram');
     expect(providerForExternalKey('x:conv:999:conv-1:111:g1')).toBe('x');
-    expect(providerForExternalKey('feishu:dm:cli_app:ou_user:g1')).toBe('feishu');
-    expect(providerForExternalKey('discord:channel-1')).toBeNull();
+    expect(providerForExternalKey('feishu:dm:cli_a000000000000001:ou_user:g1')).toBe('feishu');
+    expect(providerForExternalKey('discord:dm:100000000000000001:200000000000000002:g1')).toBe('discord');
+    expect(providerForExternalKey('matrix:channel-1')).toBeNull();
     expect(providerForExternalKey('arbitrary')).toBeNull();
   });
 });
@@ -702,10 +841,8 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     const [sock, req] = await connPromise;
     const server = collectFrames(sock);
 
-    // 鉴权头 = 登录 accessToken(不是共享密钥)
     expect(req.headers.authorization).toBe('Bearer jwt-token-1');
 
-    // hello: 只报别名, 绝不带本地路径
     const hello = await server.waitFor('hello');
     if (hello.type !== 'hello') throw new Error('unreachable');
     expect(hello.payload.deviceId).toBe('dev-1');
@@ -715,27 +852,23 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       processing: expect.arrayContaining(['female-technologist::skin-tone-2']),
       error: 'flash03',
     });
-    // 内置「对话」伪目录 chat 恒在清单第一位, 真实别名跟在后面
     expect(hello.payload.workspaces[0]).toBe('chat');
     expect([...hello.payload.workspaces].sort()).toEqual(['blog', 'chat', 'xdmaker']);
     expect(hello.payload.features).toEqual(
-      expect.arrayContaining([HOOK_FEATURE_MULTI_TEAM, HOOK_FEATURE_SESSION_PICKER]),
+      expect.arrayContaining([HOOK_FEATURE_MULTI_TEAM, HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_IM_QUESTIONS]),
     );
     expect(hello.payload.features).not.toContain(HOOK_FEATURE_PROVIDER_BIND);
     expect(hello.payload.features).not.toContain(HOOK_FEATURE_PROVIDER_PREFS);
     expect(hello.payload.features).not.toContain(HOOK_FEATURE_PROVIDER_TELEGRAM);
     expect(JSON.stringify(hello)).not.toContain('AIWork');
 
-    // welcome -> connected
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // ping -> pong(transport 层自动)
     sock.send(serializeHookMessage(makePing()));
     const pong = await server.waitFor('pong');
     expect(pong.type).toBe('pong');
 
-    // dispatch -> 无 dispatcher 的 stub: rejected(disabled)
     sock.send(
       serializeHookMessage(
         makeTaskDispatch({
@@ -770,8 +903,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     if (hello.type !== 'hello') throw new Error('unreachable');
     expect(hello.payload.lifecycleAnnouncement).toBe(false);
 
-    // 模拟 hello 已发送、welcome 尚未返回时切换。welcome 能力协商完成后
-    // 必须补发最新值，不能让 server 永久停留在 hello 的旧快照。
     manager.setLifecycleAnnouncement(true);
     sock.send(
       serializeHookMessage(
@@ -897,7 +1028,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
 
     store.setEnabled(false);
     manager.sync();
-    await closed; // desktop 侧主动断开
+    await closed;
     expect(manager.snapshot().status).toBe('disabled');
   });
 
@@ -916,14 +1047,12 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 用户点「连接 Slack」: 发空 bind.start, 乐观置 pending
     expect(manager.bindStart()).toBe(true);
     const bind = await server.waitFor('bind.start');
     if (bind.type !== 'bind.start') throw new Error('unreachable');
-    expect(bind.payload.email).toBeUndefined(); // OIDC: 不带邮箱
+    expect(bind.payload.email).toBeUndefined();
     expect(manager.snapshot().binding?.state).toBe('pending');
 
-    // server 回 pending + 授权链接 → manager 打开系统浏览器一次, authorizeUrl 入快照
     const authorizeUrl = 'https://slack.example.com/openid/connect/authorize?state=abc';
     sock.send(
       serializeHookMessage(
@@ -941,7 +1070,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       .toBe(authorizeUrl);
     expect(opened).toEqual([authorizeUrl]);
 
-    // 重连时的 pending 回放不重复弹浏览器(一次性置位)
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -954,7 +1082,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       ),
     );
     await new Promise((r) => setTimeout(r, 30));
-    expect(opened).toEqual([authorizeUrl]); // 仍只开过一次
+    expect(opened).toEqual([authorizeUrl]);
   });
 
   it('bind.update(revoked): 自动关开关 + 断开连接, 保留 revoked 绑定态供 UI 展示', async () => {
@@ -971,7 +1099,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // server 推被顶掉(另一设备绑定成功): 本机应自动下线
     const closed = once(sock, 'close');
     sock.send(
       serializeHookMessage(
@@ -983,10 +1110,9 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    await closed; // desktop 侧主动断开
+    await closed;
     expect(store.get().enabled).toBe(false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
-    // 绑定态保留 revoked(含 server 给的原因), 设置页据此显示被踢提示
     expect(manager.snapshot().binding).toMatchObject({
       state: 'revoked',
       message: '你的 Slack 账号已绑定到新设备',
@@ -1007,7 +1133,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 用户在浏览器取消授权 → server 推 denied → 本机自动下线, toggle 弹回
     const closed = once(sock, 'close');
     sock.send(
       serializeHookMessage(
@@ -1019,37 +1144,33 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
     expect(manager.snapshot().binding?.state).toBe('denied');
 
-    // 重开开关(armAutoBind)= 新一轮流程: 清掉残留终止态快照 —— renderer 不会
-    // 拿陈旧的失败态误弹提示/确认框, server 连上后推回真实现状
     manager.armAutoBind();
     expect(manager.snapshot().binding).toBeNull();
   });
 
   it('bind.update(none) 且无授权意图(启动回放/离线期间被解绑): 自动关开关, 不留「已连接·未绑定」僵尸态', async () => {
     const { wss, url } = await startServer();
-    const store = memoryStore({ url }); // enabled=true 持久化, 模拟 App 启动拉起
+    const store = memoryStore({ url });
     const manager = makeManager(store);
     cleanups.push(() => manager.dispose());
 
     const connPromise = once(wss, 'connection') as Promise<[ServerSocket]>;
-    manager.sync(); // 启动路径: 不 armAutoBind(意图只在用户手动开 toggle 时置位)
+    manager.sync();
     const [sock] = await connPromise;
     const server = collectFrames(sock);
     await server.waitFor('hello');
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // hello 回放: server 已无此设备绑定(离线期间被顶掉/解绑/服务端数据迁移)→ 推 none
     const closed = once(sock, 'close');
     sock.send(
       serializeHookMessage(
         makeBindUpdate({ state: 'none', slackUserId: null, slackUserName: null, message: null }),
       ),
     );
-    await closed; // 开关语义 = 连接 + 绑定齐备才允许保持打开: 无绑定即弹回并断开
+    await closed;
     expect(store.get().enabled).toBe(false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
-    // 启动时没有授权意图, 不该自动发起绑定(不能在用户无操作时突然弹浏览器)
     expect(server.frames.some((f) => f.type === 'bind.start')).toBe(false);
   });
 
@@ -1073,8 +1194,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 授权的 workspace 未安装 App → server 推 failed + 结构化 reason:
-    // 保持在线等用户安装(server 装完自动补完绑定), 不弹回 toggle
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1092,12 +1211,10 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       .toBe('not-installed');
     expect(store.get().enabled).toBe(true);
     expect(manager.snapshot().status).toBe('connected');
-    // 定制安装链接透传(renderer 优先用它, 安装页预选 workspace)
     expect(manager.snapshot().binding?.installUrl).toBe(
       'https://hook.example/slack/install-to?team=T_NOAPP',
     );
 
-    // 用户装完 App → server 自动补完绑定推 confirmed → 正常已绑定
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1137,10 +1254,8 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    // 用户一直没装(或装到了别的 workspace)→ 看门狗到点弹回
     await expect.poll(() => store.get().enabled, { timeout: 3000 }).toBe(false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
-    // 原因保留供 UI 显示引导行
     expect(manager.snapshot().binding).toMatchObject({ state: 'failed', reason: 'not-installed' });
   });
 
@@ -1151,7 +1266,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     const manager = makeManager(store, { openExternalUrl: (u) => opened.push(u) });
     cleanups.push(() => manager.dispose());
 
-    manager.armAutoBind(); // 相当于打开 toggle
+    manager.armAutoBind();
     const connPromise = once(wss, 'connection') as Promise<[ServerSocket]>;
     manager.sync();
     const [sock] = await connPromise;
@@ -1160,7 +1275,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // hello 后 server 推回绑定现状 = none(未绑定) → manager 自动发起绑定
     sock.send(
       serializeHookMessage(
         makeBindUpdate({ state: 'none', slackUserId: null, slackUserName: null, message: null }),
@@ -1168,7 +1282,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     );
     const bind = await server.waitFor('bind.start');
     expect(bind.type).toBe('bind.start');
-    // server 回授权链接 → 自动弹浏览器一次
     const authorizeUrl = 'https://slack.example.com/openid/connect/authorize?state=z';
     sock.send(
       serializeHookMessage(
@@ -1215,7 +1328,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(server.frames.some((f) => f.type === 'bind.start')).toBe(false);
     expect(opened).toEqual([]);
-    // workspace 名透传进绑定快照(状态行「已绑定 <team> @<name>」数据源)
     expect(manager.snapshot().binding?.teamName).toBe('acme');
   });
 
@@ -1251,7 +1363,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     });
     expect(changes).toEqual([]);
 
-    // 同一绑定下，server 能力升级会打开 provider；重复 welcome 不重复刷新。
     sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'mock-new', features: [HOOK_FEATURE_SLACK_TOOLS] }),
@@ -1266,7 +1377,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(changes).toEqual([true]);
 
-    // 重连到旧 server 时按新 welcome 关闭；再次升级可重新打开。
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock-old', features: [] })));
     await expect.poll(() => changes, { timeout: 3000 }).toEqual([true, false]);
     sock.send(
@@ -1276,7 +1386,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     );
     await expect.poll(() => changes, { timeout: 3000 }).toEqual([true, false, true]);
 
-    // confirmed 回放与短暂连接抖动都不改变最近一次成功能力快照。
     sock.send(serializeHookMessage(confirmed));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(changes).toEqual([true, false, true]);
@@ -1325,9 +1434,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
   });
 
   it('armAutoBind: 重开 toggle 撞上 server 回放的旧 pending → 重新发起并弹新链接', async () => {
-    // 场景: 本地看门狗超时(3 分钟)早于 server 侧 pending TTL(10 分钟), toggle
-    // 弹回后重开, server 按 hello 回放旧 pending —— 必须重发 bind.start 换新链接
-    // 并弹浏览器, 否则用户卡在「授权中」等一个永远不会弹出的授权页
     const { wss, url } = await startServer();
     const store = memoryStore({ url });
     const opened: string[] = [];
@@ -1343,7 +1449,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // server 回放旧的进行中授权(旧链接)
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1355,9 +1460,8 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    // 自动重新发起(server 那头会作废旧尝试签新 state)
     await server.waitFor('bind.start');
-    expect(opened).toEqual([]); // 旧链接不弹
+    expect(opened).toEqual([]);
     const freshUrl = 'https://slack.example.com/authorize?state=fresh';
     sock.send(
       serializeHookMessage(
@@ -1374,11 +1478,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
   });
 
   it('armAutoBind: bind.update 处理中连接恰好掉线(send 失败)→ 意图保留待重连重试, 不弹回开关', async () => {
-    // 场景: 用户刚开 toggle, server 回放 bind.update(none) 的同一时刻连接掉了,
-    // bind.start 发不出去。旧行为会消费掉 autoBindIntent, 重连回放 none 时走
-    // autoDisable 把开关静默弹回(用户视角: 点了开关没弹浏览器又自己关了);
-    // 现在意图保留, 重连回放后自动重试发起授权。用 fake transport 精确控制
-    // send 失败时机(真 ws 无法确定性模拟"处理帧时掉线")。
     const store = memoryStore({ url: 'wss://fake.example' });
     const sent: HookMessage[] = [];
     let sendOk = false;
@@ -1399,7 +1498,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     });
     cleanups.push(() => manager.dispose());
 
-    manager.armAutoBind(); // 打开 toggle
+    manager.armAutoBind();
     manager.sync();
     const opts = transportOpts[0];
     opts.onStatus('connected', null);
@@ -1411,12 +1510,10 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     });
     if (none.type !== 'bind.update') throw new Error('unreachable');
 
-    // 第一帧 none: send 失败(掉线瞬间)→ 不 auto-disable, 意图保留
     opts.onMessage(none, (m) => (sendOk ? (sent.push(m), true) : false));
     expect(store.get().enabled).toBe(true);
     expect(sent.some((f) => f.type === 'bind.start')).toBe(false);
 
-    // 重连回放 none: send 恢复 → 自动重试发起绑定, 开关仍开
     sendOk = true;
     opts.onMessage(none, (m) => (sent.push(m), true));
     expect(sent.some((f) => f.type === 'bind.start')).toBe(true);
@@ -1459,7 +1556,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    // 浏览器被用户直接关掉 = 永远等不到回调 → 看门狗到点本地判 expired 并弹回 toggle
     await expect.poll(() => store.get().enabled, { timeout: 3000 }).toBe(false);
     expect(manager.snapshot().binding?.state).toBe('expired');
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
@@ -1500,7 +1596,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       ),
     );
     await expect.poll(() => manager.snapshot().binding?.state, { timeout: 3000 }).toBe('confirmed');
-    // 熬过看门狗时限: 已 confirmed 不该被误判超时
     // real-wait: this regression must cross the real watchdog deadline.
     await new Promise((r) => setTimeout(r, 200));
     expect(store.get().enabled).toBe(true);
@@ -1533,7 +1628,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     );
     await expect.poll(() => manager.snapshot().binding?.state, { timeout: 3000 }).toBe('confirmed');
 
-    // 关 toggle: 解除绑定并断开(再开需重新授权)
     manager.revokeAndDisconnect();
     store.setEnabled(false);
     manager.sync();
@@ -1541,7 +1635,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await expect
       .poll(() => server.frames.some((f) => f.type === 'bind.revoke'), { timeout: 3000 })
       .toBe(true);
-    // 本地绑定态归零(stop 后收不到 server 回的 none 帧, 主动置)
     expect(manager.snapshot().binding?.state).toBe('none');
   });
 
@@ -1558,7 +1651,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         { timeout: 5000 },
       )
       .toBe(true);
-    // dispose 后所有 timer/socket 释放 —— 测试进程能自然退出即证明无泄漏
     manager.dispose();
   });
 });
@@ -1883,8 +1975,6 @@ describe('Telegram provider capability, binding and prefs', () => {
   });
 
   it('provider lane 的 hello 各带自己那份默认工作目录, 互不串', async () => {
-    // 目录清单是设备级共享的同一份, 但默认值按 provider 各存一份 —— 泛化前只有
-    // 一个 xDefaultWorkspace 字段, 很容易写成两条 lane 共用同一个值。
     const { wss, url } = await startServer();
     const store = memoryStore({
       url,
@@ -1907,7 +1997,6 @@ describe('Telegram provider capability, binding and prefs', () => {
   });
 
   it('未设默认工作目录时 hello 不带该字段(而不是带 null)', async () => {
-    // 协议上"没有默认值"就是字段缺省; 显式送 null 会让老 server 的校验分叉。
     const { wss, url } = await startServer();
     const store = memoryStore({
       url,
@@ -2037,6 +2126,7 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(telegramHello.payload.features).toContain(HOOK_FEATURE_PROVIDER_BIND);
     expect(telegramHello.payload.features).toContain(HOOK_FEATURE_SESSION_RESULT);
     expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_MULTI_TEAM);
+    expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_IM_QUESTIONS);
     telegram.sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'telegram-server', features: TELEGRAM_FEATURES }),
@@ -2069,6 +2159,30 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(store.get()).toMatchObject({ enabled: true, telegramEnabled: true });
     expect(manager.snapshot().binding?.state).toBe('pending');
     expect(manager.snapshot().telegram.status).toBe('connected');
+  });
+
+  it('only reports current Telegram binding authority after its live snapshot', async () => {
+    const { wss, url } = await startServer();
+    const store = memoryStore({ url, enabled: false, telegramEnabled: true });
+    const manager = makeManager(store);
+    cleanups.push(() => manager.dispose());
+    const connected = once(wss, 'connection');
+    manager.sync();
+    const [socket] = await connected as [ServerSocket];
+    const server = collectFrames(socket);
+    await server.waitFor('hello');
+    socket.send(serializeHookMessage(
+      makeWelcome({ serverName: 'telegram-server', features: TELEGRAM_FEATURES }),
+    ));
+    await expect.poll(() => manager.snapshot().telegram.status).toBe('connected');
+    expect(manager.providerBindingIsCurrent('telegram')).toBe(false);
+    expect(server.frames.some(frame => frame.type === 'provider.bind.start')).toBe(false);
+
+    socket.send(serializeHookMessage(makeProviderBindState(TELEGRAM_CONFIRMED)));
+    await expect.poll(() => manager.providerBindingIsCurrent('telegram')).toBe(true);
+    expect(manager.snapshot().telegram.binding?.state).toBe('confirmed');
+    manager.setProviderEnabled('telegram', false);
+    expect(manager.providerBindingIsCurrent('telegram')).toBe(false);
   });
 
   it('Telegram 服务能力不匹配时保留用户开关，Slack 连接与帧边界保持独立', async () => {
@@ -2120,9 +2234,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(slack.sock.readyState).toBe(slack.sock.OPEN);
     expect(telegram.sock.readyState).toBe(telegram.sock.OPEN);
 
-    // An old node has not established a Telegram business capability boundary:
-    // even request/response frames must not expose local project/model/session
-    // metadata before the negotiated feature set says this is Telegram.
     for (const kind of ['workspaces', 'models', 'sessions'] as const) {
       telegram.sock.send(
         serializeHookMessage(makeQueryRequest({ queryId: `old-node-${kind}`, kind })),
@@ -2147,8 +2258,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(listAgentModels).not.toHaveBeenCalled();
     expect(listRecentSessions).not.toHaveBeenCalled();
 
-    // Provider-neutral bind frames arriving on Slack are rejected at the
-    // physical transport boundary, even if their payload says Telegram.
     slack.sock.send(serializeHookMessage(makeProviderBindState(TELEGRAM_CONFIRMED)));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(manager.snapshot().telegram.binding).toBeNull();
@@ -2366,7 +2475,6 @@ describe('Telegram provider capability, binding and prefs', () => {
       scopeName: 'cindy_example_bot',
     });
 
-    // Reconnect/state replay has no replyTo and must never reopen a one-time link.
     sock.send(serializeHookMessage(makeProviderBindState(TELEGRAM_PENDING)));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(opened).toEqual([pending.connectUrl]);
@@ -2842,7 +2950,7 @@ describe('Telegram provider capability, binding and prefs', () => {
       serializeHookMessage(makeProviderPrefsState({ ...prefs, replyTo: set.payload.requestId })),
     );
     await expect(writePromise).resolves.toEqual(prefs);
-    expect(notified).toEqual([]); // 回执不再广播, /model 卡主动推送才通知
+    expect(notified).toEqual([]);
 
     const behavior = {
       provider: 'telegram' as const,
@@ -2856,17 +2964,12 @@ describe('Telegram provider capability, binding and prefs', () => {
     await expect(manager.getTelegramBehavior('stale-binding')).rejects.toBeInstanceOf(
       HookNotConnectedError,
     );
-    // 绑定确认后客户端会主动拉一次表情档位(ack 表情要在首次派发前就按用户的
-    // 选择发), 所以这里不能断言「一帧 behavior.get 都没有」—— 要断言的是
-    // **stale binding 那次请求没有出帧**。
     expect(
       server.frames
         .filter((frame) => frame.type === 'provider.behavior.get')
         .every((frame) => frame.payload.bindingId !== 'stale-binding'),
     ).toBe(true);
 
-    // 绑定确认时客户端已经主动拉过一次, waitFor 会命中那一帧 —— 这里要等的是
-    // **本次显式读取**新发出的那一帧, 所以按帧数增长取最后一个。
     const behaviorGetsBefore = server.frames.filter(
       (frame) => frame.type === 'provider.behavior.get',
     ).length;
@@ -2940,6 +3043,13 @@ describe('Telegram provider capability, binding and prefs', () => {
       provider: 'telegram',
       bindingId: 'binding-telegram-1',
     });
+    const closed = once(sock, 'close');
+    sock.send(serializeHookMessage(makeProviderBindUpdate({
+      ...TELEGRAM_CONFIRMED, replyTo: revoke.payload.requestId, state: 'revoked', reason: 'user-revoked', actions: ['retry'],
+    })));
+    await closed;
+    expect(store.get().telegramEnabled).toBe(false);
+    expect(wss.clients.size).toBe(0);
   });
 
   it('provider prefs 回执 bindingId 不匹配时立即拒绝，旧绑定迟到帧不能串入', async () => {
@@ -2988,7 +3098,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     await expect(promise).rejects.toBeInstanceOf(HookNotConnectedError);
     expect(notified).toEqual([]);
 
-    // 同一 binding 的回执若已超时，也属于未知旧请求，不能重新广播进设置页。
     sock.send(
       serializeHookMessage(
         makeProviderPrefsState({
@@ -3038,8 +3147,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     const get = await server.waitFor('provider.prefs.get');
     if (get.type !== 'provider.prefs.get') throw new Error('unreachable');
 
-    // A fresh welcome makes its first state snapshot authoritative. This
-    // models a reconnect discovering that the principal now belongs to B.
     sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'telegram-server-2', features: TELEGRAM_FEATURES }),
@@ -3142,7 +3249,7 @@ describe('Telegram provider capability, binding and prefs', () => {
 const FEISHU_FEATURES = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_FEISHU];
 
 const FEISHU_CONNECT_URL =
-  'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_app&redirect_uri=http%3A%2F%2Flocalhost%3A8794%2Ffeishu%2Foauth%2Fcallback&state=state-1';
+  'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_a000000000000001&redirect_uri=http%3A%2F%2Flocalhost%3A8794%2Ffeishu%2Foauth%2Fcallback&state=state-1';
 
 const FEISHU_PENDING: ProviderBindStatusPayload = {
   provider: 'feishu',
@@ -3152,7 +3259,7 @@ const FEISHU_PENDING: ProviderBindStatusPayload = {
   bindingId: null,
   principalId: null,
   principalName: null,
-  scopeId: 'cli_app',
+  scopeId: 'cli_a000000000000001',
   scopeName: 'Cindy',
   connectUrl: FEISHU_CONNECT_URL,
   bindCode: '7KQ4-M2XD',
@@ -3195,15 +3302,16 @@ function stubDispatcher(): NonNullable<HookControlManagerDeps['dispatcher']> {
   } as NonNullable<HookControlManagerDeps['dispatcher']>;
 }
 
-/** 官方飞书 lane 的进程内 harness: 记下 transport 参数与发出的帧, 不起真实 socket。 */
 function feishuLaneHarness(
   overrides: Partial<HookControlManagerDeps> = {},
   storeInit: Partial<SlackHookConfigState> = {},
 ) {
   const transports: HookTransportOpts[] = [];
   const sent: HookMessage[] = [];
+  const dispose = vi.fn();
+  const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit });
   const manager = makeManager(
-    memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit }),
+    store,
     {
       getFeishuUrl: () => 'ws://127.0.0.1:8794',
       createTransport: (opts) => {
@@ -3213,15 +3321,85 @@ function feishuLaneHarness(
             sent.push(message);
             return true;
           },
-          dispose: () => {},
+          dispose,
         };
       },
       ...overrides,
     },
   );
   cleanups.push(() => manager.dispose());
-  return { manager, transports, sent };
+  return { manager, transports, sent, dispose, store };
 }
+
+describe('官方 IM 解绑与连接释放', () => {
+  it.each(['none', 'none-at-startup', 'superseded'] as const)('服务端确认绑定已不存在（%s）时释放连接', (state) => {
+    const { manager, transports, dispose } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: FEISHU_FEATURES });
+    opts.onStatus('connected', null);
+    if (state !== 'none-at-startup') opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    if (state !== 'superseded') {
+      opts.onWelcome?.({ serverName: 'feishu', features: FEISHU_FEATURES });
+      opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, state: 'none', bindingId: null, principalId: null, principalName: null, actions: [] }), () => true);
+    } else {
+      opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, state, reason: 'superseded', actions: ['retry'] }), () => true);
+    }
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(manager.snapshot().feishu.enabled).toBe(false);
+    manager.sync();
+    expect(transports).toHaveLength(1);
+  });
+
+  it.each(['telegram', 'x', 'feishu'] as const)('%s 解绑确认后释放连接，重新开启才建连，旧连接回调不能污染新关联', (provider) => {
+    const store = memoryStore({ url: 'wss://slack.test', enabled: false, telegramEnabled: true, xEnabled: true, feishuEnabled: true });
+    const connections: Array<{ opts: HookTransportOpts; dispose: ReturnType<typeof vi.fn>; frames: HookMessage[] }> = [];
+    const manager = makeManager(store, {
+      getTelegramUrl: () => 'wss://telegram.test', getXUrl: () => 'wss://x.test', getFeishuUrl: () => 'wss://feishu.test',
+      createTransport: (opts) => {
+        const frames: HookMessage[] = [];
+        const dispose = vi.fn();
+        connections.push({ opts, dispose, frames });
+        return { send: (message) => { frames.push(message); return true; }, dispose };
+      },
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const current = connections.find(({ opts }) => opts.url === `wss://${provider}.test`)!;
+    const features = [...(current.opts.buildHello().features ?? []).filter((feature) => feature !== HOOK_FEATURE_FEISHU_STORE_MULTI_BIND && feature !== HOOK_FEATURE_FEISHU_MULTI_APP), `provider:${provider}`];
+    const confirmed = { ...FEISHU_CONFIRMED, provider };
+    current.opts.onWelcome?.({ serverName: provider, features });
+    current.opts.onStatus('connected', null);
+    current.opts.onMessage(makeProviderBindState(confirmed), () => true);
+    expect(manager.providerBindRevoke(provider)).toBe(true);
+    expect(current.dispose).not.toHaveBeenCalled();
+    const revoke = current.frames.findLast((frame) => frame.type === 'provider.bind.revoke');
+    if (revoke?.type !== 'provider.bind.revoke') throw new Error('revoke missing');
+    current.opts.onMessage(makeProviderBindUpdate({ ...confirmed, replyTo: revoke.payload.requestId, state: 'revoked', reason: 'user-revoked', actions: ['retry'] }), () => true);
+    expect(current.dispose).toHaveBeenCalledTimes(1);
+    expect(manager.snapshot()[provider]).toMatchObject({ enabled: false, status: 'disabled', binding: { state: 'revoked' } });
+    expect(store.get()[`${provider}BindingCache`]).toBeNull();
+    expect(store.get()[`${provider}Enabled`]).toBe(false);
+    expect(connections.filter((connection) => connection !== current).every(({ dispose }) => dispose.mock.calls.length === 0)).toBe(true);
+    manager.sync();
+    expect(connections.filter(({ opts }) => opts.url === current.opts.url)).toHaveLength(1);
+
+    manager.setProviderEnabled(provider, true);
+    const next = connections.at(-1)!;
+    expect(connections.filter(({ opts }) => opts.url === current.opts.url)).toHaveLength(2);
+    next.opts.onWelcome?.({ serverName: provider, features });
+    next.opts.onStatus('connected', null);
+    next.opts.onMessage(makeProviderBindState({ ...confirmed, state: 'none', bindingId: null, principalId: null, principalName: null, actions: [] }), () => true);
+    const start = next.frames.find((frame) => frame.type === 'provider.bind.start');
+    if (start?.type !== 'provider.bind.start') throw new Error('new bind missing');
+    next.opts.onMessage(makeProviderBindUpdate({ ...confirmed, replyTo: start.payload.requestId }), () => true);
+    current.opts.onMessage(makeProviderBindUpdate({ ...confirmed, state: 'revoked', reason: 'user-revoked', actions: ['retry'] }), () => true);
+    current.opts.onStatus('connecting', null);
+    expect(manager.snapshot()[provider]).toMatchObject({ enabled: true, status: 'connected', binding: { state: 'confirmed' } });
+    expect(next.dispose).not.toHaveBeenCalled();
+  });
+
+});
 
 describe('官方飞书 / Lark provider lane', () => {
   it.each(['disconnect', 'unlink'] as const)('selects this linked computer after acknowledgment, cancelling on %s', async (cancel) => {
@@ -3231,7 +3409,6 @@ describe('官方飞书 / Lark provider lane', () => {
     opts.onWelcome?.({ serverName: 'feishu-hook', features: FEISHU_FEATURES });
     opts.onStatus('connected', null);
     opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
-    // Old servers do not advertise this operation; a cached binding also cannot grant it.
     await expect(manager.providerBindSelect('feishu')).rejects.toThrow();
     opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, actions: ['revoke', 'select_device'] }), () => true);
     const selecting = manager.providerBindSelect('feishu');
@@ -3277,26 +3454,36 @@ describe('官方飞书 / Lark provider lane', () => {
     expect(manager.snapshot().feishu.binding?.actions).not.toContain('select_device');
   });
 
-  it('hello 只声明 provider 基础能力; 服务端未宣告 provider:feishu 时显示不可用并拒收派发', () => {
+  it('hello 声明基础能力与电脑排版; 服务端未宣告 provider:feishu 时显示不可用并拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
     manager.sync();
     const opts = transports[0];
     if (opts === undefined) throw new Error('Feishu transport was not created');
     expect(opts.url).toBe('ws://127.0.0.1:8794');
-    // 第一里程碑由服务端排版: 不得声明 msg.op 或任何 Telegram 专属能力。
-    expect(opts.buildHello().features).toEqual(FEISHU_FEATURES);
-    expect(opts.buildHello().features).not.toContain(HOOK_FEATURE_MESSAGE_OPS);
+    expect(opts.buildHello().features).toEqual([
+      ...FEISHU_FEATURES,
+      HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+      HOOK_FEATURE_FEISHU_MULTI_APP,
+      HOOK_FEATURE_MESSAGE_OPS,
+      'feishu-progress-ops-v1',
+      'feishu-final-ops-v1',
+      'feishu-cards-v1',
+      'im-outbound-v1',
+      'feishu-bound-card-v1',
+      HOOK_FEATURE_IM_QUESTIONS,
+    ]);
+    expect((opts.buildHello().features ?? []).some((feature) => feature.startsWith('telegram-'))).toBe(false);
+
     expect(opts.buildHello().statusReactions).toBeUndefined();
 
     const dispatch = makeTaskDispatch({
       requestId: 'feishu-task-1',
-      externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g0',
+      externalKey: 'feishu:topic:cli_a000000000000001:oc_chat:om_root:ou_user:g0',
       workspace: 'chat',
       prompt: 'hello',
       source: { im: 'feishu' },
     });
-    // 组织还没配置飞书机器人: welcome 不带 provider:feishu。
     opts.onWelcome?.({
       serverName: 'feishu-hook',
       features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS],
@@ -3329,11 +3516,11 @@ describe('官方飞书 / Lark provider lane', () => {
       expect.stringMatching(/:feishu$/),
       dispatch.payload,
       expect.any(Function),
+      undefined, undefined,
     );
   });
 
   it('冷启动沿用缓存的绑定时, 等这条连接上服务端的绑定快照到了才接派发', () => {
-    // 离线期间可能已解绑或换了应用: 缓存里的 confirmed 不能放行重连后先到的旧任务(PR #8947 review)。
     const dispatcher = stubDispatcher();
     const { manager, transports } = feishuLaneHarness(
       { dispatcher },
@@ -3343,7 +3530,7 @@ describe('官方飞书 / Lark provider lane', () => {
           bindingId: 'binding-feishu-1',
           principalId: 'ou_user',
           principalName: 'Cindy User',
-          scopeId: 'cli_app',
+          scopeId: 'cli_a000000000000001',
           scopeName: 'Cindy',
         },
       },
@@ -3357,7 +3544,7 @@ describe('官方飞书 / Lark provider lane', () => {
 
     const dispatch = makeTaskDispatch({
       requestId: 'feishu-early',
-      externalKey: 'feishu:dm:cli_app:ou_user:g1',
+      externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g1',
       workspace: 'chat',
       prompt: 'hello',
       source: { im: 'feishu' },
@@ -3378,8 +3565,6 @@ describe('官方飞书 / Lark provider lane', () => {
   });
 
   it('任何绑定状态下「打开飞书机器人」都只认飞书 / Lark AppLink, 不合规时连按钮一起去掉', () => {
-    // confirmed 帧通常带 remediationUrl; 只在 pending 时校验会让任意 HTTPS 链接进快照,
-    // 设置页显示一个点了打不开的按钮(PR #8947 review)。
     const { manager, transports } = feishuLaneHarness({}, { feishuEnabled: true });
     manager.sync();
     const opts = transports[0];
@@ -3390,8 +3575,7 @@ describe('官方飞书 / Lark provider lane', () => {
     opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, remediationUrl: 'https://bot.example.com/cindy' }), () => true);
     expect(manager.snapshot().feishu.binding).toMatchObject({ remediationUrl: null, actions: ['revoke'] });
 
-    // 指向别家组织应用的机器人: 主机合规也不给(多个组织共用服务)。
-    const otherApp = 'https://applink.feishu.cn/client/bot/open?appId=cli_other_org';
+    const otherApp = 'https://applink.feishu.cn/client/bot/open?appId=cli_a000000000000003';
     opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, remediationUrl: otherApp }), () => true);
     expect(manager.snapshot().feishu.binding).toMatchObject({ remediationUrl: null, actions: ['revoke'] });
 
@@ -3411,7 +3595,6 @@ describe('官方飞书 / Lark provider lane', () => {
     manager.sync();
     const opts = transports[0];
     if (opts === undefined) throw new Error('Feishu transport was not created');
-    // 服务端即使宣告了 session-picker-v1, 本机没声明就不算协商成功。
     opts.onWelcome?.({ serverName: 'feishu-hook', features: [...FEISHU_FEATURES, HOOK_FEATURE_SESSION_PICKER] });
     opts.onStatus('connected', null);
     opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
@@ -3428,10 +3611,10 @@ describe('官方飞书 / Lark provider lane', () => {
       await vi.waitFor(() => expect(replies).toHaveLength(1));
       return replies[0]!;
     };
-    const mine = { scopeId: 'cli_app', principalId: 'ou_user' };
+    const mine = { scopeId: 'cli_a000000000000001', principalId: 'ou_user' };
 
     expect(await ask('q-none', 'workspaces')).toMatchObject({ payload: { ok: false } });
-    expect(await ask('q-other-app', 'workspaces', { ...mine, scopeId: 'cli_other_org' })).toMatchObject({
+    expect(await ask('q-other-app', 'workspaces', { ...mine, scopeId: 'cli_a000000000000003' })).toMatchObject({
       payload: { ok: false },
     });
     expect(await ask('q-other-user', 'workspaces', { ...mine, principalId: 'ou_someone_else' })).toMatchObject({
@@ -3442,9 +3625,7 @@ describe('官方飞书 / Lark provider lane', () => {
     expect(listRecentSessions).not.toHaveBeenCalled();
   });
 
-  it('只接本机已确认绑定的飞书应用与账号的派发; 解绑后迟到的重投被拒', () => {
-    // 多个组织的应用共用同一个飞书服务: 别的应用、别的飞书账号、认不出的 lane,
-    // 以及解绑之后重连时重投的旧任务, 都不得在这台电脑上执行。
+  it('只接本机已确认绑定的飞书应用与账号的派发; 解绑后忽略旧连接的重投', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
     manager.sync();
@@ -3479,19 +3660,19 @@ describe('官方飞书 / Lark provider lane', () => {
     ];
 
     for (const externalKey of [
-      'feishu:dm:cli_other_org:ou_user:g0',
-      'feishu:topic:cli_other_org:oc_chat:om_root:ou_user:g0',
-      'feishu:dm:cli_app:ou_someone_else:g0',
-      'feishu:topic:cli_app:oc_chat:om_root:ou_someone_else:g0',
-      'feishu:dm:cli_app:ou_user',
-      'feishu:group:cli_app:oc_chat:ou_user:g0',
+      'feishu:dm:cli_a000000000000003:ou_user:g0',
+      'feishu:topic:cli_a000000000000003:oc_chat:om_root:ou_user:g0',
+      'feishu:dm:cli_a000000000000001:ou_someone_else:g0',
+      'feishu:topic:cli_a000000000000001:oc_chat:om_root:ou_someone_else:g0',
+      'feishu:dm:cli_a000000000000001:ou_user',
+      'feishu:group:cli_a000000000000001:oc_chat:ou_user:g0',
     ]) {
       expect(ackOf(externalKey), externalKey).toEqual(rejected(externalKey));
     }
     expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
 
-    expect(ackOf('feishu:dm:cli_app:ou_user:g2')).toEqual([]);
-    expect(ackOf('feishu:topic:cli_app:oc_chat:om_root:ou_user:g0')).toEqual([]);
+    expect(ackOf('feishu:dm:cli_a000000000000001:ou_user:g2')).toEqual([]);
+    expect(ackOf('feishu:topic:cli_a000000000000001:oc_chat:om_root:ou_user:g0')).toEqual([]);
     expect(dispatcher.handleDispatch).toHaveBeenCalledTimes(2);
 
     opts.onMessage(
@@ -3503,8 +3684,77 @@ describe('官方飞书 / Lark provider lane', () => {
       }),
       () => true,
     );
-    expect(ackOf('feishu:dm:cli_app:ou_user:g2')).toEqual(rejected('feishu:dm:cli_app:ou_user:g2'));
+    expect(ackOf('feishu:dm:cli_a000000000000001:ou_user:g2')).toEqual([]);
     expect(dispatcher.handleDispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('同一公用飞书应用中已绑定的 A/B 私聊分别派发，解绑 B 不影响 A', () => {
+    const actors = ['a', 'b'].map((id) => {
+      const dispatcher = stubDispatcher();
+      const { manager, transports } = feishuLaneHarness({
+        dispatcher,
+        getAccountFingerprint: () => `account-${id}`,
+        deviceInfo: () => ({ deviceId: `device-${id}`, deviceName: `Device ${id}` }),
+      }, { feishuEnabled: true });
+      manager.sync();
+      const transport = transports[0]!;
+      transport.onWelcome?.({ serverName: 'feishu-hook', features: FEISHU_FEATURES });
+      transport.onStatus('connected', null);
+      const binding = {
+        ...FEISHU_CONFIRMED,
+        bindingId: `binding-${id}`,
+        principalId: `ou_${id}`,
+      };
+      transport.onMessage(makeProviderBindState(binding), () => true);
+      return { id, dispatcher, manager, transport, binding };
+    });
+    const [a, b] = actors;
+    const deliver = (actor: typeof a, principalId: string, requestId: string): HookMessage[] => {
+      const replies: HookMessage[] = [];
+      actor.transport.onMessage(makeTaskDispatch({
+        requestId,
+        externalKey: `feishu:dm:cli_a000000000000001:${principalId}:g0`,
+        workspace: 'chat',
+        prompt: requestId,
+        source: { im: 'feishu' },
+      }), (reply) => { replies.push(reply); return true; });
+      return replies;
+    };
+
+    for (const actor of actors) {
+      expect(deliver(actor, actor.binding.principalId, `own-${actor.id}`)).toEqual([]);
+      expect(actor.dispatcher.handleDispatch).toHaveBeenCalledWith(
+        expect.stringContaining(`account-${actor.id}:feishu`),
+        expect.objectContaining({
+          requestId: `own-${actor.id}`,
+          externalKey: `feishu:dm:cli_a000000000000001:ou_${actor.id}:g0`,
+        }),
+        expect.any(Function),
+        undefined, undefined,
+      );
+    }
+    for (const [recipient, sender] of [[a, b], [b, a]]) {
+      const requestId = `cross-${sender.id}-to-${recipient.id}`;
+      expect(deliver(recipient, sender.binding.principalId, requestId)).toEqual([
+        expect.objectContaining({
+          type: 'task.ack',
+          payload: expect.objectContaining({ requestId, result: 'rejected', reason: 'invalid' }),
+        }),
+      ]);
+      expect(recipient.dispatcher.handleDispatch).toHaveBeenCalledTimes(1);
+    }
+
+    b.transport.onMessage(makeProviderBindUpdate({
+      ...b.binding,
+      state: 'revoked',
+      reason: 'user-revoked',
+      actions: ['retry'],
+    }), () => true);
+    expect(deliver(b, b.binding.principalId, 'revoked-b')).toEqual([]);
+    expect(b.dispatcher.handleDispatch).toHaveBeenCalledTimes(1);
+    expect(deliver(a, a.binding.principalId, 'still-active-a')).toEqual([]);
+    expect(a.dispatcher.handleDispatch).toHaveBeenCalledTimes(2);
+    expect(a.manager.snapshot().feishu.binding?.bindingId).toBe(a.binding.bindingId);
   });
 
   it.each([
@@ -3514,10 +3764,9 @@ describe('官方飞书 / Lark provider lane', () => {
       { state: 'pending', bindCode: '7KQ4-M2XD', connectUrl: FEISHU_CONNECT_URL, reason: null },
       [FEISHU_CONNECT_URL],
     ],
-    // PR #8947: host allowlisting alone did not prevent another organization's client_id entering the snapshot.
     [
       'another app on the allowed host',
-      FEISHU_CONNECT_URL.replace('client_id=cli_app', 'client_id=cli_other_org'),
+      FEISHU_CONNECT_URL.replace('client_id=cli_a000000000000001', 'client_id=cli_a000000000000003'),
       { state: 'failed', bindCode: null, connectUrl: null, reason: 'invalid-connect-url' },
       [],
     ],
@@ -3580,7 +3829,7 @@ describe('官方飞书 / Lark provider lane', () => {
           bindingId: 'binding-feishu-1',
           principalId: 'ou_user',
           principalName: 'Cindy User',
-          scopeId: 'cli_app',
+          scopeId: 'cli_a000000000000001',
           scopeName: 'Cindy',
         },
       }),
@@ -3607,8 +3856,239 @@ describe('官方飞书 / Lark provider lane', () => {
   });
 });
 
+const DISCORD_FEATURES = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD];
+const DISCORD_APP_ID = '100000000000000001';
+const DISCORD_USER_ID = '200000000000000002';
+const DISCORD_CONNECT_URL = `https://discord.com/oauth2/authorize?client_id=${DISCORD_APP_ID}`;
+
+const DISCORD_PENDING: ProviderBindStatusPayload = {
+  provider: 'discord',
+  replyTo: null,
+  state: 'pending',
+  attemptId: 'attempt-discord-1',
+  bindingId: null,
+  principalId: null,
+  principalName: null,
+  scopeId: DISCORD_APP_ID,
+  scopeName: null,
+  connectUrl: DISCORD_CONNECT_URL,
+  bindCode: 'K7Q4-M2XD',
+  expiresAt: Date.now() + 60_000,
+  reason: null,
+  remediationUrl: null,
+  actions: ['copy_bind_code', 'open_connect_url', 'copy_connect_url', 'cancel'],
+};
+
+const DISCORD_CONFIRMED: ProviderBindStatusPayload = {
+  ...DISCORD_PENDING,
+  state: 'confirmed',
+  attemptId: null,
+  bindingId: 'binding-discord-1',
+  principalId: DISCORD_USER_ID,
+  principalName: 'cindy_user',
+  connectUrl: null,
+  bindCode: null,
+  expiresAt: null,
+  actions: ['revoke', 'open_provider', 'add_to_group'],
+};
+
+function discordLaneHarness(
+  overrides: Partial<HookControlManagerDeps> = {},
+  storeInit: Partial<SlackHookConfigState> = {},
+) {
+  const transports: HookTransportOpts[] = [];
+  const sent: HookMessage[] = [];
+  const opened: string[] = [];
+  const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit });
+  const manager = makeManager(store, {
+    getDiscordUrl: () => 'wss://telegram-hook.example.test/discord',
+    openDiscordUrl: (url) => {
+      opened.push(url);
+    },
+    createTransport: (opts) => {
+      transports.push(opts);
+      return {
+        send: (message) => {
+          sent.push(message);
+          return true;
+        },
+        dispose: vi.fn(),
+      };
+    },
+    ...overrides,
+  });
+  cleanups.push(() => manager.dispose());
+  return { manager, transports, sent, opened, store };
+}
+
+describe('官方 Discord provider lane', () => {
+  it('hello 只声明三项基础能力; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = discordLaneHarness({ dispatcher }, { discordEnabled: true });
+    manager.sync();
+    const opts = transports[0];
+    if (opts === undefined) throw new Error('Discord transport was not created');
+    expect(opts.url).toBe('wss://telegram-hook.example.test/discord');
+    expect(opts.buildHello().features).toEqual(DISCORD_FEATURES);
+    expect(opts.buildHello().statusReactions).toBeUndefined();
+
+    const dispatch = makeTaskDispatch({
+      requestId: 'discord-task-1',
+      externalKey: `discord:dm:${DISCORD_APP_ID}:${DISCORD_USER_ID}:g0`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'discord' },
+    });
+    opts.onWelcome?.({ serverName: 'telegram-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
+    opts.onStatus('connected', null);
+    expect(manager.snapshot().discord).toMatchObject({ enabled: true, status: 'connected', available: false });
+    const replies: HookMessage[] = [];
+    opts.onMessage(dispatch, (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([
+      expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected', reason: 'invalid' }) }),
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'canonical add-app link',
+      DISCORD_CONNECT_URL,
+      { state: 'pending', bindCode: 'K7Q4-M2XD', connectUrl: DISCORD_CONNECT_URL },
+    ],
+    [
+      'link for another application',
+      DISCORD_CONNECT_URL.replace(DISCORD_APP_ID, '100000000000000009'),
+      { state: 'failed', bindCode: null, connectUrl: null, reason: 'invalid-connect-url' },
+    ],
+    [
+      'link with a smuggled parameter',
+      `${DISCORD_CONNECT_URL}&redirect_uri=https%3A%2F%2Fevil.example`,
+      { state: 'failed', bindCode: null, connectUrl: null, reason: 'invalid-connect-url' },
+    ],
+  ] as const)('开关即关联(%s): 关联码只随校验通过的链接进入快照, 且不自动打开浏览器', async (_label, connectUrl, expectedBinding) => {
+    const { manager, transports, sent, opened } = discordLaneHarness();
+    manager.setProviderEnabled('discord', true);
+    const opts = transports[0];
+    if (opts === undefined) throw new Error('Discord transport was not created');
+    opts.onWelcome?.({ serverName: 'telegram-hook', features: DISCORD_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(
+      makeProviderBindState({ ...DISCORD_PENDING, state: 'none', attemptId: null, connectUrl: null, bindCode: null, expiresAt: null, actions: [] }),
+      () => true,
+    );
+    const start = sent.find((message) => message.type === 'provider.bind.start');
+    if (start?.type !== 'provider.bind.start') throw new Error('bind start was not sent');
+    expect(start.payload.provider).toBe('discord');
+
+    opts.onMessage(makeProviderBindUpdate({ ...DISCORD_PENDING, replyTo: start.payload.requestId, connectUrl }), () => true);
+    expect(manager.snapshot().discord.binding).toMatchObject({ provider: 'discord', ...expectedBinding });
+    await Promise.resolve();
+    expect(opened).toEqual([]);
+    const openedByClick = await manager.openProviderAction('discord', 'connect');
+    expect(openedByClick).toBe(expectedBinding.state === 'pending');
+    expect(opened).toEqual(expectedBinding.state === 'pending' ? [DISCORD_CONNECT_URL] : []);
+  });
+
+  it('已关联: 打开机器人 / 添加到服务器的链接由应用 id 生成, 只接本机绑定的应用与用户的派发', async () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, opened, store } = discordLaneHarness({ dispatcher }, { discordEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'telegram-hook', features: DISCORD_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...DISCORD_CONFIRMED, remediationUrl: 'https://evil.example/' }), () => true);
+    expect(manager.snapshot().discord.binding).toMatchObject({
+      state: 'confirmed',
+      principalName: 'cindy_user',
+      remediationUrl: null,
+      actions: ['revoke', 'open_provider', 'add_to_group'],
+    });
+    expect(store.get().discordBindingCache).toEqual({
+      bindingId: 'binding-discord-1',
+      principalId: DISCORD_USER_ID,
+      principalName: 'cindy_user',
+      scopeId: DISCORD_APP_ID,
+      scopeName: null,
+    });
+
+    await manager.openProviderAction('discord', 'provider');
+    await manager.openProviderAction('discord', 'add-to-group');
+    expect(opened).toEqual([
+      `https://discord.com/users/${DISCORD_APP_ID}`,
+      `https://discord.com/oauth2/authorize?client_id=${DISCORD_APP_ID}&scope=bot+applications.commands&permissions=274878024768&integration_type=0`,
+    ]);
+
+    const replies: HookMessage[] = [];
+    const reply = (message: HookMessage) => {
+      replies.push(message);
+      return true;
+    };
+    for (const externalKey of [
+      `discord:dm:${DISCORD_APP_ID}:300000000000000003:g0`,
+      `discord:ch:100000000000000009:400000000000000004:${DISCORD_USER_ID}:g0`,
+      `discord:dm:${DISCORD_APP_ID}:${DISCORD_USER_ID}`,
+    ]) {
+      opts.onMessage(makeTaskDispatch({ requestId: `reject-${externalKey}`, externalKey, workspace: 'chat', prompt: 'x', source: { im: 'discord' } }), reply);
+    }
+    expect(replies).toHaveLength(3);
+    expect(replies.every((message) => message.type === 'task.ack' && message.payload.result === 'rejected')).toBe(true);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+
+    const accepted = makeTaskDispatch({
+      requestId: 'discord-channel-task',
+      externalKey: `discord:ch:${DISCORD_APP_ID}:400000000000000004:${DISCORD_USER_ID}:g2`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'discord', channelName: 'general' },
+    });
+    opts.onMessage(accepted, reply);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:discord$/), accepted.payload, expect.any(Function), undefined, undefined);
+  });
+
+  it('冷启动沿用缓存的绑定时, 等这条连接上服务端的绑定快照到了才接派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = discordLaneHarness({ dispatcher }, {
+      discordEnabled: true,
+      discordBindingCache: {
+        bindingId: 'binding-discord-1',
+        principalId: DISCORD_USER_ID,
+        principalName: 'cindy_user',
+        scopeId: DISCORD_APP_ID,
+        scopeName: null,
+      },
+    });
+    expect(manager.snapshot().discord.binding).toMatchObject({
+      state: 'confirmed',
+      actions: ['revoke', 'open_provider', 'add_to_group'],
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'telegram-hook', features: DISCORD_FEATURES });
+    opts.onStatus('connected', null);
+    const dispatch = makeTaskDispatch({
+      requestId: 'discord-early',
+      externalKey: `discord:dm:${DISCORD_APP_ID}:${DISCORD_USER_ID}:g1`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'discord' },
+    });
+    const replies: HookMessage[] = [];
+    opts.onMessage(dispatch, (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected' }) })]);
+    opts.onMessage(makeProviderBindState(DISCORD_CONFIRMED), () => true);
+    opts.onMessage(dispatch, () => true);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)', () => {
-  /** 建连到 connected 的快捷流程, 返回 server socket + 帧收集器。 */
   async function connect(
     manager: ReturnType<typeof createHookControlManager>,
     wss: WebSocketServer,
@@ -3651,7 +4131,7 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
       serializeHookMessage(makePrefsState({ replyTo: get.payload.requestId, ...PREFS_VIEW })),
     );
     await expect(promise).resolves.toEqual(PREFS_VIEW);
-    expect(notified).toEqual([]); // 回执不再广播, 避免 server 快照盖掉本机正本
+    expect(notified).toEqual([]);
   });
 
   it('setWorkspacePrefs: 帧只含已定义 patch 字段(undefined 不进帧, null 保留)', async () => {
@@ -3691,7 +4171,6 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
     cleanups.push(() => manager.dispose());
     const rejection = await manager.getWorkspacePrefs().catch((err: unknown) => err);
     expect(rejection).toBeInstanceOf(HookNotConnectedError);
-    // Slack prefs 失败必须携带 slack provider —— IPC 层据此映射 Slack 文案。
     expect((rejection as HookNotConnectedError).provider).toBe('slack');
   });
 
@@ -3708,10 +4187,9 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
 
     const promise = manager.getWorkspacePrefs();
     await server.waitFor('prefs.get');
-    // /model 卡改动触发的主动推送先到 —— 广播但不 resolve 在途请求
     sock.send(serializeHookMessage(makePrefsState({ replyTo: null, ...PREFS_VIEW })));
     await expect.poll(() => notified.length, { timeout: 2000 }).toBe(1);
-    await expect(promise).rejects.toBeInstanceOf(HookPrefsTimeoutError); // 无回执, 到点超时
+    await expect(promise).rejects.toBeInstanceOf(HookPrefsTimeoutError);
   });
 
   it('断线在途请求快速失败(不挂满超时)', async () => {
@@ -3723,7 +4201,7 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
 
     const promise = manager.getWorkspacePrefs();
     await server.waitFor('prefs.get');
-    sock.close(); // server 掉线
+    sock.close();
     await expect(promise).rejects.toBeInstanceOf(HookNotConnectedError);
   });
 
@@ -3805,8 +4283,6 @@ describe('provider-specific not-connected 映射(issue #279)', () => {
   it('IPC 文案随 provider 区分: Telegram 不再复用 Slack 文案', () => {
     expect(hookNotConnectedIpcMessage('telegram')).toBe('Telegram provider is not connected');
     expect(hookNotConnectedIpcMessage('slack')).toBe('slack hook is not connected');
-    // 未指定 provider(null = 通用 Hook 失败)返回中性文案, 不把非 Slack 失败
-    // 误报成 Slack —— 与 HookNotConnectedError 的 null 语义一致(issue #279 review)。
     expect(hookNotConnectedIpcMessage(null)).toBe('hook is not connected');
   });
 
@@ -3822,7 +4298,6 @@ describe('provider-specific not-connected 映射(issue #279)', () => {
       .getProviderWorkspacePrefs('telegram')
       .catch((err: unknown) => err);
     expect(rejection).toBeInstanceOf(HookNotConnectedError);
-    // Telegram 偏好失败必须指向 Telegram provider —— 否则 Slack 在线时会被误诊断线。
     expect((rejection as HookNotConnectedError).provider).toBe('telegram');
     expect(hookNotConnectedIpcMessage((rejection as HookNotConnectedError).provider)).toBe(
       'Telegram provider is not connected',
@@ -3855,7 +4330,7 @@ describe('refreshHello(工作目录变更在线重报, 不重建连接)', () => 
     const second = server.frames.filter((f) => f.type === 'hello').at(-1);
     if (second?.type !== 'hello') throw new Error('unreachable');
     expect([...second.payload.workspaces].sort()).toEqual(['blog', 'chat', 'xdmaker']);
-    expect(closed).toBe(false); // 连接原地不动 —— 这是与 sync() 重建的本质区别
+    expect(closed).toBe(false);
     expect(manager.snapshot().status).toBe('connected');
   });
 
@@ -3886,7 +4361,6 @@ describe('内置 chat 伪目录的清单注入', () => {
     if (resp.type !== 'query.response') throw new Error('unreachable');
     expect(resp.payload.workspaces?.[0]).toBe('chat');
     expect([...(resp.payload.workspaces ?? [])].sort()).toEqual(['blog', 'chat', 'xdmaker']);
-    // 去重: 即便(历史遗留)存量配置里有 chat 键, 也只出现一次
     expect(resp.payload.workspaces?.filter((w) => w === 'chat')).toHaveLength(1);
   });
 });
@@ -3895,10 +4369,12 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
   function communicationsHarness(features = ['slack-tools', 'multi-team', 'slack-communications']) {
     const frames: HookMessage[] = [];
     const transports: HookTransportOpts[] = [];
-    const manager = makeManager(memoryStore({ url: 'wss://hook.example.test' }), {
+    const store = memoryStore({ url: 'wss://hook.example.test' });
+    const dispose = vi.fn();
+    const manager = makeManager(store, {
       createTransport: (opts) => {
         transports.push(opts);
-        return { send: (msg) => { frames.push(msg); return true; }, dispose: () => {} };
+        return { send: (msg) => { frames.push(msg); return true; }, dispose };
       },
     });
     cleanups.push(() => manager.dispose());
@@ -3907,9 +4383,51 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     opts.onWelcome?.({ serverName: 'mock', features });
     opts.onStatus('connected', null);
     const receive = (msg: HookMessage) => opts.onMessage(msg, () => true);
-    return { manager, frames, receive };
+    return { manager, frames, receive, store, dispose, transports };
   }
   const row = { teamId: 'T1', teamName: 'Workspace', slackUserId: 'U1', slackUserName: 'tester' };
+
+  it.each(['none', 'bot', 'communications-on', 'communications-off'] as const)('解绑后等权威快照再决定是否释放 Slack：保留 %s', (retained) => {
+    const { manager, receive, store, dispose, transports } = communicationsHarness();
+    const other = { ...row, teamId: 'T2' };
+    const bindings = retained === 'bot' ? [other] : [];
+    const communications = retained.startsWith('communications') ? [{ ...other, enabled: retained === 'communications-on' }] : [];
+    receive(makeBindState({ bindings: [row, ...bindings], communications }));
+    expect(manager.revokeTeam('T1')).toBe(true);
+    expect(dispose).not.toHaveBeenCalled();
+    receive(makeBindState({ bindings, communications }));
+    expect(store.get().enabled).toBe(retained !== 'none');
+    expect(dispose).toHaveBeenCalledTimes(retained === 'none' ? 1 : 0);
+    manager.sync();
+    expect(transports).toHaveLength(retained === 'none' ? 1 : 2);
+  });
+
+  it('最后一项通讯授权删除后释放连接，快照先到时仍等待工具回执', async () => {
+    const { manager, receive, frames, dispose, store } = communicationsHarness();
+    receive(makeBindState({ bindings: [], communications: [{ ...row, enabled: true }] }));
+    const removed = manager.revokeTeam('T1');
+    const request = frames.at(-1)!;
+    if (request.type !== 'tool.request') throw new Error('remove missing');
+    receive(makeBindState({ bindings: [], communications: [] }));
+    expect(dispose).not.toHaveBeenCalled();
+    receive(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: { removed: true } }));
+    expect(await removed).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(store.get().enabled).toBe(false);
+  });
+
+  it.each(['denied', 'none'] as const)('解绑最后一个 workspace 时保留进行中的授权，%s 后释放', (ending) => {
+    const { manager, receive, dispose } = communicationsHarness();
+    receive(makeBindState({ bindings: [row] }));
+    expect(manager.addBinding()).toBe(true);
+    expect(manager.revokeTeam('T1')).toBe(true);
+    receive(makeBindState({ bindings: [] }));
+    expect(manager.snapshot().enabled).toBe(true);
+    expect(dispose).not.toHaveBeenCalled();
+    receive(makeBindUpdate({ state: ending, slackUserId: null, slackUserName: null, message: null }));
+    expect(manager.snapshot().enabled).toBe(false);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
 
   it.each(['snapshot', 'connected'] as const)('旧 multi-team 的缓存行不阻断自动绑定：%s', async (entry) => {
     const { manager, frames, receive } = communicationsHarness(['slack-tools', 'multi-team']);
@@ -3955,7 +4473,7 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     receive(makeBindState({ bindings: [], communications: [{ ...row, enabled: true }] }));
     expect(manager.snapshot().bindings).toEqual([expect.objectContaining({ displaced: true, communicationsEnabled: true })]);
     expect(manager.getSlackToolAvailability().bound).toBe(true);
-    manager.setProviderEnabled('slack', true); // 重复开启总连接也不能发起 Bot 授权。
+    manager.setProviderEnabled('slack', true);
     const off = manager.setSlackCommunications('T1', false);
     const request = frames.at(-1)!;
     expect(request).toMatchObject({ type: 'tool.request', payload: { tool: 'communications.set', teamId: 'T1', args: { enabled: false } } });
@@ -4028,7 +4546,6 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
 });
 
 describe('Slack 网关工具代理(tool.request/tool.response)', () => {
-  /** 建连 -> welcome(带/不带 slack-tools)-> 绑定 confirmed 的通用起手。 */
   async function connectWithTools(opts: {
     features?: string[];
     confirmed?: boolean;
@@ -4082,7 +4599,6 @@ describe('Slack 网关工具代理(tool.request/tool.response)', () => {
       ),
     );
     expect(await pending).toEqual({ ok: true, result: { hit: 1 } });
-    // 可用性快照三真
     expect(manager.getSlackToolAvailability()).toMatchObject({
       connected: true,
       bound: true,
@@ -4142,7 +4658,6 @@ describe('Slack 网关工具代理(tool.request/tool.response)', () => {
     const r = await pending;
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe('TIMEOUT');
-    // 迟到帧: 不抛不炸(replyTo 已无配对)
     sock.send(
       serializeHookMessage(
         makeToolResponse({ replyTo: req.payload.requestId, ok: true, result: 1 }),
@@ -4159,8 +4674,6 @@ describe('Slack 网关工具代理(tool.request/tool.response)', () => {
     const r = await pending;
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe('HOOK_NOT_CONNECTED');
-    // 瞬时断线只让调用期 fail-closed，不触发 Codex 工具清单抖动；下一次 welcome
-    // 会整组覆盖能力快照。
     expect(manager.getSlackToolAvailability()).toMatchObject({
       connected: false,
       serverSupportsTools: true,
@@ -4172,7 +4685,6 @@ describe('多 workspace 绑定(multi-team)', () => {
   const T1 = { teamId: 'T1', teamName: 'acme', slackUserId: 'U1', slackUserName: 'devuser' };
   const T2 = { teamId: 'T2', teamName: 'sideproj', slackUserId: 'U2', slackUserName: 'lizi2' };
 
-  /** 建连到 connected 的 multi-team 起手(welcome 宣告 multi-team [+ 可选 slack-tools])。 */
   async function connectMulti(opts?: {
     managerOverrides?: Partial<HookControlManagerDeps>;
     features?: string[];
@@ -4212,13 +4724,11 @@ describe('多 workspace 绑定(multi-team)', () => {
       { ...T1, displaced: false },
       { ...T2, displaced: false },
     ]);
-    // legacy binding 字段映射为首个可用绑定(老消费点兼容)
     expect(snap.binding).toMatchObject({
       state: 'confirmed',
       slackUserId: 'U1',
       teamName: 'acme',
     });
-    // 本地缓存随快照落盘
     expect(store.get().bindingsCache).toEqual([T1, T2]);
   });
 
@@ -4246,7 +4756,7 @@ describe('多 workspace 绑定(multi-team)', () => {
     expect(manager.addBinding()).toBe(true);
     const bind = await server.waitFor('bind.start');
     if (bind.type !== 'bind.start') throw new Error('unreachable');
-    expect(bind.payload.teamId).toBeUndefined(); // 添加新 workspace: 授权页自选
+    expect(bind.payload.teamId).toBeUndefined();
     expect(manager.snapshot().pendingBind?.state).toBe('pending');
 
     const authorizeUrl = 'https://slack.example.com/authorize?state=add';
@@ -4265,7 +4775,6 @@ describe('多 workspace 绑定(multi-team)', () => {
       .poll(() => manager.snapshot().pendingBind?.authorizeUrl, { timeout: 3000 })
       .toBe(authorizeUrl);
     expect(opened).toEqual([authorizeUrl]);
-    // 已有真在途授权时重复 addBinding 幂等忽略(不重发帧)
     expect(manager.addBinding()).toBe(true);
     expect(server.frames.filter((f) => f.type === 'bind.start')).toHaveLength(1);
 
@@ -4298,14 +4807,10 @@ describe('多 workspace 绑定(multi-team)', () => {
   });
 
   it('重连/重启后回放带 teamId 的终止态: intent 回退为 add, 不被误判为定向重绑', async () => {
-    // 场景: 进程重启或重连使内存 pendingBind 丢失, server 回放一个 add 流
-    // 的 denied 终止态(带用户所选 team 的 teamId)。此时无法知道原发起意图,
-    // fallback 必须保守取 add —— 否则重试会 rebindTeam(teamId) 把授权页固定
-    // 到旧 workspace, 用户无法切换完成新增。
     const { manager, sock } = await connectMulti();
     sock.send(serializeHookMessage(makeBindState({ bindings: [T1] })));
     await expect.poll(() => manager.snapshot().bindings.length, { timeout: 3000 }).toBe(1);
-    expect(manager.snapshot().pendingBind).toBeNull(); // 本地无在途授权(重启后)
+    expect(manager.snapshot().pendingBind).toBeNull();
 
     sock.send(
       serializeHookMessage(
@@ -4321,7 +4826,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     await expect
       .poll(() => manager.snapshot().pendingBind?.state, { timeout: 3000 })
       .toBe('denied');
-    // 关键断言: teamId 只描述冲突/所选 team, 不携带重绑意图
     expect(manager.snapshot().pendingBind?.intent).toBe('add');
     expect(manager.snapshot().pendingBind?.teamId).toBe('T1');
   });
@@ -4348,7 +4852,6 @@ describe('多 workspace 绑定(multi-team)', () => {
         timeout: 3000,
       })
       .toBe(true);
-    // 另一行不受影响; 总开关不弹回, 连接保持
     expect(manager.snapshot().bindings.find((b) => b.teamId === 'T2')?.displaced).toBe(false);
     expect(store.get().enabled).toBe(true);
     expect(manager.snapshot().status).toBe('connected');
@@ -4385,7 +4888,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     expect(manager.snapshot().bindings.map((b) => b.teamId)).toEqual(['T2']);
     expect(store.get().bindingsCache.map((b) => b.teamId)).toEqual(['T2']);
 
-    // displaced 行删除: 不发帧, 只清本地缓存
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -4441,15 +4943,11 @@ describe('多 workspace 绑定(multi-team)', () => {
     await expect.poll(() => manager.snapshot().bindings.length, { timeout: 3000 }).toBe(2);
     expect(gateChanges).toEqual([true]);
 
-    // ipc SET_ENABLED(false) 的真实编排: revokeAndDisconnect -> setProviderEnabled.
-    // revoke 时 store 仍是 enabled，必须在 enabled 位翻转后再关闭工具 gate。
     manager.revokeAndDisconnect();
     manager.setProviderEnabled('slack', false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
     expect(gateChanges).toEqual([true, false]);
-    // 没有任何 bind.revoke 帧(无在途授权时连 pendingOnly 也不发)
     expect(server.frames.some((f) => f.type === 'bind.revoke')).toBe(false);
-    // 绑定与缓存保留 —— 「已关闭 · N 个绑定已保留」的数据源
     expect(manager.snapshot().bindings).toHaveLength(2);
     expect(store.get().bindingsCache).toHaveLength(2);
   });
@@ -4459,7 +4957,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     const store = memoryStore({ url, bindingsCache: [T1, T2] });
     const manager = makeManager(store);
     cleanups.push(() => manager.dispose());
-    // 冷启动(未连接)即可从缓存显示绑定行
     expect(manager.snapshot().bindings).toHaveLength(2);
 
     const connPromise = once(wss, 'connection') as Promise<[ServerSocket]>;
@@ -4474,7 +4971,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     );
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 服务端只剩 T2(T1 在离线期间被另一台设备顶掉)
     sock.send(serializeHookMessage(makeBindState({ bindings: [T2] })));
     await expect
       .poll(() => manager.snapshot().bindings.find((b) => b.teamId === 'T1')?.displaced, {
@@ -4482,7 +4978,6 @@ describe('多 workspace 绑定(multi-team)', () => {
       })
       .toBe(true);
     expect(manager.snapshot().bindings.find((b) => b.teamId === 'T2')?.displaced).toBe(false);
-    // displaced 行的 team 信息留在缓存(重启后仍能显示与重绑)
     expect(
       store
         .get()
@@ -4504,11 +4999,9 @@ describe('多 workspace 绑定(multi-team)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock-old', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 老 server 是单绑定权威: 缓存行清空, UI 回落单绑定样式
     expect(manager.snapshot().serverMultiTeam).toBe(false);
     expect(manager.snapshot().bindings).toEqual([]);
     expect(store.get().bindingsCache).toEqual([]);
-    // 多绑定动作 no-op(不发帧)
     expect(manager.addBinding()).toBe(false);
     expect(manager.rebindTeam('T1')).toBe(false);
     await new Promise((r) => setTimeout(r, 30));
@@ -4522,7 +5015,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     });
     manager.armAutoBind();
     sock.send(serializeHookMessage(makeBindState({ bindings: [] })));
-    // 测试注入 5ms 延迟窗后发起；生产默认仍为 300ms。
     const bind = await server.waitFor('bind.start');
     expect(bind.type).toBe('bind.start');
     const authorizeUrl = 'https://slack.example.com/authorize?state=first';
@@ -4558,7 +5050,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     try {
       manager.armAutoBind();
       sock.send(serializeHookMessage(makeBindState({ bindings: [] })));
-      // server 回放旧的进行中授权(旧链接) —— 在延迟窗内先到
       sock.send(
         serializeHookMessage(
           makeBindUpdate({
@@ -4571,7 +5062,7 @@ describe('多 workspace 绑定(multi-team)', () => {
         ),
       );
       await server.waitFor('bind.start');
-      expect(opened).toEqual([]); // 旧链接不弹
+      expect(opened).toEqual([]);
       const freshUrl = 'https://slack.example.com/authorize?state=fresh';
       sock.send(
         serializeHookMessage(
@@ -4586,8 +5077,6 @@ describe('多 workspace 绑定(multi-team)', () => {
       );
       await openedPromise;
       expect(opened).toEqual([freshUrl]);
-      // 精确推进测试注入的延迟窗；旧 timer 已在 pending 回放路径清除,
-      // 因此不会再发第二个 bind.start。
       await vi.advanceTimersByTimeAsync(5);
       expect(server.frames.filter((f) => f.type === 'bind.start')).toHaveLength(1);
     } finally {
@@ -4614,9 +5103,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     await expect
       .poll(() => manager.snapshot().pendingBind?.state, { timeout: 3000 })
       .toBe('pending');
-    // 用户在授权页点取消 → server 推 denied → 首绑(0 绑定)自动关开关,
-    // 但终止态必须留在快照里 —— 渲染层靠它显示失败原因与重试提示,
-    // 否则用户只看到开关静默弹回(review P1)
     sock.send(
       serializeHookMessage(
         makeBindUpdate({ state: 'denied', slackUserId: null, slackUserName: null, message: null }),
@@ -4633,7 +5119,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     sock.send(serializeHookMessage(makeBindState({ bindings: [T1] })));
     await expect.poll(() => manager.snapshot().bindings.length, { timeout: 3000 }).toBe(1);
 
-    // 「添加 workspace」流: 用户在授权页没切 workspace, confirmed 回的还是 T1
     expect(manager.addBinding()).toBe(true);
     await server.waitFor('bind.start');
     sock.send(
@@ -4656,7 +5141,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     expect(snap.pendingBind?.teamId).toBe('T1');
     expect(snap.bindings).toHaveLength(1);
 
-    // 指定 team 的重绑(刷新授权)回到同 team 是预期动作, 不合成提示
     expect(manager.cancelPendingBind()).toBe(true);
     expect(manager.rebindTeam('T1')).toBe(true);
     await expect
@@ -4704,7 +5188,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     );
     expect(await pending).toEqual({ ok: true, result: 1 });
 
-    // 不带 teamId 的调用(如 status 总览)不注入字段
     const pending2 = manager.callSlackTool('status');
     const req2 = await new Promise<HookMessage>((resolve) => {
       const check = (): void => {
@@ -4740,5 +5223,501 @@ describe('多 workspace 绑定(multi-team)', () => {
       ),
     );
     await expect(promise).resolves.toEqual({ bound: true, prefs: [] });
+  });
+});
+
+
+describe('store Feishu multi-account manager', () => {
+  const second: ProviderBindStatusPayload = { ...FEISHU_CONFIRMED, bindingId: 'binding-feishu-2', principalId: 'ou_second',
+    principalName: 'Second User', tenantKey: 'tenant-b', actions: ['revoke', 'select_device'] };
+  const features = [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND];
+  it('updates only known working computer display while an additional account authorizes', () => {
+    const mirror = vi.fn();
+    const { manager, transports, sent } = feishuLaneHarness({ onHookReadyForPrefsMirror: mirror }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    const first = { ...FEISHU_CONFIRMED, workingDevice: { name: 'Office PC', isCurrent: false },
+      appInfo: { appId: FEISHU_CONFIRMED.scopeId!, brand: 'feishu' as const, appType: 'store' as const,
+        botName: 'Cindy', organization: null, tenantName: 'Feishu Acme' } };
+    opts.onMessage(makeProviderBindState({ ...first, bindings: [first, second] }), () => true);
+    expect(manager.snapshot().feishu.bindings?.[0]?.workingDevice).toEqual(first.workingDevice);
+    expect(manager.snapshot().feishu.bindings?.[0]?.tenantName).toBe('Feishu Acme');
+    manager.providerBindStart('feishu');
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('start missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'new-auth' }), () => true);
+    mirror.mockClear(); const count = sent.length;
+    const update = { requestId: 'other-computer-changed', provider: 'feishu' as const, bindingId: first.bindingId!, ok: true,
+      workingDevice: { name: 'This PC', isCurrent: true } };
+    opts.onMessage(makeProviderBindSelection(update), () => true);
+    opts.onMessage(makeProviderBindSelection({ ...update, bindingId: 'foreign-binding' }), () => true);
+    expect(manager.snapshot().feishu.binding).toMatchObject({ state: 'pending', attemptId: 'new-auth' });
+    expect(manager.snapshot().feishu.bindings?.[0]?.workingDevice).toEqual(update.workingDevice);
+    expect(manager.snapshot().feishu.bindings).toHaveLength(2);
+    expect(manager.snapshot().feishu.bindings?.[1]?.workingDevice).toBeUndefined();
+    expect(sent).toHaveLength(count); expect(mirror).not.toHaveBeenCalled();
+  });
+
+  it('keeps nameless confirmed bindings in the cache and preserves their first-account position', () => {
+    const { manager, transports, store } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    const nameless = { ...FEISHU_CONFIRMED, scopeName: null };
+    opts.onMessage(makeProviderBindState({ ...nameless, bindings: [nameless, second] }), () => true);
+    expect(store.get().feishuBindingsCache?.map((row) => row.bindingId)).toEqual([nameless.bindingId, second.bindingId]);
+    expect(store.get().feishuBindingCache).toMatchObject({ bindingId: nameless.bindingId, scopeName: null });
+  });
+
+  it('accepts a re-linked identity only with the exact current attempt and clears its tombstone', () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, state: 'revoked', reason: 'user-revoked' }), () => true);
+    expect(manager.providerBindStart('feishu')).toBe(true);
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('start missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'relink' }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, completedAttemptId: 'older' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.bindingId)).toEqual([second.bindingId]);
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, completedAttemptId: 'relink' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.bindingId)).toEqual([second.bindingId, FEISHU_CONFIRMED.bindingId]);
+    opts.onWelcome?.({ serverName: 'store', features });
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    expect(manager.snapshot().feishu.bindings).toHaveLength(2);
+  });
+
+  it.each(['before-cancel-reply', 'after-cancel-reply', 'after-disconnect'] as const)('reconciles an exact authorization completion %s', (delivery) => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    manager.providerBindStart('feishu');
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('start missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'cancel-race' }), () => true);
+    expect(manager.providerBindCancel('feishu')).toBe(true);
+    const cancel = sent.findLast((frame) => frame.type === 'provider.bind.cancel')!;
+    if (cancel.type !== 'provider.bind.cancel') throw new Error('cancel missing');
+    if (delivery === 'after-cancel-reply') opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING,
+      state: 'failed', reason: 'cancelled', replyTo: cancel.payload.requestId, attemptId: 'cancel-race',
+      connectUrl: null, bindCode: null, expiresAt: null, actions: ['retry'] }), () => true);
+    if (delivery === 'after-disconnect') {
+      opts.onStatus('connecting', null);
+      opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+      opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    }
+    opts.onMessage(makeProviderBindUpdate({ ...second, completedAttemptId: 'older' }), () => true);
+    expect(manager.snapshot().feishu.bindings).toHaveLength(1);
+    opts.onMessage(makeProviderBindUpdate({ ...second, completedAttemptId: 'cancel-race' }), () => true);
+    expect(manager.snapshot().feishu.bindings).toHaveLength(delivery === 'after-disconnect' ? 1 : 2);
+    expect(manager.snapshot().feishu.enabled).toBe(true);
+  });
+
+  it('authorizes each identity, delegates shared defaults to the store server, and clears hot state at the Cindy account boundary', async () => {
+    const notifyProviderPrefs = vi.fn();
+    const { manager, transports, sent } = feishuLaneHarness({ notifyProviderPrefs }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    for (const [principalId, expected] of [['ou_user', true], ['ou_second', true], ['ou_unlinked', false]] as const) {
+      const replies: HookMessage[] = [];
+      opts.onMessage(makeQueryRequest({ queryId: principalId, kind: 'workspaces', recipient: { scopeId: 'cli_a000000000000001', principalId } }),
+        (frame) => { replies.push(frame); return true; });
+      await vi.waitFor(() => expect(replies).toHaveLength(1), { interval: 1 });
+      expect(replies[0]).toMatchObject({ type: 'query.response', payload: { ok: expected } });
+    }
+    const writing = manager.setProviderWorkspacePrefs('feishu', 'chat', { model: 'store-model' });
+    const request = sent.findLast((frame) => frame.type === 'provider.prefs.set')!;
+    if (request.type !== 'provider.prefs.set') throw new Error('prefs request missing');
+    expect(request.payload.bindingId).toBe(FEISHU_CONFIRMED.bindingId);
+    opts.onMessage(makeProviderPrefsState({ provider: 'feishu', bindingId: request.payload.bindingId, scopeId: null,
+      replyTo: request.payload.requestId, bound: true, prefs: [] }), () => true);
+    await writing;
+    opts.onMessage(makeProviderPrefsState({ provider: 'feishu', bindingId: second.bindingId!, scopeId: null,
+      replyTo: null, bound: true, prefs: [] }), () => true);
+    expect(notifyProviderPrefs).not.toHaveBeenCalled();
+    opts.onMessage(makeProviderPrefsState({ provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!, scopeId: null,
+      replyTo: null, bound: true, prefs: [] }), () => true);
+    expect(notifyProviderPrefs).toHaveBeenCalledOnce();
+    await manager.deactivateAccount();
+    expect(manager.snapshot().feishu.bindings).toEqual([]);
+    expect(manager.snapshot().feishu.binding).toBeNull();
+  });
+
+  it('keeps revocations across repeated hello and stale snapshots of the same application', () => {
+    const { manager, transports } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...second, state: 'revoked', reason: 'user-revoked' }), () => true);
+    opts.onWelcome?.({ serverName: 'store', features });
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    opts.onMessage(makeProviderBindUpdate(second), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+  });
+
+  it('keeps another account selection alive while unlinking one identity', async () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    const selecting = manager.providerBindSelect('feishu', second.bindingId!);
+    const result = selecting.then(() => 'selected', () => 'cancelled');
+    const request = sent.findLast((frame) => frame.type === 'provider.bind.select')!;
+    if (request.type !== 'provider.bind.select') throw new Error('selection missing');
+    manager.providerBindRevoke('feishu', FEISHU_CONFIRMED.bindingId!);
+    opts.onMessage(makeProviderBindSelection({ ...request.payload, ok: true }), () => true);
+    expect(await result).toBe('selected');
+  });
+
+  it.each(['before', 'after'] as const)('rejects an offline-unlinked identity confirmed %s the reconnect snapshot without extra requests', (delivery) => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    manager.providerBindStart('feishu');
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('link missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'offline-attempt' }), () => true);
+    opts.onStatus('connecting', null);
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    const frameCount = sent.length;
+    const lateConfirmation = makeProviderBindUpdate({ ...second, completedAttemptId: 'offline-attempt' });
+    if (delivery === 'before') opts.onMessage(lateConfirmation, () => true);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    opts.onMessage(lateConfirmation, () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+    expect(sent).toHaveLength(frameCount);
+    expect(manager.providerBindStart('feishu')).toBe(true);
+  });
+
+  it.each(['before', 'after'] as const)('invalidates an unseen authorization on active rebuild before its late confirmation arrives %s the snapshot', (delivery) => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const original = transports[0]!;
+    original.onWelcome?.({ serverName: 'store', features }); original.onStatus('connected', null);
+    original.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    manager.providerBindStart('feishu');
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('link missing');
+    original.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'rebuild-attempt' }), () => true);
+    manager.sync(); original.onStatus('stopped', null);
+    const reconnected = transports[1]!;
+    reconnected.onWelcome?.({ serverName: 'store', features }); reconnected.onStatus('connected', null);
+    const frameCount = sent.length;
+    const lateConfirmation = makeProviderBindUpdate({ ...second, completedAttemptId: 'rebuild-attempt' });
+    if (delivery === 'before') reconnected.onMessage(lateConfirmation, () => true);
+    reconnected.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    reconnected.onMessage(lateConfirmation, () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+    expect(manager.snapshot().feishu.binding?.attemptId).not.toBe('rebuild-attempt');
+    expect(sent).toHaveLength(frameCount);
+    expect(manager.providerBindStart('feishu')).toBe(true);
+  });
+
+  it('retains an active authorization across hello but releases the channel after its cancelled attempt loses the last identity', () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    manager.providerBindStart('feishu');
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('start missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'in-progress' }), () => true);
+    opts.onWelcome?.({ serverName: 'store', features });
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    expect(manager.snapshot().feishu.binding?.attemptId).toBe('in-progress');
+    expect(manager.providerBindCancel('feishu')).toBe(true);
+    const cancel = sent.findLast((frame) => frame.type === 'provider.bind.cancel')!;
+    if (cancel.type !== 'provider.bind.cancel') throw new Error('cancel missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: cancel.payload.requestId,
+      state: 'failed', attemptId: 'in-progress', reason: 'cancelled', connectUrl: null, bindCode: null, expiresAt: null }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, state: 'revoked', reason: 'user-revoked' }), () => true);
+    expect(manager.snapshot().feishu.bindings).toEqual([]);
+    expect(manager.snapshot().feishu.enabled).toBe(false);
+  });
+
+  it.each([{ features: [] }, { features: FEISHU_FEATURES }])('invalidates store authorization when negotiated capabilities are lost: $features', ({ features: unavailableFeatures }) => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    manager.providerBindStart('feishu');
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('link missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'old-capability' }), () => true);
+    opts.onWelcome?.({ serverName: 'store', features: unavailableFeatures });
+    opts.onWelcome?.({ serverName: 'store', features });
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...second, completedAttemptId: 'old-capability' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+    expect(manager.providerBindStart('feishu')).toBe(true);
+  });
+
+  it('records an unseen revocation so a delayed confirmation cannot restore that identity', () => {
+    const { manager, transports } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...second, state: 'revoked', reason: 'user-revoked' }), () => true);
+    opts.onMessage(makeProviderBindUpdate({ ...second, completedAttemptId: 'old-append' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+  });
+
+  it('accepts both durable revocations when account unlink requests overlap', () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    for (const row of [FEISHU_CONFIRMED, second]) expect(manager.providerBindRevoke('feishu', row.bindingId!)).toBe(true);
+    const requests = sent.filter((frame) => frame.type === 'provider.bind.revoke');
+    for (const row of [FEISHU_CONFIRMED, second]) {
+      const request = requests.find((frame) => frame.type === 'provider.bind.revoke' && frame.payload.bindingId === row.bindingId)!;
+      if (request.type !== 'provider.bind.revoke') throw new Error('unlink missing');
+      opts.onMessage(makeProviderBindUpdate({ ...row, replyTo: request.payload.requestId, state: 'revoked', reason: 'user-revoked' }), () => true);
+    }
+    expect(manager.snapshot().feishu.bindings).toEqual([]);
+    expect(manager.snapshot().feishu.enabled).toBe(false);
+  });
+
+  it('keeps an optimistic new authorization when an older OAuth confirmation arrives first', () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    expect(manager.providerBindStart('feishu')).toBe(true);
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('link missing');
+    opts.onMessage(makeProviderBindUpdate({ ...second, completedAttemptId: 'previous-authorization' }), () => true);
+    expect(manager.snapshot().feishu.binding?.state).toBe('pending');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'current-authorization' }), () => true);
+    expect(manager.snapshot().feishu.binding).toMatchObject({ state: 'pending', attemptId: 'current-authorization' });
+    expect(manager.snapshot().feishu.bindings).toHaveLength(1);
+  });
+
+  it('uses the existing link action to append, keeps both authorized, and revokes only the requested account', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, sent, dispose } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED] }), () => true);
+    expect(manager.providerBindStart('feishu')).toBe(true);
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('link request missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'append' }), () => true);
+    opts.onMessage(makeTaskDispatch({ requestId: 'first-still-works', externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g1',
+      prompt: 'run', workspace: 'chat', source: { im: 'feishu' } }), () => true);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledOnce();
+    opts.onMessage(makeProviderBindUpdate({ ...second, completedAttemptId: 'append' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user', 'ou_second']);
+    expect(manager.providerBindRevoke('feishu', second.bindingId!)).toBe(true);
+    const revoke = sent.findLast((frame) => frame.type === 'provider.bind.revoke')!;
+    if (revoke.type !== 'provider.bind.revoke') throw new Error('unlink missing');
+    opts.onMessage(makeProviderBindUpdate({ ...second, replyTo: revoke.payload.requestId, state: 'revoked', reason: 'user-revoked' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+    expect(manager.snapshot().feishu.enabled).toBe(true);
+    expect(dispose).not.toHaveBeenCalled();
+    const rejected: HookMessage[] = [];
+    opts.onMessage(makeTaskDispatch({ requestId: 'revoked-account', externalKey: 'feishu:dm:cli_a000000000000001:ou_second:g1',
+      prompt: 'no', workspace: 'chat', source: { im: 'feishu' } }), (frame) => { rejected.push(frame); return true; });
+    expect(rejected).toContainEqual(expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected' }) }));
+  });
+
+  it('merges early revocations and waits for a snapshot before granting an untracked identity', () => {
+    const { manager, transports } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    const third = { ...second, bindingId: 'third', principalId: 'ou_third' };
+    opts.onMessage(makeProviderBindUpdate({ ...second, state: 'revoked', reason: 'user-revoked' }), () => true);
+    opts.onMessage(makeProviderBindUpdate(third), () => true);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+    opts.onMessage(makeProviderBindUpdate(second), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user']);
+    opts.onWelcome?.({ serverName: 'store', features });
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, third] }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.principalId)).toEqual(['ou_user', 'ou_third']);
+  });
+
+  it('selects a specific account and keeps existing identities after cancelling another authorization', async () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'store', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, bindings: [FEISHU_CONFIRMED, second] }), () => true);
+    const selecting = manager.providerBindSelect('feishu', second.bindingId!);
+    const select = sent.findLast((frame) => frame.type === 'provider.bind.select')!;
+    if (select.type !== 'provider.bind.select') throw new Error('selection missing');
+    expect(select.payload.bindingId).toBe(second.bindingId);
+    opts.onMessage(makeProviderBindSelection({ ...select.payload, ok: true }), () => true); await selecting;
+    expect(manager.providerBindStart('feishu')).toBe(true);
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('link missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'cancel-new' }), () => true);
+    expect(manager.providerBindCancel('feishu')).toBe(true);
+    const cancel = sent.findLast((frame) => frame.type === 'provider.bind.cancel')!;
+    if (cancel.type !== 'provider.bind.cancel') throw new Error('cancel missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, connectUrl: null, bindCode: null, expiresAt: null,
+      state: 'failed', reason: 'cancelled', replyTo: cancel.payload.requestId, attemptId: 'cancel-new' }), () => true);
+    expect(manager.snapshot().feishu.bindings).toHaveLength(2);
+    expect(manager.snapshot().feishu.enabled).toBe(true);
+  });
+});
+
+
+describe('coexisting Feishu bot manager', () => {
+  const features = [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_MULTI_APP];
+  const org = { ...FEISHU_CONFIRMED, scopeId: 'cli_a000000000000002', bindingId: 'org-binding', principalId: 'org-user' };
+  const app = { appId: 'cli_a000000000000001', brand: 'feishu' as const, appType: 'store' as const, botName: 'Cindy', organization: 'example' };
+  const other = { ...app, appId: 'cli_a000000000000002', appType: 'self_built' as const, botName: 'Org Cindy' };
+  const applications = [{ app, bindings: [FEISHU_CONFIRMED] }, { app: other, bindings: [org] }];
+  it('withdraws every identity on an empty authoritative application snapshot', async () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, sent } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications }), () => true);
+    const count = sent.length;
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, state: 'none', bindingId: null, principalId: null, principalName: null,
+      scopeId: null, scopeName: null, remediationUrl: null, actions: [], applications: [], bindings: [] }), () => true);
+    expect(manager.snapshot().feishu).toMatchObject({ available: false, applications: [], bindings: [], binding: { state: 'none' } });
+    expect(manager.providerBindStart('feishu')).toBe(false); expect(sent).toHaveLength(count);
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeQueryRequest({ queryId: 'empty-apps', kind: 'workspaces', recipient: { scopeId: 'cli_a000000000000001', principalId: 'ou_user' } }), (frame) => { replies.push(frame); return true; });
+    await vi.waitFor(() => expect(replies).toHaveLength(1), { interval: 1 });
+    expect(replies[0]).toMatchObject({ type: 'query.response', payload: { ok: false } });
+    opts.onMessage(makeTaskDispatch({ requestId: 'empty-app-work', externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g1', prompt: 'reject', workspace: 'chat', source: { im: 'feishu' } }), (frame) => { replies.push(frame); return true; });
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications }), () => true);
+    expect(manager.snapshot().feishu).toMatchObject({ available: true, bindings: [{ bindingId: FEISHU_CONFIRMED.bindingId }, { bindingId: org.bindingId }] });
+  });
+
+  it('keeps permitted bots connected after the final identity is unlinked', () => {
+    const { manager, transports, store } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications: [applications[0]!, { app: other, bindings: [] }] }), () => true);
+    manager.providerBindRevoke('feishu', FEISHU_CONFIRMED.bindingId!);
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, state: 'revoked', reason: 'user-revoked' }), () => true);
+    expect(store.get().feishuEnabled).toBe(true);
+    expect(manager.snapshot().feishu).toMatchObject({ enabled: true, status: 'connected', bindings: [], applications: [app, other] });
+    expect(manager.providerBindStart('feishu', 'cli_a000000000000002')).toBe(true);
+  });
+
+  it('keeps the projected app canonical when application ordering differs', async () => {
+    const notifyProviderPrefs = vi.fn();
+    const { manager, transports, sent, store } = feishuLaneHarness({ notifyProviderPrefs }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications: [applications[1]!, applications[0]!] }), () => true);
+    expect(manager.snapshot().feishu.applications).toEqual([other, app]);
+    expect(manager.snapshot().feishu.binding?.bindingId).toBe(FEISHU_CONFIRMED.bindingId);
+    expect(store.get().feishuBindingCache?.bindingId).toBe(FEISHU_CONFIRMED.bindingId);
+    const reading = manager.getProviderWorkspacePrefs('feishu');
+    const request = sent.findLast((frame) => frame.type === 'provider.prefs.get')!;
+    if (request.type !== 'provider.prefs.get') throw new Error('prefs request missing');
+    expect(request.payload.bindingId).toBe(FEISHU_CONFIRMED.bindingId);
+    opts.onMessage(makeProviderPrefsState({ provider: 'feishu', bindingId: request.payload.bindingId, scopeId: null,
+      replyTo: request.payload.requestId, bound: true, prefs: [] }), () => true);
+    await reading;
+    opts.onMessage(makeProviderBindState({ ...org, applications }), () => true);
+    expect(manager.snapshot().feishu.binding?.bindingId).toBe(org.bindingId);
+    expect(store.get().feishuBindingCache?.bindingId).toBe(org.bindingId);
+    opts.onMessage(makeProviderPrefsState({ provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!, scopeId: null,
+      replyTo: null, bound: true, prefs: [] }), () => true);
+    expect(notifyProviderPrefs).not.toHaveBeenCalled();
+    opts.onMessage(makeProviderPrefsState({ provider: 'feishu', bindingId: org.bindingId!, scopeId: null,
+      replyTo: null, bound: true, prefs: [] }), () => true);
+    expect(notifyProviderPrefs).toHaveBeenCalledOnce();
+  });
+
+  it('applies later app snapshots, preserves a live attempt and rejects removed app traffic', async () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, sent } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications }), () => true);
+    expect(manager.providerBindStart('feishu', 'cli_a000000000000001')).toBe(true);
+    const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (start.type !== 'provider.bind.start') throw new Error('start missing');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'kept-attempt' }), () => true);
+    opts.onMessage(makeProviderBindState({ ...org, applications: [{ app, bindings: [] }, applications[1]!] }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.bindingId)).toEqual([org.bindingId]);
+    expect(manager.snapshot().feishu.binding?.attemptId).toBe('kept-attempt');
+    opts.onMessage(makeProviderBindState({ ...org, applications: [applications[1]!] }), () => true);
+    expect(manager.snapshot().feishu.applications).toEqual([other]);
+    expect(manager.snapshot().feishu.binding?.state).toBe('confirmed');
+    opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, completedAttemptId: 'kept-attempt' }), () => true);
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeQueryRequest({ queryId: 'removed-store', kind: 'workspaces', recipient: { scopeId: 'cli_a000000000000001', principalId: 'ou_user' } }),
+      (frame) => { replies.push(frame); return true; });
+    await vi.waitFor(() => expect(replies).toHaveLength(1), { interval: 1 });
+    expect(replies[0]).toMatchObject({ type: 'query.response', payload: { ok: false } });
+    opts.onMessage(makeTaskDispatch({ requestId: 'removed-app', externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g1', prompt: 'reject',
+      workspace: 'chat', source: { im: 'feishu' } }), (frame) => { replies.push(frame); return true; });
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+    expect(replies).toContainEqual(expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected' }) }));
+    expect(manager.providerBindStart('feishu', 'cli_a000000000000001')).toBe(false);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.bindingId)).toEqual([FEISHU_CONFIRMED.bindingId, org.bindingId]);
+    opts.onMessage(makeTaskDispatch({ requestId: 'restored-app', externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g1', prompt: 'allow',
+      workspace: 'chat', source: { im: 'feishu' } }), () => true);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledOnce();
+  });
+
+  it('authorizes both app identities and keeps the other bot active after one unlink', async () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications }), () => true);
+    expect(manager.snapshot().feishu.applications).toEqual([app, other]);
+    for (const [scopeId, principalId, allowed] of [['cli_a000000000000001', 'ou_user', true], ['cli_a000000000000002', 'org-user', true], ['cli_a000000000000004', 'org-user', false]] as const) {
+      const replies: HookMessage[] = [];
+      opts.onMessage(makeQueryRequest({ queryId: scopeId, kind: 'workspaces', recipient: { scopeId, principalId } }),
+        (frame) => { replies.push(frame); return true; });
+      await vi.waitFor(() => expect(replies).toHaveLength(1), { interval: 1 });
+      expect(replies[0]).toMatchObject({ type: 'query.response', payload: { ok: allowed } });
+    }
+    expect(manager.providerBindStart('feishu', 'cli_a000000000000002')).toBe(false);
+    expect(manager.providerBindRevoke('feishu', org.bindingId!)).toBe(true);
+    opts.onMessage(makeProviderBindUpdate({ ...org, state: 'revoked', reason: 'user-revoked' }), () => true);
+    expect(manager.snapshot().feishu.bindings?.map((row) => row.bindingId)).toEqual([FEISHU_CONFIRMED.bindingId]);
+    expect(manager.snapshot().feishu.enabled).toBe(true);
+    expect(manager.providerBindStart('feishu', 'cli_a000000000000002')).toBe(true);
+    const request = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (request.type !== 'provider.bind.start') throw new Error('start missing');
+    expect(request.payload.scopeId).toBe('cli_a000000000000002');
+    opts.onMessage(makeProviderBindUpdate({ ...org, bindingId: 'org-relinked', replyTo: request.payload.requestId }), () => true);
+    expect(manager.snapshot().feishu.binding?.state).toBe('confirmed');
+  });
+  it('mirrors defaults when the legacy projection is unbound but another app is linked', () => {
+    const ready = vi.fn();
+    const { manager, transports } = feishuLaneHarness({ onHookReadyForPrefsMirror: ready }, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, state: 'none', bindingId: null, principalId: null,
+      principalName: null, actions: [], applications: [{ app, bindings: [] }, applications[1]!] }), () => true);
+    expect(manager.snapshot().feishu.binding?.bindingId).toBe(org.bindingId);
+    expect(ready).toHaveBeenCalledWith('feishu');
+  });
+  it('keeps a different bot authorization pending through snapshots and unrelated account updates', () => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync(); const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'coexist', features }); opts.onStatus('connected', null);
+    const snapshot = { ...FEISHU_CONFIRMED, applications: [applications[0]!, { app: other, bindings: [] }] };
+    opts.onMessage(makeProviderBindState(snapshot), () => true);
+    manager.providerBindStart('feishu', 'cli_a000000000000002');
+    const request = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
+    if (request.type !== 'provider.bind.start') throw new Error('start missing');
+    const pending = { ...FEISHU_PENDING, scopeId: 'cli_a000000000000002', replyTo: request.payload.requestId, attemptId: 'org-attempt',
+      connectUrl: FEISHU_PENDING.connectUrl!.replace('cli_a000000000000001', 'cli_a000000000000002') };
+    opts.onMessage(makeProviderBindUpdate(pending), () => true);
+    opts.onMessage(makeProviderBindUpdate(FEISHU_CONFIRMED), () => true);
+    expect(manager.snapshot().feishu.binding?.attemptId).toBe('org-attempt');
+    opts.onWelcome?.({ serverName: 'coexist', features });
+    opts.onMessage(makeProviderBindState(snapshot), () => true);
+    expect(manager.snapshot().feishu.binding?.attemptId).toBe('org-attempt');
+    opts.onMessage(makeProviderBindUpdate({ ...org, completedAttemptId: 'org-attempt' }), () => true);
+    expect(manager.snapshot().feishu.bindings).toHaveLength(2);
+    expect(manager.snapshot().feishu.binding?.state).toBe('confirmed');
   });
 });

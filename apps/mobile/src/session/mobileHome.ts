@@ -18,8 +18,6 @@ export * from '@cindy/maker-shared/mobile-home';
 export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
   const now = options.now ?? Date.now();
   const translate = createSessionListTranslator();
-  // Shared peers route individual tasks, not device scopes. Retain their task
-  // rows, but discard legacy selections of these synthetic device entries.
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
     ? null : options.selectedDeviceId;
   const base = buildMobileHomePresentationShared({ ...options, selectedDeviceId, localizer: mobilePresentationLocalizer });
@@ -104,28 +102,22 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
-/**
- * 手机端隐藏 Orca worker 子会话(本期不支持进 worker 子会话聊天),Lead 会话与普通会话保留。
- * **只在 mobile 侧过滤**——桌面仍需显示/管理 worker,绝不动共享的 sessionList 过滤逻辑。
- */
-export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'orcaRole'>>(
+export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole'>>(
   sessions: readonly T[],
+  visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return sessions.filter((session) => session.orcaRole !== 'worker');
+  return sessions.filter((session) => session.orcaRole !== 'worker' || visibleWorkers?.has(session.id));
 }
 
-/**
- * 设备/项目「查看全部」列表的会话派生:先丢掉 Orca worker,再按规范设备 id 与项目目录收口。
- * 结果必须直接喂给该页的 sections / 计数,不能只在别处调用 helper。
- */
 export function selectVisibleDeviceSessions<
-  T extends Pick<RemoteSession, 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
+  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
 >(
   sessions: readonly T[],
   deviceId: string,
   projectWorkingDir?: string | null,
+  visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return excludeOrcaWorkerSessions(sessions).filter((session) =>
+  return excludeOrcaWorkerSessions(sessions, visibleWorkers).filter((session) =>
     (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === deviceId
     && (!projectWorkingDir || sessionMatchesProjectDir(session, projectWorkingDir)));
 }

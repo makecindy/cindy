@@ -1,5 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "From “",
+    "metaSuffix": "” · Redacted",
+    "recordingInfo": "Connection/audio diagnostics only, no chats. Up to {{mb}} MB, {{days}} days.",
+    "recordingStatus": "Recording · {{size}}",
+    "reproduceHint": "Reproduce the issue, then tap “Reproduced, upload” here",
+    "estimateSize": "About {{size}} KB",
+    "recent": "Last 30 min",
+    "all": "All ({{days}} days)",
+    "reproducedUpload": "Reproduced, upload",
+    "autoClose": "Automatically stop recording after 24 hours",
+    "noUpload": "Don’t upload",
+    "noThanks": "Not now",
+    "enable": "Enable recording",
+    "upload": "Upload",
+    "working": "Preparing…",
+    "uploading": "Uploading…",
+    "sending": "Sending to task…",
+    "failed": "Couldn't finish. Try again.",
+    "retry": "Retry",
+    "messageRecent": "Mobile diagnostic logs (last 30 minutes)",
+    "messageAll": "Mobile diagnostic logs (all records)",
+    "messageSinceEnabled": "Mobile diagnostic logs (since recording started)",
+    "fileName": "Mobile diagnostic logs {{time}}.ndjson.gz"
+  },
   "permission": {
+    "install": "Install",
+    "installSourceUnverified": "This computer didn’t share the repository for this custom marketplace, so it can’t be installed from your phone. You can update Cindy on that computer, refresh this marketplace and have the Agent try again; here you can only deny it. To install, confirm on the computer.",
     "mcpComplete": "Done",
     "mcpCancel": "Cancel",
     "mode": {
@@ -29,6 +56,13 @@
       "description": "Full access disables the workspace sandbox and skips routine approvals. {{appName}} can modify files outside the workspace and run network commands without asking; built-in high-risk operations will still require confirmation.",
       "confirm": "Enable Full access",
       "cancel": "Keep current permissions"
+    },
+    "description": {
+      "default": "You approve actions when needed.",
+      "acceptEdits": "File edits are allowed directly; you approve other actions when needed.",
+      "auto": "An AI model approves actions, which may take extra time; you confirm when needed.",
+      "bypass": "Routine actions are allowed directly, including files outside the workspace and network commands.",
+      "plan": "Analyzes and plans without changing files."
     }
   },
   "planMode": {
@@ -36,6 +70,12 @@
     "exit": "Exit plan mode"
   },
   "panel": {
+    "recommended": "Recommended",
+    "recommendedOption": "{{label}} (Recommended)",
+    "questionUnanswered": "Unanswered",
+    "questionWithdrawn": "No longer needs an answer",
+    "withdrawnDraft": "This question no longer needs an answer.\n{{reason}}\nYour draft is kept; you can send it as additional information.",
+    "sendSupplement": "Send additional information",
     "readOnlyKind": "Pending",
     "readOnlyTitle": "Waiting for confirmation on your computer",
     "pendingRequests": "Pending requests",
@@ -66,7 +106,7 @@
     "collapsedHint": "Tap to answer",
     "selectAnswer": "Select answer {{label}}",
     "submittingHint": "Sending the decision to your computer. Don't submit again.",
-    "decisionNotAccepted": "Your response was not accepted. Please try again.",
+    "decisionNotAccepted": "Your response wasn't accepted. Try again.",
     "customAnswerInputAccessibility": "Enter a custom answer",
     "customAnswerPlaceholder": "Enter another answer",
     "customAnswerButtonText": "Enter another answer…",
@@ -77,7 +117,7 @@
     "submitAnswerAccessibility": "Submit answer",
     "next": "Next",
     "answerRequired": "Select or enter an answer to continue.",
-    "submit": "Submit",
+    "submit": "Send answer",
     "sendAndContinue": "Send and continue",
     "closeAnswer": "Close",
     "planReviewTitle": "Review Claude's plan",
@@ -107,7 +147,22 @@
       "tooShort": "Enter at least {{count}} characters.",
       "tooLong": "Enter no more than {{count}} characters."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Skipped",
+    "answeredByCollaborator": "Answered by another member",
+    "answeredByCollaboratorNamed": "Answered by {{name}}",
+    "partiallyAnswered": "Partially answered ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Answer as follow-up",
+    "cancelFollowUp": "Cancel",
+    "sendFollowUp": "Send follow-up",
+    "followUpDisclaimer": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies.",
+    "answeredByOwner": "Answered by owner",
+    "closeAllAsync": "Close all",
+    "jumpToSourceImages": "View related images",
+    "jumpToSourceContext": "Jump to original question",
+    "followedUpBelow": "Followed up below",
+    "followUpSending": "Sending follow-up…",
+    "addFollowUp": "Add follow-up"
   },
   "kinds": {
     "permission": {
@@ -142,6 +197,10 @@
       "title": "Remote Request Needs Attention",
       "label": "Request"
     },
+    "phone_diagnostics": {
+      "title": "Phone diagnostic logs",
+      "label": "Diagnostics"
+    },
     "input_handoff": {
       "title": "Input Handoff Needed",
       "label": "Input Handoff"
@@ -151,6 +210,7 @@
     "readError": "Couldn't read the rewind preview. Sync again and retry.",
     "noFilesNote": "No project file changes were detected after this message. Continuing will remove the later chat.",
     "conversationOnlyNote": "Project files cannot be restored because no Git savepoint is available. Continuing will remove the chat after this message; files will not return to their earlier state.",
+    "queuedBatchMessages": "Messages from this turn that will be withdrawn together:",
     "gitSafetyDisabledNote": "Git safety savepoints are disabled, so project files cannot be restored. Enable them in Settings on your computer; continuing will remove the chat after this message.",
     "moreFiles": "{{count}} more files",
     "stats": "{{count}} files · +{{insertions}} / -{{deletions}} lines",
@@ -158,8 +218,8 @@
     "cancel": "Cancel",
     "cancelAccessibility": "Cancel rewind",
     "confirm": "Confirm rewind",
-    "confirming": "Rewinding",
-    "titleLoading": "Checking rewind impact",
+    "confirming": "Rewinding…",
+    "titleLoading": "Checking rewind impact…",
     "titleDefault": "Rewind to this message?",
     "titleEmpty": "Rewind chat only",
     "titleError": "Can't rewind",
@@ -182,6 +242,18 @@
     "fromLead": "Message from Lead",
     "fromWorkerNamed": "Message from Worker “{{role}}”",
     "fromWorker": "Message from Worker",
+    "fromWorkerBatch": "System report: {{count}} Worker results",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker reports",
+      "task": "Another task",
+      "autoDone": "Sent back automatically when the Worker finished",
+      "autoFailed": "Worker stopped with an error · sent back automatically",
+      "openTask": "Open task",
+      "expand": "Show full message",
+      "collapse": "Collapse"
+    },
     "emptyMessageBody": "(Empty message)"
   },
   "contextSheet": {
@@ -193,13 +265,14 @@
       "complete": "Completed",
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
-      "capacityLimited": "Model service busy"
+      "capacityLimited": "Model service busy",
+      "networkWaiting": "Waiting for network"
     },
     "goalLabel": "Goal",
     "goalObjectiveAccessibility": "Goal content",
     "goalPlaceholder": "What do you want to achieve? The agent keeps working toward this goal until it's done or hits a limit.",
     "advancedSettings": "Advanced settings",
-    "limitsHint": "When unchanged, follows the remote computer's default limits; the goal stops automatically when any limit is reached and can be stopped manually anytime; \"Unlimited\" means no limit is set.",
+    "limitsHint": "When unchanged, follows the remote computer's default limits; the goal stops automatically when any limit is reached and can be stopped manually anytime; “Unlimited” means no limit is set.",
     "maxTurns": "Max turns",
     "tokenBudget": "Token budget",
     "noProgressLimit": "No-progress limit",
@@ -218,7 +291,8 @@
     "enablePhotoPermission": "Turn on photo access",
     "enable": "Turn on",
     "icloudTimeout": "The photo is still downloading from iCloud and timed out. Check your network and retry.",
-    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later."
+    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later.",
+    "goalNetworkHint": "Network or proxy is temporarily unavailable — the goal will resume automatically once connected"
   },
   "pluginSetup": {
     "remoteDesktop": "Open Desktop",
@@ -261,6 +335,7 @@
     "inlineFormActionGeneric": "Enter one setting on your computer"
   },
   "inputHandoff": {
+    "refreshVerification": "Refresh verification code",
     "originWarning": {
       "insecure": "This page doesn't use a secure connection. What you enter could be read by others.",
       "ip-address": "This page uses an IP address instead of a domain. Make sure it's the site you expect.",
@@ -278,12 +353,12 @@
     },
     "terminal": {
       "succeeded": "Handed back to the agent.",
-      "cancelled": "Input handoff canceled.",
+      "cancelled": "Input handoff cancelled.",
       "failed": "Input handoff ended.",
       "expired": "Input handoff ended after waiting too long."
     },
     "failure": {
-      "permission": "Cindy can't read this computer's screen. Allow Cindy under Accessibility in System Settings.",
+      "permission": "Cindy can’t read the interface on this Mac. Check control access for the running copy of Cindy. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility. If Cindy may control only chosen apps, add this app to them.",
       "target_gone": "The target window was closed.",
       "unreadable": "This screen can't be read. You can finish it on the host computer, then hand back to the agent.",
       "action_failed": "That action didn't take effect. Check the screen and try again.",
@@ -327,14 +402,14 @@
     "codeField": "Verification code",
     "filledHint": "Already has content. Leave empty to keep it.",
     "record": {
-      "doneOn_one": "Owner finished {{count}} input step on {{device}}",
-      "doneOn_other": "Owner finished {{count}} input steps on {{device}}",
-      "doneHost_one": "Owner finished {{count}} input step on the host computer",
-      "doneHost_other": "Owner finished {{count}} input steps on the host computer",
-      "donePhone_one": "Owner finished {{count}} input step on a phone",
-      "donePhone_other": "Owner finished {{count}} input steps on a phone",
-      "doneElsewhere_one": "Owner finished {{count}} input step on another device",
-      "doneElsewhere_other": "Owner finished {{count}} input steps on another device",
+      "doneOn_one": "Finished {{count}} input step on {{device}}",
+      "doneOn_other": "Finished {{count}} input steps on {{device}}",
+      "doneHost_one": "Finished {{count}} input step on the host computer",
+      "doneHost_other": "Finished {{count}} input steps on the host computer",
+      "donePhone_one": "Finished {{count}} input step on a phone",
+      "donePhone_other": "Finished {{count}} input steps on a phone",
+      "doneElsewhere_one": "Finished {{count}} input step on another device",
+      "doneElsewhere_other": "Finished {{count}} input steps on another device",
       "done": "Input handoff finished",
       "nothingToFill": "Nothing to type; handed back to the agent",
       "cancelled": "Input handoff cancelled",
@@ -377,7 +452,7 @@
       "share": "Save or Share Image",
       "copyLink": "Copy Link",
       "copyText": "Copy Text",
-      "copied": "Copied.",
+      "copied": "Copied",
       "copyFailed": "Couldn't copy. Try again.",
       "openFailed": "This device can't open the link. Save the image and pick it from Photos in the app's scanner.",
       "shareFailed": "Couldn't open sharing. Try again.",
@@ -450,5 +525,39 @@
       "ghost_id": "Plugin",
       "tool": "Tool"
     }
+  },
+  "issueConfirm": {
+    "title": "Confirm feedback submission to {{appName}}",
+    "typeBug": "Bug",
+    "typeFeature": "Feature",
+    "titleLabel": "Title",
+    "bodyLabel": "Body (Markdown)",
+    "privacyHint": "The Issue title and body will be public and may be searchable or cached. Automatic redaction only covers some common patterns and cannot detect all sensitive context.",
+    "relatedLogsHint": "This submission includes the related client logs shown above. They are filtered, redacted, and length-limited before publication.",
+    "privacyConfirm": "I reviewed the public content above and it contains no personal, conversation, or business information that should remain private",
+    "submissionMethodLabel": "Submission Identity",
+    "identityGithubUser": "My GitHub account @{{login}}",
+    "identityGithubUserHint": "You will be the GitHub author and can edit or close this Issue on GitHub",
+    "identityPlatform": "Cindy official bot @{{login}} (default)",
+    "identityPlatformHint": "No GitHub account setup is required. The official bot creates the Issue, and you can add a public attribution in the body",
+    "publicNameLabel": "Public Attribution",
+    "publicNameHint": "This attribution will appear publicly in the Issue body",
+    "anonymous": "Anonymous",
+    "useAnonymous": "Use Anonymous Attribution",
+    "envLine": "Submitting client environment (attached automatically on submit): client {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · UI language {{uiLanguage}}",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (this session)",
+    "regionLine": "Build region: {{region}}",
+    "regionCodeCn": "CN",
+    "regionCodeDev": "Dev",
+    "submit": "Submit Feedback",
+    "cancel": "Cancel",
+    "previewLabel": "GitHub · Public feedback",
+    "edit": "Edit",
+    "doneEditing": "Done editing",
+    "publicSubmit": "Submit publicly",
+    "publicationNotice": "Your feedback and attribution will be public on GitHub.",
+    "attribution": "By {{name}}",
+    "environment": "Environment included",
+    "identitySettings": "Name and account"
   }
 }

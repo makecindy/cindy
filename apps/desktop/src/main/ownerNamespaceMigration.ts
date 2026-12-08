@@ -24,9 +24,22 @@ import {
   readBoundedFileNoFollowSync,
 } from './utils/readBoundedFile.js';
 import { readAtomicFileSync } from './utils/atomicWriteFile.js';
-import { readProcessIdentities, type ProcessIdentitySnapshot } from './processIdentity.js';
+import { sharedLegacyGhostRootDirs } from './ownerProjectionRoots.js';
+import { OWNER_NAMESPACE_CLAIM_MARKER as CLAIM_MARKER, parseOwnerNamespaceClaim, type ClaimMarker } from './legacyOwnerMarkersCore.js';
+import {
+  findConcurrentLiveInstancePids,
+  hasFreshStaleProcessProof,
+  instancePidFromRecordName,
+  isMissing,
+  isSameUserDataDir,
+  parseRegisteredInstanceCandidate,
+  processProofKey,
+  readProcessIdentitySafely,
+  recordedPidMayStillBeLive,
+  type ConcurrentInstanceScanDeps,
+  type ProcessIdentityReader,
+} from './concurrentInstanceScan.js';
 
-const CLAIM_MARKER = '.owner-namespace-claim-v1.json';
 const LEGACY_GHOST_RECOVERY_MARKER = '.legacy-ghost-recovery-v1.json';
 const BUILTIN_PROVISIONING_STATE_FILE = '.builtin-provisioning.json';
 const LEGACY_PATHS = [
@@ -60,19 +73,11 @@ interface MigrationSessionState {
   user: { id: string } | null;
 }
 
-interface ClaimMarker {
-  version: 1;
-  ownerKey: string;
-  complete: boolean;
-}
-
 interface LegacyGhostRecoveryMarker {
   version: 1 | 2;
   ownerKey: string;
   pendingIds: string[];
-  /** Deterministic content failures remain inside the frozen id whitelist. */
   failedIds?: string[];
-  /** Complete approval-fact digest frozen before a source directory is moved. */
   approvalProjectionSha256ById?: Record<string, string>;
 }
 
@@ -82,47 +87,17 @@ type LegacyGhostRecoveryMarkerRead =
   | { kind: 'deferred' }
   | { kind: 'invalid' };
 
-interface MigrationDeps {
+interface MigrationDeps extends ConcurrentInstanceScanDeps {
   userDataDir(): string;
-  readFile(file: string): Promise<string>;
   writeFileExclusive(file: string, text: string): Promise<void>;
   writeFile(file: string, text: string): Promise<void>;
   unlink(file: string): Promise<void>;
-  lstat(file: string): Promise<{
-    isDirectory(): boolean;
-    isFile?: () => boolean;
-    isSymbolicLink?: () => boolean;
-    mtimeMs?: number;
-  }>;
-  readdir(dir: string): Promise<string[]>;
   mkdir(dir: string): Promise<void>;
   rename(source: string, target: string): Promise<void>;
   rmdir(dir: string): Promise<void>;
-  readlink(file: string): Promise<string>;
-  /** 共享 userData 的 passive dev(--preserve-running / --passive 非 isolated)。 */
   passiveSharedUserData(): boolean;
-  selfPid(): number;
-  isPidAlive(pid: number): boolean;
-  readProcessIdentity?(pid: number): ProcessIdentitySnapshot | null;
 }
 
-interface RegisteredInstanceRecord {
-  pid?: number;
-  userDataDir?: string;
-  startedAtMs?: number;
-  rootDir?: string;
-}
-
-interface RegisteredInstanceCandidate {
-  pid: number;
-  userDataDir: string | undefined;
-  recordedAtMs: number | undefined;
-  rootDir: string | undefined;
-}
-
-type ProcessIdentityReader = (pid: number) => ProcessIdentitySnapshot | null;
-
-/** claim 被推迟(而非放弃)的原因;下次独占启动时自然重试完成。 */
 export type OwnerNamespaceClaimDeferredReason =
   | 'passive-shared-user-data'
   | 'concurrent-live-instances'
@@ -134,24 +109,15 @@ export interface OwnerNamespaceMigrationResult {
   conflicts: number;
   provisioningStateMoved?: boolean;
   deferredReason?: OwnerNamespaceClaimDeferredReason;
-  /** Ghost directories moved before approval backfill; durable across restart. */
   recoveredIds?: string[];
-  /** Expected full approval projection where the source was still available to freeze. */
   recoveredApprovalProjectionSha256ById?: Record<string, string>;
 }
 
 const log = createLogger('ownerNamespaceMigration');
-// Process start timestamps are reported at one-second precision by `ps` on
-// Unix. Keep only enough tolerance for that rounding (plus modest clock
-// sampling skew): a large window would permanently classify a PID reused
-// shortly after the record was written as the old Cindy process.
-const PID_REUSE_TOLERANCE_MS = 2_000;
-const STALE_PROCESS_PROOF_TTL_MS = 10_000;
 const legacyGhostMigrationResults = new Map<
   string,
   OwnerNamespaceMigrationResult['status']
 >();
-const staleProcessProofs = new Map<string, number>();
 const staleProcessProofRefreshes = new Map<string, Promise<void>>();
 
 const productionDeps: MigrationDeps = {
@@ -175,7 +141,6 @@ const productionDeps: MigrationDeps = {
       process.kill(pid, 0);
       return true;
     } catch (error) {
-      // EPERM = 进程存在但无权限发信号,同样算存活。
       return (error as NodeJS.ErrnoException).code === 'EPERM';
     }
   },
@@ -188,10 +153,6 @@ function verifiedCloudOwner(state: MigrationSessionState): string | null {
     throw new Error('owner namespace migration requires a verified cloud membership');
   }
   return state.user.id;
-}
-
-function isMissing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -258,12 +219,9 @@ async function readLegacyGhostRecoveryMarker(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') return { kind: 'missing' };
-    // ELOOP: O_NOFOLLOW on a symlink — deterministic, never self-healing.
     if (code === 'ELOOP') return { kind: 'invalid' };
     return { kind: 'deferred' };
   }
-  // 非普通文件 / 超过 64 KiB / containment 失败都是确定性缺陷,不会自行恢复;
-  // 按 invalid 而非 deferred 处理,避免"永久重试但不收敛"的活跃性死锁。
   if (bytes === null) return { kind: 'invalid' };
   const text = bytes.toString('utf8');
   try {
@@ -324,73 +282,8 @@ function isPidAliveDefault(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // EPERM = 进程存在但无权限发信号,同样算存活。
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
-}
-
-function looksLikeCindyRuntime(command: string, rootDir?: string): boolean {
-  const normalizedCommand = command.replaceAll('\\', '/').toLowerCase();
-  const normalizedRoot = rootDir?.replaceAll('\\', '/').toLowerCase();
-  if (normalizedRoot && normalizedCommand.includes(normalizedRoot)) return true;
-
-  const resourcesMarker = '/contents/resources/';
-  const resourcesIndex = normalizedRoot?.indexOf(resourcesMarker) ?? -1;
-  if (
-    normalizedRoot &&
-    resourcesIndex > 0 &&
-    normalizedCommand.includes(normalizedRoot.slice(0, resourcesIndex))
-  ) {
-    return true;
-  }
-
-  return (
-    normalizedCommand.includes('/cindy.app/') ||
-    normalizedCommand.includes('/electron.app/') ||
-    /(^|[\s/])cindy(?:\.exe)?(?:\s|$)/.test(normalizedCommand) ||
-    /(^|[\s/])electron(?:\.exe)?(?:\s|$)/.test(normalizedCommand)
-  );
-}
-
-function readProcessIdentitySafely(
-  reader: ProcessIdentityReader,
-  pid: number,
-): ProcessIdentitySnapshot | null {
-  try {
-    return reader(pid);
-  } catch {
-    return null;
-  }
-}
-
-async function readProcessIdentitiesForPids(
-  pids: readonly number[],
-  reader?: ProcessIdentityReader,
-): Promise<ReadonlyMap<number, ProcessIdentitySnapshot | null>> {
-  if (!reader) return readProcessIdentities(pids);
-  return new Map(pids.map((pid) => [pid, readProcessIdentitySafely(reader, pid)] as const));
-}
-
-function processProofKey(
-  userDataDir: string,
-  kind: 'registry' | 'singleton-lock',
-  fingerprint: string,
-): string {
-  return `${path.resolve(userDataDir)}\u0000${kind}\u0000${fingerprint}`;
-}
-
-function rememberStaleProcessProof(key: string): void {
-  staleProcessProofs.set(key, Date.now() + STALE_PROCESS_PROOF_TTL_MS);
-}
-
-function hasFreshStaleProcessProof(key: string): boolean {
-  const expiresAt = staleProcessProofs.get(key);
-  if (expiresAt === undefined) return false;
-  if (expiresAt <= Date.now()) {
-    staleProcessProofs.delete(key);
-    return false;
-  }
-  return true;
 }
 
 function refreshStaleProcessProofs(userDataDir: string): void {
@@ -409,12 +302,6 @@ function refreshStaleProcessProofs(userDataDir: string): void {
   });
 }
 
-/**
- * Warm the short-lived PID-reuse proofs before synchronous legacy consumers
- * inspect a stable local profile during first-window startup. Provenance
- * failures are deliberately swallowed here; the synchronous guards remain
- * fail-closed until a complete, exact proof is available.
- */
 export async function warmStaleProcessProvenance(
   userDataDir = app.getPath('userData'),
 ): Promise<void> {
@@ -427,36 +314,199 @@ export async function warmStaleProcessProvenance(
   }
 }
 
-/**
- * PID liveness alone is insufficient: macOS and Windows routinely reuse old
- * PIDs. Ignore a registration only when OS provenance proves that the current
- * process started well after the record and is not another Cindy/Electron
- * runtime. Missing or ambiguous provenance remains live (fail closed).
- */
-function recordedPidMayStillBeLive(
-  recordedAtMs: number | undefined,
-  rootDir: string | undefined,
-  identity: ProcessIdentitySnapshot | null,
-): boolean {
-  if (
-    typeof recordedAtMs !== 'number' ||
-    !Number.isFinite(recordedAtMs) ||
-    recordedAtMs <= 0 ||
-    identity === null
-  ) {
-    return true;
-  }
-  if (identity.startedAtMs <= recordedAtMs + PID_REUSE_TOLERANCE_MS) return true;
-  return looksLikeCindyRuntime(identity.command, rootDir);
+interface FileStatStamp {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
 }
 
-/**
- * Synchronous twin of findConcurrentLiveInstancePids for importer and sidebar
- * guards. It never launches an OS inspection command from these reusable main
- * thread paths. A live PID is ignored only when a recent asynchronous scan
- * proved this exact immutable registry/lock fingerprint stale; changes and
- * unreadable state keep the fail-closed behavior.
- */
+interface StatProbeResult {
+  exists: boolean;
+  stamp?: FileStatStamp;
+}
+
+interface StaleProvenRecordSnapshot {
+  recordPath: string;
+  stamp: FileStatStamp;
+  proofKey: string;
+}
+
+interface BlockingRecordSnapshot {
+  recordPath: string;
+  stamp: FileStatStamp;
+}
+
+interface ConcurrentInstanceCacheEntry {
+  checkedAtMs: number;
+  result: boolean;
+  registryDir: StatProbeResult;
+  singletonLock: StatProbeResult;
+  staleProvenRecords: StaleProvenRecordSnapshot[];
+  singletonLockProofKey: string | null;
+  blockingPid: number | null;
+  blockingProofKey: string | null;
+  blockingRecord: BlockingRecordSnapshot | null;
+}
+
+interface ClaimMarkerCacheEntry {
+  stamp: FileStatStamp;
+  result: { marker: ClaimMarker | null; invalid: boolean };
+}
+
+const RACY_STAT_MTIME_GUARD_MS = 50;
+const CONCURRENT_INSTANCE_CACHE_TTL_MS = 2_000;
+const MAX_SYNC_CACHE_ENTRIES = 16;
+
+const concurrentInstanceCache = new Map<string, ConcurrentInstanceCacheEntry>();
+const claimMarkerCache = new Map<string, ClaimMarkerCacheEntry>();
+
+function toFileStatStamp(stat: fsSync.BigIntStats): FileStatStamp {
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeNs: stat.mtimeNs,
+    ctimeNs: stat.ctimeNs,
+  };
+}
+
+function sameFileStatStamp(left: FileStatStamp, right: FileStatStamp): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs
+  );
+}
+
+function isStampPastRacyWindow(stamp: FileStatStamp, nowMs: number): boolean {
+  const mtimeMs = Number(stamp.mtimeNs / 1_000_000n);
+  const ctimeMs = Number(stamp.ctimeNs / 1_000_000n);
+  return nowMs - Math.max(mtimeMs, ctimeMs) > RACY_STAT_MTIME_GUARD_MS;
+}
+
+function isProbePastRacyWindow(probe: StatProbeResult, nowMs: number): boolean {
+  return !probe.exists || (probe.stamp !== undefined && isStampPastRacyWindow(probe.stamp, nowMs));
+}
+
+function sameStatProbe(left: StatProbeResult, right: StatProbeResult): boolean {
+  if (left.exists !== right.exists) return false;
+  if (!left.exists) return true;
+  return left.stamp !== undefined && right.stamp !== undefined && sameFileStatStamp(left.stamp, right.stamp);
+}
+
+function probeStatSync(
+  filePath: string,
+  mode: 'stat' | 'lstat',
+): StatProbeResult | null {
+  try {
+    const stat =
+      mode === 'stat'
+        ? fsSync.statSync(filePath, { bigint: true })
+        : fsSync.lstatSync(filePath, { bigint: true });
+    return { exists: true, stamp: toFileStatStamp(stat) };
+  } catch (error) {
+    return isMissing(error) ? { exists: false } : null;
+  }
+}
+
+function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V): void {
+  if (!map.has(key) && map.size >= MAX_SYNC_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function invalidateClaimMarkerCache(userDataDir: string): void {
+  claimMarkerCache.delete(path.resolve(userDataDir));
+}
+
+function readRegistryRecordSync(
+  recordPath: string,
+  hasPrimary: boolean,
+): { raw: string | null; usedFallbackRecovery: boolean } {
+  if (hasPrimary) {
+    try {
+      return { raw: fsSync.readFileSync(recordPath, 'utf-8'), usedFallbackRecovery: false };
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+  return { raw: readAtomicFileSync(recordPath), usedFallbackRecovery: true };
+}
+
+function tryReadConcurrentInstanceCache(
+  cacheKey: string,
+  registryDir: string,
+  lockPath: string,
+  nowMs: number,
+): boolean | null {
+  const cached = concurrentInstanceCache.get(cacheKey);
+  if (!cached) return null;
+  const ageMs = nowMs - cached.checkedAtMs;
+  if (ageMs < 0 || ageMs >= CONCURRENT_INSTANCE_CACHE_TTL_MS) {
+    return null;
+  }
+  const currentRegistryDir = probeStatSync(registryDir, 'stat');
+  if (!currentRegistryDir || !sameStatProbe(cached.registryDir, currentRegistryDir)) {
+    return null;
+  }
+  if (!isProbePastRacyWindow(currentRegistryDir, nowMs)) {
+    return null;
+  }
+  const currentLock = probeStatSync(lockPath, 'lstat');
+  if (!currentLock || !sameStatProbe(cached.singletonLock, currentLock)) {
+    return null;
+  }
+  if (!isProbePastRacyWindow(currentLock, nowMs)) {
+    return null;
+  }
+
+  if (cached.result === false) {
+    for (const record of cached.staleProvenRecords) {
+      if (!hasFreshStaleProcessProof(record.proofKey)) return null;
+      const currentRecord = probeStatSync(record.recordPath, 'lstat');
+      if (
+        !currentRecord ||
+        !currentRecord.exists ||
+        !currentRecord.stamp ||
+        !sameFileStatStamp(record.stamp, currentRecord.stamp) ||
+        !isStampPastRacyWindow(currentRecord.stamp, nowMs)
+      ) {
+        return null;
+      }
+    }
+    if (cached.singletonLockProofKey && !hasFreshStaleProcessProof(cached.singletonLockProofKey)) {
+      return null;
+    }
+    return false;
+  }
+
+  if (cached.blockingPid === null || !isPidAliveDefault(cached.blockingPid)) {
+    return null;
+  }
+  if (cached.blockingRecord !== null) {
+    const currentRecord = probeStatSync(cached.blockingRecord.recordPath, 'lstat');
+    if (
+      !currentRecord ||
+      !currentRecord.exists ||
+      !currentRecord.stamp ||
+      !sameFileStatStamp(cached.blockingRecord.stamp, currentRecord.stamp) ||
+      !isStampPastRacyWindow(currentRecord.stamp, nowMs)
+    ) {
+      return null;
+    }
+  }
+  if (cached.blockingProofKey && hasFreshStaleProcessProof(cached.blockingProofKey)) {
+    return null;
+  }
+  return true;
+}
+
 function hasConcurrentLiveInstanceSync(
   userDataDir: string,
   isPidAlive: (pid: number) => boolean,
@@ -464,11 +514,25 @@ function hasConcurrentLiveInstanceSync(
 ): boolean {
   const selfPid = process.pid;
   const registryDir = path.join(userDataDir, '.dev-instances');
+  const lockPath = path.join(userDataDir, 'SingletonLock');
+  const useCache = isPidAlive === isPidAliveDefault && readProcessIdentity === undefined;
+  const cacheKey = useCache ? path.resolve(userDataDir) : '';
+  const scanStartedAtMs = useCache ? Date.now() : 0;
+
+  if (useCache) {
+    const cached = tryReadConcurrentInstanceCache(cacheKey, registryDir, lockPath, scanStartedAtMs);
+    if (cached !== null) return cached;
+  }
+
+  const registryDirBefore = useCache ? probeStatSync(registryDir, 'stat') : null;
   let names: string[] = [];
   try {
     names = fsSync.readdirSync(registryDir);
   } catch (error) {
-    if (!isMissing(error)) return true;
+    if (!isMissing(error)) {
+      if (useCache) concurrentInstanceCache.delete(cacheKey);
+      return true;
+    }
   }
   const candidates: Array<{
     raw: string;
@@ -476,32 +540,56 @@ function hasConcurrentLiveInstanceSync(
     pid: number;
     recordedAtMs: number | undefined;
     rootDir: string | undefined;
+    preReadStamp: FileStatStamp | null;
   }> = [];
-  const recordNames = new Set(
-    names.flatMap((name) => {
-      if (name.endsWith('.json')) return [name];
-      if (name.endsWith('.json.bak')) return [name.slice(0, -'.bak'.length)];
-      return [];
-    }),
-  );
+  const primaryNames = new Set(names);
+  const recordNames = new Set<string>();
+  for (const name of names) {
+    if (name.endsWith('.json')) recordNames.add(name);
+    else if (name.endsWith('.json.bak')) recordNames.add(name.slice(0, -'.bak'.length));
+  }
+  let hasNonNumericRecord = false;
+  let hasSkippedLiveRecord = false;
   for (const name of recordNames) {
+    const filePid = instancePidFromRecordName(name);
+    if (filePid === null) {
+      hasNonNumericRecord = true;
+    } else if (filePid === selfPid && primaryNames.has(name)) {
+      continue;
+    } else if (filePid !== selfPid && !isPidAlive(filePid)) {
+      continue;
+    }
+    const recordPath = path.join(registryDir, name);
+    const hasPrimary = primaryNames.has(name);
+    const preReadProbe = useCache && hasPrimary ? probeStatSync(recordPath, 'lstat') : null;
     let raw: string;
+    let usedFallbackRecovery = false;
     try {
-      const restored = readAtomicFileSync(path.join(registryDir, name));
-      if (restored === null) continue;
-      raw = restored;
+      const readResult = readRegistryRecordSync(recordPath, hasPrimary);
+      if (readResult.raw === null) {
+        hasSkippedLiveRecord = true;
+        continue;
+      }
+      raw = readResult.raw;
+      usedFallbackRecovery = readResult.usedFallbackRecovery;
     } catch (error) {
-      // A backup that cannot be restored may still be the only live-process
-      // record. Fail closed rather than treating the instance as gone.
-      if (isMissing(error)) continue;
+      if (isMissing(error)) {
+        hasSkippedLiveRecord = true;
+        continue;
+      }
+      if (useCache) concurrentInstanceCache.delete(cacheKey);
       return true;
     }
     const candidate = parseRegisteredInstanceCandidate(raw, name);
-    if (candidate === null || candidate.pid === selfPid) continue;
+    if (candidate === null || candidate.pid === selfPid) {
+      hasSkippedLiveRecord = true;
+      continue;
+    }
     if (
       candidate.userDataDir !== undefined &&
       !isSameUserDataDir(candidate.userDataDir, userDataDir, process.platform)
     ) {
+      hasSkippedLiveRecord = true;
       continue;
     }
     if (!isPidAlive(candidate.pid)) continue;
@@ -511,8 +599,19 @@ function hasConcurrentLiveInstanceSync(
       pid: candidate.pid,
       recordedAtMs: candidate.recordedAtMs,
       rootDir: candidate.rootDir,
+      preReadStamp:
+        !usedFallbackRecovery && preReadProbe?.exists && preReadProbe.stamp
+          ? preReadProbe.stamp
+          : null,
     });
   }
+  const staleProvenRecords: StaleProvenRecordSnapshot[] = [];
+  let cacheable =
+    useCache &&
+    !hasNonNumericRecord &&
+    !hasSkippedLiveRecord &&
+    registryDirBefore !== null &&
+    isProbePastRacyWindow(registryDirBefore, scanStartedAtMs);
   if (readProcessIdentity) {
     for (const candidate of candidates) {
       const identity = readProcessIdentitySafely(readProcessIdentity, candidate.pid);
@@ -522,18 +621,65 @@ function hasConcurrentLiveInstanceSync(
     }
   } else {
     for (const candidate of candidates) {
-      if (
-        !hasFreshStaleProcessProof(
-          processProofKey(userDataDir, 'registry', `${candidate.fileName}\u0000${candidate.raw}`),
-        )
-      ) {
+      const proofKey = processProofKey(
+        userDataDir,
+        'registry',
+        `${candidate.fileName}\u0000${candidate.raw}`,
+      );
+      if (!hasFreshStaleProcessProof(proofKey)) {
         if (isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
+        if (
+          cacheable &&
+          registryDirBefore &&
+          candidate.preReadStamp &&
+          isStampPastRacyWindow(candidate.preReadStamp, scanStartedAtMs)
+        ) {
+          const lockSnap = probeStatSync(lockPath, 'lstat');
+          if (lockSnap && isProbePastRacyWindow(lockSnap, scanStartedAtMs)) {
+            setBoundedMapEntry(concurrentInstanceCache, cacheKey, {
+              checkedAtMs: scanStartedAtMs,
+              result: true,
+              registryDir: registryDirBefore,
+              singletonLock: lockSnap,
+              staleProvenRecords: [],
+              singletonLockProofKey: null,
+              blockingPid: candidate.pid,
+              blockingProofKey: proofKey,
+              blockingRecord: {
+                recordPath: path.join(registryDir, candidate.fileName),
+                stamp: candidate.preReadStamp,
+              },
+            });
+          } else {
+            concurrentInstanceCache.delete(cacheKey);
+          }
+        } else if (useCache) {
+          concurrentInstanceCache.delete(cacheKey);
+        }
         return true;
+      }
+      if (cacheable) {
+        if (
+          candidate.preReadStamp &&
+          isStampPastRacyWindow(candidate.preReadStamp, scanStartedAtMs)
+        ) {
+          staleProvenRecords.push({
+            recordPath: path.join(registryDir, candidate.fileName),
+            stamp: candidate.preReadStamp,
+            proofKey,
+          });
+        } else {
+          cacheable = false;
+        }
       }
     }
   }
+  const lockBefore = cacheable ? probeStatSync(lockPath, 'lstat') : null;
+  if (lockBefore && !isProbePastRacyWindow(lockBefore, scanStartedAtMs)) {
+    cacheable = false;
+  }
+  let singletonLockProofKey: string | null = null;
   try {
-    const lockPath = path.join(userDataDir, 'SingletonLock');
     const lockTarget = fsSync.readlinkSync(lockPath);
     const match = /-(\d+)$/.exec(lockTarget);
     const lockPid = match ? Number(match[1]) : null;
@@ -548,6 +694,7 @@ function hasConcurrentLiveInstanceSync(
       try {
         lockMtimeMs = fsSync.lstatSync(lockPath).mtimeMs;
       } catch {
+        if (useCache) concurrentInstanceCache.delete(cacheKey);
         return true;
       }
       if (readProcessIdentity) {
@@ -555,24 +702,49 @@ function hasConcurrentLiveInstanceSync(
         if (recordedPidMayStillBeLive(lockMtimeMs, undefined, identity)) return true;
       } else {
         const fingerprint = `${lockTarget}\u0000${lockMtimeMs}`;
-        if (!hasFreshStaleProcessProof(processProofKey(userDataDir, 'singleton-lock', fingerprint))) {
+        const proofKey = processProofKey(userDataDir, 'singleton-lock', fingerprint);
+        if (!hasFreshStaleProcessProof(proofKey)) {
           if (isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
+          if (cacheable && registryDirBefore && lockBefore?.exists && lockBefore.stamp) {
+            setBoundedMapEntry(concurrentInstanceCache, cacheKey, {
+              checkedAtMs: scanStartedAtMs,
+              result: true,
+              registryDir: registryDirBefore,
+              singletonLock: lockBefore,
+              staleProvenRecords: [],
+              singletonLockProofKey: null,
+              blockingPid: lockPid,
+              blockingProofKey: proofKey,
+              blockingRecord: null,
+            });
+          } else if (useCache) {
+            concurrentInstanceCache.delete(cacheKey);
+          }
           return true;
         }
+        singletonLockProofKey = proofKey;
       }
     }
   } catch {
-    // ENOENT(无 packaged 实例)/EINVAL(非 symlink)——无信号。
+  }
+  if (cacheable && registryDirBefore && lockBefore) {
+    setBoundedMapEntry(concurrentInstanceCache, cacheKey, {
+      checkedAtMs: scanStartedAtMs,
+      result: false,
+      registryDir: registryDirBefore,
+      singletonLock: lockBefore,
+      staleProvenRecords,
+      singletonLockProofKey,
+      blockingPid: null,
+      blockingProofKey: null,
+      blockingRecord: null,
+    });
+  } else if (useCache) {
+    concurrentInstanceCache.delete(cacheKey);
   }
   return false;
 }
 
-/**
- * Whether this process may safely inspect or claim state from the shared,
- * pre-owner userData namespace. Unlike hasLegacyOwnerNamespaceClaim, this
- * predicate does not require a verified cloud-owner marker, so stable local
- * profiles can use it for their own one-time owner attribution.
- */
 export function hasExclusiveSharedLegacyUserDataAccess(
   userDataDir = app.getPath('userData'),
   isPidAlive: (pid: number) => boolean = isPidAliveDefault,
@@ -584,23 +756,6 @@ export function hasExclusiveSharedLegacyUserDataAccess(
   );
 }
 
-/**
- * Legacy secrets may only be imported by the cloud owner that won the global
- * pre-namespace claim. The marker is intentionally outside owner roots so a
- * later account cannot reinterpret the same shared legacy credential files.
- *
- * True only for a COMPLETED claim: consumers (provider secrets / IM storage /
- * brain account import) move files themselves, so a partial claim must keep
- * them waiting until the deferred main migration finishes — otherwise a
- * passive or concurrent startup could still relocate legacy files out from
- * under an older live instance through these side channels. Passive
- * shared-userData instances always answer false for the same reason, and so
- * does any moment where another live instance shares this userData: a claim
- * completed long ago does not make TODAY exclusive (an older build started
- * later would still lose its legacy secret/IM files to these importers —
- * exactly the 2026-07-23 safe-storage incident shape). Importers re-run on
- * every login, so a false here only defers the import, never cancels it.
- */
 export function hasLegacyOwnerNamespaceClaim(
   ownerId: string,
   userDataDir = app.getPath('userData'),
@@ -610,50 +765,54 @@ export function hasLegacyOwnerNamespaceClaim(
   if (!hasExclusiveSharedLegacyUserDataAccess(userDataDir, isPidAlive, readProcessIdentity)) {
     return false;
   }
-  try {
-    const parsed = JSON.parse(
-      fsSync.readFileSync(path.join(userDataDir, CLAIM_MARKER), 'utf-8'),
-    ) as Partial<ClaimMarker>;
-    if (
-      parsed.version !== 1 ||
-      parsed.ownerKey !== dataOwnerStorageKey(ownerId) ||
-      parsed.complete !== true
-    ) {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
+  const { marker, invalid } = readMarkerSync(userDataDir);
+  return (
+    !invalid &&
+    marker !== null &&
+    marker.ownerKey === dataOwnerStorageKey(ownerId) &&
+    marker.complete === true
+  );
 }
 
 function readMarkerSync(
   userDataDir: string,
 ): { marker: ClaimMarker | null; invalid: boolean } {
+  const markerPath = path.join(userDataDir, CLAIM_MARKER);
+  const cacheKey = path.resolve(userDataDir);
+  let stamp: FileStatStamp;
   try {
-    const parsed = JSON.parse(
-      fsSync.readFileSync(path.join(userDataDir, CLAIM_MARKER), 'utf-8'),
-    ) as Partial<ClaimMarker>;
-    if (
-      parsed.version === 1 &&
-      typeof parsed.ownerKey === 'string' &&
-      typeof parsed.complete === 'boolean'
-    ) {
-      return { marker: parsed as ClaimMarker, invalid: false };
-    }
-    return { marker: null, invalid: true };
+    stamp = toFileStatStamp(fsSync.statSync(markerPath, { bigint: true }));
   } catch (error) {
+    claimMarkerCache.delete(cacheKey);
+    return isMissing(error)
+      ? { marker: null, invalid: false }
+      : { marker: null, invalid: true };
+  }
+  const statTimeMs = Date.now();
+  const pastRacyWindow = isStampPastRacyWindow(stamp, statTimeMs);
+  const cached = claimMarkerCache.get(cacheKey);
+  if (cached && sameFileStatStamp(cached.stamp, stamp) && pastRacyWindow) {
+    return cached.result;
+  }
+  try {
+    const marker = parseOwnerNamespaceClaim(JSON.parse(
+      fsSync.readFileSync(markerPath, 'utf-8'),
+    ));
+    const result = { marker, invalid: marker === null };
+    if (pastRacyWindow) {
+      setBoundedMapEntry(claimMarkerCache, cacheKey, { stamp, result });
+    } else {
+      claimMarkerCache.delete(cacheKey);
+    }
+    return result;
+  } catch (error) {
+    claimMarkerCache.delete(cacheKey);
     return isMissing(error)
       ? { marker: null, invalid: false }
       : { marker: null, invalid: true };
   }
 }
 
-/**
- * Whether the immutable shared legacy-data claim belongs to another owner.
- * Partial claims count: once a marker names an owner, later accounts must not
- * reinterpret or wait on that owner's remaining legacy files.
- */
 export function isLegacyOwnerNamespaceClaimedByOtherOwner(
   ownerId: string,
   userDataDir = app.getPath('userData'),
@@ -662,12 +821,6 @@ export function isLegacyOwnerNamespaceClaimedByOtherOwner(
   return !invalid && marker !== null && marker.ownerKey !== dataOwnerStorageKey(ownerId);
 }
 
-/**
- * Read-only inspection for consumers opening data that is already owner-scoped.
- * This is not permission to move shared legacy files: unlike
- * hasLegacyOwnerNamespaceClaim, it accepts partial claims and intentionally
- * ignores passive/live peers.
- */
 export function isLegacyOwnerNamespaceClaimOwnedBy(
   ownerId: string,
   userDataDir = app.getPath('userData'),
@@ -727,10 +880,6 @@ function readLegacyGhostManifest(
   expectedId: string,
 ): LegacyGhostManifestRead {
   const manifestPath = path.join(dir, GHOST_MANIFEST_FILE);
-  // Keep recovery's three-state I/O semantics at this boundary. The installed
-  // manifest parser only owns the legacy-manual compatibility rule; it must
-  // not collapse a transient no-follow/containment failure into an ordinary
-  // invalid manifest, because recovery must defer rather than freeze it out.
   let containWithin: string;
   try {
     containWithin = fsSync.realpathSync(dir);
@@ -781,52 +930,12 @@ function hasBlockingProvisioningStateSync(legacyRoot: string, targetRoot: string
   return pathExistsNoFollowSync(path.join(targetRoot, BUILTIN_PROVISIONING_STATE_FILE));
 }
 
-function sharedLegacyGhostRootDirs(userDataDir: string): string[] {
-  return [path.join(userDataDir, 'cindy-brain'), path.join(userDataDir, 'brain')];
-}
 
 function ownerScopedLegacyGhostRootDir(userDataDir: string, ownerKey: string): string {
   return path.join(userDataDir, 'owners', ownerKey, 'brain');
 }
 
-const OWNER_STORAGE_KEY_RE = /^[a-f0-9]{20}$/;
-
-/** All legacy/content and approval projection roots that must be revoked at an owner boundary. */
-export function listLegacyOwnerProjectionRoots(userDataDir: string): string[] {
-  const ownersRoot = path.join(userDataDir, 'owners');
-  const roots = [
-    ...sharedLegacyGhostRootDirs(userDataDir),
-  ];
-  let entries: fsSync.Dirent[];
-  try {
-    entries = fsSync.readdirSync(ownersRoot, { withFileTypes: true });
-  } catch (error) {
-    if (isMissing(error)) return roots;
-    throw error;
-  }
-  for (const entry of entries) {
-    if (!OWNER_STORAGE_KEY_RE.test(entry.name)) continue;
-    const ownerRoot = path.join(ownersRoot, entry.name);
-    let ownerStat: fsSync.Stats;
-    try {
-      // Dirent.d_type is not authoritative on network/special filesystems. A
-      // missed owner directory would bypass the next account-boundary retry.
-      ownerStat = fsSync.lstatSync(ownerRoot);
-    } catch (error) {
-      if (isMissing(error)) continue;
-      throw error;
-    }
-    if (!ownerStat.isDirectory() || ownerStat.isSymbolicLink()) {
-      throw new Error(`owner projection namespace is not a regular directory: ${ownerRoot}`);
-    }
-    roots.push(
-      path.join(ownerRoot, 'brain'),
-      path.join(ownerRoot, 'cindy-brain'),
-      path.join(ownerRoot, 'ghost-install-state'),
-    );
-  }
-  return roots;
-}
+export { listLegacyOwnerProjectionRoots } from './ownerProjectionRoots.js';
 
 function scanLegacyGhostDirsInRoots(
   roots: string[],
@@ -994,11 +1103,6 @@ export function listLegacyGhostPluginSources(
   return listLegacyGhostDirs(userDataDir, ownerKey).map(({ id, dir }) => ({ id, dir }));
 }
 
-/**
- * Return only legacy roots whose provisioning state and owner claim can move
- * into the active owner namespace. Tombstones from a foreign or blocked root
- * must not suppress built-ins that will be reconciled for the active owner.
- */
 export function listLegacyGhostTombstoneRoots(
   ownerId: string,
   userDataDir = app.getPath('userData'),
@@ -1110,11 +1214,6 @@ export function getLegacyGhostRecoveryStatus(
   const recoveryMarker = recoveryMarkerRead.kind === 'ready'
     ? recoveryMarkerRead.marker
     : null;
-  // Defer the target-root scan until we know there are legacy sources or
-  // pending recovery ids.  Scanning beforehand wastes work in a healthy
-  // profile and, worse, can block the recovery-status IPC or report a
-  // spurious deferred status when an unrelated installed plugin has a
-  // corrupt ghost.json (e.g. leftover FIFO after a sync conflict).
   const hasRecoveryCandidates =
     legacyGhosts.length > 0 || (recoveryMarker?.pendingIds?.length ?? 0) > 0;
   const targetDiscovery = hasRecoveryCandidates
@@ -1128,37 +1227,23 @@ export function getLegacyGhostRecoveryStatus(
       ...scopedDiscovery.invalidIds,
     ].filter((id) => !options.rejectReservedIds || !isOfficialGhostId(id)),
   );
-  // Filter reserved IDs from pending marker ids so they don't inflate
-  // status counts in packaged builds (P2, PRRT_kwDOTgdRUs6YbtXr).
   const visiblePendingIds = options.rejectReservedIds
     ? (recoveryMarker?.pendingIds ?? []).filter((id) => !isOfficialGhostId(id))
     : (recoveryMarker?.pendingIds ?? []);
-  // A marker containing only reserved ids has no applicable recovery
-  // whitelist in packaged builds; treat it as empty for fresh legacy sources.
   const hasVisibleFrozenWhitelist = recoveryMarker !== null && visiblePendingIds.length > 0;
   const targetInvalidIds = new Set(
     targetDiscovery.invalidIds.filter((id) => visiblePendingIds.includes(id)),
   );
-  // Filter reserved IDs from per-id counts so they don't report spurious
-  // deferred/invalid problems for ids that can never be recovered (P2,
-  // PRRT_kwDOTgdRUs6YRp62).  deferredRoots are root-level (not per-id)
-  // and can't be id-filtered.
   const sourceDeferredIds = options.rejectReservedIds
     ? [...sharedDiscovery.deferredIds, ...scopedDiscovery.deferredIds]
       .filter((id) => !isOfficialGhostId(id))
     : [...sharedDiscovery.deferredIds, ...scopedDiscovery.deferredIds];
-  // Filter target deferred IDs by pendingIds so an unrelated installed
-  // plugin's transient read error doesn't make the status report deferred
-  // (P2, PRRT_kwDOTgdRUs6YcxiJ).  Already done in recoverLegacyGhostPlugins.
   const discoveryDeferred =
     sharedDiscovery.deferredRoots.length > 0 ||
     scopedDiscovery.deferredRoots.length > 0 ||
     targetDiscovery.deferredRoots.length > 0 ||
     sourceDeferredIds.length > 0 ||
     targetDiscovery.deferredIds.some((id) => visiblePendingIds.includes(id));
-  // 一个与待恢复 id 无关的 target 目录损坏（比如安装了别的插件但 ghost.json
-  // 偶然坏了）不应永久卡死本 owner 的整批 legacy 恢复。用已按 pendingIds
-  // 过滤的 targetInvalidIds 判定，而不是原始的 targetDiscovery.invalidIds。
   const discoveryHasInvalid =
     sourceDiscoveryProblemIds.size > 0 || targetInvalidIds.size > 0;
   const installedTargetIds = new Set(targetDiscovery.ghosts.map((ghost) => ghost.id));
@@ -1218,10 +1303,6 @@ export function getLegacyGhostRecoveryStatus(
     return { state: 'deferred', legacyPluginCount, canRetry: false };
   }
   if (recoveredIds.length > 0) {
-    // Keep the target-only retry on the same exact-process identity policy as
-    // the owner-wide check above. A PID-only fallback here would let a reused
-    // stale registry PID block the only backfill path for an already-moved
-    // plugin.
     if (hasConcurrentLiveInstanceSync(root, isPidAlive, readProcessIdentity)) {
       return { state: 'deferred', legacyPluginCount, canRetry: false };
     }
@@ -1310,11 +1391,6 @@ export async function recoverLegacyGhostPlugins(
   ]);
   const sharedLegacyGhosts = sharedDiscovery.ghosts;
   const scopedLegacyGhosts = scopedDiscovery.ghosts;
-  // Defer the target-root scan until we know there are legacy sources or
-  // pending recovery ids.  Scanning beforehand can block the synchronous
-  // owner claim when an unrelated installed plugin has a corrupt ghost.json
-  // (e.g. leftover FIFO after a sync conflict).  Pattern from
-  // getLegacyGhostRecoveryStatusForActiveSession (checklist item 6.5a).
   const targetRoot = path.join(userDataDir, 'owners', ownerKey, 'cindy-brain');
   const earlyRecoveryMarkerRead = readLegacyGhostRecoveryMarkerSync(
     userDataDir,
@@ -1328,14 +1404,6 @@ export async function recoverLegacyGhostPlugins(
   const targetDiscovery = hasRecoveryCandidates
     ? scanLegacyGhostDirsInRoots([targetRoot])
     : { ghosts: [], deferredIds: [], invalidIds: [], deferredRoots: [] };
-  // Filter reserved IDs from per-id counts so they don't force a spurious
-  // deferred that blocks valid legacy plugins from being moved (P1,
-  // PRRT_kwDOTgdRUs6YSU-u).  Match the filter already applied in
-  // getLegacyGhostRecoveryStatus.
-  // targetDiscovery scans the whole install root, so a deferred id for a
-  // plugin not in the recovery marker's pendingIds must not abort recovery
-  // of the ones that are pending (P2, PRRT_kwDOTgdRUs6YcrCo).  Only
-  // count target-level deferred ids that are actually in pendingIds.
   const discoveryDeferred =
     sharedDiscovery.deferredRoots.length > 0 ||
     scopedDiscovery.deferredRoots.length > 0 ||
@@ -1425,10 +1493,6 @@ export async function recoverLegacyGhostPlugins(
     ...[...sharedDiscovery.invalidIds, ...scopedDiscovery.invalidIds]
       .filter((id) => isValidGhostId(id)),
   ]);
-  // The durable marker is a frozen recovery capability, not merely progress
-  // bookkeeping. Apply the packaged-build reserved-id policy at this queue
-  // boundary so neither fresh discovery nor an older dirty marker can retain
-  // an official namespace id for later recovery.
   const isRecoverableId = (id: string): boolean =>
     !options.rejectReservedIds || !isOfficialGhostId(id);
   const sourceDiscoveryIds = new Set([...discoveredSourceIds].filter(isRecoverableId));
@@ -1458,12 +1522,6 @@ export async function recoverLegacyGhostPlugins(
     if (isValidGhostId(id) && pendingRecoveryIds.has(id)) failedRecoveryIds.add(id);
   }
   const movedThisRun = new Set<string>();
-  // Pending ids that are only in the target root (already moved by a prior
-  // run) and not in any legacy source.  These bypass the per-plugin
-  // rejectReservedIds guard that only runs over source legacy entries
-  // (line 1252), so reserved/official ids must be filtered here as well.
-  // Match the same conditional gating as the source-side guard: only
-  // reject when options.rejectReservedIds is true (packaged builds).
   const recoveredTargetIds = (): string[] => [...pendingRecoveryIds]
     .filter((id) =>
       (movedThisRun.has(id) || (targetDiscoveryIds.has(id) && !sourceDiscoveryIds.has(id)))
@@ -1518,8 +1576,6 @@ export async function recoverLegacyGhostPlugins(
       continue;
     }
     if (failedRecoveryIds.has(legacy.id)) {
-      // A formerly invalid id may be retried after its manifest is repaired,
-      // but it remains inside the original frozen whitelist.
       failedRecoveryIds.delete(legacy.id);
     }
     if ((await pathType(deps, path.join(targetRoot, legacy.id))) === 'missing') {
@@ -1534,9 +1590,6 @@ export async function recoverLegacyGhostPlugins(
     if (siblings.length === 1) {
       movableLegacyGhosts.push(siblings[0]);
     } else {
-      // Same id in multiple legacy roots is ambiguous legacy state. Do not
-      // move one copy and leave the other behind: that would create a target
-      // which can never be safely backfilled or retried.
       conflicts += siblings.length;
     }
   }
@@ -1623,10 +1676,6 @@ export async function recoverLegacyGhostPlugins(
     recoveryMarkerPersisted = false;
   }
 
-  // Freeze the complete approval projection only after passive/concurrent
-  // ownership has been ruled out. A source that is still in the legacy root
-  // can be re-frozen on every retry, but a target-only directory can never be
-  // inferred from its current mutable bytes.
   let approvalProjectionDigestsChanged = false;
   const projectionReadyLegacyGhosts: typeof movableLegacyGhosts = [];
   for (const legacy of movableLegacyGhosts) {
@@ -1648,8 +1697,6 @@ export async function recoverLegacyGhostPlugins(
   }
   movableLegacyGhosts = projectionReadyLegacyGhosts;
 
-  // Freeze the recovery whitelist and its projections before any rename. A
-  // deferred instance must not write durable recovery state.
   if (
     (!recoveryMarkerPersisted ||
       approvalProjectionDigestsChanged ||
@@ -1770,6 +1817,8 @@ export async function recoverLegacyGhostPlugins(
         conflicts += movableLegacyGhosts.length - scopedMovableGhosts.length;
         movableLegacyGhosts = scopedMovableGhosts;
       }
+    } finally {
+      invalidateClaimMarkerCache(userDataDir);
     }
   }
   if (pendingRecoveryIds.size > 0) {
@@ -1988,10 +2037,6 @@ export async function recoverLegacyGhostPlugins(
       continue;
     }
     try {
-      // Hold the per-id install lock during rename so a concurrent
-      // install/update on the same id cannot write a pending journal
-      // that recovery on next launch would misidentify as an uncommitted
-      // install and delete.
       await withGhostInstallLock(legacy.id, async () => {
         await deps.rename(legacy.dir, target);
       });
@@ -2111,11 +2156,9 @@ function readLegacyGhostRecoveryMarkerSync(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') return { kind: 'missing' };
-    // same as sync: ELOOP = symlink → deterministic, never self-healing.
     if (code === 'ELOOP') return { kind: 'invalid' };
     return { kind: 'deferred' };
   }
-  // 非普通文件 / 超过 64 KiB / containment 失败:确定性缺陷,invalid 而非 deferred。
   if (bytes === null) return { kind: 'invalid' };
   const text = bytes.toString('utf8');
   try {
@@ -2152,10 +2195,6 @@ function readLegacyGhostRecoveryMarkerSync(
   }
 }
 
-/**
- * Acknowledge only Ghost ids whose approval backfill finished. Keeping the
- * marker until this point closes the rename -> receipt crash window.
- */
 export async function acknowledgeRecoveredLegacyGhosts(
   ownerId: string,
   ids: readonly string[],
@@ -2232,11 +2271,6 @@ async function pathType(
   }
 }
 
-/**
- * Thrown from an abortCheck when a concurrent instance appears mid-move.
- * The claim loop turns it into a partial result (resume on next exclusive
- * start) instead of a per-path failure log.
- */
 class ClaimInterruptedError extends Error {
   constructor(
     public readonly racedPids: number[],
@@ -2259,8 +2293,6 @@ async function moveWithoutOverwrite(
 ): Promise<{ moved: number; conflicts: number }> {
   const sourceType = await pathType(deps, source);
   if (sourceType === 'missing') return { moved: 0, conflicts: 0 };
-  // Legacy links and special files are not migratable data.  Do not rename
-  // them into the owner namespace where later consumers could follow them.
   if (sourceType === 'link' || sourceType === 'other') {
     return { moved: 0, conflicts: 1 };
   }
@@ -2274,7 +2306,6 @@ async function moveWithoutOverwrite(
       await deps.rename(source, target);
       return { moved: 1, conflicts: 0 };
     } catch (error) {
-      // Another process for the same owner may have won the target race.
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   }
@@ -2286,8 +2317,6 @@ async function moveWithoutOverwrite(
   let moved = 0;
   let conflicts = 0;
   for (const name of await deps.readdir(source)) {
-    // 合并式目录递归可能很长(dialogues/cindy-brain 等):子项之间也让并发检查
-    // 有机会中断(节流由调用方控制),避免「per-path 初扫后整树长窗口」。
     await abortCheck?.();
     const result = await moveWithoutOverwrite(
       deps,
@@ -2307,220 +2336,6 @@ async function moveWithoutOverwrite(
   return { moved, conflicts };
 }
 
-/**
- * Windows(含盘符)与 macOS 的默认卷都是大小写不敏感文件系统,仅按字节比较会把
- * 大小写不同、实际同一目录的记录误判为「别的 userData」而漏掉活实例——漏判方向
- * 是数据事故。反向(在大小写敏感卷上把两个真不同的目录折叠成同一)的误判方向只是
- * 多推迟一轮迁移,保守安全,因此 win32/darwin 一律折叠。Linux 默认大小写敏感,
- * 保持字节精确。
- */
-function isSameUserDataDir(a: string, b: string, platform: NodeJS.Platform): boolean {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return platform === 'win32' || platform === 'darwin'
-    ? ra.toLowerCase() === rb.toLowerCase()
-    : ra === rb;
-}
-
-function instancePidFromRecordName(name: string): number | null {
-  const match = /^(\d+)\.json$/.exec(name);
-  if (!match) return null;
-  const pid = Number(match[1]);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
-}
-
-function parseRegisteredInstanceCandidate(
-  raw: string,
-  fileName: string,
-): RegisteredInstanceCandidate | null {
-  const filePid = instancePidFromRecordName(fileName);
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as RegisteredInstanceRecord;
-      if (typeof record.pid === 'number' && Number.isInteger(record.pid) && record.pid > 0) {
-        if (filePid !== null && record.pid !== filePid) {
-          return {
-            pid: filePid,
-            userDataDir: undefined,
-            recordedAtMs: undefined,
-            rootDir: undefined,
-          };
-        }
-        return {
-          pid: record.pid,
-          userDataDir: typeof record.userDataDir === 'string' ? record.userDataDir : undefined,
-          recordedAtMs:
-            typeof record.startedAtMs === 'number' ? record.startedAtMs : undefined,
-          rootDir: typeof record.rootDir === 'string' ? record.rootDir : undefined,
-        };
-      }
-    }
-  } catch {
-    // A torn payload still has a process identity in its canonical filename.
-  }
-
-  return filePid === null
-    ? null
-    : { pid: filePid, userDataDir: undefined, recordedAtMs: undefined, rootDir: undefined };
-}
-
-/**
- * Other live Cindy instances sharing this userData, discovered via the
- * `.dev-instances/<pid>.json` runtime provenance registry (devStartupStatus;
- * written by dev AND packaged builds — dev/release share the userData by
- * design with per-flavor single-instance lock scopes, so packaged instances
- * must be visible to this scan too). A userData never touched by this build
- * line resolves to an empty list.
- *
- * Error posture is asymmetric on purpose: a record file that VANISHES
- * (ENOENT) means that instance exited — skip it; a record file that exists
- * but cannot be READ (EACCES, I/O errors) may hide a live instance — fail
- * closed by rethrowing so the caller defers the destructive claim. If a
- * record reads but has an invalid or mismatched payload, its `<pid>.json`
- * filename still keeps a live process visible; dead-PID leftovers remain
- * safely ignorable.
- */
-async function findConcurrentLiveInstancePids(
-  deps: MigrationDeps,
-  userDataDir: string,
-): Promise<number[]> {
-  const registryDir = path.join(userDataDir, '.dev-instances');
-  let names: string[];
-  try {
-    names = await deps.readdir(registryDir);
-  } catch (error) {
-    if (!isMissing(error)) throw error;
-    names = []; // 注册表目录不存在 ≠ 无并发:下方 SingletonLock 探测仍要跑。
-  }
-  const selfPid = deps.selfPid();
-  const candidates: Array<{
-    raw: string;
-    fileName: string;
-    pid: number;
-    recordedAtMs: number | undefined;
-    rootDir: string | undefined;
-  }> = [];
-  const recordNames = new Set(
-    names.flatMap((name) => {
-      if (name.endsWith('.json')) return [name];
-      if (name.endsWith('.json.bak')) return [name.slice(0, -'.bak'.length)];
-      return [];
-    }),
-  );
-  for (const name of recordNames) {
-    const recordPath = path.join(registryDir, name);
-    let raw: string | null = null;
-    for (let attempt = 0; attempt < 2 && raw === null; attempt += 1) {
-      try {
-        raw = await deps.readFile(recordPath);
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-        // During atomic backup exchange the canonical record may be absent
-        // while `<pid>.json.bak` is the only snapshot. If the writer finishes
-        // and removes the backup before this read, retry canonical once before
-        // deciding that the instance exited.
-        try {
-          raw = await deps.readFile(`${recordPath}.bak`);
-        } catch (backupError) {
-          if (!isMissing(backupError)) throw backupError;
-        }
-      }
-    }
-    if (raw === null) continue;
-    const candidate = parseRegisteredInstanceCandidate(raw, name);
-    if (candidate === null || candidate.pid === selfPid) continue;
-    // 只认同一 userData 的记录;userDataDir 不一致说明是异常拷贝进来的残留。
-    if (
-      candidate.userDataDir !== undefined &&
-      !isSameUserDataDir(candidate.userDataDir, userDataDir, process.platform)
-    ) {
-      continue;
-    }
-    if (!deps.isPidAlive(candidate.pid)) continue;
-    candidates.push({
-      raw,
-      fileName: name,
-      pid: candidate.pid,
-      recordedAtMs: candidate.recordedAtMs,
-      rootDir: candidate.rootDir,
-    });
-  }
-
-  const readProcessIdentity = deps.readProcessIdentity;
-  const identities = await readProcessIdentitiesForPids(
-    candidates.map(({ pid }) => pid),
-    readProcessIdentity,
-  );
-  const pids: number[] = [];
-  for (const candidate of candidates) {
-    const identity = identities.get(candidate.pid) ?? null;
-    if (recordedPidMayStillBeLive(candidate.recordedAtMs, candidate.rootDir, identity)) {
-      pids.push(candidate.pid);
-    } else {
-      rememberStaleProcessProof(
-        processProofKey(userDataDir, 'registry', `${candidate.fileName}\u0000${candidate.raw}`),
-      );
-      log.info('ignoring stale instance registry record after PID reuse', { pid: candidate.pid });
-    }
-  }
-
-  // 追溯 fallback:本补丁之前的 packaged build 不写注册表,但 Chromium 单例锁是
-  // 它们也一直持有的信号——packaged 的锁域就是 userData 根(bootstrap-electron
-  // resolveSingleInstanceLockUserDataDir;dev 锁域在 dev-single-instance-lock/
-  // 子目录,不会污染这里)。macOS/Linux 上锁是 SingletonLock symlink,target 形如
-  // `<hostname>-<pid>`;解析 pid 做存活探测,stale 残留(崩溃后 pid 已死)自动排除。
-  // win32 的 Chromium 用命名 mutex 无文件可查,该平台的历史盲区随 release 升级
-  // 消失。best-effort:读不出/解析不出不阻塞(Chromium 自身会清理重建锁)。
-  try {
-    const lockPath = path.join(userDataDir, 'SingletonLock');
-    const lockTarget = await deps.readlink(lockPath);
-    const match = /-(\d+)$/.exec(lockTarget);
-    const lockPid = match ? Number(match[1]) : null;
-    if (
-      lockPid !== null &&
-      Number.isInteger(lockPid) &&
-      lockPid > 0 &&
-      lockPid !== selfPid &&
-      !pids.includes(lockPid) &&
-      deps.isPidAlive(lockPid)
-    ) {
-      let lockMtimeMs: number | undefined;
-      try {
-        lockMtimeMs = (await deps.lstat(lockPath)).mtimeMs;
-      } catch {
-        // Missing provenance keeps the old fail-closed live-PID behavior.
-      }
-      const identity =
-        (await readProcessIdentitiesForPids([lockPid], readProcessIdentity)).get(lockPid) ?? null;
-      if (recordedPidMayStillBeLive(lockMtimeMs, undefined, identity)) {
-        pids.push(lockPid);
-      } else {
-        rememberStaleProcessProof(
-          processProofKey(userDataDir, 'singleton-lock', `${lockTarget}\u0000${lockMtimeMs}`),
-        );
-        log.info('ignoring stale SingletonLock after PID reuse', { pid: lockPid });
-      }
-    }
-  } catch {
-    // ENOENT(无 packaged 实例)/EINVAL(非 symlink,如 win32 lockfile)——无信号。
-  }
-  return pids;
-}
-
-/**
- * Claim pre-namespace private data for the first verified cloud owner.
- * Local/signed-out sessions return before resolving or probing userData.
- *
- * The claim renames files out of the shared legacy root, which breaks any
- * concurrently running pre-namespace build reading those paths (2026-07-23
- * incident: a passive dev instance migrated slack-hook.json etc. from under
- * a live older main). Two guards therefore defer — never cancel — the claim:
- * passive shared-userData instances must stay read-only, and any instance
- * must hold the userData exclusively before moving files. Deferral is safe:
- * every consumer of hasLegacyOwnerNamespaceClaim fails closed (legacy imports
- * simply wait), and the next exclusive startup completes the claim.
- */
 export async function claimLegacyOwnerNamespace(
   state: MigrationSessionState,
   deps: MigrationDeps = productionDeps,
@@ -2533,25 +2348,14 @@ export async function claimLegacyOwnerNamespace(
   const markerPath = path.join(userDataDir, CLAIM_MARKER);
   const targetRoot = path.join(userDataDir, 'owners', ownerKey);
 
-  // 已终态的 claim 直接回答,不进 guard:完成后的常规多开启动不该被报成 deferred,
-  // 也犯不着每次扫实例注册表。guard 只挡在「确实还有搬动要做」的路径前。
   const existingMarker = await readMarker(deps, markerPath);
   if (existingMarker && existingMarker.ownerKey !== ownerKey) {
     return { status: 'claimed-by-other-owner', moved: 0, conflicts: 0 };
   }
   if (existingMarker?.complete) {
-    // The claim marker only covers the main owner-tree move. Provider secrets,
-    // IM files, and retired integration accounts still pass through the
-    // synchronous legacy-import gate immediately after this async call. Warm
-    // the exact PID-reuse provenance proof here so those consumers can make a
-    // safe decision on their first check; otherwise their one async refresh
-    // would finish after the check and the import would wait until a later
-    // login or restart.
     try {
       await findConcurrentLiveInstancePids(deps, userDataDir);
     } catch (error) {
-      // Provenance errors remain fail-closed in the synchronous guards. The
-      // completed claim itself is still a valid idempotent result.
       log.debug('completed owner namespace claim provenance warmup failed closed', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -2621,6 +2425,8 @@ export async function claimLegacyOwnerNamespace(
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       marker = await readMarker(deps, markerPath);
       if (!marker) throw new Error('owner namespace claim marker disappeared');
+    } finally {
+      invalidateClaimMarkerCache(userDataDir);
     }
   }
   if (marker.ownerKey !== ownerKey) {
@@ -2633,8 +2439,6 @@ export async function claimLegacyOwnerNamespace(
   let moved = 0;
   let conflicts = 0;
   let failed = false;
-  // 合并式目录递归内的并发复查(节流 500ms):大目录(dialogues/cindy-brain 等)
-  // 逐子项合并可能耗时,子项之间也要让窗口内新启动的实例被发现。
   let lastAbortScanMs = 0;
   const throttledAbortCheck = async (): Promise<void> => {
     const now = Date.now();
@@ -2644,8 +2448,6 @@ export async function claimLegacyOwnerNamespace(
     try {
       racedPids = await findConcurrentLiveInstancePids(deps, userDataDir);
     } catch (error) {
-      // 与 per-path 扫描同一 fail-closed 语义:读不了注册表可能藏着活实例,
-      // 包成中断信号让外层 break 整个搬迁,而不是当单 path 失败继续。
       throw new ClaimInterruptedError([], error);
     }
     if (racedPids.length > 0) throw new ClaimInterruptedError(racedPids);
@@ -2654,15 +2456,10 @@ export async function claimLegacyOwnerNamespace(
     try {
       const source = path.join(userDataDir, relativePath);
       if ((await pathType(deps, source)) === 'missing') continue;
-      // 启动竞态收窄:初检与搬迁之间新实例可能已启动登记。每个仍存在的 path
-      // 搬迁前重扫注册表,窗口内出现活实例就中断剩余搬迁(marker 保持未
-      // complete,moveWithoutOverwrite 幂等,下次独占启动续跑)——把暴露窗口
-      // 从全部搬迁总时长缩到单次 rename 的原子粒度。扫描失败按 fail closed
-      // 同样中断。对不参与本协议的历史 build,窗口无法为零,这已是追溯下界。
       let racedPids: number[];
       try {
         racedPids = await findConcurrentLiveInstancePids(deps, userDataDir);
-        lastAbortScanMs = Date.now(); // 刚扫过,递归首个子项不必立刻重扫
+        lastAbortScanMs = Date.now();
       } catch (error) {
         failed = true;
         log.warn('legacy owner path migration interrupted: registry unreadable mid-claim', {
@@ -2715,10 +2512,6 @@ export async function claimLegacyOwnerNamespace(
   }
 
   if (!failed) {
-    // 写 complete 前的最后一次独占确认:全部 path 都 missing 的空 claim 不经过
-    // 任何 mid-claim 检查,而 complete 一旦写下,legacy 导入 gate 即视为可放行
-    // ——这里是最后的闸口。发现并发(或扫描失败,fail closed)就保持未 complete,
-    // 下次独占启动重新确认后再完成。
     try {
       const finalPids = await findConcurrentLiveInstancePids(deps, userDataDir);
       if (finalPids.length > 0) {
@@ -2736,6 +2529,7 @@ export async function claimLegacyOwnerNamespace(
   }
   if (!failed) {
     await writeJsonAtomically(deps, markerPath, { ...marker, complete: true });
+    invalidateClaimMarkerCache(userDataDir);
   }
   log.info('legacy owner namespace claim completed', {
     ownerKey,
@@ -2757,5 +2551,9 @@ export const __testing = {
     deps: MigrationDeps,
   ): Promise<void> =>
     findConcurrentLiveInstancePids(deps, userDataDir).then(() => undefined).catch(() => undefined),
-  resetLegacyGhostRecoveryState: () => legacyGhostMigrationResults.clear(),
+  resetLegacyGhostRecoveryState: () => {
+    legacyGhostMigrationResults.clear();
+    concurrentInstanceCache.clear();
+    claimMarkerCache.clear();
+  },
 };

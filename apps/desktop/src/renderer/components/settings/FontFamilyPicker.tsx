@@ -1,14 +1,15 @@
 import { Button } from '@/components/ui/button';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, RotateCcw } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 import hljs from 'highlight.js/lib/core';
 import typescript from 'highlight.js/lib/languages/typescript';
 
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Tip } from '@/components/ui/tooltip';
+import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { unquoteFontFamily } from './fontFamilyValue';
+import { SettingsTextInput } from './SettingsTextInput';
 
 export interface FontPreset {
   id: string;
@@ -20,10 +21,6 @@ type FontOption = { id: string; label: string; family: string };
 
 hljs.registerLanguage('typescript', typescript);
 
-/**
- * 字体选择器只画整宽的选择按钮和弹层；名称、说明由外层 SettingsField 负责，
- * 「恢复默认」按钮用 FontFamilyResetButton 放在 SettingsField 的 action 里。
- */
 interface FontFamilyPickerProps {
   'data-setting-id'?: string;
   ariaLabel: string;
@@ -35,28 +32,8 @@ interface FontFamilyPickerProps {
   onChange: (family: string) => void;
 }
 
-/** 字体选择的「恢复默认」：没有自定义字体时禁用。 */
 export function FontFamilyResetButton({ value, onReset }: { value: string; onReset: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <Tip text={t('settings.appearance.font.reset')}>
-      <button
-        type="button"
-        aria-label={t('settings.appearance.font.reset')}
-        onClick={onReset}
-        disabled={!value.trim()}
-        className={cn(
-          'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl',
-          'border border-[var(--settings-input-border)]',
-          'bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-          'transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
-          'disabled:cursor-default disabled:opacity-40 disabled:hover:bg-[var(--settings-input-bg)]',
-        )}
-      >
-        <RotateCcw size={14} />
-      </button>
-    </Tip>
-  );
+  return <DefaultOverrideControls isCustomized={Boolean(value.trim())} onReset={onReset} />;
 }
 
 export function FontFamilyPicker({
@@ -97,7 +74,6 @@ export function FontFamilyPicker({
     const preset = presetOptions.find((option) => option.family === normalized);
     if (preset) return preset.label;
     if (!normalized) return t('settings.appearance.font.defaultPreset');
-    // 自定义值可能保留用户手写的 CSS 引号;显示前剥掉,避免触发按钮露出字面引号。
     return unquoteFontFamily(normalized);
   }, [presetOptions, t, value]);
 
@@ -128,22 +104,19 @@ export function FontFamilyPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="lg"
+          pressFeedback={false}
           aria-label={ariaLabel}
           data-setting-id={settingId}
-          className={cn(
-            'flex h-10 w-full items-center justify-between rounded-xl px-3',
-            'border border-[var(--settings-input-border)]',
-            'bg-[var(--settings-input-bg)] text-left',
-            'transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
-          )}
+          className="w-full min-w-0 justify-between gap-2 px-3 font-normal"
         >
-          <span className="truncate text-13 text-[var(--settings-input-text)]">
+          <span className="min-w-0 truncate text-left">
             {selectedLabel}
           </span>
-          <ChevronDown size={14} className="shrink-0 text-[var(--settings-eye-icon)]" />
-        </button>
+          <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
+        </Button>
       </PopoverTrigger>
       <PopoverContent
         side="bottom"
@@ -182,11 +155,12 @@ export function FontFamilyPicker({
             <div className="px-2 pb-1 text-11 font-medium uppercase tracking-[0.08em] text-[var(--text-secondary)]">
               {t('settings.appearance.font.presets')}
             </div>
-            <div className="flex flex-col gap-[2px]" role="listbox" aria-label={ariaLabel}>
+            <div data-setting-id={settingId} className="flex flex-col gap-0.5" role="listbox" aria-label={ariaLabel}>
               {presetOptions.map((option) => {
                 const isSelected = option.family === value.trim();
                 return (
                   <button
+                    data-setting-id={settingId}
                     key={option.id}
                     type="button"
                     role="option"
@@ -197,7 +171,7 @@ export function FontFamilyPicker({
                     onMouseEnter={() => setPreviewFamily(option.family)}
                     onMouseLeave={() => setPreviewFamily(null)}
                     className={cn(
-                      'flex h-[34px] w-full items-center justify-between rounded-[8px] px-3',
+                      'flex h-[34px] w-full items-center justify-between rounded-lg px-3',
                       'transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
                       isSelected && 'bg-[var(--settings-menu-bg-hover)]',
                     )}
@@ -225,16 +199,14 @@ export function FontFamilyPicker({
               {t('settings.appearance.font.custom')}
             </div>
             <div className="flex gap-2">
-              <input
+              <SettingsTextInput
+                data-setting-id={settingId}
                 value={customValue}
-                onChange={(e) => setCustomValue(e.target.value)}
+                onChange={setCustomValue}
                 placeholder={t('settings.appearance.font.customPlaceholder')}
-                className={cn(
-                  'h-9 min-w-0 flex-1 rounded-xl border px-3 text-13 outline-none',
-                  'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-                  'font-mono text-[var(--settings-input-text)] placeholder:text-[var(--settings-input-placeholder)]',
-                  'focus:border-[var(--settings-input-border-focus)]',
-                )}
+                size="md"
+                mono
+                className="min-w-0 flex-1"
               />
               <Button
                 variant="secondary"

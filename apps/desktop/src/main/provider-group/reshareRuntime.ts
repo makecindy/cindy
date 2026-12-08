@@ -1,10 +1,3 @@
-/**
- * 供应商组与供应商分享之间的接线(组所在电脑这一边)：
- *  - 转分享(provider-sharing.md §4.3)：组里分享来的电脑的主人逐人同意本机分享出去的人，结果按账号放在内存里
- *    (reshare.ts)；组或分享的人变化时重新报给那台；
- *  - 原分享被删除或已退出(provider-groups.md §3)：已收到的分享名单完整可信时，把组里指向它的电脑移出组。
- * 两者都只看本机自己的组；按调用时的账号转发，换账号后另起一份。
- */
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -19,8 +12,7 @@ import {
 } from '../device-link/providerShareGuest.js';
 import { getProviderShareHostLoadedSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { createLogger } from '../logger.js';
-import { MAKER_PUSH } from '../maker-ipc/channels.js';
-import { pruneProviderGroupBindings } from './bindings.js';
+import { pruneProviderGroupBindings } from './bindings.desktop.js';
 import { pruneRemovedShareMembers, recordShareHosts } from './removedShares.js';
 import { createProviderGroupReshare, type ProviderGroupReshare } from './reshare.js';
 import { completeProviderGroupReshareCleanup, listProviderGroupReshareCleanups, listProviderGroups, updateProviderGroup, writeProviderGroup } from './store.js';
@@ -70,9 +62,14 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     invoke,
     changed: () => {
       if (!isCurrent()) return;
+      let changed = false;
       for (const [providerId, config] of Object.entries(listProviderGroups())) {
-        if (config.members.some((member) => member.kind === 'share')) broadcastChanged(providerId);
+        if (config.members.some((member) => member.kind === 'share')) {
+          broadcastChanged(providerId);
+          changed = true;
+        }
       }
+      if (changed) tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, {});
     },
     now: () => Date.now(),
     log,
@@ -81,7 +78,6 @@ function reshareForActiveOwner(): ProviderGroupReshare {
   return reshare;
 }
 
-/** 转分享：给 guestRelay、设置页与组的变化用的门面(每次按当前账号转发)。 */
 export const providerGroupReshare = {
   allows: (agentDeviceId: string, reshareKey: string | undefined) => reshareForActiveOwner().allows(agentDeviceId, reshareKey),
   needsUpdate: (agentDeviceId: string) => reshareForActiveOwner().needsUpdate(agentDeviceId),
@@ -96,8 +92,7 @@ let pruning: Promise<void> | null = null;
 
 function groupChanged(providerId: string): void {
   broadcastChanged(providerId);
-  // 同账号其他电脑的模型列表按本机目录里的组摘要收起组内电脑：组变化后让它们重读目录。
-  tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+  tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, { refreshProviders: true });
 }
 
 function pruneSoon(): void {
@@ -131,7 +126,6 @@ function pruneSoon(): void {
   });
 }
 
-/** 启动时接上：分享快照与已收到的分享变化时，重新报转分享、移出已不在的分享。 */
 export function registerProviderGroupReshare(): void {
   if (registered) return;
   registered = true;

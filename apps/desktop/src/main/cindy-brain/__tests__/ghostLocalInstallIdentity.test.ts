@@ -1,5 +1,6 @@
 import { pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
-import { ghostPermissionItems, hasGhostUiPermission } from '../../../shared/ghost.js';
+import { approvedGhostHarnesses, ghostPermissionItems, hasGhostUiPermission, ghostCindyModelActionApproved } from '../../../shared/ghost.js';
+import { createPluginHarnessRegistry } from '../pluginHarnesses.js';
 import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -9,7 +10,8 @@ import JSZip from 'jszip';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 import { findInstalledGhostForDeliveryTarget, findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
-import { assertGhostInstallConsent, confirmedControlPoints, confirmedUiCapability, confirmedTaskCapability, obtainGhostInstallConsent } from '../ghostInstallConsent.js';
+import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
+import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.desktop.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount } from '../../../shared/ghost.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { GhostManager, type GhostManagerOptions } from '../GhostManager.js';
@@ -21,11 +23,17 @@ import { PluginTaskApprovalGate } from '../taskCapability.js';
 import type { GhostInstallConsentPrompt } from '../ghostInstallConsent.js';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
+
+const installAndDock = createDesktopGhostPackageInstaller({
+  reject: rejection => { throw new Error(rejection.reason); },
+  rememberAddition() {}, startIfResident() {}, bindUsage: async () => {}, warn() {},
+});
 
 const createCallbacks = createGhostProductionCallbacks<{
   install: (event: unknown, file: string, options: unknown) => Promise<{ ghost: InstalledGhost }>;
 }>({
-  functions: ['installAndDock', 'installAndDockLocked'],
+  variables: ['installLocalFile'],
   callbacks: { install: ['ipcMain.handle', 'ghosts:install'] },
 });
 
@@ -55,7 +63,7 @@ describe('local installation consent identity', () => {
       rejectBrokerWithoutDeclaredRedirectPort: vi.fn(), rejectUnauthorizedTokenBroker: vi.fn(),
       throwIpcError: (code: string) => { throw new Error(code); },
       throwInstallError: () => { throw new Error('install rejected'); },
-      obtainGhostInstallConsent, assertGhostInstallConsent, confirmedUiCapability, confirmedTaskCapability, confirmedControlPoints,
+      obtainGhostInstallConsent, installAndDock,
       createWindowGhostInstallConsentPrompt: () => prompt,
       findInstalledGhostForDeliveryTarget, installedGhostStoragePart,
       withGhostInstallLock: async (_id: string, operation: () => unknown) => operation(),
@@ -82,8 +90,6 @@ const forgeCallbacks = createGhostProductionCallbacks<{
   installOrUpdateLocalGhostPackageFromForge: (file: string, options: Record<string, unknown>) => Promise<{ action: string; ghost: InstalledGhost }>;
 }>({ functions: ['installOrUpdateLocalGhostPackageFromForge'] });
 
-// Production entry regression: current-org authoring must not silently create
-// a duplicate, cross the selected namespace, or proceed after consent expires.
 it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge installation target: %s', async mode => {
   const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const root: InstalledGhost = { manifest, namespace: null, instanceKey: '_root__helper', dir: '/plugins/_root/helper', enabled: true,
@@ -101,7 +107,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     readLocalGhostUpdateSource: () => ({ sourceChanged: true, authorizationOverrides: {} }),
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget,
     forgeOidcInstallConfirmFacts: () => null, beginGhostMutation: () => () => {},
-    withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDockLocked: install,
+    withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDock: install,
     updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
@@ -122,15 +128,10 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
   }
 });
 
-// Test value: the shared-package entry must bind real bytes and reuse manual
-// root install/update consent. Existing file/Forge entries do not accept a fixed
-// shared version. Unit tier; production callback, no filesystem or network I/O.
 const sharedPackageCallbacks = createGhostProductionCallbacks<{
   installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
 }>({ functions: ['installLocalPluginSharePackage'] });
 
-// Same-ID unsigned shares previously skipped consent when permissions were unchanged.
-// Exercise the production entry and source classifier, including a declined replacement.
 it.each(['new', 'update', 'cancel', 'cancel-update', 'different-bytes', 'owner-changed'] as const)('shared local package consent: %s', async mode => {
   const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '99.0.0', id: 'helper', name: 'Helper', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const root: InstalledGhost = { manifest, namespace: 'local', instanceKey: '_ns__local__helper', dir: '/plugins/_ns/local/helper', enabled: true,
@@ -184,8 +185,6 @@ it.each(['new', 'update', 'cancel', 'cancel-update', 'different-bytes', 'owner-c
   }
 });
 
-// Same production entry with real archive inspection, placement and receipt.
-// This distinguishes a returned UI object from an actually committed manual install.
 it.each([false, true])('commits a shared archive with its exact digest (missing historical page=%s)', async (missingPage) => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-install-')));
   try {
@@ -199,9 +198,9 @@ it.each([false, true])('commits a shared archive with its exact digest (missing 
       mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });
     const factory = createGhostProductionCallbacks<{
       installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
-    }>({ functions: ['installLocalPluginSharePackage', 'installAndDock', 'installAndDockLocked'] });
-    const install = factory({ confirmedUiCapability, getGhostManager: () => manager, captureGhostMutationOwner: () => 'owner', beginGhostMutation: () => () => {},
-      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, assertGhostInstallConsent, confirmedTaskCapability, confirmedControlPoints,
+    }>({ functions: ['installLocalPluginSharePackage'] });
+    const install = factory({ getGhostManager: () => manager, captureGhostMutationOwner: () => 'owner', beginGhostMutation: () => () => {},
+      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, installAndDock,
       withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
       rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
       throwInstallError: (value: { reason: string }) => { throw new Error(value.reason); },
@@ -220,8 +219,6 @@ it.each([false, true])('commits a shared archive with its exact digest (missing 
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
-// Unit: real archive placement, approved receipt, and startup reread protect the
-// compatibility redline. Existing local-install cases only cover valid declarations.
 it.each([null, 'legacy', { ui: { resources: [{ uri: 'ui://run', file: '../page.html' }], tools: { run: {} } } }])(
   'keeps a historical market package usable after restart but rejects local installation: %j', async mcpApps => {
     const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-historical-ui-')));
@@ -234,7 +231,6 @@ it.each([null, 'legacy', { ui: { resources: [{ uri: 'ui://run', file: '../page.h
       const manager = new GhostManager(options);
       const inspected = await manager.inspect(file, 'stored-release');
       expect(inspected).not.toHaveProperty('rejection');
-      // Parsing caches must not carry historical tolerance into local new installs.
       expect(await manager.inspect(file)).toHaveProperty('rejection.code', 'file-invalid');
       expect(await manager.install(file)).toHaveProperty('rejection.code', 'file-invalid');
       const result = await manager.install(file, { manifestSource: 'stored-release', registrySource: 'market', namespace: null });
@@ -253,13 +249,50 @@ it.each([null, 'legacy', { ui: { resources: [{ uri: 'ui://run', file: '../page.h
 const shareUiCallbacks = createGhostProductionCallbacks<{
   installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
   requestPluginUiApproval: (id: string, sender: undefined, explicit: boolean,
-    remote: { prompt: GhostInstallConsentPrompt; assertCurrent(): void }) => Promise<{ granted: boolean }>;
-}>({ functions: ['installLocalPluginSharePackage', 'installAndDock', 'installAndDockLocked', 'requestPluginUiApproval'] });
+    remote: { prompt: GhostInstallConsentPrompt; assertCurrent(): void }) => Promise<{ granted: boolean; state: string }>;
+}>({ functions: ['installLocalPluginSharePackage', 'requestPluginUiApproval'] });
 
-// F01, unit with isolated archive I/O: RemotePluginManagement -> share installer/consent -> real
-// archive/receipt, then the separate UI approval entry. Existing share tests stubbed
-// the installer or used a package without pages, hiding lost prompt metadata.
-// Minimum: one page-capable package shared to an empty viewer; no uiConsentVersion.
+it.each(['saved', 'owner-changed', 'revision-changed', 'write-failed'])('reports the UI refusal after the guarded write: %s', async outcome => {
+  const ghost: InstalledGhost = {
+    dir: '/fixture/example', enabled: true, approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, id: 'example', name: 'Example', version: '1.0.0', kind: 'chip', entry: 'main.js' },
+  };
+  let ownerGeneration = 1;
+  const writeStarted = Promise.withResolvers<void>(), finishWrite = Promise.withResolvers<void>();
+  const persist = vi.fn(), broadcastGhostsChanged = vi.fn();
+  const callbacks = shareUiCallbacks({
+    getGhostManager: () => ({ list: () => [ghost] }), findGhostForInstanceId: () => ghost,
+    pluginHasToolUi: () => true, ghostPermissionItems, getDeepLinkMainWindow: () => null,
+    getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration }),
+    isGhostBoundaryPending: () => false, taskApprovalGate: new PluginTaskApprovalGate(), throwIpcError,
+    broadcastGhostsChanged,
+    async declinePluginUiPrompt(id: string, version: string, assertCurrent: () => void) {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      assertCurrent();
+      if (outcome === 'write-failed') throw new Error('fixture disk failure');
+      persist(id, version);
+    },
+  });
+  const approval = callbacks.requestPluginUiApproval('example', undefined, true, {
+    prompt: async () => false, assertCurrent() {},
+  });
+  await writeStarted.promise;
+  expect(broadcastGhostsChanged).not.toHaveBeenCalled();
+  if (outcome === 'owner-changed') ownerGeneration++;
+  if (outcome === 'revision-changed') ghost.approval = { state: 'approved', revision: 'two' };
+  finishWrite.resolve();
+  if (outcome === 'saved') {
+    await expect(approval).resolves.toEqual({ granted: false, state: 'declined' });
+    expect(persist).toHaveBeenCalledExactlyOnceWith('example', '1.0.0');
+    expect(broadcastGhostsChanged).toHaveBeenCalledExactlyOnceWith([ghost], false, { projectionOnly: true });
+  } else {
+    await expect(approval).rejects.toThrow(outcome === 'write-failed' ? 'fixture disk failure' : 'Plugin UI approval expired');
+    expect(persist).not.toHaveBeenCalled();
+    expect(broadcastGhostsChanged).not.toHaveBeenCalled();
+  }
+});
+
 it('keeps remote share installation separate from later page capability approval', async () => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-ui-')));
   let active = true;
@@ -273,9 +306,9 @@ it('keeps remote share installation separate from later page capability approval
     const sha256 = createHash('sha256').update(await fs.readFile(file)).digest('hex');
     const manager = new GhostManager({ getRootDir: () => path.join(directory, 'plugins'),
       mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });
-    const callbacks = shareUiCallbacks({ confirmedUiCapability, getGhostManager: () => manager,
+    const callbacks = shareUiCallbacks({ getGhostManager: () => manager,
       captureGhostMutationOwner: () => 'owner', beginGhostMutation: () => () => {},
-      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, assertGhostInstallConsent, confirmedTaskCapability, confirmedControlPoints,
+      findInstalledGhostForDeliveryTarget, obtainGhostInstallConsent, installAndDock,
       withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
       rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
       throwInstallError: (value: { reason: string }) => { throw new Error(value.reason); },
@@ -327,8 +360,6 @@ it('keeps remote share installation separate from later page capability approval
   }
 });
 
-// #7408 P1, unit: the real stored-release install/update and receipt reload must
-// preserve legacy multibyte schemas; the same package remains invalid as a new package.
 it('keeps historical multibyte parameters usable across market install, update and restart', async () => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-parameter-history-')));
   try {
@@ -370,9 +401,6 @@ it('keeps historical multibyte parameters usable across market install, update a
   }
 });
 
-// #7924 / 4420763926 compatibility: real stored-release install/update and startup
-// scan must keep ordinary tools enabled when a syntactically valid UI loses HTML.
-// Existing legacy tests cover malformed declarations only. Unit: absent package page.
 it.each(['missing', 'directory', 'symlink', 'oversized'] as const)('installs and updates historical releases with %s pages without granting UI', async (kind) => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-missing-ui-')));
   try {
@@ -433,8 +461,67 @@ it.each(['missing', 'directory', 'symlink', 'oversized'] as const)('installs and
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
-// Startup must also ignore a missing UI in an older receipt with no availability
-// marker. Keep existing approval and ordinary tools; no forced migration/reinstall.
+it.each([{}, ['rerank']])('reloads historical model declarations without revoking or expanding permissions: %j', async models => {
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-model-consent-')));
+  try {
+    const raw = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'old-models', name: 'Old', version: '1.0.0', entry: 'main.js',
+      cindy: { image: ['generate'], models } };
+    const file = await writeTestCindyPackage(path.join(directory, 'old.cindy'), raw, { 'main.js': '// ok\n' });
+    const options: GhostManagerOptions = { getRootDir: () => path.join(directory, 'plugins'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) };
+    const installed = await new GhostManager(options).install(file, { manifestSource: 'stored-release' });
+    if ('rejection' in installed) throw new Error(installed.rejection.reason);
+    const restarted = new GhostManager(options);
+    const old = restarted.list()[0]!;
+    expect(old).toMatchObject({ enabled: true, approval: installed.ghost.approval, manifest: { cindy: { image: ['generate'] } } });
+    expect(ghostCindyModelActionApproved(old, 'rerank')).toBe(false);
+    const next = await writeTestCindyPackage(path.join(directory, 'next.cindy'), { ...raw, version: '2.0.0',
+      cindy: { ...raw.cindy, models: ['rerank'] } }, { 'main.js': '// ok\n' });
+    const updated = await restarted.update(next, { expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+      approvedCindyModelActions: ['rerank'] });
+    if ('rejection' in updated) throw new Error(updated.rejection.reason);
+    expect(ghostCindyModelActionApproved(new GhostManager(options).list()[0], 'rerank')).toBe(true);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+it.each(['valid', 'invalid'] as const)('keeps a plugin with %s pre-declared task engines enabled and their engines off after upgrade', async declaration => {
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-old-engine-')));
+  try {
+    const node = { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] };
+    const raw = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'old-engine', name: 'Old', version: '1.0.0', entry: 'main.js', node };
+    const files = { 'main.js': '// ok\n', 'worker.js': '// worker\n', 'engine.js': '// engine\n' };
+    const file = await writeTestCindyPackage(path.join(directory, 'old.cindy'), raw, files);
+    const options: GhostManagerOptions = { getRootDir: () => path.join(directory, 'plugins'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) };
+    const manager = new GhostManager(options);
+    const installed = await manager.install(file);
+    if ('rejection' in installed) throw new Error(installed.rejection.reason);
+    const harness = { id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: declaration === 'valid' ? 'engine.js' : 'worker.js' };
+    const receiptFile = (await fs.readdir(manager.approvalStateRoot(), { recursive: true }))
+      .map(entry => path.join(manager.approvalStateRoot(), String(entry))).find(entry => path.basename(entry) === 'old-engine.json');
+    if (!receiptFile) throw new Error('receipt not found');
+    const receipt = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+    receipt.manifest.harnesses = [harness];
+    await fs.writeFile(receiptFile, JSON.stringify(receipt));
+
+    const restarted = new GhostManager(options);
+    const old = restarted.list()[0]!;
+    expect(old).toMatchObject({ enabled: true, approval: installed.ghost.approval, manifest: { node: { entry: 'worker.js' } } });
+    expect(old.approvedHarnesses).toBeUndefined();
+    expect(approvedGhostHarnesses(old)).toEqual([]);
+    expect(old.manifest.harnesses).toEqual(declaration === 'valid' ? [harness] : undefined);
+    const registry = createPluginHarnessRegistry({ listGhosts: () => restarted.list(), isAvailable: () => true,
+      readAvailability: () => ({}), uiLocale: () => 'en', spawn: async () => { throw new Error('not used'); } });
+    expect(registry.list()).toEqual([]);
+    if (declaration === 'invalid') return;
+    const next = await writeTestCindyPackage(path.join(directory, 'next.cindy'), { ...raw, version: '2.0.0', harnesses: [harness] }, files);
+    const updated = await restarted.update(next, { expectedInstalledApproval: ghostInstallApprovalToken(old.approval), approvedHarnesses: ['dsh'] });
+    if ('rejection' in updated) throw new Error(updated.rejection.reason);
+    const after = new GhostManager(options).list()[0]!;
+    expect(approvedGhostHarnesses(after).map(item => item.id)).toEqual(['dsh']);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
 it('keeps an already installed plugin enabled when its page is absent at startup', async () => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-old-ui-')));
   try {

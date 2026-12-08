@@ -21,18 +21,29 @@ function reader(source: HistoryMessageSource[]) {
   return { list, api: createHistoryViewReader({ list, anchor, running: () => false }) };
 }
 describe('host history view', () => {
-  // Unit performance regression: concurrent closed-history pages duplicated DB
-  // scans/projection. Existing pagination tests never overlapped requests.
-  // Two identical in-flight reads must share work, but later reads remain fresh.
-  it('shares in-flight closed pages, fans out shape callbacks and rereads after completion', async () => {
+  it('batch-validates page endpoints and rejects invalidated history before publishing', async () => {
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    const anchor = vi.fn(async (_sid: string, id: string) => source.find(r => r.id === id)!);
+    const validate = vi.fn(async (_sid: string, _ids: string[]) => {});
+    const api = createHistoryViewReader({ list: base.list, anchor, validate, running: () => false });
+    expect((await api.page('s')).items.length).toBeGreaterThan(0);
+    expect(validate).toHaveBeenCalledExactlyOnceWith('s', ['0', '1']);
+    expect(anchor).not.toHaveBeenCalled();
+    validate.mockRejectedValueOnce(new Error('History range changed'));
+    await expect(api.page('s')).rejects.toThrow('History range changed');
+  });
+
+  it('shares in-flight closed pages, fans out shape callbacks and caches the settled page until the revision moves', async () => {
     const source = [row(0, 'user'), row(1), row(2, 'assistant')];
     const base = reader(source);
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const list = vi.fn(async (...args: Parameters<typeof base.list>) => { await gate; return base.list(...args); });
     let scope = 'local';
+    let revision = 'owner-a:1';
     const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
-      revision: async () => 'owner-a:1', anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+      revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
       shareScope: () => scope });
     const firstShape = vi.fn(), secondShape = vi.fn();
     const a = api.page('s', undefined, true, { onShape: firstShape });
@@ -44,12 +55,146 @@ describe('host history view', () => {
     expect(firstShape).toHaveBeenCalledTimes(1);
     expect(secondShape).toHaveBeenCalledWith(firstShape.mock.calls[0][0]);
     expect(list).toHaveBeenCalledTimes(1);
+    const replayedShape = vi.fn();
+    await api.page('s', undefined, true, { onShape: replayedShape });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(replayedShape).toHaveBeenCalledWith(firstShape.mock.calls[0][0]);
+    revision = 'owner-a:2';
     await api.page('s', undefined, true);
     expect(list).toHaveBeenCalledTimes(2);
-    // A device-link caller reads with different import side effects: never joined.
     const local = api.page('s', undefined, true);
     scope = 'device-link';
     await Promise.all([local, api.page('s', undefined, true)]);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+  it('never caches a page projected while the session was running', async () => {
+    const source = [row(0, 'user'), row(1), { ...row(2, 'tool_result'), toolUseId: 't9', content: 'ok' }];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    let runningCalls = 0;
+    const running = vi.fn(() => ++runningCalls === 3);
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => 'owner-a:1', anchor: async (_sid, id) => source.find(r => r.id === id)!, running });
+    const first = await api.page('s', undefined, true);
+    expect(first.items.some((item) => item.type === 'work' && item.summary.isStreaming)).toBe(true);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+  it('never caches a page that carries a row owned by the live source', async () => {
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    let live: HistoryMessageSource[] = [{ ...row(2, 'assistant'), id: 'live-1' }];
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => 'owner-a:1', anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+      live: () => live });
+    await api.page('s', undefined, true);
+    live = [];
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+  it('does not serve a settled page while the live source still holds rows', async () => {
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    let live: HistoryMessageSource[] = [];
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => 'owner-a:1', anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+      live: () => live });
+    await api.page('s', undefined, true);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(1);
+    live = [{ ...row(2, 'assistant'), id: 'live-1' }];
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+  it('never caches a page whose work summary keeps a live row id', async () => {
+    const liveThinking = { ...row(1, 'thinking'), id: 'history-live:c1' };
+    const source: HistoryMessageSource[] = [
+      row(0, 'user'), liveThinking, { ...row(2, 'tool_result'), toolUseId: 't9', content: 'ok' },
+    ];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => 'owner-a:1', anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+      isVolatileItemId: id => id.startsWith('history-live:') });
+    const page = await api.page('s', undefined, true);
+    const work = page.items.find((item) => item.type === 'work');
+    if (!work || work.type !== 'work') throw new Error('missing work');
+    expect(work.summary.liveMessageIds).toEqual(['history-live:c1']);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+  it('never reuses pages with live-projected rows or a moved revision', async () => {
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    let revision = 'owner-a:1';
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+      isVolatileItemId: id => id.startsWith('history-live:') });
+    const liveBase = reader([...source, { ...row(2, 'user'), id: 'history-live:x' }]);
+    list.mockImplementationOnce((...args: Parameters<typeof base.list>) => liveBase.list(...args)).mockImplementationOnce(base.list);
+    await api.page('s', undefined, true);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2);
+    revision = 'owner-a:3';
+    list.mockImplementationOnce(async (...args: Parameters<typeof base.list>) => {
+      const result = await base.list(...args);
+      revision = 'owner-a:4';
+      return result;
+    });
+    await api.page('s', undefined, true);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(4);
+  });
+
+  it('expires idle revisions independently without reading history or extending TTL on hits', async () => {
+    vi.useFakeTimers();
+    try {
+      const source = [row(0, 'user'), row(1, 'assistant')];
+      const list = vi.fn(reader(source).list);
+      let version = 'one';
+      const revision = vi.fn(async () => version);
+      const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+        revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
+      expect(vi.getTimerCount()).toBe(0);
+      await api.page('s', undefined, true);
+      vi.advanceTimersByTime(5_000);
+      version = 'two';
+      const second = await api.page('s', undefined, true);
+      vi.setSystemTime(Date.now() + 86_400_000);
+      expect(await api.page('s', undefined, true)).toBe(second);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(25_000);
+      expect(await api.page('s', undefined, true)).toBe(second);
+      vi.advanceTimersByTime(5_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(revision).toHaveBeenCalledTimes(4);
+      await api.page('s', undefined, true);
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps running-task pages uncached and drops failed pages instead of caching them', async () => {
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    let running = false;
+    let revision = 'rev-1';
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => running });
+    await api.page('s', undefined, true);
+    running = true;
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2);
+    running = false;
+    revision = 'rev-2';
+    list.mockRejectedValueOnce(new Error('read failed'));
+    await expect(api.page('s', undefined, true)).rejects.toThrow('read failed');
+    await api.page('s', undefined, true);
     expect(list).toHaveBeenCalledTimes(4);
   });
   it('reaches a long run through compact outlines and keeps SDK metadata in hydrated details', async () => {
@@ -73,8 +218,6 @@ describe('host history view', () => {
     expect(details.messages[0].agentMeta).toEqual(source[1].agentMeta);
     expect(details.hasMore).toBe(true);
   });
-  // 2026-10-25: ordinary simulator plugin calls cost one page item each although
-  // Mobile folds them. Exercise real paging and details, not just the classifier.
   it('pages settled plugin work by visible groups and retains every call in details', async () => {
     const source: HistoryMessageSource[] = [row(0, 'user')];
     for (let n = 1; n <= 80; n++) {
@@ -145,7 +288,6 @@ describe('host history view', () => {
     expect(latest.items).toHaveLength(20);
     expect(latest.nextCursor).toBe(answer.id);
     const older = await api.page('s', latest.nextCursor!);
-    // One fold for the whole run before the steer, instead of a page of progress lines.
     expect(older.items.map((item) => item.type === 'work' ? 'work' : item.messages[0].role))
       .toEqual(['user', 'work', 'user', 'work']);
     expect(older.hasMore).toBe(false);
@@ -261,7 +403,6 @@ describe('host history view', () => {
         if (!found) throwIpcError('NOT_FOUND', 'History range changed');
         return found;
       }, running: () => false });
-    // Only the right-hand context disappears; both scanned endpoints survive.
     await expect(api.page('s', '4', phase !== 'raw scan'))
       .rejects.toMatchObject({ code: 'NOT_FOUND', message: '[NOT_FOUND] History range changed' });
     expect(source.map((message) => message.id)).toEqual(['0', '1', '2', '3']);
@@ -305,8 +446,6 @@ describe('history scan budget', () => {
       source.push(row(n++));
       source.push({ ...row(n++, 'assistant'), content: '# Result\nDelivered', agentMeta: { turnCompleted: true } });
     }
-    // An odd number of visible items makes a page start on the sealed answer,
-    // rather than always on its preceding group. The older page needs its seal.
     source.push(row(n++, 'user'));
     if (streaming) source.push(row(n++));
     expect(Buffer.byteLength(JSON.stringify(source))).toBeGreaterThan(8 * 1024 * 1024);
@@ -372,6 +511,54 @@ describe('history scan budget', () => {
     expect(list).toHaveBeenCalledTimes(1);
     await expect(api.page('s', page.nextCursor!)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
+  it('cuts an outlined page at the row budget and continues from its cursor', async () => {
+    let n = 0;
+    const source = [row(n++, 'user')];
+    for (let turn = 0; turn < 12; turn++) {
+      source.push({ ...row(n++, 'tool_use'), toolUseId: `turn-${turn}`,
+        content: { toolName: 'Agent', input: { description: `Turn ${turn}` } } });
+      for (let step = 0; step < 1998; step++) source.push({ ...row(n++), content: 'x', agentMeta: { parentUuid: `turn-${turn}` } });
+      source.push({ ...row(n++, 'assistant'), content: '# Report\nDelivered', agentMeta: { turnCompleted: true } });
+    }
+    const base = reader(source);
+    const api = createHistoryViewReader({ list: base.list, outline: base.list,
+      hydrate: async (_sid, ids) => source.filter((r) => ids.includes(r.id)),
+      anchor: async (_sid, id) => source.find((r) => r.id === id)!, running: () => false });
+    const page = await api.page('s', undefined, true);
+    expect(base.list).toHaveBeenCalledTimes(12);
+    expect(page.items.length).toBeGreaterThan(0);
+    expect(page.items.length).toBeLessThan(20);
+    expect(page.hasMore).toBe(true);
+    const ids = (items: typeof page.items) => items.flatMap((item) => item.type === 'work'
+      ? [item.summary.firstMessageId, item.summary.lastMessageId]
+      : item.messages.map((message) => message.id));
+    const everything = ids(projectHistoryView(source, false, true));
+    expect(ids(page.items)).toEqual(everything.slice(everything.length - ids(page.items).length));
+    const received = [...page.items];
+    let before = page.nextCursor ?? undefined;
+    let pages = 1;
+    while (before) {
+      const older = await api.page('s', before, true);
+      received.unshift(...older.items);
+      before = older.nextCursor ?? undefined;
+      expect(++pages).toBeLessThan(20);
+    }
+    expect(ids(received)).toEqual(everything);
+  });
+  it('releases the oldest work group once a page reaches the start of history', async () => {
+    const source = Array.from({ length: 999 }, (_, index) => row(index));
+    source.push({ ...row(999, 'assistant'), content: '# Report\nDelivered', agentMeta: { turnCompleted: true } });
+    const base = reader(source);
+    const api = createHistoryViewReader({ list: base.list, outline: base.list,
+      hydrate: async (_sid, ids) => source.filter((r) => ids.includes(r.id)),
+      anchor: async (_sid, id) => source.find((r) => r.id === id)!, running: () => false });
+    const page = await api.page('s', undefined, true);
+    expect(base.list).toHaveBeenCalledTimes(2);
+    expect(page.items[0]).toMatchObject({ type: 'work', summary: { firstMessageId: '0', lastMessageId: '998' } });
+    expect(page.items.at(-1)).toMatchObject({ type: 'messages', messages: [{ id: '999' }] });
+    expect(page.hasMore).toBe(false);
+  });
+
   it('stops a boundary-free history before a twenty-first query without returning partial groups', async () => {
     const { api, list } = reader(Array.from({ length: 2500 }, (_, i) => row(i)));
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
@@ -424,9 +611,6 @@ describe('outline history reads', () => {
     expect(card?.type === 'messages' && card.deferred?.messageCount).toBe(1201);
   });
 
-  // Phone regression (2026-10-22): the 20-item cut separated an Agent header from
-  // its children and disabled folded history. Unit coverage now requires paging
-  // every source row exactly once, including deferred results and live children.
   it.each([
     { lazy: false, outlined: false, large: false },
     { lazy: true, outlined: false, large: false },
@@ -450,7 +634,6 @@ describe('outline history reads', () => {
     if (!liveTail) source.push(tail);
     if (newerTail) source.push(row(n++, 'user'));
     const base = reader(source);
-    // readMessagesList clamps raw reads to 100 even when more rows are requested.
     const api = createHistoryViewReader({ list: (sid, opts) => base.list(sid, { ...opts, limit: Math.min(opts.limit, 100) }),
       ...(outlined ? {
         outline: async (sid: string, opts: { before?: string; after?: string; limit: number }) =>
@@ -479,7 +662,6 @@ describe('outline history reads', () => {
       for (const item of historyViewLeaves(page.items)) {
         if (item.type === 'messages') {
           seen.push(...item.messages.map((message) => message.id));
-          // The extra header outside the usual 20 items must also be hydrated.
           for (const message of item.messages) expect(message.content).toEqual(source.find((r) => r.id === message.id)?.content);
         }
         const ref = item.type === 'work' ? item.summary : item.deferred;
@@ -528,7 +710,6 @@ describe('outline history reads', () => {
     } while (after);
     const expected = source.filter((item) => (item.agentMeta as { parentUuid?: string })?.parentUuid === 'a').map((item) => item.id);
     expect(received).toEqual(expected);
-    // Payload pages reuse one three-batch scope scan, not a scan per page.
     expect(outline).toHaveBeenCalledTimes(3);
     expect(hydrate.mock.calls.flatMap(([, ids]) => ids).every((id) => expected.includes(id))).toBe(true);
   });

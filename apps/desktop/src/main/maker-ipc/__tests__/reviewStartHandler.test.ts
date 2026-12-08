@@ -430,8 +430,6 @@ describe('maker:review:start IPC lifecycle', () => {
 
     expect(control.noteReviewerStopRequested('reviewer-1')).toBe(true);
     expect(control.noteReviewerStopRequested('reviewer-1')).toBe(true);
-    // Pi and some Claude stop paths close with an ordinary done event, so the
-    // host-owned stop marker must win over any partial provider result.
     reviewer.emit({ type: 'done', data: {} });
     await vi.waitFor(() => expect(deps.updateSourceCard).toHaveBeenCalledTimes(1));
 
@@ -1167,5 +1165,73 @@ describe('maker:review:start IPC lifecycle', () => {
     expect(vi.mocked(deps.updateSourceCard).mock.calls[0]?.[0].meta).not.toHaveProperty(
       'reviewerSessionId',
     );
+  });
+
+  it('runs a read-only review on an acp plugin engine source task while preserving engine identity and reviewReadPaths', async () => {
+    const harness = new IpcHarness();
+    const reviewer = new FakeReviewer();
+    const cleanup = vi.fn(async () => undefined);
+    const acpLaunch = makeLaunch({
+      reviewerCreateOpts: {
+        id: 'reviewer-acp-1',
+        agentKind: 'acp',
+        workingDir: '/tmp/workspace',
+        model: 'gemini-2.5-pro',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'ask',
+        planMode: false,
+        reviewMode: true,
+        reviewReadPaths: ['/tmp/workspace', '/tmp/artifacts/report.md'],
+        makerMemoryEnabled: false,
+      },
+    });
+    const deps = makeDeps(reviewer, {
+      prepareRun: vi.fn(async () =>
+        makePreparedRun(acpLaunch, {
+          sourceAgentKind: 'acp',
+          cleanup,
+        }),
+      ),
+    });
+    registerReviewStartHandler(harness, deps);
+
+    await expect(harness.invoke(MAKER_INVOKE.START_REVIEW, reviewRequest())).resolves.toEqual({
+      ok: true,
+      runId: 'run-1',
+      reviewerSessionId: 'reviewer-1',
+    });
+
+    expect(deps.createSourceCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceAgentKind: 'acp',
+        meta: expect.objectContaining({ status: 'running' }),
+      }),
+    );
+    expect(deps.startReviewer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKind: 'acp',
+        providerId: 'acp-plugin:agy:agy',
+        model: 'gemini-2.5-pro',
+        effort: 'high',
+        fastMode: false,
+        reviewMode: true,
+        reviewReadPaths: ['/tmp/workspace', '/tmp/artifacts/report.md'],
+      }),
+    );
+
+    reviewer.emit({ type: 'done', data: {} });
+    await vi.waitFor(() =>
+      expect(deps.updateSourceCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceAgentKind: 'acp',
+          result: 'P1: real finding',
+          meta: expect.objectContaining({ status: 'completed' }),
+        }),
+      ),
+    );
+    expect(deps.closeReviewer).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });

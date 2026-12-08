@@ -1,12 +1,22 @@
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
+import type { DeviceConnectionReadings } from './deviceManagementConnection';
+import type { MachineStatusEntry } from './machineStatusStore';
+import type { PeerUpdateConfirmTarget, PeerUpdateEntry } from './peerAppUpdateStore';
+import type { MobileWolTargetInfo } from './wolStore';
 
 export interface DeviceManagementListProps {
   rows: DeviceListItem<DeviceView>[];
+  connections?: DeviceConnectionReadings;
   busy: boolean;
   onOpen(device: DeviceView): void;
   onRename(device: DeviceView): void;
   onDelete(device: DeviceView): void;
-  /** 下拉刷新;Promise 在本次刷新结束(成功或失败)后 resolve。 */
   onRefresh(): Promise<void>;
+  liveStatuses?: ReadonlyMap<string, MachineStatusEntry>;
+  peerUpdates?: ReadonlyMap<string, PeerUpdateEntry>;
+  onRequestPeerUpdate?(target: PeerUpdateConfirmTarget): void;
+  peerUpdateSubmittingDeviceId?: string | null;
+  wolTargets?: ReadonlyMap<string, MobileWolTargetInfo>;
+  onRequestWolWake?(device: DeviceView, proxyDeviceIds: readonly string[]): void;
 }

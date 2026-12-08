@@ -38,7 +38,6 @@ beforeEach(() => {
   saveLastChatView({ kind: 'session', sessionId: 'make' });
 });
 
-/** Minimal active list row; URLs below are router paths, not filesystem paths. */
 function task(id: string, extra: Partial<Session> = {}): Session {
   return { id, status: 'active', source: 'desktop', ...extra } as Session;
 }
@@ -60,7 +59,12 @@ async function mount() {
 }
 
 function expectRoute(route: string) {
-  expect(state.navigate).toHaveBeenCalledExactlyOnceWith(route, { replace: true });
+  expect(state.navigate).toHaveBeenCalledExactlyOnceWith(
+    route,
+    route === '/cc-agent/new'
+      ? { replace: true, state: { workspacePrompt: 'generic' } }
+      : { replace: true },
+  );
 }
 
 describe('startup after hiding Cindy Make', () => {
@@ -81,19 +85,15 @@ describe('startup after hiding Cindy Make', () => {
     state.sessions = [{ id: 'make', source: 'cindy-make' }] as Session[];
     render(<CCAgentIndexRedirect />);
     await waitFor(() =>
-      expect(state.navigate).toHaveBeenCalledWith('/cc-agent/new', { replace: true }),
+      expect(state.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        replace: true,
+        state: { workspacePrompt: 'generic' },
+      }),
     );
     expect(state.navigate).toHaveBeenCalledTimes(1);
   });
 });
 
-/**
- * #7437 / unit: mount the real redirect with the real remote mirror and last-view
- * storage, asserting navigation. Existing cases only covered hidden Make rows.
- * Minimal failure: last=A exists only in the remote mirror, local list=[B].
- * Deferred workflow reads also expose cancellation during a mirror update.
- * Standalone run on Windows: 3.4s wall time (Vitest 1.63s, tests 115ms).
- */
 describe('restoring tasks after Settings', () => {
   it.each([true, false])('restores remote A with local tasks=%s', async (hasLocal) => {
     state.sessions = hasLocal ? [task('B')] : [];

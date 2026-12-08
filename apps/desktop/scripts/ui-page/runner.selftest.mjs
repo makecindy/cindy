@@ -1,14 +1,15 @@
-// Runner self-test: `pnpm ui:check:selftest`. It drives the real CLI against throwaway
-// entries, so it is node:test (not vitest) and opens Electron; it is not part of test:unit.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runPlan } from './run.mjs';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
+import { _electron } from 'playwright-core';
+import { chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -31,7 +32,6 @@ function run(args, { interruptWhenRunning } = {}) {
     child.stdout.on('data', (chunk) => (stdout += chunk));
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
-      // Interrupt as soon as the runtime is up and a variant is waiting on the page.
       if (interruptWhenRunning && !interrupted && /^UI_VARIANT /m.test(stderr)) {
         interrupted = true;
         child.kill('SIGINT');
@@ -62,9 +62,6 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-// GIF encoding now imports a Vite worker. Guard the real worker runtime, transfer
-// semantics and source tracking; replacing it with a synchronous stub would hide
-// precisely the scheduling boundary the recording tests need. Explicit E2E tier.
 test('bundles a real worker and tracks its transitive sources for compare and changed scans', async () => {
   const value = path.join(dir, 'worker-value.ts');
   const worker = path.join(dir, 'sample.worker.ts');
@@ -99,21 +96,13 @@ mountPage({ render: () => <div>Worker finished</div> });`);
   assert.equal((await run(['--entry', file, '--theme', 'light', '--json'])).code, 0);
 });
 
-// PDF preview blocked every changed-page scan: ?url parsed the worker as JS,
-// with no default export. Existing ?worker coverage bundles source, not URL assets.
-// Exercise scan/build/watch/compare, a real PDF module worker and a relative URL
-// worker's message round trip through the CLI.
-// Minimal input: pdfjs-dist's ?url import. Explicit Electron integration tier.
 test('loads PDF URL assets as real workers and tracks URL asset changes', async () => {
-  // Regression: GhostToolCard uses CSS ?inline for its sandbox. Scan/build must
-  // track the real file, and the imported value must remain a string.
   const inlineCss = path.join(dir, 'card.css');
   await writeFile(inlineCss, '.card { display: flex; }');
   const asset = path.join(dir, 'url-asset.mjs');
   const original = 'export const value = 17; self.onmessage = () => self.postMessage(value);';
   const changed = 'export const value = 18; self.onmessage = () => self.postMessage(value);';
   await writeFile(asset, original);
-  // A self-contained blank page with a valid xref; no font or network dependencies.
   let pdf = '%PDF-1.4\n';
   const offsets = [0];
   for (const body of [
@@ -182,13 +171,9 @@ mountPage({ render: () => <div>PDF worker finished</div> });`);
   assert.equal(await inputsChanged(bundle.fingerprints), true);
 });
 
-// E2E: the real settings route previously crashed on import.meta.glob. Verify
-// executed catalog imports, input discovery, and the older revision's membership.
 test('loads eager default globs and preserves compare membership', async () => {
   const first = path.join(dir, 'one.settings-search.ts');
   const added = path.join(dir, 'two.settings-search.ts');
-  // A historical module may already be deleted from the worktree; resolving it
-  // must reach the revision overlay before esbuild checks the current filesystem.
   const deleted = path.join(dir, 'deleted.settings-search.ts');
   await writeFile(first, 'export default { title: "First" };');
   await writeFile(added, 'export default { title: "Second" };');
@@ -269,18 +254,24 @@ mountPage({
   assert.match(byCase.mutation.errors.join('\n'), /maker\.send/);
   assert.equal(byCase.missing.status, 'passed');
   assert.ok(byCase.missing.hostMissing.some((key) => key.startsWith('selftest')));
-  // Two-segment keys count when they are real keys; ordinary dotted text does not.
   assert.match(byCase['raw-key'].errors.join('\n'), /bots\.list\.startChat, bots\.send$/m);
   assert.ok(existsSync(path.join(summary.evidence, 'summary.json')));
-  // The PR description lists the failing variants it came from.
   assert.match(await readFile(summary.pr, 'utf8'), /未通过：`entry\.throws\./);
 });
 
-// Windows regression: forced 2x DPI plus native window decorations added one
-// CSS pixel, and hidden windows could not capture a frame. Drive the real CLI
-// across sizes/themes and inspect PNG dimensions; existing failure tests do not
-// verify resizing. Dedicated Electron integration tier, not default unit tests.
-test('captures exact viewports and overviews in a hidden Electron window', async () => {
+test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
+  const shutdowns = [];
+  const launch = _electron.launch.bind(_electron);
+  t.mock.method(_electron, 'launch', async (options) => {
+    const runtime = await launch(options);
+    const close = runtime.close.bind(runtime);
+    t.mock.method(runtime, 'close', async () => {
+      const started = performance.now();
+      try { return await close(); }
+      finally { shutdowns.push(performance.now() - started); }
+    });
+    return runtime;
+  });
   const file = await entry('viewport', 'mountPage({ render: () => <div>Viewport ready</div> });');
   const options = parseOptions([
     '--entry',
@@ -294,15 +285,25 @@ test('captures exact viewports and overviews in a hidden Electron window', async
     '--json',
   ]);
   const definition = adhocPage(file);
-  // Integration regression: region capture changes CDP viewport size. It must not
-  // leak into the next variant, even when a scenario fails after changing it.
   definition.check = async (page, ui) => {
     if (ui.theme === 'light' && ui.viewport.width === 560) {
       await page.setViewportSize({ width: 700, height: 500 });
+      await page.clock.install({ time: 0 });
+      await page.context().addInitScript(() => { window.contextLeak = true; });
+      await page.evaluate(() => localStorage.setItem('context-leak', 'present'));
       throw new Error('intentional scenario failure after resizing');
     }
-    // Real HTML fullscreen must resolve on the isolated test origin. Media
-    // permission remains denied; enabling fullscreen is not a general grant.
+    assert.equal(await page.evaluate(() => window.contextLeak), undefined);
+    assert.equal(await page.evaluate(() => localStorage.getItem('context-leak')), null);
+    assert.ok(Math.abs(await page.evaluate(() => Date.now()) - Date.now()) < 10000,
+      'the next variant uses the real clock');
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-same-origin');
+      frame.srcdoc = '<p>Sandbox ready</p>';
+      document.body.append(frame);
+    });
+    await page.frameLocator('iframe').getByText('Sandbox ready').waitFor();
     await page.locator('#root').evaluate((el) => el.requestFullscreen());
     assert.equal(await page.evaluate(() => document.fullscreenElement?.id), 'root');
     await page.evaluate(() => document.exitFullscreen());
@@ -334,10 +335,92 @@ test('captures exact viewports and overviews in a hidden Electron window', async
   assert.ok(summary.overviews.length);
   for (const overview of summary.overviews) assert.ok(existsSync(overview));
   assert.equal(summary.cleanup.scratchRemoved, true);
+  assert.ok(shutdowns.length > 1);
+  assert.ok(summary.timings.closeMs >= Math.floor(shutdowns.reduce((a, b) => a + b, 0)) - shutdowns.length,
+    'closeMs includes all real Electron shutdowns, allowing per-measurement rounding');
 });
 
-// Scenario-only controls (e.g. "Finish fixture") showed up in PR screenshots. Captures hide
-// `data-ui-page-control` elements while the check can still click them. Electron tier.
+test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) => {
+  for (const mode of ['interrupt', 'timeout']) {
+    const file = await entry(`relaunch-${mode}`, 'mountPage({ render: () => <div>Ready</div> });');
+    const options = parseOptions(['--entry', file, '--theme', 'all', '--json']);
+    const definition = adhocPage(file);
+    const controller = new AbortController();
+    const held = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    const runtimes = [];
+    const children = [];
+    let clockActive = false;
+    const resetClock = () => {
+      if (!clockActive) return;
+      t.mock.timers.reset();
+      syncBuiltinESMExports();
+      clockActive = false;
+    };
+    let checks = 0;
+    definition.check = async () => {
+      checks++;
+      if (checks !== 1) return;
+      const clearNative = globalThis.clearTimeout;
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      clockActive = true;
+      syncBuiltinESMExports();
+      const clearControlled = globalThis.clearTimeout;
+      globalThis.clearTimeout = timer => typeof timer === 'object'
+        ? clearNative(timer) : clearControlled(timer);
+    };
+    const launch = _electron.launch.bind(_electron);
+    const mocked = t.mock.method(_electron, 'launch', async (launchOptions) => {
+      const runtime = await launch(launchOptions);
+      runtimes.push(runtime);
+      children.push(runtime.process());
+      if (runtimes.length === 2) {
+        held.resolve(launchOptions.env.CINDY_UI_PROFILE);
+        await gate.promise;
+      }
+      return runtime;
+    });
+    const running = runPlan(
+      { pages: [{ definition, variants: variantsFor(definition, options) }] }, options, controller.signal,
+    );
+    let finished = false;
+    void running.then(() => { finished = true; });
+    try {
+      const profile = await Promise.race([
+        held.promise,
+        running.then(() => { throw new Error('run ended before the second launch'); }),
+      ]);
+      if (mode === 'interrupt') controller.abort(new Error('selftest interrupt during relaunch'));
+      else t.mock.timers.tick(options.timeout);
+      await nextTurn();
+      t.mock.timers.tick(Math.min(options.timeout, 10000) + 2000);
+      await nextTurn();
+      assert.equal(finished, false, 'cleanup waits for the owned in-flight launch');
+      assert.ok(existsSync(profile), 'the live process keeps its profile until shutdown');
+      resetClock();
+      gate.resolve();
+      const summary = await running;
+      assert.equal(summary.status, 'failed');
+      assert.equal(summary.variants.length, 2, 'no later variant or overview starts');
+      assert.equal(checks, 1, 'the abandoned launch cannot execute its scenario');
+      assert.equal(summary.cleanup.runtimeClosed, true);
+      assert.equal(summary.cleanup.scratchRemoved, true);
+      assert.equal(existsSync(profile), false);
+      for (const child of children) {
+        assert.ok(child.exitCode !== null || child.signalCode !== null, `Electron ${child.pid} exited`);
+      }
+      t.diagnostic(JSON.stringify({ mode, pids: children.map(child => child.pid), cleanup: summary.cleanup }));
+    } finally {
+      resetClock();
+      controller.abort();
+      gate.resolve();
+      await running;
+      await Promise.all(runtimes.map(runtime => runtime.close().catch(() => {})));
+      mocked.mock.restore();
+    }
+  }
+});
+
 test('captures leave out scenario controls that the check still uses', async () => {
   const file = await entry(
     'controls',
@@ -365,8 +448,6 @@ test('captures leave out scenario controls that the check still uses', async () 
   assert.ok(plain.equals(control));
 });
 
-// The PR body used to embed every overview. It now carries only captures whose before and
-// after differ, as before | after pairs.
 test('PR screenshots keep only changed captures as before/after pairs', async () => {
   const evidence = await mkdtemp(path.join(dir, 'pr-shots-'));
   const variants = [];
@@ -378,7 +459,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
         for (const capture of ['initial', 'final']) {
           const rel = `${id}/${role === 'before' ? 'before/' : ''}${capture}.png`;
           await mkdir(path.dirname(path.join(evidence, rel)), { recursive: true });
-          // Case a is unchanged; b and c differ at both captures.
           await writeFile(path.join(evidence, rel), name === 'a' ? capture : `${role}-${capture}`);
           shots.push(rel);
         }
@@ -397,7 +477,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
     }
   const summary = { compare: { ref: 'main' }, variants };
   const rows = await prShots(summary, evidence);
-  // Case a is identical on both sides and drops out; nothing is capped.
   assert.deepEqual(
     rows.map((row) => `${row.title} ${row.subtitle.split(' · ')[0]}`),
     ['light', 'dark'].flatMap((theme) =>
@@ -408,7 +487,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
     rows[1].columns.map((column) => column.file),
     ['p.b.light.zh-CN.720x600/before/final.png', 'p.b.light.zh-CN.720x600/final.png'],
   );
-  // A crop that exists on one side only must not be paired with the other side's full page.
   const mixed = structuredClone(variants);
   const lone = mixed.find((v) => v.role === 'after' && v.case === 'b' && v.theme === 'light');
   lone.focus = [{ capture: 'final', file: 'p.b.light.zh-CN.720x600/final.focus.png' }];
@@ -427,9 +505,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
   );
 });
 
-// #7395 extended UI regression: the idle editor installs a 900x400 CDP
-// override. The next theme must return to its declared native 900x700 viewport.
-// The existing viewport test never resizes within a scenario. Electron tier.
 test('a scenario viewport resize does not leak into the next theme', async () => {
   const { code, stdout } = await run([
     '--page', 'region-capture', '--case', 'idle', '--theme', 'all', '--json',
@@ -454,15 +529,12 @@ test('a page that never mounts fails at the timeout and leaves no runtime behind
   assert.equal(leftoverRunners(), '');
 });
 
-// Windows has no POSIX signals: a child killed with 'SIGINT' is terminated outright, so the
-// CLI's own interrupt handling cannot be observed from here.
 test(
   'an interrupt still writes the summary and stops the runtime',
   {
     skip: process.platform === 'win32' && 'Windows cannot deliver SIGINT to the child',
   },
   async () => {
-    // Never mounts, so the run is still waiting when the interrupt arrives.
     const file = await entry('waiting', `export {};\n`);
     const { code, stdout } = await run(['--entry', file, '--timeout', '60000'], {
       interruptWhenRunning: true,
@@ -476,8 +548,96 @@ test(
   },
 );
 
-// UI integration tier: Kimi's quota warning uses the existing accessible-only
-// label. The audit must distinguish it from an actually clipped visible label.
+test('scratch sweep preserves legacy previews and live runners', async () => {
+  const tmp = await mkdtemp(path.join(dir, 'scratch-sweep-'));
+  const legacy = path.join(tmp, 'cindy-ui-check-AbCdEf');
+  const live = path.join(tmp, `cindy-ui-check-${process.pid}-AbCdEf`);
+  for (const folder of [legacy, live]) {
+    await mkdir(folder);
+    await writeFile(path.join(folder, 'preview.html'), 'still open');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(folder, old, old);
+  }
+  await sweepScratch(tmp);
+  for (const folder of [legacy, live])
+    assert.equal(await readFile(path.join(folder, 'preview.html'), 'utf8'), 'still open');
+});
+
+test(
+  'a runner killed outright leaves no Electron or scratch folder behind',
+  { skip: process.platform === 'win32' && 'finds the runtime with pgrep' },
+  async (t) => {
+    const file = await entry('killed', `export {};\n`);
+    const child = spawn(process.execPath, [cli, '--entry', file, '--timeout', '60000'], {
+      env: { ...process.env, NODE_DEBUG: '', CINDY_UI_PROGRESS: '1' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    const electron = new Set();
+    const ownedElectron = () => {
+      try {
+        const args = ['-P', String(child.pid), '-f', 'ui-page/electron.cjs'];
+        return execFileSync('pgrep', args, { encoding: 'utf8' })
+          .trim()
+          .split('\n')
+          .map(Number);
+      } catch (error) {
+        if (error.status === 1) return [];
+        throw error;
+      }
+    };
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        for (const pid of ownedElectron()) electron.add(pid);
+        child.kill('SIGKILL');
+      }
+      await exited;
+      for (const pid of electron) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+        }
+      }
+      const deadline = Date.now() + 5000;
+      while ([...electron].some(alive) && Date.now() < deadline) await delay(50);
+      for (const name of await readdir(os.tmpdir()))
+        if (name.startsWith(`cindy-ui-check-${child.pid}-`))
+          await rm(path.join(os.tmpdir(), name), { recursive: true, force: true, maxRetries: 3 });
+    });
+    const alive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        return error.code !== 'ESRCH';
+      }
+    };
+    let stderr = '';
+    await new Promise((resolve, reject) => {
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+        if (/^UI_VARIANT /m.test(stderr)) resolve();
+      });
+      child.on('exit', () => reject(new Error(`runner ended before its variant ran:\n${stderr}`)));
+    });
+    for (const pid of ownedElectron()) electron.add(pid);
+    assert.ok(electron.size, 'the runner owns an Electron process');
+    const tmp = os.tmpdir();
+    const scratch = (await readdir(tmp))
+      .filter((name) => name.startsWith(`cindy-ui-check-${child.pid}-`))
+      .map((name) => path.join(tmp, name));
+    assert.equal(scratch.length, 1, 'the scratch folder names its runner');
+    child.kill('SIGKILL');
+    await exited;
+    const deadline = Date.now() + 10000;
+    while ([...electron].some(alive) && Date.now() < deadline) await delay(200);
+    assert.deepEqual([...electron].filter(alive), [], 'Electron quits once its runner is gone');
+    await sweepScratch();
+    assert.equal(existsSync(scratch[0]), false, "the next run removes the dead runner's scratch");
+  },
+);
+
 test('clipping audit ignores accessible-only text but retains visible clipping warnings', async () => {
   const file = await entry('accessible-clipping', `mountPage({render:()=> <main>
     <span className="sr-only">Accessible quota warning</span>
@@ -489,4 +649,99 @@ test('clipping audit ignores accessible-only text but retains visible clipping w
   const warnings = report.variants.flatMap(variant => variant.warnings);
   assert.ok(warnings.some(warning => warning.includes('Visible quota warning clipped')));
   assert.ok(!warnings.some(warning => warning.includes('Accessible quota warning')));
+});
+
+test('button audit warns on overflowing or wrapped fixed-height buttons and passes truncated ones', async () => {
+  const file = await entry('button-overflow-audit', `mountPage({render:()=> <main style={{width:140}}>
+    <button type="button" className="cindy-button inline-flex h-9 w-full items-center justify-center whitespace-nowrap rounded-full px-6 text-13">
+      Import from local apps overflowing
+    </button>
+    <button type="button" className="cindy-button inline-flex h-9 w-full min-w-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-13" title="Import from local apps truncated">
+      <span className="min-w-0 truncate">Import from local apps truncated</span>
+    </button>
+    <button type="button" className="cindy-button inline-flex h-9 w-full items-center justify-center whitespace-normal rounded-full px-3 text-13">
+      Wrapped fixed-height button label
+    </button>
+    <button type="button" className="cindy-button inline-flex h-auto min-h-9 w-full items-center justify-center whitespace-normal rounded-full px-3 py-1.5 text-13">
+      Adaptive multiline button label that grows vertically
+    </button>
+  </main>});`);
+  const result = await run(['--entry', file, '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  const warnings = report.variants.flatMap(variant => variant.warnings);
+  assert.ok(warnings.some(warning => warning.includes('button overflow-x') && warning.includes('Import from local apps overflowing')));
+  assert.ok(!warnings.some(warning => warning.includes('Import from local apps truncated')));
+  assert.ok(warnings.some(warning => warning.includes('button ') && warning.includes('wrapped') && warning.includes('Wrapped fixed-height button label')));
+  assert.ok(!warnings.some(warning => warning.includes('Adaptive multiline button label')));
+});
+
+test('overview layout keeps 2-column before/after pairs, natural height, and visual-row paging', () => {
+  const makeCompareRow = (index) => ({
+    title: `providers · case-${index}`,
+    subtitle: 'light · en · 1280×760',
+    status: 'passed',
+    warnings: 0,
+    compare: true,
+    viewportWidth: 1280,
+    pairs: [
+      [
+        { src: `v${index}/before/initial.png`, label: 'initial · origin/main' },
+        { src: `v${index}/initial.png`, label: 'initial · now' },
+      ],
+      [
+        { src: `v${index}/before/final.png`, label: 'final · origin/main' },
+        { src: `v${index}/final.png`, label: 'final · now' },
+      ],
+      [{ src: `v${index}/new-only.png`, label: 'new-only · now' }],
+    ],
+  });
+  const rows = Array.from({ length: 6 }, (_, index) => makeCompareRow(index));
+  const chunks = chunkOverviewRows(rows);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.length),
+    [2, 2, 2],
+    '6 variants × 3 compare pairs split into 3 sheets of 6 visual rows each',
+  );
+  const html = overviewHtml(chunks[0]);
+  assert.match(html, /\.pair\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.doesNotMatch(html, /height:440px/);
+  assert.match(html, /height:auto/);
+  assert.match(html, /<div class="pair"><figure class="empty" aria-hidden="true"><\/figure><figure><figcaption>new-only · now<\/figcaption>/);
+});
+
+test('overview pages split a single long variant without losing its title, order, or columns', () => {
+  for (const { compare, viewportWidth, columns, pairsPerPage } of [
+    { compare: true, viewportWidth: 760, columns: 2, pairsPerPage: 6 },
+    { compare: false, viewportWidth: 1280, columns: 2, pairsPerPage: 12 },
+    { compare: false, viewportWidth: 760, columns: 3, pairsPerPage: 18 },
+  ]) {
+    const pairs = Array.from({ length: pairsPerPage + 1 }, (_, index) => [
+      ...(compare && index < pairsPerPage ? [{ src: 'before/step-' + index + '.png', label: 'before ' + index }] : []),
+      { src: 'step-' + index + '.png', label: 'now ' + index },
+    ]);
+    const row = { title: 'chat-bidi · lists', compare, viewportWidth, pairs };
+    const pages = chunkOverviewRows([row]);
+    assert.deepEqual(pages.map(([part]) => part.pairs), [pairs.slice(0, pairsPerPage), pairs.slice(pairsPerPage)]);
+    const continuation = overviewHtml(pages[1]);
+    assert.match(continuation, /chat-bidi · lists/);
+    if (compare) {
+      assert.ok(continuation.includes('<div class="pair"><figure class="empty" aria-hidden="true"></figure><figure>'));
+    } else {
+      assert.ok(continuation.includes('grid-template-columns:repeat(' + columns + ',minmax(0,1fr))'));
+    }
+  }
+});
+
+test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {
+  const file = await entry('overview-retina', `mountPage({render:()=> <main className="p-6 text-14">Readable overview check</main>});`);
+  const result = await run(['--entry', file, '--viewport', '1280x760', '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.ok(report.overview && existsSync(report.overview));
+  const png = await readFile(report.overview);
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  assert.equal(width, 3200, '1600px overview viewport renders at 2x device scale');
+  assert.ok(height > 800 && height < 2000, `expected compact natural height at 2x, got ${height}`);
 });

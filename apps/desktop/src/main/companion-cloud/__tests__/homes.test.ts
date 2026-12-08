@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
-import { companionSnapshot, createCompanionHomeRegistry, registerCompanionHomes } from '../homes.js';
+import { companionSnapshot, createCompanionHomeRegistry, inactiveCompanionCopyIds, registerCompanionHomes } from '../homes.js';
 import { fakeApi, rejection } from './fakes.js';
 
 const bot = (id: string, externalId: string, homeDeviceId: string | null) =>
   ({ id, kind: 'bot', externalId, name: externalId, homeDeviceId });
 
 describe('companion home registry', () => {
+  it('distinguishes inactive old copies from a Cindy still reserved on this computer', () => {
+    const view = companionSnapshot({ enabled: true, selfDeviceId: 'self', humanActorId: 'human',
+      actors: [bot('remote', 'remote', 'other'), bot('local', 'local', 'self'), bot('pending', 'pending', null)],
+      demotedBotIds: ['orphan', 'remote', 'local', 'pending'] });
+    expect(inactiveCompanionCopyIds(view)).toEqual(['orphan', 'remote']);
+    expect(inactiveCompanionCopyIds({ ...view, demotedBotIds: [] })).toEqual([]);
+    expect(inactiveCompanionCopyIds({ ...view, enabled: false })).toEqual([]);
+    expect(inactiveCompanionCopyIds({ ...view, selfDeviceId: null })).toEqual([]);
+  });
   it('treats disabled, unhomed and own companions as home here', () => {
     const homes = createCompanionHomeRegistry();
     expect(homes.isHomeHere('a')).toBe(true);
@@ -17,10 +26,11 @@ describe('companion home registry', () => {
     expect(listener).toHaveBeenCalledOnce();
     expect([homes.isHomeHere('a'), homes.isHomeHere('b'), homes.isHomeHere('c'), homes.isHomeHere('unknown')])
       .toEqual([true, false, true, true]);
+    expect([homes.isShadowed('a'), homes.isShadowed('b'), homes.isShadowed('c'), homes.isShadowed('unknown')])
+      .toEqual([false, true, false, false]);
     expect(homes.homeOf('b')).toBe('other');
     expect(homes.homeOf('unknown')).toBeUndefined();
     expect(homes.actorIdFor('c')).toBe('actor-c');
-    // Same content does not notify again; disabling makes everything local again.
     homes.update(homes.snapshot());
     expect(listener).toHaveBeenCalledOnce();
     homes.reset();

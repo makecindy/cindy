@@ -1,30 +1,44 @@
-/**
- * 私聊话题与群聊复用 ThreadPanel 和根消息行；原文放在话题 Session 的消息滚动区内
- * （回复、工具进度、确认、停止都在里面），所以这里不另做一套消息列表。
- */
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
+import { aroundClientId } from '@/lib/messageService';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
+import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
 
-/** The root message as the main chat has it loaded; null while it is not among the loaded rows. */
-function useRootMessage(rootSessionId: string, rootClientId: string) {
+function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, rootSessionId, rootClientId]);
+  const [fetched, setFetched] = useState<{ key: string; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
     (listener) => makerChatStore.subscribe(rootSessionId, listener),
     () => makerChatStore.getSnapshot(rootSessionId),
     () => makerChatStore.getSnapshot(rootSessionId),
   );
-  const message = snapshot?.messages?.find((row) => row.clientId === rootClientId);
-  return message && (message.role === 'user' || message.role === 'assistant') ? message : null;
+  const loaded = snapshot?.messages?.find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+  const root = loaded ?? (fetched?.key === key ? fetched.message : null);
+  const needsFetch = !root && visible && Boolean(rootSessionId && rootClientId);
+  useEffect(() => {
+    if (!needsFetch || !window.electronAPI?.localDb?.messages?.aroundClientId || !isDataOwnerGenerationCurrent(owner)) return;
+    let cancelled = false;
+    void aroundClientId(rootSessionId, rootClientId, { radius: 0 }).then(rows => {
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+      if (message) setFetched({ key, message });
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [key, needsFetch, owner, rootClientId, rootSessionId]);
+  return root;
 }
 
 export type BotDmThreadPanelState =
@@ -32,32 +46,28 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-/**
- * The topic beside the private chat: its root message on top, then the topic's own task view.
- * Read while open — the newest companion reply in it counts as seen.
- */
-export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize }: {
+export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
-  /** The topic's latest companion reply, from the timeline's topic list. */
   lastAssistantAt: number | null;
   replyCount?: number;
   onRetry: () => void;
   onClose: () => void;
-  /** Drag and arrow-key sizing supplied by the host, shared with group topics. */
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const root = useRootMessage(rootSessionId, rootClientId);
+  const pluginUi = usePluginUiMessageCandidates();
+  const root = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
-  // Seen only while the window shows it: a reply that arrived while hidden is read on return.
   useEffect(() => {
-    if (!threadSessionId) return;
+    if (!threadSessionId || !visible) return;
     const markRead = () => {
       if (document.visibilityState !== 'visible') return;
       markBotRead(botDmThreadReadKey(threadSessionId), Math.max(Date.now(), lastAssistantAt ?? 0));
@@ -69,13 +79,12 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       document.removeEventListener('visibilitychange', markRead);
       window.removeEventListener('focus', markRead);
     };
-  }, [lastAssistantAt, threadSessionId]);
+  }, [lastAssistantAt, threadSessionId, visible]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (!panelRef.current?.contains(document.activeElement)) return;
-      // The task view's own overlays (menus, approvals) close first.
       if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
       onClose();
     };
@@ -88,6 +97,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       {root ? (
         <section data-dm-thread-root="">
           <BotGroupTimelineItem
+            pluginUi={pluginUi}
             message={{
               id: root.clientId, sequence: 0, kind: 'message',
               authorKind: isBot ? 'bot' : 'user', authorBotId: isBot ? bot.id : null,
@@ -114,7 +124,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       )}
   </ThreadPanelRoot>;
   return (
-    <ThreadPanel panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
+    <ThreadPanel embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
       <div className="flex min-h-0 flex-1 flex-col">
         {state.kind === 'ready' ? (
           <CCAgentSessionView
@@ -123,8 +133,9 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
-            focusComposerOnOpen
-            viewVisible
+            hideRuntimeControls={isSidebarWindow()}
+            focusComposerOnOpen={visible}
+            viewVisible={visible}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={rootSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}

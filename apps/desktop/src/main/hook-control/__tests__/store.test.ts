@@ -1,9 +1,3 @@
-/**
- * hook-control store 单测(单配置形态): os.tmpdir 临时文件(规则 23:
- * 测试路径一律走系统临时目录, 收尾清理)。覆盖默认态 / 持久化 / 校验 /
- * urlOverride / 旧多连接文件一次性迁移。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,8 +8,6 @@ import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc';
 import { createSlackHookStore, HookConnectionValidationError, validateWorkspaces } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
-// 生产的 defaultUrl 来自运行期端点清单(getClientEndpoint('slackHookWsUrl'));
-// 测试注入中性 fixture,断言"无覆写时回落注入默认值"的语义。
 const TEST_DEFAULT_URL = 'wss://hook-default.example.invalid';
 
 let dir: string;
@@ -45,6 +37,26 @@ function makeStore(
 }
 
 describe('默认态与持久化', () => {
+  it('commits Host preferences together and preserves binding state, other accounts and future metadata', () => {
+    const store = makeStore();
+    store.setWorkspaces({ project: path.join(dir, 'project') });
+    store.setEnabled(true);
+    const before = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
+    before.future = true;
+    before.accounts['account-test'].slack.future = 'preserve';
+    before.accounts['another-account'] = { future: 'untouched' };
+    fs.writeFileSync(filePath(), JSON.stringify(before));
+    const committed = store.commitPreferences!({ lifecycleAnnouncementOverride: true, telegramDefaultWorkspace: 'project' });
+    expect(committed).toMatchObject({ enabled: true, lifecycleAnnouncementOverride: true, telegramDefaultWorkspace: 'project' });
+    const after = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
+    expect(after.future).toBe(true);
+    expect(after.accounts['another-account']).toEqual(before.accounts['another-account']);
+    expect(after.accounts['account-test'].slack).toMatchObject({ enabled: true, future: 'preserve' });
+    const bytes = fs.readFileSync(filePath(), 'utf8');
+    expect(() => store.commitPreferences!({ lifecycleAnnouncementOverride: false, xDefaultWorkspace: 'unknown' })).toThrow();
+    expect(fs.readFileSync(filePath(), 'utf8')).toBe(bytes);
+    expect(store.commitPreferences!({ lifecycleAnnouncementOverride: null, telegramDefaultWorkspace: null })).toMatchObject({ lifecycleAnnouncementOverride: null, telegramDefaultWorkspace: null, enabled: true });
+  });
   it('无文件: 关闭 + 空目录清单 + 内置默认地址 + 空绑定缓存', () => {
     const store = makeStore();
     expect(store.get()).toEqual({
@@ -52,17 +64,23 @@ describe('默认态与持久化', () => {
       telegramEnabled: false,
       xEnabled: false,
       feishuEnabled: false,
+      discordEnabled: false,
       xCompanionBotId: null,
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null },
       urlOverride: null,
       workspaces: {},
+      retiredWorkspaces: {},
+      projectCatalogMigrated: false,
       bindingsCache: [],
       lifecycleAnnouncementOverride: null,
       telegramBindingCache: null,
       xBindingCache: null,
       feishuBindingCache: null,
+      discordBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
+      discordDefaultWorkspace: null,
     });
     expect(store.effectiveUrl()).toBe(TEST_DEFAULT_URL);
   });
@@ -91,10 +109,14 @@ describe('默认态与持久化', () => {
 });
 
 describe('workspaces 校验', () => {
-  it('非法别名 / 相对路径拒绝', () => {
-    expect(() => validateWorkspaces({ 别名: path.join(dir, 'x') })).toThrow(
-      HookConnectionValidationError,
-    );
+  it('非法名称 / 相对路径拒绝; 侧栏项目名(含中文、空格)可以用', () => {
+    for (const name of ['/etc/passwd', 'C:\\repo', 'a\nb', ' 前导空格', 'x'.repeat(33)]) {
+      expect(() => validateWorkspaces({ [name]: path.join(dir, 'x') })).toThrow(
+        HookConnectionValidationError,
+      );
+    }
+    const abs = path.join(dir, 'x');
+    expect(validateWorkspaces({ '周报 整理': abs })).toEqual({ '周报 整理': abs });
     expect(() => validateWorkspaces({ ok: 'relative/path' })).toThrow(
       HookConnectionValidationError,
     );
@@ -164,11 +186,10 @@ describe('旧多连接文件迁移', () => {
     const store = makeStore((ids) => cleaned.push(ids));
     const state = store.get();
     expect(state.enabled).toBe(true);
-    expect(state.workspaces).toEqual({ xdmaker: abs }); // 最早创建的启用条目 a
-    expect(state.urlOverride).toBeNull(); // 旧自部署地址不迁移
+    expect(state.workspaces).toEqual({ xdmaker: abs });
+    expect(state.urlOverride).toBeNull();
     expect(fs.existsSync(legacyPath())).toBe(false);
     expect(cleaned.flat().sort()).toEqual(['a', 'b', 'c']);
-    // 迁移结果已落盘, 二次读不再触发迁移
     expect(makeStore().get().workspaces).toEqual({ xdmaker: abs });
   });
 
@@ -179,17 +200,23 @@ describe('旧多连接文件迁移', () => {
       telegramEnabled: false,
       xEnabled: false,
       feishuEnabled: false,
+      discordEnabled: false,
       xCompanionBotId: null,
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null },
       urlOverride: null,
       workspaces: {},
+      retiredWorkspaces: {},
+      projectCatalogMigrated: false,
       bindingsCache: [],
       lifecycleAnnouncementOverride: null,
       telegramBindingCache: null,
       xBindingCache: null,
       feishuBindingCache: null,
+      discordBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
+      discordDefaultWorkspace: null,
     });
   });
 });
@@ -226,10 +253,10 @@ describe('(multi-team)bindingsCache 持久化', () => {
         workspaces: {},
         bindingsCache: [
           T1,
-          { teamId: '', slackUserId: 'U9' }, // teamId 空串 → 丢
-          { teamId: 'T3' }, // 缺 slackUserId → 丢
-          'not-an-object', // 非对象 → 丢
-          { teamId: 'T4', teamName: 42, slackUserId: 'U4', slackUserName: 7 }, // 非字符串名 → null
+          { teamId: '', slackUserId: 'U9' },
+          { teamId: 'T3' },
+          'not-an-object',
+          { teamId: 'T4', teamName: 42, slackUserId: 'U4', slackUserName: 7 },
         ],
       }),
     );
@@ -292,7 +319,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       telegramBindingCache: null,
       feishuBindingCache: null,
     });
-    // 只开飞书也算有 provider 开着(决定是否需要建连)。
     store.setProviderEnabled('feishu', true);
     expect(store.anyProviderEnabled()).toBe(true);
     store.setProviderEnabled('feishu', false);
@@ -360,8 +386,6 @@ describe('provider 与 Cindy 账号隔离', () => {
 
       expect(store.setProviderDefaultWorkspace('x', 'cindy').xDefaultWorkspace).toBe('cindy');
       expect(store.get().xDefaultWorkspace).toBe('cindy');
-      // 「对话」伪目录不是 workspaces 的键, 与「没设过」语义相同 —— 存 null,
-      // 免得同一状态有两种表示, 消费方各写一套判断。
       expect(
         store.setProviderDefaultWorkspace('x', HOOK_CHAT_WORKSPACE_ALIAS).xDefaultWorkspace,
       ).toBeNull();
@@ -369,37 +393,71 @@ describe('provider 与 Cindy 账号隔离', () => {
       expect(store.setProviderDefaultWorkspace('x', null).xDefaultWorkspace).toBeNull();
     });
 
-    it('两个 provider 各存一份, 互不影响', () => {
+    it('按项目列表落清单: 改名的默认项目跟着改名, 移除的清掉, 旧名称与迁移标记落盘', () => {
       const store = makeStore();
-      store.setWorkspaces({ cindy: '/Users/dash/Code/cindy', other: '/tmp/other' });
+      store.setWorkspaces({ xdmaker: '/code/cindy', docs: '/code/docs' });
+      store.setProviderDefaultWorkspace('feishu', 'xdmaker');
 
-      store.setProviderDefaultWorkspace('telegram', 'cindy');
-      store.setProviderDefaultWorkspace('x', 'other');
-      expect(store.get().telegramDefaultWorkspace).toBe('cindy');
-      expect(store.get().xDefaultWorkspace).toBe('other');
+      const next = store.applyProjectWorkspaces({
+        workspaces: { 主仓库: '/code/cindy' },
+        retired: { xdmaker: '/code/cindy' },
+        renames: [{ from: 'xdmaker', to: '主仓库' }],
+      });
+      expect(next.workspaces).toEqual({ 主仓库: '/code/cindy' });
+      expect(next.feishuDefaultWorkspace).toBe('主仓库');
+      expect(next.xDefaultWorkspace).toBe('主仓库');
+      store.markProjectCatalogMigrated();
 
-      // 清掉一个不得连带清掉另一个 —— 泛化前只有一个字段, 很容易写成共用。
-      store.setProviderDefaultWorkspace('telegram', null);
-      expect(store.get().telegramDefaultWorkspace).toBeNull();
-      expect(store.get().xDefaultWorkspace).toBe('other');
+      expect(makeStore().get()).toMatchObject({
+        workspaces: { 主仓库: '/code/cindy' },
+        retiredWorkspaces: { xdmaker: '/code/cindy' },
+        projectCatalogMigrated: true,
+        feishuDefaultWorkspace: '主仓库',
+      });
     });
 
-    it('旧配置文件没有 telegram.defaultWorkspace 键: 读成 null, 不需要迁移动作', () => {
+    it('默认项目所有官方机器人共用一个: 任一入口写入或清空, 各处一起变', () => {
       const store = makeStore();
-      store.setWorkspaces({ cindy: '/Users/dash/Code/cindy' });
+      store.setWorkspaces({ cindy: '/code/cindy', other: '/tmp/other' });
+
+      store.setProviderDefaultWorkspace('telegram', 'cindy');
+      expect(store.get()).toMatchObject({
+        telegramDefaultWorkspace: 'cindy', xDefaultWorkspace: 'cindy', feishuDefaultWorkspace: 'cindy',
+        discordDefaultWorkspace: 'cindy',
+      });
+      store.setProviderDefaultWorkspace('x', 'other');
+      expect(store.get()).toMatchObject({
+        telegramDefaultWorkspace: 'other', xDefaultWorkspace: 'other', feishuDefaultWorkspace: 'other',
+        discordDefaultWorkspace: 'other',
+      });
+      store.setProviderDefaultWorkspace('feishu', null);
+      expect(store.get()).toMatchObject({
+        telegramDefaultWorkspace: null, xDefaultWorkspace: null, feishuDefaultWorkspace: null,
+        discordDefaultWorkspace: null,
+      });
+    });
+
+    it('升级前各存各的默认项目: 读出来按 飞书 -> Telegram -> X 取第一个可选的', () => {
+      const store = makeStore();
+      store.setWorkspaces({ cindy: '/code/cindy', other: '/tmp/other' });
       store.setProviderDefaultWorkspace('x', 'cindy');
-
-      // 手工把这个键删掉, 模拟升级前写下的存档。
       const raw = JSON.parse(fs.readFileSync(filePath(), 'utf-8')) as {
-        accounts: Record<string, { telegram: Record<string, unknown> }>;
+        accounts: Record<string, Record<'telegram' | 'x' | 'feishu', Record<string, unknown>>>;
       };
-      delete raw.accounts['account-test'].telegram.defaultWorkspace;
+      const account = raw.accounts['account-test'];
+      account.feishu.defaultWorkspace = null;
+      delete account.telegram.defaultWorkspace;
+      account.x.defaultWorkspace = 'cindy';
       fs.writeFileSync(filePath(), JSON.stringify(raw), 'utf-8');
+      expect(makeStore().get()).toMatchObject({
+        telegramDefaultWorkspace: 'cindy', xDefaultWorkspace: 'cindy', feishuDefaultWorkspace: 'cindy',
+      });
 
-      const reopened = makeStore();
-      expect(reopened.get().telegramDefaultWorkspace).toBeNull();
-      // 同一份存档里 X 那份不受影响。
-      expect(reopened.get().xDefaultWorkspace).toBe('cindy');
+      account.telegram.defaultWorkspace = 'other';
+      fs.writeFileSync(filePath(), JSON.stringify(raw), 'utf-8');
+      expect(makeStore().get()).toMatchObject({
+        telegramDefaultWorkspace: 'other', xDefaultWorkspace: 'other', feishuDefaultWorkspace: 'other',
+      });
     });
 
     it('目录被删掉后每个 provider 的默认值都归零(存档层面也删掉)', () => {
@@ -415,7 +473,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       expect(store.get().xDefaultWorkspace).toBeNull();
       expect(store.get().feishuDefaultWorkspace).toBeNull();
 
-      // 漏清一个 provider 会让它的失效别名留在盘上, 用户重建同名别名时复活。
       const raw = JSON.parse(fs.readFileSync(filePath(), 'utf-8')) as {
         accounts: Record<
           string,
@@ -444,8 +501,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       store.setProviderDefaultWorkspace('x', 'cindy');
       expect(store.get().xDefaultWorkspace).toBe('cindy');
 
-      // 用户在设置里删掉了 cindy 这条映射。留着旧默认值会让 hello 带上清单外的
-      // 别名被协议拒收 —— X 连接断在握手上, 且界面上没有任何线索。
       store.setWorkspaces({ other: '/tmp/other' });
       expect(store.get().xDefaultWorkspace).toBeNull();
     });
@@ -456,13 +511,9 @@ describe('provider 与 Cindy 账号隔离', () => {
       store.setProviderDefaultWorkspace('x', 'cindy');
       store.setWorkspaces({ other: '/tmp/other' });
 
-      // 别名是用户自己起的名字, 删掉 cindy 之后再建一个同名的很常见, 但它现在
-      // 指向另一个目录。若旧值只在读侧被投影成 null、仍留在盘上, 这一步就会让
-      // 它无声复活, X 任务被派发到用户从未选过的目录。
       store.setWorkspaces({ cindy: '/tmp/somewhere-else', other: '/tmp/other' });
       expect(store.get().xDefaultWorkspace).toBeNull();
 
-      // 存档层面的反向锚点: 落盘的文档里也不该还留着这个别名。
       const raw = JSON.parse(fs.readFileSync(filePath(), 'utf-8')) as {
         accounts: Record<string, { x: { defaultWorkspace: string | null } }>;
       };
@@ -471,8 +522,6 @@ describe('provider 与 Cindy 账号隔离', () => {
   });
 });
 
-// New behavior: explicit X assignment survives restart, is isolated per account,
-// and removal restores ordinary tasks. Existing workspace tests do not cover it (unit).
 it('persists X companion assignment only for the current account', () => {
   let owner = 'owner-one';
   const store = makeStore(undefined, () => owner);
@@ -485,4 +534,46 @@ it('persists X companion assignment only for the current account', () => {
   expect(store.get().xCompanionBotId).toBe('bot-one');
   store.setXCompanionBotId(null);
   expect(makeStore(undefined, () => owner).get().xCompanionBotId).toBeNull();
+});
+
+
+it('persists store Feishu identities by Cindy account and preserves the legacy first-account cache', () => {
+  let account = 'account-a';
+  const rows = ['alice', 'bob'].map((id) => ({ bindingId: id, principalId: `ou_${id}`, principalName: id,
+    scopeId: 'cli_store', scopeName: id === 'alice' ? null : 'Cindy', tenantKey: `tenant-${id}` }));
+  const store = makeStore(undefined, () => account);
+  store.setFeishuBindingsCache(rows);
+  expect(makeStore(undefined, () => account).get().feishuBindingsCache).toEqual(rows);
+  expect(store.get().feishuBindingCache).toEqual(rows[0]);
+  account = 'account-b'; expect(store.get().feishuBindingsCache).toBeUndefined();
+  account = 'account-a'; expect(store.get().feishuBindingsCache).toEqual(rows);
+  store.setFeishuBindingsCache([rows[1]!]);
+  expect(store.get().feishuBindingsCache).toEqual([rows[1]]);
+});
+
+it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
+  'persists the %s companion per account without touching other channels',
+  (provider) => {
+    let owner = 'owner-one';
+    const store = makeStore(undefined, () => owner);
+    store.setCompanionBotId(provider, 'bot-one');
+    const reloaded = makeStore(undefined, () => owner).get();
+    expect(reloaded.companionBotIds?.[provider]).toBe('bot-one');
+    expect(reloaded.xCompanionBotId).toBeNull();
+    for (const other of ['slack', 'telegram', 'feishu', 'discord'] as const) {
+      if (other !== provider) expect(reloaded.companionBotIds?.[other]).toBeNull();
+    }
+    owner = 'owner-two';
+    expect(store.get().companionBotIds?.[provider]).toBeNull();
+    owner = 'owner-one';
+    store.setCompanionBotId(provider, null);
+    expect(makeStore(undefined, () => owner).get().companionBotIds?.[provider]).toBeNull();
+  },
+);
+
+it('keeps X assignments made through either setter in one place', () => {
+  const store = makeStore(undefined, () => 'owner-one');
+  store.setCompanionBotId('x', 'bot-x');
+  expect(store.get().xCompanionBotId).toBe('bot-x');
+  expect(store.get().companionBotIds?.x).toBe('bot-x');
 });

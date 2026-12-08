@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -93,6 +93,22 @@ describe('ModelPriceOverrideDialog', () => {
     };
   });
 
+  it('shows the original CNY tariff when only USD overrides are allowed', async () => {
+    const model = 'mimo-v2.6-pro';
+    const view = priceView(model);
+    view.allowedCurrencies = ['USD'];
+    view.effective = null;
+    view.reference = { ...view.reference!, currency: 'CNY', inputPerMtok: 3, outputPerMtok: 6 };
+    getModelPriceOverride.mockResolvedValue(view);
+    render(<ModelPriceOverrideDialog provider={provider} row={row(model)} open
+      presentation="inline" onOpenChange={vi.fn()} />);
+    const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('3'));
+    expect(input.readOnly).toBe(true);
+    expect(screen.getByText('CNY')).toBeTruthy();
+    expect(setModelPriceOverride).not.toHaveBeenCalled();
+  });
+
   it('clears and disables the stale form when loading a new target fails', async () => {
     getModelPriceOverride
       .mockResolvedValueOnce(priceView('model-a'))
@@ -143,7 +159,8 @@ describe('ModelPriceOverrideDialog', () => {
     );
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
-    const controls = Array.from(document.querySelectorAll('select, input[type="number"]'));
+    const controls = [screen.getByRole('combobox', { name: 'settings.providers.models.priceOverride.currency' }),
+      ...Array.from(document.querySelectorAll('input[type="number"]'))];
     expect(controls).toHaveLength(5);
     for (const control of controls) {
       expect(control.classList.contains('rounded-full')).toBe(true);
@@ -254,7 +271,6 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(save);
     await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
 
-    // 生产路径:UnifiedModelList 换行时条件渲染会卸载 A、另挂全新实例 B。
     first.unmount();
     getModelPriceOverride.mockResolvedValueOnce(priceView('model-b'));
     const second = render(
@@ -267,7 +283,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
 
-    // A 的迟到响应落地:不得触发旧实例的 onOpenChange(false),B 的表单不受影响。
     finishSave?.(priceView('model-a', 'codex', true));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onOpenChangeA).not.toHaveBeenCalled();
@@ -301,7 +316,6 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(save);
     await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
 
-    // 保存尚未返回时关闭弹窗,随即打开模型 B。
     rerender(
       <ModelPriceOverrideDialog
         provider={provider}
@@ -321,7 +335,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
 
-    // A 的迟到响应(带 override 2/8)落地:不得关闭 B 的弹窗,也不得覆写 B 的表单。
     finishSave?.(priceView('model-a', 'codex', true));
     const saveB = getByRole('button', {
       name: 'settings.providers.models.priceOverride.save',
@@ -332,9 +345,6 @@ describe('ModelPriceOverrideDialog', () => {
     ).toBe('1');
     expect(onOpenChange).not.toHaveBeenCalled();
   });
-  // Production behavior (unit): inline editing reuses the dialog's original API/payload.
-  // Existing coverage exercises only explicit Save; these cases protect the new trigger,
-  // reset precedence, invalid-input restoration, and existing late-response isolation.
   const priceInput = (result: ReturnType<typeof render>, label = 'input') =>
     result.getByLabelText('settings.providers.models.priceOverride.' + label) as HTMLInputElement;
   const renderInline = async (view = priceView('model-a'), onPendingChange = vi.fn()) => {
@@ -361,6 +371,25 @@ describe('ModelPriceOverrideDialog', () => {
       { currency: 'USD', inputPerMtok: 0, outputPerMtok: 4, cacheReadPerMtok: 0.25, cacheCreatePerMtok: null },
     ));
     await waitFor(() => expect(onOpenChange.mock.calls.length).toBe(presentation === 'inline' ? 0 : 1));
+  });
+
+  it('keeps editing while the currency list is open and saves the chosen currency on exit', async () => {
+    Element.prototype.scrollIntoView ??= () => {};
+    const view = { ...priceView('model-a'), allowedCurrencies: ['USD', 'CNY'] as ModelPriceOverrideView['allowedCurrencies'] };
+    const result = await renderInline(view);
+    setModelPriceOverride.mockResolvedValue(view);
+    fireEvent.change(priceInput(result), { target: { value: '7' } });
+    const currency = result.getByRole('combobox', { name: 'settings.providers.models.priceOverride.currency' });
+    fireEvent.keyDown(currency, { key: 'ArrowDown' });
+    const option = await screen.findByRole('option', { name: 'CNY' });
+    fireEvent.blur(priceInput(result), { relatedTarget: option });
+    expect(setModelPriceOverride).not.toHaveBeenCalled();
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    fireEvent.blur(currency);
+    await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledExactlyOnceWith(view.target, {
+      currency: 'CNY', inputPerMtok: 7, outputPerMtok: 4, cacheReadPerMtok: null, cacheCreatePerMtok: null,
+    }));
   });
 
   it('does not write on load, unchanged blur or equivalent numeric formatting', async () => {

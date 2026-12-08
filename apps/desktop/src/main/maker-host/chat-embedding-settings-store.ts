@@ -1,15 +1,3 @@
-/**
- * chat-embedding-settings-store —— 对话语义索引开关的 main 端持久化真值。
- *
- * 新设置按 data owner 落在 <userData>/owners/<ownerKey>/chat-embedding-settings.json。
- * 文件只记录用户明确拨动的 override；有效默认值由当前稳定账号决定：企业组织账号开，
- * 个人账号 / 本地模式 / 未登录关。恢复默认只删除 override，不快照当时的账号默认。
- *
- * 旧版把设置写在 <userData>/chat-embedding-settings.json，且系统默认 true，因此只有
- * enabled:false 能证明用户明确关闭过。升级时把这份 opt-out 归给第一个稳定云账号；
- * 本地模式过去不展示该开关，不参与认领。
- */
-
 import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -31,7 +19,44 @@ import {
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
+import { inspectSettingsJson } from './inspect-settings-json.js';
+import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields, type SettingsFileInspection } from './settings-inspection.js';
+
 const log = desktopMakerLogger.child('chat-embedding-settings-store');
+
+export function inspectChatEmbeddingSettings(options: {
+  ownerRoot: string;
+  userDataPath: string;
+  context: ChatEmbeddingDefaultContext;
+}): SettingsFileInspection<ChatEmbeddingSettings> {
+  const defaults = { enabled: resolveChatEmbeddingDefault(options.context) };
+  const result = inspectSettingsFile({
+    filePath: () => path.join(options.ownerRoot, SETTINGS_FILE), defaults, normalize,
+    maxBytes: MAX_SETTINGS_BYTES,
+    validate: (raw) => {
+      validateOptionalSettingsFields(raw, { enabled: isSettingBoolean });
+      if (!Object.hasOwn(raw, 'enabled')) throw new Error('Invalid setting');
+    },
+  });
+  if (result.status !== 'ready' || result.sources.enabled === 'override') return result;
+  if (options.context.mode !== 'cloud' || !options.context.isAuthenticated || !options.context.userId) return result;
+  const claim = inspectSettingsJson(path.join(options.userDataPath, LEGACY_CLAIM_FILE), (raw) => raw, MAX_SETTINGS_BYTES);
+  if (claim.status !== 'ready') return claim;
+  if (!claim.missing) {
+    if (claim.raw.version !== 1 || typeof claim.raw.ownerKey !== 'string' || typeof claim.raw.complete !== 'boolean') {
+      return { status: 'unreadable' };
+    }
+    if (claim.raw.ownerKey !== dataOwnerStorageKey(options.context.userId) || claim.raw.complete) return result;
+  }
+  const legacy = inspectSettingsJson(path.join(options.userDataPath, SETTINGS_FILE), (raw) => {
+    validateOptionalSettingsFields(raw, { enabled: isSettingBoolean });
+    return raw;
+  }, MAX_SETTINGS_BYTES);
+  if (legacy.status !== 'ready') return legacy;
+  if (legacy.missing || legacy.raw.enabled !== false) return result;
+  if (claim.missing) return { status: 'migrationPending' };
+  return { status: 'ready', value: { enabled: false }, sources: { enabled: 'override' } };
+}
 const SETTINGS_FILE = 'chat-embedding-settings.json';
 const LEGACY_CLAIM_FILE = '.chat-embedding-settings-owner-claim-v1.json';
 const MAX_SETTINGS_BYTES = 1_024;
@@ -89,6 +114,7 @@ const store = createOverrideSettingsFile<ChatEmbeddingSettings>({
   filePath: settingsFilePath,
   defaults: STORAGE_DEFAULTS,
   normalize,
+  validateOverrides: raw => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean }),
   log,
   label: 'chat embedding',
   scopeKey: activeOwnerScopeKey,
@@ -154,7 +180,6 @@ function tryCreateLegacyClaim(ownerKey: string): LegacyClaimRead {
     try {
       fs.unlinkSync(temporaryPath);
     } catch {
-      // The temporary file is not authoritative until the hard link exists.
     }
   }
   return readLegacyClaim();
@@ -181,16 +206,10 @@ function completeLegacyClaim(ownerKey: string): boolean {
     try {
       fs.unlinkSync(temporaryPath);
     } catch {
-      // rename already consumed the temporary file, or creation failed.
     }
   }
 }
 
-/**
- * Returns true while a recognizable legacy opt-out still needs to be honored for this owner.
- * The synchronous migration is safe because it only runs for a stable owner while this process
- * has exclusive access to the shared legacy userData root.
- */
 function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): boolean {
   const session = getActiveAppSession();
   if (
@@ -292,9 +311,6 @@ function projectState(
   const pendingLegacyOptOut = migrateLegacyOptOut(context);
   const state = store.readState();
   const hasEnabledOverride = state.customizedKeys.includes('enabled');
-  // A preserved but unreadable owner file may contain an opt-out. Because a valid empty override
-  // file is never emitted by createOverrideSettingsFile, file-present + no enabled key fails closed.
-  // Project it as customized so Settings exposes the explicit Reset recovery path.
   const unreadableOrUnknownOwnerOverride = !hasEnabledOverride && fs.existsSync(settingsFilePath());
   const enabled = hasEnabledOverride
     ? state.value.enabled
@@ -350,3 +366,24 @@ export const __testing = {
   readLegacyChoice,
   resolveChatEmbeddingDefault,
 };
+
+function projectHostState(state: ReturnType<typeof store.inspect>, context: ChatEmbeddingDefaultContext) {
+  if (state.status !== 'ready') return state;
+  const defaults = { enabled: resolveChatEmbeddingDefault(context) };
+  return { ...state, defaults, value: state.customizedKeys.includes('enabled') ? state.value : defaults };
+}
+export function inspectHostChatEmbeddingSettings(context: ChatEmbeddingDefaultContext) {
+  const passive = inspectChatEmbeddingSettings({ ownerRoot: ownerScopedUserDataPath(), userDataPath: app.getPath('userData'), context });
+  const current = store.inspect();
+  if (passive.status !== 'ready') return { status: 'unavailable' as const, revision: null };
+  if (passive.sources.enabled === 'override' && current.status === 'ready' && !current.customizedKeys.includes('enabled')) {
+    return { status: 'unavailable' as const, revision: null };
+  }
+  return projectHostState(current, context);
+}
+export async function commitHostChatEmbeddingSettings(change: import('./override-settings-file.js').OverrideSettingsMutation<ChatEmbeddingSettings>, context: ChatEmbeddingDefaultContext, options: import('./override-settings-file.js').OverrideSettingsCommitOptions) {
+  assertActiveOwner(context);
+  if (inspectHostChatEmbeddingSettings(context).status !== 'ready') throw new Error('UNREADABLE');
+  const result = await store.commitAtomic(change, options);
+  return projectHostState(result, context);
+}

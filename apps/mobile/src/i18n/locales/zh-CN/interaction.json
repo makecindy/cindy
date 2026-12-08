@@ -1,6 +1,33 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "来自「",
+    "metaSuffix": "」· 已脱敏",
+    "recordingInfo": "开启后只记录连接、语音设备等运行信息，不含对话内容，最多 {{mb}} MB、保留 {{days}} 天。",
+    "recordingStatus": "正在记录 · {{size}}",
+    "reproduceHint": "去复现问题，回来点「已复现，上传」",
+    "estimateSize": "约 {{size}} KB",
+    "recent": "最近 30 分钟",
+    "all": "全部（{{days}} 天内）",
+    "reproducedUpload": "已复现，上传",
+    "autoClose": "24 小时后自动关闭记录",
+    "noUpload": "不上传",
+    "noThanks": "不用了",
+    "enable": "打开记录",
+    "upload": "上传",
+    "working": "正在准备…",
+    "uploading": "正在上传…",
+    "sending": "正在发送到任务…",
+    "failed": "未能完成，请重试。",
+    "retry": "重试",
+    "messageRecent": "手机诊断日志（最近 30 分钟）",
+    "messageAll": "手机诊断日志（全部记录）",
+    "messageSinceEnabled": "手机诊断日志（开启记录以来）",
+    "fileName": "手机诊断日志 {{time}}.ndjson.gz"
+  },
   "permission": {
-    "mcpComplete": "已完成",
+    "install": "安装",
+    "installSourceUnverified": "这台电脑没有提供这个自定义市场的仓库信息，不能从手机安装。可以先在那台电脑上更新 Cindy 并刷新这个市场，再让 Agent 重试；这里只能拒绝，要安装请在电脑上确认。",
+    "mcpComplete": "完成",
     "mcpCancel": "取消",
     "mode": {
       "default": "默认权限",
@@ -29,6 +56,13 @@
       "description": "完全访问会关闭工作区沙箱并跳过常规审批。{{appName}} 可以修改工作区外的文件、执行联网命令且不再询问；内置高风险操作仍会要求确认。",
       "confirm": "开启完全访问",
       "cancel": "保留当前权限"
+    },
+    "description": {
+      "default": "操作按需由你审批。",
+      "acceptEdits": "文件编辑直接允许，其他操作按需由你审批。",
+      "auto": "操作由 AI 模型审批，可能需要额外等待；必要时由你确认。",
+      "bypass": "常规操作直接允许，可访问工作区外文件和联网执行命令。",
+      "plan": "只分析和规划，不修改文件。"
     }
   },
   "planMode": {
@@ -36,14 +70,20 @@
     "exit": "退出计划模式"
   },
   "panel": {
+    "recommended": "推荐",
+    "recommendedOption": "{{label}}（推荐）",
+    "questionUnanswered": "未回答",
+    "questionWithdrawn": "无需再回答",
+    "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
+    "sendSupplement": "发送补充",
     "readOnlyKind": "待确认",
     "readOnlyTitle": "电脑端正在等待确认",
     "pendingRequests": "待处理请求",
     "queueSwitchTo": "切换到{{position}}待处理请求：{{label}}",
     "queueSwitchGeneric": "切换待处理请求",
     "queuePositionCurrent": "当前",
-    "queuePositionNext": "接着",
-    "queuePositionNth": "第 {{index}}",
+    "queuePositionNext": "下一个",
+    "queuePositionNth": "第 {{index}} 个",
     "composerBlockedByPending": "先处理电脑端的待处理请求后才能继续输入。",
     "missingRequestId": "这个远程交互缺少 requestId，无法回传决定。",
     "desktopConfirmUnsupported": "此确认只能在远程电脑上处理。请回到电脑端继续。",
@@ -66,7 +106,7 @@
     "collapsedHint": "点开回答",
     "selectAnswer": "选择回答 {{label}}",
     "submittingHint": "正在把决定回传到电脑端，请不要重复提交。",
-    "decisionNotAccepted": "未能提交，请重试。",
+    "decisionNotAccepted": "你的回复未被接受，请重试。",
     "customAnswerInputAccessibility": "输入自定义回答",
     "customAnswerPlaceholder": "输入其他回答",
     "customAnswerButtonText": "输入其他回答…",
@@ -77,7 +117,7 @@
     "submitAnswerAccessibility": "提交回答",
     "next": "下一步",
     "answerRequired": "选择或输入回答后才能继续。",
-    "submit": "提交",
+    "submit": "发送答复",
     "sendAndContinue": "发送并继续",
     "closeAnswer": "关闭",
     "planReviewTitle": "审阅 Claude 的计划",
@@ -107,7 +147,22 @@
       "tooShort": "请至少输入 {{count}} 个字符。",
       "tooLong": "请最多输入 {{count}} 个字符。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已跳过",
+    "answeredByCollaborator": "由其他成员回答",
+    "answeredByCollaboratorNamed": "由 {{name}} 回答",
+    "partiallyAnswered": "部分已答（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "补答",
+    "cancelFollowUp": "取消",
+    "sendFollowUp": "发送补答",
+    "followUpDisclaimer": "原问题已过期，提交后将附带原题作为新消息发送，由 Agent 核对是否仍适用。",
+    "answeredByOwner": "由房主回答",
+    "closeAllAsync": "全部关闭",
+    "jumpToSourceImages": "查看对应图片",
+    "jumpToSourceContext": "定位原位置",
+    "followedUpBelow": "已在下方补答",
+    "followUpSending": "补答发送中…",
+    "addFollowUp": "继续补充"
   },
   "kinds": {
     "permission": {
@@ -142,6 +197,10 @@
       "title": "需要处理远程请求",
       "label": "请求"
     },
+    "phone_diagnostics": {
+      "title": "手机诊断日志",
+      "label": "诊断日志"
+    },
     "input_handoff": {
       "title": "需要你代为输入",
       "label": "代输入"
@@ -151,6 +210,7 @@
     "readError": "无法读取回退预览结果，请重新同步后再试。",
     "noFilesNote": "这条消息之后没有检测到项目文件改动，继续后会移除后续对话记录。",
     "conversationOnlyNote": "当前无法恢复项目文件，因为没有可用的 Git 保存点；继续后会移除这条消息之后的对话记录，项目文件不会回到之前的状态。",
+    "queuedBatchMessages": "以下同一轮中的消息将一起撤回：",
     "gitSafetyDisabledNote": "Git 安全保存点未开启，因此当前无法恢复项目文件。请在电脑端设置中开启；继续后会移除这条消息之后的对话记录。",
     "moreFiles": "另有 {{count}} 个文件",
     "stats": "{{count}} 个文件 · +{{insertions}} / -{{deletions}} 行",
@@ -158,8 +218,8 @@
     "cancel": "取消",
     "cancelAccessibility": "取消回退",
     "confirm": "确认回退",
-    "confirming": "回退中",
-    "titleLoading": "正在检查回退影响",
+    "confirming": "正在回退…",
+    "titleLoading": "正在检查回退影响…",
     "titleDefault": "确认回退到这条消息？",
     "titleEmpty": "只回退对话历史",
     "titleError": "无法回退",
@@ -182,6 +242,18 @@
     "fromLead": "来自 Lead 的消息",
     "fromWorkerNamed": "来自 Worker「{{role}}」的消息",
     "fromWorker": "来自 Worker 的消息",
+    "fromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} 条 Worker 回报",
+      "task": "其他任务",
+      "autoDone": "Worker 完成后自动回传",
+      "autoFailed": "Worker 异常终止 · 自动回传",
+      "openTask": "打开任务",
+      "expand": "展开全文",
+      "collapse": "收起"
+    },
     "emptyMessageBody": "（空消息）"
   },
   "contextSheet": {
@@ -193,7 +265,8 @@
       "complete": "已完成",
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服务繁忙"
+      "capacityLimited": "模型服务繁忙",
+      "networkWaiting": "等待网络恢复"
     },
     "goalLabel": "目标",
     "goalObjectiveAccessibility": "目标内容",
@@ -204,7 +277,7 @@
     "tokenBudget": "Token 预算",
     "noProgressLimit": "无进展上限",
     "startGoal": "开始目标",
-    "goalMeta": "{{turns}} 轮 · {{tokens}} token",
+    "goalMeta": "{{turns}} 轮 · {{tokens}} Token",
     "goalCapacityHint": "上游暂时没有可用容量，到点会自动重试",
     "pause": "暂停",
     "resume": "继续",
@@ -218,10 +291,11 @@
     "enablePhotoPermission": "开启照片权限",
     "enable": "去开启",
     "icloudTimeout": "照片还在从 iCloud 下载，等待超时了。请检查网络，稍后重试。",
-    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。"
+    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。",
+    "goalNetworkHint": "网络或 Proxy 暂时不可用，恢复后会自动继续目标"
   },
   "pluginSetup": {
-    "remoteDesktop": "打开桌面",
+    "remoteDesktop": "打开远程桌面",
     "completeOnDesktop": "可通过远程桌面操作电脑完成设置。登录、授权和凭据保存均在该电脑进行，本卡片会自动更新状态。",
     "chooseOne": "选择一种配置方式",
     "progress": "{{satisfied}}/{{total}} 已完成",
@@ -239,7 +313,7 @@
     "error": {
       "ACTION_FAILED": "设置操作未完成，请重试。",
       "ACTION_STALE": "设置已更新，请重新选择配置操作。",
-      "AUTH_CANCELLED": "授权已取消，您可以重新授权。",
+      "AUTH_CANCELLED": "授权已取消，准备好后可重新授权账号。",
       "AUTH_FAILED": "未能完成授权，请重试。",
       "AUTH_NETWORK": "无法连接授权服务，请检查网络后重试。",
       "AUTH_SERVICE_UNAVAILABLE": "授权服务暂不可用，请稍后重试。",
@@ -261,6 +335,7 @@
     "inlineFormActionGeneric": "在电脑端填写一项配置"
   },
   "inputHandoff": {
+    "refreshVerification": "刷新验证二维码",
     "originWarning": {
       "insecure": "这个页面没有使用安全连接，输入的内容可能被他人读取。",
       "ip-address": "这个页面使用 IP 地址而不是域名，请确认它是你预期的网站。",
@@ -283,7 +358,7 @@
       "expired": "等待时间过长，代输入已结束。"
     },
     "failure": {
-      "permission": "Cindy 没有读取这台电脑界面的权限。请在系统设置的辅助功能中允许 Cindy。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标窗口已关闭。",
       "unreadable": "无法读取这个界面。可以在宿主电脑上直接完成，然后交还给 Agent。",
       "action_failed": "刚才的操作没有生效，请检查界面后重试。",
@@ -327,14 +402,14 @@
     "codeField": "验证码",
     "filledHint": "已有内容；留空则保持不变。",
     "record": {
-      "doneOn_one": "主人在 {{device}} 完成了 {{count}} 步输入",
-      "doneOn_other": "主人在 {{device}} 完成了 {{count}} 步输入",
-      "doneHost_one": "主人在宿主电脑上完成了 {{count}} 步输入",
-      "doneHost_other": "主人在宿主电脑上完成了 {{count}} 步输入",
-      "donePhone_one": "主人在手机上完成了 {{count}} 步输入",
-      "donePhone_other": "主人在手机上完成了 {{count}} 步输入",
-      "doneElsewhere_one": "主人在另一台设备上完成了 {{count}} 步输入",
-      "doneElsewhere_other": "主人在另一台设备上完成了 {{count}} 步输入",
+      "doneOn_one": "已在 {{device}} 完成 {{count}} 步输入",
+      "doneOn_other": "已在 {{device}} 完成 {{count}} 步输入",
+      "doneHost_one": "已在宿主电脑上完成 {{count}} 步输入",
+      "doneHost_other": "已在宿主电脑上完成 {{count}} 步输入",
+      "donePhone_one": "已在手机上完成 {{count}} 步输入",
+      "donePhone_other": "已在手机上完成 {{count}} 步输入",
+      "doneElsewhere_one": "已在另一台设备上完成 {{count}} 步输入",
+      "doneElsewhere_other": "已在另一台设备上完成 {{count}} 步输入",
       "done": "代输入已完成",
       "nothingToFill": "无需输入，已交还给 Agent",
       "cancelled": "代输入已取消",
@@ -377,7 +452,7 @@
       "share": "存图或分享",
       "copyLink": "复制链接",
       "copyText": "复制内容",
-      "copied": "已复制。",
+      "copied": "已复制",
       "copyFailed": "没能复制，请重试。",
       "openFailed": "这台设备打不开这个链接。可以存图后在 App 的「扫一扫」里从相册识别。",
       "shareFailed": "没能打开分享，请重试。",
@@ -450,5 +525,39 @@
       "ghost_id": "插件",
       "tool": "工具"
     }
+  },
+  "issueConfirm": {
+    "title": "确认提交反馈到 {{appName}}",
+    "typeBug": "Bug",
+    "typeFeature": "功能建议",
+    "titleLabel": "标题",
+    "bodyLabel": "正文（Markdown）",
+    "privacyHint": "Issue 的标题和正文将公开显示，并可能被搜索或缓存。系统只能隐藏部分常见敏感信息，无法识别所有语义隐私。",
+    "relatedLogsHint": "本次提交包含上方显示的相关客户端日志；日志在公开前已经过来源和字段筛选、脱敏及长度限制。",
+    "privacyConfirm": "我已检查以上公开内容，不包含不应公开的个人、对话或业务信息",
+    "submissionMethodLabel": "提交身份",
+    "identityGithubUser": "我的 GitHub 账号 @{{login}}",
+    "identityGithubUserHint": "你将成为该 Issue 的 GitHub 作者，可以在 GitHub 编辑或关闭",
+    "identityPlatform": "Cindy 官方 Bot @{{login}}（默认）",
+    "identityPlatformHint": "无需配置 GitHub 账号；Issue 由官方 Bot 创建，你可在正文中选择公开署名",
+    "publicNameLabel": "公开署名",
+    "publicNameHint": "该署名会公开显示在 Issue 正文中",
+    "anonymous": "匿名",
+    "useAnonymous": "使用匿名署名",
+    "envLine": "提交客户端环境（提交时自动附加）：客户端 {{appVersion}} · {{platform}} {{arch}}（{{osVersion}}）· 界面语言 {{uiLanguage}}",
+    "runtimeLine": "Harness {{harness}} · 模型 ID {{modelId}}（当前任务）",
+    "regionLine": "版本区域：{{region}}",
+    "regionCodeCn": "CN",
+    "regionCodeDev": "Dev",
+    "submit": "提交反馈",
+    "cancel": "取消",
+    "previewLabel": "GitHub · 公开反馈",
+    "edit": "修改",
+    "doneEditing": "完成修改",
+    "publicSubmit": "公开提交反馈",
+    "publicationNotice": "提交后，内容和署名将公开在 GitHub。",
+    "attribution": "署名：{{name}}",
+    "environment": "附带运行环境",
+    "identitySettings": "署名与账号"
   }
 }

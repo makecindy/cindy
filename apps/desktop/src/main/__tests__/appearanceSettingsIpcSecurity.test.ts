@@ -15,19 +15,44 @@ const mocks = vi.hoisted(() => ({
   updateAppearanceSettingsAtomic: vi.fn(),
   owner: 'owner-a:1',
   boundaryPending: false,
+  playlistCurrent: null as string | null,
+  changePlaylist: vi.fn(),
   importWallpaper: vi.fn(),
   removeWallpaper: vi.fn(),
+  importCompanionWallpaper: vi.fn(),
+  removeCompanionWallpaper: vi.fn(),
+  deleteCompanionWallpaper: vi.fn(),
+  readCompanionWallpapers: vi.fn(),
+  patchCompanionWallpaper: vi.fn(),
+  resetCompanionWallpaper: vi.fn(),
   ensureVideo: vi.fn(),
   fromWebContents: vi.fn(),
+  refreshTheme: vi.fn(),
+  selectTheme: vi.fn(),
+  themeOn: vi.fn(),
+  themeOff: vi.fn(),
+  systemDark: false,
 }));
 
 vi.mock('../appSessionState.js', () => ({
   activeOwnerScopeKey: () => mocks.owner,
   isAppSessionBoundaryPending: () => mocks.boundaryPending,
 }));
+vi.mock('../wallpaper-playlist-store.js', () => ({
+  wallpaperPlaylist: { read: () => ({ trigger: 'manual', current: mocks.playlistCurrent }), onChanged: vi.fn() },
+}));
 vi.mock('../custom-wallpaper.js', () => ({
+  changeWallpaperPlaylist: mocks.changePlaylist,
   importCustomWallpaper: mocks.importWallpaper,
   removeCustomWallpaper: mocks.removeWallpaper,
+  importCompanionCustomWallpaper: mocks.importCompanionWallpaper,
+  removeCompanionCustomWallpaper: mocks.removeCompanionWallpaper,
+  deleteCompanionWallpaper: mocks.deleteCompanionWallpaper,
+}));
+vi.mock('../companion-wallpaper-settings.js', () => ({
+  readCompanionWallpapers: mocks.readCompanionWallpapers,
+  patchCompanionWallpaper: mocks.patchCompanionWallpaper,
+  resetCompanionWallpaper: mocks.resetCompanionWallpaper,
 }));
 vi.mock('../wallpaper-video.js', () => ({
   ensureWallpaperVideo: mocks.ensureVideo,
@@ -35,6 +60,7 @@ vi.mock('../wallpaper-video.js', () => ({
 }));
 
 vi.mock('electron', () => ({
+  nativeTheme: { on: mocks.themeOn, removeListener: mocks.themeOff, get shouldUseDarkColors() { return mocks.systemDark; } },
   app: { on: mocks.appOn },
   BrowserWindow: { getAllWindows: () => mocks.allWindows, fromWebContents: mocks.fromWebContents },
   ipcMain: { on: mocks.ipcOn, handle: mocks.ipcHandle },
@@ -55,9 +81,12 @@ vi.mock('../appearance-settings-store.js', () => ({
   writeAppearanceSettingsPatch: mocks.writeAppearanceSettingsPatch,
   resetAppearanceSettings: mocks.resetAppearanceSettings,
   updateAppearanceSettingsAtomic: mocks.updateAppearanceSettingsAtomic,
+  appearanceService: { select: mocks.selectTheme, refresh: mocks.refreshTheme },
+  readSelectedThemeFont: vi.fn(() => null),
 }));
 
-import { registerAppearanceSettingsIpc, installWindowZoomRestoration, __testing } from '../appearance-settings-ipc.js';
+import { registerAppearanceSettingsIpc, installWindowZoomRestoration, updateAppearanceFromSettings, refreshAppearanceTheme, publishAppearanceFromOwner, __testing } from '../appearance-settings-ipc.js';
+import { pluginAppearanceRevision } from '../cindy-brain/pluginAppearanceRevision.js';
 import {
   normalizeAppearanceSettings,
   WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL,
@@ -75,6 +104,74 @@ const persisted = {
 };
 
 describe('appearance settings IPC authorization', () => {
+  it('keeps refresh inactive without a package and publishes only changed package defaults', async () => {
+    const windows = Array.from({ length: 4 }, () => ({ isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: vi.fn() } }));
+    mocks.allWindows.push(...windows); mocks.trustedReadWindow.mockReturnValue(true);
+    mocks.refreshTheme.mockReturnValue(undefined);
+    expect(refreshAppearanceTheme()).toBeUndefined();
+    expect(mocks.themeOn).not.toHaveBeenCalled();
+    expect(windows.every(win => win.webContents.send.mock.calls.length === 0)).toBe(true);
+    const selected = normalizeAppearanceSettings({ uiSize: 18 });
+    mocks.readAppearanceSettings.mockReturnValue(selected);
+    mocks.refreshTheme.mockResolvedValue(selected);
+    await refreshAppearanceTheme();
+    expect(windows.every(win => win.webContents.send.mock.calls.length === 0)).toBe(true);
+    const changed = normalizeAppearanceSettings({ ...selected, uiSize: 19 });
+    mocks.refreshTheme.mockResolvedValue(changed);
+    await refreshAppearanceTheme();
+    const { customWallpaperUrl: _privateUrl, ...publicSettings } = changed;
+    for (const win of windows) expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('appearance-settings:changed', publicSettings);
+    expect(mocks.themeOn).not.toHaveBeenCalled();
+    expect(mocks.themeOff).not.toHaveBeenCalled();
+    expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+  });
+  it('prepares only local packages and clears their in-memory layer without writing selection', async () => {
+    const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === 'appearance-settings:select-theme')![1];
+    for (const selection of [{ mode: 'dark', familyId: 'cindy' }, { mode: 'invalid', familyId: 'paper-local' }]) {
+      await expect(handler({}, selection)).rejects.toThrow('Invalid theme package selection');
+    }
+    expect(mocks.selectTheme).not.toHaveBeenCalled();
+    mocks.selectTheme.mockResolvedValue(persisted);
+    const selection = { mode: 'dark', familyId: 'paper-local' };
+    await expect(handler({}, selection)).resolves.toEqual(persisted);
+    expect(mocks.selectTheme).toHaveBeenLastCalledWith(selection);
+    await expect(handler({}, null)).resolves.toEqual(persisted);
+    expect(mocks.selectTheme).toHaveBeenLastCalledWith(null);
+    expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+    expect(mocks.ipcHandle.mock.calls.some(([name]) => name === 'appearance-settings:migrate-theme')).toBe(false);
+  });
+  it('resets individual font and wallpaper overrides without pinning static defaults', async () => {
+    const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === 'appearance-settings:reset-fields')![1];
+    mocks.writeAppearanceSettingsPatch.mockResolvedValue(persisted);
+    await expect(handler({}, ['terminalFamily', 'terminalFontResource'])).resolves.toEqual(persisted);
+    expect(mocks.writeAppearanceSettingsPatch).toHaveBeenCalledExactlyOnceWith({
+      terminalFamily: undefined, terminalFontResource: undefined,
+    });
+    for (const field of ['themeSelection', 'customWallpaperUrl', 'unknown']) {
+      await expect(handler({}, [field])).rejects.toThrow('Invalid appearance reset');
+    }
+    expect(mocks.writeAppearanceSettingsPatch).toHaveBeenCalledTimes(1);
+  });
+  it.each(['select-theme', 'reset-fields'])('keeps %s unavailable to untrusted windows', async channel => {
+    mocks.assertTrustedAppRendererEvent.mockImplementation(() => { throw new Error('untrusted app renderer'); });
+    const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === `appearance-settings:${channel}`)?.[1];
+    await expect(handler({}, { mode: 'dark', familyId: 'cindy' })).rejects.toThrow('untrusted app renderer');
+    expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+  });
+  it('rejects a stale plugin revision inside the original settings write lock', async () => {
+    const previous = normalizeAppearanceSettings({ uiSize: 15 });
+    const latest = normalizeAppearanceSettings({ uiSize: 20 });
+    mocks.readAppearanceSettings.mockReturnValue(previous);
+    mocks.updateAppearanceSettingsAtomic.mockImplementation(async updater => {
+      mocks.readAppearanceSettings.mockReturnValue(latest);
+      return { ...latest, ...updater(latest) };
+    });
+    await expect(updateAppearanceFromSettings({ uiSize: 18 }, { ifRevision: pluginAppearanceRevision(previous) }))
+      .rejects.toThrow('MCP_APP_APPEARANCE_CHANGED');
+    expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+    expect(mocks.readAppearanceSettings()).toEqual(latest);
+  });
   it('validates literal visibility and accepts null only to reset its override', () => {
     for (const wallpaperBlur of [0, 8, 20, null]) {
       expect(__testing.parsePatch({ wallpaperBlur })).toEqual({ wallpaperBlur });
@@ -150,6 +247,16 @@ describe('appearance settings IPC authorization', () => {
       expect(mocks.trustedReadWindow).not.toHaveBeenCalled();
     },
   );
+  it('removes the single custom file without moving the active playlist through the picker IPC', async () => {
+    mocks.playlistCurrent = 'cindy-media://client-wallpaper/' + 'a'.repeat(64) + '.mp4';
+    try {
+      const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === 'appearance-settings:remove-wallpaper')?.[1];
+      await handler({ sender: {} });
+      expect(mocks.changePlaylist).not.toHaveBeenCalled();
+      expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+      expect(mocks.removeWallpaper).toHaveBeenCalledOnce();
+    } finally { mocks.playlistCurrent = null; }
+  });
   it.each(['appearance-settings:import-wallpaper', 'appearance-settings:remove-wallpaper'])(
     'allows %s when the account changes during module loading',
     async (channel) => {
@@ -212,10 +319,16 @@ describe('appearance settings IPC authorization', () => {
   });
 
   beforeEach(() => {
+    mocks.refreshTheme.mockReset(); mocks.selectTheme.mockReset(); mocks.themeOn.mockClear(); mocks.themeOff.mockClear(); mocks.systemDark = false;
     mocks.owner = 'owner-a:1';
     mocks.boundaryPending = false;
     mocks.importWallpaper.mockReset();
     mocks.removeWallpaper.mockReset();
+    mocks.importCompanionWallpaper.mockReset();
+    mocks.removeCompanionWallpaper.mockReset();
+    mocks.readCompanionWallpapers.mockReset().mockReturnValue({});
+    mocks.patchCompanionWallpaper.mockReset().mockResolvedValue({});
+    mocks.resetCompanionWallpaper.mockReset().mockResolvedValue({});
     mocks.ensureVideo.mockReset();
     mocks.allWindows.length = 0;
     mocks.trustedRead.mockReset();
@@ -227,9 +340,6 @@ describe('appearance settings IPC authorization', () => {
     mocks.updateAppearanceSettingsAtomic.mockReset();
   });
 
-  // #7486: the file can retain 90% while an activated window displays 100%.
-  // Existing IPC tests only covered preference writes, not native focus recovery.
-  // Exercise the registered Electron event with a stateful window; unit tier.
   it('restores a drifted app window on focus without rewriting preferences or stable zoom', () => {
     const settings = { ...persisted, windowZoom: 0.9 };
     mocks.readAppearanceSettings.mockReturnValue(settings);
@@ -267,9 +377,6 @@ describe('appearance settings IPC authorization', () => {
     expect(setZoomFactor).not.toHaveBeenCalled();
   });
 
-  // In-page hash navigation (conversation switching) never fires
-  // `did-finish-load`, so Chromium restores the new URL's stale per-URL zoom
-  // level and the window appears to shrink until the next full load.
   it('re-applies the saved zoom after an in-page navigation restores a stale level', () => {
     const settings = { ...persisted, windowZoom: 1.5 };
     mocks.readAppearanceSettings.mockReturnValue(settings);
@@ -295,7 +402,6 @@ describe('appearance settings IPC authorization', () => {
     navigate({}, 'file:///app/index.html#/cc-agent/next', true);
     expect(zoom).toBe(1.5);
 
-    // A second navigation that already shows the saved level stays untouched.
     navigate({}, 'file:///app/index.html#/cc-agent/next-2', true);
     expect(setZoomFactor).toHaveBeenCalledOnce();
   });
@@ -478,7 +584,7 @@ describe('appearance settings IPC authorization', () => {
   it.each([
     { terminalFamily: 1 }, { terminalFamily: 'x'.repeat(257) },
     { terminalSize: '13' }, { terminalSize: NaN }, { terminalSize: Infinity },
-    { terminalTheme: 'dark' }, null, [],
+    { terminalTheme: 'dark' }, { customizedKeys: ['terminalFamily'] }, null, [],
   ])('rejects malformed or unapproved terminal appearance patch %j before writing', async (patch) => {
     await expect(getSetHandler()({}, patch)).rejects.toThrow('[INVALID_PARAMS]');
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
@@ -491,5 +597,102 @@ describe('appearance settings IPC authorization', () => {
     await expect(getSetHandler()({}, { terminalFamily: 'Menlo', terminalSize: 16 }))
       .rejects.toThrow('untrusted app renderer');
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+  });
+
+  it('restricts companion wallpaper sync and broadcast strictly to app-content windows', async () => {
+    const buddyMap = {
+      'bot-a': {
+        wallpaperId: 'custom' as const,
+        customWallpaperUrl: `cindy-media://client-wallpaper/${'a'.repeat(64)}.webp`,
+      },
+    };
+    const utility = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: vi.fn() },
+    };
+    const content = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: vi.fn(), setZoomFactor: vi.fn() },
+    };
+    markAppContentWindow(content as never);
+    mocks.trustedRead.mockReturnValue(true);
+    mocks.readCompanionWallpapers.mockReturnValue(buddyMap);
+
+    const sync = mocks.ipcOn.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:get-sync',
+    )![1] as (event: { sender: unknown; returnValue?: unknown }) => void;
+
+    const utilityEvent: { sender: unknown; returnValue?: unknown } = { sender: {} };
+    mocks.fromWebContents.mockReturnValue(utility);
+    sync(utilityEvent);
+    expect(utilityEvent.returnValue).toEqual({});
+
+    const contentEvent: { sender: unknown; returnValue?: unknown } = { sender: {} };
+    mocks.fromWebContents.mockReturnValue(content);
+    sync(contentEvent);
+    expect(contentEvent.returnValue).toEqual(buddyMap);
+
+    mocks.allWindows.push(utility, content);
+    mocks.patchCompanionWallpaper.mockResolvedValue(buddyMap);
+    const setPatch = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:set-patch',
+    )![1] as (event: unknown, key: unknown, patch: unknown) => Promise<unknown>;
+    await setPatch({}, 'bot-a', { wallpaperId: 'cindy-neon', wallpaperBlur: 6 });
+    expect(utility.webContents.send).not.toHaveBeenCalled();
+    expect(content.webContents.send).toHaveBeenCalledWith('companion-wallpapers:changed', buddyMap);
+
+    const deleteEntry = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:delete-entry',
+    )![1] as (event: unknown, key: unknown) => Promise<void>;
+    mocks.deleteCompanionWallpaper.mockResolvedValue({});
+    await deleteEntry({}, 'remote:mac:bot-a');
+    expect(mocks.deleteCompanionWallpaper).toHaveBeenCalledWith('remote:mac:bot-a');
+    expect(content.webContents.send).toHaveBeenLastCalledWith('companion-wallpapers:changed', {});
+  });
+
+  it('rejects untrusted callers, invalid buddy keys, and injected media URLs on companion wallpaper channels', async () => {
+    const setPatch = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:set-patch',
+    )![1] as (event: unknown, key: unknown, patch: unknown) => Promise<unknown>;
+    const reset = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:reset',
+    )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const importWp = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:import-wallpaper',
+    )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const removeWp = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:remove-wallpaper',
+    )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const deleteEntry = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:delete-entry',
+    )![1] as (event: unknown, key: unknown) => Promise<void>;
+
+    for (const badKey of ['', '../etc', '__proto__', 'constructor', 'a b', 'x'.repeat(257), null]) {
+      await expect(setPatch({}, badKey, { wallpaperId: 'cindy-neon' })).rejects.toThrow('INVALID_PARAMS');
+      await expect(reset({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(importWp({ sender: {} }, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(removeWp({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(deleteEntry({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+    }
+
+    await expect(
+      setPatch({}, 'bot-a', { customWallpaperUrl: `cindy-media://client-wallpaper/${'a'.repeat(64)}.webp` }),
+    ).rejects.toThrow('unknown buddy wallpaper field');
+    await expect(
+      setPatch({}, 'bot-a', { wallpaperPath: '/private.png' }),
+    ).rejects.toThrow('unknown buddy wallpaper field');
+    await expect(
+      setPatch({}, 'bot-a', { wallpaperId: 'aurora' }),
+    ).rejects.toThrow('wallpaperId is not supported');
+    expect(mocks.patchCompanionWallpaper).not.toHaveBeenCalled();
+
+    mocks.assertTrustedAppRendererEvent.mockImplementation(() => {
+      throw new Error('untrusted app renderer');
+    });
+    await expect(setPatch({}, 'bot-a', { wallpaperId: 'cindy-neon' })).rejects.toThrow('untrusted app renderer');
+    await expect(reset({}, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(importWp({ sender: {} }, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(removeWp({}, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(deleteEntry({}, 'remote:mac:bot-a')).rejects.toThrow('untrusted app renderer');
   });
 });

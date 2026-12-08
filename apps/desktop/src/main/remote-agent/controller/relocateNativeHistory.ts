@@ -6,6 +6,8 @@ import { createNativeHistoryTransfer, transferNativeHistory, type NativeHistoryE
 import { nativeHistoryStorage } from '../nativeHistoryStorage';
 import { remoteAgentInvoker, RemoteAgentRunClient } from './runClient';
 import type { DeviceAgentServiceDeps } from './service';
+import { isRetryableLinkError } from './poller';
+import { readNativeHistoryBackupEndpoint } from './nativeHistoryBackup';
 
 export function createNativeHistoryRelocator(userDataDir: string, invoke: DeviceAgentServiceDeps['remoteInvoke']) {
   const local = createNativeHistoryTransfer(path.join(userDataDir, 'native-history-transfers'), nativeHistoryStorage(userDataDir));
@@ -13,7 +15,6 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
   }): Promise<string | null> => {
-    // Sharing relays have different ownership and storage. They retain the existing handoff fallback.
     if ([input.fromDevice, input.toDevice].some(device =>
       isProviderShareAgentDeviceId(device) || isProviderSharePeer(device))) return null;
     const owner = getActiveAppSession();
@@ -29,11 +30,34 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
       if (!caps.nativeHistoryTransfer) return null;
       return command => remote([{ op: 'native-history', sessionId: input.sessionId, command }]);
     };
-    // Verify the destination before creating a potentially large source snapshot.
     const target = await endpoint(input.toDevice);
     if (!target) return null;
-    const source = await endpoint(input.fromDevice);
-    if (!source) return null;
-    return transferNativeHistory(source, target, input.kind, input.nativeId, assertCurrent);
+    let unavailableSource = false;
+    try {
+      const source = await endpoint(input.fromDevice).catch(error => {
+        unavailableSource = isRetryableLinkError(error);
+        throw error;
+      });
+      if (!source) return null;
+      const live: NativeHistoryEndpoint = async command => {
+        try { return await source(command); }
+        catch (error) {
+          if (command.action !== 'release') unavailableSource = isRetryableLinkError(error);
+          throw error;
+        }
+      };
+      return await transferNativeHistory(live, target, input.kind, input.nativeId, assertCurrent);
+    } catch (error) {
+      assertCurrent();
+      if (input.kind !== 'pi' || !input.fromDevice || !unavailableSource) throw error;
+      const backup = await readNativeHistoryBackupEndpoint({ ...input, fromDevice: input.fromDevice }, assertCurrent);
+      if (!backup) throw error;
+      return transferNativeHistory(backup.endpoint, async command => {
+        if (command.action === 'restore') await backup.validate();
+        const result = await target(command);
+        if (command.action === 'restore') await backup.validate();
+        return result;
+      }, input.kind, input.nativeId, assertCurrent);
+    }
   };
 }

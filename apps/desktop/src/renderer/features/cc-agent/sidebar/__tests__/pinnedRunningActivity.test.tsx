@@ -19,17 +19,36 @@ import {
   type PinnedSectionProps,
   type PinnedSidebarEntry,
 } from '../sections/PinnedSection';
+import { consumePendingProjectFocus, requestProjectFocus } from '@/state/pendingProjectFocus';
 
 const view = vi.hoisted(() => ({ mode: 'text' }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const renderedRowFlags = vi.hoisted(() => [] as Array<{ component: string; id: string; inboxMode?: boolean; hideInboxActions?: boolean }>);
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({
   useSidebarCardMode: () => ({ mode: view.mode, setMode: vi.fn() }),
 }));
-vi.mock('../SessionItem', () => ({ SessionItem: () => null }));
-vi.mock('../SessionCard', () => ({ SessionCard: () => null }));
-vi.mock('../CardMasonry', () => ({ CardMasonry: () => null }));
-vi.mock('@/components/sidebar/SortableList', () => ({ SortableList: () => null }));
+vi.mock('../SessionItem', () => ({
+  SessionItem: ({ session, inboxMode, hideInboxActions }: { session: Session; inboxMode?: boolean; hideInboxActions?: boolean }) => {
+    renderedRowFlags.push({ component: 'SessionItem', id: session.id, inboxMode, hideInboxActions });
+    return <span>{session.id}</span>;
+  },
+}));
+vi.mock('../SessionCard', () => ({
+  SessionCard: ({ session, variant, inboxMode, hideInboxActions }: { session: Session; variant?: string; inboxMode?: boolean; hideInboxActions?: boolean }) => {
+    renderedRowFlags.push({ component: `SessionCard:${variant}`, id: session.id, inboxMode, hideInboxActions });
+    return <span>{session.id}</span>;
+  },
+}));
+vi.mock('../CardMasonry', () => ({
+  CardMasonry: ({ items, renderItem }: { items: PinnedSidebarEntry[]; renderItem: (item: PinnedSidebarEntry, index: number) => ReactNode }) => (
+    <>{items.map((item, index) => <div key={item.id}>{renderItem(item, index)}</div>)}</>
+  ),
+}));
+vi.mock('@/components/sidebar/SortableList', () => ({ SortableList: ({ items, renderItem }: { items: PinnedSidebarEntry[]; renderItem: (item: PinnedSidebarEntry, index: number) => ReactNode }) => <>{items.map((item, index) => <div key={item.id}>{renderItem(item, index)}</div>)}</> }));
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children: ReactNode }) => children,
 }));
@@ -38,12 +57,16 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => children,
   DropdownMenuContent: () => null,
   DropdownMenuItem: () => null,
+  DropdownMenuLabel: () => null,
+  DropdownMenuSeparator: () => null,
 }));
 
 const session = (id: string, deviceLinkDeviceId: string | null = null) =>
   ({ id, deviceLinkDeviceId }) as Session;
 const entry = (s: Session): PinnedSidebarEntry => ({ kind: 'session', id: s.id, session: s });
 const props = (entries: PinnedSidebarEntry[], running: string[] = []): PinnedSectionProps => ({
+  sortBy: 'manual',
+  onSortByChange: vi.fn(),
   entries,
   allKnownProjects: [],
   renderProject: () => null,
@@ -58,11 +81,11 @@ const props = (entries: PinnedSidebarEntry[], running: string[] = []): PinnedSec
 });
 afterEach(() => {
   cleanup();
+  renderedRowFlags.length = 0;
   clearRemoteSessionActivity();
   resetSessionStartingStoreForTests();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   view.mode = 'text';
-  // The section's collapse is remembered; each case starts expanded.
   localStorage.clear();
 });
 
@@ -97,7 +120,6 @@ describe('pinned section remote starting settlement', () => {
       act(() =>
         applyRemoteSessionActivity('device-a', { sessionId: task.id, phase: 'needs-interaction' }),
       );
-      // Answering an existing interaction must keep the new send's prelight.
       act(() => markSessionStarting(task.id));
       expect(getStartingSessionIds().has(task.id)).toBe(true);
       act(() =>
@@ -113,7 +135,6 @@ describe('pinned section remote starting settlement', () => {
           attention: true,
         }),
       );
-      // A new send discards the old terminal mirror and keeps its optimistic lamp.
       act(() => markSessionStarting(task.id));
       expect(getStartingSessionIds().has(task.id)).toBe(true);
       act(() =>
@@ -122,4 +143,109 @@ describe('pinned section remote starting settlement', () => {
       expect(getStartingSessionIds().has(task.id)).toBe(false);
     },
   );
+});
+
+it('keeps unread pins visible and reacts to remote feedback while collapsed', () => {
+  const local = session('local');
+  const remote = session('remote', 'device-a');
+  const base = props([entry(local), entry(remote)]);
+  const page = render(<PinnedSection {...base} notifications={new Set(['local'])} />);
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' }));
+  expect(screen.getByText('local')).toBeTruthy();
+  expect(screen.queryByText('remote')).toBeNull();
+  act(() => applyRemoteSessionActivity('device-a', { sessionId: 'remote', phase: 'needs-interaction' }));
+  expect(screen.getByText('remote')).toBeTruthy();
+  page.rerender(<PinnedSection {...base} />);
+  expect(screen.queryByText('local')).toBeNull();
+  expect(screen.getByText('remote')).toBeTruthy();
+  act(() => clearRemoteSessionActivity());
+  expect(screen.queryByText('remote')).toBeNull();
+  const header = screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' });
+  expect(header.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(header);
+  expect(screen.getByText('local')).toBeTruthy();
+});
+
+it.each([
+  ['session', null], ['session', 'device-a'],
+  ['project', null], ['project', 'device-a'],
+] as const)('keeps persisted interruptions in collapsed %s pins (device: %s)', (kind, deviceId) => {
+  const interrupted = {
+    ...session('interrupted', deviceId), status: 'active',
+    activeTurnStartedAt: 1000, interruptedTurnStartedAt: 1000, lastTurnEndedAt: 900,
+  } as Session;
+  const entries = (task: Session): PinnedSidebarEntry[] => kind === 'session'
+    ? [entry(task)]
+    : [{ kind: 'project', id: 'project', project: { sessions: [task] }, displaySessions: [task] } as PinnedSidebarEntry];
+  const page = render(<PinnedSection {...props(entries(interrupted))} />);
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' }));
+  expect(screen.getByText('interrupted')).toBeTruthy();
+  page.rerender(<PinnedSection {...props(entries({ ...interrupted, lastTurnEndedAt: 1000 }))} />);
+  expect(screen.queryByText('interrupted')).toBeNull();
+});
+
+it.each([
+  ['text', 'SessionItem'],
+  ['list', 'SessionCard:list'],
+  ['card', 'SessionCard:card'],
+] as const)('passes inbox display rules without inbox actions in %s mode', (mode, component) => {
+  view.mode = mode;
+  const pinnedTask = session('pin-1');
+  const page = render(<PinnedSection {...props([entry(pinnedTask)])} inboxMode />);
+  expect(renderedRowFlags.at(-1)).toEqual({
+    component,
+    id: 'pin-1',
+    inboxMode: true,
+    hideInboxActions: true,
+  });
+  page.rerender(<PinnedSection {...props([entry(pinnedTask)])} inboxMode={false} />);
+  expect(renderedRowFlags.at(-1)).toEqual({
+    component,
+    id: 'pin-1',
+    inboxMode: false,
+    hideInboxActions: false,
+  });
+});
+
+it('reveals a collapsed pinned section for a locate request', () => {
+  vi.useFakeTimers();
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { platform: 'darwin' } as unknown as Window['electronAPI'],
+  });
+  const task = session('pinned-task');
+  const entries: PinnedSidebarEntry[] = [
+    entry(task),
+    { kind: 'project', id: 'project', project: { projectKey: 'local:/demo', sessions: [] }, displaySessions: [] } as unknown as PinnedSidebarEntry,
+  ];
+  render(
+    <PinnedSection
+      {...props(entries)}
+      renderProject={(project) => <div data-project-workingdir={project.projectKey} />}
+    />,
+  );
+  const toggle = () => screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' });
+  const collapse = () => {
+    fireEvent.click(toggle());
+    act(() => { vi.runAllTimers(); });
+    expect(screen.queryByText('pinned-task')).toBeNull();
+  };
+  const sectionGrid = () => screen.getByText('pinned-task').closest('.grid')!;
+  try {
+    collapse();
+    expect(localStorage.getItem('cc-agent.sidebar.pinnedSectionCollapsed')).toBe('true');
+    act(() => requestProjectFocus('local:/elsewhere', { sessionId: 'pinned-task' }));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(sectionGrid().classList.contains('duration-0')).toBe(true);
+    expect(localStorage.getItem('cc-agent.sidebar.pinnedSectionCollapsed')).toBeNull();
+
+    collapse();
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => requestProjectFocus('local:/demo'));
+    expect(document.querySelector('[data-project-workingdir="local:/demo"]')).toBeTruthy();
+  } finally {
+    act(() => consumePendingProjectFocus());
+    vi.useRealTimers();
+  }
 });

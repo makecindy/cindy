@@ -1,3 +1,5 @@
+import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+
 import type { Session } from '@/lib/ccAgent.types';
 
 import {
@@ -8,15 +10,9 @@ import {
 
 type SidebarProjectSession = Pick<
   Session,
-  'workingDir' | 'projectDir' | 'remoteHostId' | 'deviceLinkDeviceId' | 'workspaceKind'
+  'workingDir' | 'projectDir' | 'companion' | 'remoteHostId' | 'deviceLinkDeviceId' | 'workspaceKind'
 >;
 
-/**
- * Sidebar-only project visibility.
- *
- * Hidden project keys are a negative overlay on top of the session-derived
- * project catalogue. Session state and project membership remain untouched.
- */
 export function isProjectHidden(
   projectKey: string,
   hiddenProjectKeys: ReadonlySet<string>,
@@ -35,9 +31,7 @@ export function isSessionInHiddenProject(
   hiddenProjectKeys: ReadonlySet<string>,
   localPlatform: string,
 ): boolean {
-  // Dialogue tasks own a working directory too, but that directory is not a
-  // user-added project and must never be hidden by a project tombstone.
-  if (session.workspaceKind === 'dialogue') return false;
+  if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return false;
   const projectKey = projectIdentityKeyForSession(session);
   return projectKey != null && isProjectHidden(projectKey, hiddenProjectKeys, localPlatform);
 }
@@ -63,7 +57,6 @@ export function projectKeyComparisonSetHas(
   return comparisonKey != null && comparisonKeys.has(comparisonKey);
 }
 
-/** Resolve an external/deep-link key to the exact representative rendered in the sidebar. */
 export function findProjectRepresentativeKey(
   projects: readonly Pick<ProjectNode, 'projectKey'>[],
   projectKey: string,
@@ -78,13 +71,12 @@ export function findProjectRepresentativeKey(
   );
 }
 
-/** Session-level project selectors must use the same comparison identity as project nodes. */
 export function isSessionInProjectComparisonSet(
   session: SidebarProjectSession,
   projectComparisonKeys: ReadonlySet<string>,
   localPlatform: string,
 ): boolean {
-  if (session.workspaceKind === 'dialogue') return false;
+  if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return false;
   return projectKeyComparisonSetHas(
     projectComparisonKeys,
     projectIdentityKeyForSession(session),
@@ -92,13 +84,12 @@ export function isSessionInProjectComparisonSet(
   );
 }
 
-/** Single-project action membership using the same local Windows comparison identity. */
 export function isSessionInProject(
   session: SidebarProjectSession,
   projectKey: string,
   localPlatform: string,
 ): boolean {
-  if (session.workspaceKind === 'dialogue') return false;
+  if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return false;
   const sessionProjectKey = projectIdentityKeyForSession(session);
   const sessionComparisonKey = projectKeyComparisonKey(sessionProjectKey, localPlatform);
   const projectComparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
@@ -111,6 +102,19 @@ function isSessionInHiddenProjectComparisonSet(
   localPlatform: string,
 ): boolean {
   return isSessionInProjectComparisonSet(session, hiddenProjectComparisonKeys, localPlatform);
+}
+
+export function withoutTeammateProjectsElsewhere(
+  projects: readonly ProjectNode[],
+  demotedBotIds: readonly string[],
+): ProjectNode[] {
+  if (demotedBotIds.length === 0) return Array.from(projects);
+  const folders = new Set(demotedBotIds.map(teammateFolderName));
+  return projects.filter((project) => {
+    if (project.remoteHostId || project.deviceLinkDeviceId) return true;
+    const folder = teammateFolderOfProjectPath(project.workingDir);
+    return !folder || !folders.has(folder);
+  });
 }
 
 export function visibleSidebarProjects(
@@ -134,14 +138,6 @@ export function visibleSidebarProjects(
   );
 }
 
-/**
- * Build the sidebar presentation without mutating the persisted session.
- *
- * A removed project's tasks stay associated with their working directory so
- * re-adding that directory can restore the original grouping. While the
- * project is hidden, present those tasks as ordinary Chat entries instead of
- * dropping them from the sidebar altogether.
- */
 export function sidebarSessionsWithHiddenProjectsAsDialogues(
   sessions: readonly Session[],
   hiddenProjectKeys: ReadonlySet<string>,
@@ -159,7 +155,8 @@ export function sidebarSessionsWithHiddenProjectsAsDialogues(
       hiddenProjectComparisonKeys,
       localPlatform,
     )
-      ? { ...session, workspaceKind: 'dialogue' }
+      ? { ...session, workspaceKind: 'dialogue',
+          ...(session.companion ? { companion: { ...session.companion, taskProjectDir: undefined } } : {}) }
       : session,
   );
 }

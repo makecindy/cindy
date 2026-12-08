@@ -1,11 +1,3 @@
-/**
- * 伙伴自己沉淀的技能在 Claude Code 侧的挂载。
- *
- * cc 的 `skillOverrides` 只能开关它**自己发现到的** Skill(`~/.claude/skills` 与
- * 项目 `.claude/skills`)。伙伴的技能躺在 Cindy 自有的 per-bot userData 目录里,
- * 唯一不污染那两个共享目录(会串到别的伙伴和普通任务)的挂载方式,就是把 per-bot
- * 根当 `{type:'local'}` plugin 传给 SDK。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +19,43 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: sdkMock.query,
 }));
 
+const flagSettingsMock = vi.hoisted(() => ({
+  fail: false,
+  stagingDirs: [] as string[],
+  wroteFile: false,
+}));
+
+vi.mock('../managed-skill-plugins.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../managed-skill-plugins.js')>();
+  return {
+    ...actual,
+    prepareManagedSkillPlugins: async (
+      ...args: Parameters<typeof actual.prepareManagedSkillPlugins>
+    ) => {
+      const prepared = await actual.prepareManagedSkillPlugins(...args);
+      if (prepared.stagingDir) flagSettingsMock.stagingDirs.push(prepared.stagingDir);
+      return prepared;
+    },
+  };
+});
+
+vi.mock('../flag-settings-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../flag-settings-file.js')>();
+  return {
+    ...actual,
+    materializeClaudeFlagSettings: async (
+      ...args: Parameters<typeof actual.materializeClaudeFlagSettings>
+    ) => {
+      if (flagSettingsMock.fail) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      const delivery = await actual.materializeClaudeFlagSettings(...args);
+      flagSettingsMock.wroteFile = delivery.kind === 'file';
+      return delivery;
+    },
+  };
+});
+
 import { ClaudeCodeAgent } from '../index.js';
+import { CLAUDE_INLINE_SETTINGS_ARGV_BUDGET } from '../flag-settings-file.js';
 
 const tempDirs: string[] = [];
 const liveHandles: Awaited<ReturnType<ClaudeCodeAgent['startSession']>>[] = [];
@@ -73,7 +101,6 @@ function createDeps(): AgentDeps {
   };
 }
 
-/** 消息流永远挂起的最小 SDK Query 假实现。 */
 function createFakeQuery() {
   return {
     [Symbol.asyncIterator]() {
@@ -111,6 +138,9 @@ async function startBotSession(input: {
   disabled?: boolean;
   allowManaged?: boolean;
   catalogState?: 'failed' | 'disabled' | 'missing' | 'user-collision';
+  projectContext?: boolean;
+  availableModels?: NonNullable<AgentDeps['capabilityAdditions']>['availableModels'];
+  resolveSessionEnvironment?: AgentDeps['resolveSessionEnvironment'];
 }) {
   const configDir = await makeTempDir();
   process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -118,6 +148,8 @@ async function startBotSession(input: {
   sdkMock.query.mockReturnValue(input.query ?? createFakeQuery());
 
   const deps = createDeps();
+  if (input.availableModels) deps.capabilityAdditions = { availableModels: input.availableModels };
+  if (input.resolveSessionEnvironment) deps.resolveSessionEnvironment = input.resolveSessionEnvironment;
   if (input.duplicateResolver) {
     deps.resolveLocalMcpDuplicateChoices = input.duplicateResolver;
     deps.mcpProviders = ['custom_magpie', 'other'].map(name => ({ name,
@@ -185,6 +217,7 @@ async function startBotSession(input: {
       },
       mcpPolicy: { mode: 'inherit', configured: [], catalog: [] },
       toolsetPolicy: { mode: 'inherit', configured: [], catalog: [] },
+      ...(input.projectContext ? { projectContext: true } : {}),
     },
   });
 
@@ -205,10 +238,6 @@ async function startBotSession(input: {
   return options;
 }
 
-// 测试价值：实际 adapter 的 SDK 启动选项是 Claude 工具隔离执行点；普通伙伴挂载用例不覆盖本机接入。
-// 最小输入：一个受管技能与独立客户端 MCP；tier unit，无进程或网络。
-// 2026-10-22 维护者裁决：接入保持 Cindy 提示词装配，权限由实际工具面约束。
-// 普通任务对照锁住完整追加段，不复制提示词常量；禁用记忆仍不得带出已有索引。
 it.each([false, true])('local client-only sessions expose only their own tools (shared=%s)', async (hostedGuest) => {
   const ordinary = await startBotSession({ordinary:true,managed:true});
   const partner = await startBotSession({ordinary:true,managed:true,localHostOnly:true,hostedGuest});
@@ -236,8 +265,6 @@ it.each([false, true])('local client-only sessions expose only their own tools (
 
 afterEach(async () => {
   await Promise.all(liveHandles.splice(0).map((handle) => handle.close()));
-  // The session owns its plugin staging directories. Wait for asynchronous
-  // disposal instead of racing a second rm against it (EPERM on Windows).
   for (const [call] of sdkMock.query.mock.calls) {
     for (const plugin of call.options.plugins ?? []) {
       if (plugin.path === OWN_SKILL_ROOT) continue;
@@ -248,6 +275,7 @@ afterEach(async () => {
   }
   sdkMock.forkSession.mockReset();
   sdkMock.query.mockReset();
+  flagSettingsMock.wroteFile = false;
   if (originalClaudeConfigDir === undefined) {
     delete process.env.CLAUDE_CONFIG_DIR;
   } else {
@@ -257,8 +285,6 @@ afterEach(async () => {
 });
 
 describe('Claude Code mounts the Bot\'s own learned Skills', () => {
-  // #8902: the public startSession must change the actual SDK tool/config inputs,
-  // while preserving native user settings and excluding nonlocal/strict runtimes.
   it.each(['cindy', 'claude'] as const)('applies the explicit %s source choice to ordinary local sessions', async choice => {
     const duplicateResolver = vi.fn(async () => ({
       skipHostServers: choice === 'claude' ? ['custom_magpie'] : [],
@@ -278,8 +304,6 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
     expect(options.settingSources).toEqual(['user', 'project', 'local']);
     expect(options.strictMcpConfig).toBeUndefined();
   });
-  // PR #9055: files cannot reflect managed policy. Exercise the real startSession
-  // assembly with native status absent, disconnected or unreadable; unit, no CLI.
   it.each(['missing', 'failed', 'pending', 'error', 'update-error'])('keeps available connections when native selection is %s', async status => {
     const query = createFakeQuery();
     if (status === 'error') query.mcpServerStatus.mockRejectedValue(new Error('status unavailable'));
@@ -292,14 +316,11 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
     expect(options.mcpServers).toHaveProperty('custom_magpie');
     expect(query.setMcpServers).toHaveBeenNthCalledWith(1, options.mcpServers);
     expect(query.setMcpServers).toHaveBeenCalledTimes(status === 'update-error' ? 2 : 1);
-    // Failed diagnostics must release the input gate, not strand the first turn.
     const prompt = sdkMock.query.mock.calls.at(-1)![0].prompt as AsyncIterable<unknown>;
     const next = prompt[Symbol.asyncIterator]().next();
     await liveHandles.at(-1)!.send({ type: 'user', content: 'use the connection' });
     expect((await next).value).toMatchObject({ type: 'user' });
   });
-  // PR #9055: a connected name alone can belong to a host/provider, plugin or
-  // project override. Unit: saved user-scope choice + non-user runtime status.
   it.each([['dynamic', 'magpie'], ['project', 'magpie'], [undefined, 'magpie'], ['user', 'other']] as const)(
     'does not replace Cindy with a %s-scoped connection named %s', async (scope, name) => {
       const query = createFakeQuery();
@@ -317,6 +338,21 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
       expect(duplicateResolver).not.toHaveBeenCalled();
     },
   );
+  it('runs a V2 teammate as an ordinary task with its identity on top', async () => {
+    const ordinary = await startBotSession({ ordinary: true });
+    const v2 = await startBotSession({ projectContext: true, ownSkillPluginRoots: [OWN_SKILL_ROOT] });
+    expect(v2.settingSources).toEqual(ordinary.settingSources);
+    expect(v2.strictMcpConfig).toBeUndefined();
+    expect(v2.settings?.autoMemoryEnabled).toBe(false);
+    expect(v2.settings?.autoDreamEnabled).toBe(false);
+    expect(v2.plugins).toEqual([{ type: 'local', path: OWN_SKILL_ROOT }]);
+    expect(v2.systemPrompt?.append).toContain('GLOBAL USER PROMPT');
+    expect(v2.systemPrompt?.append).toContain('BOT SOUL');
+    const classic = await startBotSession({});
+    expect(classic.settingSources).toEqual([]);
+    expect(classic.systemPrompt?.append).not.toContain('GLOBAL USER PROMPT');
+  });
+
   it('passes the per-Bot skill root as a local plugin', async () => {
     const options = await startBotSession({ ownSkillPluginRoots: [OWN_SKILL_ROOT] });
     expect(options.plugins).toEqual([{ type: 'local', path: OWN_SKILL_ROOT }]);
@@ -424,7 +460,6 @@ describe('Cindy managed skills use Claude session plugins', () => {
 describe('managed skill command collisions', () => {
   async function isolatedWorkingDir(): Promise<string> {
     const workingDir = await makeTempDir();
-    // Stop native ancestor discovery at this fixture rather than the user's home.
     await fs.mkdir(path.join(workingDir, '.git'));
     return workingDir;
   }
@@ -454,5 +489,56 @@ describe('managed skill command collisions', () => {
     }));
     const result = await new ClaudeCodeAgent(deps).listRuntimeSkills({ workingDir: await isolatedWorkingDir(), runtimeConfigDir: configDir });
     expect(result.skills.map((skill) => skill.name)).toEqual(['learn', 'cindy-plugin-a:demo', 'cindy-plugin-b:demo']);
+  });
+});
+
+describe('managed skill staging cleanup when settings materialization fails', () => {
+  it('removes the staging dir created before the failure', async () => {
+    flagSettingsMock.stagingDirs.length = 0;
+    flagSettingsMock.fail = true;
+    try {
+      await expect(startBotSession({ managed: true, allowManaged: true })).rejects.toMatchObject({
+        cause: { code: 'ENOSPC' },
+      });
+    } finally {
+      flagSettingsMock.fail = false;
+    }
+
+    expect(flagSettingsMock.stagingDirs).toHaveLength(1);
+    await expect(fs.stat(flagSettingsMock.stagingDirs[0]!)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('companion scope invalidated while flag settings are written', () => {
+  it('rejects startSession and does not call the SDK when the Bot scope dies after the settings file is written', async () => {
+    const catalogIds = Array.from({ length: 280 }, (_, index) =>
+      `vendor/${'gateway'.repeat(12)}-model-${index}`,
+    );
+    expect(JSON.stringify(catalogIds).length).toBeGreaterThan(CLAUDE_INLINE_SETTINGS_ARGV_BUDGET);
+
+    let scopeChecks = 0;
+    await expect(startBotSession({
+      availableModels: catalogIds.map((id) => ({
+        id,
+        displayName: 'Catalog',
+        contextWindow: 200_000,
+        efforts: [],
+        defaultEffort: null,
+      })),
+      resolveSessionEnvironment: async (sessionId) => {
+        expect(sessionId).toBe('session-bot-skills');
+        return {
+          identity: 'companion-scope',
+          assertCurrent() {
+            scopeChecks += 1;
+            if (scopeChecks > 2 && flagSettingsMock.wroteFile) throw new Error('OWNER_CHANGED');
+          },
+        };
+      },
+    })).rejects.toThrow('OWNER_CHANGED');
+
+    expect(sdkMock.query).not.toHaveBeenCalled();
+    expect(flagSettingsMock.wroteFile).toBe(true);
+    expect(scopeChecks).toBe(3);
   });
 });

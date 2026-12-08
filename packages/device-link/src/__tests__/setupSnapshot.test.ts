@@ -37,7 +37,6 @@ describe('setup snapshot protocol', () => {
       SETUP_SNAPSHOT_TIMEOUT_MS,
     );
     expect(parseSetupSnapshotRequest({ action: 'snapshot', path: '/etc' })).toEqual({ action: 'snapshot' });
-    // There is no write action: applying always happens on the computer being set up.
     for (const action of ['apply', 'import', 'write', 'secrets']) {
       expect(() => parseSetupSnapshotRequest({ action })).toThrow('SETUP_SNAPSHOT_INVALID');
     }
@@ -70,9 +69,7 @@ describe('setup snapshot protocol', () => {
           setupReady: true,
           hasUserSecrets: true,
         },
-        // A market plugin must carry its market id to be reinstallable.
         { ghostId: 'broken', namespace: null, pluginId: null, source: 'market', enabled: true },
-        // Manual installs never claim a market id.
         { ghostId: 'local', namespace: null, pluginId: 'plg_x', source: 'manual', enabled: true },
         { ghostId: 'local-ok', namespace: 'xd', pluginId: null, source: 'manual', enabled: true },
       ],
@@ -188,5 +185,27 @@ describe('optional v1 MCP credential kinds', () => {
     const parsed = parseSetupSnapshot({ ...base, mcpServers: [{ id: 'docs', transport: 'http', url: 'https://example.test' }] });
     expect(parsed.mcpServers[0]).toMatchObject({ hasToken: false });
     expect(parsed.mcpServers[0].credentialKinds).toBeUndefined();
+  });
+
+  it('keeps well-formed builtinOAuthProviders hints and drops malformed or duplicate entries', () => {
+    const parsed = parseSetupSnapshot({
+      ...base,
+      hints: {
+        ...base.hints,
+        builtinOAuthProviders: [
+          { id: 'anthropic', name: 'Anthropic' },
+          { id: 'openai', name: 'OpenAI' },
+          { id: 'anthropic', name: 'Duplicate' },
+          { id: '../bad', name: 'Bad' },
+          { id: 'xai' },
+        ],
+      },
+    });
+    expect(parsed.hints.builtinOAuthProviders).toEqual([
+      { id: 'anthropic', name: 'Anthropic' },
+      { id: 'openai', name: 'OpenAI' },
+      { id: 'xai', name: 'xai' },
+    ]);
+    expect(Object.hasOwn(parseSetupSnapshot(base).hints, 'builtinOAuthProviders')).toBe(false);
   });
 });

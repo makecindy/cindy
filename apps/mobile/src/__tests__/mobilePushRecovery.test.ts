@@ -25,13 +25,21 @@ describe('background push recovery', () => {
     const connect = vi.fn();
     const report = vi.fn();
     const releaseTopics = vi.fn(() => [release.promise]);
+    let holds = 0;
     const lifecycle = createBackgroundConnection({
       isBackground: () => background,
+      isHeld: () => holds > 0,
       releaseTopics, stop, connect, report,
       pendingTransitions,
       graceMs: 2500, releaseWaitMs: 1000, suspendMs: 10_000,
     });
-    return { lifecycle, release, stop, connect, releaseTopics, report, active: () => { background = false; lifecycle.active(); } };
+    const hold = () => {
+      holds += 1;
+      lifecycle.held();
+      let released = false;
+      return () => { if (released) return; released = true; holds -= 1; if (holds === 0) lifecycle.unheld(); };
+    };
+    return { lifecycle, hold, release, stop, connect, releaseTopics, report, active: () => { background = false; lifecycle.active(); } };
   }
 
   it('keeps stopping and reconnecting when a diagnostic sink throws', async () => {
@@ -60,13 +68,53 @@ describe('background push recovery', () => {
     expect(f.stop).not.toHaveBeenCalled();
   });
 
+  it('a hold defers the grace stop and its release stops the connection in the background', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    const release = f.hold();
+    expect(f.connect).toHaveBeenLastCalledWith('hold');
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).not.toHaveBeenCalled();
+    release();
+    release();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'stop', reason: 'hold-released' }));
+  });
+
+  it('a hold released before the grace period leaves the stop to the grace period', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    f.hold()();
+    expect(f.stop).not.toHaveBeenCalled();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a hold restarts a stopped connection, keeps it for overlapping work, and never stops a foreground one', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    const first = f.hold();
+    const second = f.hold();
+    expect(f.connect).toHaveBeenCalledTimes(2);
+    first();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.active();
+    second();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+  });
+
   it('replaces a half-open socket immediately when JS was suspended during the final unsubscribe', async () => {
     const f = fixture();
     f.lifecycle.background();
     await vi.advanceTimersByTimeAsync(2500);
     expect(f.releaseTopics).toHaveBeenCalledTimes(2);
     expect(f.stop).not.toHaveBeenCalled();
-    // Wall time passes without running timers: iOS suspended the JS runtime.
     vi.setSystemTime(Date.now() + 60_000);
     f.active();
     expect(f.report).toHaveBeenCalledWith({ phase: 'active', generation: 1, elapsedMs: 62500 });
@@ -77,6 +125,22 @@ describe('background push recovery', () => {
     f.release.resolve();
     await vi.runAllTimersAsync();
     expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('keeps an explicitly held connection intact across a long background stay when returning to foreground', async () => {
+    const f = fixture();
+    const releaseHold = f.hold();
+    f.lifecycle.background();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    vi.setSystemTime(Date.now() + 60_000);
+    f.active();
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+    releaseHold();
     f.lifecycle.dispose();
   });
 
@@ -226,7 +290,6 @@ describe('progressive push snapshots', () => {
     const other = deferred<string>();
     const scope = { deviceId: 'device-a', sessionId: 'session', connectionEpoch: 1 };
     const fence = { kind: 'detail' as const, generation: 1 };
-    // Rehydrate starts first; detail joins it and can subsequently invalidate it.
     const rehydrate = runSessionMessagesSnapshotSingleFlight(scope, 20, fence, () => old.promise);
     const controller = new AbortController();
     const detail = runSessionMessagesSnapshotSingleFlight({ ...scope, signal: controller.signal }, 20, fence, async () => 'unused');
@@ -275,8 +338,6 @@ describe('progressive push snapshots', () => {
           runSessionMessagesSnapshotSingleFlight(scope, 20, fence, read),
           (value) => remoteSessionStore.setMessages('session-1', value),
         );
-        // Same batch boundary as Provider: local invalidation is retried by the
-        // existing peer recovery path, not treated as a permanent missing resource.
         const failure = classifySnapshotBatchFailure([settled]);
         if (failure.kind === 'partial-transient') throw Object.assign(new Error('partial snapshot needs retry'), { code: 'INVOKE_TIMEOUT' });
         if (failure.kind === 'reject') throw failure.error;
@@ -399,8 +460,6 @@ describe('superseded recovery reads', () => {
         retryRemoteSyncRead(run, () => history.promise).then(() => { if (!run.isStale()) committed(); }),
       ]);
     });
-    // A passive caller may ignore the same promise; the awaited rewind caller
-    // still receives the original failure, not a successful cancellation result.
     const refresh = coordinator.request({ reason: 'rewind-commit', replaceMessages: true });
     const rejected = expect(refresh).rejects.toBe(error);
     failed.reject(error);

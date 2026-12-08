@@ -1,13 +1,4 @@
-/**
- * 伙伴系统提示词三层装配的行为锁。
- *
- * 这些断言存在的理由是一次真机事故:cindy_docs 明明挂载成功(日志
- * instance_resolved),伙伴却从没调用过 make_pptx —— 提示词里一个字都没写它会
- * 做文件,只写了「自己用 list_tools 去发现」。所以这里锁的不是措辞,而是
- * **能力有没有被写进提示词**,以及**没挂的能力有没有被闭嘴**。
- */
 import { describe, expect, it } from 'vitest';
-import { TEAMMATE_SYSTEM_SKILLS } from '@cindy/mcps';
 
 import {
   buildBotTeammateRoster,
@@ -34,42 +25,25 @@ function input(overrides: Partial<BotSystemPromptInput> = {}): BotSystemPromptIn
 }
 
 describe('稳定层:能力必须写进提示词', () => {
-  // Rule (cindy-bots-runtime.md §6「伙伴技能分层」): routines and the workbench are system Skills, read on demand
-  // and dropped together with their tools when the owner turns them off.
-  it('leaves routines to their system Skill and drops the workbench line when follow is off', () => {
-    const enabled = input();
-    enabled.capabilities.routinesEnabled = true;
-    enabled.capabilities.botModeEnabled = true;
-    expect(buildBotStableTier(enabled)).not.toContain('routine_save');
-    expect(TEAMMATE_SYSTEM_SKILLS.routine.body).toContain('保存后再读回');
-    const main = input();
-    main.capabilities.botModeEnabled = true;
-    main.capabilities.sessionControlEnabled = true;
-    main.capabilities.followEnabled = false;
-    expect(buildBotStableTier(main)).not.toContain('set_workbench_task_responsibility');
-    expect(TEAMMATE_SYSTEM_SKILLS.follow.body).toContain('set_workbench_task_responsibility');
-  });
-  it('只给本机伙伴主任务讲它能管主人的任务,自动化另需挂载', () => {
+  it('只给本机伙伴主任务讲它能管用户的任务,自动化另需挂载', () => {
     const main = input();
     main.capabilities.botModeEnabled = true;
     main.capabilities.sessionControlEnabled = true;
     const stable = buildBotStableTier(main);
-    expect(stable).toContain('你能看、能管主人的任务');
-    // The prompt states the same principal boundary the host gate enforces.
-    expect(stable).toContain('同意后继续本次调用');
+    expect(stable).toContain('你能看、能管用户的任务');
+    expect(stable).not.toContain('同意后继续本次调用');
     expect(stable).not.toContain('NEEDS_OWNER_REQUEST');
     expect(stable).toContain('照常走当前任务的权限档');
     expect(stable).not.toContain('OWNER_TURN_REQUIRED');
     expect(stable).not.toContain('TASK_OUT_OF_SCOPE');
-    expect(stable).toContain('set_workbench_task_responsibility');
-    expect(stable).not.toContain('add_workbench_project');
+    expect(stable).not.toContain('set_workbench_task_responsibility');
     expect(stable).not.toContain('你能建普通自动化');
     main.capabilities.automationEnabled = true;
     expect(buildBotStableTier(main)).toContain('schedule_create');
 
-    expect(buildBotStableTier(input())).not.toContain('你能看、能管主人的任务');
+    expect(buildBotStableTier(input())).not.toContain('你能看、能管用户的任务');
     main.capabilities.botModeEnabled = false;
-    expect(buildBotStableTier(main)).not.toContain('你能看、能管主人的任务');
+    expect(buildBotStableTier(main)).not.toContain('你能看、能管用户的任务');
     expect(buildBotStableTier(main)).not.toContain('schedule_create');
   });
 
@@ -89,7 +63,6 @@ describe('稳定层:能力必须写进提示词', () => {
       expect(stable).toContain(tool);
     }
     expect(stable).toContain('inspect_pdf');
-    // 真机事故的直接对策:不许再去找外部库。
     expect(stable).toContain('python-pptx');
   });
 
@@ -130,19 +103,18 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).toContain('你记得住事');
     expect(all).toContain('第一次明确说出一条稳定偏好');
     expect(all).toContain('save_teammate_skill');
-    // 2026-10-23 主人裁决：对话中只在主人明确要求时新建技能，其余交给夜间学习。
     expect(all).toContain('用户明确要你把一套做法记成技能时');
     expect(all).not.toContain('第一次验证完就');
-    expect(all).toContain('开后台任务，也可以给伙伴发消息');
-    expect(all).toContain('start_session_task');
-    expect(all).toContain('check_session_task');
-    expect(all).toContain('message_session_task');
-    expect(all).toContain('stop_session_task');
-    expect(all).toContain('send_to_agent');
+    expect(all).toContain('你可以开任务，也可以给伙伴发消息');
+    expect(all).not.toContain('session_task');
+    expect(all).not.toContain('notify_when_done');
+    expect(all).toContain('cindy_helper 的 `call_tool`');
+    expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}');
+    expect(all).not.toContain('send_to_agent');
     expect(all).toContain('不启动任务');
     expect(all).toContain('优先在当前对话完成能清楚收口的工作');
     expect(all).toContain('用户明确要求独立任务');
-    expect(all).toContain('隔离工作区、并行交付或独立跟踪');
+    expect(all).toContain('隔离工作区或并行交付');
     expect(all).not.toContain('编码实施和中大型工作');
     expect(all).toContain('不要只为“收到”“好的”互相确认');
     expect(all).not.toContain('collaborate_with_bot');
@@ -155,7 +127,7 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(none).not.toContain('save_teammate_skill');
     expect(none).not.toContain('create_teammate');
     expect(none).not.toContain('make_pptx');
-    expect(none).not.toContain('start_session_task');
+    expect(none).not.toContain('你可以开任务');
   });
 
   it('交付纪律恒在:要真做出来,被挡住说实话,不许编', () => {
@@ -165,7 +137,6 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(stable).toContain('不用 index、final、output');
     expect(stable).toContain('交付物');
     expect(stable).toContain('相关文件');
-    // 「自己去发现有什么工具」那句话必须已经不在了 —— 它正是事故的根源。
     expect(stable).not.toContain('list_tools');
   });
 
@@ -214,17 +185,6 @@ describe('三层顺序', () => {
   });
 });
 
-/*
-  伙伴的家怎么进提示词。
-
-  这是整个文件夹化的理由:Hermes 的 agent 改得动自己的 SOUL.md —— 它为此写了跨
-  profile 的写入保护,也处理了「灵魂被改」导致的提示词前缀失配,都是给真实场景写
-  的代码。而 Hermes **从不把家里的文件名列进提示词**,它只让 agent 知道路径。
-
-  早前这里锁的是反过来的行为(把 knowledge/preferences 的文件名列成索引),那是
-  照着目录清单自己发明的,而且只给名字不给路径 —— 模型照着读只会拿到一串打不开。
-  现在锁的是:给了路径就说,没给就一个字不提(远端会话够不到本机 userData)。
-*/
 describe('伙伴的家', () => {
   const base = {
     displayName: '小柴',
@@ -256,7 +216,6 @@ describe('伙伴的家', () => {
     const stable = buildBotStableTier({ ...base, homeDir: '/data/bots/bot-a' });
     expect(stable).toContain('## 你有个自己的文件夹');
     expect(stable).toContain('/data/bots/bot-a');
-    // 固定成员讲清楚,改灵魂的规矩讲清楚。
     expect(stable).toContain('SOUL.md');
     expect(stable).toContain('memories/USER.md');
     expect(stable).toContain('不要自行改写 SOUL 或 system_prompt');
@@ -307,26 +266,14 @@ describe('Bot Mode 的角色边界', () => {
         botModeEnabled: false,
       },
     });
-    expect(canonical).toContain('你可以开后台任务，也可以给伙伴发消息');
-    expect(canonical).toContain('send_to_agent');
-    expect(canonical).toContain('start_session_task');
+    expect(canonical).toContain('你可以开任务，也可以给伙伴发消息');
+    expect(canonical).toContain('send_to_session');
     expect(canonical).not.toContain('list_tools');
-    expect(worker).not.toContain('你可以开后台任务，也可以给伙伴发消息');
-    expect(worker).not.toContain('send_to_agent');
-    expect(worker).not.toContain('start_session_task');
+    expect(worker).not.toContain('你可以开任务，也可以给伙伴发消息');
+    expect(worker).not.toContain('list_agents');
   });
 });
 
-/**
- * 队友名册。
- *
- * 提示词里原先只有「你可以叫别的伙伴帮忙」,却从不说队友是谁。工具面里确实有
- * list_bots 能查,但模型得先想到去查 —— 而它没有任何理由想到,因为提示词里一个
- * 队友的名字都没出现过。结果是这条能力挂着基本不触发,或者瞎猜一个名字然后失败。
- *
- * 抄 Hermes 的 _roster_lines(tools/bot_mode_probe.py):名字 + 角色进系统提示词,
- * 「这样 bot 在挑收件人之前就知道谁管什么」。
- */
 describe('buildBotTeammateRoster', () => {
   it('每个队友一行,带上直接消息和委派工具真正认的那个 id', () => {
     const roster = buildBotTeammateRoster([
@@ -373,8 +320,8 @@ describe('buildBotTeammateRoster', () => {
   it('明确告诉伙伴不确定就别猜', () => {
     const roster = buildBotTeammateRoster([{ id: 'bot-a', name: 'A' }]);
     expect(roster).toContain('别猜');
-    expect(roster).toContain('send_to_agent');
-    expect(roster).toContain('start_session_task');
+    expect(roster).toContain('send_to_session');
+    expect(roster).not.toContain('start_session_task');
     expect(roster).not.toContain('list_tools');
     expect(roster).toContain('明确要联系');
     expect(roster).not.toContain('把任务交给某个伙伴');

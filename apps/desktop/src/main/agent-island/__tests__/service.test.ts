@@ -1,3 +1,6 @@
+import { createNotificationDismissalLedger } from '../../device-link/notificationDismissal';
+import { retireReadMobileNotifications, retireAnsweredMobileNotifications } from '../../device-link/notificationDismissalHost';
+vi.mock('../../device-link/notificationDismissalHost', () => ({ retireReadMobileNotifications: vi.fn(), retireAnsweredMobileNotifications: vi.fn() }));
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +22,7 @@ import {
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
   AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL,
   AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL,
+  AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL,
   AGENT_ISLAND_SET_COMPANION_CHATS_CHANNEL,
   AGENT_ISLAND_READ_COMPANION_CHAT_CHANNEL,
   AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL,
@@ -31,15 +35,19 @@ import {
   type AgentIslandSoundSettings,
 } from '../../../shared/agentIsland.js';
 import { AGENT_ISLAND_DISPLAY_CONFIG } from '../displayConfig.js';
+import { clearOrcaManualInterruptTestingState, forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt.js';
+import { createSessionActivityReader } from '../../maker-ipc/sessionActivityProjection.js';
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
 import { markAppContentWindow } from '../../windowFocusClassifier.js';
 import type { AgentIslandService } from '../service.js';
+import type { AgentIslandSessionSidebarFacts } from '../sidebarFacts.js';
 import type { AgentIslandCompanionIdentity } from '../companionIdentity.js';
 import { setDeepLinkMainWindow, takePendingDeepLink } from '../../deepLink.js';
+import { registerSecondaryAppWindow, unregisterSecondaryAppWindow } from '../../secondaryWindowRegistry.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { setTaskChangeListener, type TaskChangeEvent } from '../../localDb/taskEvents.js';
+import { getSafeDataOwnerPushStamp } from '../../device-link/broadcast-tap.js';
 
-// Keep the real implementation; record each instance so its scheduled publishing
-// cannot outlive a test and run against reset Electron mocks in the next test.
 const serviceInstances = vi.hoisted(() => new Set<AgentIslandService>());
 vi.mock('../service.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../service.js')>();
@@ -65,8 +73,6 @@ vi.mock('../../appSessionState', () => ({
   getActiveAppSession: () => ({ dataOwnerId: 'test-owner', generation: 1, mode: 'local' }),
 }));
 
-// 受保护目录检测按 path.join(homedir(), ...) 的字面量匹配;测试消息必须用同一
-// 拼法,否则在 Windows 开发机上分隔符对不上,darwin mock 下的用例会失真。
 const protectedFolderFile = (kind: 'Desktop' | 'Documents', file: string): string =>
   path.join(homedir(), kind, file);
 
@@ -83,6 +89,7 @@ function handleInteractionRequestForTest(
 }
 
 const mocks = vi.hoisted(() => ({
+  services: new Set<AgentIslandService>(),
   attached: vi.fn(),
   confirmIslandArchive: vi.fn(),
   patchSessionMetaInDb: vi.fn(),
@@ -96,7 +103,7 @@ const mocks = vi.hoisted(() => ({
     workspaceKind: string | null;
     source?: string | null;
   } | null>>(() => Promise.resolve(null)),
-  /** 「消息免打扰」同步索引:默认不静音,用例按需覆写。 */
+  readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
   readAgentIslandCompanion: vi.fn<(sessionId: string) => Promise<AgentIslandCompanionIdentity | null>>(() => Promise.resolve(null)),
   companionAvatarThumbnail: vi.fn<(avatar: string, deviceId?: string | null) => Promise<string | undefined>>(() => Promise.resolve(undefined)),
@@ -115,6 +122,7 @@ const mocks = vi.hoisted(() => ({
   getPrimaryDisplay: vi.fn(),
   getDisplayMatching: vi.fn(),
   getAllDisplays: vi.fn(),
+  onDisplayEvent: vi.fn<(event: string, listener: () => void) => void>(),
   getPreferredSystemLanguages: vi.fn(),
   getLocale: vi.fn(),
   ipcHandle: vi.fn(),
@@ -127,7 +135,7 @@ const mocks = vi.hoisted(() => ({
   tapWindowBroadcast: vi.fn(),
   showMessageBox: vi.fn(),
   openExternal: vi.fn(),
-  readdir: vi.fn<(...args: unknown[]) => Promise<string[]>>(() => Promise.resolve([])),
+  opendir: vi.fn<(...args: unknown[]) => Promise<{ read(): Promise<null>; close(): Promise<void> }>>(),
   assertTrustedAppRendererEvent: vi.fn(),
 }));
 
@@ -136,11 +144,9 @@ vi.mock('../../security/trustedAppRenderer.js', async (importOriginal) => ({
   assertTrustedAppRendererEvent: mocks.assertTrustedAppRendererEvent,
 }));
 
-// 受保护目录引导会由 Main 亲自 readdir 核实一次;只替换这一个 API,其余 fs/promises
-// 保持真实。默认让读取失败(EPERM),模拟 macOS 真的拒绝了访问。
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs/promises')>()),
-  readdir: mocks.readdir,
+  opendir: mocks.opendir,
 }));
 
 function tccDeniedError(): NodeJS.ErrnoException {
@@ -164,6 +170,7 @@ vi.mock('electron', () => {
     ipcMain: { handle: mocks.ipcHandle },
     shell: { openExternal: mocks.openExternal },
     screen: {
+      on: mocks.onDisplayEvent,
       getPrimaryDisplay: mocks.getPrimaryDisplay,
       getDisplayMatching: mocks.getDisplayMatching,
       getAllDisplays: mocks.getAllDisplays,
@@ -175,6 +182,8 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
 }));
+
+vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mocks.readSessionInboxFacts }));
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
@@ -206,7 +215,27 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 
 import { resetEpermGuidanceForTest } from '../../file-access/permissions.js';
 
-beforeEach(() => {
+vi.mock('../service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../service.js')>();
+  return {
+    ...actual,
+    AgentIslandService: class extends actual.AgentIslandService {
+      constructor(deps: ConstructorParameters<typeof actual.AgentIslandService>[0]) {
+        super(deps);
+        mocks.services.add(this);
+      }
+    },
+  };
+});
+
+afterEach(async () => {
+  await Promise.resolve();
+  for (const service of mocks.services) service.resetRuntimeState();
+  mocks.services.clear();
+});
+
+beforeEach(async () => {
+  clearOrcaManualInterruptTestingState();
   mocks.attached.mockReset().mockReturnValue(null);
   mocks.confirmIslandArchive.mockReset().mockResolvedValue(true);
   mocks.patchSessionMetaInDb.mockReset();
@@ -215,6 +244,8 @@ beforeEach(() => {
   takePendingDeepLink();
   mocks.getSessionRowSnapshot.mockReset();
   mocks.getSessionRowSnapshot.mockResolvedValue(null);
+  mocks.readSessionInboxFacts.mockReset();
+  mocks.readSessionInboxFacts.mockResolvedValue(null);
   mocks.readAgentIslandCompanion.mockReset();
   mocks.readAgentIslandCompanion.mockResolvedValue(null);
   mocks.companionAvatarThumbnail.mockReset();
@@ -223,6 +254,7 @@ beforeEach(() => {
   mocks.getPrimaryDisplay.mockReset();
   mocks.getDisplayMatching.mockReset();
   mocks.getAllDisplays.mockReset();
+  mocks.onDisplayEvent.mockClear();
   mocks.getPreferredSystemLanguages.mockReset();
   mocks.getLocale.mockReset();
   mocks.ipcHandle.mockReset();
@@ -252,9 +284,13 @@ beforeEach(() => {
   mocks.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false });
   mocks.openExternal.mockReset();
   mocks.openExternal.mockResolvedValue(undefined);
-  mocks.readdir.mockReset();
-  mocks.readdir.mockRejectedValue(tccDeniedError());
+  mocks.opendir.mockReset();
+  mocks.opendir.mockRejectedValue(tccDeniedError());
   resetEpermGuidanceForTest();
+  const { initAppBadgeService, clearAllSessionAttention } = await import('../../appBadgeService.js');
+  initAppBadgeService({ getWindow: () => null });
+  clearAllSessionAttention();
+  mocks.ipcHandle.mockClear();
 });
 
 type NativePublishCall = [
@@ -597,14 +633,123 @@ describe('Agent Island expanded content height', () => {
 });
 
 describe('AgentIslandService native publishing', () => {
+  it.each(['continue', 'auto-resume'] as const)('keeps a recovered Worker observable and quiet after %s', async (source) => {
+    const { AgentIslandService } = await import('../service.js');
+    const meta = { sessionId: 'worker', agentKind: 'codex' };
+    markKnownOrcaWorkerSession(meta.sessionId);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    const persistedRead = vi.fn(async () => ({
+      status: 'active', title: 'worker', startedAt: 10, endedAt: 20, clearedAt: null,
+    }));
+    const readActivity = createSessionActivityReader({
+      getLiveSnapshot: id => service.getSessionActivitySnapshot(id),
+      getPersistedFacts: persistedRead,
+      getLatestTerminal: async () => ({ status: 'error', createdAt: 20 }),
+    });
+    service.handleAgentEvent(meta, terminalErrorEvent('interrupted'));
+    expect(service.getSessionActivitySnapshot(meta.sessionId)?.phase).toBe('error');
+
+    if (source === 'continue') {
+      service.handleUserPrompt(meta, 'continue', { clientId: 'continue' });
+      service.handleUserPromptDispatching(meta.sessionId);
+      service.commitUserPrompt(meta.sessionId, 'continue');
+      service.handleAgentEvent(meta, { type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' } });
+    } else {
+      service.handleAgentEvent(meta, { type: 'tool_use', source: 'codex', data: { toolUseId: 'new-tool', toolName: 'exec', input: {} } });
+      service.handleAgentEvent(meta, { type: 'tool_result', source: 'codex', data: { toolUseIds: ['new-tool'], summary: 'done' } });
+    }
+    service.handleAgentEvent(meta, textEvent(`output after ${source}`, true));
+    expect(await readActivity(meta.sessionId)).toMatchObject({ phase: 'running', currentTurnActive: true });
+    expect(service.getTaskOverview()).toEqual([]);
+    service.handleAgentEvent(meta, doneEvent());
+    expect(await readActivity(meta.sessionId)).toMatchObject({ phase: 'completed', currentTurnActive: false });
+    expect(persistedRead).not.toHaveBeenCalled();
+    expect(service.getTaskOverview()).toEqual([]);
+    const terminal = { sessionId: meta.sessionId, phase: 'completed', compactDetail: '', attention: false };
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, terminal);
+    const replay = vi.fn();
+    service.replaySessionActivity(replay);
+    expect(replay).toHaveBeenCalledExactlyOnceWith(terminal);
+  });
+
+  it('does not report a rejected Worker preview as a running turn', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const meta = { sessionId: 'worker', agentKind: 'codex' };
+    markKnownOrcaWorkerSession(meta.sessionId);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    service.handleAgentEvent(meta, terminalErrorEvent('not accepted'));
+    service.handleUserPrompt(meta, 'try again', { clientId: 'rejected' });
+    service.rollbackUserPrompt(meta.sessionId, 'rejected');
+    expect(service.getSessionActivitySnapshot(meta.sessionId)).toMatchObject({ phase: 'error', currentTurnActive: false });
+    expect(service.getTaskOverview()).toEqual([]);
+  });
+
+  it('hides an existing entry when marked as a Worker without discarding its activity', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    service.handleAgentEvent({ sessionId: 'worker' }, { type: 'status', data: { isRunning: true, status: 'Running' } });
+    expect(service.getTaskOverview()).toHaveLength(1);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1 });
+    markKnownOrcaWorkerSession('worker');
+    service.handleNotificationMuteChanged();
+    expect(service.getTaskOverview()).toEqual([]);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 0, selected: null });
+    expect(service.getSessionActivitySnapshot('worker')?.phase).toBe('running');
+    service.handleSessionStopped('worker');
+    service.handleAgentEvent({ sessionId: 'worker' }, doneEvent());
+    expect(service.getSessionActivitySnapshot('worker')?.phase).not.toBe('completed');
+    service.resetRuntimeState();
+    expect(service.getSessionActivitySnapshots()).toEqual([]);
+  });
+
+  it.each(['completed', 'error'] as const)('keeps a forgotten %s Worker out of notifications after a late close', async phase => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
+    const playSound = vi.fn();
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+    const meta = { sessionId: 'archived-worker', agentKind: 'codex' };
+    markKnownOrcaWorkerSession(meta.sessionId);
+    service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true, status: 'Running' } });
+    service.handleAgentEvent(meta, phase === 'error' ? terminalErrorEvent('interrupted') : doneEvent());
+    expect(service.getSessionActivitySnapshot(meta.sessionId)?.phase).toBe(phase);
+    service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+    expect(service.getSessionActivitySnapshot(meta.sessionId)?.phase).toBe(phase);
+    expect(service.getTaskOverview()).toEqual([]);
+
+    service.handleSessionClosed(meta.sessionId, { reason: 'discarded' });
+    forgetKnownOrcaWorkerSession(meta.sessionId);
+    service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+    service.handleNotificationMuteChanged();
+    expect(service.getSessionActivitySnapshot(meta.sessionId)).toBeNull();
+    expect(service.getTaskOverview()).toEqual([]);
+    expect(playSound).not.toHaveBeenCalled();
+    const terminal = { sessionId: meta.sessionId, phase: 'completed', compactDetail: '', attention: false };
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, terminal);
+    const replay = vi.fn();
+    service.replaySessionActivity(replay);
+    expect(replay).toHaveBeenCalledExactlyOnceWith(terminal);
+    service.resetRuntimeState();
+  });
   beforeEach(async () => {
-    // Load after the outer mock setup, outside the first behavior test's budget.
-    // Cold Vite transforms can otherwise consume its entire 5-second timeout.
     await import('../service.js');
   }, 60_000);
 
-  // Unit: native click -> existing chat deep link must preserve unread; group cards never
-  // have task archive/read actions, sounds or relay rows. Existing tests only clicked tasks.
   it('opens the exact group/thread message without reading it, and falls back when native publishing fails', async () => {
     const { AgentIslandService } = await import('../service.js');
     setDeepLinkMainWindow(null);
@@ -665,7 +810,6 @@ describe('AgentIslandService native publishing', () => {
   });
 
   it('account switch: reset drops the previous account quota and tells enabled subscribers, so the overview is released', async () => {
-    // 灵动岛余量跟随账号:reset 把 enabled 置 false 却不通知订阅者时,概览仍被持有,重新开启会先显示旧账号余量。
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
     const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
@@ -698,6 +842,7 @@ describe('AgentIslandService native publishing', () => {
     handleInteractionRequestForTest(service, { sessionId: 'lane' }, { kind: 'ask_user_question', requestId: 'q', questions: [] });
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({ phase: 'needs-interaction', attention: true });
     service.handleInteractionDismissed('lane', 'q');
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith('lane', 'q');
     playSound.mockClear();
     service.handleAgentEvent({ sessionId: 'lane' }, { type: 'done', source: 'codex', data: { result: 'done' } });
     expect(publish.mock.calls.at(-1)?.[0].sessions).toEqual([]);
@@ -708,8 +853,6 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
-  // #7307 review: accepted group input provenance exists before the avatar/identity read.
-  // Unit: done arriving during that read must never emit completion attention or sound.
   it('silences a fast group reply before companion identity finishes loading', async () => {
     const { AgentIslandService } = await import('../service.js');
     let finishIdentity!: (identity: AgentIslandCompanionIdentity | null) => void;
@@ -737,8 +880,6 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
-  // Old unread has no runtime event after restart. Verify the real IPC -> native -> read
-  // route, including owner fencing and stale-card rejection; existing event tests miss this (unit).
   it('restores companion chats from the owner snapshot and reads offline chats locally', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
@@ -782,7 +923,6 @@ describe('AgentIslandService native publishing', () => {
     expect(publish.mock.calls.at(-1)![0].pillSnapshot.attentionCount).toBe(0);
   });
 
-  // Unit regression #7134: the earlier test only checked sound after an unread snapshot arrived.
   it.each([false, true])('keeps fresh completion sounds before chat unread=%s and clears explicit reads', async (unread) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
@@ -819,7 +959,6 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
-  // Unit: the menu bar must observe the final chat projection even with the island hidden.
   it.each([true, false])('publishes shared attention counts with island enabled=%s', async (enabled) => {
     const { AgentIslandService } = await import('../service.js');
     const service = new AgentIslandService({ getMainWindow: () => null,
@@ -850,66 +989,6 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
-  it.each([true, false])('waits across status Done → native done for the shared local/remote completion decision (%s)', async handled => {
-    const { AgentIslandService } = await import('../service.js');
-    const remoteEvents: string[] = [];
-    const controller = new AgentIslandService({
-      getMainWindow: () => null,
-      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
-      onDeviceSessionEvent: event => remoteEvents.push(event.kind),
-    });
-    controller.setEnabled(false);
-    mocks.tapWindowBroadcast.mockImplementation((channel, payload) => {
-      if (channel !== SESSION_ACTIVITY_CHANNEL) return;
-      controller.setDeviceSessions([{
-        ...payload,
-        deviceId: 'execution-host',
-        deviceName: 'Host',
-        title: 'Delegated task',
-        detail: payload.compactDetail,
-      }]);
-    });
-    let settlement: Promise<boolean> | undefined;
-    let resolve!: (handled: boolean) => void;
-    const check = vi.fn(async () => await settlement ?? false);
-    const source = new AgentIslandService({
-      getMainWindow: () => null,
-      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
-      isCompletionHandledByTeammate: check,
-    });
-    source.setEnabled(false);
-    const meta = { sessionId: 'delegated-status-done', agentKind: 'codex' as const };
-    source.handleUserPrompt(meta, 'run task');
-    source.handleAgentEvent(meta, textEvent('Final result', true));
-    source.handleAgentEvent(meta, { type: 'status', source: 'codex', data: { status: 'Done', isRunning: false } });
-    // Native events cross separate iterator awaits. A microtask delay at status
-    // Done alone must never decide ownership before the later done boundary.
-    for (let i = 0; i < 5; i++) await Promise.resolve();
-    expect(check).not.toHaveBeenCalled();
-    expect(remoteEvents).toEqual([]);
-    const localDecision = source.waitForCompletionNotification(meta.sessionId);
-    expect(localDecision).toBeDefined();
-    expect(source.getSessionActivitySnapshot(meta.sessionId)).toMatchObject({ phase: 'completed', attention: true });
-    source.handleAgentEvent(meta, doneEvent());
-    // The synchronous terminal adapter registers settlement after island delivery.
-    settlement = new Promise<boolean>(r => { resolve = r; });
-    await Promise.resolve();
-    expect(check).toHaveBeenCalledOnce();
-    expect(remoteEvents).toEqual([]);
-    resolve(handled);
-    await expect(localDecision).resolves.toBe(handled);
-    expect(remoteEvents).toEqual(handled ? [] : ['done']);
-    source.handleAgentEvent(meta, doneEvent());
-    source.replaySessionActivity();
-    expect(check).toHaveBeenCalledOnce();
-    expect(remoteEvents).toEqual(handled ? [] : ['done']);
-    expect(source.getSessionActivitySnapshot(meta.sessionId)).toMatchObject({ phase: 'completed', attention: true });
-    source.resetRuntimeState(); controller.resetRuntimeState();
-    mocks.tapWindowBroadcast.mockReset();
-  });
-
-  // Swipe actions must use the real lifecycle entry and retain attention on failure.
-  // Existing focus tests do not cover background completion actions (unit tier).
   it('reads or archives completed tasks without focusing, and retains failed archives', async () => {
     const { AgentIslandService } = await import('../service.js');
     const service = new AgentIslandService({
@@ -976,8 +1055,6 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
-  // IPC security §5: a valid completion token cannot authorize a foreign frame.
-  // The same owner mutation remains available through authenticated device-link.
   it.each(['mark-read', 'archive'] as const)('rejects an untrusted %s sender before side effects and accepts its tunneled equivalent', async action => {
     const { AgentIslandService } = await import('../service.js');
     const service = new AgentIslandService({ getMainWindow: () => null });
@@ -1006,8 +1083,6 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
-  // Owner handler + existing send lock: stale network/queue deliveries must not
-  // archive or acknowledge the next completion, even in the same millisecond.
   it.each(['mark-read', 'archive'] as const)('rejects an old %s on the owning device after its route wait', async action => {
     const { AgentIslandService } = await import('../service.js');
     const { setSessionRouteLockImplementation } = await import('../../localDb/sessionRouteLock.js');
@@ -1099,8 +1174,6 @@ describe('AgentIslandService native publishing', () => {
         compactDetail: 'check logs',
       }),
     );
-    // 首个动态 import('../service.js') 在高并行 worker 下可能超过 vitest 默认 5s，
-    // 显式放宽本用例的超时(用例本身是纯同步断言，不是真长跑)。
   }, 20_000);
 
   it('「消息免打扰」只把任务从岛面拿掉，侧栏活动快照照旧保留', async () => {
@@ -1123,14 +1196,22 @@ describe('AgentIslandService native publishing', () => {
     mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 'muted-task');
     service.handleUserPrompt({ sessionId: 'muted-task', agentKind: 'codex' }, 'run tests');
 
-    // 岛面（含菜单栏与提示音）里没有它。
+    expect(service.getLocalRunningTaskCount()).toBe(1);
+    handleInteractionRequestForTest(service, { sessionId: 'muted-task', agentKind: 'codex' }, {
+      kind: 'ask_user_question',
+      requestId: 'q-running',
+      questions: [],
+    });
+    expect(service.getLocalRunningTaskCount()).toBe(1);
+    service.handleAgentEvent({ sessionId: 'muted-task', agentKind: 'codex' }, { type: 'done', source: 'codex', data: { result: 'done' } });
+    expect(service.getLocalRunningTaskCount()).toBe(0);
+    service.handleUserPrompt({ sessionId: 'muted-task', agentKind: 'codex' }, 'run tests');
+    expect(service.getLocalRunningTaskCount()).toBe(1);
     expect(published.at(-1)?.sessions).toEqual([]);
-    // 但侧栏卡片与远端活动镜像仍有实时活动：静音不是把任务藏起来。
     expect(service.getSessionActivitySnapshots()).toEqual([
       expect.objectContaining({ sessionId: 'muted-task', phase: 'running' }),
     ]);
 
-    // 取消静音 → 重发展示面，任务回到岛上，状态一直都在。
     mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
     service.handleNotificationMuteChanged();
     expect(published.at(-1)?.sessions.map((session) => session.sessionId)).toEqual(['muted-task']);
@@ -1160,18 +1241,46 @@ describe('AgentIslandService native publishing', () => {
       },
     });
 
-    // 静音期间任务跑完：岛面看不到它，自然也不响。
     mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 'muted-task');
     playSound.mockClear();
     service.handleUserPrompt({ sessionId: 'muted-task', agentKind: 'codex' }, 'run tests');
     service.handleAgentEvent({ sessionId: 'muted-task', agentKind: 'codex' }, doneEvent());
     expect(playSound).not.toHaveBeenCalled();
 
-    // 取消静音 → 任务带着「已完成」重新出现在岛面上，但那是旧状态，不该补播完成音。
     mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
     service.handleNotificationMuteChanged();
     expect(playSound).not.toHaveBeenCalled();
   }, 20_000);
+
+  it('publishes task-state only for lifecycle changes, keeping rapid turn transitions', async () => {
+    vi.useFakeTimers();
+    const events: TaskChangeEvent[] = [];
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({ getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend() {} } });
+    service.setEnabled(false);
+    vi.mocked(getSafeDataOwnerPushStamp).mockReturnValue({ dataOwnerId: 'test-owner', ownerGeneration: 1 });
+    setTaskChangeListener(event => events.push(event), ['state']);
+    try {
+      const meta = { sessionId: 'lifecycle-only', agentKind: 'codex' as const };
+      vi.setSystemTime(1_000);
+      service.handleUserPrompt(meta, 'start');
+      vi.setSystemTime(1_001);
+      service.handleAgentEvent(meta, { type: 'status', source: 'codex', data: { isRunning: true, status: 'Thinking...' } });
+      service.handleAgentEvent(meta, { type: 'text', source: 'codex', data: { text: 'streaming reply' } });
+      service.replaySessionActivity();
+      expect(events).toHaveLength(1);
+      service.handleAgentEvent(meta, doneEvent());
+      vi.setSystemTime(1_002);
+      service.handleUserPrompt(meta, 'next');
+      expect(events.map(event => event.kind === 'state' ? (event.state.activity as { phase: string } | null)?.phase : null))
+        .toEqual(['running', 'completed', 'running']);
+    } finally {
+      setTaskChangeListener(undefined);
+      vi.mocked(getSafeDataOwnerPushStamp).mockReturnValue(undefined);
+      vi.useRealTimers();
+    }
+  });
 
   it('exposes the canonical snapshot and emits per-session transition edges', async () => {
     const { AgentIslandService } = await import('../service.js');
@@ -1388,9 +1497,6 @@ describe('AgentIslandService native publishing', () => {
 
     service.replaySessionActivity();
 
-    // 完成但未读(attention=true)对迟到订阅者重放完整快照,而不是收尾清除包 ——
-    // 手机端会话行右侧的完成绿点靠 phase+attention 点亮;已读后 attention 翻 false
-    // 才降级为 terminal clear(由 relay isPublishableActivity 判定)。
     expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(
       SESSION_ACTIVITY_CHANNEL,
       expect.objectContaining({
@@ -1414,9 +1520,6 @@ describe('AgentIslandService native publishing', () => {
     });
 
     service.setEnabled(false);
-    // 桌面重启后 state / relay 条目全部丢失,但远端(手机)列表行可能仍挂着重启前
-    // 的 attention=true 条目。explicit 已读回执对**本机拥有**的会话(localDb 有行)
-    // 必须产生一帧收尾包,否则远端绿点永久挂死。
     mocks.getSessionRowSnapshot.mockResolvedValueOnce({
       status: 'active',
       title: 'stale',
@@ -1438,8 +1541,6 @@ describe('AgentIslandService native publishing', () => {
       );
     });
 
-    // 本机只是控制端(会话不在本机 localDb,snapshot 默认 mock 返回 null):
-    // 不得替 owner 设备广播否定帧,第三方控制端会误删 owner 的 live 条目。
     mocks.tapWindowBroadcast.mockClear();
     service.handleSessionAttentionCleared('remote-owned-session', 'explicit');
     await vi.waitFor(() => {
@@ -1447,9 +1548,6 @@ describe('AgentIslandService native publishing', () => {
     });
     expect(mocks.tapWindowBroadcast).not.toHaveBeenCalled();
 
-    // passive 与 explicit 同权:桌面控制端的正常阅读路径是 passive 回执,发起侧
-    // 已做过 error 免疫;owner 重启后本机有行的会话必须照发收尾包,否则完成绿点
-    // 在 passive 阅读路径下永远清不掉。
     mocks.tapWindowBroadcast.mockClear();
     mocks.getSessionRowSnapshot.mockResolvedValueOnce({
       status: 'active',
@@ -1480,9 +1578,6 @@ describe('AgentIslandService native publishing', () => {
     });
 
     service.setEnabled(false);
-    // needs-interaction 是稳定态:等待授权期间收到已读回执(如桌面切到该会话的
-    // passive 清点),不得向远端发 completed 收尾包 —— 会把手机列表行的等待授权
-    // 指示误清成"已完成",且没有后续事件能补回。
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
     handleInteractionRequestForTest(service,
       { sessionId: 's1' },
@@ -1501,6 +1596,41 @@ describe('AgentIslandService native publishing', () => {
       SESSION_ACTIVITY_CHANNEL,
       expect.objectContaining({ sessionId: 's1', phase: 'completed' }),
     );
+  });
+
+  it('drops a snoozed result from the phone share and restores it when the snooze ends', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', snoozedUntil: '2026-01-01T01:00:00.000Z', snoozedAt: '2026-01-01T00:00:00.000Z',
+        userSendAt: null, kind: 'task',
+      });
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      });
+      service.setEnabled(false);
+      const changed = vi.fn();
+      service.subscribeTaskOverview(changed);
+      service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, textEvent('Tests pass.', true));
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+      changed.mockClear();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changed).toHaveBeenCalled();
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
+      expect(service.getTaskOverview()).toHaveLength(1);
+
+      changed.mockClear();
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      expect(changed).toHaveBeenCalled();
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 's1' } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hides unread completion from the island at TTL while remote attention stays until ack even when island UI is off', async () => {
@@ -1526,11 +1656,13 @@ describe('AgentIslandService native publishing', () => {
         service as unknown as { state: { sessions: Map<string, unknown>; remoteUnreadTerminals: Map<string, unknown> } }
       ).state;
       expect(sessions.sessions.has('s1')).toBe(true);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
       mocks.tapWindowBroadcast.mockClear();
 
       await vi.advanceTimersByTimeAsync(AGENT_ISLAND_COMPLETED_RETENTION_MS + 50);
       expect(sessions.sessions.has('s1')).toBe(false);
       expect(sessions.remoteUnreadTerminals.has('s1')).toBe(true);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
       expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(
         SESSION_ACTIVITY_CHANNEL,
         expect.objectContaining({ sessionId: 's1', phase: 'completed', attention: true }),
@@ -1679,8 +1811,6 @@ describe('AgentIslandService native publishing', () => {
     service.setEnabled(false);
 
     service.handleSessionAttentionCleared('s1', 'passive');
-    // 重启后内存空、只有异步 not-found 查询在飞。可恢复 error 会建一条
-    // running:false 的临时条目并立刻被 prune,不得因此 bump generation 把旧收尾包作废。
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, recoverableErrorEvent('retrying'));
     mocks.tapWindowBroadcast.mockClear();
 
@@ -1746,8 +1876,7 @@ describe('AgentIslandService native publishing', () => {
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, terminalErrorEvent('boom'));
     mocks.tapWindowBroadcast.mockClear();
 
-    // 未读 error 对 passive 免疫:不能发收尾包,否则手机列表行的 error 红点会被
-    // 导航级被动信号清掉(「已读以真实展示为准」)。
+    vi.mocked(retireReadMobileNotifications).mockClear();
     service.handleSessionAttentionCleared('s1', 'passive');
 
     expect(mocks.tapWindowBroadcast).not.toHaveBeenCalledWith(
@@ -1755,8 +1884,9 @@ describe('AgentIslandService native publishing', () => {
       expect.objectContaining({ sessionId: 's1', attention: false }),
     );
 
-    // explicit(报错 UI 真实展示)仍可清:此时必须发收尾包。
+    expect(retireReadMobileNotifications).not.toHaveBeenCalled();
     service.handleSessionAttentionCleared('s1', 'explicit');
+    expect(retireReadMobileNotifications).toHaveBeenCalledWith('s1');
     expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(
       SESSION_ACTIVITY_CHANNEL,
       expect.objectContaining({
@@ -1766,8 +1896,6 @@ describe('AgentIslandService native publishing', () => {
     );
   });
 
-  // #7566 review, unit: verify the actual producer marks converted text so a
-  // second host can retain literal code instead of applying Markdown twice.
   it('relays the last reply as a plain-text completion summary for other devices', async () => {
     const { AgentIslandService } = await import('../service.js');
     const service = new AgentIslandService({
@@ -2152,7 +2280,7 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  it('does not restore a permission prompt already cleared by tool start', async () => {
+  it('keeps queued permissions until each is dismissed even after matching tool_use', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
       void state;
@@ -2195,9 +2323,15 @@ describe('AgentIslandService native publishing', () => {
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       phase: 'needs-interaction',
+      permissionAction: { requestId: 'req-1' },
+    });
+    expect(service.getNotificationRequestIds('s1')).toEqual(['req-1', 'req-2']);
+
+    service.handleInteractionDismissed('s1', 'req-1');
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
+      phase: 'needs-interaction',
       permissionAction: { requestId: 'req-2' },
     });
-
     service.handleInteractionDismissed('s1', 'req-2');
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
@@ -2206,7 +2340,7 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  it('does not restore a permission prompt cleared by Claude Code id/name tool start', async () => {
+  it.each(['allow', 'deny', 'result'] as const)('keeps a Claude Code permission actionable after tool_use until settled by %s', async (action) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
       void state;
@@ -2218,7 +2352,10 @@ describe('AgentIslandService native publishing', () => {
       nativeHost: { failed: false, publish },
     });
 
+    const resolver = vi.fn(() => true);
     syncEnabledForTest(service, publish);
+    service.setPermissionResolver(resolver);
+    vi.mocked(retireAnsweredMobileNotifications).mockClear();
     handleInteractionRequestForTest(service,
       { sessionId: 's1', agentKind: 'claude-code' },
       {
@@ -2239,11 +2376,33 @@ describe('AgentIslandService native publishing', () => {
     );
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
-      phase: 'running',
-      permissionAction: null,
+      phase: 'needs-interaction',
+      permissionAction: { requestId: 'toolu_claude_123' },
     });
+    expect(service.getSessionActivitySnapshot('s1')?.phase).toBe('needs-interaction');
+    expect(retireAnsweredMobileNotifications).not.toHaveBeenCalled();
+    mocks.tapWindowBroadcast.mockClear();
+    service.replaySessionActivity();
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(
+      SESSION_ACTIVITY_CHANNEL,
+      expect.objectContaining({ sessionId: 's1', phase: 'needs-interaction', interactionKind: 'permission' }),
+    );
 
-    service.handleInteractionDismissed('s1', 'toolu_claude_123');
+    if (action !== 'result') {
+      service.handlePermissionAction({ requestId: 'toolu_claude_123', action });
+      expect(resolver).toHaveBeenCalledWith('toolu_claude_123', expect.objectContaining({
+        kind: 'permission', behavior: action,
+      }));
+      expect(service.getSessionActivitySnapshot('s1')?.phase).toBe('running');
+    }
+    service.handleAgentEvent(
+      { sessionId: 's1', agentKind: 'claude-code' },
+      { type: 'tool_result', source: 'claude-code', data: { toolUseIds: ['toolu_claude_123'] } },
+    );
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith('s1', 'toolu_claude_123');
+    expect(service.getSessionActivitySnapshot('s1')?.phase).toBe('running');
+    expect(service.handleInteractionDismissedByRequestId('toolu_claude_123')).toBe(false);
+    if (action === 'result') expect(resolver).not.toHaveBeenCalled();
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       phase: 'running',
@@ -2251,8 +2410,6 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  // Companion Sessions are Bot Sessions whose title and home folder are not what the user
-  // knows them by; the island must load the companion and follow its renames.
   it('loads a companion identity for Bot Sessions and refreshes it when the companion changes', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
@@ -2282,7 +2439,6 @@ describe('AgentIslandService native publishing', () => {
       companion: identity('Opus').companion,
     }));
 
-    // A title patch must not drop the companion that was already resolved.
     service.handleSessionMetadataPatch('s1', { title: 'Renamed task' });
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.companion?.name).toBe('Opus');
 
@@ -2297,8 +2453,6 @@ describe('AgentIslandService native publishing', () => {
     }));
   });
 
-  // Review of #6436: a group rename never reached open group-lane cards, an older slow read
-  // could overwrite a newer one, and a failed remote avatar read stayed a glyph forever.
   it('refreshes group-lane cards on a group rename, keeping only the latest of overlapping reads', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
@@ -2333,8 +2487,6 @@ describe('AgentIslandService native publishing', () => {
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.projectName).toBe('新群名');
   });
 
-  // Review of #6436 (round 5): a rename landing while the FIRST identity read was still
-  // encoding the avatar found no resolved companion to refresh, then the stale read committed.
   it('re-reads an identity whose first load overlapped a companion change', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
@@ -2356,7 +2508,6 @@ describe('AgentIslandService native publishing', () => {
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'claude-code', workingDir: '/home' }, 'hi');
     await vi.waitFor(() => expect(mocks.readAgentIslandCompanion).toHaveBeenCalledTimes(1));
 
-    // Several edits during one slow first read: only a read that saw none of them may commit.
     service.handleCompanionProfileChanged('b1');
     service.handleCompanionProfileChanged('b1');
     service.handleCompanionProfileChanged('b1');
@@ -2403,7 +2554,6 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
-  // Review of #6436: a fixed 64-entry FIFO thrashed once more companions than that were active.
   it('keeps every remote companion identity stable when more than 64 are active', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
@@ -2427,8 +2577,6 @@ describe('AgentIslandService native publishing', () => {
     expect(new Set(first).size).toBe(70);
   });
 
-  // Unit regression #7972: metadata hydration and subsequent partial patches
-  // must preserve membership; a move's explicit null must clear the cached value.
   it('hydrates project membership and clears it on a move without reviving stale event metadata', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((_state: AgentIslandDisplayState, _frame: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => true);
@@ -2477,15 +2625,10 @@ describe('AgentIslandService native publishing', () => {
       '/goal 测试一下是不是支持目标模式',
     );
     await vi.waitFor(() => expect(mocks.getSessionRowSnapshot).toHaveBeenCalledTimes(1));
-    // cache-miss 加载路径同样要过显示投影:发给 native 的是本地化兜底文案,而不是
-    // DB 里那个 locale-independent 的英文哨兵(PR #1031 review P1)。此前只有读路径
-    // hydrateMeta 做了投影,这条断言正好固化了漏掉的那一半。
     await vi.waitFor(() => expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       title: 'Untitled session',
       projectName: null,
     }));
-    // 另一条写路径(metadata patch)同样过投影;权威标题到达后照常原样发布 ——
-    // 投影只作用于哨兵,不会把真实标题也顶掉。
     service.handleSessionMetadataPatch('s1', { title: '登录失败排查' });
     await vi.waitFor(() => expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       title: '登录失败排查',
@@ -2494,11 +2637,8 @@ describe('AgentIslandService native publishing', () => {
     await vi.waitFor(() => expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       title: 'Untitled session',
     }));
-    // 切换应用语言后必须**立刻**换语言:投影发生在构建 payload 那一刻,而 state / cache
-    // 存的是原始哨兵,所以 refreshLocalization() 的这次 republish 自然带新语言。若把投影
-    // 固化进 state,这里会一直停在上一语言,直到下一次 metadata 事件(PR #1031 review P1)。
     {
-      const { setMainLocale } = await import('../../i18n.js');
+      const { setMainLocale } = await import('../../i18n.desktop.js');
       setMainLocale('zh-CN');
       service.refreshLocalization();
       await vi.waitFor(() => expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
@@ -2818,12 +2958,9 @@ describe('AgentIslandService native publishing', () => {
     focusSession('completed-session');
     expect(publish.mock.calls.at(-1)?.[0]).toMatchObject({ mode: 'compact' });
 
-    // A loading renderer has no notification listener. The existing deep-link
-    // pull-on-mount path must retain the click instead of sending it into the gap.
     expect(send).not.toHaveBeenCalled();
     expect(mainWindow.show).toHaveBeenCalled();
     expect(mainWindow.focus).toHaveBeenCalled();
-    // The click on an unread card also carries its click id for disposal on landing.
     expect(takePendingDeepLink()).toEqual({
       type: 'session',
       id: 'completed-session',
@@ -2956,7 +3093,7 @@ describe('AgentIslandService native publishing', () => {
       );
 
       await vi.waitFor(() => expect(mocks.openExternal).toHaveBeenCalledWith(
-        'x-apple.systempreferences:com.apple.preference.security?Privacy_DocumentsFolder',
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders',
       ));
       expect(mocks.showMessageBox).toHaveBeenCalledWith(
         mainWindow,
@@ -3014,17 +3151,14 @@ describe('AgentIslandService native publishing', () => {
         },
       };
 
-      // 粗筛命中,但 Main 亲自读得动 → 那条 EPERM 与 TCC 无关,不得打扰用户。
-      mocks.readdir.mockResolvedValue([]);
+      mocks.opendir.mockResolvedValue({ read: async () => null, close: async () => {} });
       service.handleAgentEvent({ sessionId: 's1', agentKind: 'claude-code' }, event);
-      await vi.waitFor(() => expect(mocks.readdir).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(mocks.opendir).toHaveBeenCalledTimes(1));
       expect(mocks.showMessageBox).not.toHaveBeenCalled();
 
-      // 等首轮探测完整收尾并释放同目录的探测占位,否则第二条事件会被串行化挡掉。
       await new Promise((resolve) => setImmediate(resolve));
 
-      // 且没有吃掉该目录的提醒名额:之后真被系统拒绝时仍然提示。
-      mocks.readdir.mockRejectedValue(tccDeniedError());
+      mocks.opendir.mockRejectedValue(tccDeniedError());
       service.handleAgentEvent({ sessionId: 's2', agentKind: 'claude-code' }, event);
       await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
     } finally {
@@ -3294,8 +3428,6 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  // Unit: new presentation IPC must reject bad senders/values and deliver compact
-  // reminders to the native host; previous settings tests do not exercise this path.
   it('accepts subtle reminders only from the app and preserves automatic cards when disabled', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState) => { void state; return true; });
@@ -3315,8 +3447,6 @@ describe('AgentIslandService native publishing', () => {
     expect(publish.mock.calls.at(-1)?.[0].compactReminder).toBeUndefined();
   });
 
-  // Unit regression #8848: a dismissed waiting task must not silence a different
-  // task's completion. Existing sound tests do not cover the subtle projection.
   it.each([false, true])('keeps completion sound after dismissing another task (subtle=%s)', async (subtle) => {
     vi.useFakeTimers();
     try {
@@ -3343,7 +3473,6 @@ describe('AgentIslandService native publishing', () => {
       service.handleAgentEvent({ sessionId: 'done' }, doneEvent());
       expect(playSound).toHaveBeenCalledExactlyOnceWith(customSound('complete.wav'));
       expect(publish.mock.calls.at(-1)?.[0].mode).toBe(subtle ? 'compact' : 'expanded');
-      // Republishing the same state must not replay the completion sound.
       registeredIpcHandler(AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL)({}, subtle);
       expect(playSound).toHaveBeenCalledTimes(1);
     } finally {
@@ -3400,9 +3529,6 @@ describe('AgentIslandService native publishing', () => {
     expect(playSound).toHaveBeenNthCalledWith(2, customSound('complete.wav'));
   });
 
-  // Agent Notch off, Live Activity on: the Live Activity alert is silent, so the same
-  // event sounds must still play (without respawning the suspended helper), and only
-  // its done / needs-reply alerts stand in for OS notifications. Unit tier.
   it('keeps event sounds and owns routine alerts when only the Live Activity is on', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);
@@ -3424,7 +3550,6 @@ describe('AgentIslandService native publishing', () => {
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
-    // Regression: the system activity must open the task it actually displays, even with Agent Notch off.
     expect(liveActivity.sync).toHaveBeenLastCalledWith(expect.objectContaining({ taskUrl: 'cindy://session/s1' }));
     expect(playSoundWithoutHelper.mock.calls).toEqual([[customSound('start.wav')], [customSound('complete.wav')]]);
     expect(playSound).not.toHaveBeenCalled();
@@ -3432,14 +3557,11 @@ describe('AgentIslandService native publishing', () => {
       .toEqual([true, true, false]);
     liveActivity.sync.mockClear();
     service.resetRuntimeState();
-    // Sign-out / account switch must not leave the old account's tasks in the system UI.
     expect(liveActivity.sync).toHaveBeenCalledWith(null);
   });
 
-  // Unit regression: completion without a Cindy sound must use OS settings, while
-  // another configured event still plays only its own sound. Covers both native surfaces.
   it.each(['configured', 'none', 'disabled'].flatMap(choice =>
-    [false, true].map(liveOnly => ({ choice, liveOnly }))))('uses per-event sound ownership (%j)', async ({ choice, liveOnly }) => {
+    [false, true].map(liveOnly => ({ choice, liveOnly }))))('keeps task alert ownership independent of event sound settings (%j)', async ({ choice, liveOnly }) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);
     const playSound = vi.fn(() => true);
@@ -3460,12 +3582,15 @@ describe('AgentIslandService native publishing', () => {
     service.handleAgentEvent({ sessionId: 'sound-policy', agentKind: 'codex' }, doneEvent());
     expect(playSound.mock.calls.length > 0).toBe(choice === 'configured');
     expect(service.shouldSilenceTaskNotification('done')).toBe(choice === 'configured');
-    expect(service.ownsTaskAlert('done')).toBe(choice === 'configured');
+    expect(service.ownsTaskAlert('done')).toBe(true);
+    expect(service.ownsTaskAlert('needs-reply')).toBe(true);
+    expect(service.ownsTaskAlert('error')).toBe(!liveOnly);
     expect(service.shouldSilenceTaskNotification('needs-reply')).toBe(choice !== 'disabled');
     expect(service.shouldSilenceTaskNotification('error')).toBe(choice !== 'disabled');
     liveOwnsAlerts = false;
     service.setEnabled(false);
     expect(service.shouldSilenceTaskNotification('done')).toBe(false);
+    expect(service.ownsTaskAlert('done')).toBe(false);
   });
 
   it('plays the start sound on user prompt without waiting for an isRunning status event', async () => {
@@ -3609,6 +3734,15 @@ describe('AgentIslandService native publishing', () => {
 
     service.handleUserPrompt({ sessionId: 'codex-stop', agentKind: 'codex' }, 'run tests');
     service.handleUserPrompt({ sessionId: 'claude-stop', agentKind: 'claude-code' }, 'run tests');
+    handleInteractionRequestForTest(service,
+      { sessionId: 'claude-stop', agentKind: 'claude-code' },
+      { kind: 'permission', requestId: 'pending-stop', toolName: 'Bash', input: {} },
+    );
+    service.handleAgentEvent(
+      { sessionId: 'claude-stop', agentKind: 'claude-code' },
+      { type: 'tool_use', source: 'claude-code', data: { id: 'pending-stop', name: 'Bash', input: {} } },
+    );
+    expect(service.getSessionActivitySnapshot('claude-stop')?.phase).toBe('needs-interaction');
     playSound.mockClear();
 
     service.handleSessionStopped('codex-stop');
@@ -3639,6 +3773,8 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    service.handleAgentEvent({ sessionId: 'claude-stop', agentKind: 'claude-code' }, doneEvent());
     expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 'claude-stop',
@@ -3728,6 +3864,8 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
+    expect(playSound).not.toHaveBeenCalled();
+    service.handleAgentEvent(meta, doneEvent());
     expect(playSound).toHaveBeenCalledTimes(1);
     expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
@@ -3789,6 +3927,8 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
+    expect(playSound).not.toHaveBeenCalled();
+    service.handleAgentEvent(meta, doneEvent());
     expect(playSound).toHaveBeenCalledTimes(1);
     expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
   });
@@ -4518,7 +4658,6 @@ describe('AgentIslandService native publishing', () => {
       },
     });
 
-    // An Orca Lead turn that only dispatched Workers ends while their reports are owed.
     service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'split the work');
     service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, doneEvent());
     playSound.mockClear();
@@ -4527,7 +4666,6 @@ describe('AgentIslandService native publishing', () => {
       expect.objectContaining({ sessionId: 'lead', phase: 'running', attention: false }),
     ]);
 
-    // Still owed: a replay attempt keeps the Lead running.
     service.notifyQueueEmptied('lead');
     expect(playSound).not.toHaveBeenCalled();
 
@@ -4540,7 +4678,85 @@ describe('AgentIslandService native publishing', () => {
     ]);
   });
 
-  // Codex Micro lit only local tasks: other-device tasks the island shows never reached it.
+  it.each([
+    ['still working', true, 'running'],
+    ['stopped before the turn ended', false, 'completed'],
+  ] as const)(
+    'lets plugin engine work signalled before a deferred turn end show once the turn ends (%s)',
+    async (_label, workingAfterTurnEnd, phase) => {
+      const { AgentIslandService } = await import('../service.js');
+      let deferCompletion = true;
+      const publish = vi.fn((state: AgentIslandDisplayState) => state.visible);
+      const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish, playSound },
+      });
+      service.setCompletionDeferResolver(() => deferCompletion);
+      syncEnabledForTest(service, publish);
+      service.setSoundSettings({
+        enabled: true,
+        sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
+      });
+      const meta = { sessionId: 'agy', agentKind: 'acp' };
+
+      service.handleUserPrompt(meta, 'Play chapter one');
+      service.handleAgentEvent(meta, doneEvent());
+      service.setSessionBackgroundWork(meta, true);
+      if (!workingAfterTurnEnd) service.setSessionBackgroundWork(meta, false);
+      playSound.mockClear();
+
+      deferCompletion = false;
+      service.notifyQueueEmptied('agy');
+
+      expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(service.getSessionActivitySnapshots()).toEqual([
+        expect.objectContaining({ sessionId: 'agy', phase }),
+      ]);
+      if (!workingAfterTurnEnd) return;
+
+      service.setSessionBackgroundWork(meta, false);
+      expect(service.getSessionActivitySnapshots()).toEqual([
+        expect.objectContaining({ sessionId: 'agy', phase: 'completed' }),
+      ]);
+    },
+  );
+
+  it.each([
+    ['a silent IM turn end', (service: AgentIslandService, meta: { sessionId: string; agentKind: string }) => {
+      const turnOrigin = { kind: 'user', surface: 'im' } as const;
+      service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true }, turnOrigin });
+      service.setSessionBackgroundWork(meta, true);
+      service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin });
+    }],
+    ['an input handoff dismissed after the turn end', (service: AgentIslandService, meta: { sessionId: string; agentKind: string }) => {
+      service.handleUserPrompt(meta, 'Play chapter one');
+      service.handlePluginSetupInteraction(meta.sessionId, 'handoff', 'Sign in', 'input_handoff');
+      service.handleAgentEvent(meta, doneEvent());
+      service.setSessionBackgroundWork(meta, true);
+      service.handleInteractionDismissed(meta.sessionId, 'handoff');
+    }],
+  ] as const)('keeps held plugin engine work through %s', async (_label, release) => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((state: AgentIslandDisplayState) => state.visible);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    syncEnabledForTest(service, publish);
+    const meta = { sessionId: 'agy', agentKind: 'acp' };
+
+    release(service, meta);
+
+    expect(service.getSessionActivitySnapshots()).toEqual([
+      expect.objectContaining({ sessionId: 'agy', phase: 'running' }),
+    ]);
+    service.setSessionBackgroundWork(meta, false);
+    expect(service.getSessionActivitySnapshots()).not.toContainEqual(
+      expect.objectContaining({ sessionId: 'agy', phase: 'running' }),
+    );
+  });
+
   it('gives activity consumers the other-device tasks the island shows, without relaying them', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((_state: AgentIslandDisplayState, _frame: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => true);
@@ -4562,7 +4778,6 @@ describe('AgentIslandService native publishing', () => {
       expect.objectContaining({ sessionId: 'local', phase: 'running' }),
       expect.objectContaining({ sessionId: 'r1', phase: 'running' }),
     ]);
-    // The relay payload still carries only this computer's tasks.
     expect(service.getSessionActivitySnapshots().map((item) => item.sessionId)).toEqual(['local']);
 
     service.setDeviceSessions([{ ...remote, phase: 'completed' }]);
@@ -4570,7 +4785,6 @@ describe('AgentIslandService native publishing', () => {
       expect.objectContaining({ sessionId: 'r1', phase: 'completed', attention: true }),
     );
 
-    // Leaving the sidebar scope or disconnecting drops the task from the consumer too.
     service.setDeviceSessions([]);
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
       expect.objectContaining({ sessionId: 'local' }),
@@ -4597,7 +4811,6 @@ describe('AgentIslandService native publishing', () => {
     } });
     const meta = { sessionId: 'im', agentKind: 'codex' as const };
     const turnOrigin = { kind, surface: 'im' } as const;
-    // Both IM runners send directly without the App's handleUserPrompt path.
     service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true }, turnOrigin });
     service.setCompletionDeferResolver(() => true);
     playSound.mockClear();
@@ -4605,7 +4818,6 @@ describe('AgentIslandService native publishing', () => {
     service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin });
     service.notifyQueueEmptied(meta.sessionId);
     expect(playSound).not.toHaveBeenCalled();
-    // Quiet completions are removed from the compact activity list, like silent schedules.
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([]);
 
     service.setCompletionDeferResolver(() => false);
@@ -4614,7 +4826,6 @@ describe('AgentIslandService native publishing', () => {
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
       expect.objectContaining({ sessionId: 'im', phase: 'completed', attention: true }),
     ]);
-    // A later IM reply must not erase the earlier unread App reply.
     service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true }, turnOrigin });
     service.handleAgentEvent(meta, { type: 'status', data: { isRunning: false, status: 'Done' }, turnOrigin });
     service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin });
@@ -4635,13 +4846,58 @@ describe('AgentIslandService native publishing', () => {
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
       expect.objectContaining({ sessionId: 'im', attention: true }),
     ]);
-    // Reading the old result during the IM turn must not resurrect it on completion.
     service.handleAgentEvent(meta, { type: 'status', data: { isRunning: true }, turnOrigin });
     service.handleSessionAttentionCleared(meta.sessionId, 'explicit');
     service.handleAgentEvent(meta, { type: 'status', data: { isRunning: false, status: 'Done' }, turnOrigin });
     service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin });
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([]);
     service.resetRuntimeState();
+  });
+
+  it.each(['silent', 'notify', 'error'] as const)('uses the terminal event, not the Claude Done status, for %s attention', async outcome => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((_state: AgentIslandDisplayState) => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+    const completionSound = customSound('complete.wav');
+    const errorSound = customSound('error.wav');
+    service.setSoundSettings({
+      enabled: true,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: completionSound, error: errorSound },
+    });
+    const meta = { sessionId: 'claude-turn', agentKind: 'claude-code' as const };
+    const status: AgentEvent = { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } };
+    try {
+      service.handleUserPrompt(meta, 'run tests');
+      playSound.mockClear();
+      service.handleAgentEvent(meta, status);
+      expect(playSound).not.toHaveBeenCalled();
+      expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.phase).toBe('running');
+
+      if (outcome === 'error') {
+        service.handleAgentEvent(meta, terminalErrorEvent('failed'));
+      } else {
+        service.handleAgentEvent(meta, {
+          ...doneEvent(), source: 'claude-code',
+          agentMeta: outcome === 'silent' ? { silentCompletion: true } : { turnInboxPolicy: 'notify' },
+        });
+      }
+      service.handleAgentEvent(meta, status);
+
+      if (outcome === 'silent') {
+        expect(playSound).not.toHaveBeenCalled();
+        expect(publish.mock.calls.at(-1)?.[0].pillSnapshot.unreadCompletedCount).toBe(0);
+      } else {
+        expect(playSound).toHaveBeenCalledExactlyOnceWith(outcome === 'notify' ? completionSound : errorSound);
+        expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.phase).toBe(outcome === 'notify' ? 'completed' : 'error');
+      }
+    } finally {
+      service.resetRuntimeState();
+    }
   });
 
   it('does not play a completion sound or reveal card for a silenced scheduler completion', async () => {
@@ -4726,8 +4982,6 @@ describe('AgentIslandService native publishing', () => {
       expect(publish.mock.calls.at(-1)?.[0].displayPolicy).toBe('closed');
       playSound.mockClear();
 
-      // 续 turn / 后台 subagent 完成后再起一轮。没有 scheduler completed，
-      // 不能因为中间那次 done 就把静默当成已经收口。
       service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'continued work');
       service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
@@ -4869,6 +5123,32 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('restores completion attention after a silent queued run is skipped', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((state: AgentIslandDisplayState) => state.visible);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
+    });
+    const meta = { sessionId: 'busy-target', agentKind: 'codex' as const };
+    service.handleUserPrompt(meta, 'ordinary work still running');
+    service.handleScheduleEvent({ type: 'silenced', scheduleId: 'schedule-1', runId: 'queued-run', sessionId: meta.sessionId });
+    service.handleScheduleEvent({ type: 'skipped', scheduleId: 'schedule-1', runId: 'queued-run', sessionId: meta.sessionId });
+    playSound.mockClear();
+
+    service.handleAgentEvent(meta, doneEvent());
+
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(publish.mock.calls.at(-1)?.[0].pillSnapshot.unreadCompletedCount).toBe(1);
+    expect(publish.mock.calls.at(-1)?.[0].totalCount).toBe(1);
+  });
+
   it('does not mute a normal follow-up completion during the prior silenced linger window', async () => {
     vi.useFakeTimers();
     try {
@@ -4923,9 +5203,6 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
-  // B2B completion must not reach the remote desktop toast callback, even if
-  // an older owner reply keeps the session unread. The same silent relay state
-  // also gates the renderer's Feishu/mobile notification callback.
   it.each([false, true].flatMap(oldUnread => ['scheduled', 'b2b'].map(origin => ({ oldUnread, origin }))))('keeps internal completions silent on source and remote devices (%j)', async ({ oldUnread, origin }) => {
     vi.useFakeTimers();
     const { AgentIslandService } = await import('../service.js');
@@ -4934,7 +5211,7 @@ describe('AgentIslandService native publishing', () => {
     const remotePublish = vi.fn((state: AgentIslandDisplayState) => state.visible);
     const remoteSound = vi.fn(() => true);
     const desktopEvent = vi.fn();
-    const source = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish: sourcePublish, playSound: sourceSound }, isCompletionHandledByTeammate: async () => false });
+    const source = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish: sourcePublish, playSound: sourceSound } });
     const remote = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish: remotePublish, playSound: remoteSound } });
     const desktop = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish: () => false }, onDeviceSessionEvent: desktopEvent });
     try {
@@ -4962,8 +5239,6 @@ describe('AgentIslandService native publishing', () => {
       source.handleAgentEvent(meta, { ...doneEvent(), ...(origin === 'b2b' ? { agentMeta: { botPrivateReply: true } } : {}) });
       if (origin === 'scheduled') source.handleScheduleEvent({ type: 'completed', scheduleId: 'schedule', runId: 'run', sessionId: meta.sessionId, silenced: true });
       await vi.advanceTimersByTimeAsync(0);
-      // With no old unread, the quiet completion drops out of the activity list.
-      // Otherwise retain the old unread, explicitly marking this completion silent.
       if (oldUnread) expect(source.getSessionActivitySnapshot(meta.sessionId)).toMatchObject({ completionNotification: 'silent' });
       else expect(source.getSessionActivitySnapshot(meta.sessionId)?.attention).not.toBe(true);
       expect(sourceSound).not.toHaveBeenCalled();
@@ -5146,6 +5421,69 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('holds remote session activity running across process-closed settlement until archive or scheduler completion while closing local island immediately', async () => {
+    vi.useFakeTimers();
+    const { AgentIslandService } = await import('../service.js');
+    const { SILENCED_RELAY_HOLD_MAX_MS } = await import('../silencedRelayHold.js');
+    const relayEvents: Array<{ sessionId: string; phase: string; attention: boolean }> = [];
+    mocks.tapWindowBroadcast.mockImplementation((channel, raw) => {
+      if (channel !== SESSION_ACTIVITY_CHANNEL) return;
+      relayEvents.push(raw as { sessionId: string; phase: string; attention: boolean });
+    });
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void frameOrFrames;
+      return state.visible;
+    });
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    try {
+      syncEnabledForTest(service, publish);
+      const meta = { sessionId: 's-quiet-archive', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-1', runId: 'run-1', sessionId: meta.sessionId });
+      service.handleUserPrompt(meta, 'Quiet check');
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: meta.sessionId, phase: 'running', attention: false });
+
+      const countBeforeDone = relayEvents.length;
+      service.handleAgentEvent(meta, doneEvent());
+      expect(publish.mock.calls.at(-1)?.[0].displayPolicy).toBe('closed');
+      expect(publish.mock.calls.at(-1)?.[0].totalCount).toBe(0);
+      service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+      expect(relayEvents.slice(countBeforeDone)).toEqual([]);
+      const replayedDuringSettle: Array<{ sessionId: string; phase: string; attention?: boolean }> = [];
+      service.replaySessionActivity((payload) => {
+        replayedDuringSettle.push(payload);
+      }, meta.sessionId);
+      expect(replayedDuringSettle.at(-1)).toMatchObject({ sessionId: meta.sessionId, phase: 'running', attention: false });
+
+      service.handleSessionStatusChanged(meta.sessionId, 'archived');
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: meta.sessionId, phase: 'completed', attention: false });
+
+      const keptMeta = { sessionId: 's-quiet-kept', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-2', runId: 'run-2', sessionId: keptMeta.sessionId });
+      service.handleUserPrompt(keptMeta, 'Quiet check kept');
+      const countBeforeKeptDone = relayEvents.length;
+      service.handleAgentEvent(keptMeta, doneEvent());
+      expect(relayEvents.slice(countBeforeKeptDone)).toEqual([]);
+      service.handleScheduleEvent({ type: 'completed', scheduleId: 'sched-2', runId: 'run-2', sessionId: keptMeta.sessionId, silenced: true });
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: keptMeta.sessionId, phase: 'completed', attention: false });
+
+      const lostMeta = { sessionId: 's-quiet-lost', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-3', runId: 'run-3', sessionId: lostMeta.sessionId });
+      service.handleUserPrompt(lostMeta, 'Quiet check lost');
+      const countBeforeLostDone = relayEvents.length;
+      service.handleAgentEvent(lostMeta, doneEvent());
+      expect(relayEvents.slice(countBeforeLostDone)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(SILENCED_RELAY_HOLD_MAX_MS);
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: lostMeta.sessionId, phase: 'completed', attention: false });
+    } finally {
+      service.resetRuntimeState();
+      mocks.tapWindowBroadcast.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not play transition sounds when Agent Island sounds are disabled', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
@@ -5297,7 +5635,6 @@ describe('AgentIslandService native publishing', () => {
       }
     ).handleNativeLayoutPreference.bind(service);
 
-    // The carrier fits the wider mode, so expanding and collapsing never resize the window.
     setLayoutPreference({ compactContentWidth: 250 });
     expect(publish.mock.calls.at(-1)?.[0]).toMatchObject({ mode: 'compact' });
     expect(latestNativeFrame(publish)).toMatchObject({ width: 600, contentWidth: 250 });
@@ -5539,7 +5876,7 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  it('falls back to the best current display when the selected display is disconnected', async () => {
+  it('hides the island while its selected display is disconnected and restores it on reconnect', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
       void state;
@@ -5550,7 +5887,6 @@ describe('AgentIslandService native publishing', () => {
       getMainWindow: () => null,
       nativeHost: { failed: false, publish },
     });
-    syncEnabledForTest(service, publish);
     service.registerIpc();
 
     await registeredIpcHandler(AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL)(null, {
@@ -5561,9 +5897,12 @@ describe('AgentIslandService native publishing', () => {
       displayInternal: false,
       displayBounds: { x: 1728, y: 0, width: 1512, height: 982 },
     });
+    service.setEnabled(true);
+    expect(publish.mock.lastCall?.[1]).toEqual([]);
+
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
 
-    expect(latestNativeFrames(publish).map((frame) => frame.displayId)).toEqual([1]);
+    expect(publish.mock.lastCall?.[1]).toEqual([]);
 
     const options = await registeredIpcHandler(AGENT_ISLAND_GET_DISPLAY_OPTIONS_CHANNEL)(null);
     expect(options).toMatchObject({
@@ -5573,6 +5912,53 @@ describe('AgentIslandService native publishing', () => {
         displayName: 'Disconnected Display',
       },
     });
+
+    const displayEvents = new Map(mocks.onDisplayEvent.mock.calls);
+    mocks.displays.push({
+      id: 7, label: 'Disconnected Display', internal: false,
+      bounds: { x: 1728, y: 0, width: 1512, height: 982 },
+    });
+    displayEvents.get('display-added')!();
+    expect(latestNativeFrames(publish).map((frame) => frame.displayId)).toEqual([7]);
+
+    mocks.displays.pop();
+    displayEvents.get('display-removed')!();
+    expect(publish.mock.lastCall?.[1]).toEqual([]);
+  });
+
+  it.each([false, true].flatMap(liveOwnsAlerts =>
+    [true, false].map(soundEnabled => ({ liveOwnsAlerts, soundEnabled }))))('releases alert ownership while disconnected (%j)', async ({ liveOwnsAlerts, soundEnabled }) => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, available: true, publish },
+      liveActivity: { sync: vi.fn(), ownsAlerts: () => liveOwnsAlerts } as unknown as AgentIslandLiveActivity,
+    });
+    service.registerIpc();
+    service.setEnabled(true);
+    service.setSoundSettings({ ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS, enabled: soundEnabled });
+    service.setGroupChat('group', { groupId: 'group', name: 'Product', messageId: 'message',
+      mentioned: true, preview: 'hello', lastMessageAt: 1, members: [] });
+    const display = { id: 7, label: 'Studio Display', internal: false,
+      bounds: { x: 1728, y: 0, width: 1512, height: 982 } };
+    await registeredIpcHandler(AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL)(null, {
+      mode: 'display', displayId: display.id, displayName: display.label,
+    });
+    const ownsTaskAlerts = () => (['done', 'needs-reply', 'error'] as const).map(kind => service.ownsTaskAlert(kind));
+    expect(ownsTaskAlerts()).toEqual([liveOwnsAlerts, liveOwnsAlerts, false]);
+    expect(service.notifyGroupChat('group')).toBe(false);
+
+    mocks.displays.push(display);
+    const displayEvents = new Map(mocks.onDisplayEvent.mock.calls);
+    displayEvents.get('display-added')!();
+    expect(ownsTaskAlerts()).toEqual([true, true, true]);
+    expect(service.notifyGroupChat('group')).toBe(true);
+
+    mocks.displays.pop();
+    displayEvents.get('display-removed')!();
+    expect(ownsTaskAlerts()).toEqual([liveOwnsAlerts, liveOwnsAlerts, false]);
+    expect(service.notifyGroupChat('group')).toBe(false);
   });
 
   it('remaps by persisted identity before trusting a reused display id', async () => {
@@ -5837,9 +6223,6 @@ describe('AgentIslandService native publishing', () => {
     expect(framesById.get(2)).toMatchObject({ contentWidth: 210 });
   });
 
-  // The macOS Dynamic Island draws above our panel and passes clicks through, so on
-  // those displays the island must not start at the screen center; a stored
-  // position is still the user's choice.
   it.each([
     { stored: undefined, expectRightOfSystemIsland: true },
     { stored: 0.25, expectRightOfSystemIsland: false },
@@ -7043,18 +7426,14 @@ describe('AgentIslandService session attention cleared bridge (error read semant
     const publishCountAfterError = publishSpy.mock.calls.length;
     expect(publishCountAfterError).toBeGreaterThan(0);
 
-    // 未声明 source 的桥接清除 = passive(fail-safe 默认):未读 error 免疫,无状态变化。
     service.handleSessionAttentionCleared('s-err');
     expect(publishSpy.mock.calls.length).toBe(publishCountAfterError);
 
-    // 显式清除(renderer 确认报错 UI 真实展示):生效并重新 publish。
     service.handleSessionAttentionCleared('s-err', 'explicit');
     expect(publishSpy.mock.calls.length).toBeGreaterThan(publishCountAfterError);
   });
 });
 
-// 群专线 / 只读历史 / 不可用的伙伴任务没有报错横幅:灵动岛点击落地后由 renderer 请求
-// 处置,main 只处置被点的那一张卡(点击时记下的身份),不碰之后出现的新提醒。
 describe('AgentIslandService island-entry alert disposal', () => {
   async function setup() {
     const { AgentIslandService } = await import('../service.js');
@@ -7087,7 +7466,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
     });
     syncEnabledForTest(service, publish);
     service.registerIpc();
-    /** A real island click; returns the click id main put into the deep link (null = none). */
     const click = (sessionId: string): string | null => {
       (service as unknown as { focusSession(id: string): void }).focusSession(sessionId);
       const payload = takePendingDeepLink() as { type: string; id?: string; islandEntryId?: string } | null;
@@ -7122,7 +7500,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
       input: { command: 'pnpm test' },
     } as InteractionRequest);
 
-    // URL-only entries carry no click id; a guessed one is not a click either.
     expect(consume('lane', '1')).toEqual({ ok: true, consumed: false });
     expect(island.sessions.get('lane')).toMatchObject({ phase: 'error', unread: true });
 
@@ -7134,10 +7511,8 @@ describe('AgentIslandService island-entry alert disposal', () => {
     expect(shown()).toEqual(expect.arrayContaining(['other-err', 'done', 'running', 'ask']));
     expect(island.sessions.get('other-err')).toMatchObject({ phase: 'error', unread: true });
     expect(island.sessions.get('ask')?.pendingInteractionIds.has('ask-r1')).toBe(true);
-    // The same click cannot dispose twice; clicking a card that is gone records nothing.
     expect(consume('lane', entryId)).toEqual({ ok: true, consumed: false });
     expect(click('lane')).toBeNull();
-    // App badge / pending-alert re-marking the same old error cannot revive the card.
     service.handleSessionAttentionMarked('lane');
     expect(island.sessions.has('lane')).toBe(false);
   });
@@ -7148,10 +7523,8 @@ describe('AgentIslandService island-entry alert disposal', () => {
     service.handleAgentEvent(other, terminalErrorEvent('other failure'));
     const laneEntry = click('lane');
     const otherEntry = click('other-err');
-    // The unavailable page / any late request for A, inside the TTL, after B was clicked.
     expect(consume('lane', laneEntry)).toEqual({ ok: true, consumed: false });
     expect(island.sessions.get('lane')).toMatchObject({ phase: 'error', unread: true });
-    // A stale request for A does not cancel B's own disposal.
     expect(consume('other-err', otherEntry)).toEqual({ ok: true, consumed: true });
     expect(island.sessions.get('lane')).toMatchObject({ phase: 'error', unread: true });
   });
@@ -7169,13 +7542,11 @@ describe('AgentIslandService island-entry alert disposal', () => {
       service.handleAgentEvent(lane, terminalErrorEvent('second failure'));
       const second = click('lane');
       expect(first).not.toEqual(second);
-      // The first click's navigation lands after the second click was recorded.
       expect(consume('lane', first)).toEqual({ ok: true, consumed: false });
       expect(island.sessions.get('lane')).toMatchObject({ phase: 'error', unread: true });
       expect(consume('lane', second)).toEqual({ ok: true, consumed: true });
       expect(island.sessions.has('lane')).toBe(false);
 
-      // Unchanged card clicked twice: only the latest click disposes it.
       vi.setSystemTime(1_002_000);
       service.handleUserPrompt(lane, 'again');
       service.handleAgentEvent(lane, terminalErrorEvent('third failure'));
@@ -7197,7 +7568,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
       const first = click('lane');
       vi.setSystemTime(1_000_500);
       service.handleUserPrompt(lane, 'try again');
-      // Still running when the stale click lands: the old card is no longer what it showed.
       expect(consume('lane', first)).toEqual({ ok: true, consumed: false });
       vi.setSystemTime(1_001_000);
       service.handleAgentEvent(lane, terminalErrorEvent('second failure'));
@@ -7213,8 +7583,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
     }
   });
 
-  // Review P1:重试在同一毫秒内又落新终态时,毫秒时间戳的身份会撞上,旧点击会误处置
-  // 新提醒。卡片身份用无碰撞的活动代数后,新报错卡必须留下。
   it('a same-millisecond terminal after the click never gets consumed by the old click', async () => {
     const { service, click, consume, island } = await setup();
     vi.useFakeTimers();
@@ -7222,7 +7590,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
       vi.setSystemTime(1_000_000);
       service.handleAgentEvent(lane, terminalErrorEvent('first failure'));
       const entryId = click('lane');
-      // 同一毫秒内重试并再次失败:新的报错卡是新的提醒。
       service.handleUserPrompt(lane, 'try again');
       service.handleAgentEvent(lane, terminalErrorEvent('second failure'));
       expect(consume('lane', entryId)).toEqual({ ok: true, consumed: false });
@@ -7232,21 +7599,16 @@ describe('AgentIslandService island-entry alert disposal', () => {
     }
   });
 
-  // Review P1 后续:失败 turn 的收尾记账 done 保留同一张错误卡(completeAgentIslandSession
-  // 主动 early-return),不得驱逐被点击的那张,否则迟到的处置会失败、卡留着。
   it('a trailing bookkeeping done keeps the clicked error card disposable', async () => {
     const { service, click, consume, island } = await setup();
     service.handleAgentEvent(lane, terminalErrorEvent('boom'));
     const entryId = click('lane');
-    // 配对的收尾 done 不换卡(未获准替换报错)。
     service.handleAgentEvent(lane, doneEvent());
     expect(island.sessions.get('lane')).toMatchObject({ phase: 'error', unread: true });
     expect(consume('lane', entryId)).toEqual({ ok: true, consumed: true });
     expect(island.sessions.has('lane')).toBe(false);
   });
 
-  // The read-only history page reports its session as visible; a click on that card
-  // must still reach the renderer, whose navigator disposes it on the open target.
   it('delivers the click id even when the target is the visible, focused session', async () => {
     const { service, click, consume, island, mainWindow } = await setup();
     const history = { sessionId: 'history', agentKind: 'codex' as const };
@@ -7254,7 +7616,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
     service.setAppFocused(true);
     mocks.browserWindowFromWebContents.mockReturnValue(mainWindow);
     await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)({ sender: mainWindow.webContents }, 'history');
-    // Passive visibility never clears an unread error.
     expect(island.sessions.get('history')).toMatchObject({ phase: 'error', unread: true });
     const entryId = click('history');
     expect(entryId).toEqual(expect.any(String));
@@ -7262,8 +7623,6 @@ describe('AgentIslandService island-entry alert disposal', () => {
     expect(island.sessions.has('history')).toBe(false);
   });
 
-  // Run the production preload bridge source against the real registered handler, so
-  // the renderer → main argument order (sessionId, islandEntryId) cannot drift.
   it('the production preload bridge reaches the handler with this click id', async () => {
     const preloadSource = readFileSync(new URL('../../../preload/preload.ts', import.meta.url), 'utf8');
     const start = preloadSource.indexOf('    consumeEntryAlert: (');
@@ -7311,6 +7670,35 @@ describe('AgentIslandService island-entry alert disposal', () => {
 });
 
 describe('会话关闭原因决定条目去留', () => {
+  it('removes an archived error card and ignores a trailing error until the task is restored', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((_frame: AgentIslandDisplayState) => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    syncEnabledForTest(service, publish);
+    const meta = { sessionId: 'archived-task', agentKind: 'codex' } as const;
+    const error = terminalErrorEvent('Session closed before the current turn delivered a terminal event');
+    const errorCards = () => service.getTaskOverview()
+      .filter((session) => session.phase === 'error').map((session) => session.sessionId).sort();
+
+    service.handleAgentEvent(meta, error);
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({ sessionId: meta.sessionId, phase: 'error' });
+    service.handleAgentEvent({ sessionId: 'other-task' }, error);
+    expect(errorCards()).toEqual(['archived-task', 'other-task']);
+    service.handleSessionStatusChanged(meta.sessionId, 'archived');
+    expect(errorCards()).toEqual(['other-task']);
+    service.handleAgentEvent(meta, error);
+    service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+    expect(errorCards()).toEqual(['other-task']);
+
+    service.handleSessionStatusChanged(meta.sessionId, 'active');
+    expect(errorCards()).toEqual(['other-task']);
+    service.handleAgentEvent(meta, terminalErrorEvent('A later turn failed'));
+    expect(errorCards()).toEqual(['archived-task', 'other-task']);
+  });
+
   it('进程关闭保留仍在展示的完成卡片,归档/删除照常硬删', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);
@@ -7323,14 +7711,11 @@ describe('会话关闭原因决定条目去留', () => {
       service as unknown as { state: { sessions: Map<string, unknown> } }
     ).state.sessions;
 
-    // 临时会话调度的真实时序:done 之后 runner 的 fire finally 立刻 closeSession。
-    // 此刻完成卡片刚弹出来,硬删条目会让它当场消失(用户看到「弹一下就收起」)。
     service.handleAgentEvent({ sessionId: 'ephemeral' }, doneEvent());
     expect(sessions.has('ephemeral')).toBe(true);
     service.handleSessionClosed('ephemeral', { reason: 'process-closed' });
     expect(sessions.has('ephemeral')).toBe(true);
 
-    // 会话被归档 / 删除(默认 reason)语义是「这条记录不该再存在」→ 照常硬删。
     service.handleSessionClosed('ephemeral');
     expect(sessions.has('ephemeral')).toBe(false);
   });
@@ -7347,7 +7732,6 @@ describe('会话关闭原因决定条目去留', () => {
       service as unknown as { state: { sessions: Map<string, unknown> } }
     ).state.sessions;
 
-    // 只是跑起来、没有任何终态未读 → 进程一关就没有保留价值。
     service.handleUserPrompt({ sessionId: 'plain', agentKind: 'codex' }, 'hi');
     expect(sessions.has('plain')).toBe(true);
 
@@ -7448,6 +7832,22 @@ describe('会话关闭原因决定条目去留', () => {
     }
   });
 
+  it('retains plugin page error attention until an explicit read', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    service.handlePageSessionUpdate('page', 'error');
+    service.handlePageSessionUpdate('page', 'running');
+    expect(service.getSessionActivitySnapshot('page')).toMatchObject({ phase: 'error', attention: true });
+    service.handleSessionAttentionCleared('page', 'passive');
+    expect(service.getSessionActivitySnapshot('page')?.attention).toBe(true);
+    service.handleSessionAttentionCleared('page', 'explicit');
+    expect(service.getSessionActivitySnapshot('page')).toBeNull();
+  });
+
   it('ledger-only error 在新一轮 running 被 App badge 镜像后,passive 仍免疫', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
@@ -7497,7 +7897,6 @@ describe('会话关闭原因决定条目去留', () => {
 });
 
 describe('Agent Island device sessions', () => {
-  // 有的用例会按 id 把静音索引指到某个任务；失败时也要还原，避免污染后面的用例。
   afterEach(() => {
     mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
   });
@@ -7519,8 +7918,6 @@ describe('Agent Island device sessions', () => {
     };
   }
 
-  // Unit regression: a remote needs-input card must address its owning computer;
-  // existing island focus tests did not inspect the system Live Activity payload.
   it('links the system needs-input card to the remote task on its owning computer', async () => {
     const { AgentIslandService } = await import('../service.js');
     const liveActivity = { sync: vi.fn(), ownsAlerts: () => true };
@@ -7554,9 +7951,7 @@ describe('Agent Island device sessions', () => {
 
     service.setDeviceSessions([deviceSession('completed'), deviceSession('completed', 'remote-2')]);
     expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete);
-    // 岛面开启时由岛展示,不再另发桌面通知。
     expect(onDeviceSessionEvent).not.toHaveBeenCalled();
-    // 不进入本机活动快照,也就不会被 relay 回推给控制端。
     expect(service.getSessionActivitySnapshots()).toEqual([]);
     expect(mocks.tapWindowBroadcast).not.toHaveBeenCalledWith(
       SESSION_ACTIVITY_CHANNEL,
@@ -7577,8 +7972,6 @@ describe('Agent Island device sessions', () => {
     });
     syncEnabledForTest(service, publish);
 
-    // 还原/复制过的库里可能留着同 id 的本地任务行；那一行的静音标记属于另一条任务，
-    // 不能压掉其它设备发来的卡片与提示音。
     mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 'remote-1');
     service.setDeviceSessions([deviceSession('needs-interaction')]);
 
@@ -7614,7 +8007,6 @@ describe('Agent Island device sessions', () => {
 
     const channels = mocks.ipcHandle.mock.calls.map(([channel]) => channel);
     expect(channels).toContain(AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL);
-    // 原生岛面专属的 IPC 仍只在支持的平台注册。
     expect(channels).not.toContain(AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL);
   });
 
@@ -7628,20 +8020,30 @@ describe('Agent Island device sessions', () => {
     service.resetRuntimeState();
   });
 
-  // Unit regression: with the island on, a remote completion without a Cindy sound used to
-  // reach neither the island sound nor the OS notification.
-  it('hands remote completions to the OS when the island has no sound for them', async () => {
+  it.each(['none', 'disabled'].flatMap(choice =>
+    [false, true].map(liveOnly => ({ choice, liveOnly }))))('keeps remote completions off OS notifications without an event sound (%j)', async ({ choice, liveOnly }) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);
     const playSound = vi.fn(() => true);
     const onDeviceSessionEvent = vi.fn();
-    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish, playSound }, onDeviceSessionEvent });
-    syncEnabledForTest(service, publish);
-    service.setSoundSettings({ enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: { type: 'builtin', id: 'none' } } });
+    const liveActivity = { sync: vi.fn(), ownsAlerts: () => liveOnly };
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+      liveActivity: liveActivity as unknown as AgentIslandLiveActivity,
+      playSoundWithoutHelper: playSound,
+      onDeviceSessionEvent,
+    });
+    if (liveOnly) service.setEnabled(false);
+    else syncEnabledForTest(service, publish);
+    service.setSoundSettings({
+      enabled: choice !== 'disabled',
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: { type: 'builtin', id: 'none' } },
+    });
     service.setDeviceSessions([deviceSession('running')]);
     service.setDeviceSessions([deviceSession('completed')]);
     expect(playSound).not.toHaveBeenCalled();
-    expect(onDeviceSessionEvent).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'remote-1', kind: 'done' }));
+    expect(onDeviceSessionEvent).not.toHaveBeenCalled();
   });
 
   it('hands observed transitions to desktop notifications when the island is off', async () => {
@@ -7686,4 +8088,721 @@ it.each([{ botTaskCoordination: true, botPrivateReply: false }, { botPrivateRepl
   expect(service.getSessionActivitySnapshot(meta.sessionId)?.attention).not.toBe(true);
   service.handleAgentEvent(meta, terminalErrorEvent('User action required'));
   expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+});
+
+it('preserves async pushes across Stop until their own settlement', async () => {
+  const { AgentIslandService } = await import('../service.js');
+  const ledger = createNotificationDismissalLedger({ pending: [], retired: [] }, () => {});
+  ledger.record({ id: 'sync', sessionId: 'stopped', kind: 'needs-reply', requestIds: ['sync-request'] });
+  ledger.record({ id: 'async', sessionId: 'stopped', kind: 'needs-reply', requestIds: ['async-request'] });
+  vi.mocked(retireAnsweredMobileNotifications).mockImplementation((session, request) => ledger.resolve(session, request));
+  vi.mocked(retireReadMobileNotifications).mockImplementation(session => ledger.read(session));
+  try {
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    service.handleUserPrompt({ sessionId: 'stopped', agentKind: 'codex' }, 'work');
+    service.handleInteractionDismissed('stopped', 'sync-request');
+    service.handleSessionStopped('stopped');
+    expect(ledger.batch()).toEqual(['sync']);
+    service.handleInteractionDismissed('stopped', 'async-request');
+    expect(ledger.batch()).toEqual(['sync', 'async']);
+  } finally {
+    vi.mocked(retireAnsweredMobileNotifications).mockReset();
+    vi.mocked(retireReadMobileNotifications).mockReset();
+  }
+});
+
+describe('灵动岛点击优先唤起已拖出的副窗口', () => {
+  function createMockWindow(options: {
+    url: string;
+    focused?: boolean;
+    visible?: boolean;
+    minimized?: boolean;
+  }) {
+    let focused = options.focused ?? false;
+    let visible = options.visible ?? true;
+    let minimized = options.minimized ?? false;
+    let destroyed = false;
+    let currentUrl = options.url;
+    const send = vi.fn();
+    const show = vi.fn(() => { visible = true; });
+    const restore = vi.fn(() => { minimized = false; });
+    const focus = vi.fn(() => { focused = true; });
+    const moveTop = vi.fn();
+    const setAlwaysOnTop = vi.fn();
+    const webContentsListeners = new Map<string, Array<() => void>>();
+    const win = {
+      isDestroyed: () => destroyed,
+      isFocused: () => focused,
+      isVisible: () => visible,
+      isMinimized: () => minimized,
+      show,
+      restore,
+      focus,
+      moveTop,
+      setAlwaysOnTop,
+      on: vi.fn(),
+      once: vi.fn(),
+      webContents: {
+        isDestroyed: () => destroyed,
+        isLoading: () => false,
+        getURL: () => currentUrl,
+        on: vi.fn((event: string, listener: () => void) => {
+          const list = webContentsListeners.get(event) ?? [];
+          list.push(listener);
+          webContentsListeners.set(event, list);
+        }),
+        send,
+      },
+    } as unknown as BrowserWindow;
+    return {
+      win,
+      send,
+      show,
+      restore,
+      focus,
+      setUrl: (next: string) => { currentUrl = next; },
+      setFocused: (next: boolean) => { focused = next; },
+      emitWebContents: (event: string) => {
+        for (const listener of [...(webContentsListeners.get(event) ?? [])]) listener();
+      },
+      destroy: () => {
+        destroyed = true;
+        unregisterSecondaryAppWindow(win);
+      },
+    };
+  }
+
+  it('focuses an unfocused or minimized secondary window for a task instead of the main window, and falls back after closing', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/task-a', focused: true });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=task-a#/cc-agent/task-a',
+      focused: false,
+      minimized: true,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: 'task-a', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.registerIpc();
+      service.setAppFocused(true);
+      mocks.browserWindowFromWebContents.mockReturnValue(main.win);
+      await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)({ sender: main.win.webContents }, 'task-a');
+      service.handleUserPrompt({ sessionId: 'task-a', agentKind: 'codex' }, 'ship feature');
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('task-a');
+
+      expect(secondary.restore).toHaveBeenCalledOnce();
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(secondary.send).not.toHaveBeenCalled();
+      expect(main.focus).not.toHaveBeenCalled();
+      expect(main.send).not.toHaveBeenCalled();
+
+      secondary.destroy();
+      service.setAppFocused(false);
+      (service as unknown as { focusSession(id: string): void }).focusSession('task-a');
+      expect(main.focus).toHaveBeenCalledOnce();
+      expect(main.send).toHaveBeenCalledWith('deep-link:navigate', { type: 'session', id: 'task-a' });
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('focuses a detached group-chat window and routes the clicked message anchor to it', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/other', focused: false });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fgroups%2Fgrp-1#/bots/groups/grp-1',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: '/bots/groups/grp-1', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.setGroupChat('grp-1', {
+        groupId: 'grp-1',
+        name: 'Release',
+        messageId: 'msg-9',
+        threadRootId: 'root-3',
+        mentioned: true,
+        preview: 'Ready to ship',
+        lastMessageAt: Date.now(),
+        members: [],
+      });
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('chat-group:grp-1');
+
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(secondary.send).toHaveBeenCalledWith('deep-link:navigate', {
+        type: 'chat-message',
+        groupId: 'grp-1',
+        messageId: 'msg-9',
+        threadRootId: 'root-3',
+      });
+      expect(main.focus).not.toHaveBeenCalled();
+      expect(main.send).not.toHaveBeenCalled();
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('matches a detached remote companion window by companion identity without touching the main window', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/other', focused: false });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fremote%2Fstudio%2Fbot-1#/bots/remote/studio/bot-1',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: '/bots/remote/studio/bot-1', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.setCompanionChats([{
+        sessionId: 'remote-bot-session',
+        botId: 'bot-1',
+        deviceId: 'studio',
+        companion: { name: 'Ada', avatar: 'sparkles', avatarColor: '#6366f1' },
+        visible: true,
+        unread: true,
+        lastMessageAt: Date.now(),
+        preview: 'Done',
+      }]);
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('remote-bot-session');
+
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(secondary.send).not.toHaveBeenCalled();
+      expect(main.focus).not.toHaveBeenCalled();
+      expect(main.send).not.toHaveBeenCalled();
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('routes a split-pane session click to its secondary window and scopes entry-alert disposal to that window', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/main-task', focused: false });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=pane-a#/cc-agent/pane-a',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: 'pane-a', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.registerIpc();
+      mocks.browserWindowFromWebContents.mockImplementation((sender: unknown) => {
+        if (sender === secondary.win.webContents) return secondary.win;
+        if (sender === main.win.webContents) return main.win;
+        return null;
+      });
+      await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)(
+        { sender: secondary.win.webContents },
+        ['pane-a', 'pane-b'],
+      );
+      service.handleAgentEvent({ sessionId: 'pane-b', agentKind: 'codex' }, terminalErrorEvent('failed'));
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('pane-b');
+
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(main.focus).not.toHaveBeenCalled();
+      expect(main.send).not.toHaveBeenCalled();
+      expect(secondary.send).toHaveBeenCalledWith(
+        'deep-link:navigate',
+        expect.objectContaining({ type: 'session', id: 'pane-b', islandEntryId: expect.any(String) }),
+      );
+      const entryId = (secondary.send.mock.calls[0]?.[1] as { islandEntryId: string }).islandEntryId;
+
+      const consumeHandler = registeredIpcHandler(AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL);
+      expect(consumeHandler({ sender: main.win.webContents }, 'pane-b', entryId)).toEqual({
+        ok: true,
+        consumed: false,
+      });
+      expect(consumeHandler({ sender: secondary.win.webContents }, 'pane-b', entryId)).toEqual({
+        ok: true,
+        consumed: true,
+      });
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('navigates a files-view secondary window back to chat when its chat rail is collapsed, but keeps it when expanded', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/other', focused: false });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=files-task#/cc-agent/files/files-task',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: 'files-task', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.registerIpc();
+      mocks.browserWindowFromWebContents.mockReturnValue(secondary.win);
+      await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)(
+        { sender: secondary.win.webContents },
+        null,
+      );
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('files-task');
+
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(secondary.send).toHaveBeenCalledWith('deep-link:navigate', { type: 'session', id: 'files-task' });
+      expect(main.focus).not.toHaveBeenCalled();
+
+      secondary.send.mockClear();
+      secondary.setFocused(false);
+      await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)(
+        { sender: secondary.win.webContents },
+        'files-task',
+      );
+      (service as unknown as { focusSession(id: string): void }).focusSession('files-task');
+
+      expect(secondary.focus).toHaveBeenCalledTimes(2);
+      expect(secondary.send).not.toHaveBeenCalled();
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('delivers the clicked group message anchor once a booting group secondary window finishes boot navigation', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/other', focused: false });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fgroups%2Fgrp-boot#/cc-agent/boot',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: '/bots/groups/grp-boot', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.setGroupChat('grp-boot', {
+        groupId: 'grp-boot',
+        name: 'Boot Group',
+        messageId: 'msg-42',
+        threadRootId: 'root-7',
+        mentioned: true,
+        preview: 'Check this',
+        lastMessageAt: Date.now(),
+        members: [],
+      });
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('chat-group:grp-boot');
+
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(secondary.send).not.toHaveBeenCalled();
+      expect(main.focus).not.toHaveBeenCalled();
+
+      secondary.setUrl(
+        'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fgroups%2Fgrp-boot#/bots/groups/grp-boot',
+      );
+      secondary.emitWebContents('did-navigate-in-page');
+      secondary.emitWebContents('did-navigate-in-page');
+
+      expect(secondary.send).toHaveBeenCalledTimes(1);
+      expect(secondary.send).toHaveBeenCalledWith('deep-link:navigate', {
+        type: 'chat-message',
+        groupId: 'grp-boot',
+        messageId: 'msg-42',
+        threadRootId: 'root-7',
+      });
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('raises a companion secondary window on settings (?settings=1) and forces navigation back to the conversation', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/other', focused: false });
+    const secondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fbot-1#/bots/bot-1?settings=1',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(secondary.win, { bootSession: '/bots/bot-1', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.setCompanionChats([{
+        sessionId: 'bot-chat-1',
+        botId: 'bot-1',
+        deviceId: null,
+        companion: { name: 'Ada', avatar: 'sparkles', avatarColor: '#6366f1' },
+        visible: true,
+        unread: true,
+        lastMessageAt: Date.now(),
+        preview: 'Hi',
+      }]);
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('bot-chat-1');
+
+      expect(secondary.focus).toHaveBeenCalledOnce();
+      expect(secondary.send).toHaveBeenCalledWith('deep-link:navigate', {
+        type: 'session',
+        id: 'bot-chat-1',
+      });
+      expect(main.focus).not.toHaveBeenCalled();
+      expect(main.send).not.toHaveBeenCalled();
+    } finally {
+      secondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('falls back to the main window instead of hijacking a secondary window that navigated away to another page or old companion session', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const main = createMockWindow({ url: 'http://localhost:5173/#/cc-agent/other', focused: false });
+    const orcaSecondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/cc-agent/lead-1',
+      focused: false,
+    });
+    const oldBotSecondary = createMockWindow({
+      url: 'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fbots%2Fbot-1#/bots/bot-1/session/bot-old',
+      focused: false,
+    });
+    setDeepLinkMainWindow(main.win);
+    registerSecondaryAppWindow(orcaSecondary.win, { bootSession: 'lead-1', bootDeviceId: null });
+    registerSecondaryAppWindow(oldBotSecondary.win, { bootSession: '/bots/bot-1', bootDeviceId: null });
+    try {
+      const service = new AgentIslandService({
+        getMainWindow: () => main.win,
+        nativeHost: { failed: false, publish },
+      });
+      syncEnabledForTest(service, publish);
+      service.registerIpc();
+      mocks.browserWindowFromWebContents.mockImplementation((sender: unknown) => {
+        if (sender === orcaSecondary.win.webContents) return orcaSecondary.win;
+        if (sender === oldBotSecondary.win.webContents) return oldBotSecondary.win;
+        if (sender === main.win.webContents) return main.win;
+        return null;
+      });
+
+      await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)(
+        { sender: orcaSecondary.win.webContents },
+        ['lead-1', 'worker-1'],
+      );
+      orcaSecondary.setUrl('http://localhost:5173/?secondaryWindow=1&bootSession=lead-1#/bots/groups/g1');
+      orcaSecondary.emitWebContents('did-navigate-in-page');
+      await registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL)(
+        { sender: orcaSecondary.win.webContents },
+        'lead-1',
+      );
+      service.handleUserPrompt({ sessionId: 'lead-1', agentKind: 'codex' }, 'plan');
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('lead-1');
+
+      expect(orcaSecondary.focus).not.toHaveBeenCalled();
+      expect(orcaSecondary.send).not.toHaveBeenCalled();
+      expect(main.focus).toHaveBeenCalledTimes(1);
+      expect(main.send).toHaveBeenCalledWith('deep-link:navigate', { type: 'session', id: 'lead-1' });
+
+      main.focus.mockClear();
+      main.send.mockClear();
+      service.setCompanionChats([{
+        sessionId: 'bot-current',
+        botId: 'bot-1',
+        deviceId: null,
+        companion: { name: 'Ada', avatar: 'sparkles', avatarColor: '#6366f1' },
+        visible: true,
+        unread: true,
+        lastMessageAt: Date.now(),
+        preview: 'New',
+      }]);
+
+      (service as unknown as { focusSession(id: string): void }).focusSession('bot-current');
+
+      expect(oldBotSecondary.focus).not.toHaveBeenCalled();
+      expect(oldBotSecondary.send).not.toHaveBeenCalled();
+      expect(main.focus).toHaveBeenCalledTimes(1);
+      expect(main.send).toHaveBeenCalledWith('deep-link:navigate', { type: 'session', id: 'bot-current' });
+    } finally {
+      orcaSecondary.destroy();
+      oldBotSecondary.destroy();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('reuses cached localized strings across streaming events and refreshes on locale switch', async () => {
+    vi.useFakeTimers();
+    try {
+      const { setMainLocale } = await import('../../i18n.desktop.js');
+      const { AgentIslandService } = await import('../service.js');
+      setMainLocale('en');
+      const published: AgentIslandDisplayState[] = [];
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: {
+          failed: false,
+          publish: (state) => {
+            published.push(state);
+            return true;
+          },
+          suspend: () => undefined,
+        },
+      });
+      service.setEnabled(true);
+      const meta = { sessionId: 'sess-locale-cache', agentKind: 'claude-code' };
+      service.handleAgentEvent(meta, {
+        type: 'status',
+        source: 'claude-code',
+        data: { isRunning: true, status: 'Running' },
+      });
+      const initialStrings = published.at(-1)?.strings;
+      expect(initialStrings).toBeDefined();
+
+      for (let i = 0; i < 100; i += 1) {
+        service.handleAgentEvent(meta, textEvent(`chunk-${i} `, false));
+      }
+      vi.advanceTimersByTime(300);
+
+      expect(published.at(-1)?.strings).toBe(initialStrings);
+
+      setMainLocale('zh-CN');
+      service.refreshLocalization();
+      const refreshedStrings = published.at(-1)?.strings;
+      expect(refreshedStrings).toBeDefined();
+      expect(refreshedStrings).not.toBe(initialStrings);
+      expect(refreshedStrings?.running).not.toBe(initialStrings?.running);
+      service.handleAgentEvent(meta, {
+        type: 'error',
+        source: 'claude-code',
+        data: { message: 'Upstream temporarily unavailable', willRetry: true, retryAttempt: 2, maxRetries: 3 },
+      });
+      vi.advanceTimersByTime(300);
+      expect(published.at(-1)?.sessions.find(session => session.sessionId === meta.sessionId)?.compactDetail)
+        .toBe('正在自动重试 · 2/3');
+      setMainLocale('en');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('syncs sidebar visibility over IPC to Agent Island, Live Activity, menu bar, and sounds without distorting mobile counts', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const liveActivityStates: Array<unknown> = [];
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const mainWebContents = { id: 1 } as unknown as Electron.WebContents;
+    const otherWebContents = { id: 2 } as unknown as Electron.WebContents;
+    const mainWindow = { isDestroyed: () => false, webContents: mainWebContents } as unknown as BrowserWindow;
+
+    const service = new AgentIslandService({
+      getMainWindow: () => mainWindow,
+      liveActivity: {
+        sync: (next: unknown) => { liveActivityStates.push(next); },
+        setEnabled: vi.fn(),
+        isSupported: () => true,
+        ownsAlerts: () => false,
+        notifyWindowVisible: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as AgentIslandLiveActivity,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound,
+        suspend: () => undefined,
+      },
+    });
+    service.registerDeviceSessionIpc();
+    const handler = mocks.ipcHandle.mock.calls.find(
+      ([channel]) => channel === AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL,
+    )?.[1] as ((event: { sender: Electron.WebContents }, raw: unknown) => unknown) | undefined;
+    expect(handler).toBeDefined();
+
+    expect(() => handler!({ sender: mainWebContents }, { hiddenSessionIds: [] })).toThrow();
+    expect(() => handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'test-owner', ownerGeneration: 1, hiddenSessionIds: [123], knownSessionIds: [],
+      fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false },
+    })).toThrow();
+    expect(handler!({ sender: otherWebContents }, { invalid: true })).toEqual({ ok: true });
+    expect(handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'other-owner', ownerGeneration: 1, hiddenSessionIds: ['auto-1'], knownSessionIds: ['auto-1'],
+      fallbackRules: { hideAutomations: true, hideTaskCreated: false, hideTeammates: false },
+    })).toEqual({ ok: true });
+
+    service.setEnabled(true);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        start: customSound('start.wav'),
+        complete: customSound('complete.wav'),
+        attention: customSound('attention.wav'),
+        error: customSound('error.wav'),
+      },
+    });
+
+    expect(handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'test-owner',
+      ownerGeneration: 1,
+      hiddenSessionIds: ['auto-1'],
+      knownSessionIds: ['auto-1'],
+      fallbackRules: { hideAutomations: true, hideTaskCreated: false, hideTeammates: false },
+    })).toEqual({ ok: true });
+
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Working' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(liveActivityStates.at(-1)).toMatchObject({ status: 'running', runningCount: 1 });
+    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions).toEqual([]);
+    expect(service.getTaskOverview()).toEqual([]);
+    expect(liveActivityStates.at(-1)).toBeNull();
+    expect(playSound).not.toHaveBeenCalled();
+    expect(service.getLocalTaskOverview().map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(service.getSessionActivitySnapshots()).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'completed', attention: true }),
+    ]);
+
+    handleInteractionRequestForTest(service, { sessionId: 'auto-1', agentKind: 'codex' }, {
+      kind: 'ask_user_question',
+      requestId: 'q-auto',
+      questions: [{ question: 'Proceed?', header: 'Confirm', options: [], multiSelect: false }],
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(liveActivityStates.at(-1)).toMatchObject({ status: 'attention', attentionCount: 1 });
+    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+
+    service.handleInteractionDismissed('auto-1', 'q-auto');
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions).toEqual([]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'test-owner',
+      ownerGeneration: 1,
+      hiddenSessionIds: [],
+      knownSessionIds: ['auto-1'],
+      fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(playSound).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('uses sidebar fallbackRules for brand-new local tasks not yet synced from renderer while exempting pinned tasks', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    let resolveChildFacts!: (facts: AgentIslandSessionSidebarFacts) => void;
+    const childFacts = new Promise<AgentIslandSessionSidebarFacts>((resolve) => {
+      resolveChildFacts = resolve;
+    });
+    const readSessionSidebarFacts = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'new-child') {
+        return childFacts;
+      }
+      if (sessionId === 'new-pinned-child') {
+        return {
+          source: 'desktop',
+          title: 'Pinned child',
+          pinnedAt: 1_000,
+          hasCreatedBySession: true,
+          workingDir: '/repo',
+          projectDir: '/repo',
+          companionRole: null,
+        };
+      }
+      return null;
+    });
+
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      readSessionSidebarFacts,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound,
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
+    });
+    service.setSidebarVisibility({
+      hiddenSessionIds: [],
+      knownSessionIds: [],
+      fallbackRules: { hideAutomations: false, hideTaskCreated: true, hideTeammates: false },
+    });
+
+    service.handleAgentEvent({ sessionId: 'new-child', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    service.handleAgentEvent({ sessionId: 'new-pinned-child', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'new-child', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('new-child');
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+
+    resolveChildFacts({
+      source: 'desktop', title: 'Child task', pinnedAt: null, hasCreatedBySession: true,
+      workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    service.handleAgentEvent({ sessionId: 'new-pinned-child', agentKind: 'codex' }, doneEvent());
+
+    expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['new-pinned-child']);
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
+  }, 20_000);
 });

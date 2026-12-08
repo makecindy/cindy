@@ -6,17 +6,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 const state = vi.hoisted(() => ({ scope: 'owner-a', boundaryPending: false, owned: [] as unknown[] }));
 const clipboard = vi.hoisted(() => ({ remember: vi.fn() }));
-// Approval ownership uses the local host path; standby admission has its own fixture.
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn(async () => null) }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.scope,
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => state.boundaryPending,
 }));
 vi.mock('../../textClipboard.js', () => ({ rememberIssuedClipboardText: clipboard.remember }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }), getDeviceId: () => 'host-device' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
-vi.mock('../settings-store.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: true }) }));
+vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: true }) }));
 vi.mock('../providerShareApi.js', () => ({
   providerShareOwnerKey: () => state.scope,
   providerShareApi: { listOwned: async () => state.owned },
@@ -54,8 +54,6 @@ beforeAll(async () => {
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-approval-window-'));
-  // Host teardown retains state by account for runtime reconnection. Distinct
-  // fake accounts keep cases isolated without reloading the module graph.
   ownerA = path.basename(dir) + '-a';
   ownerB = path.basename(dir) + '-b';
   state.scope = ownerA;
@@ -163,7 +161,7 @@ describe('approval ownership across a complete application restart', () => {
     host.startProviderShareHost(events());
     await host.quietProviderShareRequests('anthropic');
     host.stopProviderShareHost();
-    await loadProcess(); // 丢掉模块内存，模拟完整 Electron 主进程重启。
+    await loadProcess();
     state.owned = [ownedShare];
     const ev = events();
     host.startProviderShareHost(ev);
@@ -248,7 +246,7 @@ describe('approval ownership storage', () => {
     const { invokeProviderManagement } = await import('../../provider-group/managementClient');
     host.startProviderShareHost(events());
     const invoke = vi.fn(async () => {
-      host.stopProviderShareHost(); // 回包已到，账号没变，但设备互联的 runtime 已被停止。
+      host.stopProviderShareHost();
       return { ok: true as const, result: {
         result: { link: 'https://cindy.app/s#test', linkId: LINK_A, expiresAt: new Date(Date.now() + 60_000).toISOString() },
         respondedAt: Date.now(),

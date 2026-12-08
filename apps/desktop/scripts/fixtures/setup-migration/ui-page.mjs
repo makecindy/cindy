@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Fixture data only: device and plugin names are generic examples, never real user data.
 const sources = [
   { deviceId: 'mbp', name: 'MacBook Pro', platform: 'darwin', online: true, lastSeenAt: null },
   { deviceId: 'office', name: 'Office PC', platform: 'win32', online: true, lastSeenAt: null, unavailable: 'remote-control-off' },
@@ -45,21 +44,27 @@ const plan = {
   skills: [
     { key: 'skill:release-notes', state: 'ready', name: 'release-notes', version: '1.2.0', catalogScope: 'market', enabledOnSource: true },
     { key: 'skill:team-review', state: 'ready', name: 'team-review', version: '0.4.0', catalogScope: 'team', enabledOnSource: true },
-    { key: 'skill:my-notes', state: 'unavailable', reason: 'local-only', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true },
+    { key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true },
   ],
   settings: [
     { key: 'settings:appearance', id: 'appearance', changeCount: 3, keptCount: 0, state: 'ready' },
+    { key: 'settings:appShortcuts', id: 'appShortcuts', changeCount: 2, keptCount: 0, state: 'ready' },
     { key: 'settings:collaboration', id: 'collaboration', changeCount: 2, keptCount: 1, state: 'ready' },
     { key: 'settings:gitSafety', id: 'gitSafety', changeCount: 0, keptCount: 1, state: 'kept' },
     { key: 'settings:memory', id: 'memory', changeCount: 0, keptCount: 0, state: 'present' },
   ],
-  rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark', language: 'zh-CN' } },
+  rendererPrefs: {
+    key: 'renderer-prefs',
+    state: 'ready',
+    values: { theme: 'dark', language: 'zh-CN', 'chat.sendShortcutPreference': 'cmdEnter' },
+  },
   providers: [
     { key: 'provider:openrouter', state: 'ready', provider: { id: 'openrouter', name: 'OpenRouter', auth: 'apiKey', config: { id: 'openrouter', name: 'OpenRouter', runtimes: {} } } },
     { key: 'provider:ollama', state: 'unavailable', reason: 'local-only', provider: { id: 'ollama', name: 'Ollama (local)', auth: 'none', config: { id: 'ollama', runtimes: {} } } },
   ],
   mcpServers: [
     { key: 'mcp:docs', state: 'ready', server: { id: 'docs', name: 'Team Docs', transport: 'http', url: 'https://mcp.example.com/docs', headers: {}, hasToken: true } },
+    { key: 'mcp:local-tool', state: 'unavailable', reason: 'local-only', server: { id: 'local-tool', name: 'Local Tool MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: false } },
   ],
   builtinTools: [{ key: 'builtin-tool:browser', id: 'browser', enabled: true, state: 'ready' }],
   access: [
@@ -84,8 +89,10 @@ const plan = {
   checklist: [
     { id: 'provider-key:openrouter', kind: 'provider-key', label: 'OpenRouter', ref: 'openrouter' },
     { id: 'provider-connection:openrouter', kind: 'provider-connection', label: 'OpenRouter', ref: 'openrouter' },
+    { id: 'local-mcp:local-tool', kind: 'local-mcp', label: 'Local Tool MCP', ref: 'local-tool' },
     { id: 'mcp-token:docs', kind: 'mcp-token', label: 'Team Docs', ref: 'docs' },
     { id: 'im-channel:telegram', kind: 'im-channel', label: 'telegram', ref: 'telegram' },
+    { id: 'im-channel:slack', kind: 'im-channel', label: 'slack', ref: 'slack' },
     { id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' },
   ],
   unavailable: [],
@@ -93,7 +100,6 @@ const plan = {
 
 const checklistAfter = [
   { id: 'plugin-setup:_root__gmail', kind: 'plugin-setup', label: 'Gmail', ref: '_root__gmail', details: ['Google account'] },
-  // Keys copied from the other computer: done right away.
   ...plan.checklist.map((item) => (item.kind === 'provider-key' || item.kind === 'mcp-token' || item.kind === 'provider-connection' ? { ...item, done: true } : item)),
   { id: 'ssh-host:build', kind: 'ssh-host', label: 'Build server', ref: 'build' },
 ];
@@ -105,7 +111,9 @@ const applyResponse = {
     { key: 'plugin:_root:design-kit', outcome: 'failed', code: 'MUTATION_CANCELLED' },
     { key: 'skill:release-notes', outcome: 'done' },
     { key: 'skill:team-review', outcome: 'done' },
+    { key: 'skill:my-notes', outcome: 'done' },
     { key: 'settings:appearance', outcome: 'done' },
+    { key: 'settings:appShortcuts', outcome: 'done' },
     { key: 'settings:collaboration', outcome: 'done' },
     { key: 'secrets', outcome: 'done' },
     { key: 'provider:openrouter', outcome: 'done' },
@@ -117,7 +125,15 @@ const applyResponse = {
   handledKeys: ['provider:openrouter', 'mcp:docs'],
 };
 
-const waitForSource = { planId: 'fixture-plan', key: 'secrets', phase: 'running', completed: 7, total: 10, confirmCode: '482913' };
+const waitForSource = {
+  planId: 'fixture-plan',
+  key: 'secrets',
+  phase: 'running',
+  completed: 7,
+  total: 10,
+  confirmCode: '482913',
+  confirmDeadlineAt: Date.now() + 95_000,
+};
 
 const tools = [{ id: 'browser', name: 'Browser' }];
 
@@ -149,19 +165,34 @@ async function start(page, ui) {
 export default {
   name: 'setup-migration',
   entry: './setup-migration-fixture.tsx',
+  stubs: {
+    'src/renderer/contexts/AuthContext': {
+      partial: "export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', isAuthenticated: true, isInitializing: false });",
+    },
+  },
   viewport: { width: 1040, height: 760 },
   real: 'SetupMigrationDialog (computer picker, review groups, batch plugin permissions with GhostInstallConsentContent, result and one-time checklist), SetupMigrationSection, translations and themes',
   notCovered: 'Main-side snapshot, plan, plugin/skill installers, settings writes, key copy and SSH authorization (unit-tested in src/main/setup-migration and src/main/remote-ssh), the confirmation dialog on the other computer (native), device-link transport, login behavior and two real computers',
   cases: {
     'settings-entry': {
-      about: 'Opening Settings stays quiet; the explicit migration action opens an unselected source list',
-      data: { surface: 'settings', sources, plan, applyResponse, tools, state: { lastRun: null, suggestion: null } },
+      about: 'Opening Settings stays quiet; the explicit migration action opens with the single available source preselected',
+      data: { surface: 'settings', sources, plan, applyResponse, tools, state: { lastRun: null } },
     },
     'same-name': {
-      about: 'Same-name development devices are distinguishable without a default selection',
-      data: { surface: 'dialog', sources: sources.map((source) => ({ ...source, name: 'Development Mac' })), plan, applyResponse, tools },
+      about: 'Multiple available same-name devices are distinguishable without a default selection',
+      data: {
+        surface: 'dialog',
+        sources: [
+          { deviceId: 'mbp', name: 'Development Mac', platform: 'darwin', online: true, lastSeenAt: null },
+          { deviceId: 'studio', name: 'Development Mac', platform: 'darwin', online: true, lastSeenAt: null },
+          { deviceId: 'old', name: 'Development Mac', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+        ],
+        plan,
+        applyResponse,
+        tools,
+      },
     },
-    source: { about: 'Pick a computer; offline and remote-control-off computers explain why they cannot be read', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
+    source: { about: 'Pick a computer; single available computer is preselected while offline/remote-control-off ones explain why they cannot be read', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     default: { about: 'Review what moves: plugins, skills, settings, providers/MCP, access switches and the one-time checklist', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     permissions: { about: 'One confirmation for the permissions of all selected market plugins', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
     done: { about: 'Result with a failed item and what is left to do on this computer', data: { surface: 'dialog', sources, plan, applyResponse, tools } },
@@ -171,7 +202,7 @@ export default {
       data: {
         surface: 'walkthrough',
         walkthroughIds: checklistAfter.filter((item) => !item.done).map((item) => item.id),
-        state: { lastRun: { sourceName: 'MacBook Pro', finishedAt: 0, checklist: checklistAfter }, suggestion: null },
+        state: { lastRun: { sourceName: 'MacBook Pro', finishedAt: 0, checklist: checklistAfter } },
       },
       viewport: { width: 900, height: 400 },
     },
@@ -180,7 +211,7 @@ export default {
       about: 'Settings → General entry with the remaining checklist',
       data: {
         surface: 'settings',
-        state: { lastRun: { sourceName: 'MacBook Pro', finishedAt: 0, checklist: checklistAfter.map((item, index) => (index === 1 ? { ...item, done: true } : item)) }, suggestion: null },
+        state: { lastRun: { sourceName: 'MacBook Pro', finishedAt: 0, checklist: checklistAfter.map((item, index) => (index === 1 ? { ...item, done: true } : item)) } },
       },
       viewport: { width: 900, height: 760 },
     },
@@ -190,14 +221,15 @@ export default {
       assert.equal(await page.getByRole('dialog').count(), 0);
       await page.getByRole('button', { name: await ui.t('setupMigration.settings.start'), exact: true }).click();
       await page.getByRole('radio').first().waitFor();
-      assert.equal(await page.getByRole('radio').first().isChecked(), false);
-      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     if (ui.case === 'same-name') {
       await page.getByText('Development Mac (1)', { exact: true }).waitFor();
       await page.getByText('Development Mac (2)', { exact: true }).waitFor();
       assert.equal(await page.getByRole('radio').first().isChecked(), false);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
       return;
     }
     if (ui.case === 'settings') {
@@ -216,16 +248,14 @@ export default {
     }
     await page.getByText('MacBook Pro', { exact: true }).waitFor();
     if (ui.case === 'source') {
-      assert.equal(await page.getByRole('radio').first().isChecked(), false);
-      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('radio').first().isChecked(), true);
+      assert.equal(await page.getByRole('button', { name: await ui.t('setupMigration.source.next'), exact: true }).isDisabled(), false);
       return;
     }
     await next(page, ui);
     if (ui.case === 'default') {
-      // Already-identical items are summarized instead of listed.
       assert.equal(await page.getByText('GitHub', { exact: true }).count(), 0);
       await ui.capture('scrolled', {});
-      // Keys and SSH servers sit at the end of the list.
       await page.getByText(await ui.t('setupMigration.review.groups.ssh'), { exact: true }).scrollIntoViewIfNeeded();
       await ui.capture('keys-and-ssh', {});
       return;

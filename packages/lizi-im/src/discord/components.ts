@@ -7,6 +7,7 @@ import type {
   InteractiveCardSpec,
 } from '../types.js';
 import { decodeCustomId, encodeCustomId, encodeMessageId } from './codec.js';
+import { discordLaneOfChannel, encodeDiscordLaneUserId } from './lane.js';
 import { markdownToDiscord } from './markdown.js';
 
 const BUTTONS_PER_ROW = 5;
@@ -40,6 +41,8 @@ export interface ButtonInteractionLike {
   user: { id: string };
   channelId: string;
   message: { id: string };
+  guildId?: string | null;
+  channel?: { type?: number; parentId?: string | null } | null;
 }
 
 export interface BuildCardMessageOptions {
@@ -77,9 +80,16 @@ export function parseInteraction(i: ButtonInteractionLike): IMCardActionEvent | 
   const decoded = decodeCustomId(i.customId);
   if (!decoded) return null;
 
+  let senderId = i.user.id;
+  if (i.guildId) {
+    const lane = discordLaneOfChannel(i.guildId, i.channelId, i.channel);
+    if (!lane) return null;
+    senderId = encodeDiscordLaneUserId(lane);
+  }
+
   return {
     channelName: 'discord',
-    senderId: i.user.id,
+    senderId,
     chatId: i.channelId,
     messageId: encodeMessageId(i.channelId, i.message.id),
     buttonId: decoded.buttonId,

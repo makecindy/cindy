@@ -5,13 +5,9 @@ import WidgetKit
 struct UsageEntry: TimelineEntry {
   let date: Date
   let state: WidgetState
-  /// How many leading sources the edit sheet placed first (`QuotaWidgetView.pinnedCount`).
   var pinnedCount = 0
 }
 
-/// Reads the state the app last wrote for the widget's computer. Entries every 15 minutes keep
-/// reset countdowns and the "updated" age current without new data; the app reloads timelines
-/// when data arrives.
 struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimelineProvider {
   func placeholder(in context: Context) -> UsageEntry {
     UsageEntry(date: Date(), state: .sample)
@@ -44,6 +40,14 @@ private func openAppURL() -> URL? {
   return URL(string: "\(scheme)://")
 }
 
+#if os(iOS)
+private let usageWidgetFamilies: [WidgetFamily] = [
+  .systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline,
+]
+#else
+private let usageWidgetFamilies: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge]
+#endif
+
 struct QuotaWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(kind: "CindyQuotaWidget", intent: QuotaWidgetIntent.self, provider: UsageProvider()) { entry in
@@ -52,7 +56,7 @@ struct QuotaWidget: Widget {
     }
     .configurationDisplayName(WidgetText.text("quotaName"))
     .description(WidgetText.text("quotaDescription"))
-    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+    .supportedFamilies(usageWidgetFamilies)
     .contentMarginsDisabled()
   }
 }
@@ -65,26 +69,31 @@ struct DailyUsageWidget: Widget {
     }
     .configurationDisplayName(WidgetText.text("usageName"))
     .description(WidgetText.text("usageDescription"))
-    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+    .supportedFamilies(usageWidgetFamilies)
     .contentMarginsDisabled()
   }
 }
 
-/// Accessory families use the system's monochrome treatment, without the home-screen backdrop.
 struct UsageWidgetRoot: View {
   let entry: UsageEntry
   let quota: Bool
   @Environment(\.widgetFamily) private var family
 
   private var accessory: Bool {
+    #if os(iOS)
     [.accessoryCircular, .accessoryRectangular, .accessoryInline].contains(family)
+    #else
+    false
+    #endif
   }
 
   var body: some View {
     Group {
       if accessory {
+        #if os(iOS)
         UsageAccessoryView(state: entry.state, now: entry.date, quota: quota, family: family, pinnedCount: entry.pinnedCount)
           .privacySensitive()
+        #endif
       } else if quota {
         QuotaWidgetView(state: entry.state, now: entry.date, pinnedCount: entry.pinnedCount)
       } else {
@@ -97,7 +106,7 @@ struct UsageWidgetRoot: View {
   }
 }
 
-/// Lock-screen quota keeps compact tubes; daily usage pairs a seven-day trend with its total.
+#if os(iOS)
 struct UsageAccessoryView: View {
   let state: WidgetState
   let now: Date
@@ -146,13 +155,9 @@ struct UsageAccessoryView: View {
       return "\(value)\(unit == "%" ? "" : " ")\(unit)"
     }
     let icon: (WidgetSource) -> Image = { source in
-      // Inline templates include top optical padding: WidgetKit ignores Text baseline
-      // modifiers on image attachments, so align artwork inside the asset canvas.
-      source.logo.map { Image("inline-logo-\($0)").renderingMode(.template) }
+      source.displayLogo.map { Image("inline-logo-\($0)").renderingMode(.template) }
         ?? Image(systemName: "person.crop.circle")
     }
-    // Images embedded in a single Text survive the system's inline widget rendering.
-    // Fixed ideal width lets ViewThatFits prefer the single-account fallback over truncation.
     return Text("\(icon(first)) \(label(first)) · \(icon(second)) \(label(second))")
       .fixedSize(horizontal: true, vertical: false)
       .opacity(format.staleLabel(minimumHours: 1) != nil || sources.contains(where: {
@@ -171,8 +176,7 @@ struct UsageAccessoryView: View {
     return Label {
       Text(label)
     } icon: {
-      // Inline accepts a single Image, not the composed LogoMark view.
-      if let logo = source.logo {
+      if let logo = source.displayLogo {
         Image("logo-\(logo)").renderingMode(.template)
       } else {
         Image(systemName: "person.crop.circle")
@@ -226,7 +230,6 @@ struct UsageAccessoryView: View {
   }
 }
 
-/// The same real daily readings drive both the inline sparkline and larger accessories.
 struct DailyUsageTrend: View {
   let values: [Double]
   var body: some View {
@@ -271,7 +274,6 @@ struct DailyUsageInline: View {
   }
 }
 
-/// A seven-day trend above the compact total, or beside it in the wider accessory.
 struct DailyUsageAccessory: View {
   let usage: WidgetUsage
   let format: WidgetFormat
@@ -332,8 +334,6 @@ struct DailyUsageAccessory: View {
   }
 }
 
-/// Mirrors Android's compact selection: pinned accounts, then subscriptions (or balances if none).
-/// Two accounts in a circular slot, four in a rectangle. Names/times remain available to VoiceOver.
 struct QuotaAccessoryStrip: View {
   let sources: [WidgetSource]
   let pinnedCount: Int
@@ -385,9 +385,6 @@ struct QuotaAccessoryStrip: View {
 
 }
 
-/// The desktop tube's inset well and gently rounded surface, scaled for monochrome accessories.
-/// Clip the liquid to the well instead of rounding its bottom independently: tiny values should
-/// pool at the bottom, while a full reading still leaves glass between the liquid and outer edge.
 struct AccessoryQuotaTube: View {
   let source: WidgetSource
   let width: CGFloat
@@ -396,13 +393,8 @@ struct AccessoryQuotaTube: View {
   @Environment(\.displayScale) private var displayScale
 
   var body: some View {
-    // strokeBorder consumes space inside the outer bounds. Measure the clear gap from its
-    // inner edge, not the outer bounds; otherwise emphasized tubes almost touch the liquid.
-    // Whole physical pixels keep this tiny gap consistent instead of antialiasing it away.
     let scale = max(1, displayScale)
     let borderWidth: CGFloat = (source.emphasized ? 2 : 1) / scale
-    // Preserve at least two physical pixels of liquid at 2x as well as 3x.
-    // Reduce only the clear gap when the emphasized border leaves too little room.
     let gap = min(2 / scale, max(0, (width - 2 * borderWidth - 2 / scale) / 2))
     let inset = borderWidth + gap
     let wellWidth = max(0, width - 2 * inset)
@@ -411,23 +403,28 @@ struct AccessoryQuotaTube: View {
     let wellHeight = max(0, height - 2 * inset)
     let fraction = source.fill.isFinite ? min(1, max(0, source.fill)) : 0
     let liquidHeight = fraction > 0 ? min(wellHeight, max(1, fraction * wellHeight)) : 0
+    let cycleFraction = (source.cycleFill ?? 0).isFinite ? min(1, max(0, source.cycleFill ?? 0)) : 0
+    let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquidHeight + 1, cycleFraction * wellHeight)) : 0
     let percent = source.unit == "%" && source.value != nil && !source.reserve
     ZStack {
       RoundedRectangle(cornerRadius: radius, style: .circular)
         .fill(LinearGradient(colors: [.primary.opacity(0.10), .primary.opacity(0.025)],
                              startPoint: .top, endPoint: .bottom))
       if percent {
-        VStack(spacing: 0) {
-          Spacer(minLength: 0)
+        ZStack(alignment: .bottom) {
+          if cycleHeight > 0 {
+            UnevenRoundedRectangle(topLeadingRadius: 0.7, topTrailingRadius: 0.7, style: .circular)
+              .fill(.primary.opacity(0.22))
+              .frame(height: cycleHeight)
+          }
           let surface = min(0.7, liquidHeight / 2)
           UnevenRoundedRectangle(topLeadingRadius: surface, topTrailingRadius: surface, style: .circular)
             .fill(.primary.opacity(0.68))
             .frame(height: liquidHeight)
         }
-        .frame(width: wellWidth, height: wellHeight)
+        .frame(width: wellWidth, height: wellHeight, alignment: .bottom)
         .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
       } else {
-        // Balances have no denominator; keep a striped well without implying percentage.
         HatchPattern().stroke(.primary.opacity(0.35), lineWidth: 0.6)
           .frame(width: wellWidth, height: wellHeight)
           .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
@@ -440,17 +437,44 @@ struct AccessoryQuotaTube: View {
     .opacity(faded ? 0.45 : 1)
   }
 }
+#endif
 
-@main
+#if os(iOS)
 struct CindyUsageWidgetsBundle: WidgetBundle {
   var body: some Widget {
     QuotaWidget()
     DailyUsageWidget()
+    CindyAgentActivityWidget()
   }
 }
 
+@available(iOS 18.0, *)
+struct CindyUsageWidgetsGlanceBundle: WidgetBundle {
+  var body: some Widget {
+    QuotaWidget()
+    DailyUsageWidget()
+    CindyAgentActivityGlanceWidget()
+    CindyVoiceTaskControl()
+    CindyVoiceCallControl()
+    CindyNewTaskControl()
+    CindyQuickOpenControl()
+  }
+}
+
+@main
+enum CindyUsageWidgetsEntry {
+  @MainActor
+  static func main() {
+    if #available(iOS 18.0, *) {
+      CindyUsageWidgetsGlanceBundle.main()
+    } else {
+      CindyUsageWidgetsBundle.main()
+    }
+  }
+}
+#endif
+
 extension WidgetState {
-  /// Gallery and placeholder content: shape only, never real account data.
   static var sample: WidgetState {
     let now = Date().timeIntervalSince1970 * 1000
     let hour = 3_600_000.0

@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { AwayFromComputerSection } from '@/components/settings/AwayFromComputerSection';
+import { awayFromComputerSettings } from '@/components/settings/AwayFromComputerSection.settings-search';
 import { WindowBehaviorSection } from '@/components/settings/WindowBehaviorSection';
 import { windowBehaviorSettings } from '@/components/settings/WindowBehaviorSection.settings-search';
 import type { LoginItemState } from '../../shared/loginItem';
@@ -15,11 +17,27 @@ vi.mock('@/hooks/useKeepAwakeSetting', () => ({
   useKeepAwakeSetting: () => ({ keepAwake: false, setKeepAwake: vi.fn() }),
 }));
 
+const awayGuard = vi.hoisted(() => ({
+  available: true,
+  state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
+    available: boolean;
+    enabled: boolean;
+    delaySeconds: null;
+    permission: string;
+  },
+  busy: false,
+  preview: null,
+  setEnabled: () => {},
+  setDelay: () => {},
+  startPreview: () => {},
+}));
+vi.mock('@/hooks/useAwayGuardSetting', () => ({ useAwayGuardSetting: () => awayGuard }));
+
 vi.mock('@/hooks/useSwallowActivationClickSettings', () => ({
   useSwallowActivationClickSettings: () => ({ enabled: false, setEnabled: vi.fn() }),
 }));
 
-function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
+function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32', hostOwned = false) {
   const getLoginItem = vi.fn(async (): Promise<LoginItemState> => ({
     available: true,
     enabled: false,
@@ -38,6 +56,7 @@ function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
     configurable: true,
     value: {
       platform,
+      hostSettings: { hostOwned },
       windowBehavior: {
         getLoginItem,
         setLoginItem,
@@ -67,22 +86,19 @@ afterEach(() => {
 describe('WindowBehaviorSection login startup', () => {
   const label = 'settings.windowBehavior.loginItem.label';
 
-  // Unit regression (PR #8481): the shared row stamped every switch with the
-  // section ID. Existing toggle tests covered saving, not search-control binding.
-  // Render all four macOS rows and verify their actual switches own distinct IDs.
   it('binds each rendered behavior switch to its own searchable definition', async () => {
     installWindowBehaviorApi('darwin');
     window.electronAPI.windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
     render(<WindowBehaviorSection />);
     await screen.findByRole('switch', { name: windowBehaviorSettings.menubarLabel.titleKey });
-    for (const definition of [windowBehaviorSettings.devicesKeepAwake, windowBehaviorSettings.loginItemLabel,
+    for (const definition of [windowBehaviorSettings.loginItemLabel,
       windowBehaviorSettings.menubarLabel, windowBehaviorSettings.swallowActivationClickLabel]) {
       const control = document.getElementById(definition.targetId)?.querySelector('[role="switch"]');
       expect(control?.getAttribute('data-setting-id')).toBe(definition.id);
     }
   });
 
-  it.each(['win32', 'darwin'] as const)(
+  it.each(['win32', 'darwin', 'linux'] as const)(
     'starts off on %s and saves explicit on/off choices',
     async (platform) => {
       const api = installWindowBehaviorApi(platform);
@@ -100,12 +116,25 @@ describe('WindowBehaviorSection login startup', () => {
     },
   );
 
-  it('does not expose or query login startup on Linux', async () => {
-    const api = installWindowBehaviorApi('linux');
+  it('does not expose or query login startup on a managed Linux cloud instance', async () => {
+    const api = installWindowBehaviorApi('linux', true);
     render(<WindowBehaviorSection />);
     expect(screen.queryByRole('switch', { name: label })).toBeNull();
     expect(api.getLoginItem).not.toHaveBeenCalled();
     await act(async () => {});
+  });
+
+  it('explains a disabled switch when the Linux installation cannot start at login', async () => {
+    const api = installWindowBehaviorApi('linux');
+    api.getLoginItem.mockResolvedValue({
+      available: false,
+      unavailableReason: 'installation',
+      enabled: false,
+      requiresApproval: false,
+    });
+    render(<WindowBehaviorSection />);
+    expect(await screen.findByText('settings.windowBehavior.loginItem.installation')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: label }).hasAttribute('disabled')).toBe(true);
   });
 
   it('keeps the development-build control disabled without an installation hint', async () => {
@@ -139,9 +168,16 @@ describe('WindowBehaviorSection login startup', () => {
     render(<WindowBehaviorSection />);
     const toggle = screen.getByRole('switch', { name: label });
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    api.getLoginItem.mockResolvedValue({ available: true, enabled: true, requiresApproval: false });
+    let finish!: (state: LoginItemState) => void;
+    api.getLoginItem.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     fireEvent.focus(window);
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('settings.windowBehavior.loginItem.loading')).toBeNull();
+    fireEvent.click(toggle);
+    expect(api.setLoginItem).not.toHaveBeenCalled();
+    await act(async () => finish({ available: true, enabled: true, requiresApproval: false }));
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(toggle.hasAttribute('disabled')).toBe(false);
   });
 
   it('shows read failure instead of presenting an editable default', async () => {
@@ -212,12 +248,52 @@ describe('WindowBehaviorSection close behavior', () => {
 
     await waitFor(() => expect(api.setLinuxCloseBehavior).toHaveBeenCalledWith('quit'));
     expect(api.setWindowsCloseBehavior).not.toHaveBeenCalled();
+
+    const swallowControl = document
+      .getElementById(windowBehaviorSettings.swallowActivationClickLabel.targetId)
+      ?.querySelector('[role="switch"]');
+    expect(swallowControl?.getAttribute('data-setting-id')).toBe(
+      windowBehaviorSettings.swallowActivationClickLabel.id,
+    );
+    expect(screen.queryByText('settings.windowBehavior.macRestartNote')).toBeNull();
+  });
+
+  it('shows Linux tray quota card toggle only when StatusNotifierWatcher tray panel is available', async () => {
+    installWindowBehaviorApi('linux');
+    const { windowBehavior } = window.electronAPI;
+    windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
+    windowBehavior.setMenubarEnabled = vi.fn(async (enabled) => ({ available: true, enabled }));
+
+    render(<WindowBehaviorSection />);
+
+    const card = await screen.findByRole('switch', {
+      name: windowBehaviorSettings.linuxTrayCardLabel.titleKey,
+    });
+    expect(card.getAttribute('aria-checked')).toBe('true');
+    expect(
+      screen.queryByRole('switch', { name: windowBehaviorSettings.menubarLabel.titleKey }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('switch', { name: windowBehaviorSettings.trayCardLabel.titleKey }),
+    ).toBeNull();
+    fireEvent.click(card);
+    await waitFor(() => expect(card.getAttribute('aria-checked')).toBe('false'));
+    expect(windowBehavior.setMenubarEnabled).toHaveBeenCalledWith(false);
   });
 
   it('keeps tray and quit on Windows', async () => {
     const api = installWindowBehaviorApi('win32');
+    const { windowBehavior } = window.electronAPI;
+    windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
+    windowBehavior.setMenubarEnabled = vi.fn(async (enabled) => ({ available: true, enabled }));
 
     render(<WindowBehaviorSection />);
+
+    const card = await screen.findByRole('switch', { name: windowBehaviorSettings.trayCardLabel.titleKey });
+    expect(card.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(card);
+    await waitFor(() => expect(card.getAttribute('aria-checked')).toBe('false'));
+    expect(windowBehavior.setMenubarEnabled).toHaveBeenCalledWith(false);
 
     expect(await screen.findByText('settings.windowBehavior.closeBehavior.label')).toBeTruthy();
     expect(api.getWindowsCloseBehavior).toHaveBeenCalledTimes(1);
@@ -237,5 +313,21 @@ describe('WindowBehaviorSection close behavior', () => {
 
     expect(screen.queryByText('settings.windowBehavior.closeBehavior.label')).toBeNull();
     await waitFor(() => expect(screen.getByRole('switch', { name: 'settings.windowBehavior.loginItem.label' }).hasAttribute('disabled')).toBe(false));
+  });
+});
+
+describe('AwayFromComputerSection', () => {
+  it.each([false, true])('shows keep-awake as included when the privacy screen is %s', (enabled) => {
+    awayGuard.state = { ...awayGuard.state, enabled };
+    render(<AwayFromComputerSection />);
+    const keepAwake = document
+      .getElementById(awayFromComputerSettings.devicesKeepAwake.targetId)
+      ?.querySelector('[role="switch"]');
+    expect(keepAwake?.getAttribute('aria-checked')).toBe(String(enabled));
+    expect(keepAwake?.hasAttribute('disabled')).toBe(enabled);
+    expect(screen.queryByText('settings.devices.keepAwakeIncluded') !== null).toBe(enabled);
+    expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(
+      enabled,
+    );
   });
 });

@@ -1,5 +1,32 @@
 {
+  "widgetGuideAction": "Add widget",
+  "widgetGuideIntro": "Widgets are small cards on your Home Screen. See your remaining quota and today’s token usage without opening Cindy.",
+  "widgetGuideExample": "A Cindy widget beside app icons on a phone’s Home Screen.",
+  "widgetGuidePicker": "Edit → Add Widget",
+  "widgetGuideIOS": "Touch and hold an empty area on the Home Screen, then tap {{picker}}.\n\nSearch for Cindy, choose Subscription quota or Daily usage, then tap Add Widget.",
+  "widgetGuideAndroid": "Touch and hold an empty area on your home screen, then tap Widgets.\n\nFind Cindy and drag Subscription quota or Daily usage onto your home screen.",
+  "widgetGuideHome": "Home Screen",
+  "widgetGuideLock": "Lock Screen",
+  "widgetGuideLockIOS": "Also on the Lock Screen: touch and hold it, then tap Customize.",
+  "widgetGuideDismiss": "Got it",
+  "usageOther": "Other",
+  "usageTitle": "Usage overview",
+  "usageAllComputers": "All computers",
+  "usageAllWaitingNotice": "Waiting for data: {{names}}",
+  "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
+  "usageOnlyDevice": "{{name}} only",
+  "usagePlans": "Plan allowances",
+  "usageBudget": "Remaining period budget",
+  "usageWaiting": "Plan allowances and today’s usage appear once your computer connects",
+  "usageUpdateDesktop": "Update Cindy on your computer to see usage",
+  "usageWaitingTitle": "Your usage will appear here",
+  "usageWaitingCopy": "Once your phone connects to your computer, plan allowances and daily usage for each account sync automatically, usually within a few seconds.",
+  "usageUpdateDesktopTitle": "Update Cindy on your computer",
+  "usageUpdateDesktopCopy": "Cindy on your computer is too old to send usage to your phone. It will appear here after you update.",
   "management": {
+    "addCloud": "Add cloud computer",
+    "preparingCloud": "Cloud computer · preparing",
+    "manageCloud": "Manage cloud computer",
     "title": "Device Management",
     "openDevice": "View details for {{name}}",
     "details": "Device details",
@@ -8,7 +35,7 @@
     "notFound": "This device is no longer in your account.",
     "deleteDevice": "Delete device",
     "deleteTitle": "Delete {{name}}?",
-    "deleteMessage": "Remove this device from your account and disconnect remote access. Its sessions and files are kept. Sign in again on that device to rejoin.",
+    "deleteMessage": "Remove this device from your account and disconnect remote access. Its sessions and files are kept. Tap “Rejoin” on that device to bring it back.",
     "deleteFailed": "Could not delete the device.",
     "deleteOnline": "This server does not yet support removing online devices. Retry after the service is upgraded.",
     "deleteRejectedWhileOffline": "Couldn’t delete the device: the server still lists it as online, although it shows as offline here.",
@@ -29,6 +56,172 @@
       "memory": "Memory",
       "lastSeen": "Last online",
       "deviceId": "Device ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Cloud computer",
+      "unknown": "Computer"
+    },
+    "connection": {
+      "direct": "E2EE Direct",
+      "relay": "E2EE Relay",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Route unknown"
+    },
+    "signal": {
+      "excellent": "Excellent",
+      "good": "Good",
+      "fair": "Fair",
+      "slow": "Slow",
+      "unavailable": "Latency unavailable",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Peer {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "Quick actions",
+    "infoSection": "Device info",
+    "manageSection": "Manage",
+    "liveStatus": {
+      "sectionTitle": "Live status",
+      "refreshA11y": "Refresh live status",
+      "loading": "Reading live status…",
+      "updateRequired": "Update Cindy on this computer to view live status.",
+      "unavailable": "Unable to read live status right now.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Memory",
+      "diskLabel": "Disk",
+      "cpuValue": "{{percent}}% · {{cores}} cores",
+      "cpuCoresOnly": "{{cores}} cores",
+      "memoryValue": "{{available}} free / {{total}}",
+      "diskValue": "{{free}} free / {{total}}",
+      "activeNow": "Active now",
+      "idleMinutes": "Idle {{count}}m",
+      "idleHours": "Idle {{count}}h",
+      "onBattery": "Battery",
+      "onBatteryShort": "Battery",
+      "pluggedIn": "Plugged in",
+      "noRunningTasks": "Idle",
+      "runningTasksCount": "{{count}} running",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "RAM {{size}} free",
+      "compactDiskFree": "Disk {{size}} free",
+      "availableShort": "free",
+      "freeShort": "free",
+      "totalAndUsed": "{{total}} total · {{percent}}% used",
+      "totalOnly": "{{total}} total",
+      "coresMeta": "{{cores}} cores",
+      "loadMeta": "Load {{load}}",
+      "refreshShort": "Refresh"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Cindy update",
+      "checking": "Checking for updates…",
+      "availableTitle": "Version {{version}} available",
+      "currentVersion": "Current version {{version}}",
+      "action": "Update",
+      "actionA11y": "Update Cindy to {{version}}",
+      "downloading": "Downloading {{version}}…",
+      "relaunching": "Restarting to install {{version}}…",
+      "updatingShort": "Updating",
+      "updatingFooter": "Cindy will reconnect automatically after restarting. You can leave this screen.",
+      "upToDate": "Up to date",
+      "recheckA11y": "Check for Cindy updates again",
+      "checkFailed": "Could not check for updates.",
+      "listBadgeA11y": "Update {{name}} to Cindy {{version}}",
+      "confirm": {
+        "title": "Update Cindy on “{{name}}”?",
+        "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
+        "busyWarning": "Running tasks or background work on that device will be interrupted by the restart.",
+        "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
+        "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
+        "action": "Update now"
+      },
+      "feedback": {
+        "started": "Updating “{{name}}” to {{version}}",
+        "relaunching": "“{{name}}” is restarting to install {{version}}",
+        "versionChanged": "The available version on “{{name}}” changed. Review it and update again.",
+        "noUpdate": "No installable update is available on “{{name}}”.",
+        "busy": "“{{name}}” is already running an update. Try again shortly.",
+        "failed": "Could not update Cindy on “{{name}}”."
+      }
+    },
+    "systemSection": "System & version",
+    "wol": {
+      "wakeButton": "Wake",
+      "wakeA11y": "Wake {{name}} over LAN",
+      "wakingShort": "Waking…",
+      "waitingShort": "Waiting…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Edit device icon",
+      "edit": "Edit icon",
+      "sectionLabel": "Icon",
+      "default": "Reset to default",
+      "defaultPlatformHint": "Default (OS platform)",
+      "defaultCloudHint": "Default (Cindy Cloud)",
+      "ownImage": "Custom image",
+      "saveError": "Could not save the device icon. Try again.",
+      "imageError": "Could not read that image. Try a PNG, JPG, or WebP file.",
+      "cancel": "Cancel",
+      "save": "Save",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Phone",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Home",
+        "building": "Office",
+        "briefcase": "Work",
+        "globe": "Remote region",
+        "sparkles": "Primary",
+        "rocket": "Build & release",
+        "wrench": "Dev & debug",
+        "shield": "Secure",
+        "bot": "AI host",
+        "gamepad": "Test device",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Handheld"
+      },
+      "defaultDetectedHint": "Default · Detected {{label}}"
     }
   },
   "common": {
@@ -56,7 +249,7 @@
   "presentation": {
     "deviceList": {
       "headerAvailable": "{{count}} controllable computers",
-      "headerUnavailable": "{{count}} computers currently unavailable",
+      "headerUnavailable": "Computers currently unavailable: {{count}}",
       "waitingForDesktop": "Waiting for a computer to come online",
       "filterAvailable": "Controllable devices",
       "filterEmpty": "No controllable devices",
@@ -135,7 +328,7 @@
           "search": "Search includes titles, project paths, models, automation names, and message previews.",
           "active": "Open a session to continue controlling it, or touch and hold to select multiple sessions.",
           "waiting": "Permissions, plan reviews, and questions that need confirmation on your phone appear here.",
-          "automation": "Automation sessions are grouped by task; expand a group to open an individual run.",
+          "automation": "Automation sessions are grouped by automation; expand a group to open an individual run.",
           "archived": "Touch and hold an archived session to unarchive or delete it in bulk.",
           "all": "Active, archived, and automation sessions are shown together for quick lookup."
         }
@@ -243,9 +436,11 @@
   },
   "list": {
     "projectActions": {
-      "newTask": "New task",
-      "allTasks": "All tasks",
-      "search": "Search"
+      "newTask": "New session",
+      "allTasks": "All sessions",
+      "search": "Search",
+      "archiveAll": "Archive all tasks",
+      "unarchiveAll": "Restore all archived tasks"
     },
     "taskSuggestions": {
       "connected": "Computer connected",
@@ -294,15 +489,15 @@
     "allConversations": "All Sessions",
     "syncFailed": "Sync failed",
     "requestFailed": "Request failed",
-    "loading": "Loading available devices",
+    "loading": "Loading available devices…",
     "untitled": "Untitled session",
     "connection": {
       "connecting": "Connecting",
       "disconnected": "Disconnected"
     },
     "error": {
-      "sessionDeviceNotFound": "Can't find the device this session belongs to. Sync again and retry.",
-      "taskDeviceNotFound": "Can't find the device this task belongs to. Sync again and retry.",
+      "sessionDeviceNotFound": "Can’t find the device this session belongs to. Sync again and retry.",
+      "taskDeviceNotFound": "Can’t find the device this task belongs to. Sync again and retry.",
       "noDevice": "No device available. Turn on remote control on the desktop, then sync again."
     },
     "alert": {
@@ -311,7 +506,7 @@
       "actionFailed": "Action failed",
       "renameFailed": "Rename failed",
       "deleteTitle": "Delete session?",
-      "deleteMessage": "This deletes \"{{title}}\" and can't be undone."
+      "deleteMessage": "This deletes “{{title}}” and can’t be undone."
     },
     "a11y": {
       "selectScope": "Select session scope",
@@ -328,6 +523,7 @@
       "renameDevice": "Rename {{label}}",
       "project": "Project {{title}}",
       "dialogue": "Chat",
+      "automation": "Automations",
       "openAutomationLatest": "Open the latest session of automation {{title}}",
       "automationTask": "Automation {{title}}",
       "openConversation": "Open session {{title}}",
@@ -341,7 +537,12 @@
       "close": "Close",
       "cancelRename": "Cancel rename",
       "createdBy": "Created by {{name}}",
-      "ownedBy": "Belongs to {{name}}"
+      "ownedBy": "Belongs to {{name}}",
+      "orcaRemoteLead": "Collaboration from {{device}}",
+      "createdByTask": "Opened by another task",
+      "createdByTaskNamed": "Opened by task “{{title}}”",
+      "unknownDevice": "another computer",
+      "im": "IM group"
     },
     "accounts": {
       "title": "Switch account",
@@ -353,19 +554,23 @@
     },
     "menu": {
       "groupDialogue": "Chat",
+      "groupAutomation": "Automation",
       "dialogueFolder": "Chat",
+      "automationFolder": "Automations",
       "search": "Search",
       "settings": "Settings",
       "remoteSettings": "Remote connection settings",
       "displaySettings": "Display settings",
       "groupHeading": "Group",
-      "sortHeading": "Task sort",
+      "sortHeading": "Session sorting",
       "projectOrderHeading": "Project sorting",
       "projectOrderManualTip": "Touch and hold a project row, then drag to reorder. Tasks inside still follow the sort above.",
+      "pinnedOrderManualTip": "Touch and hold a pinned task, then drag to reorder.",
       "statusHeading": "Task status",
-      "showDeviceTasks": "Show tasks",
+      "showDeviceTasks": "Show sessions",
       "openDevice": "Open",
       "renameDevice": "Rename",
+      "groupDevice": "Device",
       "groupProject": "Project",
       "sortBy": {
         "priority": "Priority",
@@ -394,7 +599,8 @@
         "all": "All",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin engine"
       },
       "filterLastActivityHeading": "Last activity",
       "filterLastActivity": {
@@ -407,11 +613,19 @@
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "displayHeading": "Display",
       "view": {
+        "card": "Cards",
         "text": "Text",
-        "list": "List"
+        "list": "List",
+        "avatars": "Avatars"
       },
-      "taskInfoHeading": "Task info",
+      "taskInfoHeading": "Session info",
       "taskInfo": {
+        "project": "Project icon",
+        "projectName": "Project name",
+        "harness": "Harness icon",
+        "automation": "Automation icon",
+        "teammate": "Buddy avatar",
+        "remote": "Remote device icon",
         "time": "Time",
         "pr": "PR status",
         "tokens": "Tokens",
@@ -420,10 +634,102 @@
       "summaryNone": "None",
       "summarySeparator": ", ",
       "filterEmptyCopy": "Adjust or reset Filters in Display settings.",
-      "filterTeammatesHeading": "Teammates",
+      "filterTeammatesHeading": "Buddies",
       "filterAnySource": "All",
+      "filterHideAutomations": "Hide automation tasks",
       "filterHideAllTeammates": "Hide all",
-      "filterSelectedTeammates": "{{count}} selected"
+      "filterSelectedTeammates": "{{count}} selected",
+      "inbox": {
+        "inbox": "Pending",
+        "working": "Working",
+        "snoozed": "Snoozed",
+        "archived": "Processed",
+        "snooze": "Snooze task",
+        "complete": "Done",
+        "wake": "Bring back now",
+        "restore": "Restore task",
+        "process": "Mark processed (archive)",
+        "empty": "Inbox is clear",
+        "cleared": {
+          "coffee": {
+            "title": "All done",
+            "body": "Pending is clear. Grab a coffee and take a breather."
+          },
+          "sun": {
+            "title": "Nice work today",
+            "body": "Everything that needed you is handled. Step outside and catch some sun."
+          },
+          "moon": {
+            "title": "Enjoy a quiet moment",
+            "body": "Nothing is waiting on you. New results will show up here."
+          },
+          "sprout": {
+            "title": "Fresh and clear",
+            "body": "Take a deep breath, stretch, and leave yourself a little space."
+          },
+          "armchair": {
+            "title": "Inbox zero",
+            "body": "Get comfortable and unwind. You earned it."
+          },
+          "music": {
+            "title": "Play yourself a song",
+            "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
+          }
+        },
+        "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
+        "hours": "In {{count}} hours",
+        "hours_one": "In {{count}} hour",
+        "hours_other": "In {{count}} hours",
+        "thisEvening": "This evening",
+        "tomorrow": "Tomorrow",
+        "nextWeek": "Next week",
+        "indefinite": "Indefinitely",
+        "custom": "Custom…",
+        "invalidTime": "Choose a future date and time within one year.",
+        "pendingSync": "Pending sync",
+        "pendingArchiveSync": "Will archive when computer is online",
+        "offlineCompleteRejectedDirty": "“{{title}}” returned to Pending: uncommitted changes in its worktree need confirmation before archiving.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” returned to Pending: new activity arrived on its computer while offline.",
+        "offlineCompleteRejectedRunning": "“{{title}}” returned to Pending: the task is currently running.",
+        "offlineCompleteRejectedAttached": "“{{title}}” returned to Pending: the task is currently attached or shared and could not be archived automatically.",
+        "offlineCompleteRejectedPreflight": "“{{title}}” returned to Pending: could not verify its worktree before archiving."
+      },
+      "taskListMode": {
+        "enterInbox": "Switch to inbox",
+        "leaveInbox": "Switch to task list"
+      },
+      "sortByHeading": "Sort by",
+      "groupHint": {
+        "device": "Outermost",
+        "dialogue": "Sessions without a project",
+        "automation": "Automation runs",
+        "im": "Tasks from IM channels"
+      },
+      "sortByHint": {
+        "priority": "Waiting on you first",
+        "recency": "Latest activity first",
+        "created": "Newest first"
+      },
+      "projectOrderHint": {
+        "custom": "Hold and drag project rows"
+      },
+      "filterSelectedHarnesses": "{{count}} selected",
+      "filterVendorPluginHeading": "From plugins",
+      "hideHeading": "Hide",
+      "hideOptions": {
+        "automations": "Automation tasks",
+        "taskCreated": "Tasks from other tasks",
+        "teammates": "Buddy tasks",
+        "im": "IM tasks"
+      },
+      "taskInfoSection": {
+        "identity": "Session markers",
+        "meta": "Right-side details · shown in the order you select"
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Manage devices",
+      "automationGenerated": "Created by automation"
     },
     "search": {
       "placeholder": "Search titles or content…",
@@ -442,7 +748,7 @@
         "sort": {
           "relevance": "Relevance",
           "activityDesc": "Recently active",
-          "activityAsc": "Oldest active"
+          "activityAsc": "Least recently active"
         },
         "status": {
           "active": "Active",
@@ -453,7 +759,8 @@
           "all": "All",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "Plugin engine"
         },
         "lastActivity": {
           "1d": "1d",
@@ -462,7 +769,8 @@
           "30d": "30d",
           "all": "All"
         }
-      }
+      },
+      "partial": "Results may be incomplete. Narrow the keywords or search a specific project."
     },
     "renameDevice": {
       "title": "Rename Device",
@@ -471,6 +779,8 @@
       "saveA11y": "Save device name"
     },
     "renameSession": {
+      "aiAction": "Rename with AI",
+      "aiGenerate": "Generate with AI",
       "title": "Rename Session",
       "placeholder": "Session title",
       "savingA11y": "Saving session title",
@@ -478,7 +788,7 @@
     },
     "revoked": {
       "title": "Access revoked",
-      "body": "\"{{deviceName}}\" revoked this device's remote access. Re-authorize this device in {{appName}} settings on that computer, then tap \"Retry Access.\"",
+      "body": "“{{deviceName}}” revoked this device’s remote access. Re-authorize this device in {{appName}} settings on that computer, then tap “Retry Access.”",
       "retry": "Retry Access"
     },
     "viewAllConversations": "View all {{count}} sessions",
@@ -494,6 +804,32 @@
       "nextRunDays": "Runs in {{count}}d",
       "imminent": "Running soon",
       "stopped": "Stopped"
+    },
+    "projectArchive": {
+      "manageSection": "Project management",
+      "projectTitle": "Archive all tasks in “{{name}}”?",
+      "archiveTitle": "Archive all tasks?",
+      "unarchiveTitle": "Restore all archived sessions",
+      "archiveConfirm": "Archive all",
+      "unarchiveConfirm": "Restore all",
+      "archiveDescription": "Archive {{count}} tasks in “{{name}}”. They’ll be removed from the list.",
+      "archiveDescriptionWithSkip": "Archive {{count}} tasks in “{{name}}” ({{skip}} will stay).",
+      "unarchiveDescription": "Restore {{count}} archived sessions in this Project? They'll leave the Archived list and return to Active.",
+      "skipRunning": "{{count}} running",
+      "skipPinned": "{{count}} pinned",
+      "skipAttached": "{{count}} linked to IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) have uncommitted changes that will be saved as snapshots when archived.",
+      "allPinnedOrRunning": "All sessions in this Project are pinned or running, nothing to archive",
+      "allPinned": "All sessions in this Project are pinned, none will be archived",
+      "allRunning": "All sessions in this project are running. Stop them before archiving.",
+      "archiveEmpty": "No sessions to archive in this Project",
+      "unarchiveEmpty": "No archived sessions to restore in this Project",
+      "archivePartialFailure": "Archived {{ok}}, {{fail}} failed. Try again.",
+      "unarchivePartialFailure": "Restored {{ok}}, {{fail}} failed. Try again.",
+      "previewFailed": "Failed to inspect project tasks. Try again.",
+      "unsupported": "This computer needs a newer version of Cindy to archive whole projects.",
+      "skippedNotice": "Skipped {{skip}} sessions"
     }
   },
   "detail": {
@@ -541,11 +877,11 @@
       "clearA11y": "Clear session selection"
     },
     "bulk": {
-      "pinning": "Pinning",
-      "unpinning": "Unpinning",
-      "archiving": "Archiving",
-      "restoring": "Unarchiving",
-      "deleting": "Deleting",
+      "pinning": "Pinning…",
+      "unpinning": "Unpinning…",
+      "archiving": "Archiving…",
+      "restoring": "Unarchiving…",
+      "deleting": "Deleting…",
       "pinA11y": "Pin selected sessions",
       "unpinA11y": "Unpin selected sessions",
       "archiveA11y": "Archive selected sessions",
@@ -563,8 +899,8 @@
     "automationScope": {
       "eyebrow": "Automation",
       "title": "Automation",
-      "emptyCopy": "After the task runs, each run's session shows up here.",
-      "emptyTitle": "This task has no run history yet"
+      "emptyCopy": "After the automation runs, each run’s session shows up here.",
+      "emptyTitle": "This automation has no run history yet"
     },
     "projectScope": {
       "eyebrow": "Project",
@@ -602,7 +938,7 @@
       "showAllA11y": "Show all {{count}}",
       "showLess": "Show less"
     },
-    "noCreateHosts": "No compatible computer is available. Open Cindy on a computer and sign in with the same account to create a teammate.",
+    "noCreateHosts": "No compatible computer is available. Open Cindy on a computer and sign in with the same account to create a buddy.",
     "messageSent": "Message sent to background task",
     "sentTo": "Sent a message to {{name}}",
     "receivedFrom": "Message from {{name}}",
@@ -621,14 +957,12 @@
       "minutes": "{{n}} min",
       "hoursMinutes": "{{h}} h {{m}} min"
     },
-    "retrying": "Hasn't started yet — retrying…",
-    "stopTask": "Stop task",
     "actionFailed": "Unable to load or complete this action",
     "messages": "Messages",
     "readOnly": "Read only",
     "directEmpty": "There are no messages to view yet.",
-    "directLimitReached": "This teammate conversation reached its limit; both teammates returned to their main tasks",
-    "directUnavailable": "This teammate conversation is no longer available.",
+    "directLimitReached": "This buddy conversation reached its limit; both buddies returned to their main tasks",
+    "directUnavailable": "This buddy conversation is no longer available.",
     "unread": "New reply",
     "status": {
       "queued": "Getting started",
@@ -640,8 +974,8 @@
       "timed-out": "Timed out",
       "unknown": "Unknown status"
     },
-    "title": "Teammates",
-    "search": "Search Teammates",
+    "title": "Buddies",
+    "search": "Search Buddies",
     "startChat": "Start the conversation",
     "automation": {
       "unsavedTitle": "Discard Changes?",
@@ -649,7 +983,7 @@
       "discard": "Discard Changes"
     },
     "openProfile": "View {{name}}'s profile",
-    "switchCompanion": "Switch teammate",
+    "switchCompanion": "Switch buddy",
     "activity": {
       "thinking": "Thinking",
       "typing": "Typing",
@@ -685,14 +1019,14 @@
       "avatar": "{{name}} is choosing a new portrait",
       "welcome": "Getting a first hello ready",
       "failed": "Preparation paused. Everything completed so far is saved. You can try again.",
-      "retryFailed": "Couldn’t retry just now. Please try again shortly.",
+      "retryFailed": "Couldn’t retry just now. Try again shortly.",
       "leave": "Step away",
       "avatarSkipped": "Using the default portrait for now. You can change it anytime."
     },
     "viewResult": "View Result",
     "noWrittenResult": "No written result.",
     "errorDetails": "Error details",
-    "createTeammate": "New teammate",
+    "createTeammate": "New buddy",
     "createMenu": "New",
     "awaiting": "Needs your OK",
     "taskResult": "Task result",
@@ -723,7 +1057,7 @@
     "memorySearch": "Search memories",
     "memoryEmpty": "No memories yet",
     "memoryNoResults": "No matching memories",
-    "memoryDisabled": "Memory is off. Your teammate won’t read or save memories; saved ones can still be viewed and deleted.",
+    "memoryDisabled": "Memory is off. Your buddy won’t read or save memories; saved ones can still be viewed and deleted.",
     "memoryLoadFailed": "Memories couldn’t be loaded",
     "memoryToday": "Today",
     "memoryUpdated": "Updated {{time}}",
@@ -738,14 +1072,16 @@
     "memorySaveFailed": "Not saved. Your edits are retained.",
     "memoryMissing": "This memory no longer exists.",
     "memoryDeleteFailed": "The memory couldn’t be deleted",
-    "create": "New Teammate",
+    "create": "New Buddy",
     "createFailed": "Creation is not confirmed yet. Retry to check.",
-    "title": "Teammate",
+    "createHostUnsupported": "This computer can't create a buddy right now. Update Cindy there, or create one on that computer.",
+    "createNeedsDetails": "Add a name and pick a portrait to create a buddy.",
+    "title": "Buddy",
     "profile": "Profile & Personality",
     "memory": "Memory",
     "skills": "Skills & Connections",
     "artifacts": "Artifacts",
-    "direct": "Teammate Messages",
+    "direct": "Buddy Messages",
     "settings": "Models & Permissions",
     "search": "Search Messages",
     "models": "Model Chain",
@@ -754,27 +1090,26 @@
     "connections": "Referenced Skills & Connections",
     "save": "Save Changes",
     "offline": "Reconnect to {{deviceName}} to continue. Your edits are retained.",
-    "hostUpgrade": "Update Cindy on {{deviceName}} and retry, or edit this teammate’s settings there.",
+    "hostUpgrade": "Update Cindy on {{deviceName}} and retry, or edit this buddy’s settings there.",
     "readFailed": "Couldn’t confirm the latest state. Refresh before retrying; the action may already have completed. Your edits are retained.",
-    "deleteFailed": "The teammate was not deleted.",
-    "artifactsEmpty": "No artifacts yet. Ask your teammate to create something.",
+    "deleteFailed": "Couldn’t delete the buddy",
+    "deleteUnconfirmed": "Deletion wasn’t confirmed",
+    "deleteSucceeded": "Buddy deleted",
+    "deleteReceiptMissing": "The computer hasn’t confirmed the deletion. The buddy may already be deleted.",
+    "deleteCheckList": "Return to the list and refresh it. Check whether the buddy is still listed before trying again.",
+    "artifactsEmpty": "No artifacts yet. Ask your buddy to create something.",
     "openSourceTask": "Open Source Session",
     "modelFollowsDefault": "Follow the default model chain",
-    "taskModel": "Task Model",
-    "taskInheritsPrimary": "Inherit Primary Model",
-    "modelOverride": "Using this teammate’s own model chain",
-    "modelsUnavailable": "No usable models. Check this teammate’s model settings on your computer, then refresh.",
+    "modelOverride": "Using this buddy’s own model chain",
+    "modelsUnavailable": "No usable models. Check this buddy’s model settings on your computer, then refresh.",
     "artifactsRecovery": "Open files from the message cards, or browse them on {{deviceName}}.",
-    "directRecovery": "Couldn’t load teammate messages. Update Cindy on {{deviceName}} and retry.",
-    "directEmpty": "No teammate messages yet.",
-    "skillsEmpty": "No personal skills yet. Ask your teammate to remember a way of working.",
+    "directRecovery": "Couldn’t load buddy messages. Update Cindy on {{deviceName}} and retry.",
+    "directEmpty": "No buddy messages yet.",
+    "skillsEmpty": "No personal skills yet. Ask your buddy to remember a way of working.",
     "connectionsEmpty": "No skills or connections selected.",
     "largeProfileRecovery": "This profile is too long to edit here. Edit the full profile on {{deviceName}}.",
     "addModel": "Add fallback model",
-    "removeModel": "Remove model",
-    "moveModelUp": "Move model up",
-    "backupModels": "Backup models ({{count}})",
-    "settingsTitle": "Teammate settings",
+    "settingsTitle": "Buddy settings",
     "name": "Name",
     "portraitNumber": "Portrait {{number}}",
     "uploadAvatar": "Upload Avatar",
@@ -783,7 +1118,7 @@
     "home": "Main Computer",
     "chat": "Chat",
     "showReplyTarget": "Show which message a reply answers",
-    "showReplyTargetHint": "Above a teammate’s reply, show which of your messages it answers. Applies to all teammates. Older replies don’t show this.",
+    "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Applies to all buddies. Older replies don’t show this.",
     "channels": "Messaging platforms",
     "channelsEmpty": "No messaging platforms connected",
     "channelTasksEmpty": "No tasks yet",
@@ -794,12 +1129,14 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Voice Call",
+    "wallpaper": "Wallpaper"
   },
   "companionImport": {
-    "title": "Import a teammate",
+    "title": "Import a buddy",
     "entry": "Import an Agent",
-    "description": "Choose what to bring from Hermes or OpenClaw.",
+    "description": "Choose what to bring from Hermes, OpenClaw, or Grok Bot.",
     "empty": "No installed Agent was found on this computer.",
     "personality": "Personality and habits",
     "memory": "Memories",
@@ -812,7 +1149,7 @@
     "takeoverNote": "Source tasks pause only after their data connections are verified. Unselected dependencies keep the source task running.",
     "submit": "Import",
     "back": "Back",
-    "open": "Open teammate",
+    "open": "Open buddy",
     "running": "Importing and checking connections…",
     "complete": "Import saved",
     "attention": "Some items need attention. See the details below.",
@@ -844,30 +1181,34 @@
     "databaseDriver": "The database driver could not load. Update or repair Cindy, then retry.",
     "databaseUnavailable": "The source database could not be read. Original data is unchanged; retry after repair.",
     "fileTooLarge": "A file or this import exceeds the read limit. Content was not truncated.",
-    "memoryMetadata": "The memory summary or title exceeds storage requirements.",
+    "memoryMetadata": "The memory summary or title doesn’t meet storage requirements.",
     "memoryWrite": "Memory writing or integrity verification failed. You can retry.",
     "memoryChanged": "The saved memory was changed and has not been overwritten.",
     "attachmentUnsupported": "This attachment format is not supported yet. The original remains at the source.",
     "diskFull": "Disk space is insufficient. Free space, then retry.",
     "permissionDenied": "Permission to read or save this item is missing. Fix permissions, then retry.",
-    "setupDeferred": "Continue sign-in and verification in the teammate chat.",
+    "setupDeferred": "Continue sign-in and verification in the buddy chat.",
     "automationInvalid": "The automation definition could not be converted; it was not created.",
     "itemFailed": "This item is unfinished. Retry or view import details.",
-    "chatPartial": "Your teammate is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
-    "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the teammate’s Messaging platforms page.",
+    "chatPartial": "Your buddy is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
+    "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the buddy’s Messaging platforms page.",
     "imBotGatewayRunning": "The original gateway is still using this bot. Stop it, then connect the bot on Messaging platforms.",
-    "imBotInUse": "This bot is already connected on this computer, in Settings → IM bots or on another teammate.",
-    "imBotConnectFailed": "Couldn’t connect this bot. Try again on the teammate’s Messaging platforms page.",
-    "imBotSourceStopUnconfirmed": "The original bot hasn’t stopped yet, so it wasn’t handed to the teammate. You can connect it later on the teammate’s Messaging platforms page.",
+    "imBotInUse": "This bot is already connected on this computer, in Settings → IM bots or on another buddy.",
+    "imBotConnectFailed": "Couldn’t connect this bot. Try again on the buddy’s Messaging platforms page.",
+    "imBotSourceStopUnconfirmed": "The original bot hasn’t stopped yet, so it wasn’t handed to the buddy. You can connect it later on the buddy’s Messaging platforms page.",
     "imBotSourceChanged": "The original bot changed after the preview, so it wasn’t stopped. Reload the preview and import again.",
     "bots": "Messaging bots",
-    "botsNote": "After import, these bots stop in {{source}} and the teammate takes them over.",
+    "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
     "sourceDisabled": "Already off",
-    "botOwner": "Owner ID {{id}}"
+    "botOwner": "Owner ID {{id}}",
+    "grokBotExportInvalid": "Could not read a valid Grok Bot export. Copy the Bot’s full JSON reply or choose an export file (.json / .zip).",
+    "grokBotExportSecrets": "This export appears to contain secrets or tokens and was blocked. Remove sensitive values and export again.",
+    "grokBotReviewNote": "Unchecked memories and automations won’t be written blindly—your new buddy will help you review and adapt their context in chat.",
+    "grokBotPausedNote": "Directly imported automations start paused. Turn off the originals in Grok Bot before enabling them here.",
+    "loading": "Checking installed Agents…"
   },
   "glance": {
     "open": "{{name}} at a glance",
-    "dueUnseen": "A todo is due",
     "computers": "Computers",
     "runningHere": "Running here",
     "online": "Online",
@@ -875,37 +1216,16 @@
     "current": "Current",
     "offlineCount_one": "{{count}} offline",
     "offlineCount_other": "{{count}} offline",
-    "todos": "Todos",
     "showMore": "Show more",
     "showLess": "Show less",
     "doneCount_one": "{{count}} done",
     "doneCount_other": "{{count}} done",
-    "delete": "Delete",
-    "deleted": "Deleted. It won't be added again.",
-    "undo": "Undo",
-    "undoFailed": "Couldn't undo. Try again.",
-    "deleteFailed": "Couldn't delete. Try again.",
-    "check": "Check for me",
     "checkMeta": "Look for new todos in connected mail and chats",
-    "checkPrompt": "Check my connected sources, like mail and messages, for anything new I need to handle, and add it to my todos.",
-    "dailyCheck": "Check every day",
-    "dailyCheckMeta": "Weekdays at 9:00, quiet when nothing is new",
     "recentTasks": "Recent tasks",
     "unread": "Unread result",
-    "stopDailyCheck": "Stop daily checking",
     "openFailed": "Couldn’t open this link",
-    "dailyCheckFailed": "Couldn't save. Try again.",
-    "loadFailed": "Couldn't load todos",
     "outputs": "Outputs",
-    "outputMeta": "{{time}} · {{task}}",
-    "source": {
-      "conversation": "You asked",
-      "mail": "From email",
-      "feishu": "From Feishu",
-      "github": "From GitHub",
-      "community": "From the community",
-      "task": "From a task"
-    }
+    "outputMeta": "{{time}} · {{task}}"
   },
   "cloudCompanion": {
     "homeOffline": "Main computer “{{device}}” is offline",
@@ -915,19 +1235,29 @@
     "empty": "No conversation in the cloud yet.",
     "loadFailed": "Can’t load the cloud conversation right now.",
     "loadOlder": "Load earlier messages",
-    "noTargets": "No other computer is available. Open Cindy on another computer, sign in to the same account, and turn on “Allow same-account devices to control this computer”, then try again.",
+    "noTargets": "No other computer is available. Open Cindy on another computer, sign in to the same account, and turn on “Allow same-account devices to control this machine”, then try again.",
     "devicesFailed": "Can’t load your computers right now. Try again later.",
     "preparing": "Getting ready on “{{device}}”…",
-    "preparingHint": "That computer takes over the teammate from its cloud profile and opens it when ready.",
+    "preparingHint": "That computer takes over the buddy from its cloud profile and opens it when ready.",
     "timeout": "“{{device}}” isn’t ready yet. Make sure Cindy is open and online on that computer, then try again.",
     "conflict": "{{name}} has already moved to “{{device}}”.",
     "switchFailed": "Can’t change the main computer right now. Try again later.",
+    "skillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Choose another computer.",
+    "skillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Choose another computer.",
     "unknownDevice": "another computer",
     "runsOn": "Runs on “{{device}}”",
     "homeTitle": "Main Computer",
     "moveTo": "Move to “{{device}}”",
     "moveTitle": "Run {{name}} on “{{device}}”?",
     "moveDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
+    "projectMoveRefused": "“{{device}}” can’t receive {{name}} yet. Choose another computer.",
+    "projectUnavailable": "Limited project support",
+    "projectUnavailableNote": "Chat history still syncs. Project rules and automations don’t apply on “{{device}}”.",
+    "olderTarget": "Older version of Cindy",
+    "olderTargetNote": "Chat history still syncs. Project rules and automations apply after you update Cindy on “{{device}}”.",
+    "targetOutdated": "“{{device}}” can’t receive {{name}} yet. Update Cindy on that computer or choose another computer.",
+    "desktopSkillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
+    "desktopSkillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
     "moveAction": "Move to “{{device}}”",
     "moving": "Moving {{name}} to “{{device}}”…",
     "busyTitle": "{{name}} is still replying",
@@ -996,5 +1326,8 @@
       "disk-full": "Couldn’t import: not enough disk space",
       "native-unloadable": "Couldn’t import: the original history can’t be loaded"
     }
+  },
+  "liveActivity": {
+    "waitingForUpdate": "Waiting for update"
   }
 }

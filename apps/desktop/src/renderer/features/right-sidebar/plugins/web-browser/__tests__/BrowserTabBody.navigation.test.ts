@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createElement, type ReactElement } from 'react';
 import type { WebviewTag } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import {
   registerNativePopupTab,
 } from '../../../lib/nativePopupTabs';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
+import * as sidebarTabs from '../../../store';
 import { BrowserTabBody } from '../BrowserTabBody';
 import { useLocalHtmlAutoReload } from '../useLocalHtmlAutoReload';
 
@@ -97,17 +98,12 @@ vi.mock('../useLocalHtmlAutoReload', () => ({
 vi.mock('../../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
     release: vi.fn(),
-    // Navigation tests do not create a real WebView. The wrapper is only used
-    // to verify that layout cleanup respects the current Pool generation.
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
   },
 }));
 
-// 稳定的 wrapper 元素:BrowserTabBody 的首次导航按 wrapper 代际判定(淘汰后
-// 重建需要重新导航),测试里跨 rerender 复用同一个元素,行为与"每 tab 一次"
-// 的旧语义一致。
 const sharedWrapper = document.createElement('div');
 
 function makeBrowserState(
@@ -146,8 +142,6 @@ function renderBrowserTab(
   }> = {},
   deviceLinkDeviceId?: string | null,
 ): ReactElement {
-  // Omitted fifth arg models the confirmed-local default; an explicit undefined
-  // models the unresolved bootstrap/cache state under test.
   const resolvedDeviceLinkDeviceId = arguments.length >= 5 ? deviceLinkDeviceId : null;
   const ctx: TabKindHostContext = {
     tabId: 'tab-browser',
@@ -214,9 +208,39 @@ describe('BrowserTabBody navigation', () => {
       'tab-browser',
       expect.any(Object),
       true,
+      0,
     );
     expect(sharedWrapper.isConnected).toBe(false);
     expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('ignores browser shortcuts when a different guest has keyboard focus', () => {
+    browserState = makeBrowserState({ canGoBack: true, canGoForward: true });
+    const close = vi.spyOn(sidebarTabs, 'closeTab').mockResolvedValue(undefined);
+    const other = document.createElement('webview') as HTMLElement;
+    try {
+      render(renderBrowserTab('https://example.com/'));
+      const command = vi.mocked(window.electronAPI.onRsbBrowserCommand).mock.lastCall![0];
+      other.tabIndex = 0;
+      document.body.appendChild(other);
+      other.focus();
+      act(() => vi.mocked(window.electronAPI.onRsbBrowserFocusUrlBar).mock.lastCall![0]());
+      expect(document.activeElement).toBe(other);
+      act(() => command({ command: 'close-tab' }));
+      act(() => command({ command: 'reload' }));
+      act(() => command({ command: 'go-back' }));
+      act(() => command({ command: 'go-forward' }));
+      expect(close).not.toHaveBeenCalled();
+      expect(browserState.reload).not.toHaveBeenCalled();
+      expect(browserState.goBack).not.toHaveBeenCalled();
+      expect(browserState.goForward).not.toHaveBeenCalled();
+      other.blur();
+      act(() => command({ command: 'close-tab' }));
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+    } finally {
+      other.remove();
+      close.mockRestore();
+    }
   });
 
   it('hides a native popup view while the renderer more-menu portal is open', () => {
@@ -231,6 +255,7 @@ describe('BrowserTabBody navigation', () => {
       'tab-browser',
       expect.any(Object),
       false,
+      0,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'mock.dropdown.close' }));
@@ -240,6 +265,7 @@ describe('BrowserTabBody navigation', () => {
       'tab-browser',
       expect.any(Object),
       true,
+      0,
     );
   });
 
@@ -459,7 +485,6 @@ describe('BrowserTabBody navigation', () => {
       { favicon: 'https://www.taptap.cn/favicon.ico' },
     ));
 
-    // 不可持久化 favicon:保留已持久化图标,不写、不清。
     expect(patchState).not.toHaveBeenCalledWith({ favicon: 'blob:https://oauth.example/favicon' });
     expect(patchState).not.toHaveBeenCalledWith({ favicon: null });
   });
@@ -832,5 +857,101 @@ describe('BrowserTabBody navigation', () => {
     render(renderBrowserTab('file:///remote/repo/index.html', vi.fn(), true, {}, deviceLinkDeviceId));
 
     expect(vi.mocked(useLocalHtmlAutoReload).mock.lastCall?.[0].enabled).toBe(false);
+  });
+});
+
+describe('BrowserTabBody hidden audio', () => {
+  type FakeWebview = WebviewTag & { muted: boolean; attached: boolean };
+  let emitWindowHidden: (hidden: boolean) => void;
+
+  function makeFakeWebview(initial: Partial<{ muted: boolean; attached: boolean }> = {}) {
+    const target = new EventTarget() as unknown as FakeWebview;
+    target.muted = initial.muted ?? false;
+    target.attached = initial.attached ?? true;
+    target.isAudioMuted = () => {
+      if (!target.attached) throw new Error('The WebView must be attached to the DOM');
+      return target.muted;
+    };
+    target.setAudioMuted = (muted: boolean) => {
+      if (!target.attached) throw new Error('The WebView must be attached to the DOM');
+      target.muted = muted;
+    };
+    return target;
+  }
+
+  beforeEach(() => {
+    emitWindowHidden = () => undefined;
+    nativePopupHook.mockReturnValue({
+      ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
+      closed: false,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        onRsbBrowserFocusUrlBar: vi.fn(() => vi.fn()),
+        onRsbBrowserCommand: vi.fn(() => vi.fn()),
+        onWindowHiddenChange: vi.fn((cb: (hidden: boolean) => void) => {
+          emitWindowHidden = cb;
+          return vi.fn();
+        }),
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    browserState = makeBrowserState();
+  });
+
+  it('mutes a page when its tab is no longer shown and restores it without reloading', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const view = render(renderBrowserTab('https://www.taptap.cn/'));
+    expect(webview.muted).toBe(false);
+
+    view.rerender(renderBrowserTab('https://www.taptap.cn/', vi.fn(), false));
+    expect(webview.muted).toBe(true);
+
+    view.rerender(renderBrowserTab('https://www.taptap.cn/'));
+    expect(webview.muted).toBe(false);
+    expect(browserState.reload).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('mutes the visible page while the window is minimized', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab('https://www.taptap.cn/'));
+
+    act(() => emitWindowHidden(true));
+    expect(webview.muted).toBe(true);
+
+    act(() => emitWindowHidden(false));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('keeps a page that was already muted muted after it is shown again', () => {
+    const webview = makeFakeWebview({ muted: true });
+    browserState = makeBrowserState({ webview });
+    const view = render(renderBrowserTab('https://www.taptap.cn/', vi.fn(), false));
+    expect(webview.muted).toBe(true);
+
+    view.rerender(renderBrowserTab('https://www.taptap.cn/'));
+    expect(webview.muted).toBe(true);
+  });
+
+  it('mutes a hidden page once its guest finishes attaching', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab('https://www.taptap.cn/', vi.fn(), false));
+    expect(webview.muted).toBe(false);
+
+    webview.attached = true;
+    act(() => {
+      webview.dispatchEvent(new Event('dom-ready'));
+    });
+    expect(webview.muted).toBe(true);
   });
 });

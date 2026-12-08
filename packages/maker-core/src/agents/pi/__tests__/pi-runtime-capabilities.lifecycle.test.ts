@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,7 @@ const captured = vi.hoisted(() => ({
   }>,
   catalogs: {} as Record<string, unknown>,
   runtimeFailures: new Set<string>(),
+  runtimeFailureMessage: 'provider=/secret/path rejected',
   runtimeDeferred: false,
   runtimeRelease: undefined as (() => void) | undefined,
   rewindStateFailure: false,
@@ -25,7 +27,6 @@ vi.mock('../transport.js', () => ({
     env: Record<string, string | undefined>;
     onProcessSpawned?: (pid: number) => void | (() => void);
   }) => {
-    // session 身份/env/args 断言移到 transport 工厂(spawn 行为在 stdio transport)。
     const state = {
       sessionId: opts.env.CINDY_PI_SESSION_ID ?? '',
       sdkSessionId: `/mock/${opts.env.CINDY_PI_SESSION_ID || 'fork'}.jsonl`,
@@ -71,7 +72,7 @@ vi.mock('../rpc-client.js', () => ({
       }
       if (command.type === 'get_commands') {
         if (captured.runtimeFailures.has(this.state.sessionId)) {
-          return { type: 'response', command: 'get_commands', success: false, error: 'provider=/secret/path rejected' };
+          return { type: 'response', command: 'get_commands', success: false, error: captured.runtimeFailureMessage };
         }
         if (captured.runtimeDeferred) {
           await new Promise<void>((resolve) => { captured.runtimeRelease = resolve; });
@@ -92,6 +93,7 @@ vi.mock('../rpc-client.js', () => ({
     }
     send(): void {}
     async close(): Promise<void> {
+      vi.useRealTimers();
       this.isClosed = true;
       this.state.closed = true;
     }
@@ -99,6 +101,8 @@ vi.mock('../rpc-client.js', () => ({
 }));
 
 import { PiAgent } from '../index.js';
+import { Session } from '../../../session.js';
+import { PINNED_SKILL_INVOCATION } from '../../base-agent.js';
 import type { AgentDeps } from '../../base-agent.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
@@ -114,6 +118,7 @@ describe('Pi runtime capability lifecycle', () => {
     captured.instances = [];
     captured.catalogs = {};
     captured.runtimeFailures = new Set();
+    captured.runtimeFailureMessage = 'provider=/secret/path rejected';
     captured.runtimeDeferred = false;
     captured.runtimeRelease = undefined;
     captured.rewindStateFailure = false;
@@ -121,6 +126,7 @@ describe('Pi runtime capability lifecycle', () => {
     cwd = mkdtempSync(path.join(tmpdir(), 'pi-runtime-cwd-'));
   });
   afterEach(() => {
+    vi.useRealTimers();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -138,6 +144,15 @@ describe('Pi runtime capability lifecycle', () => {
     };
   }
 
+  function pinnedSkill() {
+    const skillFile = path.join(cwd, 'SKILL.md');
+    writeFileSync(skillFile, '# Learn');
+    captured.catalogs.s1 = { commands: [{
+      name: 'skill:learn', source: 'skill', sourceInfo: { path: skillFile },
+    }] };
+    return { [PINNED_SKILL_INVOCATION]: { name: 'learn', path: skillFile } };
+  }
+
   const catalog = (name: string) => ({ commands: [{ name, source: 'skill', sourceInfo: { source: 'auto', scope: 'user', baseDir: '/tmp' } }] });
 
   it('captures once after ready, exposes a stable per-session query/event contract, and clears on close', async () => {
@@ -151,7 +166,26 @@ describe('Pi runtime capability lifecycle', () => {
     expect(changes).toHaveLength(1);
     expect(changes[0]).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:s1' }] });
     expect(captured.instances[0]?.requests.filter((request) => request.type === 'get_commands')).toHaveLength(1);
-    await handle.close();
+    const configRoot = path.join(home, 'run-tmp');
+    const configHome = path.join(configRoot, readdirSync(configRoot)[0]!);
+    const originalRm = fs.rm;
+    let lockedOnce = false;
+    const remove = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (!lockedOnce && path.resolve(String(target)) === path.resolve(configHome)) {
+        lockedOnce = true;
+        throw Object.assign(new Error('transient config-home lock'), { code: 'EBUSY' });
+      }
+      return originalRm(target, options);
+    });
+    vi.useFakeTimers();
+    try {
+      await handle.close();
+      expect(lockedOnce).toBe(true);
+      expect(existsSync(configHome)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      remove.mockRestore();
+    }
     expect(handle.getRuntimeCapabilities?.()).toBeUndefined();
     expect(changes).toHaveLength(2);
     expect(changes[0]).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:s1' }] });
@@ -173,7 +207,7 @@ describe('Pi runtime capability lifecycle', () => {
     expect(instance.closed).toBe(true);
   });
 
-  it('does not block normal prompt dispatch when get_commands fails', async () => {
+  it.each(['hello', '/skill:learn release flow'])('does not block unpinned %s when get_commands fails', async (content) => {
     captured.runtimeFailures.add('s1');
     const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
     await vi.waitFor(() => {
@@ -182,9 +216,38 @@ describe('Pi runtime capability lifecycle', () => {
         error: { code: 'rpc_failed', message: 'Pi runtime command discovery was rejected' },
       });
     });
-    await expect(handle.send({ type: 'user', content: 'hello' })).resolves.toBeUndefined();
+    await expect(handle.send({ type: 'user', content })).resolves.toBeUndefined();
+    expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([
+      { type: 'prompt', message: content },
+    ]);
     await handle.close();
   });
+
+  it.each(['discovery rejected', 'Unknown command: get_commands'])(
+    'retries exhausted discovery on user request unless unsupported: %s', async error => {
+      vi.useFakeTimers();
+      captured.runtimeFailures.add('s1');
+      captured.runtimeFailureMessage = error;
+      const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+      try {
+        const count = () => captured.instances[0]!.requests.filter(r => r.type === 'get_commands').length;
+        await vi.waitFor(() => expect(handle.getRuntimeCapabilities?.()?.error).toBeDefined());
+        handle.retryFailedRuntimeCapabilityCapture?.();
+        await vi.advanceTimersByTimeAsync(34_000);
+        expect(count()).toBe(4);
+        captured.runtimeFailures.delete('s1');
+        handle.retryFailedRuntimeCapabilityCapture?.();
+        handle.retryFailedRuntimeCapabilityCapture?.();
+        await vi.advanceTimersByTimeAsync(0);
+        const unsupported = error.startsWith('Unknown command');
+        expect(count()).toBe(unsupported ? 4 : 5);
+        expect(handle.getRuntimeCapabilities?.()?.status).toBe(unsupported ? 'unknown' : 'loaded');
+      } finally {
+        vi.useRealTimers();
+        await handle.close();
+      }
+    },
+  );
 
   it('does not block ready while capability discovery is pending', async () => {
     captured.catalogs.s1 = catalog('skill:s1');
@@ -197,6 +260,133 @@ describe('Pi runtime capability lifecycle', () => {
       expect(handle.getRuntimeCapabilities?.()).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:s1' }] });
     });
     await handle.close();
+  });
+
+  it.each([
+    { status: 'failed', error: 'discovery rejected' },
+    { status: 'unknown', error: 'Unknown command: get_commands' },
+  ])('waits for pinned Skill provenance after a $status discovery attempt', async ({ status, error }) => {
+    vi.useFakeTimers();
+    captured.runtimeFailures.add('s1');
+    captured.runtimeFailureMessage = error;
+    const sendOptions = pinnedSkill();
+    const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    try {
+      await vi.waitFor(() => expect(handle.getRuntimeCapabilities?.()?.status).toBe(status));
+      const send = handle.send({ type: 'user', content: '/skill:learn release flow' }, sendOptions)
+        .then(() => 'sent', (error: unknown) => error);
+      captured.runtimeFailures.delete('s1');
+      captured.runtimeDeferred = true;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(captured.runtimeRelease).toBeTypeOf('function');
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([]);
+      captured.runtimeRelease?.();
+      expect(await send).toBe('sent');
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([
+        { type: 'prompt', message: '/skill:learn release flow' },
+      ]);
+    } finally {
+      captured.runtimeRelease?.();
+      vi.useRealTimers();
+      await handle.close();
+    }
+  });
+
+  it('rejects pinned dispatch after retries are exhausted without starting another discovery chain', async () => {
+    vi.useFakeTimers();
+    captured.runtimeFailures.add('s1');
+    const sendOptions = pinnedSkill();
+    const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    try {
+      await vi.waitFor(() => expect(handle.getRuntimeCapabilities?.()?.status).toBe('failed'));
+      let settled = false;
+      const send = handle.send({ type: 'user', content: '/skill:learn' }, sendOptions)
+        .then(() => undefined, (error: unknown) => error)
+        .finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(33_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await send).toEqual(new Error('Pi runtime Skill provenance is unavailable'));
+      await expect(handle.send({ type: 'user', content: '/skill:learn' }, sendOptions))
+        .rejects.toThrow('Pi runtime Skill provenance is unavailable');
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'get_commands')).toHaveLength(4);
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await handle.close();
+    }
+  });
+
+  it.each([
+    { phase: 'retry backoff', elapsed: 0 },
+    { phase: 'pending catalog RPC', elapsed: 4_000 },
+  ])('releases a cancelled pinned send during $phase without stopping discovery', async ({ elapsed }) => {
+    vi.useFakeTimers();
+    captured.runtimeFailures.add('s1');
+    const sendOptions = pinnedSkill();
+    const agent = new PiAgent(deps());
+    const handle = await agent.startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    const session = new Session({
+      id: 's1', agentKind: 'pi', workDir: cwd, handle,
+      capabilities: agent.capabilities, logger: noopLogger, turnStallMs: 0,
+    });
+    try {
+      await vi.waitFor(() => expect(handle.getRuntimeCapabilities?.()?.status).toBe('failed'));
+      let outcome: unknown = 'pending';
+      const send = session.send('/skill:learn', sendOptions)
+        .then((result) => { outcome = result; }, (error: unknown) => { outcome = error; });
+      captured.runtimeFailures.delete('s1');
+      captured.runtimeDeferred = true;
+      await vi.advanceTimersByTimeAsync(elapsed);
+      expect(outcome).toBe('pending');
+      await expect(session.send('overlapping send')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+      await session.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      await send;
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([]);
+      await expect(session.send('continue normally')).resolves.toEqual({ accepted: true });
+
+      await vi.advanceTimersByTimeAsync(4_000 - elapsed);
+      expect(captured.runtimeRelease).toBeTypeOf('function');
+      captured.runtimeRelease?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.getRuntimeCapabilities?.()?.status).toBe('loaded');
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'get_commands')).toHaveLength(2);
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([
+        { type: 'prompt', message: 'continue normally' },
+      ]);
+    } finally {
+      captured.runtimeRelease?.();
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  it('does not dispatch or republish a pinned catalog that arrives after close', async () => {
+    vi.useFakeTimers();
+    captured.runtimeFailures.add('s1');
+    const sendOptions = pinnedSkill();
+    const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    try {
+      await vi.waitFor(() => expect(handle.getRuntimeCapabilities?.()?.status).toBe('failed'));
+      const send = handle.send({ type: 'user', content: '/skill:learn' }, sendOptions)
+        .then(() => undefined, (error: unknown) => error);
+      captured.runtimeFailures.delete('s1');
+      captured.runtimeDeferred = true;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(captured.runtimeRelease).toBeTypeOf('function');
+      vi.useRealTimers();
+      await handle.close();
+      captured.runtimeRelease?.();
+      expect(await send).toBeInstanceOf(Error);
+      expect(handle.getRuntimeCapabilities?.()).toBeUndefined();
+      expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([]);
+    } finally {
+      captured.runtimeRelease?.();
+      vi.useRealTimers();
+      await handle.close();
+    }
   });
 
   it('keeps concurrent session catalogs isolated and does not let list calls trigger RPC', async () => {
@@ -288,7 +478,8 @@ describe('Pi runtime capability lifecycle', () => {
     });
     expect(fork.runtimeCapabilities).toBeUndefined();
     expect(captured.instances.at(-1)?.args).toEqual(expect.arrayContaining([
-      '--no-approve', '--no-extensions', '--session-dir', path.join(home, 'pi-sessions'),
+      '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates',
+      '--session-dir', path.join(home, 'pi-sessions'),
     ]));
     expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'get_commands')).toHaveLength(0);
 

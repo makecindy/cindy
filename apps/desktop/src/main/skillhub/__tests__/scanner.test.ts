@@ -116,11 +116,6 @@ describe('scanAllSkills', () => {
     const result = await scanAllSkills({}, maker);
 
     expect(result.skills).toHaveLength(1);
-    // The projection reports fs.realpathSync(skillDir). On Windows runners TEMP
-    // can be an 8.3 short name (RUNNER~1); fs.realpathSync keeps that form while
-    // fs.realpathSync.native expands it, so the expected value must use the
-    // same primitive as the implementation. mdPath is echoed from the Maker
-    // payload, so it is asserted against the input path.
     expect(result.skills[0]).toMatchObject({
       name: 'nested',
       description: 'Nested skill',
@@ -167,8 +162,6 @@ describe('scanAllSkills', () => {
     expect(listed).toMatchObject({ success: true });
     expect(listed.entries?.map((entry) => entry.name)).not.toContain('.ssh');
 
-    // A deeper resource manifest must not raise the package root above the
-    // credential/config directories that contain it.
     const deepManifestDirs = [
       path.join(skillDir, '.config', 'gcloud', 'deep'),
       path.join(skillDir, '.ssh', 'deep'),
@@ -193,8 +186,6 @@ describe('scanAllSkills', () => {
       });
     }
 
-    // The same must hold when the manifest sits directly in the excluded
-    // directory itself (`.m2` or `.config/gh`), not only deeper below it.
     const exactContainerDirs = [
       path.join(skillDir, '.m2'),
       path.join(skillDir, '.config', 'gh'),
@@ -528,6 +519,27 @@ describe('scanAllSkills', () => {
     ].sort());
   });
 
+  it('merges Windows project casing aliases while preserving POSIX case-sensitive roots', async () => {
+    const projectRoot = path.resolve('/SkillHub-Project-Case-Regression');
+    const alternateRoot = projectRoot.toLowerCase();
+    const skillDir = path.join(projectRoot, '.agents', 'skills', 'demo');
+    const maker = {
+      listCustomizations: vi.fn(async () => ({
+        errors: [],
+        items: [projectRoot, alternateRoot].map((workingDir) => ({
+          engine: 'pi' as const, kind: 'skill' as const, scope: 'repo' as const, name: 'demo',
+          absolutePath: skillDir, mdPath: path.join(skillDir, 'SKILL.md'), workingDir, files: [],
+        })),
+      })),
+    } as unknown as Maker;
+    const result = await scanAllSkills({ projects: [
+      { projectRoot, hash: 'primary' },
+      { projectRoot: alternateRoot, hash: 'alternate' },
+    ] }, maker);
+    expect(result.skills).toHaveLength(process.platform === 'win32' ? 1 : 2);
+    expect(result.skills[0]).toMatchObject({ projectRoot, projectHash: 'primary' });
+  });
+
   it('maps a canonical scanner workingDir back to the original symlink project root', async () => {
     const projectRoot = path.resolve('/workspace/project-link');
     const canonicalRoot = path.resolve('/workspace/project-real');
@@ -627,7 +639,6 @@ describe('scanAllSkills', () => {
     const claudePath = path.join(home, '.claude', 'skills', 'web-access');
     const agentsPath = path.join(home, '.agents', 'skills', 'web-access');
 
-    // 模拟 symlink 场景：.claude 路径实际指向 .agents 路径
     const realpathSyncSpy = vi.spyOn(fs, 'realpathSync').mockImplementation((p) => {
       const s = String(p);
       if (s === claudePath || s === agentsPath) return agentsPath;

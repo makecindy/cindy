@@ -1,6 +1,4 @@
-// Unit tier: real files cover restart/owner boundaries absent from transport mocks.
-// Minimal failure: save one unacknowledged send, recreate the service, then retry it.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -12,10 +10,13 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.example' }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../cindy-media/blobStore.js', () => ({ parseBlobUrl: (url: string) => url === 'cindy-media://blob/held.png' ? { hash: 'held' } : null }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: (url: string) => url === 'cindy-media://blob/held.png' ? { hash: 'held' } : null }));
 vi.mock('../../cindy-media/ledger.js', () => ({ hasRef: async () => false, pinBlob: state.pin, addRef: state.add,
   removeRefById: state.remove, removeRefs: state.remove }));
+import { chatLocalHistory } from '../chatLocalHistory.js';
+import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
 import { chatSendJournal } from '../chatSendJournal.js';
+import { createChatThreadIndexCache, THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
 import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
@@ -25,6 +26,26 @@ beforeEach(() => {
   state.pin.mockReset().mockResolvedValue(undefined); state.add.mockReset().mockResolvedValue('ref'); state.remove.mockReset().mockResolvedValue(1);
 });
 afterEach(() => rmSync(state.root, { recursive: true, force: true }));
+
+it('fences warm room history on forget and owner changes', () => {
+  const owner = state.owner;
+  const current = () => owner === state.owner;
+  const forgotten = vi.fn();
+  const history = chatLocalHistory('https://chat.example', current, forgotten);
+  const group: BotGroupDetail = { id: 'room', name: 'Room', replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+    messages: [], members: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } };
+  history.save('room', group);
+  expect(history.read('room')).toBe(group);
+  history.forget('room');
+  history.forget('room');
+  expect(forgotten.mock.calls).toEqual([['room']]);
+  expect(history.read('room')).toBeNull();
+  expect(chatLocalHistory('https://chat.example', current).read('room')).toBeNull();
+  history.save('room', group);
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(history.read('room')).toBeNull();
+});
 
 it('restores display snapshots, removes them durably and rejects late writes from another login', () => {
   const owner = state.owner;
@@ -71,9 +92,6 @@ it('restores independent queued messages and holds media until a durable removal
   expect(await accessBotGroupOutbox({ action: 'list', owner: state.owner })).toEqual([]);
 });
 
-// PR #8146: nested mention validation used to strip allBots on both put and list.
-// Existing persistence cases only stored ordinary sends. Unit tier with real atomic files:
-// one companion broadcast must restore byte-equivalent input for the same receipt retry.
 it('restores a companion broadcast unchanged for a lost-receipt retry', async () => {
   const owner = state.owner;
   const input = { groupId: 'room', clientId: 'broadcast-a', text: '@All teammates hello',
@@ -83,7 +101,6 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
   await accessBotGroupOutbox({ action: 'put', owner, entry });
   const journal = chatSendJournal<{ input: typeof input }>('https://chat.example', () => state.owner === owner);
   journal.save(input.clientId, entry.signature, { input });
-  // Only the restored disk record supplies the retry, as after a window/app restart.
   const [restored] = await accessBotGroupOutbox({ action: 'list', owner });
   expect(restored!.input).toEqual(input);
   const restarted = chatSendJournal<{ input: typeof input }>('https://chat.example', () => state.owner === owner);
@@ -91,4 +108,62 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
   restarted.confirm(restored!.input.clientId, restored!.signature as string, 'broadcast-receipt');
   expect(chatSendJournal('https://chat.example', () => state.owner === owner)
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
+});
+
+it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
+  const owner = state.owner;
+  const current = () => state.owner === owner;
+  const roomId = '10000000-0000-4000-8000-000000000099';
+  const index: CachedRoomThreadIndex = {
+    version: THREAD_INDEX_CACHE_VERSION,
+    roomId,
+    historyRevision: 'gen-1',
+    cursor: '300',
+    backfillComplete: true,
+    deletedRootIds: ['20000000-0000-4000-8000-000000000099'],
+    entries: {
+      '20000000-0000-4000-8000-000000000010': {
+        summary: {
+          rootId: '20000000-0000-4000-8000-000000000010',
+          rootAuthorName: 'Alice',
+          rootAuthorBotId: 'alice',
+          rootText: 'Persisted thread topic',
+          rootCreatedAt: 1_700_000_000_000,
+          replyCount: 3,
+          unread: { count: 0, mentioned: false },
+          following: true,
+          participated: true,
+          lastReply: { authorName: 'Me', text: 'Done', createdAt: 1_700_000_005_000 },
+        },
+        hydratedReplyCount: 3,
+        rootResolved: true,
+        latestSeq: '42',
+      },
+    },
+  };
+  const cache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  cache.save(roomId, index);
+  await cache.flush();
+  cache.dispose();
+
+  const restarted = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  expect(await restarted.load(roomId)).toEqual(index);
+  const otherActor = createChatThreadIndexCache('https://chat.example', () => 'actor-2', current);
+  expect(await otherActor.load(roomId)).toBeNull();
+  restarted.forget(roomId);
+  await restarted.flush();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+  const legacyDir = path.join(state.root, owner.dataOwnerId, 'chat-thread-index');
+  const legacyCache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  legacyCache.save(roomId, index);
+  await legacyCache.flush();
+  const [subDir] = readdirSync(legacyDir);
+  const [file] = readdirSync(path.join(legacyDir, subDir!));
+  writeFileSync(path.join(legacyDir, subDir!, file!), JSON.stringify({ ...index, version: 1 }));
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+  legacyCache.dispose();
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(await restarted.load(roomId)).toBeNull();
+  restarted.dispose();
+  otherActor.dispose();
 });

@@ -38,11 +38,6 @@ function classifyFailure(
   return fallback;
 }
 
-/**
- * Owns embedded-backend health and recovery policy separately from Electron
- * IPC registration. Recovery is single-flight so Settings remounts or repeat
- * clicks cannot race two replacement generations.
- */
 export class BrowserBackendHealthService {
   private lastUserBrowserHealth: string | undefined;
   private recoveryInFlight: {
@@ -54,6 +49,7 @@ export class BrowserBackendHealthService {
   constructor(
     private readonly controller: HealthController,
     private readonly logger: HealthLogger,
+    private readonly hasUserBrowser?: () => boolean,
   ) {}
 
   async getHealth(): Promise<BrowserBackendHealth> {
@@ -86,9 +82,6 @@ export class BrowserBackendHealthService {
     const current = this.recoveryInFlight;
     if (current) {
       if (!ensureHost || current.ensureHost) return current.promise;
-      // A user-requested recovery is stronger than the passive Settings
-      // check. Reuse the replacement work, then require the real configured
-      // host/READY path before reporting success.
       const strict = current.promise
         .then((result) => this.verifyAfterPassiveRecovery(result));
       this.strictVerificationInFlight = strict;
@@ -166,47 +159,48 @@ export class BrowserBackendHealthService {
   private recoveryResult(health: BrowserBackendHealth): BrowserBackendRecoveryResult {
     return {
       ok: health.active === 'rsb-webview' && health.status === 'ready',
-      // A concurrent Settings action may legitimately switch to the external
-      // backend while embedded recovery is between serialized transitions.
-      // Preserve that current, ready state instead of relabeling it as an
-      // embedded recovery failure.
       health,
     };
   }
 
+  private isUserBrowserMissing(): boolean {
+    try {
+      return this.hasUserBrowser?.() === false;
+    } catch (err) {
+      this.logger.warn('user browser install check failed', { err });
+      return false;
+    }
+  }
+
   private async probe(ensureHost = false): Promise<BrowserBackendHealth> {
     const active = this.controller.getCurrentBackendKind();
-    // The user's own browser is reached through the plugin-owned extension
-    // bridge: health is "an extension is connected" and nothing here can
-    // rebuild that connection, so recovery is never offered.
     if (active === 'user-browser') {
       try {
         const status = await this.controller.call({ action: 'status' });
         const data = status.data as { connected?: unknown; configured?: unknown; error?: unknown; reason?: unknown } | undefined;
         if (status.ok && data?.connected === true) return { active, status: 'ready', canRecover: false };
         const errorCode = status.errorCode ?? data?.error;
-        // Preserve a bounded diagnostic code, not an arbitrary bridge error message.
         const diagnostic = typeof errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(errorCode)
           ? { errorCode } : {};
-        // Missing plugin, failed probe and disconnected extension require different guidance.
+        const reason: BrowserBackendHealthReason = !status.ok || data?.error ? 'status-failed'
+          : data?.configured === false
+            ? data.reason === 'plugin-updating' || data.reason === 'plugin-selection-required'
+              ? data.reason : 'plugin-missing'
+            : 'extension-disconnected';
+        const browserMissing = (reason === 'plugin-missing' || reason === 'extension-disconnected') &&
+          this.isUserBrowserMissing();
         return {
           active,
           status: 'error',
           canRecover: false,
           ...diagnostic,
-          reason: !status.ok || data?.error ? 'status-failed'
-            : data?.configured === false
-              ? data.reason === 'plugin-updating' || data.reason === 'plugin-selection-required'
-                ? data.reason : 'plugin-missing'
-              : 'extension-disconnected',
+          reason: browserMissing ? 'browser-missing' : reason,
         };
       } catch (err) {
         this.logger.warn('user browser status probe failed', { err });
         return { active, status: 'error', canRecover: false, reason: 'status-failed' };
       }
     }
-    // External Chrome has a separate availability/recovery UI. This contract
-    // intentionally verifies only the embedded bridge.
     if (active !== 'rsb-webview') {
       return { active, status: 'ready', canRecover: false };
     }
@@ -223,8 +217,6 @@ export class BrowserBackendHealthService {
           status.errorCode,
         );
       }
-      // `status` is local-only. This handshake proves the live host renderer,
-      // preload fan-out and RSB bridge can complete an actual round trip.
       await this.controller.probeActiveControl({ ensureHost });
       return { active, status: 'ready', canRecover: true };
     } catch (err) {

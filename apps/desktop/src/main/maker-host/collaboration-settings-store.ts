@@ -1,13 +1,4 @@
-/**
- * collaboration-settings-store —— multi-worker 协同模式的 main 端持久化设置。
- *
- * 文件: <userData>/collaboration-settings.json
- *
- * 默认值:
- *  - softLimit: 5
- *  - hardLimit: 8
- *  - idleReleaseMinutes: 0 (disabled)
- */
+import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 
 import { app } from 'electron';
 import path from 'node:path';
@@ -19,7 +10,17 @@ import {
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
+import { inspectSettingsFile, isSettingNumber, validateOptionalSettingsFields } from './settings-inspection.js';
+
 const log = desktopMakerLogger.child('collaboration-settings-store');
+
+export function inspectCollaborationSettings() {
+  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
+    validate: (raw) => validateOptionalSettingsFields(raw, {
+      workerSoftLimit: isSettingNumber, workerHardLimit: isSettingNumber, workerIdleReleaseMinutes: isSettingNumber,
+    }),
+  });
+}
 
 export interface CollaborationSettings {
   workerSoftLimit: number;
@@ -59,6 +60,7 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 const store = createOverrideSettingsFile<CollaborationSettings>({
+  validateOverrides: raw => validateAdditionalSettingsOverrides('collaboration', raw),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
   normalize,
@@ -88,5 +90,5 @@ export function resetCollaborationSettings(): CollaborationSettings {
 
 export const __testing = { normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const collaborationPortableSettings = portableOverrideSettings(store);
+export function getCollaborationSettingsStore() { return store; }

@@ -1,21 +1,14 @@
-/**
- * 群设置抽屉：群名称、成员（移出 / 添加伙伴 / 设为负责人）、项目文件夹、没有 @ 人时的
- * 回复方式、发言方式、删除群聊。
- *
- * 与 BotSettingsDrawer 同一个外壳：由路由上的 `?groupSettings=1` 打开，群聊页留在下面；
- * 点遮罩与右上角关闭按钮关闭；Esc（IME 组合中除外）先返回子页，再关闭。每项改动立即提交给 main，
- * 群数据以 botGroupStore 的列表摘要为准（main 推送后自动刷新），失败就地提示并保持
- * 原值。成员数 2–6 由 main 最终校验，这里只把不会成立的操作提前禁用。
- */
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowLeft, Folder, Plus, X } from 'lucide-react';
+import { ArrowLeft, AtSign, Copy, Folder, Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { matchPath, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { toast } from '@/lib/toast';
 import { SettingsDrawerScope } from '@/components/ui/settings-rows';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -25,17 +18,18 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { cn } from '@/lib/utils';
 import {
   BOT_GROUP_NAME_MAX_CHARS,
+  type BotGroupMemberView,
   type BotGroupMutationResult,
   type BotGroupReplyMode,
   type BotGroupSpeakingMode,
   type BotGroupSummary,
 } from '../../../shared/botGroupChat';
+import { focusBotGroupMemberComposer, mentionBotGroupMember } from './botGroupTextInput';
 import { GroupMaskSettings } from './GroupMaskSettings';
-import { GROUP_MASK_SETTINGS_PARAM, useGroupMask } from './groupMaskPresentation';
+import { GROUP_MASK_SETTINGS_PARAM, useGroupMaskControls } from './groupMaskPresentation';
 import { ChatGroupSettings, chatGroupSettingsPageTitle, resolveChatGroupSettingsPage } from './ChatGroupSettings';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupAvatarStack } from './BotGroupAvatars';
-import { BotGroupOrganizerTag } from './BotGroupPlan';
 import {
   BOT_GROUP_MAX_MEMBERS,
   BOT_GROUP_MIN_MEMBERS,
@@ -48,7 +42,6 @@ import {
 import { botGroupApi, refreshBotGroups, useBotGroupList } from './botGroupStore';
 import { useBotProfiles } from './botStore';
 
-/** Route-owned drawer; returns null outside `/bots/groups/:groupId`. */
 export function BotGroupSettingsDrawer() {
   const { t } = useTranslation();
   const location = useLocation();
@@ -56,9 +49,8 @@ export function BotGroupSettingsDrawer() {
   const match = matchPath('/bots/groups/:groupId', location.pathname);
   const { groups } = useBotGroupList();
   const group = groups.find((candidate) => candidate.id === match?.params.groupId) ?? null;
-  const mask = useGroupMask(group?.id);
+  const mask = useGroupMaskControls(group?.id);
   const maskOpen = !!mask && searchParams.get(GROUP_MASK_SETTINGS_PARAM) === '1';
-  // A shared group's settings open further pages (群管理, 编辑群资料, …) over the main one.
   const page = group && !maskOpen ? resolveChatGroupSettingsPage(group, searchParams.get(BOT_GROUP_SETTINGS_PAGE_PARAM)) : null;
   const subpage = maskOpen || !!page;
   const back = () => setSearchParams(current => {
@@ -68,6 +60,10 @@ export function BotGroupSettingsDrawer() {
     return next;
   }, { replace: true });
   const open = searchParams.get(BOT_GROUP_SETTINGS_PARAM) === '1' && group !== null;
+  const pendingMentionFocusRef = useRef(false);
+  useEffect(() => {
+    if (open) pendingMentionFocusRef.current = false;
+  }, [open]);
 
   const close = () => {
     setSearchParams(
@@ -82,23 +78,32 @@ export function BotGroupSettingsDrawer() {
     );
   };
 
+  const handleMentionMember = (member: BotGroupMemberView) => {
+    if (!group) return;
+    mentionBotGroupMember(group.id, member.botId);
+    pendingMentionFocusRef.current = true;
+    close();
+  };
+
   if (!group) return null;
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-50">
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
           <Dialog.Content
             aria-describedby={undefined}
-            // CJK IME: Escape during composition only cancels the candidate.
+            onCloseAutoFocus={(event) => {
+              if (!pendingMentionFocusRef.current) return;
+              pendingMentionFocusRef.current = false;
+              event.preventDefault();
+              focusBotGroupMemberComposer(group.id);
+            }}
             onEscapeKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) event.preventDefault();
               else if (subpage) { event.preventDefault(); back(); }
             }}
-            className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface)] outline-none"
-            // The header shares the window title strip; without no-drag the page's drag
-            // regions underneath swallow the close button's clicks (see windowDrag.tsx).
+            className="fixed inset-y-0 right-0 z-float flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface)] outline-none"
             style={WINDOW_NO_DRAG_STYLE}
           >
             <header className={cn('flex h-14 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-default)] pr-3', subpage ? 'pl-2.5' : 'pl-5')}>
@@ -120,7 +125,7 @@ export function BotGroupSettingsDrawer() {
             </header>
             <SettingsDrawerScope>
             <div className={maskOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-            {group.serverBacked ? <ChatGroupSettings key={group.id} group={group} /> : <BotGroupSettingsBody key={group.id} group={group} />}
+            {group.serverBacked ? <ChatGroupSettings key={group.id} group={group} onMentionMember={handleMentionMember} /> : <BotGroupSettingsBody key={group.id} group={group} onMentionMember={handleMentionMember} />}
             </div>
             {maskOpen && <GroupMaskSettings groupId={group.id} />}
             </SettingsDrawerScope>
@@ -131,7 +136,7 @@ export function BotGroupSettingsDrawer() {
   );
 }
 
-function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
+function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSummary; onMentionMember?: (member: BotGroupMemberView) => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -144,13 +149,13 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
   const [projectDirError, setProjectDirError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<
-    'members' | 'organizer' | 'projectDir' | 'replyMode' | 'speakingMode' | 'delete' | null
+    'members' | 'projectDir' | 'replyMode' | 'speakingMode' | 'delete' | null
   >(null);
   const [picking, setPicking] = useState(false);
+  const [memberMenu, setMemberMenu] = useState<{ member: BotGroupMemberView; x: number; y: number } | null>(null);
   const nameFocusedRef = useRef(false);
   const savingNameRef = useRef(false);
 
-  // Follow renames that land from main while the field is not being edited.
   useEffect(() => {
     if (!nameFocusedRef.current) setName(group.name);
   }, [group.name]);
@@ -167,7 +172,6 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
   const canRemove = group.members.length > BOT_GROUP_MIN_MEMBERS;
   const canAdd = group.members.length < BOT_GROUP_MAX_MEMBERS;
 
-  /** Run a mutation; returns the failure copy, or null on success. */
   const mutate = async (
     run: (api: NonNullable<ReturnType<typeof botGroupApi>>) => Promise<BotGroupMutationResult>,
     fallbackKey: string,
@@ -217,18 +221,6 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
     if (!failure) setPicking(false);
   };
 
-  const setOrganizer = async (organizerBotId: string) => {
-    if (busy || organizerBotId === group.organizerBotId) return;
-    setBusy('organizer');
-    setMembersError(null);
-    const failure = await mutate(
-      (api) => api.updateBotGroup({ groupId: group.id, organizerBotId }),
-      'bots.groupChat.settings.organizerSaveFailed',
-    );
-    setBusy(null);
-    setMembersError(failure);
-  };
-
   const setProjectDir = async (projectDir: string | null) => {
     setBusy('projectDir');
     setProjectDirError(null);
@@ -240,7 +232,6 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
     setProjectDirError(failure);
   };
 
-  /** Same system folder picker as choosing a project for a new task; main re-validates. */
   const chooseProjectDir = async () => {
     if (busy) return;
     const dialog = window.electronAPI?.dialog;
@@ -293,7 +284,6 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
   const deleteGroup = async () => {
     if (busy) return;
     const confirmed = await confirm({
-      presentation: 'standard',
       title: t('bots.groupChat.settings.deleteConfirmTitle', { name: group.name }),
       description: t('bots.groupChat.settings.deleteNote'),
       confirmText: t('bots.groupChat.settings.delete'),
@@ -358,30 +348,46 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
             {t('bots.groupChat.settings.members')}
           </h3>
           <div className="overflow-hidden rounded-xl border border-[var(--border-default)]">
-            {group.members.map((member) => (
+            {group.members.map((member) => {
+              const mentionable = Boolean(onMentionMember) && !group.archived && !group.dissolvedAt && isActiveBotGroupMember(member);
+              const mentionLabel = t('bots.groupChat.mention.memberAction', { name: member.name });
+              return (
               <div
                 key={member.botId}
+                onContextMenu={mentionable ? (event) => {
+                  event.preventDefault();
+                  setMemberMenu({ member, x: event.clientX, y: event.clientY });
+                } : undefined}
                 className="flex min-h-11 items-center gap-2.5 border-b border-[var(--border-default)] px-3 py-2 text-13 text-[var(--text-primary)]"
               >
-                <BotAvatar bot={member} size="sm" className={isActiveBotGroupMember(member) ? undefined : 'opacity-60'} />
-                <span className="flex min-w-0 flex-1 items-center gap-2">
-                  <span className="min-w-0 truncate">{member.name}</span>
-                  {member.botId === group.organizerBotId ? <BotGroupOrganizerTag /> : null}
-                </span>
-                {member.botId !== group.organizerBotId && isActiveBotGroupMember(member) ? (
-                  <Button
+                {mentionable ? (
+                  <button
                     type="button"
-                    variant="secondary"
-                    tone="quiet"
-                    size="xs"
-                    compact
+                    aria-label={mentionLabel}
                     disabled={busy !== null}
-                    aria-label={t('bots.groupChat.settings.setOrganizerNamed', { name: member.name })}
-                    onClick={() => void setOrganizer(member.botId)}
+                    onClick={() => onMentionMember!(member)}
+                    className="inline-flex shrink-0 cursor-pointer rounded-full outline-none transition-opacity duration-[var(--motion-fast)] hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default"
                   >
-                    {t('bots.groupChat.settings.setOrganizer')}
-                  </Button>
-                ) : null}
+                    <BotAvatar bot={member} size="sm" />
+                  </button>
+                ) : (
+                  <BotAvatar bot={member} size="sm" className={isActiveBotGroupMember(member) ? undefined : 'opacity-60'} />
+                )}
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  {mentionable ? (
+                    <button
+                      type="button"
+                      aria-label={mentionLabel}
+                      disabled={busy !== null}
+                      onClick={() => onMentionMember!(member)}
+                      className="min-w-0 cursor-pointer truncate rounded-lg text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:no-underline"
+                    >
+                      {member.name}
+                    </button>
+                  ) : (
+                    <span className="min-w-0 truncate">{member.name}</span>
+                  )}
+                </span>
                 {!isActiveBotGroupMember(member) ? (
                   <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
                     {t(
@@ -410,7 +416,45 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
                   </span>
                 </Tip>
               </div>
-            ))}
+              );
+            })}
+            <DropdownMenu open={Boolean(memberMenu)} onOpenChange={(next) => { if (!next) setMemberMenu(null); }}>
+              <DropdownMenuTrigger asChild>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none fixed h-0 w-0"
+                  style={{ left: memberMenu?.x ?? 0, top: memberMenu?.y ?? 0 }}
+                />
+              </DropdownMenuTrigger>
+              {memberMenu ? (
+                <DropdownMenuContent align="start" className="min-w-44">
+                  <DropdownMenuItem
+                    aria-label={t('bots.groupChat.mention.memberAction', { name: memberMenu.member.name })}
+                    onSelect={() => {
+                      const target = memberMenu.member;
+                      setMemberMenu(null);
+                      onMentionMember?.(target);
+                    }}
+                  >
+                    <AtSign size={14} aria-hidden className="mr-2 shrink-0" />
+                    <span className="min-w-0 truncate">{memberMenu.member.name}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => {
+                    const targetName = memberMenu.member.name;
+                    setMemberMenu(null);
+                    if (targetName && navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(targetName).then(
+                        () => toast.success(t('chat.messageActionBar.copied')),
+                        () => undefined,
+                      );
+                    }
+                  }}>
+                    <Copy size={14} aria-hidden className="mr-2 shrink-0" />
+                    <span className="min-w-0 truncate">{t('bots.groupChat.mention.copyName')}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              ) : null}
+            </DropdownMenu>
             <button
               type="button"
               aria-expanded={picking}
@@ -455,9 +499,6 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
               </div>
             ) : null}
           </div>
-          <p className="text-12 leading-normal text-[var(--text-tertiary)]">
-            {t('bots.groupChat.settings.organizerNote')}
-          </p>
           {membersError ? (
             <p role="alert" className="text-12 text-[var(--error-fg)]">
               {membersError}
@@ -580,19 +621,18 @@ function BotGroupSettingsBody({ group }: { group: BotGroupSummary }) {
         </section>
 
         <section className="flex flex-col gap-2">
-          <div className="overflow-hidden rounded-xl border border-[var(--border-default)]">
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void deleteGroup()}
-              className={cn(
-                'flex min-h-11 w-full items-center px-3 py-2 text-left text-13 font-medium text-[var(--text-danger)] outline-none transition-colors',
-                'enabled:hover:bg-[var(--danger-bg-soft)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:opacity-60',
-              )}
-            >
-              {t('bots.groupChat.settings.delete')}
-            </button>
-          </div>
+          <Button
+            variant="secondary"
+            tone="danger"
+            size="md"
+            compact
+            disabled={busy !== null}
+            loading={busy === 'delete'}
+            onClick={() => void deleteGroup()}
+            className="self-start"
+          >
+            {t('bots.groupChat.settings.delete')}
+          </Button>
           <p className="text-12 leading-normal text-[var(--text-tertiary)]">
             {t('bots.groupChat.settings.deleteNote')}
           </p>

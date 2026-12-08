@@ -26,14 +26,13 @@ export default {
     }
     const send = page.locator('[data-pointer="send"] button');
     await send.hover(); await settle(page);
-    const sh = await bgOf(page, '[data-pointer="send"] button'), wsh = await bgOf(page, '[data-send-sample="hover"] button');
+    const sh = await bgOf(page, '[data-pointer="send"] .composer-send-face'), wsh = await bgOf(page, '[data-send-sample="hover"] .composer-send-face');
     await page.mouse.down(); await settle(page);
-    const sp = await bgOf(page, '[data-pointer="send"] button'), wsp = await bgOf(page, '[data-send-sample="pressed"] button');
+    const sp = await bgOf(page, '[data-pointer="send"] .composer-send-face'), wsp = await bgOf(page, '[data-send-sample="pressed"] .composer-send-face');
     await page.mouse.up(); await page.mouse.move(2, 2);
     out.push({ id: 'send', hover: sh, wantHover: wsh, pressed: sp, wantPressed: wsp });
     if (sh !== wsh || sp !== wsp) throw new Error(`send: pointer differs ${JSON.stringify(out.at(-1))}`);
 
-    // 真实授权入口的「允许一次」是最后一个按钮，状态色要和 permission 色值一致。
     const allow = page.locator('[data-permission-prompt] button').last();
     await allow.hover(); await settle(page);
     const ah = await allow.evaluate(face), wah = await faceOf(page, 'button[data-state-sample="permission-hover"]');
@@ -43,7 +42,6 @@ export default {
     out.push({ id: 'permission-prompt', hover: ah, wantHover: wah, pressed: ap, wantPressed: wap });
     if (ah !== wah || ap !== wap) throw new Error(`permission-prompt: pointer differs ${JSON.stringify(out.at(-1))}`);
 
-    // 阈值附近：表达式在 Chromium 里算出的亮度必须和底色同向，不能混合出中间值。
     const threshold = await page.locator('[data-threshold]').evaluateAll((nodes) => nodes.map((node) => {
       const computed = (color) => {
         const probe = document.createElement('i');

@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 另一台电脑上的供应商组(只读)：组所在电脑看它能用、这台电脑却连不上的组内电脑，不显示成能用
- * (provider-groups.md §10)。
- */
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,7 +34,8 @@ vi.mock('lucide-react', () => ({
 }));
 
 
-vi.mock('@/components/status/usageCardModel', () => ({
+vi.mock('@/components/status/usageCardModel', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/status/usageCardModel')>()),
   formatQuotaResetAt: () => 'reset',
 }));
 
@@ -56,7 +53,7 @@ const VM = {
   weight: 1,
   paused: false,
 };
-const CONFIG: ProviderGroupConfig = { strategy: 'least', autoSwitch: true, members: [VM] };
+const CONFIG: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [VM] };
 type DeviceVersions = { devices: Array<{ deviceId: string; appVersion: string | null }> };
 
 function deferred<T>() {
@@ -70,6 +67,7 @@ function mountWith(
   options: {
     config?: ProviderGroupConfig;
     devices?: DeviceVersions['devices'];
+    onWindowHiddenChange?: (callback: (hidden: boolean) => void) => () => void;
     readDevices?: () => Promise<DeviceVersions>;
     readView?: () => Promise<ProviderGroupView>;
   } = {},
@@ -84,7 +82,7 @@ function mountWith(
   };
   const command = vi.fn(options.readView ?? (async () => view));
   const listDevices = vi.fn(options.readDevices ?? (async () => ({ devices })));
-  Object.assign(window, { electronAPI: { providerGroup: { command }, deviceLink: { listDevices } } });
+  Object.assign(window, { electronAPI: { onWindowHiddenChange: options.onWindowHiddenChange, providerGroup: { command }, deviceLink: { listDevices } } });
   const mounted = render(<RemoteProviderGroupMembers deviceId="mini" providerId="anthropic" config={config} />);
   return { command, listDevices, ...mounted };
 }
@@ -122,6 +120,34 @@ afterEach(() => {
 });
 
 describe('RemoteProviderGroupMembers', () => {
+  it('pauses member dispatch on native hide and refreshes once when shown', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const pending = deferred<ProviderGroupView>();
+    const roster: ProviderGroupView = { providerId: 'anthropic', config: CONFIG, members: [], rosterOnly: true };
+    let notify!: (hidden: boolean) => void;
+    const readView = vi.fn().mockResolvedValueOnce(roster).mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(viewWithBudget(CONFIG));
+    mountWith({}, { readView, onWindowHiddenChange: handler => { notify = handler; return () => {}; } });
+    await flushAsync();
+    expect(readView).toHaveBeenCalledTimes(2);
+    act(() => notify(true));
+    await act(async () => pending.resolve(viewWithBudget(CONFIG)));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(readView).toHaveBeenCalledTimes(2);
+    act(() => { notify(false); document.dispatchEvent(new Event('visibilitychange')); });
+    await flushAsync();
+    expect(readView).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('remote-provider-group-member').getAttribute('data-member-state')).toBe('available');
+  });
+
+  it('shows confirmed quota exhaustion in the collapsed remote row and keeps the running count', async () => {
+    mountWith({ state: 'cooling', usageLimit: { resetAtMs: null } });
+    await screen.findByText('providerGroup.member.status.quotaExhausted');
+    expect(screen.getByText('providerGroup.member.runningCount:{"count":2}')).toBeTruthy();
+    expect(screen.queryByText('providerGroup.member.status.idle')).toBeNull();
+    expect(screen.getByRole('button', { expanded: false })).toBeTruthy();
+  });
+
   it('reads versions from this computer’s device directory when an older group host omits them', async () => {
     const config: ProviderGroupConfig = { ...CONFIG, members: [
       { ...VM, key: 'local:anthropic', kind: 'local', agentDeviceId: null, label: 'Group host' },
@@ -133,7 +159,6 @@ describe('RemoteProviderGroupMembers', () => {
       { deviceId: 'mini', appVersion: '0.1.104-beta' },
       { deviceId: 'vm', appVersion: '0.1.103' },
       { deviceId: 'self', appVersion: '0.1.105' },
-      // A share identifier must never be interpreted as a same-account device.
       { deviceId: 'share:guest', appVersion: '9.9.9' },
     ] });
     await screen.findByText('v0.1.104-beta');
@@ -251,17 +276,14 @@ describe('RemoteProviderGroupMembers', () => {
     const header = within(device).getByTestId('remote-provider-group-device-header');
     expect(header.textContent).toContain('grok-bot-vm');
     expect(header.textContent).toContain('providerGroup.member.accountCount:{"count":2}');
-    // 版本属于电脑：写在电脑那一层，账号行不重复。
     await waitFor(() => expect(within(header).getByText('v0.1.103')).toBeTruthy());
     const accounts = within(device).getAllByTestId('remote-provider-group-member');
     expect(accounts).toHaveLength(2);
     expect(accounts[0].textContent).toContain('Claude A');
     expect(accounts[0].textContent).not.toContain('grok-bot-vm');
     expect(within(accounts[0]).queryByText('v0.1.103')).toBeNull();
-    // 旧组没有账号名快照、那台也没报：按第几个账号称呼，不显示内部 id。
     expect(accounts[1].textContent).toContain('providerGroup.member.accountFallback:{"index":2}');
     expect(accounts[1].textContent).not.toContain('anthropic-b');
-    // 只有一个账号的组所在电脑不分两层。
     const host = screen.getAllByTestId('remote-provider-group-member')[0];
     expect(host.closest('[data-testid="remote-provider-group-device"]')).toBeNull();
     expect(host.textContent).toContain('Group host');
@@ -270,13 +292,14 @@ describe('RemoteProviderGroupMembers', () => {
   it('does not present a stale group snapshot as live status', async () => {
     const view: ProviderGroupView = {
       providerId: 'anthropic', config: CONFIG,
-      members: [{ ...VM, label: 'grok-bot-vm', state: 'available', running: 2 }],
+      members: [{ ...VM, label: 'grok-bot-vm', state: 'cooling', running: 2, usageLimit: { resetAtMs: null } }],
       providerContinuity: { stale: true, remainingMs: 1000 },
     };
     mountWith({}, { readView: async () => view });
     await waitFor(() => expect(screen.getByTestId('remote-provider-group-member')
       .getAttribute('data-member-state')).toBe('loading'));
     expect(screen.getByText('providerGroup.member.status.checking')).toBeTruthy();
+    expect(screen.queryByText('providerGroup.member.status.quotaExhausted')).toBeNull();
     expect(screen.queryByText('providerGroup.member.runningCount:{"count":2}')).toBeNull();
   });
 
@@ -312,7 +335,6 @@ describe('RemoteProviderGroupMembers', () => {
     await waitFor(() => expect(screen.getByText('providerGroup.member.status.unreachableHere')).toBeTruthy());
     const row = screen.getByTestId('remote-provider-group-member');
     expect(row.getAttribute('data-unreachable-here')).toBe('true');
-    // 运行数仍然列出，放在后面。
     expect(row.textContent).toContain('providerGroup.member.runningCount:{"count":2}');
   });
 
@@ -464,7 +486,6 @@ describe('RemoteProviderGroupMembers', () => {
       expect(screen.getByText('old-vm')).toBeTruthy();
       expect(screen.getByTestId('remote-provider-group-member').getAttribute('data-member-state')).toBe('available');
 
-      // Only the process wall clock moves; no fake timer tick and no reload.
       wall.now += 1_001;
       rerender(<RemoteProviderGroupMembers deviceId="mini" providerId="anthropic" config={current} />);
       expect(screen.getByText('current-vm')).toBeTruthy();

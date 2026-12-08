@@ -1,4 +1,4 @@
-import { PluginProtocolError } from "./internal/parse.js";
+import { isoDate, object, PluginProtocolError } from "./internal/parse.js";
 
 export interface PluginUsageEventInput {
   eventId: string;
@@ -18,7 +18,6 @@ export interface PluginUsageAck {
   rejected: { eventId: string; code: string }[];
 }
 
-/** Acknowledgements only apply to this exact batch. Missing IDs remain pending. */
 export function parsePluginUsageAck(
   value: unknown,
   expectedIds: readonly string[],
@@ -54,4 +53,210 @@ export function parsePluginUsageAck(
     return { eventId: id(row.eventId), code: row.code };
   });
   return { accepted, duplicate, rejected };
+}
+
+export const PLUGIN_USAGE_BUCKET_FORMAT = "usage-buckets-v1";
+export const PLUGIN_USAGE_BUCKET_FORMAT_V2 = "usage-buckets-v2";
+export type PluginUsageBucketFormat =
+  | typeof PLUGIN_USAGE_BUCKET_FORMAT
+  | typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
+export const PLUGIN_USAGE_BUCKET_MS = 600_000;
+export const PLUGIN_USAGE_BUCKET_MAX_COUNT = 2_147_483_647;
+export const PLUGIN_USAGE_BATCH_MAX_ITEMS = 100;
+export const PLUGIN_USAGE_BATCH_MAX_BYTES = 65_536;
+
+export interface PluginUsageBucket {
+  eventId: string;
+  releaseId: string;
+  bucketStart: string;
+  count: number;
+}
+
+export const PLUGIN_USAGE_KINDS = [
+  "tool", "execution", "main-view", "panel", "task-view", "card-action", "control-point", "engine-turn",
+] as const;
+export const PLUGIN_USAGE_SOURCES = ["user", "automatic", "unspecified"] as const;
+export type PluginUsageKind = typeof PLUGIN_USAGE_KINDS[number];
+export type PluginUsageSource = typeof PLUGIN_USAGE_SOURCES[number];
+
+export interface PluginUsageBucketV2 extends PluginUsageBucket {
+  kind: PluginUsageKind;
+  source: PluginUsageSource;
+  failedCount?: number;
+}
+
+export interface PluginUsageCapabilities {
+  schemaVersion: 1;
+  bucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
+  authorUsageSchemaVersion?: 1;
+  operationsSchemaVersion?: 1;
+  failedCountSchemaVersion?: 1;
+}
+
+export function parsePluginUsageCapabilities(value: unknown): PluginUsageCapabilities | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { schemaVersion, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion, failedCountSchemaVersion } = value as Record<string, unknown>;
+  if (schemaVersion !== 1 || (bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
+      authorUsageSchemaVersion !== 1 && operationsSchemaVersion !== 1 && failedCountSchemaVersion !== 1)) return undefined;
+  return {
+    schemaVersion,
+    ...(bucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? { bucketFormat } : {}),
+    ...(authorUsageSchemaVersion === 1 ? { authorUsageSchemaVersion } : {}),
+    ...(operationsSchemaVersion === 1 ? { operationsSchemaVersion } : {}),
+    ...(failedCountSchemaVersion === 1 ? { failedCountSchemaVersion } : {}),
+  };
+}
+
+export const PLUGIN_USAGE_OPERATIONS_FORMAT = "usage-operations-v1";
+export const PLUGIN_INSTALL_SOURCES = [
+  "market_home_recommendation", "market_list", "market_search", "market_detail_related",
+  "task_scene_recommendation", "composer_plugin_suggestion", "composer_skill_setup",
+  "official_model_setup", "gemini_subscription_setup", "computer_use_guide", "live_screen_guide",
+  "schedule_recovery_guide", "retired_feature_replacement", "market_share", "agent_recommendation",
+  "remote_management", "migration_restore", "default_install", "organization_assignment",
+  "update", "reinstall", "source_replacement", "market_detail", "unknown",
+] as const;
+export type PluginInstallSource = typeof PLUGIN_INSTALL_SOURCES[number];
+export const PLUGIN_USAGE_OPERATION_KINDS = ["install", "uninstall", "disable", "enabled"] as const;
+
+export type PluginUsageOperationFact =
+  | { kind: "install"; installSource: PluginInstallSource }
+  | { kind: Exclude<typeof PLUGIN_USAGE_OPERATION_KINDS[number], "install">; installSource?: never };
+export type PluginUsageOperationInput = { eventId: string; pluginId: string; releaseId: string; day: string } &
+  PluginUsageOperationFact;
+export const PLUGIN_USAGE_OPERATION_REJECTION_CODES = [
+  "INVALID_EVENT", "EVENT_ID_CONFLICT", "PLUGIN_NOT_VISIBLE", "RELEASE_NOT_DELIVERED", "OCCURRED_AT_OUT_OF_RANGE",
+] as const;
+export interface PluginUsageOperationsAck extends Omit<PluginUsageAck, "rejected"> {
+  format: typeof PLUGIN_USAGE_OPERATIONS_FORMAT;
+  rejected: { eventId: string; code: typeof PLUGIN_USAGE_OPERATION_REJECTION_CODES[number] }[];
+}
+
+export function parsePluginUsageOperationsAck(
+  value: unknown, events: readonly { eventId: string }[],
+): PluginUsageOperationsAck {
+  const raw = object(value, "operationsAck");
+  if (raw.format !== PLUGIN_USAGE_OPERATIONS_FORMAT)
+    throw new PluginProtocolError("Invalid plugin usage operations format");
+  const ack = parsePluginUsageAck(raw, events.map(event => event.eventId));
+  const rejected = ack.rejected.map(row => {
+    const code = PLUGIN_USAGE_OPERATION_REJECTION_CODES.find(code => code === row.code);
+    if (!code) throw new PluginProtocolError("Invalid plugin usage operation rejection");
+    return { ...row, code };
+  });
+  return { format: PLUGIN_USAGE_OPERATIONS_FORMAT, ...ack, rejected };
+}
+
+export interface PluginUsageBucketAck {
+  accepted: { eventId: string; count: number }[];
+  duplicate: { eventId: string; count: number }[];
+  rejected: PluginUsageAck["rejected"];
+}
+
+export function parsePluginUsageBucketAck(
+  value: unknown,
+  buckets: readonly PluginUsageBucket[],
+  format: PluginUsageBucketFormat = PLUGIN_USAGE_BUCKET_FORMAT,
+): PluginUsageBucketAck {
+  const fail = (): never => { throw new PluginProtocolError("Invalid plugin usage bucket acknowledgement"); };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fail();
+  const raw = value as Record<string, unknown>;
+  if (raw.format !== format) return fail();
+  const expected = new Map(buckets.map(bucket => [bucket.eventId, bucket.count]));
+  const readCounts = (value: unknown): { eventId: string; count: number }[] => {
+    if (!Array.isArray(value) || value.length > expected.size) return fail();
+    return value.map(item => {
+      if (!item || typeof item.eventId !== "string" || !expected.has(item.eventId) ||
+          !Number.isSafeInteger(item.count) || item.count !== expected.get(item.eventId)) return fail();
+      return { eventId: item.eventId, count: item.count };
+    });
+  };
+  const accepted = readCounts(raw.accepted);
+  const duplicate = readCounts(raw.duplicate);
+  const { rejected } = parsePluginUsageAck({
+    accepted: accepted.map(item => item.eventId),
+    duplicate: duplicate.map(item => item.eventId),
+    rejected: raw.rejected,
+  }, [...expected.keys()]);
+  return { accepted, duplicate, rejected };
+}
+
+type ExactDeviceCount = { state: "exact"; value: string };
+export type PluginAverageDeviceCount = ExactDeviceCount | { state: "unavailable" | "suppressed" };
+export type PluginDailyDeviceCount = PluginAverageDeviceCount | { state: "below_minimum" };
+
+interface PluginDeviceCounts<T> {
+  total: T;
+  byKind: Record<PluginUsageKind, T>;
+}
+
+export interface PluginAuthorUsage {
+  schemaVersion: 1;
+  timeZone: "UTC";
+  asOf: string;
+  days: ({ date: string } & PluginDeviceCounts<PluginDailyDeviceCount>)[];
+  dailyAverage: PluginDeviceCounts<PluginAverageDeviceCount>;
+}
+
+const AUTHOR_USAGE_DAYS = 7;
+const UTC_DAY_MS = 86_400_000;
+
+function readDeviceCounts<T>(
+  row: Record<string, unknown>,
+  parse: (value: unknown, kind?: PluginUsageKind) => T,
+): PluginDeviceCounts<T> {
+  const byKind = object(row.byKind, "authorUsage.byKind");
+  return {
+    total: parse(row.total),
+    byKind: Object.fromEntries(
+      PLUGIN_USAGE_KINDS.map(kind => [kind, parse(byKind[kind], kind)]),
+    ) as Record<PluginUsageKind, T>,
+  };
+}
+
+function readDailyCount(value: unknown): PluginDailyDeviceCount {
+  const row = object(value, "authorUsage.dailyCount");
+  const { state } = row;
+  if (state === "exact" && typeof row.value === "string" &&
+      /^(?:0|[5-9]|[1-9][0-9]{1,19})$/.test(row.value)) return { state, value: row.value };
+  if ((state === "unavailable" || state === "suppressed" || state === "below_minimum") &&
+      !("value" in row)) return { state };
+  throw new PluginProtocolError("Invalid author usage daily device count");
+}
+
+function readAverageCount(value: unknown, counts: PluginDailyDeviceCount[]): PluginAverageDeviceCount {
+  const row = object(value, "authorUsage.dailyAverage");
+  if (counts.some(count => count.state === "unavailable")) {
+    if (row.state === "unavailable" && !("value" in row)) return { state: "unavailable" };
+  } else if (counts.every(count => count.state === "exact")) {
+    const total = counts.reduce((sum, count) => sum + BigInt(count.value), 0n);
+    const tenths = (10n * total + 3n) / 7n;
+    if (row.state === "exact" && row.value === `${tenths / 10n}.${tenths % 10n}`)
+      return { state: "exact", value: row.value };
+  } else if (row.state === "suppressed" && !("value" in row)) {
+    return { state: "suppressed" };
+  }
+  throw new PluginProtocolError("Invalid author usage average device count");
+}
+
+export function parsePluginAuthorUsage(value: unknown): PluginAuthorUsage {
+  const raw = object(value, "authorUsage");
+  if (raw.schemaVersion !== 1 || raw.timeZone !== "UTC" ||
+      !Array.isArray(raw.days) || raw.days.length !== AUTHOR_USAGE_DAYS)
+    throw new PluginProtocolError("Invalid author usage response");
+  const asOf = isoDate(raw.asOf, "authorUsage.asOf");
+  const today = Date.parse(`${asOf.slice(0, 10)}T00:00:00.000Z`);
+  const days = raw.days.map((value, index) => {
+    const row = object(value, "authorUsage.day");
+    const date = new Date(today - (AUTHOR_USAGE_DAYS - index) * UTC_DAY_MS).toISOString().slice(0, 10);
+    if (row.date !== date) throw new PluginProtocolError("Invalid author usage daily window");
+    const counts = readDeviceCounts(row, readDailyCount);
+    if (counts.total.state === "exact" &&
+        Object.values(counts.byKind).some(count => count.state === "below_minimum"))
+      throw new PluginProtocolError("Invalid author usage suppression");
+    return { date, ...counts };
+  });
+  const dailyAverage = readDeviceCounts(object(raw.dailyAverage, "authorUsage.dailyAverage"),
+    (metric, kind) => readAverageCount(metric, days.map(day => kind ? day.byKind[kind] : day.total)));
+  return { schemaVersion: 1, timeZone: "UTC", asOf, days, dailyAverage };
 }

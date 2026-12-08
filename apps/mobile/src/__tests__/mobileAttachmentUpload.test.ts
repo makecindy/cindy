@@ -2,7 +2,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
 import { installPeerUpload } from '@/device-link/peerFileRegistry';
-import { buildPeerAttachmentRef, parsePeerAttachmentRef } from '@cindy/device-link';
+import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
+import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { i18n } from '@/i18n';
 import { buildAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
@@ -16,7 +17,6 @@ import {
   uploadMobileAttachmentFromFile,
 } from '@/session/mobileAttachmentUpload';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -27,7 +27,45 @@ const readFileChunk = vi.fn(async (_uri: string, _position: number, length: numb
 beforeEach(() => setMobileAuthOwner('alice'));
 
 describe('mobileAttachmentUpload', () => {
-  // Unit: late peer completion must not retain removed uploads or an invalidated owner's pixels.
+  it.each((['body', 'file'] as const).flatMap(path => [false, true].map(onlyEncrypted => ({ path, onlyEncrypted }))))
+    ('keeps shared-task $path uploads encrypted (onlyEncrypted=$onlyEncrypted)', async ({ path, onlyEncrypted }) => {
+      const deviceId = sharedTaskHostPeer('unit-shared-task', 'host'), legacy = vi.fn();
+      const off = installMobileAgentNetMedia({ available: device => device === deviceId, requiresEncryption: () => onlyEncrypted,
+        async upload(options) {
+          expect(options.deviceId).toBe(deviceId);
+          expect(await options.read(0, 3)).toEqual(new Uint8Array([120, 120, 120]));
+          return { key: 'agent-net-v3/unit-shared-fixture', sha256: 'a'.repeat(64) };
+        } });
+      try {
+        const options = { token: 'unit-unused-token', deviceId, sharedTaskId: 'unit-shared-task',
+          deps: { apiFetch: legacy, fetch: legacy, readFileChunk: async () => 'eHh4' } };
+        const candidate = { name: 'note.txt', size: 3, mimeType: 'text/plain' };
+        const attachment = path === 'body'
+          ? await uploadMobileAttachment(candidate, new Uint8Array([120, 120, 120]).buffer, options)
+          : await uploadMobileAttachmentFromFile(candidate, 'file:///unit-note', options);
+        expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/unit-shared-fixture');
+        expect(legacy).not.toHaveBeenCalled();
+      } finally { off(); }
+    });
+  it.each(['success', 'failure', 'unavailable'] as const)('keeps an encrypted upload on its selected adapter (native result=%s)', async (result) => {
+    const legacy = vi.fn(), readFileChunk = vi.fn(async () => 'eHh4');
+    const off = installMobileAgentNetMedia({ available: device => device === 'paired-v2', requiresEncryption: () => result !== 'unavailable',
+      async upload(options) {
+        expect(await options.read(0, 3)).toEqual(new Uint8Array([120, 120, 120]));
+        if (result === 'failure') throw new Error('NATIVE_UPLOAD_FAILED');
+        if (result === 'unavailable') return null;
+        return { key: 'agent-net-v3/unit-public-fixture', sha256: 'a'.repeat(64) };
+      } });
+    try {
+      const work = uploadMobileAttachmentFromFile({ name: 'note.txt', size: 3, mimeType: 'text/plain' }, 'file:///unit-note', {
+        token: 'unit-unused-account-token', deviceId: 'paired-v2', deps: { apiFetch: legacy, readFileChunk },
+      });
+      if (result === 'failure') await expect(work).rejects.toThrow('NATIVE_UPLOAD_FAILED');
+      else if (result === 'unavailable') await expect(work).rejects.toThrow('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+      else expect(parseAttachmentOssRef((await work).path)?.ossKey).toBe('agent-net-v3/unit-public-fixture');
+      expect(legacy).not.toHaveBeenCalled();
+    } finally { off(); }
+  });
   it.each(['cancelled', 'outbox-removed', 'account-switched'] as const)('does not retain a late upload after %s', async (reason) => {
     const abort = new AbortController();
     let active = true;
@@ -46,8 +84,6 @@ describe('mobileAttachmentUpload', () => {
       expect(retainImage).not.toHaveBeenCalled();
     } finally { off(); }
   });
-  // Unit regression: background outbox calls this entry without the composer's onUploaded.
-  // The immutable snapshot must be retained before it is removed on either transport.
   it.each(['oss', 'peer'] as const)('retains the sent %s image snapshot before cleanup', async (transport) => {
     const order: string[] = [];
     let retained: { ref: string; uri: string } | undefined;
@@ -164,7 +200,6 @@ describe('mobileAttachmentUpload', () => {
         'x-oss-object-acl': 'private',
       },
       body: data,
-      // 弱网加固:Android RN fetch 无默认超时,PUT 必须带 abort signal 兜底
       signal: expect.any(AbortSignal),
     });
   });
@@ -238,7 +273,6 @@ describe('mobileAttachmentUpload', () => {
       ),
     ).rejects.toThrow('文件超过 2 GB，只能在与电脑直连时发送');
 
-    // 关键:校验发生在网络调用之前,绝不能 presign / PUT,否则会留下孤儿对象。
     expect(apiFetch).not.toHaveBeenCalled();
     expect(fetchPut).not.toHaveBeenCalled();
   });
@@ -257,7 +291,6 @@ describe('mobileAttachmentUpload', () => {
   });
 
   it('still reports the bare status when the OSS error body is unavailable', async () => {
-    // mock 无 text():读 body 失败不能吞掉主错误。
     const fetchPut = vi.fn(async () => ({
       ok: false,
       status: 403,
@@ -282,9 +315,6 @@ describe('mobileAttachmentUpload', () => {
     }, { signal: expect.any(AbortSignal), onProgress: expect.any(Function) });
   });
 
-  // Unit regression: real direct-chat PUT returned SignatureDoesNotMatch because the
-  // device-link uploader added an ACL header absent from the Chat Server signature.
-  // Existing native upload coverage checks only the device-link header contract.
   it('uploads a Chat Server file without adding unsigned OSS headers', async () => {
     const uploadFile = vi.fn(async (_url: string, _uri: string, headers: Record<string, string>) =>
       Object.keys(headers).length === 1 && headers['Content-Type'] === 'image/png'
@@ -385,9 +415,6 @@ describe('mobileAttachmentUpload', () => {
   });
 
   it('falls back to application/octet-stream in BOTH presign and PUT headers when mimeType is missing', async () => {
-    // 回归:mimeType 缺失时预签名不锁 Content-Type,而 expo 原生直传层自动补
-    // application/octet-stream,签名不一致 → OSS SignatureDoesNotMatch 403
-    // (2026-07 粘贴图片实撞)。两端必须同源兜底到 octet-stream。
     const apiFetch = vi.fn(async () => ({
       putUrl: 'https://oss.example/upload',
       key: 'cindy/device-link/user-1/file.pdf',
@@ -474,7 +501,6 @@ describe('mobileAttachmentUpload', () => {
     await expect(putMobileAttachmentUploadFromFile('https://oss.example/upload', 'file:///tmp/x.png', 'image/png', {
       uploadFile,
     })).rejects.toThrow('附件上传失败：HTTP 403');
-    // HTTP 状态码失败是签名/权限类问题,重试无意义,只允许调用一次。
     expect(uploadFile).toHaveBeenCalledTimes(1);
   });
 
@@ -561,6 +587,51 @@ describe('mobileAttachmentUpload', () => {
     const uploadFile = vi.fn().mockResolvedValueOnce({ status }).mockResolvedValueOnce({ status: 200 });
     await putMobileAttachmentUploadFromFile('https://oss.example/upload', 'file:///tmp/x.png', 'image/png', { uploadFile });
     expect(uploadFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: 'file: retry via accelerate route', path: 'file', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 'network', urls: ['put', 'accelerate'], ok: true },
+    { name: 'memory: retry via accelerate route', path: 'body', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 'network', urls: ['put', 'accelerate'], ok: true },
+    { name: '403 never uses accelerate route', path: 'file', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 403, urls: ['put'], ok: false },
+    { name: 'no accelerate: retry signed URL', path: 'file', accelerateUrl: undefined, first: 'network', urls: ['put', 'put'], ok: true },
+    { name: 'malformed accelerate is ignored', path: 'body', accelerateUrl: 'ftp://oss.example/upload', first: 'network', urls: ['put', 'put'], ok: true },
+    { name: 'invalid HTTPS accelerate preserves the normal retry', path: 'file', accelerateUrl: 'https://[bad', first: 'network', urls: ['put', 'put'], ok: true },
+  ] as const)('$name', async ({ path, accelerateUrl, first, urls, ok }) => {
+    vi.useFakeTimers();
+    try {
+      const putUrl = 'https://oss.example/upload';
+      const key = 'cindy/device-link/u/accelerate.txt';
+      const apiFetch = vi.fn(async (endpoint: string) => endpoint === '/api/device-link/media/presign-put'
+        ? { putUrl, key, expiresAt: 'x', ...(accelerateUrl ? { accelerateUrl } : {}) }
+        : { deleted: true });
+      const seen: string[] = [];
+      const respond = (url: string) => {
+        seen.push(url === putUrl ? 'put' : url === accelerateUrl ? 'accelerate' : url);
+        if (seen.length > 1) return 200;
+        if (first === 'network') throw new Error('The network connection was lost.');
+        return first;
+      };
+      const uploadFile = vi.fn(async (url: string) => ({ status: respond(url) }));
+      const fetchPut = vi.fn(async (url: string) => {
+        const status = respond(url);
+        return { ok: status === 200, status, text: async () => '' } as unknown as Response;
+      });
+      const candidate = { name: 'accelerate.txt', size: 3, mimeType: 'text/plain' };
+      const options = { token: 'token', deps: { apiFetch: apiFetch as unknown as typeof apiFetchRaw, uploadFile, fetch: fetchPut as unknown as typeof fetch, readFileChunk: async () => 'eHh4' } };
+      const pending = path === 'file'
+        ? uploadMobileAttachmentFromFile(candidate, 'file:///accelerate.txt', options)
+        : uploadMobileAttachment(candidate, new Uint8Array([120, 120, 120]).buffer, options);
+      const settled = pending.then((attachment) => ({ attachment }), (error: Error) => ({ error }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await settled;
+      if (ok) {
+        expect('attachment' in result && parseAttachmentOssRef(result.attachment.path)?.ossKey).toBe(key);
+      } else {
+        expect('error' in result && result.error.message).toContain('HTTP 403');
+        expect(apiFetch).toHaveBeenCalledWith('/api/device-link/media', expect.objectContaining({ body: { key } }));
+      }
+      expect(seen).toEqual(urls);
+    } finally { vi.useRealTimers(); }
   });
 
   it('bounds Blob uploads even when fetch ignores abort', async () => {
@@ -696,7 +767,6 @@ describe('mobileAttachmentUpload', () => {
   });
 
   it('does not call the media DELETE endpoint for non-OSS attachments or when delete fails', async () => {
-    // 远端路径附件没有中转对象:不发 DELETE。
     const apiFetch = vi.fn(async () => ({ deleted: true }));
     discardMobileUploadedAttachment({ path: '/Users/me/docs/spec.pdf' }, {
       getToken: async () => 'token-1',
@@ -705,7 +775,6 @@ describe('mobileAttachmentUpload', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(apiFetch).not.toHaveBeenCalled();
 
-    // best-effort:DELETE 失败静默,不向上抛(unhandled rejection 会让本用例失败)。
     const failingFetch = vi.fn(async () => {
       throw new Error('network down');
     });
@@ -723,7 +792,6 @@ describe('mobileAttachmentUpload', () => {
   });
 });
 
-// 共享任务附件只在官方存储(docs/self-hosted-relay-plan.md §15.6):走自建中转时删除也不能发往中转。
 describe('deleteMobileAttachmentUpload', () => {
   it('deletes shared-task objects on the official service and others on the current relay', async () => {
     const apiFetch = vi.fn(async (_path: string, _options: { baseUrl?: string }) => ({ deleted: true }));
@@ -739,5 +807,91 @@ describe('deleteMobileAttachmentUpload', () => {
       getOfficialDeviceLinkApiBaseUrl(),
       'https://relay.home.example',
     ]);
+  });
+});
+
+describe('Agent-Net preferences readiness before attachment upload', () => {
+  it('awaits backend.prepare before checking encryption requirements on cold start', async () => {
+    let ready = false;
+    const prepare = vi.fn(async () => {
+      await Promise.resolve();
+      ready = true;
+    });
+    const uninstall = installMobileAgentNetMedia({
+      prepare,
+      available: () => false,
+      requiresEncryption: () => !ready,
+      upload: async () => null,
+    });
+    const apiFetch = vi.fn(async () => ({
+      putUrl: 'https://oss.example.test/put',
+      key: 'cindy/device-link/u1/cold-start.pdf',
+      expiresAt: '2026-12-01T00:00:00Z',
+    }));
+    const uploadFile = vi.fn(async () => ({ status: 200 }));
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'cold-start.pdf', size: 4, mimeType: 'application/pdf' },
+        'file:///share/cold-start.pdf',
+        {
+          token: 'token-1',
+          deviceId: 'mac-1',
+          deps: {
+            apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+            uploadFile,
+            readFileChunk: async () => Buffer.from('%PDF').toString('base64'),
+          },
+        },
+      );
+      expect(prepare).toHaveBeenCalled();
+      expect(attachment.name).toBe('cold-start.pdf');
+      expect(uploadFile).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+describe('retryable upload error metadata', () => {
+  it('marks transport and 5xx upload errors as retryable without setting a wire .code prefix, while keeping 403 permanent', async () => {
+    vi.useFakeTimers();
+    try {
+      const captureError = async (work: () => Promise<void>) => {
+        const pending = work().then(() => null, (err) => err as Error & { retryable?: boolean; code?: string });
+        await vi.advanceTimersByTimeAsync(1_000);
+        return pending;
+      };
+
+      const transportErr = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => { throw new Error('The network connection was lost.'); }) },
+      ));
+      expect(transportErr).not.toBeNull();
+      expect(transportErr?.retryable).toBe(true);
+      expect(transportErr?.code).toBeUndefined();
+
+      const http503Err = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => ({ status: 503 })) },
+      ));
+      expect(http503Err).not.toBeNull();
+      expect(http503Err?.retryable).toBe(true);
+      expect(http503Err?.code).toBeUndefined();
+
+      const http403Err = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => ({ status: 403 })) },
+      ));
+      expect(http403Err).not.toBeNull();
+      expect(http403Err?.retryable).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

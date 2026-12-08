@@ -1,6 +1,3 @@
-/**
- * 目录会话偏好(本机正本)的行为锁：键语义、迁移一次性导入、派发取值合并。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tmp = vi.hoisted(() => ({ dir: '' }));
 
-vi.mock('../../im/ownerScopedStorage.js', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
 }));
 
 import {
@@ -21,13 +19,18 @@ import {
   isWorkspacePrefsMigrated,
   listWorkspacePrefs,
   markWorkspacePrefMirrored,
+  moveWorkspacePrefsToRenamed,
   reconcileWorkspacePrefsForMirror,
   replaceChannelWorkspacePrefs,
   resolveWorkspacePrefOverrides,
   setWorkspacePref,
+  setWorkspacePrefsBatch,
+  getHostWorkspacePrefsStore,
+  commitHostWorkspacePrefs,
 } from '../workspacePrefsStore';
 import {
   getWorkspaceProviderSource,
+  moveWorkspaceProviderSourcesToRenamed,
   setWorkspaceProviderSource,
 } from '../workspaceProviderSourceStore';
 
@@ -39,10 +42,23 @@ describe('workspacePrefsStore', () => {
     fs.rmSync(tmp.dir, { recursive: true, force: true });
   });
 
+  it('Host CAS keeps mirror metadata, preserves other rows, and produces a native reset tombstone', async () => {
+    setWorkspacePref('slack', 'team-a', 'repo', { model: 'model-a', agentKind: 'pi' });
+    setWorkspacePref('telegram', null, 'repo', { model: 'model-b' });
+    const store = getHostWorkspacePrefsStore(); const first = store.inspect();
+    if(first.status !== 'ready') throw new Error('fixture');
+    const beforeOther = first.value.entries.find(row => row.channel === 'telegram');
+    const result = await commitHostWorkspacePrefs([{channel:'slack',teamId:'team-a',workspace:'repo',patch:{effort:'high'}}],{expectedRevision:first.revision});
+    expect(result.value.entries.find(row=>row.channel==='telegram')).toEqual(beforeOther);
+    expect(result.value.entries.find(row=>row.channel==='slack')).toMatchObject({model:'model-a',effort:'high',dirty:true,dirtyPatch:{model:'model-a',effort:'high'},rev:2});
+    await expect(commitHostWorkspacePrefs([{channel:'telegram',teamId:null,workspace:'repo',patch:{model:'stale'}}],{expectedRevision:first.revision})).rejects.toMatchObject({code:'CONFLICT'});
+    const reset=await commitHostWorkspacePrefs([{channel:'slack',teamId:'team-a',workspace:'repo',patch:{model:null,agentKind:null,effort:null,permissionMode:null}}],{expectedRevision:result.revision});
+    expect(reset.value.entries.find(row=>row.channel==='slack')).toMatchObject({model:null,agentKind:null,effort:null,permissionMode:null,dirty:true,rev:3});
+    expect(getWorkspacePref('telegram',null,'repo').model).toBe('model-b');
+  });
   it('写读一条偏好；不同渠道/目录互不串', () => {
     setWorkspacePref('slack', null, 'chat', { model: 'claude-opus-4-8', agentKind: 'claude-code' });
     setWorkspacePref('telegram', null, 'chat', { model: 'gpt-5.5', agentKind: 'codex' });
-    // 官方飞书: 读侧渠道白名单漏登记会让写入在读回时被静默过滤。
     setWorkspacePref('feishu', null, 'chat', { model: 'gpt-5.5-mini', agentKind: 'codex' });
     expect(getWorkspacePref('slack', null, 'chat').model).toBe('claude-opus-4-8');
     expect(getWorkspacePref('telegram', null, 'chat').model).toBe('gpt-5.5');
@@ -599,7 +615,7 @@ describe('workspacePrefsStore', () => {
         permissionMode: null,
       },
       {
-        workspace: 'bad alias!',
+        workspace: '/not/a/name',
         model: 'nope',
         effort: null,
         agentKind: null,
@@ -609,6 +625,107 @@ describe('workspacePrefsStore', () => {
     ]);
     expect(listWorkspacePrefs('slack').map((e) => e.workspace)).toEqual(['chat']);
     expect(getWorkspacePref('x', null, 'chat').model).toBe('x-keep');
+  });
+
+  it('项目改名: 偏好挪到新名称并等待镜像, 旧名称收成清空墓碑, 重复执行不再变化', () => {
+    setWorkspacePref('feishu', null, 'xdmaker', { model: 'm1', permissionMode: 'default' });
+    setWorkspacePref('slack', 'T1', 'xdmaker', { model: 'm2' });
+    setWorkspacePref('telegram', null, 'other', { model: 'keep' });
+
+    const touched = moveWorkspacePrefsToRenamed([{ from: 'xdmaker', to: '主仓库' }]);
+    expect([...touched].sort()).toEqual(['feishu', 'slack']);
+    expect(getWorkspacePref('feishu', null, '主仓库')).toMatchObject({
+      model: 'm1',
+      permissionMode: 'default',
+    });
+    expect(getWorkspacePref('slack', 'T1', '主仓库')).toMatchObject({ model: 'm2', teamId: 'T1' });
+    expect(getWorkspacePref('feishu', null, 'xdmaker')).toMatchObject({ model: null, permissionMode: null });
+    expect(getWorkspacePref('telegram', null, 'other').model).toBe('keep');
+    const mirror = reconcileWorkspacePrefsForMirror('feishu', []).map((row) => row.prefs);
+    expect(mirror).toContainEqual(expect.objectContaining({ workspace: '主仓库', model: 'm1' }));
+    expect(mirror).toContainEqual(expect.objectContaining({ workspace: 'xdmaker', model: null }));
+
+    expect(moveWorkspacePrefsToRenamed([{ from: 'xdmaker', to: '主仓库' }])).toEqual([]);
+  });
+
+  it('项目离线改名又改回原名: 偏好回到原名下, 不被残留的清空墓碑挡住', () => {
+    setWorkspacePref('feishu', null, 'app', { model: 'm1', permissionMode: 'default' });
+    moveWorkspacePrefsToRenamed([{ from: 'app', to: 'main' }]);
+    expect(getWorkspacePref('feishu', null, 'app').model).toBeNull();
+
+    moveWorkspacePrefsToRenamed([{ from: 'main', to: 'app' }]);
+    expect(getWorkspacePref('feishu', null, 'app')).toMatchObject({
+      model: 'm1',
+      permissionMode: 'default',
+    });
+    expect(getWorkspacePref('feishu', null, 'main').model).toBeNull();
+  });
+
+  it('项目改名: 用户在新名称下主动清空的设置不被旧名称的值盖回去', () => {
+    setWorkspacePref('feishu', null, 'main', { model: 'tmp' });
+    setWorkspacePref('feishu', null, 'main', { model: null });
+    setWorkspacePref('feishu', null, 'app', { model: 'old', permissionMode: 'default' });
+
+    moveWorkspacePrefsToRenamed([{ from: 'app', to: 'main' }]);
+    expect(getWorkspacePref('feishu', null, 'main')).toMatchObject({
+      model: null,
+      permissionMode: null,
+    });
+    expect(getWorkspacePref('feishu', null, 'app').model).toBeNull();
+  });
+
+  it('偏好表已满时项目改名仍能把偏好挪过去', () => {
+    for (let index = 0; index < 256; index += 1) {
+      setWorkspacePref('feishu', null, `p${index}`, { model: 'm' });
+    }
+    expect(moveWorkspacePrefsToRenamed([{ from: 'p0', to: 'renamed' }])).toEqual(['feishu']);
+    expect(getWorkspacePref('feishu', null, 'renamed').model).toBe('m');
+
+    expect(setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+      { teamId: null, workspace: 'p1', patch: { model: null } },
+      { teamId: null, workspace: 'replacement', patch: { model: 'm' } },
+    ])).toBe(true);
+    expect(getWorkspacePref('feishu', null, 'overflow').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'p1').model).toBeNull();
+    expect(getWorkspacePref('feishu', null, 'replacement').model).toBe('m');
+    const before = fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8');
+    expect(() => setWorkspacePrefsBatch('feishu', [
+      { teamId: null, workspace: 'overflow', patch: { model: 'm' } },
+    ])).toThrow('too many workspace prefs entries');
+    expect(fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8')).toBe(before);
+  });
+
+  it('批量偏好原子替换失败时不发布任何一行', () => {
+    setWorkspacePref('telegram', null, 'repo', { model: 'old' });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('injected rename failure');
+    });
+    try {
+      expect(() => setWorkspacePrefsBatch('telegram', [
+        { teamId: null, workspace: 'repo', patch: { model: 'new' } },
+        { teamId: null, workspace: 'another', patch: { model: 'm' } },
+      ])).toThrow('injected rename failure');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(getWorkspacePref('telegram', null, 'repo').model).toBe('old');
+    expect(getWorkspacePref('telegram', null, 'another').model).toBeNull();
+  });
+
+  it('项目改名: 新名称下已有偏好时不覆盖; 来源偏好一并挪过去', () => {
+    setWorkspacePref('feishu', null, 'xdmaker', { model: 'old' });
+    setWorkspacePref('feishu', null, '主仓库', { model: 'new' });
+    setWorkspaceProviderSource('feishu', null, 'xdmaker', 'provider-1');
+
+    moveWorkspacePrefsToRenamed([{ from: 'xdmaker', to: '主仓库' }]);
+    expect(getWorkspacePref('feishu', null, '主仓库').model).toBe('new');
+    expect(getWorkspacePref('feishu', null, 'xdmaker').model).toBeNull();
+
+    expect(moveWorkspaceProviderSourcesToRenamed([{ from: 'xdmaker', to: '主仓库' }])).not.toBeNull();
+    expect(getWorkspaceProviderSource('feishu', null, '主仓库')).toBe('provider-1');
+    expect(getWorkspaceProviderSource('feishu', null, 'xdmaker')).toBeNull();
+    expect(moveWorkspaceProviderSourcesToRenamed([{ from: 'xdmaker', to: '主仓库' }])).toBeNull();
   });
 
   it('损坏文件宽容为空表', () => {

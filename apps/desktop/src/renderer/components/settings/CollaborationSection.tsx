@@ -1,7 +1,4 @@
 import { collaborationSettings } from './CollaborationSection.settings-search';
-/**
- * CollaborationSection — multi-worker 协同设置 (softLimit / hardLimit / idleReleaseMinutes)。
- */
 
 import { useState, useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -10,8 +7,6 @@ import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/sett
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
-/** 数字输入复用标准 Input md 档，设置封装保留旧局部主题覆盖，原生步进器不自绘。 */
-
 interface CollaborationSettings {
   workerSoftLimit: number;
   workerHardLimit: number;
@@ -19,15 +14,11 @@ interface CollaborationSettings {
   isCustomized?: boolean;
 }
 
-type CollaborationSettingKey =
-  | 'workerSoftLimit'
-  | 'workerHardLimit'
-  | 'workerIdleReleaseMinutes';
+type CollaborationSettingKey = 'workerSoftLimit' | 'workerHardLimit' | 'workerIdleReleaseMinutes';
 
 export function CollaborationSection() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
-  const idPrefix = useId();
 
   useEffect(() => {
     void window.electronAPI.localDb.orcaWorkflows
@@ -42,7 +33,7 @@ export function CollaborationSection() {
   }, []);
 
   const persist = (key: CollaborationSettingKey, value: number) => {
-    setSettings((prev) => prev ? { ...prev, [key]: value, isCustomized: true } : prev);
+    setSettings((prev) => (prev ? { ...prev, [key]: value, isCustomized: true } : prev));
     void window.electronAPI.localDb.orcaWorkflows
       .setCollaborationSetting?.(key, value)
       .then((next) => setSettings(next as CollaborationSettings))
@@ -58,31 +49,50 @@ export function CollaborationSection() {
   }
 
   return (
+    <CollaborationSectionView
+      settings={settings}
+      persist={persist}
+      reset={() => {
+        void window.electronAPI.localDb.orcaWorkflows
+          .resetCollaborationSettings?.()
+          .then((next) => {
+            setSettings(next as CollaborationSettings);
+            toast.success(t('settings.defaults.restored'));
+          })
+          .catch(() => toast.error(t('settings.defaults.restoreFailed')));
+      }}
+    />
+  );
+}
+
+export function CollaborationSectionView({
+  settings,
+  persist,
+  reset,
+  headingStatus,
+}: {
+  settings: CollaborationSettings;
+  persist: (key: CollaborationSettingKey, value: number) => void;
+  reset: () => void;
+  headingStatus?: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const idPrefix = useId();
+
+  return (
     <SettingsSection
       title={t('settings.collaboration.title')}
       action={
-        // min-h 锁住标题行高度:DefaultOverrideControls 未自定义时返回 null,若不预留
-        // 高度,首次改动让「已自定义」+ 恢复按钮(30px)出现会把整段往下顶,列表抖一下。
+        headingStatus ??
         <div className="flex min-h-[30px] items-center">
           <DefaultOverrideControls
             isCustomized={Boolean(settings.isCustomized)}
-            onReset={() => {
-              void window.electronAPI.localDb.orcaWorkflows
-                .resetCollaborationSettings?.()
-                .then((next) => {
-                  setSettings(next as CollaborationSettings);
-                  toast.success(t('settings.defaults.restored'));
-                })
-                .catch((err) => {
-                  toast.error(err instanceof Error ? err.message : t('settings.defaults.restoreFailed'));
-                });
-            }}
+            onReset={reset}
           />
         </div>
       }
     >
       <SettingsCard>
-        {/* Worker Soft Limit */}
         <SettingsRow
           title={
             <label id={collaborationSettings.workerSoftLimit.targetId} htmlFor={`${idPrefix}-soft`}>
@@ -108,7 +118,6 @@ export function CollaborationSection() {
           }
         />
 
-        {/* Worker Hard Limit */}
         <SettingsRow
           title={
             <label id={collaborationSettings.workerHardLimit.targetId} htmlFor={`${idPrefix}-hard`}>
@@ -137,7 +146,6 @@ export function CollaborationSection() {
           }
         />
 
-        {/* Idle Release Minutes */}
         <SettingsRow
           title={
             <label id={collaborationSettings.idleRelease.targetId} htmlFor={`${idPrefix}-idle`}>

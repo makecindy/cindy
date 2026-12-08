@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`buildAgentIslandQuota` 把菜单栏余量视图投影成灵动岛显示的余量项。
- * - 规则依据：灵动岛余量「展示哪些和排序跟着菜单栏来」(2026-11-05 需求)；Cindy 标志在菜单栏
- *   以哨兵传递，灵动岛 helper 不认识哨兵，必须换成真实 SVG。
- * - 现有覆盖缺口：新模块，菜单栏与 iPhone 小组件的测试不覆盖这条投影。
- * - 最小失败输入：含按量付费、未读到的来源、额度用完只剩 credits、Cindy 余额的视图；登录门槛；
- *   菜单栏「最低余量」对应的套餐要标出来:窄宽度时它先占位、放不下完整余量时只显示它的百分比(2026-11-05 需求)。
- * - tier：unit，纯函数。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { MenubarSourceCell, MenubarView } from '../../../shared/menubarQuota';
@@ -48,12 +38,12 @@ describe('buildAgentIslandQuota', () => {
       cell({ id: 'codex', value: '9', valueUnit: '%', level: 'error', fill: 0.09, stale: true }),
       cell({ id: 'payg', kind: 'payg', fill: null, valueLabel: 'Pay per use' }),
       cell({ id: 'unread', valueLabel: '—', fill: null }),
-      cell({ id: 'claude', value: null, valueLabel: 'credits', fill: 0, reserve: true }),
+      cell({ id: 'claude', value: '61.8K', valueUnit: 'credits', valueLabel: null, fill: 0, reserve: true }),
       cell({ id: 'cindy', kind: 'balance', logoSvg: MENUBAR_CINDY_LOGO, value: '$12.30', fill: 0.6 }),
     ]));
     expect(items.map(({ id, text, level, stale }) => ({ id, text, level, stale }))).toEqual([
       { id: 'codex', text: '9%', level: 'error', stale: true },
-      { id: 'claude', text: 'credits', level: 'normal', stale: false },
+      { id: 'claude', text: '61.8K credits', level: 'normal', stale: false },
       { id: 'cindy', text: '$12.30', level: 'normal', stale: false },
     ]);
     expect(items[2]!.logoSvg.startsWith('<svg')).toBe(true);
@@ -79,8 +69,8 @@ describe('buildAgentIslandQuota', () => {
 
   it('订阅额度全部用完、只剩额外 credits 时,菜单栏的 0% 仍落在一个套餐上并带折叠读数', () => {
     const items = buildAgentIslandQuota(view([
-      cell({ id: 'claude', value: null, valueLabel: 'credits', fill: 0, reserve: true }),
-      cell({ id: 'codex', value: null, valueLabel: 'credits', fill: 0, reserve: true }),
+      cell({ id: 'claude', value: '61.8K', valueUnit: 'credits', valueLabel: null, fill: 0, reserve: true }),
+      cell({ id: 'codex', value: '61.8K', valueUnit: 'credits', valueLabel: null, fill: 0, reserve: true }),
     ], undefined, '0%'));
     expect(items.map(({ id, lowest, compactText }) => ({ id, lowest, compactText }))).toEqual([
       { id: 'claude', lowest: true, compactText: '0%' },

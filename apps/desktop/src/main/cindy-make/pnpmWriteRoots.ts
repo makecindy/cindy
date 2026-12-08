@@ -5,42 +5,6 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { list as tarList, type ReadEntry } from 'tar';
 
-/**
- * Containment for dependency installation of content nobody has verified yet
- * (fork collaborators' synced commits, see `remoteContentScriptsUnverified`).
- *
- * `pnpm install --ignore-scripts --ignore-pnpmfile` keeps content-controlled code
- * from running at install time, but pnpm still writes wherever its write roots
- * point, and content controls those: a tracked `node_modules` symlink makes it
- * install through the link (pnpm creates `<write root>/<dependency name>`, so the
- * link location is the write root), and `.npmrc` / `pnpm-workspace.yaml` settings
- * such as `store-dir`, `modules-dir` or `virtualStoreDir` move the write roots
- * outright. Before such an install every pnpm write root must be a real
- * descendant of the worktree:
- *
- * - no symlink anywhere in the content resolves outside the worktree;
- * - no content-controlled setting may move a write root or pick which code runs
- *   the install (path-shaped config keys and version-management switches are
- *   refused; the store then comes from the machine's own trusted user-level
- *   configuration or pnpm's default);
- * - the prospective write roots themselves (`node_modules` and its virtual store
- *   under every package directory) still resolve inside the worktree when they
- *   already exist as links from a previous run;
- * - every dependency name and every setting that generates dependency specs
- *   (`pnpm.overrides` and friends, even honored by a frozen lockfile) keeps
- *   inside the worktree: pnpm joins each installed name under its write roots,
- *   so a traversal name escapes no matter where the write roots point. That
- *   includes the transitive names of the frozen lockfile and of the archives a
- *   `file:` dependency installs from — no manifest check sees into those.
- * - after the install, no link pnpm created may resolve outside the worktree
- *   (`assertPnpmInstallLinksContained`) — the pre-install scan cannot see into
- *   the write roots the install is about to populate.
- *
- * The check runs on the filesystem, not `git ls-files`: Git's captured output is
- * truncated and quoted paths are escaped, and a reused worktree may hold links
- * that are no longer tracked.
- */
-
 const MAX_SCANNED_ENTRIES = 200_000;
 const MAX_CONFIG_BYTES = 8 * 1024 * 1024;
 const MAX_DEPTH = 128;
@@ -51,7 +15,6 @@ function refuse(message: string): Error {
   return Object.assign(new Error(message), { code: 'gitFailed' });
 }
 
-/** Config keys that move pnpm's writes or select the code that performs them. */
 const REFUSED_SETTINGS = new Set([
   'usenodeversion',
   'managepackagemanagerversions',
@@ -64,25 +27,11 @@ const REFUSED_SETTINGS = new Set([
   'temp',
 ]);
 
-/**
- * Whether a pnpm config key names a location. `store-dir`, `virtual-store-dir`,
- * `modules-dir`, `userConfig` and friends do; `frozen-lockfile`, `node-linker`
- * and `engine-strict` do not and keep working. Single-word location keys are in
- * `REFUSED_SETTINGS` above. Kebab/underscore keys are matched on segment
- * boundaries (`lockfile` is not a `-file` key); camelCase keys on the capital
- * suffix (`storeDir`). pnpm itself only reads the kebab form in `.npmrc` and the
- * camelCase form in `pnpm-workspace.yaml`; the wider net costs a refusal at
- * worst, never an escape.
- */
 function refusedSetting(key: string): boolean {
   const name = key.trim();
   if (!name) return false;
   const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (REFUSED_SETTINGS.has(normalized)) return true;
-  // `configDependencies` (and any sub-key of it) selects the code that performs
-  // the writes: pnpm joins each entry's package name under `node_modules/.pnpm-config`,
-  // so a path-like name escapes the worktree no matter where the write roots point.
-  // Nothing unverified may configure dependencies at all.
   if (normalized.startsWith('configdependencies')) return true;
   return (
     /(?:^|[-_])(?:dir|path|home|file|config)$/i.test(name) ||
@@ -90,12 +39,6 @@ function refusedSetting(key: string): boolean {
   );
 }
 
-/**
- * A name (or override key) that could turn into a path outside `node_modules`:
- * `..` segments, absolute/drive paths, `~` and backslashes. Override keys stay
- * patterns (`foo@^1`, `bar>baz`, `*`, the nested `.` selector), so this wider
- * net only refuses names that could never match a package either.
- */
 function refusedPathLikeName(name: string): boolean {
   return (
     !name ||
@@ -108,11 +51,6 @@ function refusedPathLikeName(name: string): boolean {
   );
 }
 
-/**
- * An installed package name. pnpm joins it under `node_modules`, so anything
- * outside `[@scope/]name` (leading dots, extra slashes, drive letters) can
- * escape the write roots no matter where they point.
- */
 function refusedDependencyName(name: string): boolean {
   return (
     refusedPathLikeName(name) ||
@@ -120,7 +58,6 @@ function refusedDependencyName(name: string): boolean {
   );
 }
 
-/** Workspace globs stay relative and inside the tree: `..`, absolute paths and `~` leave it. */
 function refusedWorkspacePattern(value: unknown): boolean {
   return (
     typeof value !== 'string' ||
@@ -139,7 +76,6 @@ async function readConfig(file: string): Promise<string> {
   return text;
 }
 
-/** The recognized pnpm configuration files: never accepted behind a symlink. */
 function isPnpmConfigName(name: string): boolean {
   return (
     name === '.npmrc' ||
@@ -152,12 +88,6 @@ function isPnpmConfigName(name: string): boolean {
   );
 }
 
-/**
- * The root configuration and frozen dependency graph pnpm reads first, checked
- * without walking the tree: cache warming (`pnpm fetch`) skips entirely when
- * content configures its own code (`configDependencies`), redirects writes or
- * reads outside the tree. Installs run the full `assertPnpmInstallContained` walk.
- */
 export async function assertPnpmConfigContained(root: string): Promise<void> {
   for (const name of [
     '.npmrc',
@@ -188,7 +118,6 @@ function checkIni(file: string, text: string): void {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith(';') || line.startsWith('#') || line.startsWith('[')) continue;
-    // npm's INI reads a bare line as a key set to true; treat it the same.
     const separator = line.indexOf('=');
     const key = (separator >= 0 ? line.slice(0, separator) : line).trim();
     if (refusedSetting(key)) throw refuse(`pnpm config redirects writes: ${key}`);
@@ -210,9 +139,6 @@ function checkSettings(
         if (refusedWorkspacePattern(pattern))
           throw refuse(`pnpm workspace leaves the worktree: ${String(pattern)}`);
     }
-    // Settings that generate dependency specs when pnpm resolves: a frozen
-    // lockfile honors `overrides` values verbatim, so `link:../private` links
-    // the outside directory in even with every direct dependency checked.
     if (key === 'overrides' || key === 'resolutions' || key === 'patchedDependencies')
       checkSpecMap(file, base, `${where}#${key}`, value, 'pattern', 0, opts);
     else if (key === 'catalog' || key === 'catalogs' || key === 'packageExtensions')
@@ -220,7 +146,6 @@ function checkSettings(
   }
 }
 
-/** The lockfile fields whose keys pnpm joins into write-root paths. */
 const LOCKFILE_DEPENDENCY_FIELDS = new Map<string, 'name' | 'pattern'>([
   ['dependencies', 'name'],
   ['devDependencies', 'name'],
@@ -235,26 +160,13 @@ const LOCKFILE_DEPENDENCY_FIELDS = new Map<string, 'name' | 'pattern'>([
   ['packageExtensions', 'name'],
 ]);
 
-/** Lockfile sections keyed by resolved package identifiers. */
 const LOCKFILE_ID_SECTIONS = new Set(['packages', 'snapshots']);
 
-/** A package identifier whose `..` segments could name the store directory. */
 function refusedLockfileId(id: string): boolean {
   if (!id || id.includes('\0')) return true;
-  // `link+` identifiers name a workspace path pnpm symlinks to (checked through
-  // the spec); every other identifier materializes a store directory of its own.
   return !id.startsWith('link+') && /(^|[\\/:])\.\.([\\/:]|$)/.test(id);
 }
 
-/**
- * The frozen lockfile carries the whole transitive graph pnpm installs: its
- * dependency names — including those of package metadata no manifest check
- * ever saw — are joined under the write roots exactly like manifest names.
- * Importer links resolve against that importer's directory. Resolved `file:`
- * versions and package-snapshot links resolve against the lockfile directory;
- * a different importer or the virtual store must never make an escape pass.
- * `file:` values name the archives checked next.
- */
 function checkLockfile(file: string, base: string, text: string, archives: Set<string>): void {
   let lockfile: unknown;
   try {
@@ -316,8 +228,6 @@ function checkLockfileNode(
             ? path.dirname(file)
             : directory;
         if (typeof spec === 'object' && spec !== null && !Array.isArray(spec)) {
-          // Inline importer records contain both the requested specifier
-          // (importer-relative) and its frozen version (`file:` is root-relative).
           const { version, ...metadata } = spec as Record<string, unknown>;
           checkSpecMap(file, base, specWhere, metadata, fields, depth + 2, { archives, directory });
           checkSpecMap(file, base, `${specWhere}#version`, version, fields, depth + 2, {
@@ -334,7 +244,6 @@ function checkLockfileNode(
       continue;
     }
     if (LOCKFILE_ID_SECTIONS.has(key) && typeof nested === 'object' && nested !== null) {
-      // Identifiers name the directories the store materializes packages into.
       if (Array.isArray(nested)) throw refuse(`unrecognized ${where}`);
       for (const id of Object.keys(nested as Record<string, unknown>))
         if (refusedLockfileId(id))
@@ -345,8 +254,6 @@ function checkLockfileNode(
       for (const field of ['directory', 'tarball', 'repo']) {
         const value = resolution[field];
         if (typeof value === 'string') {
-          // Git resolutions omit the `git+` prefix. Their file URLs still
-          // need URL decoding, not relative dependency-path interpretation.
           const spec = field === 'repo' && /^file:/i.test(value.trim())
             ? `git+${value.trim()}`
             : value;
@@ -361,13 +268,6 @@ function checkLockfileNode(
   }
 }
 
-/**
- * A map whose values pnpm turns into installed dependency specs (or, for
- * `patchedDependencies`, patch paths): values naming paths must resolve inside
- * the worktree, and keys must not traverse out of the write roots. Nested
- * entries (npm-style `"foo": { ".": "1" }` overrides, `catalogs`, package
- * extension fields) recurse under the same rule.
- */
 function checkSpecMap(
   file: string,
   base: string,
@@ -391,14 +291,10 @@ function checkSpecMap(
   }
 }
 
-/** The path a dependency spec names, or undefined for registry specs. */
 function specPathTarget(spec: string): string | undefined {
   const value = spec.trim();
   if (/^git\+file:/i.test(value)) {
     try {
-      // Git refs are URL fragments, not part of the filesystem path. Node also
-      // decodes escaped names and Windows drive/UNC paths; slicing `file:`
-      // would check a different path from the one Git clones.
       return fileURLToPath(new URL(value.slice('git+'.length)));
     } catch {
       throw refuse('pnpm dependency has an invalid local Git URL');
@@ -418,15 +314,6 @@ function specPathTarget(spec: string): string | undefined {
   return namedPath ? target : undefined;
 }
 
-/**
- * A path dependency (`link:`, `file:`, `git+file:`, a relative or absolute path)
- * makes pnpm symlink or copy whatever it names — including outside the worktree, where a
- * collaborator can point at credentials or user data. Unverified content may
- * depend on registry packages or on paths that stay inside the tree only.
- * `file:` targets are collected for the archive check below: pnpm reads the
- * package metadata out of them, never out of a manifest we see.
- */
-/** The one directory pnpm actually uses for this spec. */
 interface SpecOptions {
   archives?: Set<string>;
   directory?: string;
@@ -458,9 +345,6 @@ function checkDependencySpecs(
     const specs = manifest[field];
     if (typeof specs !== 'object' || specs === null || Array.isArray(specs)) continue;
     for (const [name, spec] of Object.entries(specs as Record<string, unknown>)) {
-      // pnpm joins each installed name under its write roots: a traversal name
-      // escapes wherever those point (`node_modules/../../..` reaches outside
-      // the worktree), so names are checked before any spec.
       if (refusedDependencyName(name))
         throw refuse(`pnpm dependency name leaves the worktree: ${name}`);
       if (typeof spec === 'string') checkDependencySpec(file, base, name, spec, opts);
@@ -468,12 +352,6 @@ function checkDependencySpecs(
   }
 }
 
-/**
- * The manifest of a package pnpm installs out of an archive: no manifest check
- * sees into `file:` tarballs, yet pnpm joins the names inside under the write
- * roots. Names must be package names, and specs may not name paths at all — a
- * path resolves against the store location pnpm extracts to, not the tree.
- */
 function checkArchiveManifest(where: string, text: string): void {
   let manifest: unknown;
   try {
@@ -515,7 +393,6 @@ function checkArchiveManifest(where: string, text: string): void {
   }
 }
 
-/** `package.json` out of an archive pnpm installs from, without extracting it. */
 async function readArchiveManifest(file: string): Promise<string | undefined> {
   let manifest: string | undefined;
   let manifestCount = 0;
@@ -529,13 +406,8 @@ async function readArchiveManifest(file: string): Promise<string | undefined> {
         failure ??= refuse('archive holds too many entries');
         return false;
       }
-      // pnpm strips the archive's first directory when unpacking. Dot segments
-      // and repeated separators can name the same extracted manifest even
-      // though tar reports distinct entry names. Count that destination once.
       const archivePath = entryPath.replace(/\\/g, '/');
       if (path.posix.isAbsolute(archivePath) || /^[a-zA-Z]:/.test(archivePath)) {
-        // Unpackers can strip absolute prefixes before applying `strip: 1`.
-        // Refuse these instead of guessing which manifest would be installed.
         failure ??= refuse('archive has an absolute entry');
         return false;
       }
@@ -585,7 +457,6 @@ function checkWorkspaceYaml(
   try {
     settings = yaml.load(text);
   } catch {
-    // Content pnpm could not parse either; never install content we cannot check.
     throw refuse(`unparseable ${path.basename(file)}`);
   }
   if (settings === null || settings === undefined) return;
@@ -597,10 +468,8 @@ function checkWorkspaceYaml(
 function checkPackageJson(file: string, base: string, text: string, opts: SpecOptions = {}): void {
   let manifest: unknown;
   try {
-    // JSON.parse is exactly what pnpm reads, modulo a byte-order mark.
     manifest = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
-    // A fixture pnpm never reads; it cannot configure anything either.
     return;
   }
   if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return;
@@ -609,8 +478,6 @@ function checkPackageJson(file: string, base: string, text: string, opts: SpecOp
   if (typeof pnpm === 'object' && pnpm !== null && !Array.isArray(pnpm))
     checkSettings(`${path.basename(file)}#pnpm`, pnpm as Record<string, unknown>, file, base, opts);
   checkDependencySpecs(file, base, record, opts);
-  // npm-style top-level `overrides` and yarn-style `resolutions` generate
-  // dependency specs just like `pnpm.overrides` does.
   for (const key of ['overrides', 'resolutions'])
     if (key in record)
       checkSpecMap(file, base, `${path.basename(file)}#${key}`, record[key], 'pattern', 0, opts);
@@ -635,23 +502,15 @@ async function contained(link: string, resolved: string, root: string, rootReal:
     process.platform === 'win32' ? value.toLowerCase() : value;
   if (!within(canonical(resolved), canonical(root)))
     throw refuse(`symlink leaves the worktree: ${path.relative(root, link)}`);
-  // The resolved target may sit under further links; the whole chain must stay in.
   try {
     const chain = await realpath(link);
     if (!within(canonical(chain), canonical(rootReal)))
       throw refuse(`symlink chain leaves the worktree: ${path.relative(root, link)}`);
   } catch (error) {
-    // A dangling link is judged by its textual target above (fail closed).
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
-/**
- * Every prospective write root under `directory` (its `node_modules` and the
- * virtual store pnpm keeps inside) must be a real descendant of the worktree:
- * within it textually, and with every existing part of the path resolving within
- * it, so a leftover link from a previous run cannot point the writes outside.
- */
 async function assertWriteRootDescends(root: string, rootReal: string, directory: string): Promise<void> {
   const within = (target: string, base: string) => {
     const relative = path.relative(base, target);
@@ -662,7 +521,6 @@ async function assertWriteRootDescends(root: string, rootReal: string, directory
   for (const name of [
     'node_modules',
     path.join('node_modules', '.pnpm'),
-    // The store `installCindyMakeWorktree` pins for unverified content.
     path.join('node_modules', '.cindy-make-store'),
   ]) {
     const target = path.resolve(directory, name);
@@ -686,19 +544,13 @@ async function assertWriteRootDescends(root: string, rootReal: string, directory
   }
 }
 
-/**
- * Refuse installation of unverified content whose pnpm writes could leave the
- * worktree; see the module comment for what is checked and why. An install of
- * content the user has verified does not run this: its `.npmrc` may configure
- * the machine's own store as the user chose.
- */
 export async function assertPnpmInstallContained(root: string): Promise<void> {
   const base = path.resolve(root);
   let rootReal = base;
   try {
     rootReal = await realpath(base);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; // nothing to install into
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw refuse('unreadable worktree');
   }
   const packageDirectories: string[] = [base];
@@ -717,16 +569,12 @@ export async function assertPnpmInstallContained(root: string): Promise<void> {
       if (++scanned > MAX_SCANNED_ENTRIES) throw refuse('worktree holds too many entries');
       const full = path.join(directory, entry.name);
       if (entry.isSymbolicLink()) {
-        // A recognized config behind a link is never walked past: pnpm follows
-        // the link and reads what this scan would have skipped.
         if (isPnpmConfigName(entry.name))
           throw refuse(`pnpm config is a symlink: ${path.relative(base, full)}`);
         await contained(full, path.resolve(directory, await readlink(full)), base, rootReal);
-        continue; // never walk through a link
+        continue;
       }
       if (!entry.isFile()) {
-        // `.git` bookkeeping and installed dependencies are the harness's and
-        // pnpm's own; the `node_modules` entry itself is checked as a link above.
         if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules')
           await walk(full, depth + 1);
         continue;
@@ -745,9 +593,6 @@ export async function assertPnpmInstallContained(root: string): Promise<void> {
   await walk(base, 0);
   for (const directory of packageDirectories)
     await assertWriteRootDescends(base, rootReal, directory);
-  // A `file:` dependency installs as a package out of an archive: the names pnpm
-  // joins under the write roots come from the manifest inside it, which no walk
-  // of the tree can see. Every referenced archive is checked too.
   let scannedArchives = 0;
   for (const archive of archives) {
     if (++scannedArchives > MAX_ARCHIVES) throw refuse('worktree holds too many archives');
@@ -755,8 +600,6 @@ export async function assertPnpmInstallContained(root: string): Promise<void> {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw refuse('unreadable archive');
     });
-    // A missing archive fails the install on its own; a directory dependency's
-    // manifest was already walked above.
     if (!entry || entry.isDirectory()) continue;
     if (entry.isSymbolicLink() || !entry.isFile())
       throw refuse(`unrecognized archive: ${path.relative(base, archive)}`);
@@ -769,13 +612,6 @@ export async function assertPnpmInstallContained(root: string): Promise<void> {
   }
 }
 
-/**
- * After installing unverified content, every link the install created under the
- * write roots must resolve within the worktree: a frozen lockfile carries specs
- * the pre-install manifest checks never saw, and installed package content may
- * ship links of its own. Plain files are skipped — only directories and links
- * can lead a later read outside the tree.
- */
 export async function assertPnpmInstallLinksContained(root: string): Promise<void> {
   const base = path.resolve(root);
   let rootReal = base;
@@ -799,7 +635,7 @@ export async function assertPnpmInstallLinksContained(root: string): Promise<voi
       if (entry.isSymbolicLink()) {
         if (++scanned > MAX_SCANNED_ENTRIES) throw refuse('worktree holds too many entries');
         await contained(full, path.resolve(directory, await readlink(full)), base, rootReal);
-        continue; // never walk through a link
+        continue;
       }
       if (!entry.isDirectory() || entry.name === '.git') continue;
       if (++scanned > MAX_SCANNED_ENTRIES) throw refuse('worktree holds too many entries');

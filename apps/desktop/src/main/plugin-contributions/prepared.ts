@@ -7,7 +7,7 @@ import type {
   PreparedPluginContribution,
   ContributionInstallationBinding,
 } from '../../shared/pluginContributions.js';
-import { ghostInstallApprovalToken } from '../../shared/ghost.js';
+import { ghostInstallApprovalToken, ghostPermissionItems } from '../../shared/ghost.js';
 import { findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../shared/pluginIdentity.js';
 import { app } from 'electron';
 import {
@@ -58,7 +58,6 @@ export interface PreparedEntry {
   directory: string;
   filePath: string;
   summary: PreparedPluginContribution;
-  /** An idempotency key for this fixed package submission. */
   idempotencyKey: string;
   expiresAt: number;
 }
@@ -66,7 +65,6 @@ export interface PreparedEntry {
 const entries = new Map<string, PreparedEntry>();
 const TTL_MS = 30 * 60_000;
 
-/** Source and approval are independent gates. Neither proves code authorship. */
 export function readContributionInstallation(instanceId: string, expected?: ContributionInstallationBinding) {
   const ghost = findInstalledGhostByInstanceId(getGhostManager().list(), instanceId);
   if (!ghost) throwIpcError('NOT_FOUND', 'Installed plugin not found');
@@ -98,17 +96,13 @@ async function prune(): Promise<void> {
   }
 }
 
-/** Never accepts a source path. Main resolves the exact approved installation. */
 export async function prepareInstalledContribution(
   instanceId: string,
   _source: 'manual' | 'ai' = 'manual',
   expected?: ContributionInstallationBinding,
 ): Promise<PreparedPluginContribution> {
-  // Host records the source on its request; the byte snapshot is source independent.
   void _source;
   const owner = contributionOwnerKey();
-  // Every caller owns its own preview. A disposed StrictMode render must not
-  // discard another caller's identical package or idempotency key.
   return prepare(owner, instanceId, expected);
 }
 
@@ -166,11 +160,11 @@ async function prepare(
       description: manifest.description ?? '',
       version: manifest.version,
       releaseNotes: manifest.releaseNotes,
+      permissionLabels: [...new Set(ghostPermissionItems(manifest).map(item => item.labelKey))],
       sha256,
       sizeBytes: snapshot.bytes.byteLength,
       expiresAt: new Date(expiresAt).toISOString(),
     };
-    // Another caller may have filled the last slot during the asynchronous work.
     if ([...entries.values()].filter((entry) => entry.owner === owner && !entry.pinned).length >= 8)
       throwIpcError('PRECONDITION_FAILED', 'Too many prepared contributions');
     entries.set(preparedId, {

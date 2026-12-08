@@ -44,7 +44,6 @@ describe('render item identity across asynchronous cards', () => {
       expect(row.lastElementChild?.className).toContain('min-w-0');
       expect(row.lastElementChild?.querySelector('[data-testid="plugin-result-card"]')?.textContent)
         .toBe('result');
-      // 渲染项标识必须落在消息列的直接子元素上，否则滚动到插件卡时锚点丢失。
       expect(findRenderItemElement(host, 'ghost-card-1')).toBe(row);
       expect(row.querySelector('[data-testid="plugin-result-card"]')?.hasAttribute('data-render-item-key'))
         .toBe(false);
@@ -54,7 +53,6 @@ describe('render item identity across asynchronous cards', () => {
   });
 });
 
-// Exercise the actual capture callback, including absent/zero-height rows and gaps.
 it('captures a visible row after empty rows and retains its signed viewport gap', () => {
   const source = readFileSync(resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8');
   const start = source.indexOf('  const measureViewportTop = useCallback');
@@ -70,8 +68,8 @@ it('captures a visible row after empty rows and retains its signed viewport gap'
     row.dataset.renderItemKey = key;
     row.getBoundingClientRect = () => ({ top, bottom: top + height, height }) as DOMRect;
   }
-  const result = new Function('useCallback', 'scrollRef', 'itemsRef', 'pickIntersectingChildAnchor', 'readViewportChildAnchorClientId', code)(
-    (callback: unknown) => callback, { current: container }, { current: items }, pickIntersectingChildAnchor, readViewportChildAnchorClientId,
+  const result = new Function('useCallback', 'scrollRef', 'itemsRef', 'messageViewportRef', 'pickIntersectingChildAnchor', 'readViewportChildAnchorClientId', code)(
+    (callback: unknown) => callback, { current: container }, { current: items }, { current: null }, pickIntersectingChildAnchor, readViewportChildAnchorClientId,
   );
   expect(result).toEqual({ viewportTopKey: 'visible', offset: -14 });
 });

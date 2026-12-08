@@ -1,3 +1,4 @@
+import { configureAppDataDir } from '../../userDataPath';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -5,6 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 
 const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-import-local-skill-test-'));
+configureAppDataDir(path.join(TEST_ROOT, 'userData'));
 
 function removeTestRoot(): void {
   fs.rmSync(TEST_ROOT, {
@@ -32,6 +34,7 @@ vi.mock('../../logger', () => ({
 
 vi.mock('../../authManager', () => ({
   getCurrentUserId: vi.fn(() => 'user-1'),
+  getCurrentDataOwnerId: vi.fn(() => 'user-1'),
 }));
 
 vi.mock('../registry', () => ({
@@ -48,6 +51,7 @@ vi.mock('../../maker-host/shared-global-skills.js', () => ({
   prepareSharedGlobalSkillLinks: vi.fn(async () => ({ warnings: [] })),
   prepareSharedProjectSkillLinks: vi.fn(async () => ({ warnings: [] })),
   projectWorkingDirFromSkillPath: vi.fn(() => null),
+  shouldProjectToClaudeSkills: vi.fn(async () => true),
 }));
 
 vi.mock('../installService', () => ({
@@ -72,7 +76,7 @@ async function writeZip(files: Record<string, string | Buffer>): Promise<string>
 describe('importLocalSkill zip / installPath guards', () => {
   it('does not import over a directory leased by another client', async () => {
     const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
-    const { importLocalSkill } = await import('../importLocalSkill');
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
     const zipPath = await writeZip({ 'SKILL.md': '---\nname: leased-import\ndescription: fixture\n---\n' });
     const target = path.join(TEST_ROOT, '.agents', 'skills', 'leased-import');
     const release = await acquireSharedSkillMutationLease(['leased-import']);
@@ -83,7 +87,7 @@ describe('importLocalSkill zip / installPath guards', () => {
   });
 
   it('inspect rejects an oversized SKILL.md before full-budget inflate', async () => {
-    const { inspectLocalSkill } = await import('../importLocalSkill');
+    const { inspectLocalSkill } = await import('../importLocalSkill.desktop');
     const huge = `---
 name: huge-skill
 description: too large
@@ -101,7 +105,7 @@ ${'x'.repeat(2 * 1024 * 1024 + 100)}
   });
 
   it('import rejects relative installPath and non-skill roots', async () => {
-    const { importLocalSkill } = await import('../importLocalSkill');
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
     const zipPath = await writeZip({
       'SKILL.md': `---
 name: demo-skill
@@ -126,6 +130,41 @@ description: A demo skill
     expect(outside.success).toBe(false);
     if (!outside.success) {
       expect(outside.message).toMatch(/\.agents\/skills|\.claude\/skills/);
+    }
+  });
+
+  it('creates the Claude discovery link for a global import only when projection is allowed (#9282)', async () => {
+    const shared = await import('../../maker-host/shared-global-skills.js');
+    const { ensureSymlinkToShared } = await import('../installService');
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
+    const fakeHome = path.join(TEST_ROOT, 'claude-gate-home');
+    const home = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+    try {
+      vi.mocked(ensureSymlinkToShared).mockClear();
+      vi.mocked(shared.shouldProjectToClaudeSkills).mockResolvedValue(true);
+      const onZip = await writeZip({
+        'SKILL.md': '---\nname: gate-on-skill\ndescription: d.\n---\nBody\n',
+      });
+      const on = await importLocalSkill({ filePath: onZip });
+      expect(on).toMatchObject({ success: true });
+      expect(ensureSymlinkToShared).toHaveBeenCalledWith(
+        path.join(fakeHome, '.claude', 'skills', 'gate-on-skill'),
+        path.join(fakeHome, '.agents', 'skills', 'gate-on-skill'),
+      );
+
+      vi.mocked(ensureSymlinkToShared).mockClear();
+      vi.mocked(shared.shouldProjectToClaudeSkills).mockResolvedValue(false);
+      const offZip = await writeZip({
+        'SKILL.md': '---\nname: gate-off-skill\ndescription: d.\n---\nBody\n',
+      });
+      const off = await importLocalSkill({ filePath: offZip });
+      expect(off).toMatchObject({ success: true });
+      expect(ensureSymlinkToShared).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(fakeHome, '.claude'))).toBe(false);
+      expect(fs.existsSync(path.join(fakeHome, '.agents', 'skills', 'gate-off-skill'))).toBe(true);
+    } finally {
+      home.mockRestore();
+      vi.mocked(shared.shouldProjectToClaudeSkills).mockResolvedValue(true);
     }
   });
 });

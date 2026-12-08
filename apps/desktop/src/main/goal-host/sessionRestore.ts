@@ -5,11 +5,14 @@ import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.
 import { preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
 import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { wireSessionToIpc } from '../maker-ipc/register.js';
+import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
 import type { SessionLike } from './types.js';
 
+type GoalRestoreLiveSession = SessionLike;
+
 interface GoalSessionRestoreMaker {
-  getSession(sessionId: string): SessionLike | undefined;
+  getSession(sessionId: string): GoalRestoreLiveSession | undefined;
   getSessionMeta(sessionId: string): Promise<SessionMeta | null>;
   createSession(opts: MakerSessionCreateOpts): Promise<Session>;
 }
@@ -18,7 +21,6 @@ interface GoalSessionRow {
   providerId: string | null;
 }
 
-/** Injectable seams keep the dormant-session restore ordering deterministic in tests. */
 export interface RestoreGoalSessionDeps {
   maker: GoalSessionRestoreMaker;
   warn(message: string, meta: Record<string, unknown>): void;
@@ -29,19 +31,11 @@ export interface RestoreGoalSessionDeps {
   wireSession?: (session: Session) => void;
 }
 
-/**
- * Resume a dormant Goal session with the same persisted Orca context as SEND.
- * Orca options must be reconstructed before Maker's singleflight boundary so a
- * concurrent rehydrate can only join a correctly configured startup.
- */
 export async function restoreSessionForGoal(
   sessionId: string,
   deps: RestoreGoalSessionDeps,
 ): Promise<SessionLike | undefined> {
   const live = deps.maker.getSession(sessionId);
-  // A failed close leaves the Session in Maker's live map with status=error.
-  // Do not hand that poisoned object back to Goal: Maker.createSession owns the
-  // retry-close-then-rebuild boundary for this exact state.
   if (live && live.getStatus?.() !== 'error') return live;
 
   const meta = await deps.maker.getSessionMeta(sessionId).catch(() => null);
@@ -49,6 +43,7 @@ export async function restoreSessionForGoal(
     deps.warn('[goal-host] cannot resume session (no meta)', { sessionId });
     return undefined;
   }
+  const pluginEngine = isPluginEngineTask(meta);
 
   try {
     const row = await (deps.getSessionRow ?? getSessionRowSnapshot)(sessionId);
@@ -62,8 +57,8 @@ export async function restoreSessionForGoal(
       fastMode: meta.fastMode,
       resumeSessionId: meta.sdkSessionId,
       remoteHostId: meta.remoteHostId,
-      // A persisted null explicitly selects the Cindy default route for Pi;
-      // only a missing row has no route value to pass through.
+      ...(pluginEngine && meta.agentDeviceId ? { agentDeviceId: meta.agentDeviceId } : {}),
+      ...(pluginEngine ? { fastMode: false } : {}),
       providerId: row?.providerId,
     };
 

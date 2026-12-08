@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
 import type { CSSProperties, ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Search } from 'lucide-react';
 
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -32,20 +32,14 @@ import {
 } from '../../../shared/workLouderCodex';
 import { WorkLouderCodexKeycapGlyph } from './WorkLouderCodexKeycapGlyphs';
 
-/** A physical key location that can be opened by the layout editor. */
 export type WorkLouderCodexAgentKey = `AG0${0 | 1 | 2 | 3 | 4 | 5}`;
-/** The two parts of the board that are not keycaps but are still configurable. */
 export type WorkLouderCodexControlPart = 'analog' | 'encoder';
 export type WorkLouderCodexEditableKey =
   WorkLouderCodexCommandSlot | WorkLouderCodexAgentKey | WorkLouderCodexControlPart;
 
-/** Hover copy for one part of the board: the legend, what it does, and why. */
 export interface WorkLouderCodexKeyHint {
-  /** Keycap legend or slot id, shown in bold on the first line. */
   legend: string;
-  /** What the key is bound to. */
   name?: string | null;
-  /** One line of detail under the name. */
   description?: string | null;
 }
 
@@ -53,41 +47,20 @@ export interface WorkLouderCodexKeyboardLayoutProps {
   layout: WorkLouderCodexLayout;
   agentSlots: readonly WorkLouderCodexAgentSlotState[];
   disabled?: boolean;
-  /** Which physical board to draw; the two models do not look alike. */
   model?: WorkLouderModel;
   labels: {
     analogStick: string;
     encoder: string;
     indicator: string;
   };
-  /** Hover copy per part; the board itself carries no lettering. */
   hintFor?(key: WorkLouderCodexEditableKey): WorkLouderCodexKeyHint | null;
-  /**
-   * Whether a part has anything of its own to edit. Task keys do not when all
-   * six follow one shared rule, and a key that opens nothing should not look
-   * like a button.
-   */
   canEdit?(key: WorkLouderCodexEditableKey): boolean;
   onEditKeycap?(slot: WorkLouderCodexEditableKey): void;
   pressedParts?: ReadonlySet<WorkLouderCodexPreviewPart>;
-  /** Cumulative encoder detents since the settings page opened. */
   encoderTurns?: number;
-  /** Live stick report. Distance 0 keeps the cap centred. */
   analogStick?: { angle: number; distance: number } | null;
 }
 
-/**
- * Draws the physical object the user owns: a 4×4 board with the analog stick
- * in one corner and the encoder in the other. Both boards keep the same three
- * status lights bottom-left. They differ in the rest of the bottom row and
- * the cap colours: Codex has a double-width MIC keycap; Creator has thirteen
- * blank 1U caps.
- *
- * The real keycaps carry artwork (Codex) or nothing at all (Creator) and no
- * legends either way, so neither does this. What a key is bound to belongs in
- * the hover tooltip, and changing it belongs behind a click on the key itself,
- * which is why there are no separate per-key rows anywhere else in the panel.
- */
 export function WorkLouderCodexKeyboardLayout({
   layout,
   agentSlots,
@@ -115,15 +88,12 @@ export function WorkLouderCodexKeyboardLayout({
       disabled={disabled}
       pressed={pressedParts?.has(slot) ?? false}
       onEdit={editHandlerFor(slot)}
-      // Default shipped caps: Codex task keys are translucent; Creator's set is
-      // all black. Hardware is the same — only the factory keycap kit differs.
       className={
         isCreator
           ? 'bg-[var(--wl-command-cap)]'
           : 'bg-[var(--wl-agent-cap)]'
       }
     >
-      {/* Agent keys wear no artwork — just the lit dot that marks a task slot. */}
       <span aria-hidden="true" className="block size-3 rounded-full bg-[var(--wl-agent-dot)]" />
     </BoardPart>
   );
@@ -233,56 +203,30 @@ function workLouderGridItemStyle(
   };
 }
 
-/**
- * Board colours describe one physical object, so they are fixed values rather
- * than semantic tokens: the task keys ship with translucent white caps and the
- * command keys with dark ones, and that contrast has to survive in both themes.
- * Routing them through `--surface-*` inverted the board in dark mode, which is
- * exactly backwards from the hardware. Only the shell tracks the app theme.
- */
 const WORKLOUDER_CODEX_BOARD_TOKENS = {
-  // One key tall. Keys are square, so this is their width too; the double-width
-  // microphone key spans two columns without getting any taller.
   '--wl-key-size': '64px',
   '--wl-board': 'var(--surface-chip)',
-  // The rim reads as the edge of a case.
   '--wl-edge': 'var(--border-default)',
-  // Task keys: pale translucent caps, the lightest thing on the board.
   '--wl-agent-cap': 'rgb(214 214 214 / 0.92)',
   '--wl-agent-dot': '#8177c8',
-  // Command keys: dark caps with light artwork.
   '--wl-command-cap': '#2a2b30',
   '--wl-command-glyph': 'rgb(236 236 236)',
-  // The stick: a well the same colour family as the task keys, so the dark
-  // thumb cap reads against it instead of disappearing into a black square.
   '--wl-stick-housing': 'rgb(198 198 200 / 0.96)',
   '--wl-stick-cap': '#2a2b30',
 } as CSSProperties;
 
-/**
- * Creator's factory kit is all black PBT, so the on-screen board matches that
- * default layout. The PCB is the same as Codex; only the shipped caps differ.
- */
 const WORKLOUDER_CREATOR_BOARD_TOKENS = {
   '--wl-key-size': '64px',
   '--wl-board': 'var(--surface-chip)',
   '--wl-edge': 'var(--border-default)',
-  // Task keys: the same black PBT as the command keys, with a brighter slot
-  // dot so the six agent keys stay readable against all-dark caps.
   '--wl-agent-cap': '#2a2b30',
   '--wl-agent-dot': '#a99df2',
-  // Command keys: identical black caps.
   '--wl-command-cap': '#2a2b30',
   '--wl-command-glyph': 'rgb(236 236 236)',
   '--wl-stick-housing': 'rgb(198 198 200 / 0.96)',
   '--wl-stick-cap': '#2a2b30',
 } as CSSProperties;
 
-/**
- * One clickable part of the board. Everything the user can configure — keycaps,
- * agent keys, the stick, the encoder — renders through here so they share the
- * same press feedback, focus ring, and hover tooltip.
- */
 function BoardPart({
   part,
   hint,
@@ -338,7 +282,6 @@ function BoardPart({
   );
 }
 
-/** Three stacked lines: legend, what it runs, and what that means. */
 function KeyHint({ hint }: { hint: WorkLouderCodexKeyHint }) {
   return (
     <span className="flex flex-col gap-0.5">
@@ -349,10 +292,6 @@ function KeyHint({ hint }: { hint: WorkLouderCodexKeyHint }) {
   );
 }
 
-/**
- * The stick sits in a square well the size of a keycap, with a dark thumb
- * cap in the middle — it is not a bare circle like the encoder.
- */
 function AnalogStick({
   label,
   analog,
@@ -380,10 +319,7 @@ function AnalogStick({
   );
 }
 
-/** The encoder is a round wheel that stands proud of the board. */
 function Encoder({ label, turns }: { label: string; turns: number }) {
-  // Firmware ENC_CW is visually counterclockwise on this board. CSS rotate()
-  // is clockwise-positive, so the drawn knob has to flip the sign.
   return (
     <span
       aria-hidden="true"
@@ -399,7 +335,6 @@ function Encoder({ label, turns }: { label: string; turns: number }) {
   );
 }
 
-/** The board's three status LEDs. Decorative — they mirror hardware state. */
 function StatusLights() {
   return (
     <span aria-hidden="true" className="flex flex-col gap-1">
@@ -420,13 +355,9 @@ export interface WorkLouderCodexKeycapPickerProps {
   onSelect(keycapId: WorkLouderCodexKeycapId): void;
   onSave?(): void;
   onCancel?(): void;
-  /** Keycap artwork this board cannot physically wear, e.g. Creator's missing MIC caps. */
   excludeKeycaps?: readonly WorkLouderCodexKeycapId[];
-  /** When true, only 2U caps are listed. Defaults to the legacy merged-mic slot. */
   double?: boolean;
-  /** Extra controls shown under the grid, e.g. the action bound to this key. */
   children?: ReactNode;
-  /** Role or other controls that must sit above the keycap library. */
   header?: ReactNode;
   copy: {
     title: string;
@@ -435,7 +366,6 @@ export interface WorkLouderCodexKeycapPickerProps {
     close: string;
     cancel?: string;
     save?: string;
-    /** Label for unprinted caps. The catalogue numbers them; the user should not see that. */
     blank: string;
   };
 }
@@ -445,7 +375,6 @@ function keycapPickerLabel(keycapId: WorkLouderCodexKeycapId, blank: string): st
   return isWorkLouderCodexBlankKeycap(canonical) ? blank : canonical;
 }
 
-/** Codex-style visual keycap library used by the keyboard layout editor. */
 export function WorkLouderCodexKeycapPicker({
   open,
   slot,
@@ -485,8 +414,8 @@ export function WorkLouderCodexKeycapPicker({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
-        <Dialog.Content onPointerDownOutside={(event) => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-[10000] flex max-h-[min(760px,calc(100vh-48px))] w-[min(720px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none">
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content onPointerDownOutside={(event) => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(760px,calc(100vh-48px))] w-[min(720px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none">
           <div className="flex items-start justify-between gap-4 px-6 pb-4 pt-6">
             <div className="min-w-0">
               <Dialog.Title className="text-18 font-medium leading-[1.3]">
@@ -499,16 +428,13 @@ export function WorkLouderCodexKeycapPicker({
           </div>
           {header ? <div className="px-6 pb-4">{header}</div> : null}
           <div className="px-6 pb-4">
-            <label className="flex h-10 items-center gap-2 rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3 focus-within:ring-2 focus-within:ring-[var(--focus-ring-soft)]">
-              <Search size={16} className="text-[var(--text-tertiary)]" aria-hidden="true" />
-              <input
-                value={query}
-                onChange={(event) => onQueryChange(event.currentTarget.value)}
-                placeholder={copy.searchPlaceholder}
-                autoFocus
-                className="min-w-0 flex-1 bg-transparent text-13 text-[var(--settings-input-text)] outline-none placeholder:text-[var(--text-placeholder)]"
-              />
-            </label>
+            <SearchInput
+              value={query}
+              onChange={onQueryChange}
+              placeholder={copy.searchPlaceholder}
+              aria-label={copy.searchPlaceholder}
+              autoFocus
+            />
           </div>
           <div className="grid min-h-0 flex-1 grid-cols-6 gap-3 overflow-y-auto px-6 pb-6 max-md:grid-cols-4">
             {keycaps.map((keycapId) => {
@@ -573,7 +499,6 @@ export function WorkLouderCodexKeycapPicker({
   );
 }
 
-/** Shell for the non-keycap editors (agent keys, microphone, stick, encoder). */
 export function WorkLouderCodexPartEditor({
   open,
   onOpenChange,
@@ -594,8 +519,8 @@ export function WorkLouderCodexPartEditor({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
-        <Dialog.Content onPointerDownOutside={(event) => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-[10000] flex max-h-[min(700px,calc(100vh-48px))] w-[min(520px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none">
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content onPointerDownOutside={(event) => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(700px,calc(100vh-48px))] w-[min(520px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none">
           <div className="px-6 pb-4 pt-6">
             <Dialog.Title className="text-18 font-medium leading-[1.3]">{title}</Dialog.Title>
             <Dialog.Description className="mt-1 text-13 leading-[1.4] text-[var(--text-secondary)]">

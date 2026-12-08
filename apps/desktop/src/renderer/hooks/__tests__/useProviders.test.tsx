@@ -125,7 +125,6 @@ describe('useProviders', () => {
       mocks.latestListener?.(null);
     });
     expect(result.current.loadFailed).toBe(true);
-    // Keep existing readiness guards closed until a usable snapshot arrives.
     expect(result.current.loading).toBe(true);
 
     act(() => {

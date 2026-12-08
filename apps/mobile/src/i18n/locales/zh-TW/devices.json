@@ -1,5 +1,32 @@
 {
+  "widgetGuideAction": "加入小工具",
+  "widgetGuideIntro": "小工具是放在主畫面上的小卡片。不用打開 Cindy，就能查看訂閱餘量和今天的 Token 用量。",
+  "widgetGuideExample": "主畫面上，Cindy 小工具和 App 圖示排在一起。",
+  "widgetGuidePicker": "「編輯」→「加入小工具」",
+  "widgetGuideIOS": "按住主畫面空白處，點{{picker}}。\n\n搜尋 Cindy，選擇「訂閱餘量」或「每日用量」，點「加入小工具」。",
+  "widgetGuideAndroid": "按住主畫面空白處，開啟「小工具」。\n\n找到 Cindy，將「訂閱餘量」或「每日用量」拖曳到主畫面。",
+  "widgetGuideHome": "主畫面",
+  "widgetGuideLock": "鎖定畫面",
+  "widgetGuideLockIOS": "鎖定畫面也能加入：按住鎖定畫面，點「自訂」。",
+  "widgetGuideDismiss": "知道了",
+  "usageOther": "其他",
+  "usageTitle": "用量概覽",
+  "usageAllComputers": "全部電腦",
+  "usageAllWaitingNotice": "尚未同步：{{names}}",
+  "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
+  "usageOnlyDevice": "僅 {{name}}",
+  "usagePlans": "方案剩餘額度",
+  "usageBudget": "本期剩餘預算",
+  "usageWaiting": "連上電腦後，這裡會顯示方案剩餘額度和今日用量",
+  "usageUpdateDesktop": "更新電腦上的 Cindy 後即可查看用量",
+  "usageWaitingTitle": "用量會顯示在這裡",
+  "usageWaitingCopy": "手機連上你的電腦後，會自動同步各帳號的方案剩餘額度和每日用量，通常幾秒就好。",
+  "usageUpdateDesktopTitle": "更新電腦上的 Cindy 後即可查看",
+  "usageUpdateDesktopCopy": "電腦上的 Cindy 版本較舊，還不能把用量同步到手機。更新後會自動顯示。",
   "management": {
+    "addCloud": "新增雲端主機",
+    "preparingCloud": "雲端主機 · 準備中",
+    "manageCloud": "管理雲端主機",
     "title": "裝置管理",
     "openDevice": "查看 {{name}} 的裝置詳細資訊",
     "details": "裝置詳細資訊",
@@ -8,12 +35,12 @@
     "notFound": "此裝置已不在你的帳號中。",
     "deleteDevice": "刪除裝置",
     "deleteTitle": "刪除「{{name}}」？",
-    "deleteMessage": "將此裝置從帳號中移除並中斷遠端連線。裝置上的任務和檔案會保留，重新登入後可再次加入。",
+    "deleteMessage": "將此裝置從帳號中移除並中斷遠端連線。裝置上的任務和檔案會保留，在那台裝置上點「重新加入」即可回來。",
     "deleteFailed": "刪除裝置失敗。",
     "deleteOnline": "目前伺服器尚不支援移除線上裝置，請待服務升級後重試。",
     "deleteRejectedWhileOffline": "未能刪除裝置：伺服器仍將它記為線上，與清單中的離線狀態不一致",
-    "currentlyOnline": "目前在線",
-    "availableSection": "在線裝置",
+    "currentlyOnline": "目前上線中",
+    "availableSection": "線上裝置",
     "offlineSection": "離線裝置",
     "showAllOffline": "顯示全部 {{count}} 台",
     "showFewerOffline": "收合",
@@ -29,13 +56,179 @@
       "memory": "記憶體",
       "lastSeen": "最近上線",
       "deviceId": "裝置 ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "雲端主機",
+      "unknown": "電腦"
+    },
+    "connection": {
+      "direct": "E2EE 直連",
+      "relay": "E2EE 中繼",
+      "deviceLink": "Device Link",
+      "offline": "離線",
+      "pending": "路徑待確認"
+    },
+    "signal": {
+      "excellent": "極佳",
+      "good": "良好",
+      "fair": "一般",
+      "slow": "較慢",
+      "unavailable": "尚無延遲資料",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "對端 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "快捷操作",
+    "infoSection": "裝置資訊",
+    "manageSection": "管理",
+    "liveStatus": {
+      "sectionTitle": "即時狀態",
+      "refreshA11y": "重新整理即時狀態",
+      "loading": "正在讀取即時狀態…",
+      "updateRequired": "更新這台電腦上的 Cindy 後即可檢視即時狀態。",
+      "unavailable": "暫時無法讀取即時狀態。",
+      "cpuLabel": "CPU",
+      "memoryLabel": "記憶體",
+      "diskLabel": "磁碟",
+      "cpuValue": "{{percent}}% · {{cores}} 核心",
+      "cpuCoresOnly": "{{cores}} 核心",
+      "memoryValue": "可用 {{available}} / {{total}}",
+      "diskValue": "剩餘 {{free}} / {{total}}",
+      "activeNow": "使用中",
+      "idleMinutes": "閒置 {{count}} 分鐘",
+      "idleHours": "閒置 {{count}} 小時",
+      "onBattery": "電池供電",
+      "onBatteryShort": "電池",
+      "pluggedIn": "已接電源",
+      "noRunningTasks": "閒置就緒",
+      "runningTasksCount": "{{count}} 個任務執行中",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "可用記憶體 {{size}}",
+      "compactDiskFree": "磁碟餘 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "剩餘",
+      "totalAndUsed": "共 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "共 {{total}}",
+      "coresMeta": "{{cores}} 核心",
+      "loadMeta": "負載 {{load}}",
+      "refreshShort": "重新整理"
+    },
+    "peerUpdate": {
+      "sectionTitle": "應用程式更新",
+      "checking": "正在檢查更新…",
+      "availableTitle": "有新版本 {{version}}",
+      "currentVersion": "目前版本 {{version}}",
+      "action": "更新",
+      "actionA11y": "將 Cindy 更新至 {{version}}",
+      "downloading": "正在下載 {{version}}…",
+      "relaunching": "正在重啟更新到 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更新完成後該電腦會自動重新連線，可離開此頁面。",
+      "upToDate": "已是最新版本",
+      "recheckA11y": "重新檢查 Cindy 更新",
+      "checkFailed": "暫時無法檢查更新。",
+      "listBadgeA11y": "更新「{{name}}」上的 Cindy 到 {{version}}",
+      "confirm": {
+        "title": "更新「{{name}}」上的 Cindy？",
+        "description": "將把 Cindy 從 {{from}} 更新到 {{to}}。更新完成後該裝置會重啟 Cindy，遠端連線會短暫中斷。",
+        "busyWarning": "該裝置目前有執行中的任務或背景工作，重啟會將其中斷。",
+        "linuxPermissionHint": "Linux 受管安裝可能需要在目標裝置上輸入系統密碼。",
+        "windowsPermissionHint": "若安裝在受保護目錄，可能需要在目標裝置上確認系統權限。",
+        "action": "立即更新"
+      },
+      "feedback": {
+        "started": "已開始將「{{name}}」更新到 {{version}}",
+        "relaunching": "「{{name}}」正在重啟更新到 {{version}}",
+        "versionChanged": "「{{name}}」的新版本已變更，請重新確認。",
+        "noUpdate": "「{{name}}」目前沒有可安裝的新版本。",
+        "busy": "「{{name}}」正在執行另一次更新，請稍後再試。",
+        "failed": "未能更新「{{name}}」上的 Cindy。"
+      }
+    },
+    "systemSection": "系統與版本",
+    "wol": {
+      "wakeButton": "遠端喚醒",
+      "wakeA11y": "透過區域網路遠端喚醒 {{name}}",
+      "wakingShort": "喚醒中…",
+      "waitingShort": "等待上線…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "無法喚醒「{{name}}」。"
+      }
+    },
+    "iconEditor": {
+      "title": "編輯裝置圖示",
+      "edit": "編輯圖示",
+      "sectionLabel": "圖示",
+      "default": "恢復預設",
+      "defaultPlatformHint": "預設（系統平台）",
+      "defaultCloudHint": "預設（官方雲端主機）",
+      "ownImage": "自訂圖片",
+      "saveError": "無法儲存裝置圖示，請再試一次。",
+      "imageError": "無法讀取該圖片，請改用 PNG、JPG 或 WebP 圖片。",
+      "cancel": "取消",
+      "save": "儲存",
+      "presets": {
+        "cindy": "Cindy 雲端主機",
+        "laptop": "筆電",
+        "desktop": "桌上型顯示器",
+        "pc-case": "主機",
+        "server": "伺服器",
+        "cloud": "雲端",
+        "smartphone": "手機",
+        "tablet": "平板",
+        "terminal": "終端機",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "家裡",
+        "building": "辦公室",
+        "briefcase": "工作",
+        "globe": "海外節點",
+        "sparkles": "主力機",
+        "rocket": "建置與發布",
+        "wrench": "開發除錯",
+        "shield": "安全專用",
+        "bot": "AI 主機",
+        "gamepad": "測試機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "樹莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "迷你主機",
+        "handheld": "掌機"
+      },
+      "defaultDetectedHint": "預設 · 自動辨識為 {{label}}"
     }
   },
   "common": {
     "cancel": "取消",
     "save": "儲存",
     "delete": "刪除",
-    "create": "新建"
+    "create": "新增"
   },
   "resources": {
     "connectionUnknown": "連線狀態未知",
@@ -189,7 +382,7 @@
       "cindyMake": "Cindy Make",
       "empty": {
         "search": {
-          "title": "沒有符合結果",
+          "title": "沒有符合的結果",
           "copy": "請改用其他專案名稱、任務標題、電腦名稱或訊息關鍵字。"
         },
         "waiting": {
@@ -245,7 +438,9 @@
     "projectActions": {
       "newTask": "新增任務",
       "allTasks": "全部任務",
-      "search": "搜尋"
+      "search": "搜尋",
+      "archiveAll": "封存全部任務",
+      "unarchiveAll": "還原全部已封存任務"
     },
     "taskSuggestions": {
       "connected": "電腦已連線",
@@ -253,7 +448,7 @@
       "copy": "從這裡交給 Cindy，在電腦上幫你處理。任務進度，隨時回手機查看。",
       "footerTitle": "接下來，讓電腦幫你…",
       "footerCopy": "開始一個新任務，在手機上查看進度。",
-      "newTask": "新建任務",
+      "newTask": "新增任務",
       "tryThese": "試試這些新任務",
       "shuffle": "換一組",
       "syncHint": "在電腦上開始的任務，也會出現在這裡",
@@ -298,7 +493,7 @@
     "untitled": "未命名任務",
     "connection": {
       "connecting": "連線中",
-      "disconnected": "連線斷開"
+      "disconnected": "已中斷連線"
     },
     "error": {
       "sessionDeviceNotFound": "找不到這個任務所屬裝置，請重新同步後再試。",
@@ -315,19 +510,20 @@
     },
     "a11y": {
       "selectScope": "選擇任務範圍",
-      "openMenu": "打開選單",
+      "openMenu": "開啟選單",
       "closeMenu": "關閉選單",
-      "openDisplaySettings": "打開顯示設定",
-      "openDisplaySettingsWithStatus": "打開顯示設定（目前：{{status}}）",
+      "openDisplaySettings": "開啟顯示設定",
+      "openDisplaySettingsWithStatus": "開啟顯示設定（目前：{{status}}）",
       "openSearch": "搜尋",
       "openSettings": "開啟設定",
       "syncing": "正在重新同步",
       "sync": "重新同步",
-      "pinnedConversations": "置頂 {{count}} 條任務",
-      "newRemoteConversation": "新建任務",
+      "pinnedConversations": "{{count}} 個置頂任務",
+      "newRemoteConversation": "新增任務",
       "renameDevice": "重新命名 {{label}}",
       "project": "專案 {{title}}",
       "dialogue": "對話",
+      "automation": "自動化",
       "openAutomationLatest": "開啟自動化 {{title}} 的最新任務",
       "automationTask": "自動化 {{title}}",
       "openConversation": "開啟任務 {{title}}",
@@ -341,7 +537,12 @@
       "close": "關閉",
       "cancelRename": "取消重新命名",
       "createdBy": "由 {{name}} 建立",
-      "ownedBy": "歸屬 {{name}}"
+      "ownedBy": "歸屬 {{name}}",
+      "orcaRemoteLead": "來自 {{device}} 的協同",
+      "createdByTask": "由其他任務建立",
+      "createdByTaskNamed": "由任務「{{title}}」建立",
+      "unknownDevice": "另一台電腦",
+      "im": "IM 分組"
     },
     "accounts": {
       "title": "切換帳號",
@@ -353,7 +554,9 @@
     },
     "menu": {
       "groupDialogue": "對話",
+      "groupAutomation": "自動化",
       "dialogueFolder": "對話",
+      "automationFolder": "自動化",
       "search": "搜尋",
       "settings": "設定",
       "remoteSettings": "遠端連線設定",
@@ -361,14 +564,16 @@
       "groupHeading": "分組",
       "sortHeading": "任務排序",
       "projectOrderHeading": "專案排序",
-      "projectOrderManualTip": "長按專案行拖動調整順序，組內任務仍按上面的排序",
+      "projectOrderManualTip": "長按專案列並拖曳以調整順序，組內任務仍依上方的排序",
+      "pinnedOrderManualTip": "長按置頂任務並拖曳以調整順序。",
       "statusHeading": "任務狀態",
       "showDeviceTasks": "查看任務",
-      "openDevice": "打開",
+      "openDevice": "開啟",
       "renameDevice": "重新命名",
+      "groupDevice": "裝置",
       "groupProject": "專案",
       "sortBy": {
-        "priority": "優先級",
+        "priority": "優先順序",
         "recency": "最近活動",
         "created": "建立時間"
       },
@@ -379,7 +584,7 @@
       },
       "status": {
         "active": "活躍",
-        "archived": "已歸檔",
+        "archived": "已封存",
         "all": "全部"
       },
       "filterHeading": "篩選",
@@ -394,7 +599,8 @@
         "all": "全部",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "插件引擎"
       },
       "filterLastActivityHeading": "最近活躍",
       "filterLastActivity": {
@@ -407,11 +613,19 @@
       "showCollapsedTeammateAvatars": "收起時顯示頭像",
       "displayHeading": "顯示",
       "view": {
+        "card": "卡片",
         "text": "文字",
-        "list": "列表"
+        "list": "列表",
+        "avatars": "頭像"
       },
       "taskInfoHeading": "任務資訊",
       "taskInfo": {
+        "project": "專案圖示",
+        "projectName": "專案名稱",
+        "harness": "Harness 圖示",
+        "automation": "自動化圖示",
+        "teammate": "夥伴頭像",
+        "remote": "遠端裝置圖示",
         "time": "時間",
         "pr": "PR 狀態",
         "tokens": "Token",
@@ -422,8 +636,100 @@
       "filterEmptyCopy": "可在顯示設定的「篩選」中調整或重設。",
       "filterTeammatesHeading": "夥伴",
       "filterAnySource": "全部",
+      "filterHideAutomations": "隱藏自動化任務",
       "filterHideAllTeammates": "都不顯示",
-      "filterSelectedTeammates": "已選 {{count}} 位"
+      "filterSelectedTeammates": "已選 {{count}} 位",
+      "inbox": {
+        "inbox": "待處理",
+        "working": "進行中",
+        "snoozed": "稍後處理",
+        "archived": "已處理",
+        "snooze": "稍後處理",
+        "complete": "完成",
+        "wake": "立即取回",
+        "restore": "恢復任務",
+        "process": "標記已處理（封存）",
+        "empty": "收件匣已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待處理都清空了，泡杯咖啡，歇一會兒吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
+          },
+          "moon": {
+            "title": "享受片刻寧靜",
+            "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸個懶腰，給自己留一點空白。"
+          },
+          "armchair": {
+            "title": "收件匣空啦",
+            "body": "找個舒服的姿勢放鬆一下，這是你應得的。"
+          },
+          "music": {
+            "title": "獎勵自己一首歌",
+            "body": "手邊的事都告一段落了，戴上耳機享受一會兒。"
+          }
+        },
+        "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
+        "hours": "{{count}} 小時後",
+        "hours_one": "{{count}} 小時後",
+        "hours_other": "{{count}} 小時後",
+        "thisEvening": "今晚",
+        "tomorrow": "明天",
+        "nextWeek": "下週",
+        "indefinite": "無限期",
+        "custom": "自訂…",
+        "invalidTime": "請選擇未來一年內的日期與時間。",
+        "pendingSync": "待同步",
+        "pendingArchiveSync": "電腦上線後自動歸檔",
+        "offlineCompleteRejectedDirty": "「{{title}}」已退回待處理：worktree 有未提交改動，需確認後再歸檔。",
+        "offlineCompleteRejectedNewActivity": "「{{title}}」已退回待處理：電腦離線期間該任務有新進展。",
+        "offlineCompleteRejectedRunning": "「{{title}}」已退回待處理：該任務正在執行中。",
+        "offlineCompleteRejectedAttached": "「{{title}}」已退回待處理：該任務正被接管或處於共享狀態，未自動歸檔。",
+        "offlineCompleteRejectedPreflight": "「{{title}}」已退回待處理：未能核驗 worktree 狀態，需手動確認後歸檔。"
+      },
+      "taskListMode": {
+        "enterInbox": "切換到收件匣",
+        "leaveInbox": "切換到任務列表"
+      },
+      "sortByHeading": "排序",
+      "groupHint": {
+        "device": "最外層",
+        "dialogue": "沒有專案的任務",
+        "automation": "自動化執行的任務",
+        "im": "來自 IM 頻道的任務"
+      },
+      "sortByHint": {
+        "priority": "等你處理的在前",
+        "recency": "剛動過的在前",
+        "created": "新建的在前"
+      },
+      "projectOrderHint": {
+        "custom": "長按並拖曳專案列"
+      },
+      "filterSelectedHarnesses": "已選 {{count}} 個",
+      "filterVendorPluginHeading": "來自插件",
+      "hideHeading": "隱藏",
+      "hideOptions": {
+        "automations": "自動化任務",
+        "taskCreated": "由其他任務建立的任務",
+        "teammates": "夥伴的任務",
+        "im": "IM 任務"
+      },
+      "taskInfoSection": {
+        "identity": "任務標識",
+        "meta": "右側資訊 · 按勾選順序顯示"
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "管理裝置",
+      "automationGenerated": "由自動化建立"
     },
     "search": {
       "placeholder": "搜尋標題或內容…",
@@ -453,7 +759,8 @@
           "all": "全部",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "插件引擎"
         },
         "lastActivity": {
           "1d": "1 天",
@@ -462,7 +769,8 @@
           "30d": "30 天",
           "all": "全部"
         }
-      }
+      },
+      "partial": "結果可能不完整，請使用更具體的關鍵詞或限定專案。"
     },
     "renameDevice": {
       "title": "重新命名裝置",
@@ -471,15 +779,17 @@
       "saveA11y": "儲存裝置名"
     },
     "renameSession": {
+      "aiAction": "AI 重新命名",
+      "aiGenerate": "AI 產生",
       "title": "重新命名任務",
       "placeholder": "任務標題",
       "savingA11y": "正在儲存任務標題",
       "saveA11y": "儲存任務標題"
     },
     "revoked": {
-      "title": "已撤銷訪問權限",
-      "body": "「{{deviceName}}」撤銷了本機的遠端訪問權限。請在該電腦的 {{appName}} 設定裡重新授權本裝置，然後點「重試訪問」。",
-      "retry": "重試訪問"
+      "title": "已撤銷存取權限",
+      "body": "「{{deviceName}}」撤銷了本機的遠端存取權限。請在該電腦的 {{appName}} 設定裡重新授權本裝置，然後點「重試存取」。",
+      "retry": "重試存取"
     },
     "viewAllConversations": "檢視全部 {{count}} 條任務",
     "viewAllRuns": "檢視全部 {{count}} 次執行",
@@ -494,6 +804,32 @@
       "nextRunDays": "{{count}} 天後執行",
       "imminent": "即將執行",
       "stopped": "已停止"
+    },
+    "projectArchive": {
+      "manageSection": "專案管理",
+      "projectTitle": "封存「{{name}}」下的所有任務？",
+      "archiveTitle": "封存全部任務？",
+      "unarchiveTitle": "取消歸檔全部任務",
+      "archiveConfirm": "歸檔全部",
+      "unarchiveConfirm": "全部取消歸檔",
+      "archiveDescription": "將封存「{{name}}」下 {{count}} 個任務，封存後將從列表移除。",
+      "archiveDescriptionWithSkip": "將封存「{{name}}」下 {{count}} 個任務，{{skip}}會保留。",
+      "unarchiveDescription": "將恢復該專案下 {{count}} 個已歸檔任務。恢復後將從「已歸檔」列表移除，並回到「活躍」列表。",
+      "skipRunning": "{{count}} 個執行中",
+      "skipPinned": "{{count}} 個已置頂",
+      "skipAttached": "{{count}} 個已綁定 IM",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "其中 {{count}} 個 worktree 有未提交改動，封存時會先保存更改快照再回收目錄。",
+      "allPinnedOrRunning": "該專案下任務全部已置頂或在執行中，無可歸檔項",
+      "allPinned": "該專案下任務全部已置頂，不會歸檔",
+      "allRunning": "該專案下所有任務都在執行中，請先停止後再歸檔",
+      "archiveEmpty": "該專案下沒有可歸檔的任務",
+      "unarchiveEmpty": "該專案下沒有可取消歸檔的任務",
+      "archivePartialFailure": "已歸檔 {{ok}} 個，{{fail}} 個失敗，請重試",
+      "unarchivePartialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
+      "previewFailed": "讀取專案任務失敗，請稍後重試。",
+      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案封存，請先更新電腦端。",
+      "skippedNotice": "已略過{{skip}}的任務"
     }
   },
   "detail": {
@@ -542,7 +878,7 @@
     },
     "bulk": {
       "pinning": "置頂中",
-      "unpinning": "取消中",
+      "unpinning": "取消置頂中",
       "archiving": "歸檔中",
       "restoring": "取消封存中",
       "deleting": "刪除中",
@@ -621,8 +957,6 @@
       "minutes": "{{n}} 分鐘",
       "hoursMinutes": "{{h}} 小時 {{m}} 分"
     },
-    "retrying": "還沒開始，正在重試…",
-    "stopTask": "停止任務",
     "actionFailed": "暫時無法讀取或完成操作",
     "messages": "訊息往來",
     "readOnly": "僅供檢視",
@@ -738,12 +1072,14 @@
     "memorySaveFailed": "沒有儲存成功，你的編輯已保留。",
     "memoryMissing": "這條記憶已不存在。",
     "memoryDeleteFailed": "刪除失敗",
-    "create": "新建夥伴",
+    "create": "新增夥伴",
     "createFailed": "尚未確認建立結果，請重試核對。",
+    "createHostUnsupported": "這台電腦暫時不能新增夥伴，請更新電腦端的 Cindy，或在那台電腦上新增夥伴。",
+    "createNeedsDetails": "填寫名字並選好頭像後即可新增夥伴。",
     "title": "夥伴資料",
     "profile": "資料與性格",
     "memory": "記憶",
-    "skills": "技能與連接",
+    "skills": "技能與連線",
     "artifacts": "成果",
     "direct": "夥伴往來",
     "settings": "模型與權限",
@@ -751,29 +1087,28 @@
     "models": "模型候選鏈",
     "permissions": "操作權限",
     "personalSkills": "技能",
-    "connections": "引用的技能與連接",
+    "connections": "引用的技能與連線",
     "save": "儲存變更",
     "offline": "請重新連接 {{deviceName}} 後繼續，未儲存的編輯已保留。",
     "hostUpgrade": "請更新 {{deviceName}} 上的 Cindy 後重試，或在那台電腦上編輯夥伴設定。",
     "readFailed": "暫時無法確認最新狀態。請重新整理後再試，操作可能已經完成。你的編輯已保留。",
-    "deleteFailed": "刪除沒有完成。",
+    "deleteFailed": "未能刪除夥伴",
+    "deleteUnconfirmed": "刪除結果未確認",
+    "deleteSucceeded": "夥伴已刪除",
+    "deleteReceiptMissing": "未收到刪除回覆，夥伴可能已刪除。",
+    "deleteCheckList": "請回到夥伴清單重新整理，確認夥伴仍在後再試。",
     "artifactsEmpty": "還沒有成果，可以讓夥伴創作一些內容。",
     "openSourceTask": "開啟來源任務",
     "modelFollowsDefault": "跟隨目前預設模型鏈",
-    "taskModel": "任務模型",
-    "taskInheritsPrimary": "繼承主模型",
     "modelOverride": "使用此夥伴的自訂模型鏈",
     "modelsUnavailable": "暫無可用模型，請在電腦上檢查此夥伴的模型設定後重新整理。",
     "artifactsRecovery": "請從訊息卡中開啟檔案，或在 {{deviceName}} 上瀏覽檔案。",
     "directRecovery": "暫時無法讀取夥伴往來，請更新 {{deviceName}} 上的 Cindy 後重試。",
     "directEmpty": "還沒有夥伴往來",
     "skillsEmpty": "還沒有個人技能，可以讓夥伴記下做事方法。",
-    "connectionsEmpty": "尚未選擇技能或連接",
+    "connectionsEmpty": "尚未選擇技能或連線",
     "largeProfileRecovery": "此資料過長，無法在手機上編輯。請在 {{deviceName}} 上編輯完整資料。",
     "addModel": "新增備用模型",
-    "removeModel": "移除模型",
-    "moveModelUp": "上移模型",
-    "backupModels": "備用模型（{{count}}）",
     "settingsTitle": "夥伴設定",
     "name": "名字",
     "portraitNumber": "頭像 {{number}}",
@@ -789,17 +1124,19 @@
     "channelTasksEmpty": "尚無任務紀錄",
     "channelPlatforms": {
       "telegram": "Telegram",
-      "feishu": "Feishu",
+      "feishu": "飛書",
       "lark": "Lark",
-      "wecom": "WeCom",
-      "dingtalk": "DingTalk",
+      "wecom": "企業微信",
+      "dingtalk": "釘釘",
       "discord": "Discord"
-    }
+    },
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "匯入夥伴",
     "entry": "從其他 Agent 匯入",
-    "description": "選擇要從 Hermes 或 OpenClaw 帶來的內容。",
+    "description": "選擇要從 Hermes、OpenClaw 或 Grok Bot 帶來的內容。",
     "empty": "這台電腦上沒有找到已安裝的 Agent。",
     "personality": "性格與做事習慣",
     "memory": "關於你的記憶",
@@ -854,7 +1191,7 @@
     "automationInvalid": "自動化定義無法轉換，尚未建立。",
     "itemFailed": "此項未完成，可重試並查看匯入詳情。",
     "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
-    "imBotOwnerMissing": "沒找到主人的使用者 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
+    "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
     "imBotGatewayRunning": "原本的閘道還在使用這個機器人。先停掉它，再到「訊息平台」頁連線。",
     "imBotInUse": "這個機器人已經在這台電腦上使用了：在 設定 → IM 機器人 裡，或是在另一位夥伴那裡。",
     "imBotConnectFailed": "沒能連上這個機器人，請到夥伴的「訊息平台」頁重試。",
@@ -863,11 +1200,15 @@
     "bots": "訊息機器人",
     "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
     "sourceDisabled": "原本已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "已繫結使用者 ID {{id}}",
+    "grokBotExportInvalid": "未能識別有效的 Grok Bot 匯出內容。請複製 Bot 的完整 JSON 回覆，或選擇匯出檔案（.json / .zip）。",
+    "grokBotExportSecrets": "匯出內容包含金鑰或權杖欄位，已拒絕讀取。請移除敏感資訊後重新匯出。",
+    "grokBotReviewNote": "未勾選的記憶與自動化不會直接寫入，建立後將交由這位夥伴陪你核對上下文再整理落地。",
+    "grokBotPausedNote": "直接匯入的自動化預設暫停，請先在 Grok Bot 中關閉原任務後再啟用。",
+    "loading": "正在尋找已安裝的 Agent…"
   },
   "glance": {
     "open": "{{name}}的近況",
-    "dueUnseen": "有待辦到期",
     "computers": "電腦",
     "runningHere": "正在這台上執行",
     "online": "線上",
@@ -875,37 +1216,16 @@
     "current": "目前",
     "offlineCount_one": "離線 {{count}} 台",
     "offlineCount_other": "離線 {{count}} 台",
-    "todos": "待辦",
     "showMore": "顯示更多",
     "showLess": "收起",
     "doneCount_one": "已完成 {{count}}",
     "doneCount_other": "已完成 {{count}}",
-    "delete": "刪除",
-    "deleted": "已刪除，同一件事之後不再記錄",
-    "undo": "復原",
-    "undoFailed": "無法復原，請重試",
-    "deleteFailed": "無法刪除，請重試",
-    "check": "幫我查查",
     "checkMeta": "在已連接的郵件和訊息裡找新待辦",
-    "checkPrompt": "幫我查查已連接的信箱、訊息等來源裡，有沒有需要我處理的新事項，有就記成待辦。",
-    "dailyCheck": "每天幫我查一次",
-    "dailyCheckMeta": "工作日 9:00，沒有新待辦不打擾",
     "recentTasks": "近期任務",
     "unread": "未讀結果",
-    "stopDailyCheck": "停止每天檢查",
     "openFailed": "無法開啟連結",
-    "dailyCheckFailed": "沒能儲存，請重試",
-    "loadFailed": "無法讀取待辦",
     "outputs": "輸出內容",
-    "outputMeta": "{{time}} · {{task}}",
-    "source": {
-      "conversation": "你交代的",
-      "mail": "來自郵件",
-      "feishu": "來自飛書",
-      "github": "來自 GitHub",
-      "community": "來自社群",
-      "task": "來自任務"
-    }
+    "outputMeta": "{{time}} · {{task}}"
   },
   "cloudCompanion": {
     "homeOffline": "主力電腦「{{device}}」離線",
@@ -922,12 +1242,22 @@
     "timeout": "「{{device}}」還沒準備好。請確認那台電腦上的 Cindy 已開啟並連上網路，再試一次。",
     "conflict": "{{name}} 已經換到「{{device}}」繼續了。",
     "switchFailed": "暫時無法更換主力電腦，請稍後再試。",
+    "skillTargetOutdated": "「{{device}}」無法接收正文超過 64 KB 的技能。「{{name}}」仍在原電腦上執行。請選擇另一台電腦。",
+    "skillTargetOutdated_skill": "「{{device}}」無法接收技能「{{slug}}」，正文為 {{bodyBytes, number}} 位元組，超過 64 KB。「{{name}}」仍在原電腦上執行。請選擇另一台電腦。",
     "unknownDevice": "另一台電腦",
     "runsOn": "在「{{device}}」上執行",
     "homeTitle": "主力電腦",
     "moveTo": "換到「{{device}}」",
     "moveTitle": "把 {{name}} 換到「{{device}}」執行？",
     "moveDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
+    "projectMoveRefused": "「{{device}}」暫不支援接收「{{name}}」。請選擇另一台電腦。",
+    "projectUnavailable": "專案功能受限",
+    "projectUnavailableNote": "對話記錄照常同步。專案規則和自動化暫時不會在「{{device}}」上生效。",
+    "olderTarget": "舊版 Cindy",
+    "olderTargetNote": "對話記錄照常同步。更新「{{device}}」上的 Cindy 後，專案規則和自動化才會生效。",
+    "targetOutdated": "「{{device}}」暫不支援接收「{{name}}」。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
+    "desktopSkillTargetOutdated": "「{{device}}」無法接收正文超過 64 KB 的技能。「{{name}}」仍在原電腦上執行。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
+    "desktopSkillTargetOutdated_skill": "「{{device}}」無法接收技能「{{slug}}」，正文為 {{bodyBytes, number}} 位元組，超過 64 KB。「{{name}}」仍在原電腦上執行。請先更新那台電腦上的 Cindy，或選擇另一台電腦。",
     "moveAction": "換到「{{device}}」",
     "moving": "正在把 {{name}} 換到「{{device}}」…",
     "busyTitle": "{{name}} 還在回覆",
@@ -996,5 +1326,8 @@
       "disk-full": "沒匯入成功：磁碟空間不足",
       "native-unloadable": "沒匯入成功：原始記錄無法載入"
     }
+  },
+  "liveActivity": {
+    "waitingForUpdate": "等待更新"
   }
 }

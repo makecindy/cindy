@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// User regression: the model form's save was below the scrollable content.
-// Exercise the actual iOS view and sheet together: one native Save beside Back,
-// outside the form, retaining submission and disabled states. Existing profile
-// tests replace this iOS view; sheet tests alone never render its model page.
-// Minimal input: page=models, an actionable panel and a dirty online draft (unit).
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -114,7 +109,7 @@ it.each([{ dirty: false }, { busy: true }, { online: false }, { conflict: true }
 
 it('keeps other form saves in place and removes the model action on page changes or unavailable forms', () => {
   const { container, render } = mount();
-  render({ page: 'profile', panel: { ...panel, id: 'profile' } });
+  render({ page: 'editor', panel: { ...panel, id: 'skill' } });
   expect(container.querySelector('[data-testid="companionProfile.models.save"]')).toBeNull();
   expect(container.querySelector('form')!.textContent).toContain('devices.companionProfile.save');
   render({ page: 'models', panel: undefined });
@@ -123,21 +118,33 @@ it('keeps other form saves in place and removes the model action on page changes
   expect(container.querySelector('[data-testid="companionProfile.models.save"]')).toBeNull();
 });
 
-// Skill layers (cindy-bots-runtime.md §6「伙伴技能分层」) on the real iOS editor list: block titles become section
-// headers and a subtitle (a Skill turned off) sits under the row title; untitled hosts keep one section.
-// Minimal input: the host's skills page parsed by the real reader; unit.
+it.each([
+  ['profile', 'profile'], ['memory', 'memory'], ['permissions', 'permissions'], ['editor', 'avatar'],
+])('moves %s (%s) Save out of the native form without changing its action', (page, id) => {
+  const target = { ...panel, id, action: { ...panel.action, id: `${id}-save` } };
+  const { container, props, render } = mount({ page, panel: target });
+  const save = container.querySelector<HTMLButtonElement>(`[data-testid="companionProfile.${id}.save"]`)!;
+  expect(save).not.toBeNull();
+  expect(save.textContent).toBe('保存');
+  expect(save.dataset.buttonStyle).toBe('glass');
+  expect(save.closest('form')).toBeNull();
+  expect(container.querySelector('form')!.textContent).not.toContain('devices.companionProfile.save');
+  act(() => save.click());
+  expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith(target);
+  render({ panel: { ...target, action: { ...target.action, disabled: true } } });
+  expect(container.querySelector<HTMLButtonElement>(`[data-testid="companionProfile.${id}.save"]`)!.disabled).toBe(true);
+});
+
 it('sections a host editor list by block title and shows entry subtitles', () => {
   const id = 'settings:bot/skills'; const ref = { collectionId: 'teammates', kind: 'bot', id };
   const editor = parseCompanionProfileData({ ref, revision: 'r1', display: { title: 'Skills' }, links: [], blocks: [
     { id: 'core', primitive: 'list', fallbackMarkdown: '', data: { entries: [{ id: 'core', title: 'Core Skill', subtitle: 'Shared by every teammate', resourceId: `${id}/_core` }] } },
-    { id: 'system', title: 'System Skills', primitive: 'list', fallbackMarkdown: '', data: { entries: [
-      { id: 'todo', title: 'Todos', resourceId: `${id}/_todo` }, { id: 'routine', title: 'Routines', subtitle: 'Off', resourceId: `${id}/_routine` }] } },
-    { id: 'skills', title: 'Personal Skills', primitive: 'list', fallbackMarkdown: '', data: { entries: [{ id: 'learned', title: 'Write briefs', resourceId: `${id}/learned` }] } },
+    { id: 'skills', title: 'Personal Skills', primitive: 'list', fallbackMarkdown: '', data: { entries: [{ id: 'learned', title: 'Write briefs', subtitle: 'Off', resourceId: `${id}/learned` }] } },
   ] }, ref);
   const { container, props } = mount({ page: 'editor', panel: undefined, editor, dirty: false });
   const sections = [...container.querySelectorAll('section')].filter(node => node.querySelector('button'));
   expect(sections.map(node => [node.querySelector('h3')?.textContent ?? null, [...node.querySelectorAll('button')].map(button => button.textContent)])).toEqual([
-    [null, ['Core SkillShared by every teammate']], ['System Skills', ['Todos', 'RoutinesOff']], ['Personal Skills', ['Write briefs']]]);
-  act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'RoutinesOff')!.click());
-  expect(props.onEditor).toHaveBeenCalledExactlyOnceWith(`${id}/_routine`);
+    [null, ['Core SkillShared by every teammate']], ['Personal Skills', ['Write briefsOff']]]);
+  act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'Write briefsOff')!.click());
+  expect(props.onEditor).toHaveBeenCalledExactlyOnceWith(`${id}/learned`);
 });

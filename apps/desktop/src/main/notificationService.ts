@@ -1,32 +1,10 @@
-/**
- * notificationService — 系统级桌面通知（CC Agent session 完成 / 待回复提醒）
- * ---------------------------------------------------------------------------
- * 主进程层。提供单一 IPC handler `notification:show-session-event`：
- *   - macOS / Linux / Windows：统一走 Electron 原生 `Notification`。
- *   - 点通知后通过持久到 renderer 就绪的 deep-link 队列打开原任务及其所属电脑。
- *   - 飞书通道：payload.channels.feishu === true 时通过 feishuIm 给当前 owner
- *     私聊发通知。伙伴回复用纯文本，普通任务沿用 markdown；复用现有 IM API。
- *
- * Windows AUMID（AppUserModelID）契约：
- *   - 运行时由 main/bootstrap-electron.ts 通过 `app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID)`
- *     声明；安装态由 NSIS（forge.config.ts 里的 `appId`）写到 Start Menu 快捷方式
- *     `System.AppUserModel.ID` 属性上。两边必须一致，Windows 通知中枢才会
- *     接收并显示对应 toast，否则会被静默丢弃（连 Action Center 都收不到）。
- *   - dev 下 electron.exe 启动没有 NSIS 装的快捷方式，原生 toast 可能不弹——
- *     把 dev 环境当成"通知功能要在 packaged 构建里测"即可，不再额外兜底。
- *
- * 通知偏好仍由 renderer 的 localStorage 持久化。普通会话在 renderer gate 后通过
- * payload.channels 分发；scheduler 从 main 直接发桌面通知，因此 renderer 会把
- * `notifications.enabled` 的当前值轻量同步到 main。飞书仍只按调用方 channels 分发，
- * 且额外要求 ownerOpenId 存在（TOFU 绑定前不发，只 warn）。
- */
-
 import { app, ipcMain, nativeImage, Notification, type BrowserWindow } from 'electron';
 import type { FeishuIM } from '@cindy/im';
 import * as path from 'node:path';
 
 import { markSessionNeedsAttention } from './appBadgeService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from './device-link';
+import type { PermissionAlert, QuestionAlert } from './device-link/mobileNotify';
 import { notificationPreview } from './notificationPreview';
 import { companionAvatarThumbnail } from './agent-island/companionIdentity';
 import { getDeepLinkMainWindow, openMainWindowChatMessage, openMainWindowSession } from './deepLink';
@@ -36,9 +14,11 @@ import { readSessionNotificationPreview, type SessionNotificationPreview } from 
 import { drainSessionActiveTurnWrites, getSessionNotificationTurnSignal } from './localDb/sessionActiveTurn';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './device-link/broadcast-tap';
-import { drainPersistQueue } from './messagePersistBroadcaster';
+import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
+import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from './localDesktopNotification';
 import {
   getNotificationImageLabel,
   getSessionExternalNotificationText,
@@ -54,53 +34,54 @@ const log = createLogger('notificationService');
 let desktopNotificationsEnabled = true;
 let shouldSilenceTaskNotification: (kind: SessionEventKind) => boolean = () => false;
 
-/** Renderer owns persistence; main keeps the current value for scheduler-originated toasts. */
 export function getDesktopNotificationsEnabled(): boolean {
   return desktopNotificationsEnabled;
 }
 
-/** Chat uses the same system permission and global desktop preference as task notifications. */
+export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
+  showSettingsNotification(title, body, openSettings);
+}
+
+export function showSettingsNotification(title: string, body: string, openSettings: () => void): void {
+  if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
+  try {
+    const notification = new Notification({ title, body });
+    notification.on('click', () => openSettings());
+    showLocalDesktopNotification(notification);
+  } catch (error) {
+    log.warn('Could not show settings notification', error);
+  }
+}
+
 export async function showDesktopChatMessage(payload: ChatMessageNotification, current: () => boolean): Promise<void> {
   const visible = () => {
-    // A group URL cannot tell which side-panel thread is being read. Thread
-    // notifications rely on the consumer's authoritative read-receipt check.
     if (payload.threadRootId) return false;
     const window = getDeepLinkMainWindow();
     if (!window?.isFocused() || !window.isVisible()) return false;
     try { return new URL(window.webContents.getURL()).hash.split('?')[0] === `#/bots/groups/${payload.groupId}`; }
     catch { return false; }
   };
-  if (!current() || !desktopNotificationsEnabled || visible() || !Notification.isSupported()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const thumbnail = await Promise.race([
     companionAvatarThumbnail(payload.avatar).catch(() => undefined),
     new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 600); }),
   ]).finally(() => clearTimeout(timer));
-  if (!current() || !desktopNotificationsEnabled || visible()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible()) return;
   const icon = thumbnail ? nativeImage.createFromBuffer(Buffer.from(thumbnail, 'base64')) : undefined;
   const notification = new Notification({ title: payload.conversationKind === 'direct' ? payload.senderName : [payload.groupName,payload.threadName].filter(Boolean).join(' · '),
     body: payload.conversationKind === 'direct' ? payload.preview : [payload.senderName,payload.preview].filter(Boolean).join(': '),
     ...(icon && !icon.isEmpty() ? { icon } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notification);
-  const release = () => { liveNotifications.delete(notification); };
   notification.on('click', () => {
-    release();
     if (current()) {
       if (payload.conversationKind === 'direct') openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId, 'direct');
       else openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId);
     }
   });
-  notification.on('close', release);
-  notification.on('failed', release);
-  notification.show();
+  showLocalDesktopNotification(notification);
 }
 
-// dev 下 electron.exe / Electron.app 自带的是默认图标，notification toast 没有
-// AUMID/.icns 兜底会显示成空白或 Electron logo——给 toast 显式塞一张 PNG
-// 让 dev 体验和 packaged 一致。packaged 模式不动：Win toast 顶图由 AUMID 关联
-// 的 .exe 图标渲染，Mac 由 .app bundle 的 .icns 渲染，再塞 inline icon 反而
-// 让单条 toast 同时出现两个图标，破坏既定视觉(见下方 buildBody 注释)。
 const devNotificationIcon = !app.isPackaged
   ? (() => {
       const p = path.join(__dirname, '../../resources/icon.png');
@@ -109,43 +90,89 @@ const devNotificationIcon = !app.isPackaged
     })()
   : undefined;
 
-/**
- * kind:
- *   - 'done'        — agent 真完成了一轮，没有待回复事项
- *   - 'error'       — agent 本轮以报错结束
- *   - 'needs-reply' — agent 抛出 ask-user / permission / plan-review，等用户处理
- */
 const CLIENT_NOTIFICATION_NAME = 'Cindy';
 
 interface ShowSessionEventPayload {
   sessionId: string;
   title: string;
   kind: SessionEventKind;
-  /** Local handoff event identity, verified against Main's request-scoped notice record. */
   inputHandoffRequestId?: string;
-  /**
-   * 渠道偏好。renderer 侧 gate 后填入,缺省时按"仅桌面"兼容,防御漏传——
-   * 当前唯一 invoke 调用方 CCAgentSidebarUpper.tsx 总是显式传 channels,
-   * 这层 default 仅为新增调用方留兜底。
-   * mobile 通道没有桌面侧开关:是否收到由手机端自行注册/注销推送 token 决定,
-   * 发送侧的防打扰(远程正在看该会话 / 短窗去重)在 device-link 模块内收口。
-   */
   channels?: { desktop?: boolean; feishu?: boolean; mobile?: boolean };
-  /** 其它设备的任务传 false:未读归属那台设备,不记本机 Dock 角标。 */
   markAttention?: boolean;
+  remoteDeviceId?: string;
+  alertEventId?: string;
 }
 
-/**
- * Toast 文案分两层：title 同时标识 Cindy 与任务，body 放结构化终态。
- * 不能只依赖 Windows AUMID / macOS bundle 元数据标识来源：不同系统和通知中心
- * 展示的 app 元数据并不一致，只显示任务名时容易被误认成同名插件主动发出的通知。
- */
-// 防 GC：Electron Notification 实例如果不持引用，JS 引擎可能在 toast 还在显示
-// 时就回收掉，导致 click handler 丢失甚至触发异常事件。用 Set 持引用，等
-// close/click 后再 release。
-const liveNotifications = new Set<Notification>();
-type NotifiedReply = ({ eventId: string } | { fallbackSentAt: number }) & { handledByTeammate?: true };
+interface ReplyNotificationScope {
+  latest?: { notification: Notification; dismiss: () => void };
+  active: Set<Notification>;
+  nextOrder: number;
+  shownOrder: number;
+}
+const replyNotificationScopes = new Map<string, ReplyNotificationScope>();
+
+interface InteractionNotification {
+  active: boolean;
+  dismiss?: () => void;
+  release: () => void;
+}
+const interactionNotifications = new Map<string, Set<InteractionNotification>>();
+
+function sessionDesktopNotificationKey(sessionId: string, deviceId?: string): string {
+  const owner = captureDataOwnerBroadcastScope();
+  return JSON.stringify([owner.ownerScopeKey ?? owner.ownerStamp ?? null, deviceId ?? null, sessionId]);
+}
+
+function trackInteractionNotification(sessionId: string, deviceId?: string): InteractionNotification | undefined {
+  if (process.platform !== 'darwin' || !sessionId) return undefined;
+  const key = sessionDesktopNotificationKey(sessionId, deviceId);
+  const entries = interactionNotifications.get(key) ?? new Set<InteractionNotification>();
+  const entry: InteractionNotification = {
+    active: true,
+    release: () => {
+      entry.active = false;
+      entries.delete(entry);
+      if (entries.size === 0 && interactionNotifications.get(key) === entries) interactionNotifications.delete(key);
+    },
+  };
+  entries.add(entry);
+  interactionNotifications.set(key, entries);
+  return entry;
+}
+
+export function dismissSessionInteractionNotifications(sessionId: string, deviceId?: string): void {
+  const entries = interactionNotifications.get(sessionDesktopNotificationKey(sessionId, deviceId));
+  if (!entries) return;
+  for (const entry of [...entries]) {
+    entry.release();
+    entry.dismiss?.();
+  }
+}
+type NotifiedReply = { eventId: string } | { fallbackSentAt: number };
 const notifiedReplies = new Map<string, NotifiedReply>();
+interface NotifiedAlert {
+  id: string;
+  order: { source: 'turn' | 'delivery'; value: number };
+  arrivedAt: number;
+  content: string;
+  kind: 'error' | 'needs-reply';
+  senderId: number | undefined;
+  senders?: ReadonlySet<number>;
+  alias?: true;
+  anchorId?: string;
+}
+const NOTIFIED_ALERTS_PER_KEY = 8;
+const CROSS_WINDOW_ALERT_WINDOW_MS = 1_000;
+const notifiedAlerts = new Map<string, NotifiedAlert[]>();
+interface PendingAlertDelivery {
+  alertEventId: string;
+  order: NotifiedAlert['order'];
+  arrivedAt: number;
+  senderId: number | undefined;
+  kind: 'error' | 'needs-reply';
+}
+const pendingAlertDeliveries = new Map<string, Map<string, PendingAlertDelivery[]>>();
+let nextAlertDeliveryOrder = 0;
 const pendingFeishuReplies = new Set<string>();
 const pendingFeishuFallbacks = new Map<string, number>();
 type ReplyNotificationChannel = 'desktop' | 'mobile' | 'feishu';
@@ -154,17 +181,186 @@ function replyNotificationKey(scope: string | number, sessionId: string, channel
   return `${scope}:${sessionId}:${channel}`;
 }
 
+function alertOrder(alertEventId: string, deliveryOrder: number): NotifiedAlert['order'] {
+  const turn = /^turn:(\d{1,16})(?::|$)/.exec(alertEventId)?.[1];
+  if (turn !== undefined) {
+    const value = Number(turn);
+    if (Number.isSafeInteger(value) && value > 0) return { source: 'turn', value };
+  }
+  return { source: 'delivery', value: deliveryOrder };
+}
+
+function alertContentKey(alertEventId: string): string {
+  return alertEventId.replace(/^turn:\d{1,16}:/, '');
+}
+
+function readAlertSenderId(event: unknown): number | undefined {
+  if (!event || typeof event !== 'object') return undefined;
+  const id = (event as { sender?: { id?: unknown } }).sender?.id;
+  return typeof id === 'number' && Number.isSafeInteger(id) ? id : undefined;
+}
+
+type NotifiedAlertMatch =
+  | { matched: 'exact' }
+  | { matched: 'cross-window'; order: NotifiedAlert['order']; anchorId: string };
+
+function senderHasNotJoinedAlert(alert: NotifiedAlert, senderId: number | undefined): boolean {
+  if (alert.senders) {
+    if (senderId === undefined) return alert.senders.size > 0;
+    return !alert.senders.has(senderId);
+  }
+  return alert.senderId !== senderId;
+}
+
+function rememberJoinedSender(key: string, anchorId: string, senderId: number | undefined): void {
+  if (senderId === undefined) return;
+  const current = notifiedAlerts.get(key);
+  if (!current) return;
+  const index = current.findIndex(alert => alert.id === anchorId && alert.alias !== true);
+  if (index < 0) return;
+  const alert = current[index]!;
+  const previous = alert.senders ?? new Set(alert.senderId === undefined ? [] : [alert.senderId]);
+  if (previous.has(senderId)) return;
+  const senders = new Set(previous);
+  senders.add(senderId);
+  const next = current.slice();
+  next[index] = { ...alert, senders };
+  notifiedAlerts.set(key, next);
+}
+
+function anchorIdForAlert(alert: NotifiedAlert): string {
+  return alert.alias === true && alert.anchorId !== undefined ? alert.anchorId : alert.id;
+}
+
+function pendingDeliveriesFor(key: string, content: string): PendingAlertDelivery[] {
+  return pendingAlertDeliveries.get(key)?.get(content) ?? [];
+}
+
+function trackPendingAlertDelivery(key: string, delivery: PendingAlertDelivery): void {
+  const byContent = new Map(pendingAlertDeliveries.get(key) ?? []);
+  const content = alertContentKey(delivery.alertEventId);
+  const bucket = byContent.get(content) ?? [];
+  byContent.set(content, [...bucket, delivery]);
+  pendingAlertDeliveries.set(key, byContent);
+}
+
+function releasePendingAlertDelivery(key: string, delivery: PendingAlertDelivery): void {
+  const current = pendingAlertDeliveries.get(key);
+  if (!current) return;
+  const content = alertContentKey(delivery.alertEventId);
+  const bucket = current.get(content);
+  if (!bucket) return;
+  const nextBucket = bucket.filter(item => item !== delivery);
+  const byContent = new Map(current);
+  if (nextBucket.length === 0) byContent.delete(content);
+  else byContent.set(content, nextBucket);
+  if (byContent.size === 0) pendingAlertDeliveries.delete(key);
+  else pendingAlertDeliveries.set(key, byContent);
+}
+
+const SAME_FAILURE_TURN_SKEW_MS = 50;
+
+function sameFailureTurn(leftId: string, rightId: string): boolean {
+  const left = alertOrder(leftId, 0);
+  const right = alertOrder(rightId, 0);
+  if (left.source !== 'turn' || right.source !== 'turn') return true;
+  return Math.abs(left.value - right.value) <= SAME_FAILURE_TURN_SKEW_MS;
+}
+
+function inflightCrossWindowPartner(
+  key: string,
+  delivery: PendingAlertDelivery,
+): PendingAlertDelivery | undefined {
+  const content = alertContentKey(delivery.alertEventId);
+  const ordered = pendingDeliveriesFor(key, content)
+    .filter(pending => pending.kind === delivery.kind && sameFailureTurn(pending.alertEventId, delivery.alertEventId))
+    .slice()
+    .sort((left, right) => left.arrivedAt - right.arrivedAt || left.alertEventId.localeCompare(right.alertEventId));
+  const partnerOf = new Map<PendingAlertDelivery, PendingAlertDelivery>();
+  for (const pending of ordered) {
+    const partner = ordered.find(earlier =>
+      earlier !== pending
+      && earlier.arrivedAt <= pending.arrivedAt
+      && !partnerOf.has(earlier)
+      && differentAlertSender(earlier.senderId, pending.senderId)
+      && Math.abs(pending.arrivedAt - earlier.arrivedAt) < CROSS_WINDOW_ALERT_WINDOW_MS,
+    );
+    if (partner) {
+      partnerOf.set(pending, partner);
+      partnerOf.set(partner, pending);
+    }
+  }
+  return partnerOf.get(delivery);
+}
+
+function differentAlertSender(left: number | undefined, right: number | undefined): boolean {
+  return left !== undefined && right !== undefined && left !== right;
+}
+
+function matchNotifiedAlert(
+  key: string,
+  alertEventId: string | undefined,
+  arrivedAt: number,
+  senderId: number | undefined,
+  kind: 'error' | 'needs-reply',
+): NotifiedAlertMatch | undefined {
+  if (!alertEventId) return undefined;
+  const current = notifiedAlerts.get(key);
+  if (!current) return undefined;
+  const exact = current.find(alert => alert.id === alertEventId);
+  if (exact) {
+    rememberJoinedSender(key, anchorIdForAlert(exact), senderId);
+    return { matched: 'exact' };
+  }
+  const content = alertContentKey(alertEventId);
+  const cross = current.find(alert =>
+    alert.alias !== true
+    && alert.kind === kind
+    && alert.content === content
+    && sameFailureTurn(alert.id, alertEventId)
+    && senderHasNotJoinedAlert(alert, senderId)
+    && Math.abs(arrivedAt - alert.arrivedAt) < CROSS_WINDOW_ALERT_WINDOW_MS,
+  );
+  return cross ? { matched: 'cross-window', order: cross.order, anchorId: cross.id } : undefined;
+}
+
+function rememberAlert(
+  key: string,
+  alertEventId: string,
+  order: NotifiedAlert['order'],
+  arrivedAt: number,
+  senderId: number | undefined,
+  kind: 'error' | 'needs-reply',
+  alias = false,
+  anchorId?: string,
+): void {
+  const current = notifiedAlerts.get(key) ?? [];
+  if (current.some(alert => alert.id === alertEventId)) return;
+  const entry: NotifiedAlert = {
+    id: alertEventId,
+    order,
+    arrivedAt,
+    content: alertContentKey(alertEventId),
+    senderId,
+    ...(senderId === undefined ? {} : { senders: new Set<number>([senderId]) }),
+    kind,
+    ...(alias ? { alias: true as const, ...(anchorId !== undefined ? { anchorId } : {}) } : {}),
+  };
+  const newerAt = current.findIndex(alert => alert.order.source === order.source && alert.order.value > order.value);
+  const next = newerAt === -1
+    ? [...current, entry]
+    : [...current.slice(0, newerAt), entry, ...current.slice(newerAt)];
+  notifiedAlerts.set(key, next.length > NOTIFIED_ALERTS_PER_KEY ? next.slice(-NOTIFIED_ALERTS_PER_KEY) : next);
+}
+
 function wasReplyNotified(key: string, eventId: string | undefined): boolean {
   const notified = notifiedReplies.get(key);
   if (!notified) return false;
   if (!eventId) return !('eventId' in notified);
   if ('eventId' in notified) return notified.eventId === eventId;
-  // An accepted fallback had no DB identity. Once persistence recovers,
-  // reconcile it with the turn that was already running when sent.
-  // A turn started afterwards is new, even if it finishes immediately.
   const startedAt = /^turn:(\d+):\d+$/.exec(eventId)?.[1];
   if (startedAt && Number(startedAt) < notified.fallbackSentAt) {
-    notifiedReplies.set(key, { eventId, ...(notified.handledByTeammate ? { handledByTeammate: true as const } : {}) });
+    notifiedReplies.set(key, { eventId });
     return true;
   }
   return false;
@@ -177,14 +373,8 @@ function isFeishuReplyPending(key: string, eventId: string | undefined): boolean
   const startedAt = /^turn:(\d+):\d+$/.exec(eventId)?.[1];
   return startedAt !== undefined && Number(startedAt) < fallbackSentAt;
 }
-// A slow transcript must not indefinitely hide a completion or an action request.
 const NOTIFICATION_PREVIEW_WAIT_MS = 1_000;
 
-/**
- * 从 main 内其它模块发送与会话通知同语义的桌面 toast。
- * Scheduler 运行在 main，必须直接调用此入口；`webContents.send` 同名 IPC 只会
- * 发给 renderer，不会命中 main 的 `ipcMain.handle`。
- */
 export function showDesktopSessionEvent(
   getWindow: () => BrowserWindow | null,
   payload: Pick<ShowSessionEventPayload, 'sessionId' | 'title' | 'kind'> & {
@@ -193,32 +383,33 @@ export function showDesktopSessionEvent(
     body?: string;
     teammate?: boolean;
     avatarJpeg?: string;
-    /** 其它设备的任务传 false:未读归属那台设备,本机 Dock 角标不跟着记。 */
     markAttention?: boolean;
   },
 ): boolean {
   const { sessionId, title, kind } = payload;
   const isLocalSession = !!sessionId && payload.markAttention !== false;
   if (isLocalSession) markSessionNeedsAttention(sessionId);
-  // 「消息免打扰」门放在这个**公共出口**上：scheduler、伙伴自主跟进等 main 内
-  // 直接调用方都不经过 IPC handler 的那道判定，只挡 handler 会漏出系统 toast。
-  // 其它设备的任务（markAttention === false）不查本机静音标记。
   if (isLocalSession && isSessionNotificationsMutedSync(sessionId)) return false;
   const safeTitle = title?.trim() || sessionId.slice(0, 8) || getSessionNotificationUntitled();
   const owner = captureDataOwnerBroadcastScope();
-  return showDesktopToast(safeTitle, kind, () => {
-    if (!isDataOwnerBroadcastScopeCurrent(owner)) return;
-    if (sessionId) openMainWindowSession(sessionId, {
-      ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
-      ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
-    });
-  }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId);
+  const replyKey = process.platform === 'darwin' && kind === 'done' && sessionId
+    ? sessionDesktopNotificationKey(sessionId, payload.deviceId)
+    : undefined;
+  const interaction = kind === 'needs-reply' ? trackInteractionNotification(sessionId, payload.deviceId) : undefined;
+  try {
+    return showDesktopToast(safeTitle, kind, () => {
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) return;
+      if (sessionId) openMainWindowSession(sessionId, {
+        ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+        ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
+      });
+    }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId, replyKey, interaction);
+  } catch (error) {
+    interaction?.release();
+    throw error;
+  }
 }
 
-/**
- * 其它设备(device-link)任务的桌面通知,只在本机灵动岛关闭时由岛服务转交过来。
- * 正文没有本机记录可读,沿用各 kind 的通用文案;未读归属那台设备,不记本机角标。
- */
 export function showDeviceSessionDesktopEvent(
   getWindow: () => BrowserWindow | null,
   event: { sessionId: string; deviceId: string; title: string | null; deviceName: string | null; kind: SessionEventKind },
@@ -235,17 +426,9 @@ export function showDeviceSessionDesktopEvent(
 
 export interface NotificationServiceDeps {
   shouldSilenceTaskNotification?: (kind: SessionEventKind) => boolean;
-  isCompletionHandledByTeammate?: (sessionId: string) => Promise<boolean>;
-  /**
-   * The task surface already alerts for this event (Agent Notch, or the Live Activity
-   * while it can show), so the OS notification would repeat it.
-   */
   isTaskAlertShownElsewhere?: (kind: 'done' | 'error' | 'needs-reply') => boolean;
+  pendingInteractionAlert?: (sessionId: string) => { permission?: PermissionAlert; question?: QuestionAlert } | undefined;
   getWindow: () => BrowserWindow | null;
-  /**
-   * 飞书 IM 实例,用于飞书通道发消息。来源与 scheduler-host/notifier.ts 相同
-   * (main/im 模块单例),保证 owner openId 与卡片回执等行为一致。
-   */
   feishuIm: FeishuIM;
 }
 
@@ -264,40 +447,47 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
   ipcMain.handle(
     'notification:show-session-event',
     async (event, payload: ShowSessionEventPayload): Promise<void> => {
-      // 这条 handler 的 channels / markAttention 全由 renderer 自报,先验来源:只认 Cindy
-      // 自有顶层 renderer(插件 webview 等其它 webContents 一律 PERMISSION_DENIED)。
       assertTrustedAppRendererEvent(event);
-      // renderer payload 不可信:mobile 通道会把 title/kind 送出本机(经 relay/APNs),
-      // main 必须做运行时形状校验,TS 类型不算(electron-security 规则)。正文摘要
-      // 不来自 renderer(main 侧读库),relay 有 per-user 频控、main 侧另有 5s
-      // 去重与「被远程观看则不推」收口。
+      const alertEventId = takeUsableAlertEventId(payload);
+      const alertDeliveryOrder = alertEventId === undefined ? undefined : nextAlertDeliveryOrder++;
+      const alertArrivedAt = alertEventId === undefined ? undefined : Date.now();
+      const alertSenderId = alertEventId === undefined ? undefined : readAlertSenderId(event);
       assertValidSessionEventPayload(payload);
       const { sessionId, title, kind, channels } = payload;
       const markAttention = payload.markAttention !== false;
       const generation = getMobileNotifyGeneration();
-      // Capture at IPC arrival, not after the asynchronous preview: a newer
-      // turn can begin while the current completion waits on persistence.
       const signal = kind === 'done' ? getSessionNotificationTurnSignal(sessionId) : undefined;
-      // A late idle for the previous turn must not claim the identity of a
-      // newer turn that is still running, even if preview persistence stalls.
       if (signal && !signal.ended) return;
       const ownerScope = captureDataOwnerBroadcastScope();
       const safeTitle = title.trim() || sessionId.slice(0, 8);
       const wantDesktop = (channels?.desktop ?? true) && deps.isTaskAlertShownElsewhere?.(kind) !== true;
       const wantFeishu = channels?.feishu === true;
       if (markAttention) markSessionNeedsAttention(sessionId);
-      // 「消息免打扰」任务不再走任何外向提醒通道（系统 toast / 灵动岛 / 手机 / 飞书）；
-      // 未读与角标已在上一行照常记账，任务内的提醒不受影响。静音标记属于本机那行任务，
-      // 其它设备的任务（markAttention === false）可能与本机有同 id 的无关任务行，不查。
-      // main 没有远端任务的权威映射（device-link 镜像在 renderer），这一位仍由 renderer 报，
-      // 来源边界靠上面那道 assertTrustedAppRendererEvent。
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
 
-      // Content is read from main's transcript. Bound only enrichment, not delivery;
-      // a timeout is not a dedupe window and never causes a second late toast.
+      const interactionDelivery = kind === 'needs-reply' && wantDesktop
+        ? trackInteractionNotification(sessionId, payload.remoteDeviceId) : undefined;
+
+      const pendingAlert = kind !== 'done' && wantDesktop && alertEventId !== undefined && alertArrivedAt !== undefined && alertDeliveryOrder !== undefined
+        ? {
+            alertEventId,
+            order: alertOrder(alertEventId, alertDeliveryOrder),
+            arrivedAt: alertArrivedAt,
+            senderId: alertSenderId,
+            kind,
+          } satisfies PendingAlertDelivery
+        : undefined;
+      const pendingAlertKey = pendingAlert === undefined
+        ? undefined
+        : replyNotificationKey(ownerScope.ownerScopeKey ?? JSON.stringify(ownerScope.ownerStamp ?? null), sessionId, 'desktop');
+      if (pendingAlert && pendingAlertKey) trackPendingAlertDelivery(pendingAlertKey, pendingAlert);
+
       void (async () => {
         let preview: SessionNotificationPreview | undefined;
-        // Only routes the phone to the teammate chat; titles and fallbacks stay per kind.
+        const releasePending = () => {
+          if (pendingAlert && pendingAlertKey) releasePendingAlertDelivery(pendingAlertKey, pendingAlert);
+          interactionDelivery?.release();
+        };
         let teammateBotId: string | undefined;
         let postDrainPreviewReady = false;
         let detail: string | undefined;
@@ -305,7 +495,6 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         if (kind === 'done' || wantDesktop || channels?.mobile === true) {
           let finished = false;
           let timer: ReturnType<typeof setTimeout> | undefined;
-          // Resolve identity and artwork within the same bounded enrichment window.
           const readAvatar = async (identity: SessionNotificationPreview) => {
             if (!wantDesktop) return;
             const avatar = identity.teammateAvatar;
@@ -321,15 +510,9 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           try {
             await Promise.race([
               Promise.all([(async () => {
-                if (kind !== 'done') return; // A previous answer is neither the current question nor the error.
+                if (kind !== 'done') return;
                 if (kind === 'done') {
-                  // Read the teammate identity first so a blocked write still
-                  // has the correct fallback. This snapshot may predate the
-                  // terminal marker, so its turn ID is not authoritative.
                   const identity = await readSessionNotificationPreview(sessionId, false);
-                  // The turn marker may still be queued separately from the
-                  // message broadcaster. Keep only the teammate name here;
-                  // an old event ID must never identify this completion.
                   preview = { teammateName: identity.teammateName };
                   teammateBotId = identity.teammateBotId;
                 }
@@ -353,77 +536,109 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             clearTimeout(timer);
           }
         }
-        if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-        // Preview enrichment can outlive an entire later turn. Never send that
-        // later reply under the terminal signal captured for this IPC event.
+        if (!isDataOwnerBroadcastScopeCurrent(ownerScope) || interactionDelivery?.active === false) {
+          releasePending();
+          return;
+        }
         const currentSignal = kind === 'done' ? getSessionNotificationTurnSignal(sessionId) : undefined;
         if (kind === 'done') {
-          if (currentSignal?.id !== signal?.id || (currentSignal && !currentSignal.ended)) return;
+          if (currentSignal?.id !== signal?.id || (currentSignal && !currentSignal.ended)) {
+            releasePending();
+            return;
+          }
         }
         if (postDrainPreviewReady && preview?.suppress) {
-          // The terminal marker write may have failed after the in-memory turn
-          // already ended. Keep its generic notice, but never use old DB text.
-          if (kind !== 'done' || !signal?.ended || currentSignal?.id !== signal.id) return;
+          if (kind !== 'done' || !signal?.ended || currentSignal?.id !== signal.id) {
+            releasePending();
+            return;
+          }
           detail = undefined;
         }
         const teammate = !!preview?.teammateName;
         const notificationTitle = preview?.teammateName ?? safeTitle;
         const eventId = signal?.id ?? preview?.eventId;
+        const usableAlertEventId = kind === 'done' ? undefined : alertEventId;
+        const usableAlertOrder = usableAlertEventId !== undefined && alertDeliveryOrder !== undefined
+          ? alertOrder(usableAlertEventId, alertDeliveryOrder)
+          : undefined;
         const mobileEventId = preview?.eventId ?? signal?.fallbackEventId;
-        // A device-link handoff advances only the mobile send generation. It
-        // must not make an already accepted desktop/Feishu reply eligible again.
         const ownerKey = ownerScope.ownerScopeKey ?? JSON.stringify(ownerScope.ownerStamp ?? null);
         const desktopKey = replyNotificationKey(ownerKey, sessionId, 'desktop');
         const mobileKey = replyNotificationKey(generation, sessionId, 'mobile');
         const feishuKey = replyNotificationKey(ownerKey, sessionId, 'feishu');
-        if (kind === 'done' && notifiedReplies.get(desktopKey)?.handledByTeammate && wasReplyNotified(desktopKey, eventId)) return;
-        // Decide at the send boundary, after preview enrichment. The native
-        // receipt and durable completion handoff are authoritative, never titles.
-        const handledByTeammate = kind === 'done' && deps.isCompletionHandledByTeammate
-          ? await deps.isCompletionHandledByTeammate(sessionId).catch((error) => {
-              log.warn('delegation completion notification check failed', { error: String(error) });
-              return false;
-            }) : false;
-        if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-        if (kind === 'done' && deps.isCompletionHandledByTeammate) {
-          const afterHandoffSignal = getSessionNotificationTurnSignal(sessionId);
-          if (afterHandoffSignal?.id !== signal?.id || (afterHandoffSignal && !afterHandoffSignal.ended)) return;
-        }
-        // 取正文 / 等交接判定期间用户可能刚开了免打扰:真正发之前再确认一次。
-        // 手机通道在 sendMobileSessionNotify 内另有同一道门。
-        if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
-        if (kind === 'done' && handledByTeammate) {
-          // Consume this event in the existing per-channel ledger. Removing a
-          // delegation later must not replay a completion already handed off.
-          for (const key of [desktopKey, mobileKey, feishuKey]) {
-            notifiedReplies.set(key, eventId ? { eventId, handledByTeammate: true } : { fallbackSentAt: Date.now(), handledByTeammate: true });
-          }
+        if (markAttention && isSessionNotificationsMutedSync(sessionId)) {
+          releasePending();
           return;
         }
         const fallbackBody = teammate && kind === 'done' ? getTeammateNotificationFallback() : undefined;
         const mobileTeammateBotId = preview?.teammateBotId ?? teammateBotId;
-        if (wantDesktop && (kind !== 'done' || !wasReplyNotified(desktopKey, eventId))) {
+        const inflightPartner = pendingAlert
+          ? inflightCrossWindowPartner(desktopKey, pendingAlert)
+          : undefined;
+        const priorAlert = kind !== 'done' && usableAlertEventId !== undefined && alertArrivedAt !== undefined
+          ? matchNotifiedAlert(desktopKey, usableAlertEventId, alertArrivedAt, alertSenderId, kind)
+          : undefined;
+        const partnerAlreadyDecided = inflightPartner !== undefined && (notifiedAlerts.get(desktopKey)?.some(alert =>
+          alert.id === inflightPartner.alertEventId || alert.anchorId === inflightPartner.alertEventId,
+        ) ?? false);
+        const collapsedIntoInflight = priorAlert === undefined && partnerAlreadyDecided;
+        if (wantDesktop && (kind === 'done'
+          ? !wasReplyNotified(desktopKey, eventId)
+          : priorAlert === undefined && !collapsedIntoInflight)) {
           try {
             const accepted = showDesktopSessionEvent(getWindow, {
               sessionId, title: notificationTitle, kind, teammate, markAttention, avatarJpeg,
+              deviceId: payload.remoteDeviceId,
               messageClientId: preview?.reply?.clientId,
               body: teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined,
             });
             if (kind === 'done' && accepted) {
               notifiedReplies.set(desktopKey, eventId ? { eventId } : { fallbackSentAt: Date.now() });
+            } else if (accepted && kind !== 'done' && usableAlertEventId && usableAlertOrder && alertArrivedAt !== undefined) {
+              rememberAlert(desktopKey, usableAlertEventId, usableAlertOrder, alertArrivedAt, alertSenderId, kind);
             }
           } catch (err) {
             log.warn('[notification] desktop reply notification failed (non-fatal)', err);
           }
+        } else if (
+          wantDesktop
+          && kind !== 'done'
+          && usableAlertEventId
+          && alertArrivedAt !== undefined
+          && (priorAlert?.matched === 'cross-window' || collapsedIntoInflight)
+        ) {
+          const anchorId = priorAlert?.matched === 'cross-window' ? priorAlert.anchorId : inflightPartner!.alertEventId;
+          const anchorOrder = priorAlert?.matched === 'cross-window' ? priorAlert.order : inflightPartner!.order;
+          rememberJoinedSender(desktopKey, anchorId, alertSenderId);
+          rememberAlert(
+            desktopKey,
+            usableAlertEventId,
+            anchorOrder,
+            alertArrivedAt,
+            alertSenderId,
+            kind,
+            true,
+            anchorId,
+          );
         }
+        releasePending();
         if (channels?.mobile === true && (kind !== 'done' || !wasReplyNotified(mobileKey, eventId))) {
           try {
+            const waiting = kind === 'needs-reply' && !payload.remoteDeviceId
+              ? deps.pendingInteractionAlert?.(sessionId) : undefined;
+            const permission = waiting?.permission;
+            const question = permission ? undefined : waiting?.question;
+            const phoneEventId = (kind === 'done' ? undefined : usableAlertEventId)
+              ?? (permission ? `permission:${permission.requestId}` : question ? `question:${question.requestId}` : mobileEventId);
             const accepted = sendMobileSessionNotify({
               sessionId, title: notificationTitle, kind, generation, ...(detail ? { detail } : {}),
-              ...(fallbackBody ? { fallbackBody } : {}), ...(mobileEventId ? { eventId: mobileEventId } : {}),
+              ...(fallbackBody ? { fallbackBody } : {}), ...(phoneEventId ? { eventId: phoneEventId } : {}),
+              ...(permission ? { permission } : {}), ...(question ? { question } : {}),
+              ...(kind === 'done' ? { reply: true } : {}),
               ...(mobileTeammateBotId ? { teammateBotId: mobileTeammateBotId } : {}),
               ...(preview?.teammateAvatar ? { teammateAvatar: preview.teammateAvatar } : {}),
               ...(markAttention ? {} : { muteExempt: true }),
+              ...(payload.remoteDeviceId ? { remoteDeviceId: payload.remoteDeviceId } : {}),
             });
             if (kind === 'done' && accepted) {
               notifiedReplies.set(mobileKey, eventId ? { eventId } : { fallbackSentAt: Date.now() });
@@ -449,13 +664,12 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             }
           }
         }
-      })().catch((err) => log.warn('[notification] reply notification failed (non-fatal)', err));
+      })().catch((err) => log.warn('[notification] reply notification failed (non-fatal)', err))
+        .finally(() => interactionDelivery?.release());
 
       if (wantFeishu && kind !== 'done') {
         if (payload.inputHandoffRequestId) {
           const ownership = getInputHandoffNoticeOwnership(sessionId, payload.inputHandoffRequestId);
-          // Unknown/expired events cannot invent a new fallback. A known event
-          // keeps its actual routing decision even after the handoff ends.
           if (!ownership || await ownership.catch(err => {
             log.warn('[notification] handoff routing unavailable', err);
             return true;
@@ -472,8 +686,20 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
 const SESSION_EVENT_KINDS: ReadonlySet<string> = new Set(['done', 'error', 'needs-reply']);
 const SESSION_ID_MAX_LENGTH = 256;
 const SESSION_TITLE_MAX_LENGTH = 1024;
+const ALERT_EVENT_ID_MAX_LENGTH = 256;
 
-/** show-session-event 的运行时校验:非法直接抛(invoke reject),不进任何通知通道。 */
+function takeUsableAlertEventId(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const record = payload as { alertEventId?: unknown; kind?: unknown };
+  const id = record.alertEventId;
+  const usable = record.kind !== 'done'
+    && typeof id === 'string'
+    && id.length > 0
+    && id.length <= ALERT_EVENT_ID_MAX_LENGTH;
+  if (!usable && id !== undefined) delete record.alertEventId;
+  return usable ? id : undefined;
+}
+
 function assertValidSessionEventPayload(
   payload: unknown,
 ): asserts payload is ShowSessionEventPayload {
@@ -490,6 +716,8 @@ function assertValidSessionEventPayload(
     !SESSION_EVENT_KINDS.has(p.kind) ||
     (p.channels !== undefined && (typeof p.channels !== 'object' || p.channels === null)) ||
     (p.markAttention !== undefined && typeof p.markAttention !== 'boolean') ||
+    (p.remoteDeviceId !== undefined && (typeof p.remoteDeviceId !== 'string'
+      || p.remoteDeviceId.length === 0 || p.remoteDeviceId.length > SESSION_ID_MAX_LENGTH)) ||
     (p.inputHandoffRequestId !== undefined && (
       p.kind !== 'needs-reply' || typeof p.inputHandoffRequestId !== 'string'
       || p.inputHandoffRequestId.length === 0 || p.inputHandoffRequestId.length > 256
@@ -499,12 +727,20 @@ function assertValidSessionEventPayload(
   }
 }
 
-/** 桌面 toast 分支 — 原实现保持不变,只是拆出来便于 channels 选择性执行。 */
-function showDesktopToast(safeTitle: string, kind: SessionEventKind, onClick: () => void, previewBody?: string, teammate = false, avatarJpeg?: string, keepSystemSound = false): boolean {
+function showDesktopToast(
+  safeTitle: string, kind: SessionEventKind, onClick: () => void, previewBody?: string,
+  teammate = false, avatarJpeg?: string, keepSystemSound = false, replyKey?: string,
+  interaction?: InteractionNotification,
+): boolean {
   const body = previewBody ?? getSessionNotificationBody(kind);
 
-  // Electron Notification 在某些 Linux 桌面环境下可能不可用——静默兜底。
+  if (isLocalPrivacyScreenActive()) {
+    interaction?.release();
+    return false;
+  }
+
   if (!Notification.isSupported()) {
+    interaction?.release();
     log.warn('[notification] Notification.isSupported() === false, skip');
     return false;
   }
@@ -514,34 +750,58 @@ function showDesktopToast(safeTitle: string, kind: SessionEventKind, onClick: ()
     title: teammate && safeTitle.trim().toLowerCase() === 'cindy'
       ? CLIENT_NOTIFICATION_NAME : `${CLIENT_NOTIFICATION_NAME} · ${safeTitle}`,
     body,
-    // Without a session there is no island state change, so no Cindy sound will play.
     silent: !keepSystemSound && shouldSilenceTaskNotification(kind),
     ...(avatar && !avatar.isEmpty() ? { icon: avatar } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notif);
+  const replyScope = replyKey ? replyNotificationScopes.get(replyKey) ?? {
+    active: new Set<Notification>(), nextOrder: 0, shownOrder: 0,
+  } as ReplyNotificationScope : undefined;
+  const replyOrder = replyScope ? ++replyScope.nextOrder : 0;
+  if (replyScope && replyKey) {
+    replyScope.active.add(notif);
+    replyNotificationScopes.set(replyKey, replyScope);
+  }
 
   const release = () => {
-    liveNotifications.delete(notif);
+    interaction?.release();
+    if (replyScope && replyKey) {
+      replyScope.active.delete(notif);
+      if (replyScope.latest?.notification === notif) delete replyScope.latest;
+      if (replyScope.active.size === 0 && replyNotificationScopes.get(replyKey) === replyScope) {
+        replyNotificationScopes.delete(replyKey);
+      }
+    }
+  };
+  const dismiss = () => {
+    try { dismissLocalDesktopNotification(notif); }
+    catch (error) { log.warn('[notification] failed to dismiss notification:', error); }
   };
 
-  notif.on('click', onClick);
-  notif.on('close', release);
-  notif.on('failed', (_e, error) => {
-    // 通知发不出去时主动留痕，方便定位 AUMID / 系统通知开关 / Focus Assist 类问题。
-    log.warn('[notification] failed to show:', error);
-    release();
+  notif.on('click', () => {
+    onClick();
   });
-  notif.show();
-  return true;
+  notif.on('failed', (_e, error) => {
+    log.warn('[notification] failed to show:', error);
+  });
+  if (interaction) {
+    interaction.dismiss = dismiss;
+    notif.on('show', () => { if (!interaction.active) dismiss(); });
+  }
+  if (replyScope) {
+    notif.on('show', () => {
+      if (!replyScope.active.has(notif) || replyOrder < replyScope.shownOrder) {
+        dismiss();
+        return;
+      }
+      const previous = replyScope.latest;
+      replyScope.latest = { notification: notif, dismiss };
+      replyScope.shownOrder = replyOrder;
+      if (previous?.notification !== notif) previous?.dismiss();
+    });
+  }
+  return showLocalDesktopNotification(notif, release);
 }
 
-/**
- * 飞书私聊分支 — 给当前 bot owner 发一条 markdown 文本。
- *
- * ownerOpenId 由 ownerGuard 在用户首次私聊 bot 时 TOFU 记录;未绑定就跳过 + warn
- * (设置里开了开关但还没绑 bot 的边界状态)。整体不能 throw — 通知失败不能影响
- * 桌面通道的展示和上层调用方。
- */
 async function sendFeishuMessage(
   feishuIm: FeishuIM,
   safeTitle: string,
@@ -564,8 +824,6 @@ async function sendFeishuMessage(
     }
     return true;
   } catch (err) {
-    // 飞书 SDK 包了一层 axios; 400 等业务错误的真正 message 在 response.data 里,
-    // 显式拆出来 log。与 scheduler-host/notifier.ts 的 catch 写法对齐。
     const r = (err as { response?: { data?: unknown; status?: number } }).response;
     log.warn(
       `[notification] feishu send failed status=${r?.status ?? 'n/a'} body=${JSON.stringify(r?.data ?? null)} target=...${ownerOpenId.slice(-8)}`,

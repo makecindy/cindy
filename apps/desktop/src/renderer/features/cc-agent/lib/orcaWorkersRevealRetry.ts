@@ -10,15 +10,10 @@ export interface RevealOrcaWorkersWithRetryOptions {
   wait?: (delayMs: number) => Promise<void>;
 }
 
-/** Only these route results prove that the collaboration tab was actually opened. */
 export function didOpenOrcaWorkersTab(result: RsbWindowCommandRouteResult): boolean {
   return result === 'attached' || result === 'routed';
 }
 
-/**
- * Retry an explicit collaboration-tab reveal while the sidebar window context is converging.
- * `queued` is a terminal handoff result; only `stale-context` is transient and retryable.
- */
 export async function revealOrcaWorkersWithRetry({
   reveal,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
@@ -32,4 +27,21 @@ export async function revealOrcaWorkersWithRetry({
     result = await reveal();
   }
   return result;
+}
+
+export async function withOrcaTabLifecycle(
+  sessionId: string,
+  operation: 'enable' | 'reconcile' | 'close',
+  run: () => Promise<void>,
+): Promise<void> {
+  const locks = navigator.locks;
+  if (!locks) {
+    if (operation === 'enable') await run();
+    return;
+  }
+  await locks.request(
+    `orca-tab-lifecycle:${sessionId}`,
+    { ifAvailable: operation === 'reconcile' },
+    async lock => { if (lock) await run(); },
+  );
 }

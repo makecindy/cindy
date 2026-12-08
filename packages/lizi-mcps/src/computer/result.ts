@@ -1,4 +1,12 @@
-/** Only explicit driver failure signals override legacy/partial observation success. */
+export function isUnavailableDesktopObservation(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return true;
+  const state = data as Record<string, unknown>;
+  return !computerResultOutcome('get_desktop_state', data).ok
+    || typeof state.capture_id !== 'string' || !state.capture_id
+    || state.screenshot_frame_valid === false
+    || (state.screenshot_error !== undefined && state.screenshot_error !== null);
+}
+
 export function isUnavailableWindowObservation(
   data: unknown,
   args: Record<string, unknown>,
@@ -18,15 +26,12 @@ export function isUnavailableWindowObservation(
     typeof state.tree_markdown === 'string' &&
     state.tree_markdown.trim().length > 0;
   const axUnavailable = state.degraded === true && !hasElements && !hasTree;
-  // A screenshot explicitly requested by vision/SOM cannot be replaced by an AX tree.
-  // Conversely, a valid vision-only result may have no AX surface or input route.
   if (captureMode === 'vision' || captureMode === 'som')
     return screenshotFailed;
   if (captureMode === 'ax') return axUnavailable;
   return screenshotFailed && axUnavailable;
 }
 
-/** Tool delivery is separate from evidence that a requested postcondition holds. */
 export function computerResultOutcome(
   name: string,
   data: unknown,
@@ -79,13 +84,6 @@ export function computerResultOutcome(
   return { ok: true };
 }
 
-/**
- * The driver answers a click on a row label that has no AXPress by writing
- * AXSelected on the row and reports the write-back as confirmed. That proves the
- * selection, not that the app ran its click handler: Xcode's project navigator
- * keeps "No Selection" (2026-11-06). The coordinate-click selection variant
- * delivered a real click and is not matched.
- */
 function isSelectionOnlyClick(name: string, result: Record<string, unknown>): boolean {
   return name === 'click'
     && typeof result.summary === 'string'
@@ -94,13 +92,10 @@ function isSelectionOnlyClick(name: string, result: Record<string, unknown>): bo
 }
 
 const POINTER_TOOLS: ReadonlySet<string> = new Set(['click', 'double_click', 'right_click', 'drag']);
-// cua-driver 0.37+ delivery note: "... confirm via screenshot and retry with delivery_mode:"foreground" if nothing changed".
 const FOREGROUND_RETRY_PHRASE = 'retry with delivery_mode:"foreground" if nothing changed';
 
-/** Plain string scan: the text comes from the driver, so no backtracking regex runs over it. */
 function withoutForegroundRetryAdvice(text: string): string {
   const parts = text.split(FOREGROUND_RETRY_PHRASE);
-  // Drop the connective ("... and retry ...") that led into each removed phrase.
   return parts.map((part, index) =>
     index < parts.length - 1 ? part.trimEnd().replace(/ (?:and|or)$/, '') : part).join('');
 }
@@ -108,14 +103,6 @@ function withoutForegroundRetryAdvice(text: string): string {
 const BACKGROUND_FIRST_HINT = 'If the expected change is missing, first try another background route: the element\'s window-local coordinates, double_click, a menu bar item, a keyboard shortcut or set_value. Foreground delivery moves the person\'s pointer and is refused while they use this computer; use it only when no background route works.';
 const SELECTION_ONLY_HINT = 'Only the accessibility selection was written; the app may not have run its click action (Xcode\'s project navigator does not). If the expected change is missing, click the row\'s window-local coordinates or double_click it in the background.';
 
-/**
- * A delivered background pointer action carries driver prose that suggests a
- * foreground retry when nothing changed. That sends the Agent straight into
- * USER_INPUT_ACTIVE while the person is working, although a background route
- * usually exists. Replace that advice and keep every evidence field. Refusals
- * (background_unavailable) are left alone: there the driver has proven that only
- * the foreground can reach the target.
- */
 export function normalizePointerAdvice(name: string, data: unknown): unknown {
   if (!POINTER_TOOLS.has(name) || !data || typeof data !== 'object' || Array.isArray(data)) return data;
   const result = data as Record<string, unknown>;
@@ -133,7 +120,53 @@ export function normalizePointerAdvice(name: string, data: unknown): unknown {
   };
 }
 
-/** Driver recovery prose may advertise parameters/routes the Cindy MCP does not expose. */
+const DRIVER_BATCH_NUDGE = 'Send known next actions in one run_steps call';
+
+export function normalizeBatchAdvice(
+  data: unknown,
+  target: { pid?: unknown; window_id?: unknown } | 'in_batch',
+): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const result = data as Record<string, unknown>;
+  const hint = result.hint;
+  if (typeof hint !== 'string') return data;
+  const at = hint.indexOf(DRIVER_BATCH_NUDGE);
+  if (at < 0) return data;
+  const before = hint.slice(0, at).trimEnd();
+  let advice = '';
+  if (target !== 'in_batch') {
+    const ready = Number.isInteger(target.pid) && Number.isInteger(target.window_id)
+      ? ` Ready: run_steps({pid:${target.pid},window_id:${target.window_id},steps:[{tool:"click",args:{element_token:"…"}},{tool:"press_key",args:{key:"…"}}],observe:{}})`
+      : '';
+    advice = `Send the known next actions on this window in one run_steps call with a final observe:{} instead of one call each: steps run in order, a delivered step whose effect cannot be confirmed does not stop the batch, and the first error or refusal does.${ready}`;
+  }
+  const next = [before, advice].filter(Boolean).join(' ');
+  if (next) return { ...result, hint: next };
+  const { hint: _hint, ...rest } = result;
+  return rest;
+}
+
+export function refusalAdvice(
+  name: string,
+  args: Record<string, unknown>,
+  code: string | undefined,
+  message: string,
+): string | undefined {
+  const target = typeof args.element_token === 'string'
+    ? `element_token:${JSON.stringify(args.element_token)}`
+    : typeof args.element_index === 'number' ? `element_index:${args.element_index}` : 'element_token:"…"';
+  if (code === 'select_menu_would_raise_window') {
+    return `Opening this dropdown in the background would raise the window. Choose the option without opening it: set_value({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},value:"<exact option text>"}). If the option texts are unknown, read them with get_window_state first. Do not click the dropdown again.`;
+  }
+  if (name === 'set_value' && /Allow JavaScript from Apple Events/i.test(message)) {
+    return `Safari lets set_value choose a web dropdown option only through its "Allow JavaScript from Apple Events" developer setting, which is off. Do not change browser settings yourself, and do not retry set_value. Pick the option in the background by typing its first characters into the closed dropdown, which selects the first option that starts with them: type_text({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},text:"<start of the option text>"}), then confirm with observe:{include_screenshot:true}. Clicking an option in the opened menu is refused (the menu is its own window) and arrow keys do not reach it. If typing does not pick it, ask the person to turn that setting on, or to allow foreground clicks.`;
+  }
+  if (name === 'press_key' && /Unknown key name/i.test(message)) {
+    return 'press_key sends one physical key by name: return, tab, escape, space, delete, left/right/up/down, pageup/pagedown, home/end, f1-f12, a letter, a digit or unshifted punctuation. A character typed with Shift has no key of its own: use hotkey with shift and the key that types it on this keyboard (keys:["shift","8"] types * on a US layout), type_text when a text field has focus, or click the app\'s on-screen control for it.';
+  }
+  return undefined;
+}
+
 export function normalizeInputFailureAdvice(name: string, code: string | undefined, data: unknown): unknown {
   if (name !== 'type_text' || !data || typeof data !== 'object' || Array.isArray(data)) return data;
   let message: string;
@@ -144,9 +177,7 @@ export function normalizeInputFailureAdvice(name: string, code: string | undefin
   } else {
     return data;
   }
-  // Replace conflicting recovery prose, not the error code, progress or uncertainty.
   const { lastResult, ...evidence } = withoutRecoveryAdvice(data as Record<string, unknown>);
-  // Chunked type_text nests the raw refused chunk result, which carries the same prose.
   const nested = lastResult && typeof lastResult === 'object' && !Array.isArray(lastResult)
     ? { lastResult: withoutRecoveryAdvice(lastResult as Record<string, unknown>) }
     : lastResult === undefined ? {} : { lastResult };
