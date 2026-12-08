@@ -3,7 +3,11 @@ import {
   isSessionRightStatusWaitingOrError,
   type SessionRightStatus,
 } from '@cindy/maker-shared/session-activity';
-import { isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
+import {
+  isAutomationHiddenSidebarSession,
+  isImSidebarSession,
+  resolvePluginPageListActivity,
+} from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
   teammateFolderName,
@@ -57,16 +61,15 @@ export interface SidebarDisplayFilterRules {
 export interface SidebarTaskAttentionSignals {
   attentionKinds?: ReadonlyMap<string, AttentionKind>;
   urgentSessionIds?: ReadonlySet<string>;
-  notifications?: ReadonlySet<string>;
-  runningSessionIds?: ReadonlySet<string>;
   localActivities?: ReadonlyMap<string, SidebarRightStatusInput['liveActivity']>;
   remoteActivities?: (
     sessionId: string,
     deviceId: string,
   ) => SidebarRightStatusInput['liveActivity'] | undefined;
   remoteWaitingRows?: ReadonlySet<string>;
-  hasPendingIssueConfirm?: (sessionId: string) => boolean;
-  hasFailedWorktree?: (sessionId: string) => boolean;
+  remoteFailedScheduleRows?: ReadonlySet<string>;
+  failedWorktreeSessionIds?: ReadonlySet<string>;
+  pendingIssueConfirmSessionIds?: ReadonlySet<string>;
 }
 
 export interface SidebarVisibilityContext {
@@ -85,20 +88,21 @@ export function resolveSidebarTaskRightStatus(
   signals?: SidebarTaskAttentionSignals,
 ): SessionRightStatus {
   const isRemote = Boolean(session.deviceLinkDeviceId);
-  const liveActivity = isRemote
+  const rowKey = isRemote ? sessionRowKey(session) : '';
+  const rawLiveActivity = isRemote
     ? signals?.remoteActivities?.(session.id, session.deviceLinkDeviceId!) ?? null
     : signals?.localActivities?.get(session.id) ?? null;
+  const liveActivity = resolvePluginPageListActivity(session, rawLiveActivity);
   const attentionKind = signals?.attentionKinds?.get(session.id);
-  const remoteWaiting = isRemote && signals?.remoteWaitingRows?.has(sessionRowKey(session)) === true;
-  const hasNotification =
-    signals?.notifications?.has(session.id) === true
-    || attentionKind !== undefined
-    || remoteWaiting;
+  const remoteWaiting = isRemote && signals?.remoteWaitingRows?.has(rowKey) === true;
+  const remoteFailedSchedule = isRemote && signals?.remoteFailedScheduleRows?.has(rowKey) === true;
+  const hasNotification = attentionKind !== undefined || remoteWaiting;
   const isUrgent =
     signals?.urgentSessionIds?.has(session.id) === true
-    || (!isRemote && signals?.hasFailedWorktree?.(session.id) === true);
+    || remoteFailedSchedule
+    || (!isRemote && signals?.failedWorktreeSessionIds?.has(session.id) === true);
   const pendingIssueConfirm =
-    !isRemote && !session.remoteHostId && signals?.hasPendingIssueConfirm?.(session.id) === true;
+    !isRemote && !session.remoteHostId && signals?.pendingIssueConfirmSessionIds?.has(session.id) === true;
   return resolveSidebarRightStatus(projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
@@ -108,9 +112,7 @@ export function resolveSidebarTaskRightStatus(
     liveActivity,
     attentionKind: remoteWaiting && !attentionKind ? 'awaiting' : attentionKind,
     isUrgentFromContext: isUrgent,
-    isRunning: isRemote
-      ? liveActivity?.phase === 'running'
-      : signals?.runningSessionIds?.has(session.id) === true,
+    isRunning: false,
     hasAttentionNotification: hasNotification,
   }));
 }

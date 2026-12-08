@@ -127,12 +127,25 @@ export function __resetAgentIslandActivityForTests(): void {
   emit();
 }
 
+const EMPTY_ACTIONABLE_ACTIVITIES: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
+const subscribeNever = () => () => {};
+
+function getEmptyActionableActivities(): ReadonlyMap<string, AgentIslandSessionActivity> {
+  return EMPTY_ACTIONABLE_ACTIVITIES;
+}
+
 function getActionableActivities(): ReadonlyMap<string, AgentIslandSessionActivity> {
   return actionableActivities;
 }
 
-export function useActionableAgentIslandActivities(): ReadonlyMap<string, AgentIslandSessionActivity> {
-  return useSyncExternalStore(subscribe, getActionableActivities, getActionableActivities);
+export function useActionableAgentIslandActivities(
+  enabled = true,
+): ReadonlyMap<string, AgentIslandSessionActivity> {
+  return useSyncExternalStore(
+    enabled ? subscribe : subscribeNever,
+    enabled ? getActionableActivities : getEmptyActionableActivities,
+    enabled ? getActionableActivities : getEmptyActionableActivities,
+  );
 }
 
 function getLocalTurnInboxPolicies(): ReadonlyMap<string, TurnInboxPolicy> {

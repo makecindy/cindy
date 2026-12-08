@@ -26,17 +26,15 @@ import {
   subscribeSidebarFilterChanges,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { projectKeyFromPinnedEntryId } from '@/features/cc-agent/lib/pinnedSidebarOrder';
-import { useSessionAttentionKindsWithOrcaLeads } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
-import { useRemoteSidebarWaitingRows } from '@/features/cc-agent/lib/sidebarPriorityContext';
 import {
   createSidebarVisibilityMatcher,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
+import { useTaskCreatedHideAttentionSignals } from '@/features/cc-agent/lib/useTaskCreatedHideAttentionSignals';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
-import { useActionableAgentIslandActivities } from '@/state/agentIslandActivity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -223,9 +221,11 @@ export function useAgentIslandRemoteSessionsSync(): void {
   const taskCreatorIndex = useTaskCreatorIndex();
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
-  const actionableLocalActivities = useActionableAgentIslandActivities();
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
-  const remoteWaitingRows = useRemoteSidebarWaitingRows();
+  const hideTaskCreated = useMemo(() => {
+    void filterRevision;
+    return loadHideTaskCreated(taskListMode);
+  }, [filterRevision, taskListMode]);
+  const taskCreatedAttention = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const [snoozeTick, setSnoozeTick] = useState(0);
 
   useEffect(() => {
@@ -255,7 +255,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
         hideIm: loadHideIm(taskListMode),
-        hideTaskCreated: loadHideTaskCreated(taskListMode),
+        hideTaskCreated,
         creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
         projects: loadProjects(ownerId, taskListMode),
         vendor: loadVendor(taskListMode),
@@ -267,26 +267,20 @@ export function useAgentIslandRemoteSessionsSync(): void {
       teammatesElsewhere,
       localPlatform,
       now: Date.now(),
-      attention: {
-        attentionKinds,
-        localActivities: actionableLocalActivities,
-        remoteActivities: getRemoteSessionActivity,
-        remoteWaitingRows,
-      },
+      ...(taskCreatedAttention ? { attention: taskCreatedAttention } : {}),
     };
   }, [
     filterRevision,
     snoozeTick,
     ownerStamp.dataOwnerId,
     taskListMode,
+    hideTaskCreated,
     creatorOptions,
     hiddenProjectKeys,
     pinnedProjectKeys,
     taskCreatorIndex,
     teammatesElsewhere,
-    attentionKinds,
-    actionableLocalActivities,
-    remoteWaitingRows,
+    taskCreatedAttention,
   ]);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);

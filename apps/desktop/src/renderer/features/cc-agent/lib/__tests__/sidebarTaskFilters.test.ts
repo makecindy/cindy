@@ -418,6 +418,8 @@ describe('isSessionHiddenBySidebarRules', () => {
       interruptedTurnStartedAt: 5_000,
       lastTurnEndedAt: 4_000,
     });
+    const localFailedWorktree = makeSession({ id: 'child-failed-worktree', createdBySession: childOrigin });
+    const localIssueConfirm = makeSession({ id: 'child-issue-confirm', createdBySession: childOrigin });
     const localRunning = makeSession({ id: 'child-running', createdBySession: childOrigin });
     const localDone = makeSession({ id: 'child-done', createdBySession: childOrigin });
     const localStaleError = makeSession({ id: 'child-stale-error', createdBySession: childOrigin });
@@ -429,6 +431,11 @@ describe('isSessionHiddenBySidebarRules', () => {
     });
     const remoteWaitingRow = makeSession({
       id: 'remote-child-waiting-row',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
+    const remoteFailedSchedule = makeSession({
+      id: 'remote-child-failed-schedule',
       deviceLinkDeviceId: 'dev-1',
       createdBySession: childOrigin,
     });
@@ -458,8 +465,6 @@ describe('isSessionHiddenBySidebarRules', () => {
         ['im-error', 'error'],
       ]),
       urgentSessionIds: new Set(['child-urgent']),
-      notifications: new Set(['child-done']),
-      runningSessionIds: new Set(['child-running']),
       localActivities: new Map([
         ['child-perm', { phase: 'needs-interaction', interactionKind: 'permission', attention: true }],
         ['child-error', { phase: 'error', attention: true }],
@@ -469,6 +474,9 @@ describe('isSessionHiddenBySidebarRules', () => {
       ]),
       remoteActivities: (sessionId) => remoteActivityMap.get(sessionId),
       remoteWaitingRows: new Set([sessionRowKey(remoteWaitingRow)]),
+      remoteFailedScheduleRows: new Set([sessionRowKey(remoteFailedSchedule)]),
+      failedWorktreeSessionIds: new Set(['child-failed-worktree']),
+      pendingIssueConfirmSessionIds: new Set(['child-issue-confirm']),
     };
 
     const allSessions = [
@@ -477,12 +485,15 @@ describe('isSessionHiddenBySidebarRules', () => {
       localError,
       localUrgent,
       localInterrupted,
+      localFailedWorktree,
+      localIssueConfirm,
       localRunning,
       localDone,
       localStaleError,
       localIdle,
       remoteAwaiting,
       remoteWaitingRow,
+      remoteFailedSchedule,
       remoteError,
       remoteDone,
       autoAwaiting,
@@ -502,8 +513,11 @@ describe('isSessionHiddenBySidebarRules', () => {
       'child-error',
       'child-urgent',
       'child-interrupted',
+      'child-failed-worktree',
+      'child-issue-confirm',
       'remote-child-awaiting',
       'remote-child-waiting-row',
+      'remote-child-failed-schedule',
       'remote-child-error',
     ]);
 
