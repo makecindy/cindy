@@ -262,6 +262,18 @@ export function ModelAdvancedDrawer({
      */
     const config = structuredClone(baseline);
     if (!mutate(config)) return;
+    const compensateConfigWrite = async () => {
+      try {
+        const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
+        if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
+          pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
+        } else {
+          pendingConfigRef.current = null;
+        }
+      } catch {
+        pendingConfigRef.current = null;
+      }
+    };
     drawerSavingRef.current = true;
     setDrawerSaving(true);
     try {
@@ -279,14 +291,7 @@ export function ModelAdvancedDrawer({
         // of the two-step image declaration save. If it fails, restore the
         // pre-save config before releasing the shared drawer lock so a later
         // control cannot be overwritten by a delayed compensation.
-        if (afterPersisted && isDataOwnerGenerationCurrent(ownerAtStart)) {
-          const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
-          if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
-            pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
-          } else {
-            pendingConfigRef.current = null;
-          }
-        }
+        if (isDataOwnerGenerationCurrent(ownerAtStart)) await compensateConfigWrite();
         toast.error(t('settings.providers.custom.toast.saveFailed'));
         return false;
       }
@@ -300,7 +305,13 @@ export function ModelAdvancedDrawer({
       } else {
         pendingConfigRef.current = null;
       }
-      if (!persisted) return false;
+      if (!persisted) {
+        // A catalog refresh can recover from failure by publishing an empty list.
+        // Require the committed provider to be present before starting step two.
+        if (isDataOwnerGenerationCurrent(ownerAtStart)) await compensateConfigWrite();
+        toast.error(t('settings.providers.custom.toast.saveFailed'));
+        return false;
+      }
       return afterPersisted ? await afterPersisted() : true;
     } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); return false; }
     finally { drawerSavingRef.current = false; setDrawerSaving(false); }
