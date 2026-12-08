@@ -1,6 +1,7 @@
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames';
@@ -425,6 +426,9 @@ export function ModelAdvancedDrawer({
       } else {
         model.mode = kind === 'image' ? 'image_generation' : 'video_generation';
         model.modalities = { input: value === 'edit' ? ['text', 'image'] : ['text'], output: [kind] };
+        // An edit route consumes image input, so keep the explicit capability
+        // declaration consistent with the effective media modalities.
+        if (value === 'edit') model.supportsImageInput = true;
       }
       return true;
     });
@@ -1141,23 +1145,17 @@ export function ModelAdvancedDrawer({
                             （PI_IMAGE_INPUT_UNSUPPORTED 指向的就是「支持图片输入」），
                             设置必须真实存在才能自圆其说（#6243）。 */}
                         <Row label={t('settings.providers.custom.fields.modelSupportsImageInput')}>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button type="button"
-                                disabled={drawerSaving || !selectionAvailable || paymentRequired}
-                                aria-label={t('settings.providers.custom.fields.modelSupportsImageInput')}
-                                className="rounded-full px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
-                                {t(`settings.providers.models.advanced.${imageInputValue}`)} <ChevronDown size={12} className="inline" aria-hidden />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent className="z-[10003]" align="start">
-                              <DropdownMenuRadioGroup value={imageInputValue} onValueChange={value => void setImageInput(value)}>
-                                {(['supported', 'unsupported', 'undeclared'] as const).map(value => (
-                                  <DropdownMenuRadioItem key={value} value={value}>{t(`settings.providers.models.advanced.${value}`)}</DropdownMenuRadioItem>
-                                ))}
-                              </DropdownMenuRadioGroup>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
+                          <Select
+                            label={t('settings.providers.custom.fields.modelSupportsImageInput')}
+                            value={imageInputValue}
+                            options={(['supported', 'unsupported', 'undeclared'] as const).map((value) => ({
+                              value,
+                              label: t(`settings.providers.models.advanced.${value}`),
+                            }))}
+                            onValueChange={(value) => void setImageInput(value)}
+                            disabled={drawerSaving || !selectionAvailable || paymentRequired}
+                            className="min-h-8 w-auto px-2"
+                          />
                         </Row>
                         <p className="text-12 leading-5 text-[var(--text-tertiary)]">
                           {t('settings.providers.custom.fields.modelSupportsImageInputHelp')}
