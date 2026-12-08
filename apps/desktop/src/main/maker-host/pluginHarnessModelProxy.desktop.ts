@@ -1,6 +1,7 @@
 import { openDesktopByokModelRelay } from './byokModelRelay.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
+import { ensurePluginEngineAccountDir, pluginEngineManagedModelProfileDir } from '../plugin-engine-accounts/paths.js';
 import { readCustomProviderHeaders, readCustomProviderKey } from '../secrets/providerSecretStore.js';
 import { getCustomProvider } from './custom-provider-store.js';
 import { readGenericOAuthAccessToken } from './generic-oauth.desktop.js';
@@ -47,11 +48,30 @@ const openDesktopProxy = createPluginHarnessModelProxyOpener({
   log,
 });
 
-export function openDesktopPluginHarnessModelProxy(
+export async function openDesktopPluginHarnessModelProxy(
   harnessKey: string,
   route: { providerId: string; model?: string },
   sessionId?: string,
 ): Promise<PluginHarnessModelProxyHandle> {
   if (route.providerId.startsWith('byok-')) return openDesktopByokModelRelay(harnessKey, route, sessionId);
-  return openDesktopProxy(harnessKey, route, sessionId);
+  const ownerScope = activeOwnerScopeKey();
+  const proxy = await openDesktopProxy(harnessKey, route, sessionId);
+  if (proxy.protocol !== 'google-generative-ai') return proxy;
+  try {
+    const assertCurrentOwner = () => {
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) {
+        throw new Error('Cindy account boundary changed');
+      }
+    };
+    assertCurrentOwner();
+    const harness = getPluginHarnessRegistry().list().find(item => item.key === harnessKey);
+    if (!harness) throw new Error('Task engine is no longer available');
+    const profileDir = pluginEngineManagedModelProfileDir(harness.ghostId, harness.harnessId);
+    await ensurePluginEngineAccountDir(profileDir);
+    assertCurrentOwner();
+    return { ...proxy, profileDir };
+  } catch (error) {
+    await proxy.close();
+    throw error;
+  }
 }

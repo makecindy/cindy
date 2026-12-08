@@ -83,6 +83,7 @@ export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  profileDir?: string;
   byokRelay?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['byokRelay'];
   close: () => Promise<void>;
   onRevoked?: (listener: () => void) => () => void;

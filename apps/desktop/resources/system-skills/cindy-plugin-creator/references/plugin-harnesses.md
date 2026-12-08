@@ -82,6 +82,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
   - `CINDY_HOST_MODEL_CONTEXT_WINDOW`、`CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`：可选，分别是已确认的上下文窗口和最大输出，十进制 token 数。没有已确认值时不设置，不要猜测。
 - **安全边界**：真实 OAuth token 与 API Key 留在 Cindy 主进程。代理仅允许当前会话授权的模型和协议。会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口可把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为临时凭证。
 - Gemini API 使用 `x-goog-api-key`。请求路径为 `/v1beta/models/<CINDY_HOST_MODEL_ID>:generateContent` 或 `:streamGenerateContent`，流式响应采用 SSE。模型由路径指定，正文沿用 Gemini 格式。`GET /v1beta/models` 仅列出当次授权的模型。
+- `CINDY_HOST_MODEL_PROFILE_DIR`：Desktop 的 Gemini 代理同时提供此绝对目录。按 Cindy 数据所有者和插件引擎隔离，用于保存外部 CLI 的会话状态以便重启续接。代理口令只在本次进程使用，勿写入此目录。
 
 ### 模型请求插件的授权
 
