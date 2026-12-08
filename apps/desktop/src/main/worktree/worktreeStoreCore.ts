@@ -28,6 +28,7 @@ export interface SafeDirectoryCleanupStoreBackend {
 
 export interface WorktreeStorePorts {
   getStore(): WorktreesStoreBackend;
+  getSnapshotStore(): Pick<WorktreesStoreBackend, 'get'>;
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
   getOwnerStamp(): DataOwnerPushStamp;
 }
@@ -268,7 +269,8 @@ async function mutateRegistry(
     { label: 'worktree-registry', beforeAttempt: guards.assertWriteAllowed }, async (status) => {
       if (!status.held) throw new Error('worktree registry is busy');
       if (beforeMutation) {
-        admittedMap();
+        guards.assertWriteAllowed?.();
+        guards.assertRegistry?.(normalizeWorktreeRegistry(storePorts().getSnapshotStore().get('worktrees', {})));
         const pending = beforeMutation();
         if (pending) await pending;
       }

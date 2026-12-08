@@ -252,6 +252,7 @@ describe('createWorktree naming authority', () => {
           for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
         },
       }),
+      getSnapshotStore: () => ({ get: () => Object.fromEntries(storeMap) }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
       getOwnerStamp: () => owner.stamp,
     });
@@ -306,6 +307,7 @@ describe('createWorktree naming authority', () => {
           for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
         },
       }),
+      getSnapshotStore: () => ({ get: () => Object.fromEntries(storeMap) }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
       getOwnerStamp: () => owner.stamp,
     });
