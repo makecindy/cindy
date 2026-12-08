@@ -5,11 +5,14 @@ const disk = vi.hoisted(() => new Map<string, string>());
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => disk.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => { disk.set(key, value); }),
+  mergeItem: vi.fn(async (key: string, value: string) => {
+    disk.set(key, JSON.stringify({ ...JSON.parse(disk.get(key) ?? '{}'), ...JSON.parse(value) }));
+  }),
   removeItem: vi.fn(async (key: string) => { disk.delete(key); }),
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
-import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, dismissAllRemoteGroupFailures, dismissRemoteGroupFailureKeys, filterPendingRemoteGroupFailures, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceErrorRead, markRemoteResourceRead, peekRemoteResourceErrorReadAt, pinRemoteGroupFailureBaseline, readRemoteResourceSnapshot, remoteResourceCacheRevision, resolveRemoteGroupFailureBaseline, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { failureReadScope, projectChatRosterRow, cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, dismissAllRemoteGroupFailures, dismissRemoteGroupFailureKeys, filterPendingRemoteGroupFailures, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceRead, pinRemoteGroupFailureBaseline, readRemoteResourceSnapshot, remoteResourceCacheRevision, resolveRemoteGroupFailureBaseline, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { chatReadAt, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
@@ -180,6 +183,29 @@ it('restores portable roster data after process restart and never persists runti
   expect(disk.size).toBe(0);
 });
 
+it('reprojects each cached failure from its own read position after restarting offline', async () => {
+  const room: ChatSnapshot['room'] = { id: 'group', name: 'Group', kind: 'group', archived: false,
+    created_at: '2026-10-01', updated_at: '2026-10-02', revision: 1, response_mode: 'all', speaking_mode: 'auto' };
+  const at = '2026-10-02T12:00:00Z';
+  const row = { ...chatRoomRow(room, undefined, undefined, { phase: 'error' }),
+    failureActivity: { phase: 'error' as const, otherwise: 'idle' as const,
+      failures: [1, 2].map(epoch => ({ id: 'run', epoch, updated_at: at })) } };
+  await cacheChatRoster('alice', 'global', [row], [room.id]);
+  const mark = (epoch: number) => markRemoteResourceRead('alice', failureReadScope('global'), `thread:failure.group.run.${epoch}`, Date.parse('2026-10-01T00:00:00Z'));
+  await mark(1);
+  expect(projectChatRosterRow('alice', 'global', row).item.display.teammateActivity?.phase).toBe('error');
+  await mark(2);
+  await Promise.all(Array.from({ length: 2001 }, (_, i) => markRemoteResourceRead('alice', 'home', 'resource-' + i, i + 1)));
+  await Promise.all(Array.from({ length: 2001 }, (_, i) =>
+    markRemoteResourceRead('alice', failureReadScope('global'), 'thread:failure.another.run' + i + '.1', i + 1)));
+  const saved = new Map(disk);
+  await clearRemoteResourceCache();
+  for (const [key, value] of saved) disk.set(key, value);
+  const restored = (await readCachedChatRoster('alice', 'global'))!.items[0]!;
+  expect(projectChatRosterRow('alice', 'global', restored).item.display.teammateActivity?.phase).toBe('idle');
+  expect(projectChatRosterRow('alice', 'cn', restored).item.display.teammateActivity?.phase).toBe('error');
+});
+
 it('resolves cached join notices in the current language without fetching the roster again', async () => {
   const language = i18n.language;
   await i18n.changeLanguage('zh-CN');
@@ -272,7 +298,6 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     },
   }));
   await cacheRemoteResourceItems('alice', 'teammates', rows('home', 1_000));
-  await markRemoteResourceErrorRead('alice', '', 'group-1', 1_500);
   await cacheRemoteResourceItems('alice', 'plugins', plugins);
 
   const savedInitial = disk.get('cindy.remoteResources.v1.alice')!;
@@ -304,44 +329,6 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     parseSpy.mockRestore();
     stringifySpy.mockRestore();
   }
-  const saved = disk.get('cindy.remoteResources.v1.alice')!;
-  await clearRemoteResourceCache();
-  disk.set('cindy.remoteResources.v1.alice', saved);
-  await readRemoteResourceSnapshot('alice');
-  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(1_500);
-});
-
-it('persists group error read watermarks, clears cached roster error phase, and forgets on removal', async () => {
-  const row = chatRoomRow(
-    { id: 'group-1', kind: 'group', name: 'Team', archived: false, revision: 1, head: '1', created_at: '2026-10-10T00:00:00Z', updated_at: '2026-10-10T00:00:00Z', response_mode: 'all', speaking_mode: 'auto' },
-    undefined,
-    'self',
-    { phase: 'error', failureAt: 5_000 },
-  );
-  await cacheChatRoster('alice', 'cn', [row], ['group-1']);
-  await markRemoteResourceErrorRead('alice', '', 'group-1', 5_000);
-  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(5_000);
-  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
-  await markRemoteResourceErrorRead('alice', '', 'group-1', 3_000);
-  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(5_000);
-
-  await cacheChatRoster('alice', 'cn', [row], ['group-1']);
-  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
-  await cacheChatRoster('alice', 'cn', [{ ...row, failureAt: 8_000 }], ['group-1']);
-  await markRemoteResourceErrorRead('alice', '', 'group-1', 5_000);
-  await markRemoteResourceErrorRead('alice', '', 'group-1', 6_000);
-  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'error' });
-
-  const saved = disk.get('cindy.remoteResources.v1.alice')!;
-  await clearRemoteResourceCache();
-  disk.set('cindy.remoteResources.v1.alice', saved);
-  await readRemoteResourceSnapshot('alice');
-  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(6_000);
-  expect((await readCachedChatRoster('alice', 'cn'))?.items[0]).toMatchObject({ failureAt: 8_000, item: { display: { teammateActivity: { phase: 'error' } } } });
-  await markRemoteResourceErrorRead('alice', '', 'group-1', 8_000);
-  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
-  await forgetRemoteResource('alice', 'group-1');
-  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(0);
 });
 
 it('filters and persists dismissed in-chat group failure alerts and clears them when forgotten', async () => {

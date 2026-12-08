@@ -302,6 +302,7 @@ export interface BotGroupMessageView {
   mentions: BotGroupMention;
   noticeCode: BotGroupNoticeCode | null;
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
+  failureSourceMessageId?: string;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
   runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
@@ -1282,6 +1283,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
   supportsGroupExecution?: boolean;
   supportsReadReceipts?: boolean;
+  supportsFailureNoticeRead?: boolean;
   supportsLocalReadSync?: boolean;
   supportsPersonalMask?: boolean;
   supportsAttachments?: boolean;
@@ -1435,7 +1437,7 @@ export interface ChatInvitePreview {
   publicAddress?: string;
 }
 export type ChatGroupAction =
-  | { type: 'read'; messageId: string; conversationKind?: 'direct'; failureReadAt?: number }
+  | { type: 'read'; messageId: string; readSeq?: string; conversationKind?: 'direct'; failureReadAt?: number }
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
@@ -1451,6 +1453,7 @@ export type ChatGroupAction =
   | { type: 'archive'; archived: boolean; expectedRevision: number }
   | { type: 'retryAttachment'; mediaId: string; name?: string };
 export interface ChatServerApi {
+  hiddenGroups?(action: import('./chatConversationList.js').HiddenChatGroupsAction): Promise<ChatServerResult<{ groups: import('./chatConversationList.js').HiddenChatGroup[] }>>;
   mask?(input: { groupId: string; action?: ChatMaskAction; operationId?: string }): Promise<ChatServerResult<{ state: ChatMaskState }>>;
   mentions?(input: { groupId: string; history?: boolean; before?: string; readIds?: string[]; operationId?: string; originalId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean; original?: ChatMaskOriginal }>>;
   manage(input: { groupId: string; action: ChatGroupAction }): Promise<ChatServerResult<{ listState?: { conversationId: string; hidden: boolean; revision: number } }>>;

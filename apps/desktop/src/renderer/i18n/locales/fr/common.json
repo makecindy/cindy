@@ -14722,6 +14722,9 @@
         "dissolve": "Dissoudre le groupe",
         "dissolveNote": "Cette action est irréversible. La messagerie s'arrêtera pour tout le monde, le travail en cours s'arrêtera et les invitations expireront. Les membres conservent l'accès à l'historique qu'ils peuvent déjà lire.",
         "hide": "Retirer de ma liste",
+        "hiddenGroups": "Discussions de groupe masquées",
+        "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
+        "unhide": "Afficher",
         "hideNote": "Retire cette conversation de votre liste sur tous vos appareils. Cela ne modifie pas l'appartenance au groupe, ne supprime pas l'historique, n'arrête pas le travail en cours et n'affecte pas les autres membres.",
         "leave": "Quitter le groupe",
         "leaveNote": "Vos amis et vous quitterez ce groupe. Vous ne recevrez plus de nouveaux messages et n'aurez plus accès à son historique.",
@@ -19540,6 +19543,7 @@
       "mailRemoveAttachment": "Retirer {{name}}",
       "mailUpdated": "Brouillon mis à jour (lecture seule)",
       "mailLegacy": "Historique du brouillon (lecture seule)",
+      "mailSending": "Envoi…",
       "taskAutoArchived": "« {{title}} » archivée",
       "taskAutoArchivedUndo": "Annuler",
       "taskAutoArchivePending": "Archivage automatique en quittant cette tâche",
@@ -20257,6 +20261,7 @@
       "taskInfo": {
         "harness": "Icône du harness",
         "project": "Icône du projet",
+        "projectPinnedHint": "Toujours visible dans Épinglés",
         "projectName": "Nom du projet",
         "automation": "Icône d'automatisation",
         "teammate": "Avatar de l'ami",
@@ -26764,6 +26769,7 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
     "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",

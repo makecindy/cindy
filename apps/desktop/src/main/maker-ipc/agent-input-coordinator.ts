@@ -31,7 +31,7 @@ import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../pro
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
@@ -1472,7 +1472,15 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
-  getQueueBlockAfterResume(sessionId: string) {
+  getVisibleQueueBlock(sessionId: string) {
+    const state = this.states.get(sessionId);
+    const head = state?.pendingQueue[0];
+    if (!state || !head || state.queuePaused || state.queueInteractionLocks.length
+      || head.held || head.silent || head.botTaskCoordination || head.sharedTaskAuthor) return;
+    return visibleSessionQueueBlock(this.getQueueBlock(sessionId));
+  }
+
+  getQueueBlock(sessionId: string) {
     const state = this.states.get(sessionId);
     if (state?.recovery?.kind !== 'queue-head' || this.isDispatchBoundaryBusy(sessionId, state)) return;
     const head = state.pendingQueue[0];

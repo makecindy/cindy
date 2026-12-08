@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Discussions de groupe masquées",
+    "empty": "Aucune discussion de groupe masquée",
+    "restore": "Afficher",
+    "loading": "Chargement…",
+    "conflict": "La visibilité du groupe a changé. Réessayez."
+  },
   "assistant": {
     "actingFor": "{{name}} · pour {{person}}"
   },

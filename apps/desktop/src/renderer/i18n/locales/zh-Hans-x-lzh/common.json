@@ -14520,6 +14520,9 @@
         "dissolve": "解散群议",
         "dissolveNote": "解散之后不可复原。全体成员将不能遣讯，进行中之役将止，邀请皆失效。成员仍可览原有权访问之旧讯。",
         "hide": "自我列表移除",
+        "hiddenGroups": "已隐群聊",
+        "hiddenGroupsEmpty": "并无已隐群聊",
+        "unhide": "复显",
         "hideNote": "自君所有设备之列表移除此群议。不改成员之属，不删旧讯、不止进行中之役，亦不涉他成员。",
         "leave": "退出群议",
         "leaveNote": "君与君之同伴将退出此群议，不复收新讯，亦不能览群中旧录。",
@@ -19263,6 +19266,7 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
+      "mailSending": "方遣…",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",
@@ -19945,6 +19949,7 @@
       "taskInfo": {
         "harness": "Harness 图标",
         "project": "案徽",
+        "projectPinnedHint": "置頂恆顯",
         "projectName": "案名",
         "automation": "自运徽",
         "teammate": "同伴像",
@@ -26310,6 +26315,7 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "更新余额",
     "managementUnavailable": "此窗暂不可管理订阅之账号。",
     "pluginLoginTimeout": "登录逾时，请重试。",
     "pluginLoginBusy": "方登录，请俟其毕。",

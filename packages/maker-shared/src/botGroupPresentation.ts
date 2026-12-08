@@ -5,7 +5,7 @@ import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
-import { isOwnBotGroupFailure } from './teammateStatus.js';
+import { isOwnBotGroupWork } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
@@ -611,7 +611,7 @@ export function projectBotGroupExecutionFailures(
     id: `execution-failure:${failure.executionId}:${failure.epoch}`, sequence: source.sequence,
     kind: 'notice', authorKind: 'system', authorBotId: failure.botId, authorName: failure.botName,
     content: '', noticeCode: failure.code === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
-    runtimeFailureCode: failure.code, mentions: { all: false, botIds: [] }, planId: failure.planId,
+    runtimeFailureCode: failure.code, failureSourceMessageId: source.id, mentions: { all: false, botIds: [] }, planId: failure.planId,
     ...(readBotGroupRuntimeFailureReason(failure.code, failure.reason) ? { runtimeFailureReason: failure.reason } : {}),
     ...(failure.localDiagnostic ? { runtimeFailureDiagnostic: failure.localDiagnostic } : {}),
     threadRootId: source.threadRootId ?? null, files: [], attachments: [], createdAt: failure.updatedAt ?? source.createdAt,
@@ -647,11 +647,9 @@ export function groupOwnBotGroupMessageFailures(
     const isSelfRequested = failure.requesterId
       ? (!!selfActorId && failure.requesterId === selfActorId)
       : (source.isSelf === true || (source.isSelf === undefined && source.authorKind === 'user'));
-    const own = isOwnBotGroupFailure(member, {
-      isSelfRequested,
-      maskOwnerId: failure.maskOwnerId,
-      selfId: selfActorId,
-    });
+    const own = failure.maskOwnerId
+      ? Boolean(selfActorId && failure.maskOwnerId === selfActorId)
+      : (isSelfRequested || isOwnBotGroupWork(member, false));
     if (!own) continue;
     seen.add(dedupeKey);
     const list = result.get(source.id) ?? [];

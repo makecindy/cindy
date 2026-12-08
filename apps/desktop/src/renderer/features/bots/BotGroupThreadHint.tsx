@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -114,7 +114,11 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
   const [dismissedReadError, setDismissedReadError] = useState(false);
   useEffect(() => { if (!onRetryMentionRead) setDismissedReadError(false); }, [onRetryMentionRead]);
   const hasFailures = failures.length > 0;
-  useEffect(() => { if (!hasFailures && listOpen && !(mentions.length > 0 || !!onRetryMentionRead)) setListOpen(false); }, [hasFailures, listOpen, mentions.length, onRetryMentionRead]);
+  const prevHasFailures = useRef(hasFailures);
+  useEffect(() => {
+    if (prevHasFailures.current && !hasFailures) setListOpen(false);
+    prevHasFailures.current = hasFailures;
+  }, [hasFailures]);
   const hasMentionInbox = !hasFailures && (mentions.length > 0 || !!onRetryMentionRead);
   const hinted = botGroupHintThreads(threads, openRootId);
   const newMentions = mentions.some(entry => !dismissedMentions.has(entry.messageId));

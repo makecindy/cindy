@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Conversas de grupo ocultas",
+    "empty": "Sem conversas de grupo ocultas",
+    "restore": "Mostrar",
+    "loading": "A carregar…",
+    "conflict": "A visibilidade do grupo mudou. Tente novamente."
+  },
   "assistant": {
     "actingFor": "{{name}} · por {{person}}"
   },
