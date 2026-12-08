@@ -35,7 +35,7 @@ import path from 'node:path';
 import { app } from 'electron';
 
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
-import { clampManagedOllamaContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
+import { clampManagedOllamaModelContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
 import { toolchainThreadCapEnv } from './toolchain-thread-cap.js';
 import { inputHandoffTaskShellEnv } from '../input-handoff/askpass/index.js';
 
@@ -2020,11 +2020,8 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       if (!source) return null;
       const configured = readModelContextLimit('pi', source, modelId)
         ?? resolveModelDefaultContextWindow(catalog, 'pi', source, modelId);
-      const bounds = resolveRouteContextWindowBounds(catalog, 'pi', source, modelId);
-      // Pi's model-level compaction budget must use the same effective Ollama
-      // window as task budget projections. A stale/manual model limit must not
-      // keep a 64K context after the request itself is bounded to num_ctx=32K.
-      return clampManagedOllamaContextWindow(source, configured, bounds?.maxWindow);
+      // Keep model-level compaction budgets aligned with the actual Ollama request window.
+      return clampManagedOllamaModelContextWindow(catalog, 'pi', source, modelId, configured);
     },
     resolveModelCompactionPct: (providerId, modelId) => {
       const source = resolveModelContextProviderId(getActiveCatalog(), 'pi', providerId, modelId);
