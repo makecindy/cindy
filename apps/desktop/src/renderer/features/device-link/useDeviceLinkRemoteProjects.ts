@@ -55,6 +55,10 @@ import {
   registerControlledCatalogPushWatcher,
 } from '@/hooks/useControlledModelLocations';
 import {
+  applyDeviceLinkStateSnapshot,
+  retainDeviceLinkConnectionState,
+} from '@/features/cc-agent/hooks/useRemoteSessionConnection';
+import {
   CONTROLLED_MODEL_CATALOG_CHANGED,
   isModelCatalogSourceChange,
   parseModelCatalogKey,
@@ -963,10 +967,12 @@ export function useDeviceLinkRemoteProjects(
       }
     });
 
+    const offConnectionState = retainDeviceLinkConnectionState({ hydrate: false });
     const initialDirectoryRead = window.electronAPI.deviceLink
       .getState()
       .then((state) => {
         if (disposed) return;
+        applyDeviceLinkStateSnapshot(state);
         if (!linkStatusPushSeen) linkOnline = state.linkStatus === 'online';
         if (!linkStatusPushSeen) directDataDevices = new Set(state.directDataDeviceIds ?? []);
         if (!linkStatusPushSeen && !linkOnline) {
@@ -1315,6 +1321,7 @@ export function useDeviceLinkRemoteProjects(
       offPresence();
       offRemotePush();
       offControlledCatalogWatcher();
+      offConnectionState();
       offStatus();
       offDirectoryInvalidated?.();
       offAccessRevoked();

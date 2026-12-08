@@ -26,6 +26,7 @@ vi.mock('@/lib/sidebarWindow', () => ({
 }));
 
 import { AppShellCoverProvider, useAppShellCover } from '../AppShellCoverContext';
+import { enterRouteError, resetRouteErrorStoreForTests } from '../appShellRouteErrorStore';
 
 function Probe() {
   const { coverHeld, localDbGateStatus } = useAppShellCover();
@@ -48,6 +49,7 @@ function renderCover() {
 describe('AppShellCover', () => {
   afterEach(() => {
     cleanup();
+    resetRouteErrorStoreForTests();
     auth.isInitializing = false;
     auth.canEnterApp = false;
     auth.ownerBoundaryPending = false;
@@ -132,5 +134,29 @@ describe('AppShellCover', () => {
     auth.isInitializing = true;
     hook.rerender();
     expect(hook.result.current.startupTarget).toBe('splash');
+  });
+
+  it('releases the splash cover while a fullscreen route error is active even when LocalDbGate resets to pending', () => {
+    auth.canEnterApp = true;
+    const hook = renderHook(() => useAppShellCover(), { wrapper: AppShellCoverProvider });
+    act(() => hook.result.current.reportLocalDbGate('ready'));
+    expect(hook.result.current.startupTarget).toBe('app');
+    expect(hook.result.current.coverHeld).toBe(false);
+
+    let releaseRouteError!: () => void;
+    act(() => {
+      hook.result.current.reportLocalDbGate('pending');
+      releaseRouteError = enterRouteError();
+    });
+    expect(hook.result.current.startupTarget).toBe('route-error');
+    expect(hook.result.current.coverHeld).toBe(false);
+
+    act(() => releaseRouteError());
+    expect(hook.result.current.startupTarget).toBe('splash');
+    expect(hook.result.current.coverHeld).toBe(true);
+
+    act(() => hook.result.current.reportLocalDbGate('ready'));
+    expect(hook.result.current.startupTarget).toBe('app');
+    expect(hook.result.current.coverHeld).toBe(false);
   });
 });

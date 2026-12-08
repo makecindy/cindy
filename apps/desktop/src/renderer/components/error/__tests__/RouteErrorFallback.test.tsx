@@ -11,6 +11,10 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+import {
+  getRouteErrorActive,
+  resetRouteErrorStoreForTests,
+} from '@/contexts/appShellRouteErrorStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { RouteErrorFallback } from '../RouteErrorFallback';
@@ -34,6 +38,7 @@ const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => vi.stubGlobal('AbortController', NativeAbortController));
 afterEach(() => {
   cleanup();
+  resetRouteErrorStoreForTests();
   vi.unstubAllGlobals();
   clearDraft(NEW_MAKER_DRAFT_KEY);
 });
@@ -93,6 +98,22 @@ describe('RouteErrorFallback', () => {
       expect(prompt).toContain(link);
       expect(prompt).toContain('boom: element type is invalid');
       expect(prompt).toContain(`page: ${path}`);
+    } finally {
+      silence.mockRestore();
+    }
+  });
+
+  it('activates route-error cover release only for fullscreen fallbacks and releases on unmount', () => {
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const section = renderWithError('section');
+      expect(getRouteErrorActive()).toBe(false);
+      section.unmount();
+
+      const fullscreen = renderWithError('fullscreen');
+      expect(getRouteErrorActive()).toBe(true);
+      fullscreen.unmount();
+      expect(getRouteErrorActive()).toBe(false);
     } finally {
       silence.mockRestore();
     }

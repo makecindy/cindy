@@ -356,3 +356,23 @@ it('short-circuits remoteDesktopEnabled=false with zero RPCs and re-probes when 
   await act(async () => {});
   expect(invoke).toHaveBeenCalledTimes(5);
 });
+
+it('shares a single capabilities probe across concurrent buttons and task-switch remounts', async () => {
+  const first = render(
+    <>
+      <TaskRemoteDesktopButton deviceId="remote" />
+      <TaskRemoteDesktopButton deviceId="remote" />
+    </>,
+  );
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('remote', REMOTE_DESKTOP_CHANNEL, [
+    { op: 'capabilities' },
+  ]);
+  expect(screen.getAllByRole('button', { name: 'Open remote desktop' })).toHaveLength(2);
+  first.unmount();
+
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(1);
+});

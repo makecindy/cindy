@@ -8,6 +8,7 @@ import {
   useRouteError,
 } from 'react-router-dom';
 
+import { enterRouteError } from '@/contexts/appShellRouteErrorStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
@@ -63,6 +64,11 @@ export function RouteErrorFallback({
   const navigate = useNavigate();
   const { message, stack } = useMemo(() => normalizeRouteError(error), [error]);
   const crashedAt = useMemo(() => new Date().toISOString(), [error]);
+
+  useEffect(() => {
+    if (variant !== 'fullscreen') return;
+    return enterRouteError();
+  }, [variant]);
 
   useEffect(() => {
     log.error('route render crashed', { variant, message, stack });

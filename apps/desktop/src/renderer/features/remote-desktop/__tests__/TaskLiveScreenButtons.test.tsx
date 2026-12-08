@@ -458,3 +458,45 @@ it.each([
   for (let i = 0; i < 4; i++) await settle();
   check();
 });
+
+it('reuses cached capabilities and fresh screens when switching tasks on the same remote device', async () => {
+  invoke.mockImplementation(
+    async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : {
+            screens: [
+              listed('sim-a', 'iPhone Air', ['task-1']),
+              listed('sim-b', 'iPad Pro', ['task-2']),
+            ],
+          },
+  );
+  function SwitchableEntries({ sessionId }: { sessionId: string }) {
+    const screens = useTaskLiveScreens('remote', sessionId);
+    const entries = useAutoOpenTaskLiveScreens(sessionId, screens);
+    return <TaskLiveScreenButtons sessionId={sessionId} entries={entries} />;
+  }
+
+  vi.useFakeTimers();
+  try {
+    const view = render(<SwitchableEntries sessionId="task-1" />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(screen.getByRole('button', { name: 'Device Simulator · iPhone Air' })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    view.rerender(<SwitchableEntries sessionId="task-2" />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(screen.getByRole('button', { name: 'Device Simulator · iPad Pro' })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(
+      invoke.mock.calls.filter(([, , [req]]) => (req as { op?: string })?.op === 'capabilities'),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([, , [req]]) => (req as { op?: string })?.op === 'screens'),
+    ).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

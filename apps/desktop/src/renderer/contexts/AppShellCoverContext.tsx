@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 
+import { getRouteErrorActive, subscribeRouteErrorActive } from '@/contexts/appShellRouteErrorStore';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEnvCheck } from '@/contexts/EnvCheckContext';
 import { createLogger } from '@/lib/logger';
@@ -7,7 +8,7 @@ import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 
 export type LocalDbGateStatus = 'pending' | 'ready' | 'fatal';
-export type StartupTarget = 'splash' | 'login' | 'app' | 'database-error';
+export type StartupTarget = 'splash' | 'login' | 'app' | 'database-error' | 'route-error';
 export interface LocalDbOwnerStamp {
   dataOwnerId: string | null;
   ownerGeneration: number;
@@ -38,6 +39,11 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
   const { isInitializing, canEnterApp, ownerBoundaryPending, dataOwnerId, dataOwnerGeneration } = useAuth();
   const { status: envStatus } = useEnvCheck();
   const [dbResult, setDbResult] = useState<{ status: LocalDbGateStatus; owner: LocalDbOwnerStamp } | null>(null);
+  const routeErrorActive = useSyncExternalStore(
+    subscribeRouteErrorActive,
+    getRouteErrorActive,
+    getRouteErrorActive,
+  );
   const localDbGateStatus = dbResult && dbResult.owner.dataOwnerId === dataOwnerId
     && dbResult.owner.ownerGeneration === dataOwnerGeneration ? dbResult.status : 'pending';
 
@@ -49,13 +55,15 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
     });
   }, [dataOwnerId, dataOwnerGeneration]);
 
-  const startupTarget: StartupTarget = envStatus !== 'passed' || isInitializing || ownerBoundaryPending
-    ? 'splash'
-    : !canEnterApp
-      ? 'login'
-      : localDbGateStatus === 'fatal'
-        ? 'database-error'
-        : localDbGateStatus === 'ready' ? 'app' : 'splash';
+  const startupTarget: StartupTarget = routeErrorActive
+    ? 'route-error'
+    : envStatus !== 'passed' || isInitializing || ownerBoundaryPending
+      ? 'splash'
+      : !canEnterApp
+        ? 'login'
+        : localDbGateStatus === 'fatal'
+          ? 'database-error'
+          : localDbGateStatus === 'ready' ? 'app' : 'splash';
 
   useEffect(() => {
     log.info('startup target changed', { target: startupTarget, generation: dataOwnerGeneration });
