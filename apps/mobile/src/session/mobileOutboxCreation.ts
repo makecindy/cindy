@@ -503,6 +503,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         return true;
       }
+      if (found !== null) throw new Error(i18n.t('session.screen.deleteUnconfirmed'));
       return false;
     };
 

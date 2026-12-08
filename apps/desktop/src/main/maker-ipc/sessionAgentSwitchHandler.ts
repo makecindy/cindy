@@ -3,7 +3,7 @@ import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } fro
 
 import { CredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../provider-group/failurePolicy.js';
-import type { AgentKind, EngineKind } from '@cindy/maker-core';
+import { lookupContextCapability, type AgentKind, type ContextSessionType, type EngineKind } from '@cindy/maker-core';
 import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   isSharedTaskPeer,
@@ -23,6 +23,7 @@ import {
   buildUserReplayHandoff,
   isHandoffSafetyRefusal,
   resolvePluginHandoffMaxUtf8Bytes,
+  shouldDowngradeParkedToFresh,
   type BuildHandoffOptions,
   type UserReplayHandoff,
   type HandoffCoverage,
@@ -106,6 +107,45 @@ export interface ParkedEngineSessionRef {
   sdkSessionId: string;
   watermarkCreatedAt: number;
   watermarkRowid: number;
+  parkedContextTokens?: number | null;
+  parkedProviderId?: string | null;
+}
+
+interface HandoffHistoryPage {
+  messages: HandoffSourceMessage[];
+  truncated: boolean;
+  overflowCursor?: { createdAt: number; rowid: number };
+}
+
+export type HandoffHistoryPageResult = HandoffSourceMessage[] | HandoffHistoryPage;
+
+function normalizeHandoffHistoryResult(
+  result: HandoffHistoryPageResult,
+): HandoffHistoryPage {
+  return Array.isArray(result)
+    ? { messages: result, truncated: false }
+    : result;
+}
+
+function resolveHandoffSessionType(row: Pick<AgentSwitchSessionRow, 'source' | 'remoteHostId' | 'orcaRole'>): ContextSessionType {
+  if (row.source === 'review') return 'review';
+  if (row.remoteHostId) return 'remote-ssh';
+  if (row.orcaRole === 'worker') return 'orca-worker';
+  if (row.orcaRole === 'lead') return 'orca-lead';
+  return 'ordinary';
+}
+
+function resolveTargetHasCindyHelper(
+  deps: Pick<MakerSessionAgentSwitchHandlerDeps, 'hasCindyHelper'>,
+  row: Pick<AgentSwitchSessionRow, 'id' | 'source' | 'remoteHostId' | 'orcaRole'>,
+  targetAgentKind: EngineKind,
+  providerId: string | null,
+): boolean {
+  const capability = lookupContextCapability(targetAgentKind, resolveHandoffSessionType(row));
+  if (capability.hasCindyHelper === 'no') return false;
+  if (capability.hasCindyHelper === 'yes') return true;
+  const runtimeAnswer = deps.hasCindyHelper?.(row.id, { agentKind: targetAgentKind, providerId });
+  return runtimeAnswer !== false;
 }
 
 export function toDbAgentKind(kind: AgentKind): DbAgentKind {
@@ -133,8 +173,13 @@ export interface AgentSwitchBoundaryContent {
   fromProviderId?: string | null;
   toProviderId?: string | null;
   fromSdkSessionId: string | null;
+  fromContextTokens?: number | null;
   handoff: string;
   handoffCoverage?: HandoffCoverage;
+  handoffChars?: number;
+  handoffTokens?: number;
+  handoffWorkLedgerCount?: number;
+  parkedDowngradedToFresh?: boolean;
   resumed?: boolean;
   consumed?: boolean;
   fromAgentDeviceId?: string | null;
@@ -171,6 +216,8 @@ export interface AgentSwitchSessionRow {
   orcaRole: string | null;
   orcaRemoteLead?: string | null;
   sdkSessionId: string | null;
+  contextTokens?: number | null;
+  planModeEnabled?: boolean | null;
   workingDir?: string | null;
   source?: string | null;
   agentDeviceId?: string | null;
@@ -251,8 +298,13 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   }>;
   describePluginEngine?(providerId: string | null): string | null;
   getSessionRow(sessionId: string): Promise<AgentSwitchSessionRow | null>;
-  getLiveSession(sessionId: string): { isTurnRunning(): boolean; sdkSessionId?: string;
-    hasStartedClosing?(): boolean } | null | undefined;
+  getLiveSession(sessionId: string): {
+    isTurnRunning(): boolean;
+    sdkSessionId?: string;
+    hasStartedClosing?(): boolean;
+    getUsageSnapshot?(): { contextTokens: number; contextWindow: number };
+  } | null | undefined;
+  hasCindyHelper?(sessionId: string, target: { agentKind: EngineKind; providerId: string | null }): boolean | undefined;
   readOwnerGeneration?(): number;
   resolveHandoffWindow?(input: {
     sessionId: string; agent: 'claude-code' | 'codex' | 'pi'; model: string;
@@ -263,13 +315,13 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   relocateNativeHistory?(input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
+    onProgress?: () => void;
   }): Promise<string | null>;
   closeSession(sessionId: string): Promise<void>;
   listMessagesForHandoff(
     sessionId: string,
     after?: { createdAt: number; rowid: number },
-    visibleProgressOnly?: boolean,
-  ): Promise<HandoffSourceMessage[]>;
+  ): Promise<HandoffHistoryPageResult>;
   findParkedEngineSession?(
     sessionId: string,
     targetDbKind: DbAgentKind,
@@ -593,6 +645,7 @@ export async function relocateForFreshStart(
     | 'applyResumeFallbackAtomically'
     | 'describeAgentDevice'
     | 'describePluginEngine'
+    | 'hasCindyHelper'
     | 'log'
   >,
   params: {
@@ -621,12 +674,18 @@ export async function relocateForFreshStart(
   const pluginEngineName = dbKind === 'acp' ? deps.describePluginEngine?.(providerId ?? row.providerId) ?? undefined : undefined;
   const engineLabel = pluginEngineName ?? agentEngineLabel(dbKind);
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
-  const source = await deps.listMessagesForHandoff(sessionId);
+  const historyPage = normalizeHandoffHistoryResult(await deps.listMessagesForHandoff(sessionId));
+  const source = historyPage.messages;
+  const targetEngineKind = dbToMakerEngineKind(dbKind);
   const handoffOptions: BuildHandoffOptions = {
     fromLabel: `${engineLabel} (on a different computer)`,
     toLabel: engineLabel,
+    fromAgentKind: targetEngineKind,
+    toAgentKind: targetEngineKind,
     sessionId,
     reason: 'agent-switch',
+    sqlTruncated: historyPage.truncated,
+    hasCindyHelper: resolveTargetHasCindyHelper(deps, row, targetEngineKind, providerId ?? row.providerId),
     targetContextWindow: dbKind === 'acp'
       ? null
       : await deps.resolveHandoffWindow?.({
@@ -676,11 +735,17 @@ export async function relocateForFreshStart(
     fromProviderId,
     toProviderId: providerId,
     fromSdkSessionId: row.sdkSessionId,
+    ...(typeof row.contextTokens === 'number' && Number.isFinite(row.contextTokens) ? { fromContextTokens: row.contextTokens } : {}),
     handoff,
-    ...(!nativeId ? { handoffCoverage: full.handoffCoverage } : {}),
+    ...(!nativeId ? {
+      handoffCoverage: full.handoffCoverage,
+      handoffChars: full.handoff.length,
+      handoffTokens: full.handoffTokens,
+      handoffWorkLedgerCount: full.workLedgerCount,
+    } : {}),
     resumed: !!nativeId,
     nativeHistory: nativeId ? 'restored' : 'fallback',
-    consumed: false,
+    consumed: handoff.length === 0,
     fromAgentDeviceId,
     toAgentDeviceId: agentDeviceId,
     fromAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(fromAgentDeviceId) ?? null,
@@ -759,7 +824,15 @@ export async function relocateForFreshStart(
     assertCurrent();
     if (!boundaryId) throw new Error('Cannot replace native relocation without its boundary record');
     await deps.applyResumeFallbackAtomically(sessionId, boundaryId, {
-      ...boundaryContent, ...full, resumed: false, nativeHistory: 'fallback',
+      ...boundaryContent,
+      handoff: full.handoff,
+      handoffCoverage: full.handoffCoverage,
+      handoffChars: full.handoff.length,
+      handoffTokens: full.handoffTokens,
+      handoffWorkLedgerCount: full.workLedgerCount,
+      consumed: full.handoff.length === 0,
+      resumed: false,
+      nativeHistory: 'fallback',
     });
     deps.setPendingHandoff(sessionId, full.handoff, handoffGeneration);
   } } : {}) };
@@ -846,6 +919,7 @@ export async function performSessionAgentSwitch(
     skipBootstrap?: boolean;
     applyNow?: boolean;
     signal?: AbortSignal;
+    onNativeHistoryProgress?: () => void;
     runtimeSource?: 'agent';
     configStaged?: boolean;
     assertSelectionCurrent?: () => void;
@@ -1242,16 +1316,17 @@ export async function performSessionAgentSwitch(
     throwIpcError('SESSION_RUNNING', `Session ${sessionId} is running a turn`);
   }
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
-  const parked = deps.findParkedEngineSession && toDbKind !== 'acp' && !rebuildingRoute && !orcaGroupReturnRebuild
+  let parked = deps.findParkedEngineSession && toDbKind !== 'acp' && !rebuildingRoute && !orcaGroupReturnRebuild
     ? await readBeforeAgentSwitch(deps.findParkedEngineSession(sessionId, toDbKind, currentAgentDeviceId), signal)
     : null;
-  const visibleProgressOnly = !sameEngine && (row.source == null || row.source === 'desktop')
-    && !row.orcaRole && !row.orcaRemoteLead;
-  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, undefined, visibleProgressOnly), signal);
+  const fullHistoryPage = normalizeHandoffHistoryResult(
+    await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal),
+  );
+  const fullSourceMessages = fullHistoryPage.messages;
   throwIfAgentSwitchAborted(signal);
-  if (visibleProgressOnly && params.retryClientId) {
+  if (params.retryClientId) {
     const retryIndex = fullSourceMessages.findIndex(message => message.role === 'user' && message.clientId === params.retryClientId);
-    if (fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
+    if (retryIndex >= 0 && fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
       throwIpcError('PRECONDITION_FAILED', 'A refused turn cannot be retried on another engine');
     }
   }
@@ -1259,58 +1334,86 @@ export async function performSessionAgentSwitch(
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
   const toEngineName = pluginTarget?.engineName ?? null;
-  const handoffOptsBase = {
+  const targetContextWindow = !builtinTarget
+    ? (!targetAgentDeviceId && pluginTarget && typeof normalizedProviderId === 'string'
+      ? deps.resolveLocalPluginHandoffWindow?.(normalizedProviderId, pluginTarget.model) ?? null
+      : null)
+    : targetAgentDeviceId
+      ? remoteHandoffWindow ?? null
+      : await readBeforeAgentSwitch(deps.resolveHandoffWindow?.({
+          sessionId, agent: builtinTarget, model,
+          providerId: normalizedProviderId === undefined ? row.providerId : normalizedProviderId,
+          agentDeviceId: null,
+        }), signal);
+  const effectiveProviderId = normalizedProviderId === undefined ? row.providerId : normalizedProviderId;
+  let parkedDowngradedToFresh = false;
+  if (parked) {
+    const providerMismatch =
+      parked.parkedProviderId !== undefined &&
+      normalizedProviderId !== undefined &&
+      (parked.parkedProviderId ?? null) !== (normalizedProviderId ?? null);
+    const overfullWindow = shouldDowngradeParkedToFresh(targetContextWindow, parked.parkedContextTokens);
+    if (providerMismatch || overfullWindow) {
+      parked = null;
+      parkedDowngradedToFresh = true;
+    }
+  }
+  const maxUtf8Bytes = !builtinTarget
+    ? resolvePluginHandoffMaxUtf8Bytes(normalizedProviderId ?? row.providerId)
+    : undefined;
+  const compactMode = params.scheduledModelSwitch === true || params.routeChangeAttribution?.by === 'scheduler';
+  const handoffOptsBase: BuildHandoffOptions = {
     fromLabel: relocating
       ? `${fromEngineName ?? agentEngineLabel(fromDbKind)} (on a different computer)`
       : fromEngineName ?? agentEngineLabel(fromDbKind),
     toLabel: toEngineName ?? agentEngineLabel(toDbKind),
+    fromAgentKind: dbToMakerEngineKind(fromDbKind),
+    toAgentKind: targetAgentKind,
     sessionId,
-    reason: 'agent-switch' as const,
-    visibleProgressOnly,
-    targetContextWindow: !builtinTarget
-      ? (!targetAgentDeviceId && pluginTarget && typeof normalizedProviderId === 'string'
-        ? deps.resolveLocalPluginHandoffWindow?.(normalizedProviderId, pluginTarget.model) ?? null
-        : null)
-      : targetAgentDeviceId
-        ? remoteHandoffWindow ?? null
-        : await readBeforeAgentSwitch(deps.resolveHandoffWindow?.({
-            sessionId, agent: builtinTarget, model,
-            providerId: normalizedProviderId === undefined ? row.providerId : normalizedProviderId,
-            agentDeviceId: null,
-          }), signal),
-    ...(!builtinTarget
-      ? (() => {
-          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(normalizedProviderId ?? row.providerId);
-          return {
-            nextInputChars: params.nextInputChars,
-            ...(maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {}),
-          };
-        })()
-      : {}),
+    reason: 'agent-switch',
+    sqlTruncated: fullHistoryPage.truncated,
+    hasCindyHelper: resolveTargetHasCindyHelper(deps, row, targetAgentKind, effectiveProviderId ?? null),
+    targetContextWindow,
+    ...(params.nextInputChars !== undefined ? { nextInputChars: params.nextInputChars } : {}),
+    ...(maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {}),
+    ...(compactMode ? { compactMode: true } : {}),
     ...(await readBeforeAgentSwitch(switchCompanionRecall(deps, sessionId), signal)),
   };
   let full: ReturnType<typeof buildHandoff> | undefined;
   const buildFullHandoff = () => full ??= buildHandoff(fullSourceMessages, handoffOptsBase);
   let replay: ReturnType<typeof buildHandoff>;
   if (parked) {
-    const deltaMessages = visibleProgressOnly
-      ? fullSourceMessages.filter(message => message.createdAt > parked.watermarkCreatedAt
-        || (message.createdAt === parked.watermarkCreatedAt && (message.rowid ?? 0) > parked.watermarkRowid))
-      : await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
-        createdAt: parked.watermarkCreatedAt,
-        rowid: parked.watermarkRowid,
-      }), signal);
+    const watermark = parked;
+    const isAfterWatermark = ({ createdAt, rowid }: { createdAt: number; rowid?: number }) =>
+      createdAt > watermark.watermarkCreatedAt ||
+      (createdAt === watermark.watermarkCreatedAt && (rowid ?? 0) > watermark.watermarkRowid);
+    const deltaMessages = fullSourceMessages.filter(isAfterWatermark);
+    const overflow = fullHistoryPage.overflowCursor;
+    const deltaTruncated = fullHistoryPage.truncated && (!overflow || isAfterWatermark(overflow));
     replay = buildHandoff(deltaMessages, {
       ...handoffOptsBase,
       mode: 'delta',
-      deltaWatermarkCreatedAt: parked.watermarkCreatedAt,
+      sqlTruncated: deltaTruncated,
+      deltaWatermarkCreatedAt: watermark.watermarkCreatedAt,
+      parkedContextTokens: watermark.parkedContextTokens ?? null,
       workStateMessages: fullSourceMessages,
     });
+    if (replay.parkedDowngradedToFresh) {
+      parked = null;
+      parkedDowngradedToFresh = true;
+    }
   } else {
     replay = buildFullHandoff();
   }
 
   let handoff = replay.handoff;
+  const liveUsageTokens = live?.getUsageSnapshot?.().contextTokens;
+  const fromContextTokens =
+    typeof liveUsageTokens === 'number' && Number.isFinite(liveUsageTokens) && liveUsageTokens >= 0
+      ? liveUsageTokens
+      : typeof row.contextTokens === 'number' && Number.isFinite(row.contextTokens) && row.contextTokens >= 0
+        ? row.contextTokens
+        : null;
 
   const orcaLeadOrManagedLeavingRemote =
     (row.orcaRole === 'lead' || params.preserveModelGroupBinding === true)
@@ -1392,10 +1495,11 @@ export async function performSessionAgentSwitch(
       sourceNativeId = fresh.sdkSessionId;
       if (fresh.sdkSessionId && fresh.workingDir) {
         try {
-          relocatedNativeId = await deps.relocateNativeHistory({
+          relocatedNativeId = await readBeforeAgentSwitch(deps.relocateNativeHistory({
             sessionId, kind: builtinTarget, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
             fromDevice: currentAgentDeviceId, toDevice: targetAgentDeviceId, assertCurrent: assertTransferCurrent,
-          });
+            onProgress: params.onNativeHistoryProgress,
+          }), signal);
         } catch (error) {
           assertTransferCurrent();
           deps.log.warn('agent-switch: native history unavailable; using handoff replay', {
@@ -1584,11 +1688,18 @@ export async function performSessionAgentSwitch(
       fromProviderId: row.providerId,
       toProviderId: committedProviderId,
       fromSdkSessionId: row.sdkSessionId,
+      ...(fromContextTokens !== null ? { fromContextTokens } : {}),
       handoff,
-      ...(!relocatedNativeId ? { handoffCoverage: replay.handoffCoverage } : {}),
+      ...(!relocatedNativeId ? {
+        handoffCoverage: replay.handoffCoverage,
+        handoffChars: replay.handoff.length,
+        handoffTokens: replay.handoffTokens,
+        handoffWorkLedgerCount: replay.workLedgerCount,
+      } : {}),
+      ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
       resumed: !!(relocatedNativeId || parked),
       ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
-      consumed: false,
+      consumed: handoff.length === 0,
       fromAgentDeviceId: currentAgentDeviceId,
       ...(relocating
         ? {
@@ -1643,9 +1754,14 @@ export async function performSessionAgentSwitch(
           resumed = false;
           const full = buildFullHandoff();
           const fullHandoff = full.handoff;
-          const fallbackBoundaryContent = {
+          const fallbackBoundaryContent: AgentSwitchBoundaryContent = {
             ...boundaryContent,
-            ...full,
+            handoff: full.handoff,
+            handoffCoverage: full.handoffCoverage,
+            handoffChars: full.handoff.length,
+            handoffTokens: full.handoffTokens,
+            handoffWorkLedgerCount: full.workLedgerCount,
+            consumed: full.handoff.length === 0,
             resumed: false,
             ...(relocatedNativeId ? { nativeHistory: 'fallback' as const } : {}),
           };
@@ -1736,7 +1852,14 @@ export async function performSessionAgentSwitch(
       model,
       engineReady,
       resumed,
+      handoffMode: handoff.length === 0 ? 'empty' : replay.effectiveMode,
+      handoffCoverage: replay.handoffCoverage,
       handoffChars: handoff.length,
+      handoffTokens: replay.handoffTokens,
+      handoffBytes: replay.handoffBytes,
+      workLedgerCount: replay.workLedgerCount,
+      ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
+      ...(compactMode ? { compactMode: true } : {}),
       ...(agentDeviceChanges ? { agentDeviceChange: targetAgentDeviceId ? 'other-device' : 'task-device' } : {}),
       ...(forcedRelocation ? { agentDeviceChange: 'reassigned-by-provider-group' } : {}),
     });
@@ -1826,7 +1949,7 @@ export function applyPendingAgentSwitchIfIdle(
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
     const preparationTimer = setTimeout(() => preparation.abort(createIpcError('HARNESS_SWITCH_NOT_READY',
-      'Model switch preparation timed out after 120 seconds')), 120_000);
+      'Model switch preparation timed out after 120 seconds without progress')), 120_000);
     const signal = opts?.signal ? AbortSignal.any([opts.signal, preparation.signal]) : preparation.signal;
     const publishPreparation = (preparation: PendingAgentSwitchIntent['preparation'], error?: unknown) => {
       if (deps.pendingSwitches?.get(sessionId) !== intent) return;
@@ -1939,6 +2062,7 @@ export function applyPendingAgentSwitchIfIdle(
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         applyNow: true,
         signal,
+        onNativeHistoryProgress: () => preparationTimer.refresh(),
         assertSelectionCurrent,
       });
       if (result.retryPending && intent.runtimeSource === 'agent') {

@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "本机应用 · 完全访问",
+    "clientPermissions": "本机应用 · 仅应用工具",
+    "permissionsManaged": "此任务的权限由本机应用控制。",
     "createVisibleSessions": "在 Cindy 中创建可见任务",
     "createVisibleSessionsHint": "仅影响该应用之后打开的任务。消息会保存在 Cindy 中，关闭后已有任务仍保留。",
     "saveFailed": "保存设置失败，请重试。",
@@ -7976,7 +7979,26 @@
         "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。"
+        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。",
+        "unreadableCredentials": {
+          "bannerMessage": "本机加密保存的 Agent-Net 凭据无法解密。常规共享供应商仍可通过 Device Link 使用，加密通道与私密共享暂不可用。",
+          "bannerMessageOnlyEncrypted": "本机加密保存的 Agent-Net 凭据无法解密。当前已开启仅加密连接，重置本地凭据前连接与共享将保持暂停。",
+          "bannerAction": "备份并重置",
+          "bannerDismiss": "关闭提示",
+          "cardHint": "系统凭据库无法解密本机的 Agent-Net 加密凭据文件（常见于 Windows 凭据或系统密钥变更后）。当前已退回 Device Link 以保持常规连接与共享供应商可用，可备份并重置本地凭据以恢复 Agent-Net。",
+          "cardHintOnlyEncrypted": "系统凭据库无法解密本机的 Agent-Net 加密凭据文件。由于已开启仅加密连接，在备份并重置本地凭据前连接与共享将保持暂停。",
+          "cardAction": "备份并重置本地凭据",
+          "dialogTitle": "备份并重置本地 Agent-Net 凭据",
+          "dialogIntro": "系统安全存储无法解密这台电脑上已保存的 Agent-Net 加密文件。",
+          "dialogStepBackup": "无法读取的加密文件会先重命名为 .bak 备份保留在本机，不会直接删除。",
+          "dialogStepRegenerate": "Cindy 会重新生成本机 Agent-Net 凭据并自动重连。",
+          "dialogStepReshare": "此前通过私密加密通道加入的共享可能需要重新加入；常规共享供应商不受影响。",
+          "dialogOnlyEncryptedNote": "重置完成前将继续保持仅加密限制，不会降级到非加密通道。",
+          "confirmAction": "备份并重置本地凭据",
+          "resetting": "正在重置…",
+          "resetDone": "已备份损坏的本地凭据并开始重连",
+          "resetFailed": "未能重置本地 Agent-Net 凭据"
+        }
       },
       "sshAccess": {
         "title": "允许我的其他设备通过 SSH 连接这台电脑",
@@ -14315,6 +14337,9 @@
           "myProfile": "我在本群的资料",
           "groupAvatar": "修改本群头像",
           "groupAvatarHint": "仅在本群显示，不影响账号或其他群。恢复默认后使用账号头像。",
+          "groupPicture": "群头像",
+          "changeGroupPicture": "更换群头像",
+          "groupPictureHint": "群成员都能看到。恢复默认后显示成员头像。",
           "editProfile": "修改昵称与头像",
           "nickname": "我在本群的昵称",
           "nicknameHint": "仅在本群显示；留空使用个人昵称。",
@@ -14525,6 +14550,9 @@
         "dissolve": "解散群聊",
         "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效。成员仍可查看原本有权访问的历史消息。",
         "hide": "从我的列表移除",
+        "hiddenGroups": "已隐藏的群聊",
+        "hiddenGroupsEmpty": "没有已隐藏的群聊",
+        "unhide": "取消隐藏",
         "hideNote": "从你所有设备的列表中移除此群聊。不改变成员关系，不删除历史消息、不停止进行中的工作，也不影响其他成员。",
         "leave": "退出群聊",
         "leaveNote": "你和你的伙伴将退出此群聊，不再接收新消息，也无法查看群历史。",
@@ -14545,6 +14573,15 @@
           "release": "发行版",
           "repo": "仓库"
         }
+      },
+      "failureHint": {
+        "title": "回复失败",
+        "one": "{{name}} 回复失败",
+        "oneAnonymous": "1 条回复失败",
+        "many_one": "{{count}} 条回复失败",
+        "many_other": "{{count}} 条回复失败",
+        "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
+        "dismissAll": "全部清除"
       }
     },
     "joined": {
@@ -14600,6 +14637,7 @@
       "unavailableHint": "本机或当前执行环境暂不可用，请先配置连接或系统授权。",
       "notOnThisComputer": "这台电脑不可用",
       "empty_toolset": "当前执行环境没有可用的内置工具。",
+      "mcpLoadFailed": "无法加载 MCP 服务列表。",
       "empty_mcp": "尚未添加自定义 MCP 服务。",
       "empty_skill": "暂无可选的技能。",
       "inputHandoff": {
@@ -15178,7 +15216,8 @@
         "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
         "proOptionHint": "通常约 {{price}} / 分钟 · 进阶档，理解与指令遵循更强、按实际用量计费",
         "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
-        "manageByok": "自带 API Key"
+        "manageByok": "自带 API Key",
+        "repeatAfterReconnect": "连接已恢复，刚才的话没收全，请再说一遍。"
       },
       "openConversation": "打开对话",
       "dragFloatingBar": "拖动调整位置，双击复位",
@@ -17356,7 +17395,13 @@
       "saveEdit": "保存文本"
     },
     "sharedProviderCredential": {
-      "description": "这个任务用的是分享来的供应商，Agent 读到的内容会经过分享者或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。选择「本任务总是允许」后，本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。"
+      "description": "这个任务用的是分享来的供应商，Agent 读到的内容会经过分享者或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。选择「本任务总是允许」后，本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
+      "descriptionWithOwner": "这个任务用的是 {{name}} 分享的供应商，Agent 读到的内容会经过对方或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。",
+      "sessionApprovalHint": "本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
+      "trustHint": "信任 {{name}} 后不再每次弹窗",
+      "trustHintWithProvider": "信任 {{name}}（{{provider}}）后不再每次弹窗",
+      "trustScope": "只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
+      "trustAction": "信任并允许"
     },
     "mediaDownload": {
       "title": "允许下载生成的媒体？",
@@ -18167,6 +18212,7 @@
       "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
+      "upstreamServerError": "模型供应商服务返回异常（server_error），本次回复未完成。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
       "messageNotSent": "本次消息未发送。",
       "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
@@ -18267,6 +18313,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterruptedWithProvider": "{{provider}} 返回回复时中途中断，可点击「重试」。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} 返回回复时中途中断，请稍后重试。",
+      "upstreamServerErrorWithProvider": "{{provider}} 服务返回异常（server_error），本次回复未完成。",
       "upstreamStatusErrorWithProvider": "{{provider}} 服务返回异常（HTTP {{status}}），本次回复未完成。",
       "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
       "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
@@ -19268,6 +19315,7 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（只读）",
       "mailLegacy": "历史草稿（只读）",
+      "mailSending": "发送中…",
       "taskAutoArchived": "已归档「{{title}}」",
       "taskAutoArchivedUndo": "撤销",
       "taskAutoArchivePending": "离开此任务后将自动归档",
@@ -19867,10 +19915,11 @@
         "expand": "展开该设备"
       },
       "deviceView": {
-        "label": "列表展示方式",
-        "list": "一个列表",
         "devices": "按设备查看",
-        "moreDevices": "更多设备"
+        "moreDevices": "更多设备",
+        "deviceBar": "设备标签栏",
+        "barShown": "显示",
+        "barHidden": "隐藏"
       },
       "foldAll": {
         "collapseGroups": "收起所有分组",
@@ -19941,6 +19990,7 @@
       "taskInfo": {
         "harness": "Harness 图标",
         "project": "项目图标",
+        "projectPinnedHint": "置顶始终显示",
         "projectName": "项目名称",
         "automation": "自动化图标",
         "teammate": "伙伴头像",
@@ -23411,6 +23461,10 @@
       "remoteCodexNoSourceDescription": "远程设备「{{device}}」尚未连接 Codex 可用的模型来源，无法在这里新建并运行任务。请在该设备上打开 {{appName}}，在「设置 → 模型供应商」登录 OpenAI 或连接其他来源后重试。",
       "remoteCcNoSourceTitle": "远程设备 Claude 暂无可用来源",
       "remoteCcNoSourceDescription": "远程设备「{{device}}」尚未连接可用的 Claude 模型来源，无法在这里新建并运行任务。请在该设备上打开 {{appName}}，在「设置 → 模型供应商」连接来源后重试。",
+      "remoteModelUnavailableTitle": "无法使用此模型",
+      "remoteModelUnavailableDescription": "暂时无法读取这个模型。请稍后重试，或换成其他模型继续。",
+      "remotePiNoSourceTitle": "远程设备 Pi 暂无可用来源",
+      "remotePiNoSourceDescription": "远程设备「{{device}}」尚未连接可用的 Pi 模型来源，无法在这里新建并运行任务。请在该设备上打开 {{appName}}，在「设置 → 模型供应商」连接来源后重试。",
       "gotIt": "知道了"
     },
     "fileTypes": {
@@ -26324,6 +26378,7 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "刷新余量",
     "managementUnavailable": "此窗口暂不支持管理订阅账号。",
     "pluginLoginTimeout": "登录超时，请重新登录。",
     "pluginLoginBusy": "正在登录，请等待本次登录结束。",

@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "로컬 앱 · 전체 접근",
+    "clientPermissions": "로컬 앱 · 앱 도구만",
+    "permissionsManaged": "이 작업의 권한은 로컬 앱에서 관리합니다.",
     "createVisibleSessions": "Cindy에 표시되는 세션 생성",
     "createVisibleSessionsHint": "앞으로 이 앱이 여는 세션에 적용됩니다. 메시지는 Cindy에 저장되며 꺼도 기존 세션은 유지됩니다.",
     "saveFailed": "설정을 저장하지 못했습니다. 다시 시도해 주세요.",
@@ -7976,7 +7979,26 @@
         "refusedNeedsApproval": "이 기기의 Agent-Net 신원이 클라우드 기록과 일치하지 않아 Device Link로 전환되었습니다. 아래에서 다시 참여하거나, 다른 기기의 내 기기에서 이 기기를 먼저 제거한 뒤 다시 참여하세요.",
         "refusedRejoin": "Agent-Net 다시 참여",
         "refusedRejoining": "다시 참여 중…",
-        "refusedRejoinRequiresRemoval": "이 기기의 이전 Agent-Net 신원이 아직 활성 상태입니다. 먼저 다른 기기의 내 기기에서 이 기기를 제거한 다음 여기에서 Agent-Net 다시 참여를 선택하세요."
+        "refusedRejoinRequiresRemoval": "이 기기의 이전 Agent-Net 신원이 아직 활성 상태입니다. 먼저 다른 기기의 내 기기에서 이 기기를 제거한 다음 여기에서 Agent-Net 다시 참여를 선택하세요.",
+        "unreadableCredentials": {
+          "bannerMessage": "이 컴퓨터에 암호화 저장된 로컬 Agent-Net 자격 증명을 복호화할 수 없습니다. 일반 공유 제공자는 Device Link로 계속 사용할 수 있으며 암호화된 Agent-Net 기능은 일시 중지됩니다.",
+          "bannerMessageOnlyEncrypted": "이 컴퓨터에 암호화 저장된 로컬 Agent-Net 자격 증명을 복호화할 수 없습니다. 암호화 전용 모드가 켜져 있어 로컬 자격 증명을 재설정할 때까지 연결과 공유가 일시 중지됩니다.",
+          "bannerAction": "백업 후 재설정",
+          "bannerDismiss": "알림 닫기",
+          "cardHint": "시스템 보안 저장소가 로컬 Agent-Net 암호화 파일을 복호화할 수 없습니다(예: Windows 자격 증명 변경 후). 일반 Device Link 연결과 공유 제공자는 계속 작동하며, 로컬 자격 증명을 백업 후 재설정하면 Agent-Net을 복구할 수 있습니다.",
+          "cardHintOnlyEncrypted": "시스템 보안 저장소가 로컬 Agent-Net 암호화 파일을 복호화할 수 없습니다. 암호화 전용 모드가 켜져 있어 로컬 자격 증명을 백업 후 재설정할 때까지 연결과 공유가 일시 중지됩니다.",
+          "cardAction": "로컬 자격 증명 백업 후 재설정",
+          "dialogTitle": "로컬 Agent-Net 자격 증명 백업 후 재설정",
+          "dialogIntro": "시스템 보안 저장소가 이 컴퓨터의 로컬 Agent-Net 암호화 파일을 복호화할 수 없습니다.",
+          "dialogStepBackup": "읽을 수 없는 암호화 파일은 삭제하지 않고 이 컴퓨터에 .bak 백업으로 이름을 바꿔 보관합니다.",
+          "dialogStepRegenerate": "Cindy가 새 로컬 Agent-Net 자격 증명을 생성하고 이 기기를 자동으로 다시 연결합니다.",
+          "dialogStepReshare": "이전에 비공개 암호화 공유로 참여한 항목은 다시 참여해야 할 수 있으며 일반 공유 제공자는 계속 작동합니다.",
+          "dialogOnlyEncryptedNote": "로컬 자격 증명을 재설정할 때까지 암호화 전용 제한이 유지됩니다.",
+          "confirmAction": "자격 증명 백업 후 재설정",
+          "resetting": "재설정 중…",
+          "resetDone": "읽을 수 없는 자격 증명을 백업하고 다시 연결하기 시작했습니다",
+          "resetFailed": "로컬 Agent-Net 자격 증명을 재설정할 수 없습니다"
+        }
       },
       "sshAccess": {
         "title": "내 다른 기기에서 SSH로 이 컴퓨터에 연결하도록 허용",
@@ -14315,6 +14337,9 @@
           "myProfile": "이 그룹의 내 프로필",
           "groupAvatar": "그룹 아바타 변경",
           "groupAvatarHint": "이 그룹에만 표시되며 계정이나 다른 그룹에는 영향을 주지 않습니다. 초기화하면 계정 아바타를 사용합니다.",
+          "groupPicture": "그룹 사진",
+          "changeGroupPicture": "그룹 사진 변경",
+          "groupPictureHint": "그룹의 모든 멤버에게 표시됩니다. 초기화하면 멤버 아바타가 표시됩니다.",
           "editProfile": "이름과 사진 수정",
           "nickname": "이 그룹에서의 이름",
           "nicknameHint": "이 그룹에만 표시됩니다. 비워 두면 프로필 이름을 사용합니다.",
@@ -14525,6 +14550,9 @@
         "dissolve": "그룹 해산",
         "dissolveNote": "이 작업은 되돌릴 수 없습니다. 모든 멤버의 메시지 전송이 중단되고 진행 중인 작업이 멈추며 초대가 만료됩니다. 멤버는 기존에 열람할 수 있었던 기록을 계속 볼 수 있습니다.",
         "hide": "내 목록에서 제거",
+        "hiddenGroups": "숨긴 그룹 채팅",
+        "hiddenGroupsEmpty": "숨긴 그룹 채팅이 없습니다",
+        "unhide": "숨기기 해제",
         "hideNote": "내 모든 기기의 목록에서 이 채팅을 제거합니다. 멤버 자격, 기록, 진행 중인 작업 및 다른 멤버에게 영향을 주지 않습니다.",
         "leave": "그룹 나가기",
         "leaveNote": "나와 내 동반자가 이 그룹에서 나갑니다. 새 메시지를 받지 못하며 그룹 기록을 볼 수 없게 됩니다.",
@@ -14545,6 +14573,15 @@
           "release": "릴리스",
           "repo": "저장소"
         }
+      },
+      "failureHint": {
+        "title": "답변 실패",
+        "one": "{{name}} 답변 실패",
+        "oneAnonymous": "답변 실패 1건",
+        "many_one": "답변 실패 {{count}}건",
+        "many_other": "답변 실패 {{count}}건",
+        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
+        "dismissAll": "모두 지우기"
       }
     },
     "joined": {
@@ -14600,6 +14637,7 @@
       "unavailableHint": "이 컴퓨터 또는 실행 환경에서 사용할 수 없습니다. 연결이나 시스템 권한을 먼저 설정하세요.",
       "notOnThisComputer": "이 컴퓨터에서는 사용할 수 없습니다",
       "empty_toolset": "이 실행 환경에 사용 가능한 내장 도구가 없습니다.",
+      "mcpLoadFailed": "MCP 서버 목록을 불러올 수 없습니다.",
       "empty_mcp": "사용자 지정 MCP 서버가 아직 추가되지 않았습니다.",
       "empty_skill": "선택할 수 있는 스킬이 없습니다.",
       "inputHandoff": {
@@ -15178,7 +15216,8 @@
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
         "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
-        "manageByok": "자체 API 키"
+        "manageByok": "자체 API 키",
+        "repeatAfterReconnect": "연결이 복구되었습니다. 방금 말씀을 이어서 보내지 못했으니 다시 말씀해 주세요."
       },
       "openConversation": "대화 열기",
       "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
@@ -17356,7 +17395,13 @@
       "saveEdit": "텍스트 저장"
     },
     "sharedProviderCredential": {
-      "description": "이 작업은 공유받은 제공자를 사용하므로 Agent가 읽은 내용은 공유한 사람의 컴퓨터 또는 그 사람이 지정한 컴퓨터를 거칩니다. 이 단계는 자격 증명(키, .env 등)과 관련될 수 있어 확인이 필요합니다. ‘이 세션에서 항상 허용’을 선택하면 이 작업에서 공유에 따른 자격 증명 확인을 반복하지 않습니다. 권한 모드나 계획 모드를 변경하거나 Cindy를 종료하면 다시 확인합니다."
+      "description": "이 작업은 공유받은 제공자를 사용하므로 Agent가 읽은 내용은 공유한 사람의 컴퓨터 또는 그 사람이 지정한 컴퓨터를 거칩니다. 이 단계는 자격 증명(키, .env 등)과 관련될 수 있어 확인이 필요합니다. ‘이 세션에서 항상 허용’을 선택하면 이 작업에서 공유에 따른 자격 증명 확인을 반복하지 않습니다. 권한 모드나 계획 모드를 변경하거나 Cindy를 종료하면 다시 확인합니다.",
+      "descriptionWithOwner": "이 작업은 {{name}}님이 공유한 제공자를 사용하므로, Agent가 읽은 내용은 상대방 또는 상대방이 지정한 컴퓨터를 거칩니다. 이 단계는 인증 정보(키, .env 등)와 관련될 수 있어 확인이 필요합니다.",
+      "sessionApprovalHint": "이 작업의 이후 인증 정보 확인을 생략합니다. 권한 모드나 계획 모드를 바꾸거나 Cindy를 종료하면 다시 확인합니다.",
+      "trustHint": "{{name}}님을 신뢰하고 매번 묻지 않기",
+      "trustHintWithProvider": "{{name}}님({{provider}})을 신뢰하고 매번 묻지 않기",
+      "trustScope": "이 컴퓨터의 이 공유에만 적용됩니다. 설정 → 제공자에서 언제든 끌 수 있습니다.",
+      "trustAction": "신뢰하고 허용"
     },
     "mediaDownload": {
       "title": "생성된 미디어를 다운로드할까요?",
@@ -18167,6 +18212,7 @@
       "acpImagePromptTooLarge": "메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.",
       "piRetryHistoryTooLarge": "메시지를 보내지 못했습니다. Pi가 재시도에 필요한 기록을 읽는 동안 데이터 프레임이 로컬 한도인 16 MiB를 초과했습니다. 새 작업에서 계속할 수 있습니다.",
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
+      "upstreamServerError": "모델 프로바이더 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "messageNotSent": "메시지를 보내지 못했습니다.",
       "sharedTurnBusy": "메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 아직 이전 메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.",
@@ -18267,6 +18313,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
       "streamInterruptedNoRetryWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 잠시 후 다시 시도해 주세요.",
+      "upstreamServerErrorWithProvider": "{{provider}} 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "upstreamStatusErrorWithProvider": "{{provider}} 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
       "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",
@@ -19268,6 +19315,7 @@
       "mailRemoveAttachment": "{{name}} 삭제",
       "mailUpdated": "업데이트된 초안 (읽기 전용)",
       "mailLegacy": "초안 기록 (읽기 전용)",
+      "mailSending": "전송 중…",
       "taskAutoArchived": "\"{{title}}\"을(를) 보관했습니다",
       "taskAutoArchivedUndo": "실행 취소",
       "taskAutoArchivePending": "이 작업을 나가면 자동으로 보관됩니다",
@@ -19867,10 +19915,11 @@
         "expand": "이 기기 펼치기"
       },
       "deviceView": {
-        "label": "리스트 표시 방식",
-        "list": "하나의 리스트",
         "devices": "기기별로 보기",
-        "moreDevices": "기기 더 보기"
+        "moreDevices": "기기 더 보기",
+        "deviceBar": "기기 탭 바",
+        "barShown": "표시",
+        "barHidden": "숨기기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
@@ -19941,6 +19990,7 @@
       "taskInfo": {
         "harness": "Harness 아이콘",
         "project": "프로젝트 아이콘",
+        "projectPinnedHint": "고정 목록에 항상 표시",
         "projectName": "프로젝트 이름",
         "automation": "자동화 아이콘",
         "teammate": "동반자 아바타",
@@ -23411,6 +23461,10 @@
       "remoteCodexNoSourceDescription": "원격 기기 \"{{device}}\"에 Codex에서 사용할 수 있는 모델 소스가 연결되어 있지 않아 여기에서 세션을 시작할 수 없습니다. 해당 기기에서 {{appName}}를 열고 설정 → 제공자에서 OpenAI에 로그인하거나 다른 소스를 연결한 후 다시 시도하세요.",
       "remoteCcNoSourceTitle": "원격 기기에 연결된 Claude 소스가 없습니다",
       "remoteCcNoSourceDescription": "원격 기기 \"{{device}}\"에 연결된 Claude 모델 소스가 없어 여기에서 세션을 시작할 수 없습니다. 해당 기기에서 {{appName}}를 열고 설정 → 제공자에서 소스를 연결한 후 다시 시도하세요.",
+      "remoteModelUnavailableTitle": "이 모델을 사용할 수 없습니다",
+      "remoteModelUnavailableDescription": "현재 이 모델을 불러올 수 없습니다. 나중에 다시 시도하거나 다른 모델을 선택해 계속하세요.",
+      "remotePiNoSourceTitle": "원격 기기에 연결된 Pi 소스가 없습니다",
+      "remotePiNoSourceDescription": "원격 기기 \"{{device}}\"에 연결된 Pi 모델 소스가 없어 여기에서 세션을 시작할 수 없습니다. 해당 기기에서 {{appName}}를 열고 설정 → 제공자에서 소스를 연결한 후 다시 시도하세요.",
       "gotIt": "확인"
     },
     "fileTypes": {
@@ -26324,6 +26378,7 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",

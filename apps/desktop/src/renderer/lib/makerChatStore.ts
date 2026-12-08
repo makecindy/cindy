@@ -128,6 +128,7 @@ import type {
 import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
+import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
 import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
@@ -661,6 +662,7 @@ export interface PendingPermission {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -2340,6 +2342,7 @@ export type SessionChatLightState = Pick<
 > & {
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
   worktreeRestoreRecheckKey: string | null;
 };
 
@@ -2528,6 +2531,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
   queueHeadRetry: false,
+  inputNotDispatched: false,
   worktreeRestoreRecheckKey: null,
 });
 
@@ -6038,6 +6042,7 @@ export function handleStreamEvent(
         displayName?: string;
         description?: string;
         suggestions?: unknown[];
+        sharedProviderTrust?: SharedProviderCredentialTrustInfo;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -6053,6 +6058,7 @@ export function handleStreamEvent(
           description: data.description,
           sourceDescription: data.sourceDescription,
           suggestions: data.suggestions,
+          ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
           autoReviewUnavailable: data.autoReviewUnavailable === true,
           ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
           autoReviewReason: data.autoReviewReason,
@@ -7986,6 +7992,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         });
         return;
       }
+      const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -7995,6 +8002,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         displayName: typeof request.displayName === 'string' ? request.displayName : undefined,
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
+        ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
@@ -9350,6 +9358,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
+      && queueHead?.clientId === state.inputRecovery.clientId,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
@@ -9417,6 +9427,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
+    a.inputNotDispatched === b.inputNotDispatched &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&

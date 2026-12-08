@@ -1,3 +1,4 @@
+import { visibleSessionQueueBlock, type SessionQueueBlock } from '@cindy/maker-shared/queue';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -66,6 +67,7 @@ export interface TaskDigestWire {
   pr_status: string | null;
   queued_count: number | null;
   queue_paused?: boolean;
+  queue_block?: SessionQueueBlock;
   follower_bot_id: string | null;
   creator_bot_id: string | null;
   shared_task?: boolean;
@@ -102,6 +104,9 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
     error: clip(raw.error, TASK_DIGEST_TEXT_MAX),
     pr_status: clip(raw.pr_status, TASK_DIGEST_TEXT_MAX),
   };
+  const queueBlock = !raw.shared_task && visibleSessionQueueBlock(raw.queue_block);
+  if (queueBlock) digest.queue_block = queueBlock;
+  else delete digest.queue_block;
   delete digest.sessionUrl;
   for (let max = TASK_DIGEST_TEXT_MAX; payloadBytes(digest) > TASK_DIGEST_MAX_BYTES && max >= 20; max = Math.floor(max / 2)) {
     for (const key of SHRINKABLE) digest[key] = clip(digest[key], max, key === 'last_assistant_line');
@@ -123,6 +128,7 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
     digest.title = clip(digest.title, 20) ?? '';
   }
   if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.queue_paused;
+  if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.queue_block;
   if (raw.sessionUrl !== undefined) {
     digest.sessionUrl = raw.sessionUrl;
     if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) delete digest.sessionUrl;
@@ -140,6 +146,7 @@ const DESCRIPTION = [
   '作用范围:本机任务直接传 id;另一台电脑上的任务传 deviceId::sessionId(只读,对方须在线)。',
   'phase:provisioning 正在后台准备 worktree（首条消息已入队等待） / running 运行中 / waiting-permission 等权限 / waiting-answer 等回答 / errored 出错 / usage-limit 撞用量上限 / finished 本轮已结束 / idle 空闲。',
   'finished 只描述所查任务的本轮，不代表它新建的其它任务或用户目标已完成。下一条消息的派发仍由该任务的实时运行状态和输入队列决定。',
+  'queue_block 表示当前队首投递受阻。先用 list_session_queue 和历史核对原消息 ID，仅在目标可用且确认未受理时显式重试。',
   'queue_paused 为 true 且 queued_count 大于 0 时，提醒用户在任务页继续发送。未提供 queue_paused 时，队列是否暂停未知。',
   'suggested_route 只供判断，不是换模型授权。获得目标和变更的明确授权后才用 set_session_runtime(expected_generation 填 runtime_generation；支持本机及跨电脑 deviceId::sessionId，可用 provider_device_id 切换供应电脑)。',
 ].join('\n');

@@ -119,6 +119,16 @@ const MAX_FILES = 64;
 function text(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length <= max ? value : null;
 }
+function parseAvatarUrl(value: unknown): string | null {
+  const raw = text(value, 4_096);
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 function id(value: unknown): string | null {
   const parsed = text(value, MAX_ID);
   return parsed ? parsed : null;
@@ -147,11 +157,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   const name = text(record?.name, MAX_NAME);
   if (!record || !botId || name === null) return null;
   const actorKind = record.actorKind ?? defaultActorKind;
-  let avatarUrl: string | null = null;
-  try {
-    const url = new URL(text(record.avatarUrl, 4_096) ?? '');
-    if (url.protocol === 'https:' && !url.username && !url.password) avatarUrl = url.href;
-  } catch { }
+  const avatarUrl = parseAvatarUrl(record.avatarUrl);
   return {
     botId,
     name,
@@ -271,6 +277,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     mentions: parseMentions(record.mentions),
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
+    ...(id(record.failureSourceMessageId) ? { failureSourceMessageId: id(record.failureSourceMessageId)! } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
     ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)
@@ -406,6 +413,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   const name = text(record?.name, MAX_NAME);
   if (!record || !groupId || name === null || !Array.isArray(record.members) || !Array.isArray(record.messages)) return null;
   const serverBacked = record.serverBacked === true;
+  const avatarUrl = parseAvatarUrl(record.avatarUrl);
   const members = record.members.slice(0, 16).flatMap((raw) => {
     const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
@@ -426,6 +434,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   return {
     id: groupId,
     name,
+    ...(avatarUrl ? { avatarUrl } : {}),
     ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
     ...(record.external === true ? { external: true } : {}),
     serverBacked,
@@ -478,6 +487,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
+    supportsFailureNoticeRead: record.supportsFailureNoticeRead === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
     supportsPersonalMask: record.supportsPersonalMask === true,
     replyMode: record.replyMode === 'mentioned' ? 'mentioned' : 'all',

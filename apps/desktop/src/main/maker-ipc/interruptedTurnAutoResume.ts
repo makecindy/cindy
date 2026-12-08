@@ -78,11 +78,13 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 }
 
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
+export const ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON = 'acp-transient-invalid-argument';
 
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
     || reason === 'session_event_loop_crashed'
-    || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+    || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
 }
 
 export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
@@ -175,6 +177,11 @@ const ACP_TRANSIENT_ENTITY_NOT_FOUND_RE =
 
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+const ACP_TRANSIENT_INVALID_ARGUMENT_RE =
+  /\bINVALID_ARGUMENT\s*\(code\s+400\):\s*Request contains an invalid argument\.?\s*$/i;
+
+export const ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
   const status = signals.errorStatus;
   if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
@@ -189,8 +196,23 @@ export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorS
   );
 }
 
+export function isAcpTransientInvalidArgumentError(signals: InterruptedTurnErrorSignals): boolean {
+  const status = signals.errorStatus;
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    (status == null || status === 400) &&
+    typeof signals.message === 'string' &&
+    ACP_TRANSIENT_INVALID_ARGUMENT_RE.test(signals.message) &&
+    !/\binvalid_request(?:_error)?\b/i.test(signals.message)
+  );
+}
+
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+  if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
 }
 
@@ -241,7 +263,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   const status = signals.errorStatus;
   if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
   if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
-  if (isAcpTransientEntityNotFoundError(signals)) {
+  if (isAcpTransientEntityNotFoundError(signals) || isAcpTransientInvalidArgumentError(signals)) {
     return signals.hasRecoverableSessionContext !== false;
   }
   if (status !== undefined && status >= 400 && status < 500) return false;

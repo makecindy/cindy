@@ -51,7 +51,7 @@ import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-li
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
-import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -386,6 +386,7 @@ import {
   isCurrentSessionScheduleIndex,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
+  scheduleIndexSessionIdsForDevice,
 } from '@/session/scheduleIndex';
 import { createScheduleIndexDeferRegistry } from '@/session/scheduleIndexDefer';
 import {
@@ -415,6 +416,15 @@ import { normalizeScheduleList } from '@/scheduler/scheduleModel';
 import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import {
+  clearMobilePendingRemoteReadsForDevice,
+  filterMobileScheduleIndexWithOptimisticReads,
+  getAllOptimisticallyReadMobileRunIds,
+  getMobileRemoteReadReplayVersion,
+  reconcileMobileScheduleUnreadRuns,
+  subscribeMobileRemoteReadReplay,
+  subscribeMobileReplayedScheduleReads,
+} from '@/session/remoteReadReplay';
 import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { useModalFadeLifecycle } from '@/session/useModalFadeLifecycle';
@@ -881,6 +891,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onMarkedRead: (sessionId, runIds) => {
       setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
     },
+    getCachedUnreadRunIds: (sessionId) => scheduleIndexRef.current.get(sessionId)?.unreadRunIds ?? [],
   });
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
   const [headerFrosted, setHeaderFrosted] = useState(false);
@@ -1335,6 +1346,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
         if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
+        reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
           current,
           sessionIds,
@@ -1721,6 +1733,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteScheduleEventStore.clearDevice(item.device.deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(item.device.deviceId);
           remoteSessionStore.removeDevice(item.device.deviceId);
+          clearMobilePendingRemoteReadsForDevice(item.device.deviceId);
           void clearMobileOfflineInboxIntentsForDevice(homeCacheUserId, item.device.deviceId);
         }
       }
@@ -1737,6 +1750,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteScheduleEventStore.clearDevice(deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
           remoteSessionStore.removeDevice(deviceId);
+          clearMobilePendingRemoteReadsForDevice(deviceId);
           void clearMobileOfflineInboxIntentsForDevice(homeCacheUserId, deviceId);
         }
       }
@@ -2034,9 +2048,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (version === (scheduleEventVersionsRef.current.get(deviceId) ?? 0)) continue;
       scheduleEventVersionsRef.current.set(deviceId, version);
       const projection = snapshot.lastProjection;
-      const sessionIds = remoteSessionStore.getSessions()
-        .filter((session) => session.deviceLinkDeviceId === deviceId)
-        .map((session) => session.id);
+      const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
       if (snapshot.scheduleTimings.size > 0 && sessionIds.length > 0) {
         const deviceSessionSet = new Set(sessionIds);
         setScheduleIndex((current) => applyRemoteScheduleTimingsToIndex(
@@ -2060,13 +2072,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }), [refreshDeviceScheduleIndex]);
 
+  useEffect(() => subscribeMobileReplayedScheduleReads(deviceId => {
+    const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
+    if (sessionIds.length === 0) return;
+    refreshDeviceScheduleIndex(deviceId, sessionIds);
+  }), [refreshDeviceScheduleIndex]);
+
   const refreshHomeScheduleIndexes = useCallback((onlyDeviceIds?: ReadonlySet<string>) => {
     for (const device of devicesRef.current) {
       if (!homeSyncTargetDeviceIdsRef.current.has(device.deviceId)) continue;
       if (onlyDeviceIds && !onlyDeviceIds.has(device.deviceId)) continue;
-      const sessionIds = remoteSessionStore.getSessions()
-        .filter((session) => session.deviceLinkDeviceId === device.deviceId)
-        .map((session) => session.id);
+      const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), device.deviceId);
       if (sessionIds.length === 0) continue;
       refreshDeviceScheduleIndex(device.deviceId, sessionIds);
     }
@@ -2758,6 +2774,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     lastPluginInvalidationSignatureRef.current = pluginInvalidationSignature;
     return runHomePluginIconPrefetch(true);
   }, [homeIconsVisible, runHomePluginIconPrefetch, pluginInvalidationSignature]);
+  const remoteReadReplayVersion = useSyncExternalStore(
+    subscribeMobileRemoteReadReplay,
+    getMobileRemoteReadReplayVersion,
+  );
+  const effectiveScheduleIndex = useMemo(() => {
+    void remoteReadReplayVersion;
+    return filterMobileScheduleIndexWithOptimisticReads(
+      scheduleIndex,
+      getAllOptimisticallyReadMobileRunIds(),
+    );
+  }, [scheduleIndex, remoteReadReplayVersion]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
@@ -2765,23 +2792,23 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       liveActivityIndex,
       messagePreviewIndex,
       pendingInteractionIndex,
-      scheduleIndex,
+      scheduleIndex: effectiveScheduleIndex,
       searchQuery,
       selectedDeviceId,
       sessions: homeSessions,
       statusFilter,
       unnamedLabel: t('session.menu.unnamedTitle'),
     }),
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
+    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
   );
   const inboxHome = useMemo(
     () => taskListMode === 'inbox' ? buildMobileHomePresentation({
       inboxMode: true,
       projectAliases, devices: deviceModels, liveActivityIndex, messagePreviewIndex,
-      pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId,
+      pendingInteractionIndex, scheduleIndex: effectiveScheduleIndex, searchQuery, selectedDeviceId,
       sessions: homeSessions, statusFilter: 'all', unnamedLabel: t('session.menu.unnamedTitle'),
     }) : null,
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex,
+    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex,
       searchQuery, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   const projectFilterUniverse = useMemo(

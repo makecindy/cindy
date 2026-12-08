@@ -38,6 +38,8 @@ const BUNDLED_AVATAR_BY_SENTINEL: Readonly<Record<string, string>> = {
   'cindy://avatar/preset/lizi': liziPresetAvatar,
 };
 
+const GLYPH_FONT_SIZE = 'clamp(10px, 1em, 55cqmin)';
+
 const SIZE_CLASSES = {
   xs: 'h-5 w-5 text-11',
   sm: 'h-7 w-7 text-14',
@@ -91,11 +93,11 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
     <span
       aria-hidden
       className={cn(
-        'inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full leading-none',
+        'inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full',
         SIZE_CLASSES[size],
         className,
       )}
-      style={{ backgroundColor: botAvatarHueToken(bot.avatarColor),
+      style={{ backgroundColor: botAvatarHueToken(bot.avatarColor), containerType: 'size',
         ...((size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : {}) }}
     >
       {visibleArtwork ? (
@@ -109,9 +111,9 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
           className="pointer-events-none h-full w-full select-none rounded-full object-cover"
         />
       ) : glyph ? (
-        <span>{glyph}</span>
+        <span className="leading-none" style={{ fontSize: GLYPH_FONT_SIZE }}>{glyph}</span>
       ) : (
-        <span className="font-medium text-[var(--text-primary)]">{initial}</span>
+        <span className="font-medium leading-none text-[var(--text-primary)]" style={{ fontSize: GLYPH_FONT_SIZE }}>{initial}</span>
       )}
     </span>
   );
