@@ -909,7 +909,9 @@ async function processClaimedMessage(
     invoked: isGroup,
     senderId: laneUserId ?? senderOpenId,
     ...(!isGroup && data.message?.thread_id && data.message?.root_id
-      ? { replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id } }
+      ? { scopeKey: ['feishu-topic', data.message.root_id, data.message.thread_id, chatId].join(':'),
+          replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
+          ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
     chatId,
     contextId: botAppId,

@@ -421,3 +421,13 @@ describe('messageHandler ambient gate', () => {
     expect(ambientTurnGate).not.toHaveBeenCalled();
   });
 });
+
+it('preserves an unlinked private topic through early persistence and dispatch', async () => {
+  const h = wire({ withPrepare: true });
+  const scopeKey = 'feishu-topic:om_root:omt_topic:oc_chat';
+  h.deliver(makeEvent({ senderId: 'ou_owner', scopeKey,
+    replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic', parentMessageId: 'om_parent' } }));
+  await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalled());
+  expect(h.persistEarly).toHaveBeenCalledWith(expect.objectContaining({ userId: 'ou_owner', scopeKey }));
+  expect(turnArgs(h.runAgentTurn)).toMatchObject({ userId: 'ou_owner', scopeKey });
+});

@@ -3994,7 +3994,11 @@ const ghostPrimarySessionFocusTracker = createGhostPrimarySessionFocusTracker(
 );
 const ghostSessionFocusTracker = createGhostSessionFocusTracker(() => {});
 export function noteGhostSessionFocused(sessionId: string | null): void {
-  ghostPrimarySessionFocusTracker.note(sessionId);
+  void ghostPrimarySessionFocusTracker.note(sessionId);
+  noteGhostWindowFocus(sessionId);
+}
+
+function noteGhostWindowFocus(sessionId: string | null): void {
   ghostSessionFocusTracker.note(sessionId);
   void refreshMivoLibraryExtraDirGrant().catch((error) => {
     log.warn('library extraDirs focus sync failed', {
@@ -4008,7 +4012,7 @@ const ghostSessionFocusByWebContents = new Map<number, string | null>();
 const ghostSessionFocusTrackedWebContents = new Set<number>();
 
 export function noteHostDelegatedGhostWindowFocus(sender: WebContents, input: unknown): void {
-  ghostSessionFocusTracker.note(recordGhostWindowSessionFocus(sender, input));
+  noteGhostWindowFocus(recordGhostWindowSessionFocus(sender, input));
 }
 
 function recordGhostWindowSessionFocus(sender: WebContents, input: unknown): string | null {

@@ -3,9 +3,11 @@ import {
   parseAutomaticProjectIcon,
   type AutomaticProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { Defs, LinearGradient, Stop } from "react-native-svg";
 import { Image, View } from "react-native";
-import { Folder } from "lucide-react-native";
+import { Folder, Icon as LucideNodeIcon, type IconNode } from "lucide-react-native";
+import { projectSymbolDrawing, projectSymbolPaintNode } from "@cindy/maker-shared";
 import {
   parseProjectSymbol,
   parseProjectLetters,
@@ -13,9 +15,11 @@ import {
   defaultProjectColor,
   projectIconInk,
   type ProjectIconColor,
+  type ProjectIconGradientColor,
   isProjectImage,
   isProjectImageDraft,
   PROJECT_ICON_IMAGE_CHANNEL,
+  isProjectIconGradient,
 } from "@cindy/maker-shared/project-alias-sync";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import {
@@ -33,6 +37,7 @@ import {
   fontWeight,
   iconStroke,
 } from "@/theme";
+import { projectIconGradientStops } from "@/theme/tokens";
 import {
   matchesManualProjectIconHash,
   MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS,
@@ -272,6 +277,7 @@ export function ProjectIcon({
   automaticEnabled?: boolean;
   size?: number;
 }) {
+  const gradientId = `project-icon-${useId().replace(/:/g, '')}`;
   const { invoke } = useDeviceLink();
   const { colors, mode } = useTheme();
   const owner = getMobileAuthOwner();
@@ -405,6 +411,28 @@ export function ProjectIcon({
   }
   const compactSymbolSize = size * 0.75;
   const Icon = symbol ? projectSymbolIcon(symbol.name, symbol.color) : Folder;
+  if (symbol && isProjectIconGradient(symbol.color)) {
+    const stops = projectIconGradientStops[mode][symbol.color];
+    const paint = `url(#${gradientId})`;
+    const drawing = projectSymbolDrawing(symbol.name, symbol.color);
+    return (
+      <LucideNodeIcon
+        iconNode={projectSymbolPaintNode(drawing.node, paint) as unknown as IconNode}
+        size={size}
+        color={paint}
+        fill={drawing.filled ? paint : "none"}
+        strokeWidth={iconStroke.project}
+      >
+        <Defs>
+          <LinearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1={3} y1={3} x2={21} y2={21}>
+            {stops.map((color, index) => (
+              <Stop key={index} offset={`${Math.round(index / (stops.length - 1) * 100)}%`} stopColor={color} />
+            ))}
+          </LinearGradient>
+        </Defs>
+      </LucideNodeIcon>
+    );
+  }
   if (symbol?.color === "white")
     return (
       <View
@@ -452,8 +480,21 @@ export function projectIconColor(
   colors: ThemeColors,
   color: ProjectIconColor,
 ): string {
-  const palette: Record<ProjectIconColor, string> = {
+  if (isProjectIconGradient(color)) return colors.textPrimary;
+  const palette: Record<Exclude<ProjectIconColor, ProjectIconGradientColor>, string> = {
     default: colors.textPrimary,
+    peach: colors.projectIconSoftPeach,
+    apricot: colors.projectIconSoftApricot,
+    butter: colors.projectIconSoftButter,
+    lime: colors.projectIconSoftLime,
+    mint: colors.projectIconSoftMint,
+    aqua: colors.projectIconSoftAqua,
+    sky: colors.projectIconSoftSky,
+    periwinkle: colors.projectIconSoftPeriwinkle,
+    lilac: colors.projectIconSoftLilac,
+    orchid: colors.projectIconSoftOrchid,
+    sakura: colors.projectIconSoftSakura,
+    rosy: colors.projectIconSoftRosy,
     blue: colors.taskTagBlue,
     purple: colors.taskTagPurple,
     pink: colors.taskTagPink,

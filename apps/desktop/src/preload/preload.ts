@@ -5194,6 +5194,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       computerId: string,
     ): Promise<import('../shared/cloudComputer').CloudComputerReconnectResult> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RECONNECT, { computerId }),
+    cloudComputerHostUpdateStatus: (
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateStatusResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE_STATUS, { computerId }),
+    cloudComputerHostUpdate: (
+      request: import('../shared/cloudComputer').CloudHostUpdateRequest,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE, request),
     confirmSkillMutation: (deviceId: string, operationId: string): Promise<import('../shared/remoteSkills').RemoteSkillReceipt> => ipcRenderer.invoke('device-link:confirm-skill-mutation', { deviceId, operationId }),
     pickPluginPackage: (deviceId: string): Promise<{ attachment: string } | null> => ipcRenderer.invoke('device-link:pick-plugin-package', deviceId),
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest): Promise<import('@cindy/device-link').TaskMigrationView> =>
@@ -6888,6 +6896,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:transcript', botId, before),
     getCompanionHomeChoices: (botId: string): Promise<import('../shared/companionCloud').CompanionHomeChoices> =>
       ipcRenderer.invoke('maker:companion-cloud:home-choices', botId),
+    setCompanionCloudSync: (
+      botId: string,
+      enabled: boolean,
+      options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
+    ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
     mergeCindy: (keepBotId: string, fromBotIds: string[]): Promise<import('../shared/companionCloud').CompanionMergeResult> =>

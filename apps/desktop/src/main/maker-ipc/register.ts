@@ -7,9 +7,10 @@ import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-persona
 import { isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
-import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
+import { companionFailureCode, companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
+import { prepareTaskFileHandoff } from './taskFileHandoff';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
 import { selectMakerBroadcastTargets } from './broadcastTargets.js';
 import {
@@ -920,7 +921,7 @@ import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { companionCloudView } from '../companion-cloud/view.js';
 import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
-import type { CompanionCloudActionResult, CompanionCloudFailureCode, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
+import type { CompanionCloudActionResult, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
 import { botGroups as localBotGroups } from '../localDb/schema.js';
 import { createBotGroupPlanDecider } from './botGroupPlanDecider.js';
 import { modelDisplayNames } from '../menubar/collect.js';
@@ -1958,6 +1959,7 @@ import {
 } from './uiContinuationSignal.js';
 import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
 import {
+  channelReplyRequestFor,
   captureHostWakeRoute,
   channelTurnReservation,
   channelTurnSourceFor,
@@ -1966,6 +1968,7 @@ import {
   stampHostWakeInput,
   type HostWakeRoute,
 } from './channelTurnSignal.js';
+import { scheduleReplyOrigins } from '../scheduler-host/replyOrigin.desktop';
 import { readSilentStopAutoResumeSettings } from '../maker-host/silent-stop-auto-resume-store.js';
 import {
   type OrcaSuppressedTerminal,
@@ -4171,6 +4174,7 @@ interface OrcaCollabService {
     expiresAtMs?: number;
     readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
     deliveryClientId?: string;
+    sourceFiles?: string[];
     targetSessionId?: string;
     message: string;
     dispatcherSessionId?: string;
@@ -4490,8 +4494,6 @@ async function companionCloudPeerVersion(deviceId: string, receive = false): Pro
     return receive ? companionCloudReceiveVersion(value) : companionCloudCapsVersion(value);
   } catch { return 0; } finally { clearTimeout(timer); }
 }
-const COMPANION_FAILURE_CODES: ReadonlySet<CompanionCloudFailureCode> = new Set<CompanionCloudFailureCode>(
-  ['HOME_CONFLICT', 'LOCAL_CINDY_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING']);
 function companionMergeResult(value: unknown): CompanionMergeResult {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const count = (key: string) => typeof record[key] === 'number' && Number.isFinite(record[key]) ? record[key] as number : 0;
@@ -4502,9 +4504,6 @@ function companionMergeResult(value: unknown): CompanionMergeResult {
 function companionTakeOverOptions(value: unknown): import('../../shared/companionCloud.js').CompanionTakeOverOptions | undefined {
   if (!value || typeof value !== 'object') return undefined;
   return (value as { allowMissingProfile?: unknown }).allowMissingProfile === true ? { allowMissingProfile: true } : undefined;
-}
-function companionFailureCode(code: string): CompanionCloudFailureCode {
-  return COMPANION_FAILURE_CODES.has(code as CompanionCloudFailureCode) ? code as CompanionCloudFailureCode : 'FAILED';
 }
 
 export async function restoreOrcaRemoteWorkersForCurrentOwner(): Promise<void> {
@@ -6190,6 +6189,11 @@ export async function captureSessionAgentRequest(sessionId: string, supplement: 
   const request = await captureRequest(sessionId, supplement, evidence,
     () => listMessagesForAgentHandoff(sessionId, 1, undefined, 'user'),
     ownerVerified || relayed, ownerVerified, target?.sessionId);
+  const turnOrigin = session?.getCurrentTurnOrigin();
+  if (!request.autoReviewUserText.request && turnOrigin?.kind === 'scheduler' && turnOrigin.scheduleId) {
+    const replyInput = await scheduleReplyOrigins.read(turnOrigin.scheduleId, sessionId);
+    if (replyInput) request.autoReviewUserText.request = { ...replyInput, plainBody: true };
+  }
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('Data owner changed before request capture');
   return request;
 }
@@ -11646,7 +11650,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         remoteBackgroundInvoke(target, channel, args, { preSend: () => {
           if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
         }, noResultCache: true }));
-      return invoke([{ op: 'worker-archive', sessionId }]);
+      return invoke([{ op: 'worker-archive', sessionId, acceptsArchiveReasons: true }]);
     },
     providerArchive: async (deviceId, sessionId, runId) => {
       const owner = getCurrentDbClientSnapshot();
@@ -11667,15 +11671,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const invoke = remoteAgentInvoker(deviceId, (target, channel, args) =>
         remoteBackgroundInvoke(target, channel, args, { preSend: assertRun, noResultCache: true }));
       try {
-        return await invoke([{ op: 'worker-archive', sessionId, runId }]);
+        return await invoke([{ op: 'worker-archive', sessionId, runId, acceptsArchiveReasons: true }]);
       } catch (error) {
         const code = /^\[([A-Z_]+)\]/.exec(error instanceof Error ? error.message : '')?.[1];
         log.warn('Orca Worker provider archive failed', { deviceId, sessionId, operation: 'worker-archive', code });
-        if (code === 'REMOTE_AGENT_BUSY') throwIpcError('WORKER_STATE_CHANGED', '供应电脑上的 Worker 仍在执行任务，请稍后重试归档。');
-        if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD') {
-          throwIpcError('UNSUPPORTED_CAPABILITY', '请更新供应电脑上的 Cindy 后重试归档。');
-        }
-        throwIpcError('UNSUPPORTED_CAPABILITY', '供应电脑尚未确认此 Worker 已停止，Worker 已保留。');
+        throw error;
       }
     },
     closeRuntime: async (sessionId, providerRun) => {
@@ -13623,7 +13623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const interruptedAckAt = Math.max(0, Date.now() - 1);
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
-          onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
+          onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved, channelReplyRequestFor(source?.autoReviewUserText)),
           onAccepted: async (signal) => {
             await opts.onAccepted?.(signal);
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
@@ -13759,6 +13759,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let persistUserTurnMessage: typeof createDbMessage = createDbMessage;
 
   async function sendToSessionInternal(params: {
+    sourceFiles?: string[];
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
@@ -13799,6 +13800,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false): Promise<SendToSessionInternalResult> {
     await assertTaskActionCurrent();
+    if (params.sourceFiles && (!params.targetSessionId || !params.dispatcherSessionId))
+      return { ok: false, errorCode: 'INVALID_ARGS', message: 'File handoff requires existing local source and target tasks.' };
     if (hasTaskActionAuthorization()) params = { ...params, forceQueue: true };
     const {
       targetSessionId,
@@ -14650,6 +14653,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       handoffProvisioningHolder?.enforceLockIfBlocked(targetSessionId);
       const rejectedAfterRestore = await rejectUnsupportedTarget(targetSessionId);
       if (rejectedAfterRestore) return rejectedAfterRestore;
+      if (params.sourceFiles?.length) {
+        const source = await getSessionRowSnapshot(params.dispatcherSessionId!);
+        if (!source?.workingDir || source.status !== 'active' || source.remoteHostId || dbRow.remoteHostId)
+          return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: 'File handoff requires active local task files.' };
+        const owner = captureDataOwnerBroadcastScope();
+        const assertFileScopeCurrent = async () => {
+          await assertTaskActionCurrent();
+          if (!isDataOwnerBroadcastScopeCurrent(owner)) throw new Error('FILE_HANDOFF_OWNER_CHANGED');
+          const current = await getSessionRowSnapshot(params.dispatcherSessionId!);
+          if (current?.status !== 'active' || current.workingDir !== source.workingDir || current.remoteHostId)
+            throw new Error('FILE_HANDOFF_SOURCE_CHANGED');
+          if (await rejectUnsupportedTarget(targetSessionId)) throw new Error('FILE_HANDOFF_TARGET_UNAVAILABLE');
+        };
+        params.files = await prepareTaskFileHandoff({ sourceSessionId: params.dispatcherSessionId!,
+          sourceRoot: source.workingDir, targetSessionId, paths: params.sourceFiles, assertCurrent: assertFileScopeCurrent });
+      }
       const reconnectTarget = localSessionTool ? maker.getSession(targetSessionId) : undefined;
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
@@ -14697,7 +14716,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
-        if (durableScriptDelivery) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+        if (durableScriptDelivery || params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -16258,6 +16277,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (deviceId !== undefined && deviceId !== null && (typeof deviceId !== 'string' || deviceId.length > 200))
       throwIpcError('INVALID_PARAMS', 'Invalid deviceId');
     return companionAvatarCache.resolve({ avatar, deviceId: typeof deviceId === 'string' ? deviceId : null, fetch: fetch === true });
+  });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_SET_SYNC, async (event, botId: unknown, enabled: unknown, options: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = companionBotId(botId);
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled required');
+    const clearCloud = !!options && typeof options === 'object' && (options as { clearCloud?: unknown }).clearCloud === true;
+    currentCompanionHomes();
+    return (await activeCompanionCloud()?.setCloudSync(id, enabled, clearCloud ? { clearCloud } : {})) ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_HOME_CHOICES, async (event, botId: unknown) => {
     assertTrustedAppRendererEvent(event);

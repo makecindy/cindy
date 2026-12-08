@@ -24,7 +24,7 @@ import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from 
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
-  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
+  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
   noteAppSteer, onChannelTurn, runHostWake, stampHostWakeInput,
 } from '../channelTurnSignal.js';
 import { readFileSync } from 'node:fs';
@@ -253,7 +253,7 @@ function botTaskDispatchHarness(
     agentHandoffPending: { peek: asyncNoop },
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
-    channelTurnReservation, channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
+    channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
     hasBuiltinAgentKind, requireBuiltinAgentKind, builtinAgentKindOrNull,
     clearPendingTurnChangeSets: noop,

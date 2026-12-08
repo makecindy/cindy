@@ -11,7 +11,7 @@ import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
 import { canonicalBotSession } from './botSessionOwners';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
-import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
 export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
   const { t } = useTranslation();
@@ -53,9 +53,11 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
+        : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed', { name }));
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setError(t('bots.cloud.takeOverFailed', { name }));
+    } catch (error) {
+      if (isDataOwnerGenerationCurrent(owner)) setError(t(isCompanionOutcomeUnknown(error)
+        ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.takeOverFailed', { name }));
     } finally {
       setBusy(false);
     }
@@ -91,7 +93,14 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
           {t('bots.cloud.openOnHome', { device })}
         </Button>
       ) : null}
-      <Button variant="primary" size="md" type="button" loading={busy} disabled={busy} onClick={() => void takeOver()}>
+      {actor?.needsModelSetup ? (
+        <Button variant="primary" size="md" type="button" disabled={busy}
+          onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+          {t('bots.model.openSettings')}
+        </Button>
+      ) : null}
+      <Button variant={actor?.needsModelSetup ? 'secondary' : 'primary'} size="md" type="button"
+        loading={busy} disabled={busy} onClick={() => void takeOver()}>
         {t('bots.cloud.continueHere')}
       </Button>
     </section>

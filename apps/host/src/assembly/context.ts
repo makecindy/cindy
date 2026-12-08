@@ -1,4 +1,5 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostLearnAssemblyPorts } from './learn.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
@@ -18,6 +19,10 @@ export type HostOwnerIngressPorts = AgentResourceSettingsIpcDeps['agentResourceS
 
 import type { CompanionCloudReadPort } from '../ipc-bindings/companion-cloud.js';
 
+export interface HostProviderGroupReplyPorts {
+  readonly replySources: readonly [() => unknown, ...(() => unknown)[]];
+}
+
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
@@ -35,10 +40,12 @@ export interface HostAssemblyContext {
   readonly ownerId: () => string | null;
   readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
   readonly assertWritable: () => void;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
   readonly publish: (event: HostAssemblyEvent) => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly providerGroup: () => HostProviderGroupReplyPorts | null;
   readonly profileHoldGeneration: () => number;
   readonly ownerIngress: HostOwnerIngressPorts;
   readonly providerCatalog: HostProviderCatalogAssemblyPorts;
@@ -63,12 +70,14 @@ export interface HostAssemblySources {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly providerGroup?: () => HostProviderGroupReplyPorts | null;
   readonly profileHoldGeneration: () => number;
   readonly ownerIngress: HostOwnerIngressPorts;
   readonly providerCatalog: HostProviderCatalogAssemblyPorts;
   readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
   readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
   readonly agentBinaries: HostAgentBinariesAssemblyPorts;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -79,6 +88,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     imBindings: sources.imBindings,
     remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    providerGroup: () => sources.providerGroup?.() ?? null,
     ownerLocationResets: sources.ownerLocationResets,
     get learn() {
       return sources.learn;
@@ -87,6 +97,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     companionCloudReads: () => sources.companionCloudReads?.(),
     assertWritable: () => sources.assertWritable(),
     profileHoldGeneration: () => sources.profileHoldGeneration(),
+    getGhostsIpcService: () => sources.getGhostsIpcService(),
     publish: (event) => {
       sources.eventHub.publish(event);
     },
