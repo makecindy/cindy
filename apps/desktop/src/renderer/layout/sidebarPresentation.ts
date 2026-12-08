@@ -31,7 +31,7 @@ export function useSidebarPresentation(
     const width = root.current?.getBoundingClientRect().width ?? 0;
     if (collapsed && skipNextNativeCollapseRef?.current) {
       skipNextNativeCollapseRef.current = false;
-      lastExpansionGrowth.current = null;
+      preExpandViewport.current = null;
       setPresentation({ collapsed: true, instant: false });
       return;
     }
