@@ -1,12 +1,4 @@
-/* ============================================================================
-   CINDY DOCS — Editorial Design System & Typography
-   Aligned with cindy.app / cindy.cn:
-     Obsidian Ink (#0f0e15) · Archival Paper Cream (#f5f0e6) · Vermilion (#f43d3f)
-     Anton (Display) · Geist Variable + Native CJK · Geist Mono Variable
-   ============================================================================ */
-
 :root {
-  /* Brand tokens (Dark — Obsidian Ink) */
   --cindy-ink: #0f0e15;
   --cindy-ink-2: #15141e;
   --cindy-ink-3: #1e1c29;
@@ -21,7 +13,6 @@
   --cindy-blue: #a9c6e8;
   --cindy-blue-soft: rgba(169, 198, 232, 0.12);
 
-  /* Semantic surfaces & inks (Dark default) */
   --cindy-bg: #0f0e15;
   --cindy-bg-nav: rgba(15, 14, 21, 0.84);
   --cindy-bg-sidebar: #13121b;
@@ -38,14 +29,12 @@
   --cindy-line-strong: rgba(243, 237, 226, 0.22);
   --cindy-shadow-dialog: 0 28px 80px rgba(0, 0, 0, 0.65);
 
-  /* Typography voices */
   --cindy-font-display: 'Anton', 'Arial Narrow', Impact, sans-serif;
   --cindy-font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
     'HarmonyOS Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
   --cindy-font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas,
     monospace;
 
-  /* Starlight core overrides (Dark) */
   --sl-font: var(--cindy-font-sans);
   --sl-font-mono: var(--cindy-font-mono);
 
@@ -87,8 +76,7 @@
   --sl-color-red: #f43d3f;
   --sl-color-red-high: #ffb3b4;
 
-  /* Layout metrics */
-  --sl-nav-height: 3.875rem; /* 62px — matches cindy-site nav */
+  --sl-nav-height: 3.875rem;
   --sl-nav-pad-x: 1.5rem;
   --sl-sidebar-width: 17.25rem;
   --sl-content-width: 47rem;
@@ -96,7 +84,6 @@
   --sl-line-height-headings: 1.22;
 }
 
-/* ===== Light Mode — Archival Warm Cream Paper (matches cindy-site .section-cream) ===== */
 :root[data-theme='light'] {
   --cindy-red: #d6282b;
   --cindy-red-deep: #b31e21;
@@ -162,9 +149,6 @@
   --sl-color-red-high: #8c1417;
 }
 
-/* ============================================================================
-   Global Base, Micro-Typography & Print-Grain Atmosphere
-   ============================================================================ */
 html {
   scroll-behavior: smooth;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
@@ -180,7 +164,6 @@ body {
   overflow-x: clip;
 }
 
-/* Tactile fine grain matching cindy-site */
 body::before {
   content: '';
   position: fixed;
@@ -205,9 +188,6 @@ body::before {
   outline-offset: 2px;
 }
 
-/* ============================================================================
-   Top Navigation Frame (Frosted Obsidian / Archival Paper)
-   ============================================================================ */
 header.header {
   background-color: var(--cindy-bg-nav) !important;
   backdrop-filter: blur(18px) saturate(1.25);
@@ -215,7 +195,6 @@ header.header {
   border-bottom: 1px solid var(--cindy-line) !important;
 }
 
-/* Mobile hamburger menu toggle — match architectural header buttons */
 starlight-menu-button button {
   border-radius: 2px !important;
   background-color: var(--cindy-surface) !important;
@@ -229,9 +208,6 @@ starlight-menu-button button:hover {
   color: var(--cindy-red-text) !important;
 }
 
-/* ============================================================================
-   Left Navigation Sidebar — Architectural Numbered Chapters
-   ============================================================================ */
 .sidebar-pane {
   background-color: var(--cindy-bg-sidebar) !important;
   border-inline-end: 1px solid var(--cindy-line) !important;
@@ -330,7 +306,6 @@ html[lang^='zh'] .sidebar-content details > summary .large {
   background-color: var(--cindy-surface-hover) !important;
 }
 
-/* Kill Starlight's baby-pink active pill; replace with Cindy editorial crimson rail */
 .sidebar-content a[aria-current='page'],
 .sidebar-content a[aria-current='page']:hover,
 .sidebar-content a[aria-current='page']:focus {
@@ -340,9 +315,6 @@ html[lang^='zh'] .sidebar-content details > summary .large {
   font-weight: 600 !important;
 }
 
-/* ============================================================================
-   Right Table of Contents — Architectural Rail
-   ============================================================================ */
 .right-sidebar {
   border-inline-start: 1px solid var(--cindy-line) !important;
 }
@@ -399,7 +371,6 @@ starlight-toc a[aria-current='true'] {
   font-weight: 550 !important;
 }
 
-/* Mobile TOC bar */
 mobile-starlight-toc nav {
   background-color: var(--cindy-bg-nav) !important;
   border-top-color: var(--cindy-line) !important;
@@ -415,15 +386,11 @@ mobile-starlight-toc summary .toggle {
   letter-spacing: 0.04em;
 }
 
-/* ============================================================================
-   Main Content Panels — Clean Editorial Proportions
-   ============================================================================ */
 .content-panel {
   border-top: none !important;
   padding: 1.5rem var(--sl-content-pad-x) !important;
 }
 
-/* First panel (PageTitle) tighter bottom gap into article */
 .main-pane > main > .content-panel:first-child {
   padding-top: 2.25rem !important;
   padding-bottom: 0 !important;
@@ -434,7 +401,6 @@ mobile-starlight-toc summary .toggle {
   padding-bottom: 4rem !important;
 }
 
-/* Splash (Home) page full architectural canvas */
 [data-has-hero] .main-pane {
   width: 100%;
 }
@@ -469,9 +435,6 @@ mobile-starlight-toc summary .toggle {
   padding-bottom: 4.5rem !important;
 }
 
-/* ============================================================================
-   Article Reading Typography (.sl-markdown-content)
-   ============================================================================ */
 .sl-markdown-content {
   font-size: 0.96875rem;
   line-height: 1.74;
@@ -494,13 +457,11 @@ html[lang^='zh'] .sl-markdown-content {
   margin-top: 0;
 }
 
-/* High-contrast crisp UI labels (e.g. **设置 → 模型供应商**) without blurry faux bold */
 .sl-markdown-content strong {
   color: var(--cindy-fg-strong);
   font-weight: 600;
 }
 
-/* Editorial Links — never default browser blue/purple */
 .sl-markdown-content a:not(.cindy-card):not(.cindy-btn):not(.cindy-chip):not(.sl-anchor-link) {
   color: var(--cindy-fg-strong);
   text-decoration: underline;
@@ -515,7 +476,6 @@ html[lang^='zh'] .sl-markdown-content {
   text-decoration-color: var(--cindy-red);
 }
 
-/* Headings inside articles */
 .sl-markdown-content .sl-heading-wrapper {
   scroll-margin-top: calc(var(--sl-nav-height) + 2rem);
 }
@@ -569,7 +529,6 @@ html[lang^='zh'] .sl-markdown-content h2 {
   color: var(--cindy-red) !important;
 }
 
-/* Special precision treatment for Error Code Reference pages (## SSH_AGENT_UNAVAILABLE) */
 body:has([data-doc-page='reference/errors']) .sl-markdown-content .sl-heading-wrapper.level-h2 {
   margin-top: 2rem !important;
   margin-bottom: 0.6rem !important;
@@ -593,10 +552,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   text-overflow: ellipsis;
 }
 
-/* ============================================================================
-   Architectural Ordered Stepper (.sl-markdown-content > ol)
-   Turns procedural guides (mobile connect, install, ssh) into visual tracks
-   ============================================================================ */
 .sl-markdown-content > ol {
   list-style: none !important;
   padding-inline-start: 0 !important;
@@ -619,7 +574,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   padding-bottom: 0.2rem;
 }
 
-/* Step index badge: 01, 02, 03... */
 .sl-markdown-content > ol > li::before {
   content: counter(cindy-step, decimal-leading-zero);
   position: absolute;
@@ -641,7 +595,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   z-index: 1;
 }
 
-/* Vertical architectural connector rail between steps */
 .sl-markdown-content > ol > li:not(:last-child)::after {
   content: '';
   position: absolute;
@@ -652,9 +605,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   background: linear-gradient(180deg, var(--cindy-line-strong), var(--cindy-line));
 }
 
-/* ============================================================================
-   Unordered Lists — Cindy Vermilion Rotated Diamonds (matches cindy-site)
-   ============================================================================ */
 .sl-markdown-content ul:not(.cindy-list-reset) {
   list-style: none !important;
   padding-inline-start: 0 !important;
@@ -690,9 +640,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   border: 1px solid var(--cindy-red);
 }
 
-/* ============================================================================
-   Inline Code, Code Blocks, Blockquotes, Asides & Tables
-   ============================================================================ */
 .sl-markdown-content :not(pre) > code {
   font-family: var(--cindy-font-mono) !important;
   font-size: 0.84em !important;
@@ -710,7 +657,7 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   padding: 1rem 1.25rem !important;
   margin-block: 1.5rem !important;
   color: var(--cindy-fg-muted);
-  font-style: normal; /* Crisp upright CJK typography */
+  font-style: normal;
   border-radius: 0 2px 2px 0;
 }
 
@@ -733,7 +680,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   text-transform: uppercase;
 }
 
-/* Expressive code / fenced blocks */
 .sl-markdown-content .expressive-code .frame {
   border-radius: 2px !important;
   border: 1px solid var(--cindy-line-strong) !important;
@@ -745,7 +691,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   border-radius: 2px !important;
 }
 
-/* Tables */
 .sl-markdown-content table {
   width: 100%;
   border-collapse: collapse;
@@ -779,16 +724,12 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   border-bottom: none;
 }
 
-/* Horizontal rules */
 .sl-markdown-content hr {
   border: none;
   border-top: 1px solid var(--cindy-line);
   margin-block: 2.25rem;
 }
 
-/* ============================================================================
-   Cindy Shared Editorial Primitives (Buttons, Chapter Heads, Cards)
-   ============================================================================ */
 .cindy-sec-head {
   display: flex;
   align-items: baseline;
@@ -821,7 +762,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   background: var(--cindy-line);
 }
 
-/* Signature Chamfered Button (exact geometry of cindy-site .btn) */
 .cindy-btn {
   display: inline-flex;
   align-items: center;
@@ -882,9 +822,6 @@ body:has([data-doc-page='reference/errors']) starlight-toc a {
   transform: translateY(-2px);
 }
 
-/* ============================================================================
-   Footer & Edit Link Polish
-   ============================================================================ */
 footer .meta {
   padding-top: 1.5rem;
   border-top: 1px solid var(--cindy-line);
@@ -906,14 +843,10 @@ footer a[href*='/edit/']:hover {
   color: var(--cindy-red-text) !important;
 }
 
-/* Hide empty footer spacing on home splash page */
 [data-has-hero] footer {
   display: none !important;
 }
 
-/* ============================================================================
-   Pagefind Search Modal — Cindy Editorial Command Palette
-   ============================================================================ */
 site-search dialog {
   background-color: var(--cindy-surface) !important;
   border: 1px solid var(--cindy-line-strong) !important;
@@ -943,7 +876,6 @@ site-search .dialog-frame {
   background: var(--cindy-surface) !important;
 }
 
-/* Signature 3px crimson bar along top of modal (echoing cindy-site waitlist dialog) */
 site-search .dialog-frame::before {
   content: '';
   position: absolute;
@@ -1055,9 +987,6 @@ site-search .dialog-frame::before {
   color: var(--cindy-red-text) !important;
 }
 
-/* ============================================================================
-   Reduced Motion
-   ============================================================================ */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;

@@ -26,7 +26,6 @@ function baseOf(target: string, name: string): string {
   return home;
 }
 
-/** The saved projection must still be the same link, even while its legacy directory is moved. */
 export function learnProjectionIdentity(file: string, target: string, name: string): string | null {
   const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!before?.isSymbolicLink()) return installIdentity(file, true);

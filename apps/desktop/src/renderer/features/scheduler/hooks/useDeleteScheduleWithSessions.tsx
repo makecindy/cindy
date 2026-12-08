@@ -3,13 +3,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Archive, MessageSquare, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import {
+  deleteScheduleOnDevice,
+  getScheduleInflightCountOnDevice,
+  listScheduleRunsOnDevice,
+  listSchedulesOnDevice,
+  removeProjectAutomationOnDevice,
+} from '../lib/schedulerTransport';
 
 const RUNS_PER_DELETE_PREVIEW_LIMIT = 10000;
 
@@ -18,20 +24,11 @@ export type ScheduleGeneratedSessionDisposition = 'keep' | 'archive' | 'delete';
 export interface DeleteScheduleTarget {
   id: string;
   name: string;
+  deviceId?: string | null;
   source?: 'user' | 'project';
   workingDir?: string;
   projectConfigId?: string;
   knownSessionIds?: readonly string[];
-  /**
-   * 手绑到该 schedule 的用户既有会话 id(schedule.targetSessionId)。
-   *
-   * runner 在心跳模式下把 targetSessionId 当每轮 run 的 sessionId 落进
-   * schedule_runs(见 scheduler-host/runner.ts),收集"本任务生成的会话"时
-   * 必须排除它,否则会被 applyGeneratedSessionDisposition 误软删。
-   * 硬不变量:删除 schedule 时绝不能软删/归档一个不是本任务生成的会话。
-   *
-   * 调用方未传入时,collectGeneratedSessionIds 会自取 schedule 记录兜底解析。
-   */
   targetSessionId?: string;
 }
 
@@ -74,7 +71,7 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
     void (async () => {
       const [sessionIds, inflight] = await Promise.all([
         collectGeneratedSessionIds(target),
-        window.electronAPI.maker.schedule.getInflightCount(target.id).catch(() => 0),
+        getScheduleInflightCountOnDevice(target.deviceId, target.id).catch(() => 0),
       ]);
       if (cancelled) return;
       setSessionCount(sessionIds.length);
@@ -91,7 +88,11 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
     try {
       const sessionIds = await collectGeneratedSessionIds(target);
       await deleteScheduleRecord(target);
-      const failedSessionIds = await applyGeneratedSessionDisposition(sessionIds, disposition);
+      const failedSessionIds = await applyGeneratedSessionDisposition(
+        sessionIds,
+        disposition,
+        target.deviceId,
+      );
       const failed = new Set(failedSessionIds);
       const affectedSessionIds =
         disposition === 'keep' ? [] : sessionIds.filter((sessionId) => !failed.has(sessionId));
@@ -142,11 +143,9 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
 }
 
 async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<string | undefined> {
-  // 调用方已显式传入手绑会话 id 时直接用;否则自取 schedule 记录兜底,
-  // 保证手绑的用户既有会话一定从处置集合里排除(硬不变量)。
   if (target.targetSessionId !== undefined) return target.targetSessionId;
   try {
-    const list = (await window.electronAPI.maker.schedule.list()) as Schedule[] | undefined;
+    const list = await listSchedulesOnDevice(target.deviceId);
     return list?.find((s) => s?.id === target.id)?.targetSessionId;
   } catch {
     return undefined;
@@ -154,10 +153,6 @@ async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<stri
 }
 
 async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise<string[]> {
-  // 收集层单闸门:两来源(run 历史 ids + knownSessionIds)统一排除手绑的 boundSessionId
-  // (schedule.targetSessionId)—— runner 心跳模式把它当每轮 run 的 sessionId 落进
-  // schedule_runs,不过滤会误把用户既有会话算进处置集合被软删。与共享 helper、mobile
-  // 同一 id 排除机制(共享层是纯工具拿不到 session 对象,亦走 id 排除保底)。
   const boundSessionId = await resolveBoundSessionId(target);
   const ids = new Set<string>();
   const shouldKeep = (id: string | undefined): id is string =>
@@ -165,10 +160,11 @@ async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise
   for (const id of target.knownSessionIds ?? []) {
     if (shouldKeep(id)) ids.add(id);
   }
-  const runs = (await window.electronAPI.maker.schedule.listRuns(
+  const runs = await listScheduleRunsOnDevice(
+    target.deviceId,
     target.id,
     RUNS_PER_DELETE_PREVIEW_LIMIT,
-  )) as ScheduleRun[];
+  );
   for (const run of runs) {
     if (shouldKeep(run.sessionId)) ids.add(run.sessionId);
   }
@@ -177,32 +173,38 @@ async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise
 
 async function deleteScheduleRecord(target: DeleteScheduleTarget): Promise<void> {
   if (target.source === 'project' && target.workingDir && target.projectConfigId) {
-    await window.electronAPI.maker.projectAutomation.removeSchedule({
+    await removeProjectAutomationOnDevice(target.deviceId, {
       workingDir: target.workingDir,
       id: target.projectConfigId,
     });
     return;
   }
-  await window.electronAPI.maker.schedule.delete(target.id);
+  await deleteScheduleOnDevice(target.deviceId, target.id);
 }
 
 async function applyGeneratedSessionDisposition(
   sessionIds: readonly string[],
   disposition: ScheduleGeneratedSessionDisposition,
+  deviceId?: string | null,
 ): Promise<string[]> {
   if (disposition === 'keep') return [];
   const failed: string[] = [];
   for (const sessionId of sessionIds) {
     try {
       makerChatStore.closeSessionQuery(sessionId);
-      if (disposition === 'archive') {
+      if (deviceId) {
+        await sessionService.patchMeta(
+          sessionId,
+          disposition === 'archive' ? { status: 'archived', pinnedAt: null } : { status: 'deleted' },
+          { kind: 'device-link', deviceId },
+        );
+      } else if (disposition === 'archive') {
         await sessionService.update(sessionId, { status: 'archived', pinnedAt: null });
       } else {
         await sessionService.update(sessionId, { status: 'deleted' });
         void window.electronAPI.cleanupSessionImages(sessionId).catch(() => undefined);
       }
       makerChatStore.purgeSession(sessionId);
-      // 归档可恢复，未发送草稿保留；只有删除才丢弃草稿与附件暂存副本。
       if (disposition === 'delete') discardComposerDraft(sessionId);
     } catch {
       failed.push(sessionId);

@@ -1,21 +1,3 @@
-/**
- * hostLifecycle.test.ts — embedding-host 的多 consumer 启停契约(PR #1707 review)。
- *
- * 背景:host 原本由「聊天嵌入」设置独占启停(代码注释里预告过"未来加第二个 consumer
- * 时要重构")。插件向量(embed.text)就是第二个 consumer —— 用户关掉聊天嵌入后
- * getEmbeddingService() 必抛 not-started,已授权的 embed_text 全变 INTERNAL,而
- * Settings 里向量模型照常显示可用。
- *
- * 这里锁住的是"错了不报错、只是能力悄悄没了/后台悄悄多转一个定时器"的两端:
- *   1. 插件请求时打标必须发生在懒启动**之前** —— starter 靠回读这个标记才敢在
- *      chat 关着的情况下启 host;顺序反了就退化回原 bug;
- *   2. 没有任何 consumer 时一定不启(零 Worker setInterval 的承诺),stop 之后标记
- *      必须清 —— 否则切账号后会为一个并没有在请求的插件 consumer 白起一个 host。
- *
- * EmbeddingService 被替身掉:真身的依赖链(utility-model → runtime-configs)会在
- * 模块顶层读 electron app 路径,与本文件要验的启停逻辑无关。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -51,7 +33,6 @@ type HostModule = typeof import('../index');
 function fakeDeps(): Parameters<HostModule['startEmbeddingHost']>[0] {
   return {
     getDbClient: () => ({}) as never,
-    // false → Worker 不打 tick;本文件不关心 Worker 行为
     isVecAvailable: () => false,
     getApiKey: () => 'sk-test',
     gatewayBaseUrl: () => 'https://gateway.invalid',
@@ -59,10 +40,6 @@ function fakeDeps(): Parameters<HostModule['startEmbeddingHost']>[0] {
   };
 }
 
-/**
- * 复刻 bootstrap-electron 的 attemptStartEmbeddingHost 判据(那个文件是 app 入口,
- * 不能在单测里 import)。判据只有两条:任一 consumer 要用才启;已起则复用。
- */
 function bootstrapStarter(host: HostModule, chatEnabled: () => boolean) {
   return vi.fn(() => {
     if (!chatEnabled() && !host.isPluginVectorConsumerActive()) return;
@@ -88,7 +65,6 @@ describe('embedding-host 多 consumer 启停', () => {
     const starter = bootstrapStarter(host, () => false);
     host.registerEmbeddingHostLazyStart(starter);
 
-    // 模拟 onReady 时的那次调用
     starter();
 
     expect(host.isEmbeddingHostStarted()).toBe(false);
@@ -106,7 +82,6 @@ describe('embedding-host 多 consumer 启停', () => {
     expect(starter).toHaveBeenCalledTimes(1);
     expect(host.isEmbeddingHostStarted()).toBe(true);
     expect(host.isPluginVectorConsumerActive()).toBe(true);
-    // 拿到的就是单例本身,不是新建的第二个
     expect(service).toBe(host.getEmbeddingService());
     expect(hoisted.instances).toBe(1);
   });
@@ -126,13 +101,10 @@ describe('embedding-host 多 consumer 启停', () => {
 
   it('starter 起不动(依赖未 ready)→ 抛 not-started,并把标记回滚', async () => {
     const host = await loadHost();
-    // 模拟 DbClient 未 ready 的早退分支:starter 被调了但什么都没起
     host.registerEmbeddingHostLazyStart(() => {});
 
     expect(() => host.ensureEmbeddingServiceForPluginVector()).toThrow(/not started/);
     expect(host.isEmbeddingHostStarted()).toBe(false);
-    // 标记的语义是"有一个正在被服务的 consumer",不是"有人试过"。留着它就成了幽灵
-    // consumer:切账号后新账号的 onReady 会把它当成当前有人在用(review 第十二轮)。
     expect(host.isPluginVectorConsumerActive()).toBe(false);
   });
 
@@ -150,15 +122,12 @@ describe('embedding-host 多 consumer 启停', () => {
     const host = await loadHost();
     const chatEnabled = { value: false };
     const starter = bootstrapStarter(host, () => chatEnabled.value);
-    // 旧账号:DbClient 未 ready,插件请求失败
     host.registerEmbeddingHostLazyStart(() => {});
     expect(() => host.ensureEmbeddingServiceForPluginVector()).toThrow(/not started/);
 
-    // 切账号边界:stopEmbeddingHost 此时没有 service,不能因此跳过清标记
     await host.stopEmbeddingHost();
     expect(host.isPluginVectorConsumerActive()).toBe(false);
 
-    // 新账号 onReady:chat 关着,新账号的插件也没请求过 → 一个 Worker 都不该起
     host.registerEmbeddingHostLazyStart(starter);
     starter();
     expect(host.isEmbeddingHostStarted()).toBe(false);
@@ -180,16 +149,13 @@ describe('embedding-host 多 consumer 启停', () => {
     host.ensureEmbeddingServiceForPluginVector();
     expect(host.isEmbeddingHostStarted()).toBe(true);
 
-    // 切账号边界:stopEmbeddingHost + (bootstrap 侧)resetChatEmbedderCache
     await host.stopEmbeddingHost();
     expect(hoisted.stops).toBe(1);
     expect(host.isPluginVectorConsumerActive()).toBe(false);
 
-    // 新账号 onReady:chat 仍关着,且新账号的插件还没请求过 → 不启
     starter();
     expect(host.isEmbeddingHostStarted()).toBe(false);
 
-    // 插件再次请求 → 重新打标 + 重新起(按需的自愈路径)
     host.ensureEmbeddingServiceForPluginVector();
     expect(host.isEmbeddingHostStarted()).toBe(true);
     expect(hoisted.instances).toBe(2);
@@ -199,8 +165,8 @@ describe('embedding-host 多 consumer 启停', () => {
     const host = await loadHost();
     const starter = bootstrapStarter(host, () => true);
     host.registerEmbeddingHostLazyStart(starter);
-    starter(); // chat ON 时启动
-    host.ensureEmbeddingServiceForPluginVector(); // 插件也开始用
+    starter();
+    host.ensureEmbeddingServiceForPluginVector();
 
     const stopped = await host.stopEmbeddingHostIfNoPluginVectorConsumer();
 
@@ -326,15 +292,12 @@ describe('embedding-host 多 consumer 启停', () => {
     const runTick = () => (worker as unknown as { tick(): Promise<void> }).tick();
 
     await runTick();
-    // 确定性失败:整批 terminal 进 'failed',并熔断该 source(后续 tick 的
-    // SQL 过滤不再取它的 job,语义索引失效不再静默空转 708 次)。
     expect(tx).toHaveBeenCalledWith(
       'embedding.recordFailures',
       expect.objectContaining({ terminal: true }),
     );
     expect(host.isEmbeddingSourceSuspended('chat')).toBe(true);
 
-    // 边界:AUTH_FAILED 可因重登恢复,保持既有退避语义、不熔断。
     host.setEmbeddingSourceSuspended('chat', false);
     tx.mockClear();
     embed.mockRejectedValue(new EmbeddingError('unauthorized', 'AUTH_FAILED', 401));
@@ -366,9 +329,6 @@ describe('embedding-host 多 consumer 启停', () => {
     };
     const query = vi.fn().mockResolvedValue([chatJob]);
     const tx = vi.fn(async () => ({ failCount: 1 }));
-    // client 的 mapStatusToCode 把 400/404/422 统一映射 INVALID_MODEL,单条坏
-    // 输入的 400 与"端点不托管该模型"同码。批失败后 worker 用极小探针输入仲裁:
-    // 探针成功 = 模型可用、是输入的问题 → 不熔断,整批走既有 backoff。
     const embed = vi
       .fn()
       .mockRejectedValueOnce(new EmbeddingError('input exceeds max length', 'INVALID_MODEL', 400))
@@ -387,14 +347,13 @@ describe('embedding-host 多 consumer 启停', () => {
     const runTick = () => (worker as unknown as { tick(): Promise<void> }).tick();
 
     await runTick();
-    expect(embed).toHaveBeenCalledTimes(2); // 批 + 探针
+    expect(embed).toHaveBeenCalledTimes(2);
     expect(tx).toHaveBeenCalledWith(
       'embedding.recordFailures',
       expect.objectContaining({ terminal: false }),
     );
     expect(host.isEmbeddingSourceSuspended('chat')).toBe(false);
 
-    // 探针自己撞上别的错误(网络/5xx)→ 证据不足,fail-open 不熔断。
     tx.mockClear();
     embed.mockReset();
     embed
@@ -424,7 +383,7 @@ describe('chat embedding availability wiring', () => {
       'function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {',
     );
     const refreshEnd = makerHostSource.indexOf(
-      '\n}\n\n/**\n * active catalog',
+      '\n}\n\nsetActiveCatalogChangedListener(',
       refreshStart,
     );
     expect(refreshStart).toBeGreaterThanOrEqual(0);

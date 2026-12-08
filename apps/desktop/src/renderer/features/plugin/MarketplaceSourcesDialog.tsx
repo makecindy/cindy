@@ -1,12 +1,5 @@
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * 已添加市场管理对话框：从「添加插件市场」里的入口按钮进入。
- *
- * 承载源列表（市场名 / 来源摘要 / 插件计数 / 上次同步时间）与单个源的
- * 刷新、移除操作。刷新与移除失败时在列表上方内联展示本地化引导 +
- * （git 类错误的）消毒后原始输出。
- */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Folder, RefreshCw, Store, Trash2, X } from 'lucide-react';
@@ -26,7 +19,6 @@ export interface MarketplaceSourcesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sources: MarketSourceSummary[];
-  /** 刷新/移除成功后通知父级重拉源列表与市场快照。 */
   onChanged: () => void;
 }
 
@@ -35,8 +27,6 @@ function sourceSummary(source: MarketSourceSummary['source']): string {
   return source.url.replace(/\.git$/, '').replace(/^https:\/\//, '');
 }
 
-// 只有 git 克隆类错误码的 detail 是消毒后的 stderr 摘录,值得原文展示;
-// 其它错误码的 message 是内部英文文案,展示反而会和本地化引导重复。
 const GIT_DETAIL_CODES = new Set([
   'MARKET_CLONE_AUTH_FAILED',
   'MARKET_CLONE_FAILED',
@@ -57,7 +47,6 @@ export function MarketplaceSourcesDialog({
     key: string;
     detail: string | null;
   } | null>(null);
-  // 刷新成功的发现回执(与错误互斥;新一轮操作前清空)。
   const [refreshedSummary, setRefreshedSummary] = useState<MarketSourceSummary | null>(null);
 
   const toOperationError = (error: unknown) => {
@@ -68,16 +57,11 @@ export function MarketplaceSourcesDialog({
     };
   };
 
-  // 移除确认框由 `pendingRemove` 独立驱动:父对话框被关掉(含切号时父级清空状态并
-  // 关闭)时它不会自动消失,用户随后确认会对**当前账号**执行 removeSource ——
-  // 若新账号恰有同名来源,就会在还显示旧账号来源名的确认框里误删新账号的配置。
-  // 所以父级一关就立刻清空待移除项,并让确认框的打开状态受父级 open 约束。
   useEffect(() => {
     if (open) return;
     setPendingRemove(null);
     setBusySource(null);
     setOperationError(null);
-    // 回执含市场名与计数,与来源列表同作用域:父级一关(含切号)即清空。
     setRefreshedSummary(null);
   }, [open]);
 
@@ -103,7 +87,6 @@ export function MarketplaceSourcesDialog({
     async (source: MarketSourceSummary) => {
       setBusySource(source.name);
       setOperationError(null);
-      // 被移除的可能正是回执指向的来源,残留会指向已不存在的市场。
       setRefreshedSummary(null);
       try {
         await window.electronAPI.pluginMarket.removeSource(source.name);
@@ -282,7 +265,6 @@ export function MarketplaceSourcesDialog({
           </div>
         </Dialog.Content>
       </Dialog.Portal>
-      {/* 父级关闭即视为确认框关闭:切号时父级会先关掉,不能让它独立存活。 */}
       <ConfirmDialog
         open={open && pendingRemove !== null}
         onOpenChange={(nextOpen) => {

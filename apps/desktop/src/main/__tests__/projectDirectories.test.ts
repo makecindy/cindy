@@ -1,6 +1,3 @@
-/** Unit tier. Project settings must survive reload/account switches and apply at the next
- * turn without overwriting legacy task grants. Existing icon tests cover neither scope nor
- * filesystem permissions. Minimal inputs: two directories, a worktree task, then revoke. */
 import { mkdtemp, realpath, mkdir, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -120,7 +117,7 @@ it('applies the owning project to a worktree on each turn and preserves legacy t
     },
   } as unknown as Session;
   await setProjectDirectories(`local:${main}`, [{ path: output, access: 'write' }], () => {});
-  expect(observed.write).toEqual([]); // Saving alone cannot change the running turn.
+  expect(observed.write).toEqual([]);
   await applyProjectDirectoriesForTurn(session);
   expect(observed).toEqual({ read: [reference], write: [output] });
   await setProjectDirectories(`local:${main}`, [{ path: output, access: 'read' }], () => {});
@@ -133,8 +130,6 @@ it('applies the owning project to a worktree on each turn and preserves legacy t
   expect(h.row.extraDirs).toBe(JSON.stringify([reference]));
 });
 
-// #12340, unit: turn preparation must accept saved grants even when this engine
-// cannot apply them. The existing project and SSH cases only use supported engines.
 it.each(['extraDirs', 'writableDirs'] as const)('keeps saved grants and prepares the turn when %s is unsupported', async (axis) => {
   const extraDirs = JSON.stringify([reference, libraryExtraDirSlot(reference)]);
   const writableDirs = JSON.stringify([output]);
@@ -153,7 +148,6 @@ it.each(['extraDirs', 'writableDirs'] as const)('keeps saved grants and prepares
   expect(h.row).toMatchObject({ extraDirs, writableDirs });
 });
 
-// Unit regression for #11511: turn-only tests missed a picker update replacing the live project's roots.
 it('keeps the running project grant when adding or removing a task directory', async () => {
   h.row!.extraDirs = '[]';
   let live: string[] = [];
@@ -204,7 +198,6 @@ it('never promotes a pre-existing read-only task override through project defaul
   } as unknown as Session);
   expect(observed).toEqual([[]]);
 });
-// Unit regression for #11511: disjoint grants do not exercise source retention after tree overlap.
 it.each(['task parent', 'project parent'] as const)('preserves independently granted roots when adding and removing a %s', async (order) => {
   const child = path.join(output, 'shared');
   await mkdir(child, { recursive: true });
@@ -226,13 +219,13 @@ it.each(['task parent', 'project parent'] as const)('preserves independently gra
   const edit = createTaskWritableDirsUpdater(session);
   await edit([]);
   expect(live).toEqual([projectDir]);
-  await edit([taskDir]); // Roll back the same edit.
+  await edit([taskDir]);
   expect(live).toEqual(before);
   const readOnlySibling = path.join(output, 'read-only');
   await mkdir(readOnlySibling, { recursive: true });
   h.row!.extraDirs = JSON.stringify([readOnlySibling]);
   await applyProjectDirectoriesForTurn(session);
-  expect(live).toEqual([child]); // The read-only sibling blocks the parent regardless of who granted it.
+  expect(live).toEqual([child]);
   h.row!.extraDirs = '[]';
   await setProjectDirectories(`local:${main}`, [], () => {});
   await applyProjectDirectoriesForTurn(session);
@@ -259,7 +252,6 @@ it('old hosts remain compatible while malformed directory payloads cannot become
   expect(resolveProjectDirectories(snapshot!, 'local:/bad')).toBeUndefined();
 });
 
-// Unit regression: legacy paths on the controller must not be relabeled as SSH grants.
 it('labels only the saved project subset for the matching SSH host, including revocation', async () => {
   configureProjectDirectoryProbe(async (_host, path) => path);
   h.row = { ...h.row, projectDir: '/srv/project', workingDir: '/srv/project',
@@ -279,8 +271,6 @@ it('labels only the saved project subset for the matching SSH host, including re
   expect(setWritableDirs).toHaveBeenLastCalledWith(expect.any(Array), { hostId: 'ssh-1', directories: [] });
 });
 
-// Unit: select two ordinary fixture directories through an SSH alias. The grant stays on its
-// confirmed target and the turn hook stops before installing a target that now resolves elsewhere.
 it('resolves SSH selections on their host and checks the saved physical path at each turn', async () => {
   const key = 'remote:build:/work/project';
   const targets: Record<string, string> = { '/links/art': '/data/art' };

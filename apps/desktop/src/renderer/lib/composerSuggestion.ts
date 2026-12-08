@@ -4,20 +4,6 @@ import {
   type AtResourceItem,
 } from './atResourceService';
 
-/**
- * Unified composer suggestion layer — the union of the legacy `@` mention
- * panel (resources) and the legacy `+` MorphPopover menu (actions).
- *
- * Following Codex Desktop's pattern, the `+` button synthetically opens the
- * same panel that typing `@` opens; action rows (attach files, new goal,
- * plan mode, collaboration, add reference directory) live in the same list
- * as scanned resources and are filtered by the same query.
- *
- * Pure TS, no React. ChatInput assembles the inputs; AtMentionPanel renders
- * the resulting entry list. Keyboard focus indexes into the returned array,
- * so the assembly order here IS the visual order.
- */
-
 export type ComposerSuggestionActionId =
   | 'retry-plugins'
   | 'attach-files'
@@ -31,19 +17,13 @@ export type ComposerSuggestionActionId =
 
 export interface ComposerSuggestionAction {
   id: ComposerSuggestionActionId;
-  /** Resolved display label (already i18n'd) — also the query match target. */
   label: string;
-  /** Extra text matched by the query besides the label (e.g. English alias). */
   searchText?: string;
-  /** menuitemcheckbox state (plan mode / collaboration). Absent = plain action. */
   checked?: boolean;
   disabled?: boolean;
-  /** Shown as a row tooltip when the action is disabled (e.g. collab policy). */
   disabledReason?: string;
-  /** Opens a next-level page inside the `+` panel instead of finishing there (add directory). */
   opensPanelPage?: boolean;
   run: () => void;
-  /** Async provider suggestions must still own the original query/selection. */
   canRun?: () => boolean;
 }
 
@@ -51,13 +31,11 @@ export type ComposerSuggestionEntry =
   | {
       kind: 'resource';
       item: AtResourceItem;
-      /** Plugin rows without a usable command stay visible but unselectable. */
       disabled?: boolean;
       disabledReason?: string;
     }
   | { kind: 'action'; action: ComposerSuggestionAction };
 
-/** Plugin rows carry entry-level availability on top of the resource item. */
 export interface ComposerPluginSuggestion {
   item: AtResourceItem;
   disabled?: boolean;
@@ -68,11 +46,6 @@ export type ComposerAtActivation =
   | { activation: 'typed'; from: number; query: string }
   | { activation: 'synthetic'; from: number; query: string };
 
-/**
- * Resolve the shared panel activation. A synthetic `+` open is explicit and
- * therefore owns the panel until its anchor becomes invalid, even when text
- * before the caret still happens to match a typed `@` run.
- */
 export function resolveComposerAtActivation({
   typed,
   syntheticAnchor,
@@ -88,11 +61,8 @@ export function resolveComposerAtActivation({
   return typed ? { activation: 'typed', ...typed } : null;
 }
 
-/** Per-section caps on the empty-query view (tabs / agents only — plugins
- *  render in full like the legacy `+` menu did; the panel scrolls). */
 export const EMPTY_QUERY_CONTEXT_SECTION_LIMIT = 3;
 
-/** Leave IME confirmation and editor newlines to the normal keymap before panel navigation. */
 export function resolveComposerSuggestionKey(event: KeyboardEvent): string | null {
   if (event.isComposing || (event.key === 'Enter' && event.shiftKey)) return null;
   return event.key;
@@ -112,10 +82,6 @@ export function isComposerDirectoryAction(id: ComposerSuggestionActionId): boole
   return id === 'add-extra-dir' || id === 'project-settings';
 }
 
-/**
- * Move focus by `delta` (+1 / -1) with wraparound, skipping disabled entries.
- * Returns `current` unchanged when every entry is disabled or the list is empty.
- */
 export function nextEnabledSuggestionIndex(
   entries: readonly ComposerSuggestionEntry[],
   current: number,
@@ -130,7 +96,6 @@ export function nextEnabledSuggestionIndex(
   return current;
 }
 
-/** First enabled index, or 0 when nothing is enabled/present. */
 export function firstEnabledSuggestionIndex(
   entries: readonly ComposerSuggestionEntry[],
 ): number {
@@ -139,8 +104,6 @@ export function firstEnabledSuggestionIndex(
 }
 
 function scoreAction(action: ComposerSuggestionAction, q: string): number {
-  // Reuse the resource scorer verbatim so actions and resources rank in one
-  // comparable pool (label ≙ name, searchText ≙ relPath).
   return scoreAtResourceItem(
     {
       type: 'file',
@@ -154,28 +117,12 @@ function scoreAction(action: ComposerSuggestionAction, q: string): number {
 }
 
 interface BuildComposerSuggestionEntriesInput {
-  /** Trimmed-or-not raw query; empty string = curated sections view. */
   query: string;
-  /** Ordered action list assembled by ChatInput. */
   actions: readonly ComposerSuggestionAction[];
-  /** Scanned mention resources (workspace/context/task/plugin resources). */
   resources: readonly AtResourceItem[];
-  /** Installed plugins incl. unavailable ones (disabled rows, `+`-menu parity). */
   plugins: readonly ComposerPluginSuggestion[];
 }
 
-/**
- * Empty query — curated sections, in visual order:
- *   1. attach-files action
- *   2. remaining non-directory actions (goal / plan mode / collaboration)
- *   3. browser tabs (≤3), agents (≤3)
- *   4. all plugins (unavailable ones disabled)
- *   5. directory actions (add directory, then project settings)
- *
- * Non-empty query — one flat pool ranked by the shared scorer, capped to
- * `AT_MENTION_SEARCH_RESULT_LIMIT`. Disabled plugins are excluded from search
- * results; workspace files/directories are searched directly.
- */
 export function buildComposerSuggestionEntries(
   input: BuildComposerSuggestionEntriesInput,
 ): ComposerSuggestionEntry[] {

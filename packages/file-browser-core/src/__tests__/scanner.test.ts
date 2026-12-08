@@ -44,9 +44,6 @@ async function makeSymlinkFixture(): Promise<
 }
 
 describe('file-browser scanner symlink boundaries', () => {
-  // #10863 exposes directory links in the tree: rename/delete must act on the
-  // selected link, not its target. Existing tests only cover escaping links.
-  // Unit tier, one real junction is the minimal destructive regression input.
   it('renames and deletes a directory link without changing the target directory', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
@@ -66,9 +63,6 @@ describe('file-browser scanner symlink boundaries', () => {
     }
   });
 
-  // #10882 review: existing cases only reject links outside the workdir.
-  // Unit: reading A then retargeting the same logical file to B must never
-  // write an A draft into B, even before any watcher notification arrives.
   it('rejects saving a draft after its directory link changes target', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
@@ -118,7 +112,6 @@ describe('file-browser scanner symlink boundaries', () => {
       const outside = path.join(fixture.root, 'outside.txt');
       const target = path.join(fixture.workdir, 'notes.txt');
       await fsWriteFile(target, 'original', 'utf8');
-      // 旧实现的临时路径固定为 `<target>.xdt-tmp`,预置成逃逸链接即可越界写入。
       await symlink(outside, `${target}.xdt-tmp`, 'file');
 
       await writeFile(fixture.workdir, 'notes.txt', 'edited');
@@ -126,7 +119,6 @@ describe('file-browser scanner symlink boundaries', () => {
       expect(await fsReadFile(outside, 'utf8')).toBe('secret outside workdir');
       expect(await fsReadFile(target, 'utf8')).toBe('edited');
       expect((await lstat(target)).isSymbolicLink()).toBe(false);
-      // 只剩预置的链接,本次写入没有残留自己的临时文件。
       expect((await fsReaddir(fixture.workdir)).filter((name) => name.endsWith('.xdt-tmp')))
         .toEqual(['notes.txt.xdt-tmp']);
     } finally {
@@ -184,22 +176,11 @@ describe('file-browser scanner path boundaries', () => {
   it('rejects absolute paths instead of silently resolving them workdir-relative', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
-      // assertInsideWorkdir's docstring promises a throw on absolute paths. A
-      // leading slash must not be silently stripped and reinterpreted as
-      // `${workdir}/etc/passwd` — that turns a caller bug into a wrong-file read.
       await expect(readFile(root, '/etc/passwd')).rejects.toThrow(/absolute path not allowed/);
       await expect(statEntry(root, '/etc/passwd')).rejects.toThrow(/absolute path not allowed/);
-      // Backslashes are normalized to '/' first, so a Windows-style absolute
-      // path hits the same guard rather than slipping through.
       await expect(statEntry(root, '\\Windows\\system32')).rejects.toThrow(
         /absolute path not allowed/,
       );
-      // Windows drive paths are rejected via a host-independent check
-      // (path.win32.isAbsolute + a drive-letter regex), so they never reach
-      // path.resolve where a Windows host would mis-interpret them. This covers
-      // both drive-*absolute* ('C:\\x' / 'C:/x') and drive-*relative* ('C:foo' /
-      // 'C:') — the latter is Windows drive-relative syntax (resolved against
-      // drive C:'s CWD), not a literal workdir entry, so it must not slip through.
       await expect(statEntry(root, 'C:\\Windows\\system32')).rejects.toThrow(
         /absolute path not allowed/,
       );
@@ -246,8 +227,6 @@ describe('file-browser scanner case-only renames', () => {
       await fsWriteFile(source, 'source', 'utf8');
       await fsWriteFile(destination, 'destination', 'utf8');
       const [sourceStat, destinationStat] = await Promise.all([fsStat(source), fsStat(destination)]);
-      // Case-insensitive hosts cannot hold the two-file fixture. Keep this regression
-      // active on case-sensitive CI hosts instead of turning an overwrite into a pass.
       if (sourceStat.dev === destinationStat.dev && sourceStat.ino === destinationStat.ino) return;
 
       await expect(renameEntry(root, 'Foo.md', 'foo.md')).rejects.toThrow('目标已存在: foo.md');
@@ -290,8 +269,6 @@ describe('readFileChunk', () => {
   it('reassembles a file losslessly across chunk boundaries (binary, no zero-padding)', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
-      // 刻意非整分片大小 + 含 0x00 的伪随机二进制:拼接结果必须逐字节相等,
-      // 锁定"短读补零 / offset 推进过头"这类静默损坏(PR #503 review P1)。
       const size = 3 * 1024 + 137;
       const src = Buffer.alloc(size);
       for (let i = 0; i < size; i++) src[i] = (i * 31 + 7) % 256;
@@ -330,7 +307,6 @@ describe('readFileChunk', () => {
   });
 });
 
-/** 最小合法 PDF:一页、无压缩对象流、整份文件不含 NUL 字节。 */
 const MINIMAL_NUL_FREE_PDF = [
   '%PDF-1.4',
   '1 0 obj',
@@ -437,11 +413,6 @@ describe('readFile binary detection', () => {
 });
 
 describe('file-browser scanner builtin ignore tiers', () => {
-  /**
-   * 回归:用户在文件树里右键新建 `build` 这类目录后看不到它、且刷新无效
-   * (2026-09 用户报告)。根因是 BUILTIN_IGNORE 无差别隐藏构建产物目录。
-   * 现在内置清单分两层,`showIgnoredDirs` 放行可放开的那一层。
-   */
   it('hides a freshly created build/ dir by default, shows it with showIgnoredDirs', async () => {
     const { loadIgnoreMatcher, listDir, __clearCacheForTesting } = await import('../index');
     __clearCacheForTesting();

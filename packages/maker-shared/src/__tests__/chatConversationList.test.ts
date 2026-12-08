@@ -85,9 +85,6 @@ it('isolates accounts, validates write replies and can hide without any room sna
   expect(second.hidden(id)).toBe(false);
 });
 
-// Foreground send preflight (unit): once synced, ensureSynced must not block behind a
-// background forced refresh, while a failed forced refresh must still invalidate synced.
-// Gap: prior tests only called ensureSynced after sync settled, never while force=true was pending.
 it('returns immediately from ensureSynced while a forced refresh is in flight, and invalidates if that refresh fails', async () => {
   const list = createConversationListState();
   const request = vi.fn().mockResolvedValueOnce([]);
@@ -95,12 +92,10 @@ it('returns immediately from ensureSynced while a forced refresh is in flight, a
   let rejectForced!: (error: Error) => void;
   request.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectForced = reject; }));
   const forced = list.sync(request, true);
-  // Must resolve immediately without waiting for the slow forced refresh.
   await list.ensureSynced(request);
   expect(request).toHaveBeenCalledTimes(2);
   rejectForced(new Error('network_stall'));
   await expect(forced).rejects.toThrow('network_stall');
-  // After the forced refresh failed, the next ensureSynced must re-fetch authoritatively.
   request.mockResolvedValueOnce([{ conversationId: id, hidden: true, revision: 3 }]);
   await list.ensureSynced(request);
   expect(request).toHaveBeenCalledTimes(3);

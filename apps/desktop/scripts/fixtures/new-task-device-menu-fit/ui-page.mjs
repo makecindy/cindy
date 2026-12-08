@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 
-// Regression for the new-task page device menu on short windows: the menu only capped
-// its device list, so at Cindy's 600px minimum window height (or a maximized 1080p
-// screen at 150%, ~688px) its lower devices fell outside the window and could not be
-// reached. The layout is the same on every platform.
 const EDGE = 8;
 
 async function assertInside(page, locator, label) {
   const box = await locator.boundingBox();
   assert.ok(box, `${label} must be rendered`);
-  // The Electron engine has no Playwright viewport; read the page's own height.
   const height = await page.evaluate('window.innerHeight');
   assert.ok(box.y >= 0 && box.y + box.height <= height - EDGE + 0.5,
     `${label} must stay inside the window (bottom ${Math.round(box.y + box.height)}px, window ${height}px)`);

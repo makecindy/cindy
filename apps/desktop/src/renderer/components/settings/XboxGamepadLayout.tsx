@@ -28,17 +28,14 @@ export interface XboxGamepadLayoutProps {
     leftStick: string;
     rightStick: string;
   };
-  /** Switch Pro shares the Xbox stick layout; only the printed chrome changes. */
   variant?: 'xbox' | 'nintendo';
 }
 
-/** Colleague Xbox Series art, already cropped to the display board. */
 const VIEWBOX = { x: 0, y: 0, w: 1050, h: 660 };
 
 const PRESS_FILL = 'currentColor';
 const PRESS_OPACITY = 0.2;
 const STICK_TRAVEL = 14;
-/** Cap fill so the moving stick occludes the well and the socket behind it. */
 const CARVE = 'var(--settings-theme-card-bg)';
 
 const FACE_CENTER = {
@@ -185,7 +182,6 @@ export function XboxGamepadLayout({
         )}
         <Press d={Art.PRESS_MENU} on={pressed('menu')} />
 
-        {/* Share is decoration: capsule only, no binding slot. */}
         <path d={Art.SHARE_OUTER} />
         <path d={Art.SHARE_INNER} />
 

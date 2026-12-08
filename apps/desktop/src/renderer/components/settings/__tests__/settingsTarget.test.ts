@@ -1,5 +1,3 @@
-// The IM cards reach settings only through the settings target, so another surface can scope
-// them to a different computer. Opening an external link stays on this computer.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 

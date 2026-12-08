@@ -1,28 +1,3 @@
-/**
- * quotaPoolMath — Unified capacity-weighted quota aggregation & recovery forecast engine.
- *
- * Single source of truth shared across Desktop (Smart Routing, Model Selector, Task Chip,
- * Menubar / Tray) and Mobile (Model Picker, Session Menu, Widgets):
- *   1. Single-account dual-layer model (2026-12-06 owner decision):
- *      - `cycleRemainingPercent`: full-cycle remaining percentage (displayed directly while healthy).
- *      - `usableNowPercent`: equals `cycleRemainingPercent` while any short (5h) window still has
- *        remaining quota (>0%), and drops to `0` only when a paired short window is exhausted (0%)
- *        while cycle quota remains (`lockedByShortPercent = cycleRemaining`).
- *      - `lockedByShortPercent`: `max(0, cycleRemaining - usableNow)` — cycle quota held behind
- *        an exhausted (0%) 5h rate limit that unlocks automatically at the 5h reset.
- *   2. Capacity-weighted pool aggregation (2026-12-05 owner decision 2A):
- *      - Flattens and deduplicates accounts by verified identity (`dedupeKey`) before aggregating.
- *      - Weights each account by its comparable API-equivalent capacity (`fullUsd`, falling back to
- *        cache-weighted effective tokens, same-tier sibling borrowing, family ratio scaling, or
- *        static plan-tier priors via `resolveMemberCapacityWeights`).
- *      - Never mixes PAYG / API-key members into the subscription percentage denominator.
- *   3. Unified recovery forecast (`computeQuotaRecoveryForecast`):
- *      - Clusters upcoming 5h unlocks and 7d/monthly refills within 30 minutes into actionable
- *        recovery waves (`atMs`, `+deltaPercent`, `projectedPercent`, `deltaTokens`).
- *      - Derives human-friendly cadence metrics (5h cadence + staggered multi-account cycle pace).
- *
- * Pure math, zero React/Electron/Node runtime dependencies.
- */
 import { codexScopedQuotaGroupKey, matchCodexBucketEntryForModel, type BucketSnapshotLike } from './codexUsageBuckets.js';
 import {
   effectivePluginWindowMinutes,
@@ -49,22 +24,14 @@ import type { BalanceAccountUsage } from './mixedBalance.js';
 const MINUTE_MS = 60_000;
 const SHORT_WINDOW_MAX_MINUTES = 6 * 60;
 const WEEK_MINUTES = 10_080;
-/** Events within 30 minutes are merged into one user-facing recovery wave. */
 export const QUOTA_RECOVERY_CLUSTER_MS = 30 * MINUTE_MS;
-/** Horizon (5 hours) for surfacing the text "Next recovery" block in cards/settings when a pool is healthy. */
 export const QUOTA_RECOVERY_PREVIEW_WINDOW_MS = 5 * 60 * MINUTE_MS;
-/** Staggered cycle resets more than 6 hours apart count as distinct cadence waves. */
 export const QUOTA_CADENCE_STAGGER_GAP_MS = 6 * 60 * MINUTE_MS;
 
-/** Whether an upcoming reset/recovery timestamp falls within the 5-hour visual preview horizon. */
 export function isImminentRecoveryWindow(atMs: number | null | undefined, nowMs: number): boolean {
   return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > nowMs && atMs - nowMs <= QUOTA_RECOVERY_PREVIEW_WINDOW_MS;
 }
 
-/**
- * A rate-limit window (5h and the like) as opposed to a quota cycle: marked as a session window,
- * or at most six hours long. Every surface uses this one test.
- */
 export function isShortQuotaWindow(window: { kind?: string | null; windowMinutes: number }): boolean {
   return window.kind === 'session' || (window.windowMinutes > 0 && window.windowMinutes <= SHORT_WINDOW_MAX_MINUTES);
 }
@@ -74,31 +41,14 @@ const clampPercent = (value: number): number => Math.max(0, Math.min(100, value)
 const roundPercent = (value: number): number => Math.round(clampPercent(value));
 
 export interface QuotaPoolWindow {
-  /** Remaining percentage (0..100). */
   remainingPercent: number;
-  /** Epoch ms when this window resets, or null if unknown. */
   resetsAtMs: number | null;
-  /** Window duration in minutes (e.g. 300 for 5h, 10080 for 7d). */
   windowMinutes: number;
-  /** Optional window role hint (`session` = 5h, `week` = 7d, `scoped` = model-scoped, `period` = monthly). */
   kind?: 'session' | 'week' | 'scoped' | 'period' | 'custom';
-  /** Optional human/plugin label used to pair short & cycle windows belonging to the same model group. */
   label?: string | null;
-  /** Explicit model-group key; windows in different groups never pair as short/cycle of each other. */
   groupKey?: string | null;
 }
 
-/**
- * The quota group of a window. Windows of one group pair as "5h on top of its cycle"; windows of
- * different groups never do, so `Gemini · 5h` pairs with `Gemini · weekly` and never with
- * `Claude and GPT models · weekly`.
- *
- * The models a window declares decide its group; without them, the group its label names
- * ("Group · period"). A bare label with no models ("rolling", "weekly", "5 小时") belongs to the
- * account-wide group: guessing from a word list turned every unknown or localized period into a
- * group of its own, so its 5h window was read as a standalone cycle instead of the throttle on
- * the account's weekly quota.
- */
 export function quotaWindowGroupKey(window: { label?: string | null; models?: readonly string[] | null }): string {
   if (window.models && window.models.length > 0) return `models:${[...window.models].sort().join('\u0000')}`;
   const label = window.label ?? '';
@@ -140,133 +90,81 @@ export function quotaUsageBucketKey(
   return groups.length > 0 ? JSON.stringify(['plugin', groups.sort()]) : null;
 }
 
-/** One limit of an account as the projection reads it. */
 export interface QuotaLevelWindow {
   remainingPercent: number;
   resetsAtMs: number | null;
-  /** Counts toward the full-cycle level; false for a 5h window sitting on top of a cycle. */
   cycle: boolean;
 }
 
 export interface ExtractedAccountQuotaState {
-  /** Displayed remaining % (0..100): cycle while healthy, 0% when a paired short window is exhausted (<=0%). */
   usableNowPercent: number;
-  /** Full-cycle remaining % (0..100), ignoring temporary 5h exhaustion. */
   cycleRemainingPercent: number;
-  /** Cycle quota % currently locked behind an exhausted 5h window (`cycle - usableNow`). */
   lockedByShortPercent: number;
-  /** Primary cycle window (7d/monthly, or tightest when no long window exists). */
   mainWindow: QuotaPoolWindow | null;
-  /** Short rate-limit window (<=6h), when present alongside a longer cycle window. */
   shortWindow: QuotaPoolWindow | null;
-  /** Every live limit of the account, so a second cycle window keeps capping a projected level. */
   levelWindows: QuotaLevelWindow[];
   canReadCapacityAmounts: boolean;
-  /** Canonical capacity key for a scoped quota group; null for the whole account. */
   quotaGroupKey: string | null;
-  /** Matched primary capacity estimate for this account (and model pool, if applicable). */
   primaryEstimate: SubscriptionCapacityEstimate | null;
-  /** Matched 5h capacity estimate for this account (and model pool, if applicable). */
   shortEstimate: SubscriptionCapacityEstimate | null;
 }
 
 export interface QuotaPoolMemberInput {
   id: string;
-  /** Verified account/workspace identity key for cross-device / cross-route deduplication. */
   dedupeKey?: string | null;
   name: string;
-  /** Normalized provider family (`claude`, `codex`, `plugin:agy`, `grok`, `zhipu`, `kimi`, ...). */
   family?: string | null;
-  /** Plan tier label (`Max 20x`, `Pro`, `Plus`, `Ultra`, ...). */
   plan?: string | null;
-  /** Account usage snapshot (Claude / Codex / Plugin), when available. */
   usage?: BalanceAccountUsage | null;
-  /** Pre-extracted live quota windows (alternative to `usage`, e.g. Menubar or Share windows). */
   windows?: readonly QuotaPoolWindow[] | null;
-  /** Bare remaining percentage fallback when neither `usage` nor `windows` is available. */
   remainingPercent?: number | null;
-  /** Optional reset timestamp (epoch ms) paired with `remainingPercent` fallback. */
   resetsAtMs?: number | null;
-  /** Optional window duration (minutes) paired with `remainingPercent` fallback. */
   windowMinutes?: number | null;
-  /** Local or synced capacity estimates for this account. */
   capacity?: readonly SubscriptionCapacityEstimate[] | null;
-  /**
-   * With `windows`: the quota group whose estimate this member reads. Leave empty for an account
-   * that is one pool (`capacityIsOnePool`), whatever its windows are called. With `usage` it is
-   * worked out from the usage itself.
-   */
   capacityGroupName?: string | null;
-  /** Canonical capacity identity when the caller supplies pre-extracted windows. */
   quotaGroupKey?: string | null;
-  /** Model filter when evaluating a model-scoped route or model row. */
   model?: PluginQuotaModelRef | null;
-  /** Paused or disabled in route -> excluded from pool totals and recovery forecast. */
   off?: boolean;
-  /** Pay-as-you-go / API-key member -> excluded from subscription % denominator. */
   payAsYouGo?: boolean;
-  /** Account has credits or prepaid balance that keeps it running past 0%. */
   hasCreditsBackup?: boolean;
 }
 
 export interface QuotaRecoveryWave {
-  /** Epoch ms when this recovery wave begins. */
   atMs: number;
-  /** `'unlock'` = 5h window unlocking cycle quota; `'refill'` = cycle window refilling; `'mixed'` = both. */
   kind: 'unlock' | 'refill' | 'mixed';
-  /** Percentage points added to pool `usableNowPercent` (rounded integer, >= 1). */
   deltaPercent: number;
-  /** Projected pool `usableNowPercent` immediately after this wave (0..100). */
   projectedPercent: number;
-  /** Calibrated approximate tokens restored in this wave, or null when uncalibrated. */
   deltaTokens: number | null;
-  /** Calibrated approximate USD restored in this wave, or null when uncalibrated. */
   deltaUsd: number | null;
-  /** Number of distinct accounts contributing to this wave. */
   memberCount: number;
-  /** Display names of the accounts recovering in this wave. */
   memberNames: string[];
 }
 
 export interface QuotaRecoveryCadence {
-  /** Short-window refresh interval in minutes (e.g. 300 for 5h), if any member has a short window. */
   shortIntervalMinutes: number | null;
-  /** Calibrated short-window token capacity across members with 5h windows, if known. */
   shortTypicalTokens: number | null;
-  /** Dominant main cycle window length in minutes (e.g. 10080 for 7d). */
   mainWindowMinutes: number | null;
-  /** Distinct staggered reset waves (>6h apart) per main cycle across the pool. */
   staggeredWavesPerCycle: number;
-  /** Average interval (ms) between main-cycle recovery waves (`mainCycleMs / staggeredWavesPerCycle`). */
   averageWaveIntervalMs: number | null;
-  /** Average % of pool capacity restored per staggered cycle wave. */
   typicalWavePercent: number | null;
-  /** Total calibrated tokens per full main cycle across the pool (null unless all members calibrated). */
   cycleTotalTokens: number | null;
-  /** Active measured subscription account count. */
   memberCount: number;
 }
 
 export interface QuotaRecoveryForecast {
-  /** Chronological upcoming recovery waves (clustered within 30 minutes). */
   waves: QuotaRecoveryWave[];
-  /** Earliest meaningful wave (`deltaPercent >= 1`), or null if nothing to recover. */
   nextWave: QuotaRecoveryWave | null;
-  /** Periodic replenishment cadence summary ("每隔多久能恢复多少"). */
   cadence: QuotaRecoveryCadence;
 }
 
 export interface WeightedQuotaMemberResult {
   id: string;
-  /** Deduplication identity key (`accountKey` when verified, else `id`), used to match expiring items cleanly. */
   dedupeKey: string;
   name: string;
   usableNowPercent: number;
   cycleRemainingPercent: number;
   lockedByShortPercent: number;
-  /** Capacity share of this member inside the pool (0..100 integer). */
   sharePercent: number;
-  /** Exact normalized capacity share (0..1). */
   share: number;
   weightSource: CapacityWeightSource;
   fullUsd: number | null;
@@ -275,47 +173,27 @@ export interface WeightedQuotaMemberResult {
   usableTokens: number | null;
   mainWindow: QuotaPoolWindow | null;
   shortWindow: QuotaPoolWindow | null;
-  /** Every live limit of the account; absent on hand-built members, which fall back to main + short. */
   levelWindows?: readonly QuotaLevelWindow[];
 }
 
 export type PoolCalibrationCoverage = 'full' | 'partial' | 'none';
 
 export interface WeightedQuotaPoolResult {
-  /** Primary unified percentage (0..100): capacity-weighted cycle quota while runnable, 0% when all members are 5h-blocked. */
   usableNowPercent: number | null;
-  /** Upper dual-layer percentage (0..100): capacity-weighted full-cycle remaining quota. */
   cycleRemainingPercent: number | null;
-  /** Percentage points currently held behind 5h windows (`cycle - usableNow`). Non-zero only when `shortThrottled` is true. */
   lockedByShortPercent: number;
-  /**
-   * True when every active account in this pool (single- or multi-account) is genuinely blocked
-   * at 0% by an exhausted short (<=6h) window while cycle quota remains (`> 0%`).
-   */
   shortThrottled: boolean;
-  /** True when member weights are non-uniform (calibrated or plan-tier prior). */
   hasWeightedCapacity: boolean;
-  /** How much of the active pool weight is backed by real/sibling calibration. */
   calibrationCoverage: PoolCalibrationCoverage;
-  /** Count of active measured subscription accounts (after deduplication). */
   measuredMemberCount: number;
-  /** Count of calibrated/tier-calibrated active members. */
   calibratedMemberCount: number;
-  /** Total full-cycle USD when `calibrationCoverage === 'full'`, else null. */
   totalFullUsd: number | null;
-  /** Total cycle-remaining USD when `calibrationCoverage === 'full'`, else null. */
   totalRemainingUsd: number | null;
-  /** Total full-cycle tokens when `calibrationCoverage === 'full'`, else null. */
   totalFullTokens: number | null;
-  /** Total cycle-remaining tokens when `calibrationCoverage === 'full'`, else null. */
   totalRemainingTokens: number | null;
-  /** Total immediately-usable tokens when `calibrationCoverage === 'full'`, else null. */
   totalUsableTokens: number | null;
-  /** True if any enabled member is PAYG or backed by credits/prepaid balance. */
   hasBackup: boolean;
-  /** Per-member breakdown with capacity shares. */
   members: WeightedQuotaMemberResult[];
-  /** Unified upcoming recovery waves and periodic cadence. */
   recovery: QuotaRecoveryForecast;
 }
 
@@ -376,7 +254,6 @@ function extractWindowsFromUsage(
     const selected = model
       ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false })
       : { windows: reported, groupName: null };
-    // Read over every live window of the account, as the estimator does, not only the selected ones.
     const accountWindows = reported.filter(isLive);
     const capacityGroups = accountWindows.map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
     const onePool = capacityIsOnePool(capacityGroups);
@@ -401,7 +278,6 @@ function extractWindowsFromUsage(
           windowMinutes: mins,
           kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 && mins <= 8 * 1440 ? 'week' : 'custom',
           label: w.label,
-          // The windows picked for one model all limit that model: one group.
           groupKey: model || accountScopeKnown ? '' : quotaWindowGroupKey(w),
         };
       });
@@ -444,11 +320,6 @@ function extractWindowsFromUsage(
   return { windows: [], pluginGroupName: null, capacityPerGroup: false };
 }
 
-/**
- * The estimates behind one reading. With a group name, that group's own (`pool:<group>`), never
- * another group's; without one, the account's. Callers pass no group name for an account that is
- * one pool (`capacityIsOnePool`).
- */
 function selectAccountCapacityPair(
   estimates: readonly SubscriptionCapacityEstimate[] | null | undefined,
   quotaGroupKey: string | null,
@@ -477,11 +348,6 @@ function selectAccountCapacityPair(
   return { primaryEstimate, shortEstimate };
 }
 
-/**
- * Decomposes one account's live windows into unified dual-layer state:
- * `usableNowPercent` (cycle while healthy, 0% only when a paired short window is exhausted at <=0%)
- * and `cycleRemainingPercent` (long cycle).
- */
 export function extractAccountQuotaState(
   input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
   nowMs: number,
@@ -525,9 +391,6 @@ export function extractAccountQuotaState(
       null,
     );
 
-  // Pair short (<=6h) and long cycle windows strictly within the same quota group so an
-  // unrelated model group's standalone short window (e.g. Claude 60m alongside Gemini weekly)
-  // is treated as its own primary cycle rather than a 5h throttle on the other group.
   const groups = new Map<string, QuotaPoolWindow[]>();
   for (const w of rawWindows) {
     const key = w.groupKey !== undefined && w.groupKey !== null ? w.groupKey : quotaWindowGroupKey(w);
@@ -578,8 +441,6 @@ export function extractAccountQuotaState(
 
   usableNowPercent = Math.min(cycleRemainingPercent, usableNowPercent);
   const lockedByShortPercent = Math.max(0, cycleRemainingPercent - usableNowPercent);
-  // An account estimated per group and read as a whole: the group whose cycle governs the reading,
-  // not whichever group happens to be calibrated first.
   if (capacityPerGroup && !pluginGroupName && mainWindow.label) {
     pluginGroupName = parsePluginQuotaWindowLabel(mainWindow.label).groupName;
   }
@@ -604,7 +465,6 @@ export function extractAccountQuotaState(
   };
 }
 
-/** The part of a member the projection reads. */
 type LevelMember = Pick<
   WeightedQuotaMemberResult,
   'usableNowPercent' | 'cycleRemainingPercent' | 'mainWindow' | 'shortWindow' | 'levelWindows'
@@ -612,16 +472,13 @@ type LevelMember = Pick<
 type ProjectableMember = LevelMember & { share: number };
 
 interface MemberLevel {
-  /** Full-cycle remaining % at that moment. */
   cycle: number;
-  /** Immediately usable % at that moment. */
   usable: number;
 }
 
 const resetsWithin = (window: { resetsAtMs: number | null } | null, nowMs: number, cutoffMs: number): boolean =>
   window !== null && window.resetsAtMs !== null && window.resetsAtMs > nowMs && window.resetsAtMs <= cutoffMs;
 
-/** A member's limits; hand-built members carry only their main and short windows. */
 function levelWindowsOf(member: LevelMember): readonly QuotaLevelWindow[] {
   if (member.levelWindows) return member.levelWindows;
   const windows: QuotaLevelWindow[] = [];
@@ -664,11 +521,6 @@ function quotaLevelAtCutoff(windows: readonly QuotaLevelWindow[], cutoff: number
   return { cycle, usable: shortBlocked ? 0 : cycle };
 }
 
-/**
- * The levels of one account right after `atMs`: every window that resets by then (plus the
- * 30-minute cluster) is full again, and every other window keeps capping at what it has left. So
- * a cycle reset does not clear the 5h window, and a weekly reset does not lift a monthly limit.
- */
 export function quotaLevelAfterResets(
   windows: readonly QuotaLevelWindow[],
   atMs: number,
@@ -685,7 +537,6 @@ function memberLevelAtCutoff(member: LevelMember, cutoff: number, nowMs: number)
   return quotaLevelAtCutoff(windows, cutoff, nowMs);
 }
 
-/** The percentage a pool displays for the given member levels (throttle rule of `computeWeightedQuotaPool`). */
 function poolLevelOf(
   members: readonly ProjectableMember[],
   levels: readonly MemberLevel[],
@@ -711,11 +562,6 @@ function poolLevelOf(
   };
 }
 
-/**
- * The percentage the pool displays right after `atMs`, counted up from `usableNowPercent`. Both
- * ends of the difference use the same display rounding, and a pool whose windows have all reset
- * lands on exactly 100.
- */
 function projectedPercentFromLevels(usableNowPercent: number, base: number, next: number): number {
   if (next >= 100) return 100;
   return clampPercent(usableNowPercent + Math.max(0, next - base));
@@ -733,10 +579,6 @@ function projectedPoolPercent(
   return projectedPercentFromLevels(usableNowPercent, base, next);
 }
 
-/**
- * Computes chronological upcoming recovery waves (30-min clustered) and periodic cadence
- * ("下一阶段会恢复多少、每隔多久能恢复多少") for a weighted pool (or single account).
- */
 export function computeQuotaRecoveryForecast(
   members: readonly {
     id: string;
@@ -757,7 +599,6 @@ export function computeQuotaRecoveryForecast(
   nowMs: number,
   allMembersCalibrated: boolean,
 ): QuotaRecoveryForecast {
-  // Every upcoming reset is a moment the displayed level may change.
   const resets: Array<{ atMs: number; kind: 'unlock' | 'refill'; index: number }> = [];
   members.forEach((member, index) => {
     for (const window of levelWindowsOf(member)) {
@@ -768,7 +609,6 @@ export function computeQuotaRecoveryForecast(
   });
   resets.sort((a, b) => a.atMs - b.atMs);
 
-  // Cluster resets within QUOTA_RECOVERY_CLUSTER_MS (30 min) of the first one.
   const clusters: Array<typeof resets> = [];
   for (const reset of resets) {
     const last = clusters[clusters.length - 1];
@@ -779,10 +619,6 @@ export function computeQuotaRecoveryForecast(
     }
   }
 
-  // A wave is the difference between two projections of the same pool (`projectedPoolPercent`,
-  // which `projectPoolPercentAt` also returns), so the rows, the hatched level drawn next to the
-  // countdown and the final 100% cannot disagree. A 5h unlock therefore only counts where it
-  // changes what the pool displays: not in a multi-account pool that still has a runnable account.
   const displayed = (level: MemberLevel, isThrottled: boolean): number =>
     isThrottled ? level.usable : level.cycle;
   let running = clampPercent(currentUsablePercent);
@@ -855,7 +691,6 @@ export function computeQuotaRecoveryForecast(
     });
   }
 
-  // Cadence summary ("每隔多久能恢复多少").
   const shortMembers = members.filter((m) => m.shortWindow !== null);
   const shortIntervalMinutes =
     shortMembers.length > 0
@@ -871,7 +706,6 @@ export function computeQuotaRecoveryForecast(
   );
   let mainWindowMinutes: number | null = null;
   if (longMembers.length > 0) {
-    // Dominant main cycle length (weighted by capacity share).
     const byMinutes = new Map<number, number>();
     for (const m of longMembers) {
       const mins = m.mainWindow!.windowMinutes;
@@ -882,7 +716,6 @@ export function computeQuotaRecoveryForecast(
     mainWindowMinutes = members[0]!.mainWindow.windowMinutes;
   }
 
-  // Count distinct staggered reset waves (>6h apart) among main-cycle members.
   const mainResetTimes = longMembers
     .map((m) => m.mainWindow?.resetsAtMs)
     .filter((ms): ms is number => typeof ms === 'number' && Number.isFinite(ms) && ms > nowMs)
@@ -927,18 +760,12 @@ export function computeQuotaRecoveryForecast(
   };
 }
 
-/**
- * Evaluates a pool, merged provider (`auto:*`), or custom smart route into one unified,
- * capacity-weighted quota view with dual-layer (usable vs cycle) percentages and recovery forecast.
- */
 export function computeWeightedQuotaPool(
   rawMembers: readonly QuotaPoolMemberInput[],
   nowMs: number,
 ): WeightedQuotaPoolResult {
   const hasBackup = rawMembers.some((m) => !m.off && (m.payAsYouGo || m.hasCreditsBackup));
 
-  // Deduplicate active subscription members by verified dedupeKey (first active occurrence wins,
-  // or prefer the one with richer calibration/windows).
   const deduped: Array<{ input: QuotaPoolMemberInput; state: ExtractedAccountQuotaState }> = [];
   const byDedupeKey = new Map<string, number>();
 
@@ -1058,7 +885,6 @@ export function computeWeightedQuotaPool(
     };
   });
 
-  // Normalize integer sharePercent so multi-member shares sum cleanly to 100%.
   if (memberDetails.length >= 2) {
     const sumShare = memberDetails.reduce((sum, m) => sum + m.sharePercent, 0);
     if (sumShare !== 100) {
@@ -1136,16 +962,6 @@ export function computeWeightedQuotaPool(
   };
 }
 
-/**
- * Projects the pool's displayed usable remaining percentage (0..100) immediately after `atMs`,
- * applying the same capacity shares and multi-account `shortThrottled` rule as `computeWeightedQuotaPool`.
- *
- * Any member window resetting at or before `atMs + QUOTA_RECOVERY_CLUSTER_MS` is full again
- * (`memberLevelAtCutoff`), so a tube or bar paired with countdown `atMs` always shows:
- *   - solid fill = immediately usable right now (`usableNowPercent`)
- *   - upper dashed/hatched recovery layer = projected usable level right after `atMs`
- * and that level equals `projectedPercent` of the recovery wave starting at `atMs`.
- */
 export function projectPoolPercentAt(
   pool: Pick<WeightedQuotaPoolResult, 'usableNowPercent' | 'members'>,
   atMs: number,
@@ -1156,11 +972,6 @@ export function projectPoolPercentAt(
   return Math.max(pool.usableNowPercent, projectedPoolPercent(pool.members, pool.usableNowPercent, atMs, nowMs));
 }
 
-/**
- * Whether a card or settings summary should surface the "Next recovery" block.
- * Shown on demand only — when the pool is 5h-throttled, running low (≤30%), or has a recovery
- * wave arriving within the 5-hour horizon — so healthy pools with distant resets stay uncluttered.
- */
 export function shouldShowRecoveryPreview(
   pool: Pick<WeightedQuotaPoolResult, 'shortThrottled' | 'usableNowPercent' | 'recovery'> | null | undefined,
   nowMs: number,
@@ -1171,13 +982,6 @@ export function shouldShowRecoveryPreview(
   return isImminentRecoveryWindow(pool.recovery.nextWave?.atMs, nowMs);
 }
 
-/**
- * Returns the upper recovery waterline percentage (0..100) for a single member bar or segment.
- * Shown only when the member is truly blocked by a short (5h) window at 0% while cycle quota
- * remains: projects the usable level after all exhausted short windows reset, or falls back to the
- * cycle level when no exhausted short window has a reset time. Healthy members and non-throttled cycle
- * resets return null (no dashed waterline).
- */
 export function memberRecoveryTargetPercent(
   member: LevelMember | null | undefined,
   nowMs: number,
@@ -1196,11 +1000,6 @@ export function memberRecoveryTargetPercent(
   return cycle > current + 1 ? cycle : null;
 }
 
-/**
- * Returns the upper recovery waterline percentage (0..100) for a pool-level bar.
- * Shown only when the pool is truly blocked by short (5h) rate limits (`shortThrottled` at 0%
- * while cycle quota remains), matching Mac Menubar `TubeView` and `projectPoolPercentAt`.
- */
 export function poolRecoveryTargetPercent(
   pool: Pick<WeightedQuotaPoolResult, 'usableNowPercent' | 'cycleRemainingPercent' | 'shortThrottled' | 'members' | 'recovery'> | null | undefined,
   nowMs: number,
@@ -1220,26 +1019,12 @@ export function poolRecoveryTargetPercent(
 }
 
 export interface PoolExpiringSummary {
-  /** Total expiring quota as a % of full pool capacity (`Σ share_i * remaining_i`), 0..100. */
   poolPercent: number;
-  /** Calibrated approximate tokens about to expire unused across expiring items, or null if incomplete. */
   tokens: number | null;
-  /** Distinct expiring item count. */
   count: number;
-  /** Per-item contribution to pool total (`item.key` -> rounded % of full pool). */
   itemPoolPercent: ReadonlyMap<string, number>;
 }
 
-/**
- * Converts per-account expiring-unused quotas into the unified full-pool percentage scale
- * (`Σ share_i * remaining_i`, matching `usableNowPercent` and recovery `deltaPercent`).
- *
- * When a `WeightedQuotaPoolResult` is provided, each expiring account is weighted by its
- * real capacity share so a tiny Pro account expiring at 80% reads as e.g. 4% of the pool
- * rather than overshadowing a Max 20x account expiring at 50% (48% of the pool), and multiple
- * expiring accounts add up instead of averaging flat. Falls back to unweighted average only
- * when no pool breakdown is available.
- */
 export function summarizePoolExpiring(
   items: readonly { key: string; poolKey?: string; name?: string; remaining: number }[],
   pool?: WeightedQuotaPoolResult | null,

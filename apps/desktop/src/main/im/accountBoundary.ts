@@ -1,8 +1,3 @@
-/**
- * Synchronous ingress gate for the current authenticated account boundary.
- * Transport shutdown may await network I/O, but no newly delivered event may
- * enter account-scoped orchestration after logout has started.
- */
 export type ImAccountGeneration = number;
 
 let active = true;
@@ -11,7 +6,6 @@ const inFlightByGeneration = new Map<ImAccountGeneration, Set<Promise<unknown>>>
 
 const ACCOUNT_SCOPE_CLOSED_CODE = 'IM_ACCOUNT_SCOPE_CLOSED';
 
-/** Error used to silently discard work invalidated by logout/account replacement. */
 export class ImAccountScopeClosedError extends Error {
   readonly code = ACCOUNT_SCOPE_CLOSED_CODE;
 
@@ -33,17 +27,14 @@ export function deactivateImAccountBoundary(): void {
   generation += 1;
 }
 
-/** Capture the active account generation at synchronous event ingress. */
 export function captureImAccountGeneration(): ImAccountGeneration | null {
   return active ? generation : null;
 }
 
-/** Reject queued work captured by a logged-out or replaced account. */
 export function isImAccountGenerationCurrent(token: ImAccountGeneration): boolean {
   return active && token === generation;
 }
 
-/** Keep a complete async handler attached to the account generation that admitted it. */
 export function runInImAccountGeneration<T>(
   token: ImAccountGeneration,
   operation: () => Promise<T>,
@@ -63,7 +54,6 @@ export function runInImAccountGeneration<T>(
   return tracked;
 }
 
-/** Wait until every handler admitted by this account has crossed its final async boundary. */
 export async function waitForImAccountGenerationIdle(token: ImAccountGeneration): Promise<void> {
   while (true) {
     const inFlight = inFlightByGeneration.get(token);
@@ -72,7 +62,6 @@ export async function waitForImAccountGenerationIdle(token: ImAccountGeneration)
   }
 }
 
-/** Identify the expected rejection used when queued work loses its account generation. */
 export function isImAccountScopeClosedError(error: unknown): boolean {
   return (
     error instanceof ImAccountScopeClosedError ||

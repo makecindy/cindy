@@ -32,15 +32,11 @@ const bridge = vi.hoisted(() => ({
   width: 390,
   height: 844,
   mode: "light" as "light" | "dark",
-  /** `scrollTo` calls on a ScrollView, by its testID. */
   scrolledTo: [] as Array<[string | undefined, unknown]>,
-  /** How many times a ScrollView with that testID was mounted (a new one starts at its top). */
   scrollMounts: new Map<string, number>(),
 }));
 vi.mock("@/hooks/useReduceMotion", () => ({ useReduceMotionEnabled: () => false }));
-// Metro resolves the iOS market rows inside the iOS directory; vitest needs the platform file named.
 vi.mock("@/plugins/PluginMarketRows", () => import("@/plugins/PluginMarketRows.ios"));
-// The record panel only calls this on "Read again" (not pressed here); the real module needs the device link.
 vi.mock("@/plugins/usePluginManagement", () => ({ retryPluginCheckReadback: () => {} }));
 vi.mock("@/session/useMobileKeyboardState", () => ({ useMobileKeyboardState: () => ({ visible: bridge.keyboardVisible }) }));
 vi.mock("@expo/ui/swift-ui", async () => {
@@ -86,7 +82,6 @@ vi.mock("@expo/ui/swift-ui", async () => {
       bridge.props.set("host", p);
       return createElement("main", null, p.children);
     },
-    // A view with a slot laid over it: both rendered in place (the slot after the base).
     Overlay: Object.assign((p: any) => {
       if (p.testID) bridge.props.set(p.testID, p);
       return React.createElement("div", { "data-native": "Overlay" }, p.children);
@@ -138,7 +133,6 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
     rectangle: () => "rectangle",
     roundedRectangle: (p: any) => p,
   },
-  // Scroll geometry observer: kept so a test can report geometry.
   useScrollGeometryChange: (callback: any) => ({ scrollGeometry: callback }),
   ...Object.fromEntries(
     [
@@ -205,7 +199,6 @@ vi.mock("react-native", () => ({
   },
   Text: (p: any) => p.children,
   TextInput: () => null,
-  // React 19 passes `ref` as a prop: the list's scrollTo calls are recorded.
   ScrollView: (p: any) => {
     useImperativeHandle(p.ref, () => ({ scrollTo: (to: unknown) => { bridge.scrolledTo.push([p.testID, to]); } }));
     useEffect(() => { if (p.testID) bridge.scrollMounts.set(p.testID, (bridge.scrollMounts.get(p.testID) ?? 0) + 1); }, []);
@@ -317,8 +310,6 @@ vi.mock("@/auth/authOwnerGeneration", () => ({
 vi.mock('@/device-link/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], ready: true }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: vi.fn() }) }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => bridge.maker }));
-// This native-view fixture has no directory transport or Expo runtime. Remote directory
-// behavior is covered by remoteAgentCatalogsProviderShare and pluginModelPickerDraft.
 vi.mock('@/session/useRemoteAgentCatalogs', () => ({ useRemoteAgentCatalogs: () => [] }));
 vi.mock('@/session/ModelPickerSheet', () => ({ ModelPickerSheet: (props: unknown) => {
   bridge.props.set('plugin-model-picker', props);
@@ -358,33 +349,15 @@ function mount(component: any, props: any) {
       act(() => root.render(createElement(component, props))),
   };
 }
-/**
- * Reports one layout for every measured view of the consent sheet on screen, as a device does once it drew it (both
- * sheets): the identity block, the list's visible and content heights as given, every other measured view `other` high.
- */
-/** The layout key a sheet's measured views carry (`consentLayoutKey`) for this consent at the mocked window and text size. */
 const layoutKeyOf = (requestId: string) => `${requestId}|${bridge.width}x${bridge.height}@${bridge.fontScale}`;
-/**
- * Whether the consent sheet's Allow can be pressed now (maintainer reviews 06:44, 08:37: Allow is its own control on both
- * sheets, drawn and unavailable until this consent is reviewed).
- */
 function allowAvailable(): boolean {
   const allow = bridge.props.get("plugins.management.allow");
   if (!allow) return false;
   return !(allow.disabled ?? allow.modifiers?.find((m: any) => m && "disabled" in m)?.disabled);
 }
-/** iOS: press "Review source and permissions" (the reviewed list then shows the source and summary first). */
 function reviewIOS() {
   act(() => bridge.props.get("plugins.management.review").onPress());
 }
-/**
- * `content: 0` leaves the list's content height unreported (on iOS that is the list's scroll geometry, its visible height
- * included). iOS: `visible` and `content` are the native list's scroll geometry, frames are global (the list at
- * `listTop`, 100 by default; its content root at `contentTop`); `innerContent` is the content root's own height. On iOS
- * these readings only lay the sheet out: none of them lets Allow answer (maintainer review 19:34), which the iOS cases
- * below check by reporting them in the orders a device can.
- */
-/** Every view identity (`id` modifier) on the iOS sheet now: the list's, and those in its content and footer. */
 function sheetViewIds(): Set<string> {
   const sheet = bridge.props.get("plugins.managementConfirmation");
   const ids = new Set<string>();
@@ -400,10 +373,6 @@ function sheetViewIds(): Set<string> {
   walk(sheet.footer);
   return ids;
 }
-/**
- * `renewedSince` (iOS): as on a device after a layout change, only views with a new identity (an `id` not in that set),
- * or inside one, report again; a view that kept its identity and its size reports nothing.
- */
 function layOutSheet(heights: { identity: number; visible: number; content: number; other?: number; listTop?: number; contentTop?: number;
   innerContent?: number }, renewedSince?: Set<string>) {
   const sheet = bridge.props.get("plugins.managementConfirmation");
@@ -430,7 +399,6 @@ function layOutSheet(heights: { identity: number; visible: number; content: numb
     walk(p.children, false, renewed);
   };
   if (sheet.nativeContentModifiers) {
-    // iOS: the list's own frame, its content root, then the footer.
     const listRenewed = renews(sheet.nativeContentModifiers);
     for (const modifier of listRenewed ? sheet.nativeContentModifiers : []) {
       if (modifier?.onGeometryChange) calls.push(() => modifier.onGeometryChange({ x: 0, y: listTop, width: 390, height: heights.visible }));
@@ -442,9 +410,6 @@ function layOutSheet(heights: { identity: number; visible: number; content: numb
   } else walk(sheet.children);
   for (const call of calls) act(call);
 }
-// New plugin picker wrapper: native sheets call onClose after a successful onSelect.
-// Minimal input is one model click; the observable result must be one complete route,
-// never a second cancellation. Existing native view tests do not cover this round trip. Tier: unit.
 it('returns the complete Host model choice once when the native sheet closes after selecting', async () => {
   const onAnswer = vi.fn(async () => ({ handled: true, accepted: true }));
   mount(PluginModelPicker, { deviceId: 'execution-computer', onAnswer,
@@ -509,7 +474,6 @@ function marketModel(patch: Record<string, unknown> = {}) {
     detail: null, openDetail: vi.fn(), closeDetail: vi.fn(), retryDetail: vi.fn(), confirmation: null, ...patch,
   };
 }
-// Market segment (2026-11-25): native segmented Picker and SwiftUI market rows inside the same List.
 it("switches to the native market segment and routes row taps to detail, install and progress", () => {
   const item = { pluginId: "market/demo", ghostId: "demo", name: "Market Demo", description: "From the market",
     publisherKind: "official", scope: "public", sourceType: "server", installState: "not-installed", icon: null };
@@ -529,12 +493,9 @@ it("switches to the native market segment and routes row taps to detail, install
   bridge.props.clear();
   rerender({ ...p, segment: "market", market: { ...market, rowState: () => ({ kind: "waiting" }) } });
   expect(bridge.props.has("plugins.market.install.market/demo")).toBe(false);
-  // The status is written under the name (as on Android); the spinner keeps the spoken label.
   expect(container.querySelector('[data-testid="plugins.market.row.market/demo"]')?.textContent).toContain("plugins.market.waiting");
   expect(bridge.props.get("plugins.market.progress.market/demo").modifiers).toContainEqual({ accessibilityLabel: "plugins.market.waiting" });
 });
-// iOS re-check (accessibility-large): the waiting row's trailing status squeezed a long name and the "Official"
-// label wrapped onto two lines. At large sizes the status moves under the name and the label never wraps.
 it("keeps market row names readable at accessibility sizes while waiting", () => {
   bridge.fontScale = 2;
   const item = { pluginId: "market/demo", ghostId: "demo", name: "Market Demo With A Long Name", description: "From the market",
@@ -549,9 +510,6 @@ it("keeps market row names readable at accessibility sizes while waiting", () =>
   expect(badge.modifiers).toContainEqual({ lineLimit: 1 });
   expect(badge.modifiers).toContainEqual({ fixedSize: { horizontal: true, vertical: false } });
 });
-// Android re-check of d81200da: in German the "Benutzerdefiniert" label and the Install button left the name about
-// 64 dp ("Demo / Long …"). On iOS a label that would take more than 40% of the measured text column goes under the
-// name; a short label stays beside it. Minimal failing input: a 200 pt column and a 100 pt label. Tier: unit.
 it("moves a long source label under the market row name on iOS", () => {
   const item = { pluginId: "custom:Team/demo", ghostId: "demo", name: "Demo Long Repository Tools", description: "From a market",
     publisherKind: null, scope: "public", sourceType: "git-market", sourceMarketName: "Team", installState: "not-installed", icon: null };
@@ -868,7 +826,6 @@ it("keeps the avatar's measured native root when its remote image arrives", () =
   rerender({ ...p, row: { ...row, item: { ...row.item, display: {
     ...row.item.display, avatar: { value: "data:image/png;base64,aGVsbG8=" },
   } } }, settingsContent: createElement("div", null, "Loaded original settings") });
-  // RNHostView's native size observer stays attached to its first UIView.
   expect(measuredRoot()).toBe(originalRoot);
   rerender(p);
   expect(measuredRoot()).toBe(originalRoot);
@@ -1190,7 +1147,6 @@ it("expands full Host information on demand and resets when switching plugins", 
   expect(fact("location").textContent).not.toContain(fullPath);
 });
 
-// 用户要求提示按阻断范围并存；生产原生详情入口验证，避免离线缓存被描述为当前配置事实。
 it.each(["offline", "loadFailed", "loading"] as const)("does not show stale setup or runtime facts while %s", (status) => {
   const p = {
     row, enabled: true, online: status !== "offline", busy: false, settingsOpen: false,
@@ -1231,9 +1187,7 @@ it("shows full consent facts in a separate sheet and rejects stale owner or requ
   const props = { state, controller, active: true, deviceName: "Mac" };
   const { container, rerender } = mount(PluginManagementConfirmation, props);
   expect(bridge.props.get("plugins.managementConfirmation").visible).toBe(true);
-  // The custom market name is interpolated into the source line (pluginManagement.test.ts checks the text).
   for (const fact of ["Plugin · v2", "plugin-id", "plugins.notice.consentSource.customMarket", "Full local access risk", "Removed host access", "plugins.management.permissions.nodeRuntimeDetail", "plugins.management.oauthChanged"]) expect(container.textContent).toContain(fact);
-  // Reviewed first (maintainer review 19:34), so only the inactive guard can stop the press below.
   reviewIOS();
   const allow = bridge.props.get("plugins.management.allow").onPress;
   act(() => allow());
@@ -1326,7 +1280,6 @@ it.each(["light", "dark"] as const)("pairs confirmation Allow background and cus
     requestId: "request", origin: "local-file", initiator: "user", facts: { kind: "install", ghostId: "qa", name: "QA", version: "1", permissions: [] },
   } } } as any;
   mount(PluginManagementConfirmation, { state, controller: { getState: () => state, answer: vi.fn() } as any, active: true, deviceName: "QA Mac" });
-  // The main button: on iOS "Review source and permissions" first (maintainer review 19:34), then Allow, in the same style.
   const allow = bridge.props.get("plugins.management.review");
   expect(allow.modifiers).toContainEqual({ tint: palettes[mode].cta });
   expect(allow.modifiers).toContainEqual({ foregroundStyle: palettes[mode].ctaText });
@@ -1358,9 +1311,6 @@ it("keeps settings load failure compact with its semantic icon and standard relo
 });
 
 
-// Dispatcher P-2 (iOS sixth reshoot): at AX5 the notice's "View" sat off screen or under the detail's task buttons, so the
-// operation list could not be opened. A notice with `onPress` is one native button: a tap anywhere opens it, and its
-// action shows as a label inside (no button within a button). Without it the notice is unchanged. Tier: unit/jsdom.
 it("makes the whole notice one button when it opens something, with its action as a label inside", () => {
   const onPress = vi.fn();
   const { container } = mount(PluginNativeNotice, { testID: "holder", title: "Another operation is under way", onPress,
@@ -1373,11 +1323,6 @@ it("makes the whole notice one button when it opens something, with its action a
   expect(onPress).toHaveBeenCalledOnce();
 });
 
-// Dispatcher U-1 (iOS eighth reshoot): at AX5 a tap at the left of the directory's notice row, under its icon, did
-// nothing; the text and the right side opened the list. A plain SwiftUI button hit-tests only what it draws, and the
-// compact notice draws no background. Its label now takes taps over its whole frame (padding included): the content
-// shape comes after its padding and frame. Failed on c6efda5691 (no content shape). The tap itself is verified on a
-// device. Tier: unit/jsdom.
 it.each([true, false])("a notice that opens something takes taps over its whole row (compact: %s)", (compact) => {
   mount(PluginNativeNotice, { testID: "holder", title: "Another operation is under way", compact, onPress: vi.fn(),
     actions: [{ label: "View", testID: "holder.view", onPress: vi.fn() }] });
@@ -1426,8 +1371,6 @@ it.each([PluginDetailView, AndroidDetailView])("limits permission summaries to f
   expect(card().textContent).not.toContain("Full permission title 5");
 });
 
-// The normal phone detail must expose recovery independently of its mutation gate
-// on both native renderers; controller identity/replay behavior is covered by pluginsScreen.
 it.each([PluginDetailView, AndroidDetailView])("keeps unknown-result recovery reachable while detail mutations are blocked (%#)", (DetailView) => {
   const onPress = vi.fn();
   const managementNotice = { title: "Result unconfirmed", actions: [{ label: "Check result", testID: "check-result", disabled: false, onPress }] };
@@ -1448,13 +1391,6 @@ it.each([PluginDetailView, AndroidDetailView])("keeps unknown-result recovery re
   expect(container.textContent).not.toContain("Result unconfirmed");
 });
 
-/* 测试价值（PR 评审：高风险权限在点「允许」前可见，2026-11-25）
- * - 生产入口与可观察结果：两端真实确认面板组件；观察固定段是否在滚动内容之外、紧挨按钮。
- * - 依据：维护者要求高风险权限在确认前可见；iOS 半高面板与 Android 矮屏都只保证按钮区可见。
- * - 缺口：此前 Node 权限说明只在可滚动的权限列表里。
- * - 最小失败输入：新装含 node:execute；对照组不含。tier: unit。
- */
-// PR #12684 maintainer review: before allowing, a custom-market install names the target computer and the repository.
 it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementConfirmation]] as const)(
   "%s shows the repository right after the computer line", (_platform, Sheet) => {
     const state = { outcome: "confirmation", online: true, busy: false, receipt: { consent: {
@@ -1463,7 +1399,6 @@ it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementCon
       facts: { kind: "install", ghostId: "runner", name: "Runner", version: "1", permissions: [] } } } } as any;
     const { container } = mount(Sheet, { state, controller: { getState: () => state, answer: vi.fn() } as any, active: true, deviceName: "Mac" });
     const text = container.textContent!;
-    // Order (PR #12684 layout review): computer, marketplace, repository, then the explanations and the identifier.
     const device = text.indexOf("plugins.market.installTo"), origin = text.indexOf("plugins.notice.consentSource.customMarket");
     const repository = text.indexOf("plugins.notice.consentSource.repository");
     expect(device).toBeGreaterThanOrEqual(0);
@@ -1473,18 +1408,10 @@ it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementCon
     expect(repository).toBeLessThan(text.indexOf("runner"));
   });
 
-/**
- * PR #12684 maintainer decision (older Host without repository identity), proposal pending confirmation:
- * - 依据：新装只能看到市场名时，手机无法说明允许的是哪个仓库；升级是已装插件，保留可允许并给出核实路径。
- * - 缺口：此前缺少 originSource 时确认面板照常可点「允许」，且不说明来源无法核实。
- * - 最小失败输入：custom-market 新装无 originSource；对照组为升级、带 originSource 的新装。tier: unit。
- */
 describe("older Host without a repository identity", () => {
   const sheetProps = (consent: Record<string, unknown>, facts: Record<string, unknown>) => {
     const state = { outcome: "confirmation", online: true, busy: false, receipt: { consent: {
       requestId: "request", origin: "custom-market", originLabel: "Acme", initiator: "user", ...consent, facts } } } as any;
-    // The sheet asks the controller whether this consent can be allowed (pluginConsentAllowance, dispatcher O-4); this
-    // stand-in decides it from `state.expectedConsent` the same way the controller does.
     const consentAllowance = () => pluginConsentAllowance(state.expectedConsent ?? null, declaredPluginConsent(state.receipt.consent, "host"));
     return { state, controller: { getState: () => state, answer: vi.fn(), consentAllowance } as any, active: true, deviceName: "Mac" };
   };
@@ -1501,7 +1428,6 @@ describe("older Host without a repository identity", () => {
       const { container } = mount(Sheet, p);
       expect(container.textContent).toContain("plugins.notice.consentSource.repositoryMissingInstall");
       expect(disabled("plugins.management.allow")).toBe(true);
-      // Rejecting stays possible, so the waiting install can be closed from the phone.
       expect(disabled("plugins.management.reject")).toBe(false);
     });
   it("iOS: a consent that turns reject-only after it was reviewed never answers Allow (a press before the native disabled state)", () => {
@@ -1513,7 +1439,6 @@ describe("older Host without a repository identity", () => {
     const { rerender } = mount(PluginManagementConfirmation, p);
     reviewIOS();
     expect(allowAvailable(), "reviewed: Allow is offered").toBe(true);
-    // The same consent can no longer be allowed here (another source than the one chosen).
     p.state.expectedConsent = { ...expected, source: { kind: "local", sourceId: "SourceB_0123456789abcd" } };
     rerender({ ...p });
     act(() => bridge.props.get("plugins.management.allow").onPress());
@@ -1521,14 +1446,11 @@ describe("older Host without a repository identity", () => {
     act(() => bridge.props.get("plugins.management.reject").onPress());
     expect(p.controller.answer).toHaveBeenCalledWith(false);
   });
-  // Maintainer review 11:45: while an answer to this consent is in flight or written (answerHeld), neither button can be
-  // tapped, so one consent request never gets two answers; both come back once it is known the answer was not written.
   it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementConfirmation]] as const)(
     "%s keeps both answers unavailable while an answer to this consent is held", (_platform, Sheet) => {
       const p = sheetProps({ origin: "market" }, installFacts);
       p.state.answerHeld = "request";
       mount(Sheet, p);
-      // The main button: "Review source and permissions" first on both (maintainer reviews 19:34, 08:37).
       const main = "plugins.management.review";
       expect(disabled(main)).toBe(true);
       expect(disabled("plugins.management.reject")).toBe(true);
@@ -1537,8 +1459,6 @@ describe("older Host without a repository identity", () => {
       expect(disabled(main)).toBe(false);
       expect(disabled("plugins.management.reject")).toBe(false);
     });
-  // Maintainer review 05:55 #3 (contract #12731): an update from a custom market without a source is not allowed
-  // here either; Reject stays available and the line says how to continue on the computer.
   it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementConfirmation]] as const)(
     "%s keeps only Reject for an update without a source too", (_platform, Sheet) => {
       const { container } = mount(Sheet, sheetProps({}, updateFacts));
@@ -1546,19 +1466,16 @@ describe("older Host without a repository identity", () => {
       expect(disabled("plugins.management.allow")).toBe(true);
       expect(disabled("plugins.management.reject")).toBe(false);
     });
-  // Contract V2.4b: the update comes from another source than the installed version; said without scrolling.
   it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementConfirmation]] as const)(
     "%s says when an update comes from another source than the installed version", (_platform, Sheet) => {
       const { container } = mount(Sheet, sheetProps({ originSource: { kind: "local", sourceId: "SourceA_0123456789abcd" },
         originSourceChanged: true }, updateFacts));
       const text = container.textContent!;
-      // A local folder shows no repository, so the sentence does not ask to trust one (#12731 e2fbe72a).
       const line = text.indexOf("plugins.notice.consentSource.sourceChangedIsolated");
       expect(line).toBeGreaterThan(text.indexOf("plugins.notice.consentSource.localFolder"));
       expect(line).toBeLessThan(text.indexOf("plugins.management.versionChange"));
       expect(text).not.toContain("plugins.notice.consentSource.originSourceChanged");
     });
-  // Maintainer review 05:55 #2: the consent names another source than the one chosen on the phone.
   it.each([["iOS", PluginManagementConfirmation], ["Android", AndroidManagementConfirmation]] as const)(
     "%s keeps only Reject when the consent names another source than the one chosen", (_platform, Sheet) => {
       const chosen = { kind: "local" as const, sourceId: "SourceA_0123456789abcd" };
@@ -1584,7 +1501,6 @@ describe("older Host without a repository identity", () => {
     const { container } = mount(PluginDirectoryView, { ...directory(), market, segment: "market" });
     expect(disabled("plugins.market.install.custom:Acme/runner")).toBe(true);
     expect(container.textContent).toContain("plugins.market.sourceUnverifiedShort");
-    // Dispatcher P-4: the note takes every line it needs (German needs four at 1.3× beside Install on a small phone).
     const line = bridge.props.get("plugins.market.line.custom:Acme/runner");
     expect(line.modifiers.some((modifier: any) => modifier && "lineLimit" in modifier)).toBe(false);
     expect(line.modifiers).toContainEqual({ fixedSize: { horizontal: false, vertical: true } });
@@ -1600,18 +1516,11 @@ describe("older Host without a repository identity", () => {
       const market = marketModel({ rowState: () => ({ kind: "sourceUnverified" }) });
       const { container } = mount(Detail, { market, detail: { item: legacyItem, target: row.host, loading: false, failed: false } });
       expect(disabled("plugins.market.detailInstall")).toBe(true);
-      // The full note (not the short row text); this test's Android Text stand-in keeps no testID.
       expect(container.textContent).toMatch(/plugins\.market\.sourceUnverified(?!Short)/);
-      // Android layout re-check: "After you tap Install…" does not apply while Install is unavailable.
       expect(container.textContent).not.toContain("plugins.market.securityBody");
     });
 });
 
-// Dispatcher S-1 / T (seventh reshoots): after a failed market detail read, Retry recovered on iOS but not, as captured,
-// on Android (the capture script had tapped the banner's text, which also contains "Retry"; Android eighth reshoot).
-// Both views' own Retry control reads the detail again (the same market.retryDetail; the page test covers what the read
-// then shows), and it is unavailable only while that computer is offline. Existing behaviour on 5983ba71dd for both
-// platforms. Tier: unit/jsdom.
 it.each([["iOS", MarketDetailView], ["Android", AndroidMarketDetailView]] as const)(
   "%s market detail's own Retry reads the failed detail again", (_platform, Detail) => {
     const item = { pluginId: "market/demo", ghostId: "demo", name: "Market Demo", description: "From the market",
@@ -1620,7 +1529,6 @@ it.each([["iOS", MarketDetailView], ["Android", AndroidMarketDetailView]] as con
     const failed = { item, target: row.host, loading: false, failed: true };
     const { rerender } = mount(Detail, { market, detail: failed });
     const retry = () => bridge.props.get("plugins.market.detailRetry");
-    // Android: the Pressable's `disabled`; iOS: the SwiftUI button's `disabled` modifier.
     const unavailable = () => !!retry().disabled || (retry().modifiers ?? []).some((m: any) => m?.disabled === true);
     expect(unavailable()).toBe(false);
     act(() => retry().onPress());
@@ -1629,9 +1537,6 @@ it.each([["iOS", MarketDetailView], ["Android", AndroidMarketDetailView]] as con
     expect(unavailable()).toBe(true);
   });
 
-// Dispatcher P-4 (iOS sixth reshoot): the market detail's source label beside the name showed "Tea…" and, at AX5, one
-// letter per line. It never truncates or wraps; once it would take more than 40% of the title column it goes under the
-// name, as in the market rows. Minimal failing input: a 120 pt label in a 200 pt column. Tier: unit/jsdom.
 it("puts the iOS market detail's source label under the name when it would squeeze it, never cut", () => {
   const market = marketModel({ rowState: () => ({ kind: "idle" }) });
   const item = { ...marketModel().items[0], pluginId: "org:Team/sheets", name: "Demo Team Sheets", scope: "organization" };
@@ -1663,34 +1568,28 @@ describe("pinned high-risk permission", () => {
   const methods = Array.from({ length: 16 }, (_, index) => `call_${index}`);
   const manyBindings = installOf([...Array.from({ length: 4 }, (_, index) => ({ key: `node:secret:t${index}:worker.cjs:all`, kind: "node",
     labelKey: "nodeSecret", labelArgs: { name: `Token ${index}` }, detailKey: "nodeSecretDetail", detail: methods.join("\n") })), node]);
-  // [case, facts, short summary lines expected in the pinned area, full texts expected only in the scrolled list]
   const cases = [
     ["a first install with Node", installOf([notify, node]), ["plugins.management.permissions.nodeRuntime"],
       ["plugins.management.permissions.nodeRuntimeDetail"]],
     ["an update that only adds a credential binding", secretOnlyUpdate, ["plugins.management.permissions.nodeSecretOne"],
       ["plugins.management.permissions.nodeSecretDetail", "upload_with_token"]],
-    // Maintainer review 04:09: a long, multi-line package-declared name stays out of the two-line summary.
     ["an update that adds one binding with a long multi-line name",
       { ...secretOnlyUpdate, added: [{ ...secret, labelArgs: { name: "Production deployment token\nfor the shared release pipeline\n(rotated weekly)" } }] },
-      // (This stand-in translator drops arguments; the name itself is checked in pluginManagement.test.ts.)
       ["plugins.management.permissions.nodeSecretOne"], ["plugins.management.permissions.nodeSecretDetail", "upload_with_token"]],
     ["a first install without Node but with Agent high-risk items", installOf([errand, background, notify]),
       ["plugins.management.permissions.agentErrand", "plugins.management.permissions.agentBackground"],
       ["plugins.management.permissions.agentErrandDetail", "plugins.management.permissions.agentBackgroundDetail"]],
     ["four credential bindings with sixteen methods each", manyBindings,
       ["plugins.management.permissions.nodeSecretCount", "plugins.management.permissions.nodeRuntime"],
-      // Credential names are interpolated (checked in pluginManagement.test.ts); here every method stays reachable.
       ["call_0", "call_15", "plugins.management.permissions.nodeRuntimeDetail"]],
   ] as const;
 
   it.each(cases)("iOS pins a bounded summary of %s beside the buttons; full details stay in the scrolled list", (_name, facts, summary, details) => {
     const { container } = mount(PluginManagementConfirmation, props(facts));
     const pinned = container.querySelector('[data-testid="plugins.management.highRisk"]')!;
-    // Beside the main button (on iOS "Review source and permissions" first: maintainer review 19:34).
     expect(pinned.parentElement!.querySelector('[data-testid="plugins.management.review"]')).not.toBeNull();
     expect(pinned.textContent).toContain("plugins.management.highRiskTitle");
     for (const line of summary) expect(pinned.textContent).toContain(line);
-    // A heading plus at most five lines, each capped to two lines.
     const texts = pinned.querySelectorAll('[data-native="Text"]');
     expect(texts.length).toBeLessThanOrEqual(6);
     for (const detail of details) {
@@ -1698,8 +1597,6 @@ describe("pinned high-risk permission", () => {
       expect(container.textContent).toContain(detail);
     }
   });
-  // iOS re-check of f22c9858: at the medium detent the list could not be scrolled to its end (the swipe expanded
-  // the sheet). With high-risk items the sheet opens large; without them it keeps the default detents.
   it("iOS opens the confirmation large only when it has high-risk items", () => {
     mount(PluginManagementConfirmation, props(installOf([notify, node])));
     expect(bridge.props.get("plugins.managementConfirmation").largeOnly).toBe(true);
@@ -1720,8 +1617,6 @@ describe("pinned high-risk permission", () => {
       expect(list.textContent).toContain(detail);
     }
   });
-  // Android re-check of the pinned area: without a separator, a list title resting right above the summary read
-  // as a repeat; the summary heading was smaller than the list's permission titles.
   it("iOS separates the pinned summary from the scrolled list and titles it like the list", () => {
     const { container } = mount(PluginManagementConfirmation, props(installOf([errand, background])));
     const pinned = container.querySelector('[data-testid="plugins.management.highRisk"]')!;
@@ -1739,9 +1634,6 @@ describe("pinned high-risk permission", () => {
     const title = (Array.isArray(pinned.children) ? pinned.children.flat() : [pinned.children]).filter(Boolean)[0];
     expect(title.props.style).toMatchObject({ fontSize: 15, fontWeight: "600" });
   });
-  // iOS layout re-checks (3587f6ca, accessibility-large and English short screen): capped rows cut the end
-  // of every line, and an unbounded summary pushed the computer and source out of view. Every line is shown in full,
-  // in a fixed class order, and scrolls inside a bound computed from the measured identity block, heading and buttons.
   const resident = { key: "node:resident", kind: "node", labelKey: "nodeResident", detailKey: "nodeResidentDetail" };
   const allFive = installOf([resident, secret, node, background, errand]);
   const fiveLines = ["plugins.management.permissions.nodeRuntime", "plugins.management.permissions.nodeSecretOne",
@@ -1749,13 +1641,6 @@ describe("pinned high-risk permission", () => {
   const geometry = (id: string, height: number) => act(() => {
     bridge.props.get(id).modifiers.find((m: any) => m.onGeometryChange).onGeometryChange({ width: 390, height });
   });
-  /* 测试价值（维护者 16:48 复审；iOS 两档排版）
-   * - 生产入口与可观察结果：iOS 真实确认面板组件；观察渲染树里滚动容器的个数、摘要所在位置、分给摘要的高度。
-   * - 依据：放得下「身份块 + 摘要标题 + 前两项」时摘要固定在按钮上方；放不下时只有一个滚动区（身份块 → 全部摘要 →
-   *   完整说明），按钮固定在外；「继续滑动」提示浮在滚动区边缘，不占正文高度。
-   * - 缺口：矮屏大字号时两条提示把摘要压到 0 高度，允许按钮仍可用。
-   * - 最小失败输入：可分配 100、身份块 384、标题 40、五项 [36, 48, 40, 40, 48]。tier: unit。
-   */
   const findIn = (node: any, testID: string): boolean => {
     if (!node || typeof node !== "object") return false;
     if (Array.isArray(node)) return node.some((child) => findIn(child, testID));
@@ -1786,7 +1671,6 @@ describe("pinned high-risk permission", () => {
     const plan = planConsentSheet({ available: 844 - header - chrome - 44, identity: 200, heading: 20, lines: [20, 20, 20, 20, 20], gap: 4 });
     expect(plan).toEqual({ mode: "regular", summaryLines: 5 * 20 + 4 * 4, clipped: false, guaranteed: 2 * 20 + 4 });
     expect(scroll().modifiers.find((m: any) => m.frame)?.frame.height).toBe(plan.mode === "regular" && plan.summaryLines);
-    // Pinned: in the footer, with the buttons; no "keep scrolling" text takes room on iOS.
     const footer = bridge.props.get("plugins.managementConfirmation").footer;
     expect(findIn(footer, "plugins.management.highRisk")).toBe(true);
     expect(findIn(footer, "plugins.management.actions")).toBe(true);
@@ -1796,30 +1680,20 @@ describe("pinned high-risk permission", () => {
     bridge.fontScale = 2.4;
     const { container } = mount(PluginManagementConfirmation, props(allFive));
     const header = Math.ceil(64 * 2) + 10, chrome = 8 * 2 + 8 * 3 + 4 + 12;
-    // The buttons take what makes 100 pt of room for the rest.
     geometry("plugins.management.actions", 844 - header - chrome - 100);
     geometry("plugins.management.identity", 384);
     geometry("plugins.management.highRiskTitle", 40);
     const items = () => [...bridge.props.values()].filter((p: any) => fiveLines.includes(p.children));
     items().forEach((item: any, index: number) => act(() => item.modifiers.find((m: any) => m.onGeometryChange).onGeometryChange({ width: 300, height: reviewLines[index] })));
     const sheet = bridge.props.get("plugins.managementConfirmation");
-    // Compact: the summary is in the list (children), not in the footer, and it has no scroll area of its own.
     expect(findIn(sheet.footer, "plugins.management.highRisk")).toBe(false);
     expect(findIn(sheet.children, "plugins.management.highRisk")).toBe(true);
     expect(findIn(sheet.footer, "plugins.management.actions")).toBe(true);
     expect(findIn(sheet.children, "plugins.management.highRiskScroll") || findIn(sheet.footer, "plugins.management.highRiskScroll")).toBe(false);
-    // The source line and every high-risk item are there to read; the identity block comes first.
     expect(container.textContent).toContain("plugins.notice.consentSource.market");
     for (const line of fiveLines) expect(container.textContent).toContain(line);
     expect(findIn(sheet.children, "plugins.management.identity")).toBe(true);
   });
-  /* 测试价值（维护者 16:35 第 2 条：iOS 紧凑档可以在关键授权信息出现前允许）
-   * - 生产入口与可观察结果：两端真实确认面板组件；观察按钮（「查看来源和权限」/「允许」）、点下后滚动区内容的先后、
-   *   回答是否发出。
-   * - 依据：紧凑档的「允许」放在明确的查看步骤之后；查看后的列表从来源与本次高风险摘要开始，并回到顶部
-   *   （iOS 换一个视图 id，Android scrollTo 0）。读屏用户按按钮顺序即可完成，不靠滚动位置。
-   * - 最小失败输入：维护者的数字（可分配 100、身份块 384、标题 40、五项）下改前「允许」直接可点。tier: unit。
-   */
   const customProps = (facts: any) => { const state = { outcome: "confirmation", online: true, busy: false, receipt: { consent: {
       requestId: "request", origin: "custom-market", originLabel: "Acme", initiator: "user",
       originSource: { kind: "git", repository: "github.com/acme/plugins" }, facts } } } as any;
@@ -1846,7 +1720,6 @@ describe("pinned high-risk permission", () => {
       expect(ids.indexOf("plugins.management.highRisk")).toBeLessThan(ids.indexOf("plugins.management.identity"));
       const lead = container.querySelector('[data-testid="plugins.management.reviewLead"]')!.textContent!;
       expect(lead).toContain(build === customProps ? "plugins.notice.consentSource.repository" : "plugins.notice.consentSource.market");
-      // The reviewed list is a new view, so it opens at its top.
       expect(bridge.props.get("plugins.managementConfirmation").nativeContentModifiers).toContainEqual({ id: `plugins.management.reviewed:${layoutKeyOf("request")}` });
       act(() => bridge.props.get("plugins.management.allow").onPress());
       expect(sheetProps.controller.answer).toHaveBeenCalledWith(true);
@@ -1869,11 +1742,6 @@ describe("pinned high-risk permission", () => {
       act(() => bridge.props.get("plugins.management.allow").onPress());
       expect(sheetProps.controller.answer).toHaveBeenCalledWith(true);
     });
-  /* 测试价值（调度 2026-11-26：两端一致）
-   * - 生产入口与可观察结果：Android 真实确认面板组件；观察列表滚动区收到的 scrollTo。
-   * - 依据：同一项操作里接连出现第二个确认、面板一直开着时，列表要从顶部开始（iOS 由新的视图 id 重置）。
-   * - 最小失败输入：查看并允许第一个确认后，换成 requestId 不同的第二个确认；改前没有第二次回顶部。tier: unit。
-   */
   it("Android: a second consent in the open sheet starts at the top of the list again", () => {
     bridge.fontScale = 1;
     const first = props(allFive);
@@ -1887,13 +1755,6 @@ describe("pinned high-risk permission", () => {
     rerender(second);
     expect(toTop(), "the same consent drawn again does not move the list").toBe(before + 1);
   });
-  /* 测试价值（维护者 08:37：Android 常规档的读数来自不同的 onLayout 事件，身份块和内容先到、视区后到时用混合尺寸直接允许；
-   * 维护者 19:34：iOS 旧键迟到、位置先于偏移）
-   * - 生产入口与可观察结果：两端真实确认面板组件；初开后按任意读数顺序报尺寸，按下初开时与当时的「允许」、主按钮。
-   * - 依据：两端一律先查看：没有任何布局读数能让「允许」作答（JS 无法证明几个读数属于同一次原生布局）。
-   * - 最小失败输入：Android 默认字号，身份块与内容先到、视区后到（同宽缩高），或窗口尺寸通知晚于布局；6b4814d12a 上读数能确认
-   *   常规档时按「允许」作答。tier: unit。
-   */
   const readOrders: Record<string, (rerender: (p: any) => void, p: any) => void> = {
     "nothing reported yet": () => {},
     "the identity block and the content before the viewport": () => {
@@ -1918,7 +1779,6 @@ describe("pinned high-risk permission", () => {
         const { container, rerender } = mount(Sheet, p);
         const main = () => ({ review: container.querySelector('[data-testid="plugins.management.review"]') !== null, allow: allowAvailable() });
         expect(main(), "on opening, before anything is reported").toEqual({ review: true, allow: false });
-        // The readings arrive first, in this order; then the taps: the callback from opening, and the one drawn now.
         const firstAllow = bridge.props.get("plugins.management.allow").onPress;
         report(rerender, p);
         act(() => firstAllow());
@@ -1926,23 +1786,10 @@ describe("pinned high-risk permission", () => {
         expect(p.controller.answer).not.toHaveBeenCalled();
         expect(main()).toEqual({ review: true, allow: false });
       });
-  /* 测试价值（维护者 19:34：竖屏仍可能在来源未完整显示时作答；iOS 复拍 811ac92adc / b098aa578f / b2df9a9469：横屏直开官方来源，
-   * 来源在渐隐里仍能作答）
-   * - 生产入口与可观察结果：iOS 真实确认面板组件；首次展示时的主按钮，按下主按钮（含同一帧里连按）是否写出 answer(true)，
-   *   查看后列表的先后与「允许」是否作答。
-   * - 依据：iOS 的几何回调是各视图各自的异步事件（全局 frame、iOS 18 起才有的滚动几何），没有能把 frame 和偏移绑到同一次
-   *   原生布局的标记，纠正回报可能在任意时刻之后才到；拿不到一致样本就从首次展示起提供查看。所以 iOS 一律先「查看来源和
-   *   权限」，「允许」只在这次确认被查看过之后作答；布局读数只决定排版，不放行。
-   * - 缺口：d696b656c2 上竖屏按读数判常规档，旧键迟到、位置先于偏移、纠正晚于 150 ms 时按「允许」写出。
-   * - 最小失败输入：可视 270、渐隐 24、身份块 250（真实下缘距列表顶 258，应先查看），读数为 218（旧键迟到 / 位置先于偏移）；
-   *   纠正（258）在按下之后才到；iOS 17（没有滚动几何）；以及横屏直开与转屏（视区 132.5、内容 1894.5、列表顶 52）。
-   *   d696b656c2 上竖屏几格首屏是「允许」并写出。tier: unit。
-   */
   const geometryOf = (id: string) => bridge.props.get(id).modifiers.find((m: any) => m.onGeometryChange).onGeometryChange;
   const scrollGeometryOf = () => bridge.props.get("plugins.managementConfirmation").nativeContentModifiers.find((m: any) => m.scrollGeometry)?.scrollGeometry;
   const reports: Record<string, (rerender: (p: any) => void, p: any) => void> = {
     "on first mount": () => {},
-    // Every size in, reading that the whole identity block fits (8 + 210 + 24 ≤ 270).
     "with every size in, reading that it fits": () => layOutSheet({ identity: 210, visible: 270, content: 1200 }),
     "with a late report from the previous layout key (reading 218 where the truth is 258)": (rerender, p) => {
       layOutSheet({ identity: 250, visible: 270, content: 1200 });
@@ -1982,28 +1829,18 @@ describe("pinned high-risk permission", () => {
         const shown = (id: string) => container.querySelector(`[data-testid="${id}"]`) !== null;
         expect({ review: shown("plugins.management.review"), allow: allowAvailable() }, "from the first display").toEqual({ review: true, allow: false });
         report(rerender, p);
-        // The correction arrives after any wait: nothing measured lets Allow answer.
         expect({ review: shown("plugins.management.review"), allow: allowAvailable() }).toEqual({ review: true, allow: false });
         const press = bridge.props.get("plugins.management.review").onPress;
         act(() => { press(); press(); });
         expect(p.controller.answer, "review only shows the source and permissions first").not.toHaveBeenCalled();
-        // Maintainer review 06:44: the redrawn callback at the same place (the review button, now reviewed) answers nothing.
         act(() => bridge.props.get("plugins.management.reviewed").onPress());
         expect(p.controller.answer, "the review button's place after the redraw").not.toHaveBeenCalled();
-        // Reviewed: the source and the high-risk summary come first, in a new list at its top; then Allow answers.
         const ids = order(container);
         expect(ids.indexOf("plugins.management.reviewLead")).toBeGreaterThanOrEqual(0);
         expect(ids.indexOf("plugins.management.reviewLead")).toBeLessThan(ids.indexOf("plugins.management.highRisk"));
         act(() => bridge.props.get("plugins.management.allow").onPress());
         expect(p.controller.answer).toHaveBeenCalledWith(true);
       });
-  /* 测试价值（维护者 06:44：首击「查看」触发重绘后，立即调用原位置的新回调会作答；两端紧凑档都原位切换按钮）
-   * - 生产入口与可观察结果：两端真实确认面板组件；按钮区的结构（哪个控件在哪一行），在原位置跨重绘连点、再点「允许」时
-   *   是否写出 answer(true)、写出几次。
-   * - 依据：「查看」与「允许」是两个控件，「允许」单独一行在「拒绝 | 查看」那一行上方；查看前后按钮区结构不变（只换可用状态），
-   *   所以原位置的热区查看后仍是那个按钮（不可用），与「允许」不重叠；「拒绝」不动。只靠布局规则，不靠测量或计时。
-   * - 最小失败输入：查看后在原位置用新回调再按一下；30bcf99f59 上写出允许。tier: unit。
-   */
   const footerShape = (root: HTMLElement) => {
     const actions = root.querySelector('[data-testid="plugins.management.actions"]')!;
     return [...actions.querySelectorAll("[data-testid]")].map((node) => [node.getAttribute("data-testid"),
@@ -2030,22 +1867,17 @@ describe("pinned high-risk permission", () => {
         const press = (id: string) => act(() => bridge.props.get(id).onPress());
         expect(slot()).toBe("plugins.management.review");
         const before = footerShape(container);
-        // Allow: its own control, outside the row of Reject and Review, and unavailable before the review.
         expect(before.find(([id]) => id === "plugins.management.allow")?.[1]).toBe("plugins.management.actions");
         expect(allowAvailable()).toBe(false);
         press("plugins.management.allow");
         expect(answer, "Allow before the review").not.toHaveBeenCalled();
-        // The first tap reviews; every later tap at that place, each through the redrawn (new) callback, does nothing.
         press(slot());
         for (let tap = 0; tap < 3; tap++) press(slot());
         expect(slot()).toBe("plugins.management.reviewed");
         expect(answer, "taps at the review button's place after the redraw").not.toHaveBeenCalled();
         expect(state.outcome).toBe("confirmation");
-        // The same controls in the same places: only which one is available changed (no layout moves them).
         expect(footerShape(container)).toEqual(before.map(([id, parent]) => [id === "plugins.management.review" ? "plugins.management.reviewed" : id, parent]));
-        // Reject stayed where it was.
         expect(footerShape(container).findIndex(([id]) => id === "plugins.management.reject")).toBe(before.findIndex(([id]) => id === "plugins.management.reject"));
-        // The other place: answers, once.
         expect(allowAvailable()).toBe(true);
         press("plugins.management.allow");
         press("plugins.management.allow");
@@ -2084,7 +1916,6 @@ describe("pinned high-risk permission", () => {
     const { container } = mount(AndroidManagementConfirmation, props(allFive));
     const flat = (style: any) => Object.assign({}, ...[style].flat(3).filter(Boolean));
     expect(flat(bridge.props.get("plugins.managementConfirmation").style).height).toBe("85%");
-    // The list area grows into any spare height, and the buttons are the sheet's last child.
     expect(flat(bridge.props.get("plugins.management.listArea").style).flexGrow).toBe(1);
     const sheetNode = container.querySelector('[data-testid="plugins.managementConfirmation"]')!;
     expect(sheetNode.lastElementChild?.getAttribute("data-testid")).toBe("plugins.management.actions");
@@ -2114,7 +1945,6 @@ describe("pinned high-risk permission", () => {
       const { container, rerender } = mount(Sheet, p);
       act(() => bridge.props.get("plugins.management.review").onPress());
       const lateAllow = bridge.props.get("plugins.management.allow").onPress;
-      // The next consent of the same operation, in the same sheet and the same controller.
       state.receipt = { consent: { ...state.receipt.consent, requestId: "request-2" } };
       rerender({ ...p });
       const shown = (id: string) => container.querySelector(`[data-testid="${id}"]`) !== null;
@@ -2136,7 +1966,6 @@ describe("pinned high-risk permission", () => {
     rerender(second);
     const shown = (id: string) => container.querySelector(`[data-testid="${id}"]`) !== null;
     expect({ review: shown("plugins.management.review"), allow: allowAvailable() }).toEqual({ review: true, allow: false });
-    // The earlier sheet's Allow, pressed after the switch: it was for the first consent.
     second.controller.getState = () => second.state;
     act(() => lateAllow());
     expect(first.controller.answer).not.toHaveBeenCalled();
@@ -2145,12 +1974,6 @@ describe("pinned high-risk permission", () => {
     act(() => bridge.props.get("plugins.management.allow").onPress());
     expect(second.controller.answer).toHaveBeenCalledWith(true);
   });
-  /* 测试价值（维护者 18:20：切到下一次确认时，固定高风险摘要仍停在上一条的滚动位置）
-   * - 生产入口与可观察结果：两端真实确认面板组件；Android 观察主列表是否重建（新建的滚动区从顶部开始），iOS 观察主列表与
-   *   固定摘要两个滚动区的视图标识。
-   * - 依据：requestId 切换时滚动区从顶部开始；同一请求的普通重绘保留阅读位置。
-   * - 最小失败输入：第一份确认之后直接切到第二份；改前 iOS 两个标识不变。tier: unit。
-   */
   it("Android: the next consent gets a new list; redrawing the same consent keeps it", () => {
     bridge.fontScale = 1;
     const first = props(allFive);
@@ -2184,7 +2007,6 @@ describe("pinned high-risk permission", () => {
   it("Android puts everything in one scroll area above fixed buttons, whatever fits", () => {
     bridge.fontScale = 1;
     const { container } = mount(AndroidManagementConfirmation, props(allFive));
-    // One scroll area (the list) holding the identity block and the whole summary; the buttons sit outside it.
     expect(container.querySelector('[data-testid="plugins.management.list"] [data-testid="plugins.management.highRisk"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="plugins.management.list"] [data-testid="plugins.management.identity"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="plugins.management.list"] [data-testid="plugins.management.actions"]')).toBeNull();
@@ -2192,14 +2014,6 @@ describe("pinned high-risk permission", () => {
     expect(container.textContent).toContain("plugins.notice.consentSource.market");
     for (const line of fiveLines) expect(container.textContent).toContain(line);
   });
-  /* 测试价值（调度要求 J-1、K-1、K-2、K-3；Android 与 iOS 复拍）
-   * - 生产入口与可观察结果：两端真实确认面板组件（原生视图替身）；观察滚动区上的渐隐、文字节点、按钮排布、标题位置。
-   * - 依据：「还能往下滚」只用不含文字、不占高度的渐隐表示，滚到底消失；Android 滚动条常显、iOS 由渐隐表示；按钮区
-   *   取实际高度、滚动区弹性占满其余；宽度足够时按钮并排；紧凑档标题进入滚动区。
-   * - 缺口：文字提示叠在正文上（Android 复拍）；iOS 静止时没有任何「可滚动」线索；按钮折行后按钮区压到正文；紧凑档
-   *   首屏只剩部分插件名。
-   * - 最小失败输入：五类高风险 + 大字号；列表内容高于可见高度；宽 800 的窗口。tier: unit。
-   */
   it("Android marks more below with a text-free fade that takes no room and goes at the end", () => {
     bridge.fontScale = 2;
     const { container } = mount(AndroidManagementConfirmation, props(allFive));
@@ -2210,16 +2024,11 @@ describe("pinned high-risk permission", () => {
     act(() => list().onContentSizeChange(390, 1200));
     const fade = () => container.querySelector('[data-testid="plugins.management.listFade"]');
     expect(fade()).not.toBeNull();
-    // No text over the scroll area: the fade holds no text node at all, and it never catches touches.
     expect(fade()!.textContent).toBe("");
     expect(bridge.props.get("plugins.management.listFade")).toMatchObject({ pointerEvents: "none" });
     act(() => list().onScroll({ nativeEvent: { contentOffset: { y: 900 }, contentSize: { height: 1200 }, layoutMeasurement: { height: 300 } } }));
     expect(fade()).toBeNull();
   });
-  // Dispatcher Q-1 (Android sixth reshoot): in dark mode the always-visible bar was #151515 on #1E1E1E, darker than the
-  // sheet, so with too little shown for the fade it said nothing. Each scroll area draws its own thumb in the
-  // `borderStrong` token, which stands out from the sheet in both modes; it moves with the scroll and takes no touches.
-  // Minimal failing input: dark mode, list content 1200 in 300. Tier: unit/jsdom.
   it.each(["light", "dark"] as const)("Android shows a scroll thumb that stands out from the sheet in %s mode", (mode) => {
     bridge.mode = mode;
     bridge.fontScale = 2;
@@ -2230,7 +2039,6 @@ describe("pinned high-risk permission", () => {
     const thumb = () => Object.assign({}, ...[bridge.props.get("plugins.management.listThumb").style].flat(3).filter(Boolean));
     expect(thumb()).toMatchObject({ backgroundColor: palettes[mode].borderStrong, top: 0, height: 75 });
     expect(bridge.props.get("plugins.management.listThumb").pointerEvents).toBe("none");
-    // Contrast against the sheet: a luminance gap, not a near match (the old bar was 0.004 apart in dark mode).
     const luminance = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
       .map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
     const [a, b] = [luminance(palettes[mode].borderStrong), luminance(palettes[mode].surfaceElevated)];
@@ -2238,10 +2046,6 @@ describe("pinned high-risk permission", () => {
     act(() => list().onScroll({ nativeEvent: { contentOffset: { y: 900 }, contentSize: { height: 1200 }, layoutMeasurement: { height: 300 } } }));
     expect(thumb().top).toBe(225);
   });
-  // Dispatcher S-3 (Android seventh reshoot): the record panel's thumb (x 1018-1025) lay over the right end of the
-  // "Stop tracking" button. The scrolling content keeps the thumb's width and a gap free on its right; without
-  // overflow it keeps its full width. The confirmation sheet's two areas use the same thumb. Failed on 5983ba71dd (no
-  // right padding). Tier: unit/jsdom.
   const flatStyle = (style: any) => Object.assign({}, ...[style].flat(3).filter(Boolean));
   const thumbClear = (area: string, thumb: string) => {
     const content = flatStyle(bridge.props.get(area).contentContainerStyle), bar = flatStyle(bridge.props.get(thumb).style);
@@ -2271,7 +2075,6 @@ describe("pinned high-risk permission", () => {
     mount(AndroidManagementConfirmation, props(allFive));
     const flat = (style: any) => Object.assign({}, ...[style].flat(3).filter(Boolean));
     const actions = flat(bridge.props.get("plugins.management.actions").style);
-    // In the normal flow (never laid over the list), so wrapped labels push the list up instead of covering it.
     expect(actions.position).toBeUndefined();
     const list = flat(bridge.props.get("plugins.management.list").style);
     expect(list.height).toBeUndefined();
@@ -2282,7 +2085,6 @@ describe("pinned high-risk permission", () => {
       bridge.fontScale = 2.4;
       bridge.width = 800;
       const wide = mount(Sheet, props(allFive)).container;
-      // The row of Reject and the review button (Allow has its own row above it: maintainer review 06:44).
       const kind = (root: HTMLElement) => root.querySelector('[data-testid="plugins.management.answerRow"]')!.getAttribute("data-native");
       if (platform === "Android") expect(bridge.props.get("plugins.management.answerRow").style).not.toContainEqual({ flexDirection: "column-reverse" });
       else expect(kind(wide)).toBe("HStack");
@@ -2323,7 +2125,6 @@ describe("pinned high-risk permission", () => {
   });
 });
 
-/* 依据：三端展示同一份页面权限 facts；最小输入：ui purpose + app 工具列表；tier: unit。 */
 it('renders UI capability purpose, unknown legacy source and complete Host permission details in the existing confirmation sheet', () => {
   const state = { outcome: 'confirmation', online: true, busy: false, receipt: { consent: {
     requestId: 'request', origin: 'local-file', initiator: 'user', purpose: 'ui-capability', trust: 'unverified',
@@ -2337,8 +2138,6 @@ it('renders UI capability purpose, unknown legacy source and complete Host permi
   expect(container.textContent).not.toContain('plugins.notice.taskCapability');
 });
 
-// Android simulator report (2026-11-25): system alerts show at most three buttons, so two sources and Cancel
-// disappeared and the dialog could not be dismissed. The sheet must offer every source and every computer.
 it("offers every market source and every computer in the Android choice sheet", () => {
   const filters = ["all", "official", "community", "organization", "custom"].map((value, index) => ({ value, count: index + 1 }));
   const targets = Array.from({ length: 5 }, (_, index) => ({ deviceId: `pc-${index}`, deviceName: `PC ${index}` }));
@@ -2355,13 +2154,6 @@ it("offers every market source and every computer in the Android choice sheet", 
   expect(market.selectDevice).toHaveBeenCalledWith("pc-4");
 });
 
-/* 测试价值（调度要求 M-2：插件页提示在最大字号下按钮被裁）
- * - 生产入口与可观察结果：iOS 插件页提示（usePluginPrompt.ios，原生面板）；观察标题与说明是否在滚动内容里、按钮是否在
- *   固定页脚里且页脚取理想高度、单按钮与两按钮、确认动作的时机。
- * - 依据：与确认面板同一原则：按钮区按实测高度固定，说明在按钮上方滚动；系统 Alert 在 AX5 下裁掉按钮。
- * - 缺口：旧 Host 更新提示与卸载确认在 SE AX5 上按钮被裁。
- * - 最小失败输入：一条长说明的单按钮提示；一条破坏性确认。tier: unit。
- */
 describe("iOS plugin prompts", () => {
   const findIn = (node: any, testID: string): boolean => {
     if (!node || typeof node !== "object") return false;

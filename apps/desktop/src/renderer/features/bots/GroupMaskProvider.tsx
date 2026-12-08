@@ -42,8 +42,6 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
     const authCode = nonRetryableChatAuthErrorCode(error);
     const terminal = Boolean(authCode) || (error instanceof Error && MASK_TERMINAL_READ_ERRORS.has(error.message));
     if (!terminal) {
-      // Transient read failure (e.g. 503/timeout after auth recovery): re-enable 15s polling
-      // so the provider self-heals without waiting for another push or remount.
       haltedAuthCode = null;
       resumePolling();
       return;
@@ -151,7 +149,6 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
   };
 }
 
-/** Server owns activation, persistence and cancellation. This adapter never sends a group reply. */
 export function GroupMaskProvider({ groupId, children, visible = true }: { groupId: string; children: ReactNode; visible?: boolean }) {
   const supplied = useContext(GroupMaskContext);
   const getReaderKey = useCallback(() => groupMaskReaderKey(groupId, getDataOwnerGeneration()), [groupId]);
@@ -173,7 +170,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
   const operations=useRef(new Map<string, () => Promise<void>>());
   const queue=useRef(Promise.resolve());
   const lastParticipation=useRef(0);
-  // Settings changes show at once; each stays until its save answers (the answer then carries it) or fails.
   const [drafts,setDrafts]=useState<ReadonlyMap<string,Partial<GroupMaskSettings>>>(new Map());
   const endDraft=useCallback((retryKey:string,draft:Partial<GroupMaskSettings>|undefined)=>{
     if(draft) setDrafts(previous=>{ if(previous.get(retryKey)!==draft) return previous; const next=new Map(previous); next.delete(retryKey); return next; });
@@ -234,16 +230,12 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
       action ??= makeAction(stateRef.current);
       version.current++; setSaving(true); setError(failed.current.size > 0);
       try {
-        // Recheck at dispatch too: a queued/retried keystroke can outlive a
-        // switch to permanent delegation, which only an explicit disable stops.
         if (action.type === 'participate' && (!stateRef.current.settings.enabled || stateRef.current.settings.trigger === 'always')) {
           failed.current.delete(retryKey); setError(failed.current.size > 0); return;
         }
         const response=await window.electronAPI.maker.chatServer.mask!({groupId,action,operationId});
         if(!alive.current || !isDataOwnerGenerationCurrent(owner) || generation!==authority.current) return;
         if(!response.ok) {
-          // A definitive revision rejection made no change. Retry against the
-          // refreshed state; transport failures retain the original idempotency key.
           if(response.errorCode === 'REVISION_CONFLICT') { action=undefined; operationId=crypto.randomUUID(); }
           throw new Error(response.errorCode);
         }
@@ -252,7 +244,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
       finally {if(alive.current){setSaving(false);void reload();}
         if(operations.current.get(retryKey)===send && !failed.current.has(retryKey)) operations.current.delete(retryKey);}
     };
-    // A new intent for this operation replaces only its own previous failure.
     failed.current.delete(retryKey); operations.current.set(retryKey,send);
     if(draft) setDrafts(previous=>new Map(previous).set(retryKey,draft));
     queue.current=queue.current.then(send,send);
@@ -261,8 +252,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     const owner=getDataOwnerGeneration(), generation=authority.current, ids=mentions.filter(m=>!messageIds || messageIds.includes(m.messageId)).map(m=>m.messageId);
     if (!ids.length) return;
     const retryKey=`read:${[...ids].sort().join(',')}`;
-    // A failed response may follow a successful write. Resume the same batch
-    // with its original operation ID instead of replaying confirmed batches.
     let nextBatch = 0;
     let operationId: string | undefined;
     const send=async()=>{
@@ -304,7 +293,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     groupId, saving, markMentionsRead: markRead, retryRead: readFailed ? retryRead : undefined,
     unreadMentions: mentions.map(m => ({ ...m, ...(m.reply ? { reply: { ...m.reply, companion: maskIdentity(m.reply.companion) } } : {}) })),
   }), [groupId, saving, markRead, mentions, readFailed, retryRead]);
-  // Keep shared composer, settings and attention consumers on one stable projection.
   const value=useMemo<GroupMaskPresentation|null>(()=>{
   if(!state) return null;
   const update=(patch:Partial<GroupMaskSettings>)=>act(`save:${Object.keys(patch).sort().join(',')}`,current=>({type:'save',expectedRevision:current.revision,

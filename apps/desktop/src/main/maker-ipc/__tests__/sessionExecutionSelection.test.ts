@@ -44,9 +44,6 @@ describe('ordinary Session model selection', () => {
     expect(await resolve({})).toEqual(panel);
     expect(deps.readCaller).not.toHaveBeenCalled();
   });
-  // PR #13895: remote deferred dialogue omits providerId to use the host default route.
-  // Passing sourceSessionId=null must resolve from catalog alone and never borrow the
-  // local New Maker draft's providerId or effort when both target the same model. Tier: unit.
   it('resolves from catalog alone when sourceSessionId is null without inheriting the local draft', async () => {
     const customDraft = { agentKind: 'claude-code' as const, model: panel.model, providerId: 'custom-draft', effort: 'high' as const, fastMode: false };
     const { deps, resolve } = setup({
@@ -91,9 +88,6 @@ describe('ordinary Session model selection', () => {
     await expect(setup().resolve({ agentKind: 'cc', model: panel.model, providerId: 'glm' })).rejects.toThrow('不再为');
   });
 
-  // 依据：新建 Codex/本机任务热路径不得被 `claude auth status` 或订阅池刷新阻塞；
-  // 覆盖缺口：此前 createSessionExecutionResolver 总是无条件调用含 waitForDiscovery 的 readProviderRouting。
-  // 最小失败输入：显式 providerId 命中快照却仍触发慢路径、快照未命中未回退、缺省 providerId 绕过完整目录、或换号错误被吞。tier: unit。
   it('admits an explicit provider from the fast snapshot without calling the full routing reader', async () => {
     const readProviderRouting = vi.fn(async () => routing);
     const readFastProviderRouting = vi.fn(async () => routing);
@@ -161,7 +155,6 @@ describe('ordinary Session model selection', () => {
     expect(await resolve({ agentKind: 'cc', model: 'glm-5.3', providerId: 'glm' })).toMatchObject({ effort: undefined });
   });
   it('creates a task on an undeclared custom Anthropic Messages model when the draft carries medium (#5535)', async () => {
-    // 复现 #5535:自定义来源模型只有 id/name,草稿 effort 预填 medium,之前被当成 valid: none 拒绝。
     const model = 'custom/step-5-preview';
     const custom = {
       availability: {
@@ -181,10 +174,8 @@ describe('ordinary Session model selection', () => {
     });
     await expect(resolve({ agentKind: 'cc', model, providerId: 'custom-anthropic', effort: 'medium' }))
       .resolves.toEqual({ agentKind: 'claude-code', model, providerId: 'custom-anthropic', effort: 'medium', fastMode: false });
-    // 重启后草稿还在:同一选择重复提交仍可创建,模型与来源都不被替换。
     await expect(resolve({ agentKind: 'cc', model, providerId: 'custom-anthropic', effort: 'medium' }))
       .resolves.toMatchObject({ model, providerId: 'custom-anthropic', effort: 'medium' });
-    // 已声明的空档位(reasoning:false)仍拒绝显式 medium,不被「未知」放行误伤。
     const { resolve: resolveDeclared } = setup({
       availableModels: () => [{ id: model, efforts: [], defaultEffort: null }],
       readProviderRouting: async () => ({
@@ -207,9 +198,6 @@ describe('ordinary Session model selection', () => {
   });
 });
 
-// #9489: existing selection tests never exercised the production plugin runner.
-// A remote-only provider was rejected before delivery. These unit cases execute
-// the runner with real local admission, observing delivery/results without a live Agent.
 describe('plugin runner execution location admission (#9489)', () => {
   function runnerFixture(location: 'local' | 'device' | 'share' | 'ssh', busy = false) {
     const source = {

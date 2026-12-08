@@ -1,11 +1,9 @@
 import { httpsUrl, PluginProtocolError, string } from './internal/parse.js';
 
-/** Host-only opt-in. Packaged clients must never supply this development origin. */
 export interface PluginObjectUrlOptions {
   developmentObjectOrigin?: string;
 }
 
-/** Delivery objects default to HTTPS; only the exact local storage adapter may use HTTP. */
 export function parsePluginObjectUrl(
   value: unknown,
   path: string,
@@ -18,7 +16,7 @@ export function parsePluginObjectUrl(
   if (url.protocol === 'https:') return httpsUrl(text, path);
   if (options?.developmentObjectOrigin) {
     let origin: URL | undefined;
-    try { origin = new URL(options.developmentObjectOrigin); } catch { /* Reject invalid policy. */ }
+    try { origin = new URL(options.developmentObjectOrigin); } catch { }
     if (origin && origin.origin === options.developmentObjectOrigin &&
         origin.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) &&
         !origin.username && !origin.password && url.protocol === 'http:' &&

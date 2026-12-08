@@ -1,4 +1,3 @@
-/** Owner/runtime-bound native history; no Desktop launcher imports. */
 import path from 'node:path';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { CodexThreadLocations } from '../../../desktop/src/main/maker-host/codex-thread-locations.js';
@@ -12,8 +11,6 @@ export function createHostCodexThreadStorage(options: {
   check(): void;
 }) {
   const local = createCodexLocalSessions({
-    // Check outside the common fallback too: a retired runtime must never fall
-    // back to a system profile when its profile capability is no longer valid.
     assertCurrent: options.check,
     getUserDataDir: () => { options.check(); return options.profileDir; },
   });
@@ -37,7 +34,6 @@ export function createHostCodexThreadStorage(options: {
       const root = await storage.readCodexThreadStorageReadOnly(parent);
       return root && local.locateChildRollout(root, child);
     }),
-    /** Whether a thread's native history is too large to resume (context recovery, as codex-local-sessions.ts). */
     classifyCodexHistoryOversized: (threadId: string, located?: { rolloutPath?: string }) =>
       checkAfter(() => local.classifyCodexHistoryOversized(threadId, located)),
     deps: {

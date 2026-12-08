@@ -17,7 +17,6 @@ function isSafePublicImageUrl(value: string): boolean {
   }
 }
 
-/** Collect unique HTTPS image references without fetching them. */
 export function collectRemoteMarkdownImages(
   text: string,
   limit: number,
@@ -32,10 +31,6 @@ export function collectRemoteMarkdownImages(
   return Array.from(images.values());
 }
 
-/**
- * Replace only images that were successfully uploaded. Failed downloads retain
- * the original Markdown URL as a usable fallback.
- */
 export function replaceUploadedRemoteImages(
   text: string,
   uploadedUrls: ReadonlySet<string>,

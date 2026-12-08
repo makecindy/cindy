@@ -1,7 +1,3 @@
-/**
- * 已降级的本机副本（docs/product-rules/cloud-companions.md §3.1）：伙伴在主力电脑上运行，这里的
- * 主任务只读；横幅提供「打开主力电脑上的伙伴」与「在这台电脑继续」。
- */
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -15,7 +11,7 @@ import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
 import { canonicalBotSession } from './botSessionOwners';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
-import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
 export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
   const { t } = useTranslation();
@@ -57,9 +53,11 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
+        : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed', { name }));
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setError(t('bots.cloud.takeOverFailed', { name }));
+    } catch (error) {
+      if (isDataOwnerGenerationCurrent(owner)) setError(t(isCompanionOutcomeUnknown(error)
+        ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.takeOverFailed', { name }));
     } finally {
       setBusy(false);
     }
@@ -103,8 +101,6 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
   );
 }
 
-/** A session-only entry can show the task without its companion page. Resolve its
- * canonical or routine link before offering actions for the companion behind a rejected input. */
 export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: string }) {
   const profiles = useBotProfiles();
   const cloud = useCompanionCloud();

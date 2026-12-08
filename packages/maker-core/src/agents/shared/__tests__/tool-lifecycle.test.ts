@@ -12,18 +12,6 @@ import {
   TOOL_LIFECYCLE_PREVIEW_CHARS,
 } from '../tool-lifecycle.js';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`lifecyclePayloadForPlugin` 是 Pi 原生工具钩子进入插件的
- *   唯一传输层。插件看到的是预览 + `retained` 标记，而不是钩子直接抛错；原文按
- *   token 留在宿主侧供分页读回。
- * - Bug／规则依据：插件规则「工具结果大载荷」与 §3「原生工具控制节点」。超过 1 MiB 的
- *   结果过去在序列化前抛错，插件拿不到任何信息（恰好是大结果折叠最该生效的一档）。
- * - 现有覆盖缺口：`assertToolLifecycleBudget` 没有任何单测，也没有覆盖超预算放行的路径。
- * - 最小失败输入：`{result:{content:[{type:'text',text:'x'.repeat(2_000_000)}]}}`。
- * - tier：unit（纯函数，无 I/O）。
- */
-
 const resultEvent = (content: unknown[], details: unknown = { exitCode: 0 }) => ({
   phase: 'result' as const,
   toolName: 'bash',
@@ -50,12 +38,10 @@ describe('lifecyclePayloadForPlugin', () => {
     const blocks = preview.result.content as Array<Record<string, unknown>>;
     expect(blocks.map(block => block.type)).toEqual(['text', 'image']);
     expect(blocks[0].text).toHaveLength(TOOL_LIFECYCLE_PREVIEW_CHARS);
-    // Non-text blocks, isError and details are handed over verbatim.
     expect(blocks[1]).toEqual({ type: 'image', data: 'img' });
     expect(preview.result.details).toBe(data.result.details);
     expect(preview.isError).toBe(false);
     expect(preview.input).toBe(data.input);
-    // The preview is what plugins get, so nothing of the original content leaks in.
     expect(JSON.stringify(preview)).not.toContain('x'.repeat(TOOL_LIFECYCLE_PREVIEW_CHARS + 1));
   });
 
@@ -68,8 +54,6 @@ describe('lifecyclePayloadForPlugin', () => {
     const again = lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-1', undefined);
     const otherSession = lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-2', undefined);
 
-    // The preview stays a block array (existing subscribers read blocks), and the text it
-    // carries is a verbatim prefix of the retained original so page offsets line up.
     const preview = (first.data as typeof data).result.content as Array<{ text: string }>;
     expect(first.keptText?.slice(0, TOOL_LIFECYCLE_PREVIEW_CHARS)).toBe(preview[0].text);
     expect(preview[0].text).toHaveLength(TOOL_LIFECYCLE_PREVIEW_CHARS);
@@ -78,8 +62,6 @@ describe('lifecyclePayloadForPlugin', () => {
   });
 
   it('bounds the frame for an original far above the transport frame limit', () => {
-    // The budget applies to what is actually sent, not to the original: a result several
-    // times the frame limit still reaches the plugin as a small preview plus a handle.
     const data = resultEvent([{ type: 'text', text: 'x'.repeat(TOOL_LIFECYCLE_FRAME_LIMIT * 3) }]);
     const payload = lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-1', undefined);
     expect(payload.retained?.token).toMatch(/^[0-9a-f]{16}$/);
@@ -126,7 +108,6 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
     expect(msgs[0].content[0].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}${compacted.retained![0].token}`);
     expect(msgs[1].content[0].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}${compacted.retained![1].token}`);
 
-    // Simulate a folding plugin: fold old message, keep recent message untouched, inject a foreign token.
     const folded = {
       ...compacted.request,
       messages: [
@@ -140,15 +121,10 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
     };
     expect((rehydrated.messages[0].content as Array<{ content: string }>)[0].content).toBe('[folded] 1 round-trip');
     expect((rehydrated.messages[1].content as Array<{ content: string }>)[0].content).toBe(recentOutput);
-    // Foreign token is never resolved and stays literal.
     expect(rehydrated.messages[2].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}ffffffffffffffff`);
   });
 
-  // Unit, pure compaction contract: pass 3 (zero-preview > 256 chars) + 4 MiB ceiling
-  // admits long histories composed of many medium/short messages instead of failing over 1 MiB.
   it('uses pass 3 zero-preview compaction and 4 MiB ceiling for dense histories', () => {
-    // 1) Many 400-char strings (> 1 MiB total): pass 1 (>4000) and pass 2 (>512) cannot shrink them,
-    //    so pass 3 (>256, zero preview) externalizes them cleanly and rehydrates byte-for-byte.
     const mediumMessages = Array.from({ length: 3_000 }, (_, i) => ({
       role: 'user',
       content: `msg-${i}-${'m'.repeat(400)}`,
@@ -168,8 +144,6 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
     expect(mediumRestored.messages[0].content).toBe(mediumMessages[0].content);
     expect(mediumRestored.messages[2_999].content).toBe(mediumMessages[2_999].content);
 
-    // 2) Many tiny 180-char messages (~1.2 MiB skeleton): no string exceeds 256 chars,
-    //    still fits inside the 4 MiB ceiling instead of throwing.
     const tinyMessages = Array.from({ length: 5_500 }, (_, i) => ({
       role: 'user',
       content: `tiny-${i}-${'t'.repeat(180)}`,
@@ -184,8 +158,6 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
     expect(JSON.stringify(tinyCompacted.request).length).toBeLessThan(MODEL_REQUEST_PAYLOAD_LIMIT);
   });
 
-  // Unit, deterministic token deduplication & collision guard:
-  // identical strings share one retained entry; colliding hashes for distinct strings disambiguate cleanly.
   it('deduplicates identical oversized strings and disambiguates hash collisions without data loss', () => {
     const repeated = 'R'.repeat(600_000);
     const distinct = 'D'.repeat(600_000);
@@ -205,7 +177,6 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
       collidingMaker,
       MODEL_REQUEST_PAYLOAD_LIMIT,
     );
-    // Repeated string shares one token; distinct string disambiguates instead of overwriting.
     expect(compacted.retained).toHaveLength(2);
     const msgs = compacted.request.messages as Array<{ content: string }>;
     expect(msgs[0].content).toBe(msgs[1].content);

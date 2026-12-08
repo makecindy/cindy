@@ -17,7 +17,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Window bounds use a half-open rectangle, matching Electron's screen space. */
 export function isPointInWindowBounds(point: ScreenPoint, bounds: WindowBounds): boolean {
   return (
     point.x >= bounds.x &&
@@ -34,10 +33,6 @@ export function isPointInsideAnyWindow(
   return windows.some((bounds) => isPointInWindowBounds(point, bounds));
 }
 
-/**
- * Place a newly detached task window with its title-bar area near the release
- * point, while keeping the complete window visible on the nearest display.
- */
 export function resolveWindowBoundsNearPoint(
   point: ScreenPoint,
   requestedSize: Pick<WindowBounds, 'width' | 'height'>,
@@ -55,7 +50,6 @@ export function resolveWindowBoundsNearPoint(
   };
 }
 
-/** Place the transient drag preview just below/right of the cursor. */
 export function resolveSessionDragPreviewBounds(
   point: ScreenPoint,
   workArea: WindowBounds,

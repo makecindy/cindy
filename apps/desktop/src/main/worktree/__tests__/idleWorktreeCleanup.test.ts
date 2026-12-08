@@ -1,15 +1,3 @@
-/**
- * Test value (engineering-conventions §3.2)
- * - Production entry: `idleWorktreeCleanup.ts` (`listWorktreeCleanupCandidates`, `cleanupIdleWorktrees`,
- *   `getWorktreeAutoCleanupPolicy`, `setWorktreeAutoCleanupPolicy`, `runIdleWorktreeAutoCleanupIfEnabled`).
- * - Bug/rule basis: direct zero-AI worktree cleanup and optional auto-cleanup must remain strictly fail-closed:
- *   never delete unmanaged external directories, symlinks, dirty worktrees, active/unarchived sessions, or
- *   `.worktree-keep` directories; always take a Git recovery snapshot before removing unpushed worktrees.
- * - Existing coverage gap: new module with zero prior unit tests.
- * - Minimal failing inputs: disposable temp repo with safe/dirty/unpushed/active/keep/external/symlink linked
- *   worktrees and an in-memory policy store stub.
- * Tier: unit (no Git subprocesses or Electron).
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -103,8 +91,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       expect.objectContaining({ path: nonDirectory, category: 'caution' }),
     ]));
   });
-  // #15530 review: once the physical directory is removed, its registered alias
-  // cannot be resolved. The registry must forget only successfully removed trees.
   it.each(['removed', 'refused', 'rebound'] as const)('cleans aliased registry records only after successful removal: %s', async (outcome) => {
     const { repo, managedRoot } = makeFixtureRepo();
     const target = path.join(managedRoot, 'target');
@@ -125,7 +111,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args) => {
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
       if (args[0] === 'worktree' && args[1] === 'remove') {
-        // Registry cleanup must not precede the actual Git removal.
         expect(worktreeStore.get('aliased')?.path).toBe(alias);
         if (outcome === 'refused') throw new Error('Git refused removal');
         fs.rmdirSync(target);
@@ -153,9 +138,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(worktreeStore.get('other')?.path).toBe(unrelated);
   });
 
-  // #15530: scan returns physical paths while Git may retain a repository alias.
-  // Existing tests use identical registered/requested paths; exercise public cleanup
-  // with differing paths, including a target that becomes dirty after scanning (unit tier).
   it.each([false, true])('rechecks physical targets registered through an alias (dirty after scan: %s)', async (dirtyAfterScan) => {
     const { repo, managedRoot } = makeFixtureRepo();
     const target = path.join(managedRoot, 'target');
@@ -366,7 +348,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       isMacOs: false,
     };
 
-    // Pass 1: allowUnpushed = false -> only safeWt removed; all others refused with exact reasons.
     const res1 = await cleanupIdleWorktrees(
       {
         baseRepo: repo,
@@ -384,7 +365,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(r1.get(activeWt)).toMatchObject({ ok: false, skippedReason: 'active-session' });
     expect(r1.get(keepWt)).toMatchObject({ ok: false, skippedReason: 'keep-sentinel' });
     expect(r1.get(externalWt)).toMatchObject({ ok: false, skippedReason: 'not-managed' });
-    // Symlink inside `.cindy-worktrees/` pointing outside resolves to symlinkTarget and is refused as not-managed.
     expect(r1.get(symlinkWt) ?? r1.get(symlinkTarget)).toMatchObject({
       ok: false,
       skippedReason: 'not-managed',
@@ -393,7 +373,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(deletedBranches).toEqual(['cindy/safe-one']);
     expect(snapshots).toEqual([]);
 
-    // Pass 2: allowUnpushed = true -> captures recovery snapshot before removing unpushedWt, never deletes unmerged branch.
     const res2 = await cleanupIdleWorktrees(
       {
         baseRepo: repo,
@@ -495,13 +474,11 @@ describe('auto-cleanup policy & background sweep', () => {
     });
     expect(mockStore._dump()).toEqual({});
 
-    // While disabled, sweep is a no-op.
     const listRepos = vi.fn(async () => ['/never-called']);
     const disabledSweep = await runIdleWorktreeAutoCleanupIfEnabled({ listKnownBaseRepos: listRepos });
     expect(disabledSweep).toBe(0);
     expect(listRepos).not.toHaveBeenCalled();
 
-    // Enable policy with 7-day threshold.
     const updated = setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
     expect(updated).toEqual({
       enabled: true,
@@ -536,7 +513,6 @@ describe('auto-cleanup policy & background sweep', () => {
       fs.utimesSync(dir, tenDaysAgo, tenDaysAgo);
     }
 
-    // Automatic cleanup must also re-find the physical path returned by its scan (#15530).
     const oldSafeAlias = path.join(root, `auto-alias-${++seq}`, '.cindy-worktrees', 'old-safe');
     const porcelain = [
       porcelainEntry(repo, 'main'),
@@ -633,7 +609,6 @@ describe('auto-cleanup policy & background sweep', () => {
       return { stdout: '', stderr: '' };
     });
 
-    // When loadLiveSessionKeys returns null (unreadable runtime/Pi lease), fail closed and protect all.
     const failClosed = await listWorktreeCleanupCandidates(repo, {
       gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
       readActiveSessionPaths: async () => [],
@@ -646,7 +621,6 @@ describe('auto-cleanup policy & background sweep', () => {
     });
     expect(failClosed.items.every((i) => i.category === 'protected')).toBe(true);
 
-    // Locked, mid-rebase, lock-busy, and clean-safe handled independently without aborting batch.
     const deps: IdleCleanupDeps = {
       gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
       readActiveSessionPaths: async () => [],
@@ -859,7 +833,6 @@ describe('auto-cleanup policy & background sweep', () => {
       activeGitCalls += 1;
       peakGitConcurrency = Math.max(peakGitConcurrency, activeGitCalls);
       try {
-        // Yield a microtask so overlapping concurrent probes actually overlap in-flight.
         await Promise.resolve();
         await Promise.resolve();
         if (cwd === nonGitDir) {
@@ -904,8 +877,6 @@ describe('auto-cleanup policy & background sweep', () => {
     const listKeptRecyclePaths = vi.fn(async () => []);
     const estimateDiskBytes = vi.fn(async (_p: string) => ({ bytes: 1024, approximate: false }));
 
-    // Intentionally omit `readDefaultRef` so production `resolveFallbackDefaultRef`
-    // runs `symbolic-ref`/`rev-parse --verify` through the same concurrency limiter.
     const baseDeps: IdleCleanupDeps = {
       gitExec: gitExecMock,
       listKnownBaseRepos: async () => [missingDir, plainFile, nonGitDir, repoA.repo, repoB.repo, bareRepo],
@@ -920,8 +891,6 @@ describe('auto-cleanup policy & background sweep', () => {
       isMacOs: false,
     };
 
-    // 1. Storage overview: zero ENOENTs on missing/file, single probe on non-git, preserves bare repos,
-    // shared snapshot once, zero git/disk probes on protected worktrees, GIT_LISTING_MAX_BUFFER on ls-files -v.
     const overview = await listWorktreeStorageOverview(baseDeps);
     expect(overview.repos).toHaveLength(3);
     expect(overview.repos.map((r) => r.baseRepo)).toContain(bareRepo);
@@ -938,8 +907,6 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(lsFilesMaxBuffers.every((buf) => (buf ?? 0) >= GIT_LISTING_MAX_BUFFER)).toBe(true);
     expect(peakGitConcurrency).toBeLessThanOrEqual(4);
 
-    // 2. Background auto-cleanup: skips protected, unmanaged, recent-mtime, skips ALL disk estimation,
-    // preserves bare repos, and bounds global probe concurrency (including default-ref probes) to <= 2.
     gitExecMock.mockClear();
     estimateDiskBytes.mockClear();
     peakGitConcurrency = 0;
