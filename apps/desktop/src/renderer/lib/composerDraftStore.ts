@@ -446,6 +446,7 @@ export function stripComposerDraftWorkspaceMentions(
   expectedOwnerId?: string,
 ): void {
   if (expectedOwnerId !== undefined && activeDataOwnerId !== expectedOwnerId) return;
+  flushDraft(sessionId);
   const draft = getDraft(sessionId);
   if (!draft?.text) return;
   saveDraft(sessionId, { ...draft, text: stripLocalMentionChips(draft.text, deviceChanged) });

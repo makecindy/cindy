@@ -13,9 +13,11 @@ import {
 import {
   discardDraft,
   getDraft as getComposerDraft,
+  registerDraftFlush,
   saveDraft as saveComposerDraft,
   setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
+import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { getDefaultNewTaskWorkingDir, setDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
@@ -163,7 +165,7 @@ describe('removed local project workspace', () => {
     });
   });
 
-  it('drops project-relative chips when dropping the workspace and keeps text and attachments', () => {
+  it('flushes pending text before dropping project-relative chips and keeps attachments', () => {
     const path = '/projects/removed';
     const attachment: AttachedFile = {
       id: 'note', name: 'note.txt', path: '/tmp/note.txt', size: 5,
@@ -176,16 +178,28 @@ describe('removed local project workspace', () => {
     }));
     patchDraft({ workingDir: path, explicitNoProject: false });
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+      text: { type: 'doc', content: [{ type: 'paragraph', content: [...chips, companion] }] },
+      attachments: [attachment],
+    });
+
+    const scheduler = createComposerDraftSaveScheduler();
+    const unregisterFlush = registerDraftFlush(NEW_MAKER_DRAFT_KEY, scheduler.flush);
+    scheduler.schedule(() => saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
       text: { type: 'doc', content: [{ type: 'paragraph', content: [ordinaryText, ...chips, companion] }] },
       attachments: [attachment],
-    });
+    }, { silent: true }));
 
-    clearHiddenLocalProjectWorkspace('owner-a', [`local:${path}`], 'darwin');
+    try {
+      clearHiddenLocalProjectWorkspace('owner-a', [`local:${path}`], 'darwin');
 
-    expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)).toMatchObject({
-      text: { type: 'doc', content: [{ type: 'paragraph', content: [ordinaryText, companion] }] },
-      attachments: [attachment],
-    });
+      expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)).toMatchObject({
+        text: { type: 'doc', content: [{ type: 'paragraph', content: [ordinaryText, companion] }] },
+        attachments: [attachment],
+      });
+    } finally {
+      unregisterFlush();
+      scheduler.cancel();
+    }
   });
 
   it('preserves an SSH project with the same path as the hidden local project', () => {
