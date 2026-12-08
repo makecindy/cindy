@@ -640,6 +640,19 @@ function enableLegacySessionFallback(
 }
 
 describe('DrizzleScheduleStorage (in-memory)', () => {
+  it('does not warn for unused model fields on ACP companion script schedules', async () => {
+    const h = createStorageHarness();
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', executionMode: 'script',
+        modelAgentKind: 'codex', model: 'retained-model' }));
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
+      await h.storage.update('sch-1', { executionMode: 'agent' });
+      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+    } finally { h.close(); }
+  });
+
   it('reports stale ACP companion overrides on reads without writing definitions, and clears the warning after repair', async () => {
     const queries: { query: string; params: unknown[] }[] = [];
     const h = createStorageHarness(queries);

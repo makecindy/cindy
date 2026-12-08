@@ -51,7 +51,7 @@ async function fixture() {
     providerId: 'acp-plugin:fixture:engine', agentDeviceId: null, remoteHostId: null };
   const applyModel = vi.fn(async () => {});
   const fire = vi.fn(async (schedule: Schedule) => {
-    if (schedule.modelAgentKind && schedule.model) {
+    if (schedule.executionMode !== 'script' && schedule.modelAgentKind && schedule.model) {
       const selection: ScheduledModelSelection = { agentKind: schedule.modelAgentKind,
         model: schedule.model, providerId: schedule.providerId ?? null, effort: null, fastMode: false };
       await applyScheduledModelSelection(selection, {
@@ -91,6 +91,25 @@ const base = { name: 'Fixture automation', prompt: 'Fixture only', cronExpr: '0 
   manual: true, recurring: true, agentKind: 'codex', bindToCurrentSession: true };
 
 describe('Desktop target admission through scheduler MCP', () => {
+  it('preserves unused model fields on script schedules bound to an ACP companion', async () => {
+    const h = await fixture();
+    try {
+      const created = await h.call('schedule_create', { ...base, executionMode: 'script',
+        workingDir: 'D:/fixture', scriptConfig: { command: 'echo fixture', timeoutMs: 1000 },
+        modelAgentKind: 'codex', model: 'retained-model', providerId: 'retained-provider' });
+      expect(created.ok).toBe(true);
+      const id = created.data.id;
+      expect((await h.call('schedule_update', { id, name: 'Renamed script' })).ok).toBe(true);
+      expect((await h.call('schedule_run_now', { id })).ok).toBe(true);
+      expect([...h.runs.values()]).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect(h.applyModel).not.toHaveBeenCalled();
+      expect(await h.call('schedule_update', { id, executionMode: 'agent' })).toMatchObject({
+        ok: false, code: 'UNSUPPORTED_CAPABILITY',
+      });
+      expect(h.definitions.get(id)?.executionMode).toBe('script');
+    } finally { await h.close(); }
+  });
+
   it.each(['codex', 'acp'])('rejects %s overrides before create/update storage mutations and preserves inherited runs', async modelAgentKind => {
     const h = await fixture();
     try {
