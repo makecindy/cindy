@@ -2420,6 +2420,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     forgetSessionMemoryState(sessionId) {
       forgetLeadDispatchLedger(sessionId);
+      outOfTurnReportTargets.delete(sessionId);
     },
     captureLocalWorkerReport(sessionId) {
       const state = autoBridge.get(sessionId);

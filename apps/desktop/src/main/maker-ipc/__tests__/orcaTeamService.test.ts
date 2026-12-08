@@ -4393,6 +4393,28 @@ describe('OrcaTeamService out-of-turn worker report', () => {
 
     expect(leadMessages).toEqual([]);
   });
+
+  it('drops the out-of-turn target when the worker session closed permanently', async () => {
+    const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
+    const { service } = createDeps({ sendAutoBridgeToLead });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '派子代理跑这件事',
+    });
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '已启动子代理，正在等待其返回结果',
+    });
+    service.forgetSessionMemoryState('worker-session-1');
+    await service.reportOutOfTurnWorkerText('worker-session-1', '子代理的最终回答');
+
+    expect(leadMessages).toEqual([
+      '[Auto-bridged: worker 已完成，系统自动回传结果]\n\n已启动子代理，正在等待其返回结果',
+    ]);
+  });
 });
 
 describe('OrcaTeamService superseded worker failure notices', () => {
