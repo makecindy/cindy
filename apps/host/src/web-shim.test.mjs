@@ -488,3 +488,17 @@ test('typed Host errors reach the renderer as [CODE] message; other failures as 
     await assert.rejects(b.api.localDb.sessions.list(), { code: `HTTP_${status}`, message: text });
   }
 });
+
+test('shortcut changes reach the Host as single operations, never as the page mirror', async () => {
+  const combo = { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false };
+  const boot = { appShortcuts: { overrides: { 'rename-task': { ...combo, alt: true } }, platform: 'darwin' } };
+  const b = browser(() => ({ overrides: {}, platform: 'darwin' }), `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  await b.api.appShortcuts.setOverride('toggle-sidebar', combo);
+  await b.api.appShortcuts.clearOverride('toggle-sidebar');
+  await b.api.appShortcuts.resetAll();
+  assert.deepEqual(b.calls.map(call => [call.url, call.body]), [
+    ['/api/settings/shortcuts/set', { op: 'set', id: 'toggle-sidebar', combo }],
+    ['/api/settings/shortcuts/set', { op: 'clear', id: 'toggle-sidebar' }],
+    ['/api/settings/shortcuts/set', { op: 'reset' }],
+  ]);
+});

@@ -323,10 +323,10 @@ import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
   readProfileSettings,
   writeAppearanceSettingsPatch,
-  writeAppShortcutOverrides,
   writeLayout,
   writeSidebarSettings,
 } from './profile-settings.mjs';
+import { applyAppShortcutChange } from './app-shortcuts-change.js';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
@@ -3423,8 +3423,8 @@ const serverDeps = {
       eventHub.publish({ type: 'settings_changed', domain: 'sidebar', value: applied });
       return applied;
     },
-    setShortcuts: async (overrides: unknown) => {
-      const applied = writeAppShortcutOverrides(hostProfileInput(), overrides);
+    setShortcuts: async (change: unknown) => {
+      const applied = await applyAppShortcutChange(hostProfileInput(), change);
       eventHub.publish({ type: 'settings_changed', domain: 'shortcuts', value: applied });
       return applied;
     },

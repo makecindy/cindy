@@ -4,7 +4,7 @@ import path from 'node:path';
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { coerceLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { normalizeAppearanceSettings } from '../../desktop/src/shared/appearanceSettings.ts';
-import { normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
+import { appShortcutOverridesOf, normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
 import { normalizeVoiceInputDataSnapshot } from '../../desktop/src/shared/voiceInputData.ts';
 
 const FILE_NAMES = {
@@ -125,7 +125,7 @@ export function readProfileSettings(input) {
     layout,
     analytics: normalizeAnalytics(analyticsFile.value),
     appShortcuts: {
-      overrides: normalizeAppShortcutOverrides(shortcutsFile.value, platform),
+      overrides: normalizeAppShortcutOverrides(appShortcutOverridesOf(shortcutsFile.value), platform),
       platform,
     },
     sidebar: normalizeSidebar(sidebarFile.value),
@@ -164,13 +164,4 @@ export function writeSidebarSettings(input, value) {
   const normalized = normalizeSidebar(value);
   writeJsonAtomic(paths.sidebar, normalized);
   return normalized;
-}
-
-export function writeAppShortcutOverrides(input, overrides, platform = process.platform) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  writeJsonAtomic(paths.shortcuts, overrides ?? {});
-  return {
-    overrides: normalizeAppShortcutOverrides(overrides, platform),
-    platform,
-  };
 }
