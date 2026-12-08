@@ -55,6 +55,7 @@ type Output = {
   chunks: Buffer[];
   bytes: number;
   total: number;
+  playbackEndMs: number;
   done: boolean;
   discarded: boolean;
   localOnly?: boolean;
@@ -675,6 +676,10 @@ export class RealtimeVoiceSession {
     return false;
   }
 
+  private hasFinishedPlayback(output: Output): boolean {
+    return output.done && output.bytes === 0 && this.now() >= output.playbackEndMs;
+  }
+
   async start(): Promise<void> {
     const connectStartedAt = this.now();
     this.startedAt = connectStartedAt;
@@ -1080,10 +1085,9 @@ export class RealtimeVoiceSession {
         return;
       }
       if (this.ready && this.adapter.isDashScope && errorType === 'invalid_request_error') {
-        if (
-          this.awaitingResponse &&
-          this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse()
-        ) {
+        this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
+        const lostResponse = this.awaitingResponse;
+        if (lostResponse) {
           this.awaitingResponse = false;
           this.explicitResponse = false;
           this.awaitingExplicitKind = null;
@@ -1093,8 +1097,10 @@ export class RealtimeVoiceSession {
         (this.deps.log?.warn ?? this.deps.log?.info)?.('native realtime request rejected', {
           errorCode,
           errorType,
+          lostResponse,
         });
         this.deps.emit({ type: 'realtime-request-rejected' });
+        if (lostResponse) this.continueResponse();
         return;
       }
       const quotaExceeded = isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type);
@@ -1294,6 +1300,7 @@ export class RealtimeVoiceSession {
       const wasBusy = now < this.playbackBusyUntilMs;
       const deltaDurationMs = pcm.length / 48;
       this.playbackBusyUntilMs = Math.max(now, this.playbackBusyUntilMs) + deltaDurationMs;
+      output.playbackEndMs = this.playbackBusyUntilMs;
       const chunkKind = this.responseKinds.get(output.response) === 'progress' ? 'progress' : 'other';
       if (!wasBusy || this.activePlaybackKind !== 'other') {
         this.activePlaybackKind = chunkKind;
@@ -1557,6 +1564,7 @@ export class RealtimeVoiceSession {
         chunks: [],
         bytes: 0,
         total: 0,
+        playbackEndMs: 0,
         text: '',
         done: false,
         discarded: this.question || this.rejectedResponses.has(response),
@@ -1667,6 +1675,16 @@ export class RealtimeVoiceSession {
     const allowDisabledTurnContinuation = isToolsDisabledTurn
       ? ++this.disabledTurnToolRefusals <= MAX_DISABLED_TURN_TOOL_REFUSALS
       : true;
+    if (this.adapter.isGeminiLive && isToolsDisabledTurn && !allowDisabledTurnContinuation) {
+      clearTimeout(tool.timer);
+      if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+      tool.handled = true;
+      (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime disabled-turn tool call dropped', {
+        responseId: tool.responseId,
+        tool: tool.name,
+      });
+      return;
+    }
     const alreadySpoke = this.spokenResponses.has(tool.responseId);
     try {
       this.deps.assertCurrent();
@@ -2323,6 +2341,8 @@ export class RealtimeVoiceSession {
           ),
         );
       }
+      const now = this.now();
+      const playbackEndMs = Math.max(now, this.playbackBusyUntilMs) + cachedPcm.byteLength / 48;
       const output: Output = {
         response: itemId,
         sequence: seq,
@@ -2330,6 +2350,7 @@ export class RealtimeVoiceSession {
         chunks,
         bytes: cachedPcm.byteLength,
         total: cachedPcm.byteLength,
+        playbackEndMs,
         done: true,
         discarded: false,
         localOnly: true,
@@ -2337,9 +2358,7 @@ export class RealtimeVoiceSession {
       };
       this.outputs.set(itemId, output);
       this.totalBuffered += cachedPcm.byteLength;
-      const now = this.now();
-      this.playbackBusyUntilMs =
-        Math.max(now, this.playbackBusyUntilMs) + cachedPcm.byteLength / 48;
+      this.playbackBusyUntilMs = playbackEndMs;
       this.activePlaybackKind = 'other';
       this.deps.beginTurn(itemId, 'assistant');
       this.deps.turn(itemId, 'assistant', text, true);
@@ -2636,7 +2655,7 @@ export class RealtimeVoiceSession {
     this.lastDisconnect = info;
     if (this.adapter?.isDashScope) {
       for (const [id, output] of this.outputs) {
-        if (!output.discarded && (!output.done || output.bytes > 0)) {
+        if (!output.discarded && !this.hasFinishedPlayback(output)) {
           this.deps.interrupted(id, true);
         }
       }

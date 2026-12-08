@@ -396,6 +396,7 @@ export class VoiceConversationController {
           return;
         }
         if (event.type === 'ended') {
+          if (this.state.phase === 'error') return;
           if (this.state.phase === 'connecting') this.fail('connection');
           else this.end('remote_end');
           return;

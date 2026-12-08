@@ -2656,6 +2656,22 @@ describe('microphone-only mute', () => {
     toastInfo.mockRestore();
   });
 
+  it('keeps a fatal realtime error on screen when the host ends the call afterwards', async () => {
+    const f = fixture();
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'Cherry',
+    };
+    await f.controller.start(realtimeSelection);
+    f.emit({ type: 'error', text: 'quota' });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+    f.emit({ type: 'ended' });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+  });
+
   it('stops sending mic audio synchronously before microphone.stop and api.end on hangup', async () => {
     const f = fixture();
     const order: string[] = [];

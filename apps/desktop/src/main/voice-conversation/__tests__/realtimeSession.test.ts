@@ -3428,4 +3428,148 @@ describe('DashScope native realtime session', () => {
     );
     expect(f.events).not.toContainEqual({ type: 'error', text: '' });
   });
+
+  it('resumes queued narration after a native request rejection that cannot be attributed', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
+    expect(f.session.deliverResult('task-first', 'first result')).toBe(true);
+    await f.drainEvents();
+    const createsAfterFirst = f.received.filter((e) => e.type === 'response.create').length;
+    expect(f.session.deliverResult('task-second', 'second result')).toBe(true);
+    await f.drainEvents();
+    expect(f.received.filter((e) => e.type === 'response.create').length).toBe(createsAfterFirst);
+
+    f.send({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        code: 'COMMON_ERROR',
+        message: 'InternalError.Algo.InvalidParameter: rejected without a matching event id',
+        event_id: 'evt-unattributed',
+      },
+    });
+    await vi.waitFor(() => {
+      expect(f.received.filter((e) => e.type === 'response.create').length).toBe(
+        createsAfterFirst + 1,
+      );
+    });
+    const spoken = f.received.filter(
+      (e) =>
+        e.type === 'conversation.item.create' &&
+        JSON.stringify(e.item ?? {}).includes('second result'),
+    );
+    expect(spoken).toHaveLength(1);
+    expect(f.events).toContainEqual({ type: 'realtime-request-rejected' });
+    expect(f.session.isStopped()).toBe(false);
+  });
+
+  it('keeps a reply out of reconnect history until its playback has finished', async () => {
+    let clock = 1_000_000;
+    const interruptedPlaying = vi.fn();
+    const playing = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      { interrupted: interruptedPlaying, now: () => clock },
+      true,
+    );
+    const reply = (f: Awaited<ReturnType<typeof fixture>>, id: string, text: string) => {
+      f.send({ type: 'response.created', response: { id: 'resp-' + id } });
+      f.send({
+        type: 'response.audio.delta',
+        response_id: 'resp-' + id,
+        item_id: id,
+        content_index: 0,
+        delta: Buffer.alloc(48_000).toString('base64'),
+      });
+      f.send({ type: 'response.done', response: { id: 'resp-' + id, status: 'completed' } });
+      f.send({
+        type: 'response.audio_transcript.done',
+        response_id: 'resp-' + id,
+        item_id: id,
+        transcript: text,
+      });
+    };
+    reply(playing, 'answer-long', 'a long reply');
+    await playing.drainEvents();
+    expect(await playing.session.read('answer-long')).toMatchObject({ done: true });
+    playing.closePeer(1011);
+    await vi.waitFor(() => expect(interruptedPlaying).toHaveBeenCalledWith('answer-long', true));
+
+    const interruptedFinished = vi.fn();
+    const finished = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      { interrupted: interruptedFinished, now: () => clock },
+      true,
+    );
+    reply(finished, 'answer-done', 'a fully played reply');
+    await finished.drainEvents();
+    expect(await finished.session.read('answer-done')).toMatchObject({ done: true });
+    clock += 60_000;
+    finished.closePeer(1011);
+    await vi.waitFor(() => expect(finished.session.isStopped()).toBe(true));
+    expect(interruptedFinished).not.toHaveBeenCalled();
+  });
+
+  it('stops answering Gemini tool calls once the disabled-turn refusal budget is spent', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    const sent: any[] = [];
+    const logs: string[] = [];
+    let peer!: WebSocket;
+    server.on('connection', (socket) => {
+      peer = socket;
+      socket.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        sent.push(msg);
+        if (msg.setup) socket.send(JSON.stringify({ setupComplete: {} }));
+      });
+    });
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(async () => {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'gemini-live',
+        providerId: 'google',
+        agent: 'codex',
+        modelId: 'gemini-4-live',
+        voice: 'Puck',
+      },
+      connection: () => ({
+        url: 'ws://127.0.0.1:' + port + '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+        headers: { 'x-goog-api-key': 'test-google-key' },
+        protocol: 'gemini-live',
+      }),
+      assertCurrent: () => undefined,
+      reference: { companionName: 'Cindy', identity: 'Test', locale: 'zh-CN', userName: 'Dash' },
+      emit: () => undefined,
+      beginTurn: () => undefined,
+      turn: () => true,
+      interrupted: () => undefined,
+      handoff: async () => true,
+      log: { info: (msg: string) => logs.push(msg), warn: (msg: string) => logs.push(msg) },
+    });
+    cleanups.push(async () => session.stop());
+    await session.start();
+    expect(session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    await vi.waitFor(() => expect(sent.some((m) => Boolean(m.clientContent))).toBe(true));
+
+    const toolCalls = () => sent.filter((m) => Boolean(m.toolResponse)).length;
+    const call = (id: string) =>
+      peer.send(
+        JSON.stringify({ toolCall: { functionCalls: [{ id, name: 'list_tasks', args: {} }] } }),
+      );
+    call('fc_1');
+    await vi.waitFor(() => expect(toolCalls()).toBe(1));
+    call('fc_2');
+    await vi.waitFor(() => expect(toolCalls()).toBe(2));
+    call('fc_3');
+    await vi.waitFor(() => expect(logs).toContain('realtime disabled-turn tool call dropped'));
+    expect(toolCalls()).toBe(2);
+    expect(JSON.stringify(sent.filter((m) => Boolean(m.toolResponse)))).not.toContain('fc_3');
+    session.stop();
+  });
 });
