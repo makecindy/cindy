@@ -392,11 +392,8 @@ import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-lin
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
-import {
-  collectStreamWithLimit,
-  createLightboxMediaHandlers,
-  REMOTE_IMAGE_MAX_BYTES,
-} from './lightboxMediaActions';
+import { registerLightboxMediaIpc } from './lightboxMediaIpc';
+import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
 import { createChatAttachmentSaveHandler } from './chatAttachmentSave';
 import { createChatAttachmentStageHandler } from './chatAttachmentStage';
 import {
@@ -9095,7 +9092,7 @@ const registerIpcHandlers = () => {
       }
     });
 
-    const lightboxMedia = createLightboxMediaHandlers({
+    registerLightboxMediaIpc({
       isPathAllowed,
       realpath: (absPath) => fs.promises.realpath(absPath),
       resolveImageCacheUrl: (url) =>
@@ -9168,19 +9165,6 @@ const registerIpcHandlers = () => {
       now: () => Date.now(),
     });
 
-    ipcMain.handle('media:open-with-default-app', (_event, params: { url: string }) =>
-      lightboxMedia.openWithDefaultApp(params),
-    );
-    ipcMain.handle('media:save-as', (_event, params: { url: string }) =>
-      lightboxMedia.saveAs(params),
-    );
-    ipcMain.handle(
-      'media:cache-for-session',
-      (_event, params: { url: string; sessionId: string }) => lightboxMedia.cacheForSession(params),
-    );
-    ipcMain.handle('media:read-image-bytes', (_event, params: { url: string }) =>
-      lightboxMedia.readImageBytes(params),
-    );
   }
 
   ipcMain.handle('file:system-preview', (event, filePath: unknown) => {

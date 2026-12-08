@@ -1294,12 +1294,12 @@
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:login` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:logout` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
-| `media:cache-for-session` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
+| `media:cache-for-session` | invoke | A（附件与媒体库） | — | 0 | `lightboxMediaIpc.ts` |
 | `media:copy-png-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:copy-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `media:open-with-default-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `media:read-image-bytes` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `media:save-as` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
+| `media:open-with-default-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
+| `media:read-image-bytes` | invoke | A（附件与媒体库） | — | 0 | `lightboxMediaIpc.ts` |
+| `media:save-as` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 2 | `menubar/ipc.ts` |
 | `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `menubar/deviceIconsIpc.ts` |
 | `menubar:set-enabled` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `menubar/ipc.ts` |
