@@ -45,6 +45,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
+  buildDockerComposeSnippet,
   DEFAULT_RELAY_PORT,
   DOCKER_SETUP_TOKEN_MAX_LENGTH,
   DOCKER_SETUP_TOKEN_MIN_LENGTH,
@@ -443,29 +444,6 @@ function generateDockerSetupToken(): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function buildDockerComposeSnippet(publicUrl: string, setupToken: string | null): string {
-  const tokenLine = setupToken
-    ? `      SETUP_TOKEN: "${setupToken}"`
-    : '      SETUP_TOKEN: "${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}"';
-  return `services:
-  cindy-relay:
-    image: ghcr.io/makecindy/cindy-relay:latest
-    restart: unless-stopped
-    environment:
-      PUBLIC_URL: ${publicUrl}
-${tokenLine}
-      TRUSTED_PROXIES: "127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
-      UDP_PORT: "3479"
-    volumes:
-      - cindy-relay-data:/var/lib/cindy-relay
-    ports:
-      - "127.0.0.1:18080:8080"
-      - "3479:3479/udp"
-
-volumes:
-  cindy-relay-data:`;
 }
 
 function DockerForm({

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Bootstrap } from '@cindy/agent-net-relay';
 import { claimDockerRelay, DOCKER_SETUP_PATH, DockerRelayClaimError, type DockerRelayInitArgs } from '../selfHostedRelayDocker.js';
-import { normalizeDockerRelayAddress, parseSelfHostedRelayCommand } from '../../../shared/selfHostedRelay.js';
+import { buildDockerComposeSnippet, normalizeDockerRelayAddress, parseSelfHostedRelayCommand } from '../../../shared/selfHostedRelay.js';
 
 const RELAY_ID = '11111111-2222-4333-8444-555555555555';
 const PUB_KEY = 'A'.repeat(43);
@@ -180,5 +180,19 @@ describe('claim-docker command parsing', () => {
         setupToken: 'short-token-12',
       }),
     ).toBeNull();
+  });
+
+  it('escapes YAML quotes, backslashes, and Compose interpolation in custom Docker setup tokens', () => {
+    const token = 'abc"def\\nghi$HOME1234';
+    const snippet = buildDockerComposeSnippet('https://relay.example.com', token);
+    const tokenLine = snippet.split('\n').find((line) => line.includes('SETUP_TOKEN:'));
+    expect(tokenLine).toBe('      SETUP_TOKEN: "abc\\"def\\\\nghi$$HOME1234"');
+
+    const rawYamlScalar = tokenLine!.slice(tokenLine!.indexOf('SETUP_TOKEN:') + 'SETUP_TOKEN:'.length).trim();
+    const afterComposeInterpolation = rawYamlScalar.replace(/\$\$/g, '$');
+    expect(JSON.parse(afterComposeInterpolation)).toBe(token);
+
+    const placeholderSnippet = buildDockerComposeSnippet('${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}', null);
+    expect(placeholderSnippet).toContain('SETUP_TOKEN: "${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}"');
   });
 });

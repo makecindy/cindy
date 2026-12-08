@@ -278,6 +278,29 @@ export function normalizeDockerRelayAddress(value: string): string | null {
 
 export const DOCKER_SETUP_TOKEN_MIN_LENGTH = 16;
 export const DOCKER_SETUP_TOKEN_MAX_LENGTH = 256;
+
+export function buildDockerComposeSnippet(publicUrl: string, setupToken: string | null): string {
+  const tokenLine = setupToken
+    ? `      SETUP_TOKEN: ${JSON.stringify(setupToken).replace(/\$/g, '$$$$')}`
+    : '      SETUP_TOKEN: "${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}"';
+  return `services:
+  cindy-relay:
+    image: ghcr.io/makecindy/cindy-relay:latest
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: ${publicUrl}
+${tokenLine}
+      TRUSTED_PROXIES: "127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+      UDP_PORT: "3479"
+    volumes:
+      - cindy-relay-data:/var/lib/cindy-relay
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "3479:3479/udp"
+
+volumes:
+  cindy-relay-data:`;
+}
 function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
