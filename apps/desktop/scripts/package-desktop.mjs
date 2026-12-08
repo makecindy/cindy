@@ -8,7 +8,7 @@ import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
 import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
 import { installPinnedPlatform as installPinnedRipgrep } from '../../../tools/ripgrep/update.mjs';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
-import { desktopLogUploadBuildEnv } from '../../../scripts/shared/log-upload-build-env.mjs';
+import { desktopLogUploadBuildEnv, LOG_UPLOAD_TARGET_ENV } from '../../../scripts/shared/log-upload-build-env.mjs';
 import {
   DESKTOP_ROOT,
   RELEASE_DIR,
@@ -38,6 +38,7 @@ import {
   artifactRelDir,
   artifactBaseName,
   buildBuildInfo,
+  packagedDesktopLayout,
   debianArch,
   pageManualBuildInfo,
   assertPageManualCommitted,
@@ -78,10 +79,7 @@ function collectBuildMeta() {
 
 function verifyPackagedSourceMetadata({ appName, platform, arch, expectedCommit }) {
   const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-${platform}-${arch}`);
-  const metadataPath =
-    platform === 'darwin'
-      ? path.join(packagedDir, `${appName}.app`, 'Contents', 'Resources', 'cindy-source.json')
-      : path.join(packagedDir, 'resources', 'cindy-source.json');
+  const metadataPath = path.join(packagedDir, ...packagedDesktopLayout(platform, appName).resources.split('/'), 'cindy-source.json');
   if (!fs.existsSync(metadataPath)) {
     throw new Error(`packaged Cindy source metadata missing at ${metadataPath}`);
   }
@@ -137,6 +135,7 @@ function runForgeMake({
   region,
   version,
   versionless,
+  ciArtifact,
   noSign,
   webAuthnAppleTeamId,
   deferMacSigning,
@@ -149,7 +148,8 @@ function runForgeMake({
     ...process.env,
     NODE_ENV: 'production',
     ...desktopClientBuildEnv({ allowEnvOverride: false, authRegion: region }),
-    ...desktopLogUploadBuildEnv({ authRegion: region, allowMissing: versionless }),
+    ...(ciArtifact ? { [LOG_UPLOAD_TARGET_ENV]: '' } :
+      desktopLogUploadBuildEnv({ authRegion: region, allowMissing: versionless })),
     CINDY_AUTH_REGION: region,
     APP_VERSION: version,
     CINDY_WEBAUTHN_APPLE_TEAM_ID: webAuthnAppleTeamId ?? '',
@@ -359,7 +359,6 @@ async function finishLinux({ artifactDir, baseName, arch }) {
 }
 
 async function main() {
-  loadDotenv(undefined, { refreshReleaseConfig: false });
   let args;
   try {
     args = parsePackageArgs(process.argv.slice(2));
@@ -367,7 +366,12 @@ async function main() {
     console.error(`ERROR: ${err.message}`);
     process.exit(1);
   }
-  const { platform, archs, region, versionSpec, skipSmoke, allowUnsigned, noSign } = args;
+  const { platform, archs, region, versionSpec, skipSmoke, allowUnsigned, noSign, ciArtifact } = args;
+  if (ciArtifact) {
+    if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('--ci-artifact 只能在 GitHub Actions 中使用');
+  } else {
+    loadDotenv(undefined, { refreshReleaseConfig: false });
+  }
   const buildStage = args.stage === 'build';
   process.env.CINDY_AUTH_REGION = region;
   if (platform === 'darwin' && !noSign && !buildStage) applyMacSigningConfigToEnv(region);
@@ -481,6 +485,7 @@ async function main() {
       region,
       version,
       versionless,
+      ciArtifact,
       noSign,
       webAuthnAppleTeamId,
       deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
@@ -493,10 +498,9 @@ async function main() {
       expectedCommit: meta.commitSha,
     });
 
-    const drizzleOut =
-      platform === 'darwin'
-        ? path.join(DESKTOP_ROOT, 'out', `${appName}-darwin-${arch}`, `${appName}.app`, 'Contents', 'Resources', 'drizzle')
-        : path.join(DESKTOP_ROOT, 'out', `${appName}-${platformKey}`, 'resources', 'drizzle');
+    const drizzleOut = path.join(
+      DESKTOP_ROOT, 'out', `${appName}-${platformKey}`, ...packagedDesktopLayout(platform, appName).resources.split('/'), 'drizzle',
+    );
     verifyPackagedDrizzle(drizzleOut);
     verifyPackagedSkillVersionRecords(path.join(path.dirname(drizzleOut), 'system-skills'));
 
@@ -545,6 +549,7 @@ async function main() {
         mcpAppsManual,
         vendors,
       });
+      if (ciArtifact) buildInfo.purpose = 'ci-functional';
       buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
     } catch (err) {

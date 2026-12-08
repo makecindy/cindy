@@ -55,6 +55,7 @@ export function parsePackageArgs(argv, defaults = {}) {
     versionSpec: null,
     skipSmoke: false,
     allowUnsigned: false,
+    ciArtifact: false,
     noSign: false,
     vendors: null,
     stage: null,
@@ -80,12 +81,13 @@ export function parsePackageArgs(argv, defaults = {}) {
         break;
       case '--version': out.versionSpec = takeValue(a, i); i++; break;
       case '--skip-smoke': out.skipSmoke = true; break;
+      case '--ci-artifact': out.ciArtifact = true; break;
       case '--allow-unsigned': out.allowUnsigned = true; break;
       case '--no-sign': out.noSign = true; out.allowUnsigned = true; break;
       case '--vendors': out.vendors = takeValue(a, i); i++; break;
       case '--stage': out.stage = takeValue(a, i); i++; break;
       default:
-        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors/--stage)`);
+        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors/--stage/--ci-artifact)`);
     }
   }
 
@@ -138,6 +140,10 @@ export function parsePackageArgs(argv, defaults = {}) {
     if (out.noSign) throw new Error('--stage build 与 --no-sign 不能同时使用');
   }
   out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
+  if (out.ciArtifact && (!out.versionSpec || !isExplicitVersion(out.versionSpec) || out.versionSpec === VERSIONLESS_VERSION ||
+      out.region === 'dev' || archFlag === null || !out.skipSmoke || !out.noSign || out.vendors !== 'pinned')) {
+    throw new Error('--ci-artifact 需要显式非零版本、cn 或 global、显式 --arch、--skip-smoke、--no-sign 和 --vendors pinned');
+  }
   return out;
 }
 
@@ -188,6 +194,16 @@ export function artifactRelDir({ region, version, versionless, platformKey }) {
 
 export function artifactBaseName({ version, versionless }) {
   return `cindy-${versionless ? 'unversioned' : version}`;
+}
+
+export function packagedDesktopLayout(platform, appName) {
+  if (!SUPPORTED_PLATFORMS.includes(platform)) throw new Error(`不支持的 platform: ${platform}`);
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(appName)) throw new Error(`非法 app 名: ${appName}`);
+  if (platform !== 'darwin') {
+    return { app: '.', executable: platform === 'win32' ? `${appName}.exe` : appName, resources: 'resources' };
+  }
+  const contents = `${appName}.app/Contents`;
+  return { app: `${appName}.app`, executable: `${contents}/MacOS/${appName}`, resources: `${contents}/Resources` };
 }
 
 /**
