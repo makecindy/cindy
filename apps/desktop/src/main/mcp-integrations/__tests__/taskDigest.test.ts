@@ -55,6 +55,21 @@ describe('task digest assembly', () => {
     expect(remote.readQueueBlock).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the former queue head when delivery finishes during another digest read', async () => {
+    const { read, deps } = setup();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<null>();
+    let blocked = true;
+    deps.local.readActivity = async () => ({ phase: 'completed', queueBlock: blocked
+      ? { code: 'NOT_FOUND', queuedMessageId: 'A', nextAction: 'list_session_queue' } : undefined });
+    deps.local.prStatus = () => { started.resolve(); return release.promise; };
+    const digest = read({ sessionId: 'local-1' });
+    await started.promise;
+    blocked = false;
+    release.resolve(null);
+    expect(await digest).not.toHaveProperty('digest.queue_block');
+  });
+
   it('leaves out the conversation text of a task shared with guests and flags it', async () => {
     const { read } = setup();
     const result = await read({ sessionId: 'shared-1', callerSessionId: 'bot-main' });

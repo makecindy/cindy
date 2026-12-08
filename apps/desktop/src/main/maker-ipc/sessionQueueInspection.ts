@@ -1,14 +1,15 @@
 import type { SessionQueueBlock } from '@cindy/maker-shared/queue';
+import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 export async function readVisibleSessionQueueBlock(
   current: () => SessionQueueBlock | undefined,
-  source: () => Promise<string | null>,
+  row: () => Promise<Pick<SessionRowSnapshot, 'source' | 'hiddenAt' | 'status' | 'remoteHostId'> | null>,
 ) {
   const initial = current();
   if (!initial) return;
-  const sessionSource = await source();
-  if (!sessionSource || sessionSource === 'shared') return;
+  const session = await row();
+  if (!session?.source || session.source === 'shared' || session.hiddenAt != null || session.status !== 'active' || session.remoteHostId) return;
   const latest = current();
   return latest?.queuedMessageId === initial.queuedMessageId ? latest : undefined;
 }

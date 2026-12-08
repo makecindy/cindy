@@ -23,7 +23,7 @@ export function projectAcpRuntimeProfiles(
 }
 
 export function createLocalSessionRuntimeReader(deps: {
-  readQueueBlock(id: string): SessionRuntimeSnapshot['queueBlock'];
+  readQueueBlock(id: string): Promise<SessionRuntimeSnapshot['queueBlock']>;
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
   readActivity(id: string): Promise<SessionActivitySnapshot>;
   live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> | undefined;
@@ -47,13 +47,13 @@ export function createLocalSessionRuntimeReader(deps: {
     const agentDeviceId = typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
       ? row.agentDeviceId.trim()
       : null;
-    const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId)]);
+    const [activity, control, queueBlock] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId), deps.readQueueBlock(id)]);
     if (!current()) return missing;
     const live = deps.live(id);
     const turn = live?.getTurnControlSnapshot();
     const { baseline, effective } = projectAcpRuntimeProfiles(row, live);
     return { ok: true, runtime: {
-      queueBlock: deps.readQueueBlock(id),
+      queueBlock,
       ...activity, ...control, permissionMode: row.permissionMode,
       turnGeneration: turn?.turnGeneration ?? null, gracefulStopState: turn?.gracefulStopState ?? 'none',
       baselineProfile: baseline,

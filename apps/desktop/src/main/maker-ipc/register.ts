@@ -20283,7 +20283,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const scope = captureDataOwnerBroadcastScope();
     return readVisibleSessionQueueBlock(
       () => isDataOwnerBroadcastScopeCurrent(scope) ? inputCoordinator.getVisibleQueueBlock(id) : undefined,
-      () => readSessionSource(id),
+      () => getSessionRowSnapshotStrict(id),
     );
   };
   const sessionControlService = createSessionControlService({
@@ -20730,7 +20730,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
   };
   const readSessionRuntimeWithAcp = createLocalSessionRuntimeReader({
-    readQueueBlock: id => inputCoordinator.getVisibleQueueBlock(id),
+    readQueueBlock,
     readAcpTask: async (id) => {
       const [row] = await getDbClient().drizzle.select({
         model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,

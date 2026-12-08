@@ -265,11 +265,14 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         failure: { phase, error: watched?.error ?? null, errorReason: watched?.errorReason ?? null },
       }), null)
       : null;
+    const currentBlock = activity?.queueBlock && !facts.shared && queuedCount !== 0
+      ? (await settle(() => deps.local.readActivity(key), null))?.queueBlock
+      : undefined;
     return {
       ok: true,
       digest: assemble({
         key, now, watched, facts, activity, exchange, prStatus, queuedCount, suggestedRoute, error,
-        queueBlock: activity?.queueBlock,
+        queueBlock: currentBlock,
         queuePaused: facts.shared ? undefined : deps.local.queuePaused?.(key),
         local: true,
         device: null,

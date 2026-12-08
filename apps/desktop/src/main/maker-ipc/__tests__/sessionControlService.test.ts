@@ -34,7 +34,7 @@ function deferred<T>() {
 it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
-    readQueueBlock: id => id === 'child'
+    readQueueBlock: async id => id === 'child'
       ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
       model: 'saved', effort: 'high', permissionMode: 'ask',
@@ -70,7 +70,7 @@ it('reads the current live ACP task and a persisted child through get_session_ru
 it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
-    readQueueBlock: () => undefined,
+    readQueueBlock: async () => undefined,
     readAcpTask: async (id) => (id === 'remote-acp' ? {
       model: 'gemini-4-neon',
       effort: 'high',

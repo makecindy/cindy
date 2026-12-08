@@ -4,7 +4,7 @@ import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activi
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
-import { getSessionRowSnapshotStrict, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
 import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
@@ -146,7 +146,7 @@ export function createHostSessionControl(ports: {
         ...state,
         queueBlock: meta && !meta.remoteHostId ? await readVisibleSessionQueueBlock(
           () => ports.input.profileHoldReason() ? undefined : coordinator().getVisibleQueueBlock(id),
-          () => readSessionSource(id),
+          () => getSessionRowSnapshotStrict(id),
         ) : undefined,
         permissionMode: meta?.permissionMode,
         runtimeGeneration: profiles.control.generation,
