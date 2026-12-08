@@ -261,6 +261,37 @@ describe('会打路径的来源被挡在外', () => {
   });
 });
 
+describe('结构化错误与新增低风险基础设施白名单', () => {
+  it('精确放行 diag-error、renderer-error、host-error 与 r:render-watchdog，不放行其子 scope', () => {
+    for (const scope of ['diag-error', 'renderer-error', 'host-error', 'r:render-watchdog', 'agent-net', 'exec-file-diagnostic', 'model-group-decisions']) {
+      expect(isAllowedScope(scope)).toBe(true);
+      expect(isAllowedScope(`${scope}/child`)).toBe(false);
+      expect(isAllowedScope(`${scope}:child`)).toBe(false);
+    }
+  });
+
+  it('放行已审计的低风险基础设施根 scope', () => {
+    for (const scope of [
+      'log-upload',
+      'log-support',
+      'db-rpc',
+      'migrate',
+      'agent-binaries',
+      'agent-binaries/download-cache',
+      'managed-tools',
+      'outbound-proxy',
+      'outbound-fetch',
+      'remote-daemon-bridge',
+    ]) {
+      expect(isAllowedScope(scope)).toBe(true);
+    }
+  });
+
+  it('已移除无调用方的 dock-icon 根 scope', () => {
+    expect(isAllowedScope('dock-icon')).toBe(false);
+  });
+});
+
 describe('名单自身的卫生', () => {
   it('放行根没有重复项', () => {
     const roots = __testing.ALLOWED_ROOT_SCOPES;

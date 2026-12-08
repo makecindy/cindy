@@ -467,6 +467,86 @@ describe('computeCoveredAnchors：以 main 为准，agent 不得冒充覆盖', (
   });
 });
 
+describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon 错误日志', () => {
+  it('存在 cindy-update.log 时按 update-script 脱敏采集，并按错误关键词区分 level', async () => {
+    const logDir = path.join('/tmp', 'cindy-logs');
+    const today = dayKey(NOW);
+    const { deps } = harness({
+      [path.join(logDir, `main-${today}.log`)]: [
+        SENTINEL,
+        mainLine(NOW - 10_000, 'INFO ', 'updateService', 'launched updater'),
+      ].join('\n'),
+      [path.join(logDir, 'cindy-update.log')]: [
+        '2026-08-04T11:59:50Z checking staged package at /Users/tester/Library/Caches/cindy',
+        '2026-08-04T11:59:55Z error: signature verification failed',
+      ].join('\n'),
+    });
+
+    const result = await collectLogs(deps, { reason: 'manual', anchors: [] });
+    const updateRecords = result.records.filter((r) => r.scope === 'update-script');
+    expect(updateRecords).toHaveLength(2);
+    expect(updateRecords[0].level).toBe('info');
+    expect(updateRecords[0].msg).not.toContain('tester');
+    expect(updateRecords[1].level).toBe('error');
+    expect(updateRecords[1].msg).toContain('signature verification failed');
+  });
+
+  it('采集 extraMainLogDirs（如 Node Host）时沿用哨兵校验与白名单，并加 host/ 前缀', async () => {
+    const logDir = path.join('/tmp', 'cindy-logs');
+    const hostLogDir = path.join('/tmp', 'cindy-host-logs');
+    const today = dayKey(NOW);
+    const files: Record<string, string> = {
+      [path.join(logDir, `main-${today}.log`)]: [
+        SENTINEL,
+        mainLine(NOW - 20_000, 'INFO ', 'lifecycle', 'desktop ok'),
+      ].join('\n'),
+      [path.join(hostLogDir, `main-${today}.log`)]: [
+        SENTINEL,
+        mainLine(NOW - 15_000, 'ERROR', 'diag-error', 'diag-error {"v":1,"domain":"host","code":"HOST_BOOM","severity":"error"}'),
+        mainLine(NOW - 14_000, 'INFO ', 'host-message-stream', '用户对话正文绝不能带出'),
+      ].join('\n'),
+      [path.join('/tmp/remote-daemon', 'remote-daemon-errors.log')]:
+        '2026-08-04T11:59:58Z diag-error {"v":1,"domain":"remote-daemon","code":"DAEMON_CRASH","severity":"fatal"}',
+    };
+
+    const deps: CollectDeps = {
+      logDir,
+      extraMainLogDirs: [{ prefix: 'host', dir: hostLogDir }],
+      extraAuxiliaryFiles: [
+        {
+          path: path.join('/tmp/remote-daemon', 'remote-daemon-errors.log'),
+          scope: 'remote-daemon/diag-error',
+        },
+      ],
+      listDir: async (dir) => {
+        if (dir === logDir) return [`main-${today}.log`];
+        if (dir === hostLogDir) return [`main-${today}.log`];
+        return [];
+      },
+      openFile: async (filePath) => {
+        const content = files[filePath];
+        if (content === undefined) return null;
+        const buf = Buffer.from(content, 'utf8');
+        return {
+          size: async () => buf.length,
+          read: async (offset: number, length: number) =>
+            buf.subarray(offset, Math.min(offset + length, buf.length)),
+          close: async () => undefined,
+        };
+      },
+      now: () => NOW,
+      homeDir: '/Users/tester',
+      yieldToEventLoop: async () => undefined,
+      joinPath: (...parts) => path.join(...parts),
+    };
+
+    const result = await collectLogs(deps, { reason: 'manual', anchors: [] });
+    expect(result.records.some((r) => r.scope === 'host/diag-error' && r.msg.includes('HOST_BOOM'))).toBe(true);
+    expect(result.records.some((r) => r.scope === 'remote-daemon/diag-error' && r.msg.includes('DAEMON_CRASH'))).toBe(true);
+    expect(JSON.stringify(result.records)).not.toContain('用户对话正文');
+  });
+});
+
 describe('第四层：上报记录只有五个白名单字段', () => {
   it('产出的对象没有 tsMs 等内部字段', async () => {
     const logDir = path.join('/tmp', 'cindy-logs');

@@ -13,13 +13,27 @@ import {
   parseMainHeadTimestamp,
   parseMainLogText,
   startsWithFormatSentinel,
+  truncateMsg,
   type RandomAccessFile,
 } from './mainLogReader';
+import { redact } from './redact';
 import type { CollectResult, CollectStats, ParsedRecord, UploadRecord } from './types';
 import type { LogUploadReason } from '../../shared/logUpload';
 
+export interface ExtraMainLogDir {
+  prefix: string;
+  dir: string;
+}
+
+export interface ExtraAuxiliaryFile {
+  path: string;
+  scope: string;
+}
+
 export interface CollectDeps {
   logDir: string;
+  extraMainLogDirs?: readonly ExtraMainLogDir[];
+  extraAuxiliaryFiles?: readonly ExtraAuxiliaryFile[];
   listDir(dir: string): Promise<string[]>;
   openFile(filePath: string): Promise<(RandomAccessFile & { close(): Promise<void> }) | null>;
   now(): number;
@@ -62,9 +76,52 @@ export function windowDateKeys(nowMs: number, lookbackDays: number): string[] {
 
 interface FilePlan {
   path: string;
-  kind: 'main' | 'agent';
+  kind: 'main' | 'agent' | 'aux-text';
   dateKey: string;
   anchorDistanceMs: number;
+  scopePrefix?: string;
+  auxScope?: string;
+}
+
+const AUXILIARY_LOG_FILES: ReadonlyArray<{ name: string; scope: string }> = [
+  { name: 'cindy-update.log', scope: 'update-script' },
+  { name: 'cindy-relaunch.log', scope: 'update-relaunch' },
+];
+
+const MAX_AUXILIARY_BYTES = 64 * 1024;
+const MAX_AUXILIARY_LINES = 100;
+const AUX_TS_RE = /^\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2})?)\]?/;
+const AUX_ERROR_RE = /\b(?:error|failed|fatal|exception|aborted|denied)\b/i;
+
+function parseAuxiliaryText(
+  text: string,
+  options: { scope: string; fallbackTsMs: number; fromFileStart: boolean; homeDir: string },
+): { records: ParsedRecord[]; linesScanned: number } {
+  const rawLines = text.split('\n');
+  const startIdx = options.fromFileStart ? 0 : 1;
+  const nonEmpty: string[] = [];
+  for (let i = startIdx; i < rawLines.length; i += 1) {
+    const cleaned = rawLines[i].replace(/\r$/, '').trim();
+    if (cleaned) nonEmpty.push(cleaned);
+  }
+  const tail = nonEmpty.length > MAX_AUXILIARY_LINES ? nonEmpty.slice(-MAX_AUXILIARY_LINES) : nonEmpty;
+  const fallbackIso = new Date(options.fallbackTsMs).toISOString();
+  const records: ParsedRecord[] = tail.map((line) => {
+    const tsMatch = AUX_TS_RE.exec(line);
+    const parsedTs = tsMatch ? Date.parse(tsMatch[1]) : Number.NaN;
+    const tsMs = Number.isFinite(parsedTs) ? parsedTs : options.fallbackTsMs;
+    const ts = Number.isFinite(parsedTs) ? tsMatch![1] : fallbackIso;
+    const level = AUX_ERROR_RE.test(line) ? 'error' : 'info';
+    return {
+      ts,
+      tsMs,
+      level,
+      src: 'main',
+      scope: options.scope,
+      msg: truncateMsg(redact(line, options.homeDir)),
+    };
+  });
+  return { records, linesScanned: Math.max(0, rawLines.length - startIdx) };
 }
 
 function dayAnchorDistance(dateKey: string, anchors: readonly number[]): number {
@@ -104,7 +161,7 @@ export async function collectLogs(
   const lookbackDays = resolveLookbackDays(nowMs, anchors);
   const dateKeys = windowDateKeys(nowMs, lookbackDays);
 
-  const existing = new Set(await safeListDir(deps));
+  const existing = new Set(await safeListDir(deps, deps.logDir));
   const plans: FilePlan[] = [];
   for (const dateKey of dateKeys) {
     const distance = dayAnchorDistance(dateKey, trimAnchors);
@@ -128,6 +185,42 @@ export async function collectLogs(
         });
       }
     }
+  }
+  for (const aux of AUXILIARY_LOG_FILES) {
+    if (existing.has(aux.name)) {
+      plans.push({
+        path: deps.joinPath(deps.logDir, aux.name),
+        kind: 'aux-text',
+        dateKey: dateKeys[0] ?? dateKeyLocal(nowMs),
+        anchorDistanceMs: Number.MAX_SAFE_INTEGER - 1,
+        auxScope: aux.scope,
+      });
+    }
+  }
+  for (const extra of deps.extraMainLogDirs ?? []) {
+    if (!extra.dir || extra.dir === deps.logDir) continue;
+    const extraExisting = new Set(await safeListDir(deps, extra.dir));
+    for (const dateKey of dateKeys) {
+      const mainName = `main-${dateKey}.log`;
+      if (!extraExisting.has(mainName)) continue;
+      plans.push({
+        path: deps.joinPath(extra.dir, mainName),
+        kind: 'main',
+        dateKey,
+        anchorDistanceMs: dayAnchorDistance(dateKey, trimAnchors) + 1,
+        scopePrefix: extra.prefix,
+      });
+    }
+  }
+  for (const extraAux of deps.extraAuxiliaryFiles ?? []) {
+    if (!extraAux.path) continue;
+    plans.push({
+      path: extraAux.path,
+      kind: 'aux-text',
+      dateKey: dateKeys[0] ?? dateKeyLocal(nowMs),
+      anchorDistanceMs: Number.MAX_SAFE_INTEGER,
+      auxScope: extraAux.scope,
+    });
   }
   plans.sort((a, b) => a.anchorDistanceMs - b.anchorDistanceMs);
 
@@ -172,9 +265,12 @@ export async function collectLogs(
         continue;
       }
 
-      const perFileBudget = Math.min(MAX_BYTES_PER_FILE, budget);
+      const perFileBudget =
+        plan.kind === 'aux-text'
+          ? Math.min(MAX_AUXILIARY_BYTES, budget)
+          : Math.min(MAX_BYTES_PER_FILE, budget);
 
-      const dayAnchor = earliestAnchorOnDay(plan.dateKey, anchors);
+      const dayAnchor = plan.kind === 'aux-text' ? null : earliestAnchorOnDay(plan.dateKey, anchors);
       let startOffset: number;
       let fromFileStart: boolean;
       if (size <= perFileBudget) {
@@ -206,16 +302,31 @@ export async function collectLogs(
           windowEndsAtEof,
           homeDir: deps.homeDir,
         });
-        all.push(...parsed.records);
+        const scopedRecords = plan.scopePrefix
+          ? parsed.records.map((r) => ({ ...r, scope: `${plan.scopePrefix}/${r.scope}` }))
+          : parsed.records;
+        all.push(...scopedRecords);
         stats.linesScanned += parsed.linesScanned;
         stats.droppedBySource += parsed.droppedBySource;
         if (parsed.stoppedAtFormatViolation) stats.mainFilesStoppedAtViolation += 1;
-        noteRead(
-          plan.dateKey,
-          'main',
-          wholeRead && !parsed.stoppedAtFormatViolation,
-          parsed.records.length,
-        );
+        if (!plan.scopePrefix) {
+          noteRead(
+            plan.dateKey,
+            'main',
+            wholeRead && !parsed.stoppedAtFormatViolation,
+            parsed.records.length,
+          );
+        }
+        sinceLastYield += parsed.linesScanned;
+      } else if (plan.kind === 'aux-text') {
+        const parsed = parseAuxiliaryText(text, {
+          scope: plan.auxScope ?? 'update-script',
+          fallbackTsMs: nowMs,
+          fromFileStart,
+          homeDir: deps.homeDir,
+        });
+        all.push(...parsed.records);
+        stats.linesScanned += parsed.linesScanned;
         sinceLastYield += parsed.linesScanned;
       } else {
         const parsed = parseAgentLogText(text, {
@@ -316,9 +427,9 @@ function buildFileCoverage(
   return coverage;
 }
 
-async function safeListDir(deps: CollectDeps): Promise<string[]> {
+async function safeListDir(deps: CollectDeps, dir: string): Promise<string[]> {
   try {
-    return await deps.listDir(deps.logDir);
+    return await deps.listDir(dir);
   } catch {
     return [];
   }

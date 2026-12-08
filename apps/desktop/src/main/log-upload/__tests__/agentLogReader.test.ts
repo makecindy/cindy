@@ -95,7 +95,7 @@ describe('字段白名单：名单外的键没有出口', () => {
     expect(out).toContain('status=200');
   });
 
-  it('块格式的 WebSocket 结果不把本机关联字段带进上传标题', () => {
+  it('块格式的 WebSocket 结果只提取白名单标量字段，不把本机关联字段带进上传内容', () => {
     const msg = [
       'websocket upgrade result',
       '  proxyInstanceId : 12345678-90ab-4cde-8123-456789abcdef',
@@ -107,7 +107,47 @@ describe('字段白名单：名单外的键没有出口', () => {
       '  elapsedMs       : 16250',
     ].join('\n');
     const result = parse([ndjson({ scope: 'codex-proxy', msg })]);
-    expect(result.records.map(record => record.msg)).toEqual(['websocket upgrade result']);
+    expect(result.records.map(record => record.msg)).toEqual([
+      'websocket upgrade result reqId=7 elapsedMs=16250 attempt=2',
+    ]);
+    expect(result.records[0].msg).not.toContain('proxyInstanceId');
+    expect(result.records[0].msg).not.toContain('12345678');
+    expect(result.records[0].msg).not.toContain('client-close');
+  });
+
+  it('块格式的 HTTP 错误日志提取全部白名单标量字段且丢弃 body/query', () => {
+    const msg = [
+      '◀ upstream response (non-2xx)',
+      '  reqId        : 42',
+      '  method       : POST',
+      '  status       : 502',
+      '  bytes        : 318',
+      '  elapsedMs    : 940',
+      '  errorType    : upstream_timeout',
+      '  upstreamBase : https://api.anthropic.com',
+      '  attempt      : 3',
+      `  body         : {"error":"${PROMPT}"}`,
+      '────────────────────────────────────────────────────────────────────────',
+    ].join('\n');
+    const out = parse([ndjson({ level: 'warn', scope: 'cc-proxy', msg })]).records[0].msg;
+    expect(out).toBe(
+      '◀ upstream response (non-2xx) reqId=42 method=POST status=502 bytes=318 elapsedMs=940 errorType=upstream_timeout upstreamBase=https://api.anthropic.com attempt=3',
+    );
+    expect(out).not.toContain(PROMPT);
+    expect(out).not.toContain('body');
+  });
+
+  it('块格式中携带查询串的 upstreamBase 不被部分匹配带出', () => {
+    const msg = [
+      '▶ request',
+      '  upstreamBase : https://api.example.com/v1?api_key=secret123',
+      '  errorType    : bad value with spaces',
+    ].join('\n');
+    const out = parse([ndjson({ scope: 'cc-proxy', msg })]).records[0].msg;
+    expect(out).toBe('▶ request');
+    expect(out).not.toContain('secret123');
+    expect(out).not.toContain('upstreamBase');
+    expect(out).not.toContain('errorType');
   });
 
   it('值的形状不匹配就当没有（不给写日志的人决定「这个值安全」）', () => {

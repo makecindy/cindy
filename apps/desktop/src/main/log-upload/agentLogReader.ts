@@ -39,14 +39,14 @@ const ALLOWED_LEVELS: readonly string[] = ['info', 'warn', 'error', 'fatal'];
 const MAX_MARKER_CHARS = 80;
 
 const PROXY_FIELDS: ReadonlyArray<{ key: string; pattern: RegExp }> = [
-  { key: 'reqId', pattern: /\breqId:\s*'([A-Za-z0-9_-]{1,64})'/ },
-  { key: 'method', pattern: /\bmethod:\s*'(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)'/ },
-  { key: 'status', pattern: /\bstatus:\s*(\d{3})\b/ },
-  { key: 'bytes', pattern: /\bbytes:\s*(\d{1,12})\b/ },
-  { key: 'elapsedMs', pattern: /\belapsedMs:\s*(\d{1,12})\b/ },
-  { key: 'errorType', pattern: /\berrorType:\s*'([A-Za-z0-9_.-]{1,64})'/ },
-  { key: 'upstreamBase', pattern: /\bupstreamBase:\s*'([A-Za-z0-9_.:/-]{1,120})'/ },
-  { key: 'attempt', pattern: /\battempt:\s*(\d{1,4})\b/ },
+  { key: 'reqId', pattern: /\breqId\s*:\s*(?:'([A-Za-z0-9_-]{1,64})'|([A-Za-z0-9_-]{1,64})(?=\s*(?:[,}\r\n]|$)))/ },
+  { key: 'method', pattern: /\bmethod\s*:\s*(?:'(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)'|(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?=\s*(?:[,}\r\n]|$)))/ },
+  { key: 'status', pattern: /\bstatus\s*:\s*(\d{3})(?=\s*(?:[,}\r\n]|$))/ },
+  { key: 'bytes', pattern: /\bbytes\s*:\s*(\d{1,12})(?=\s*(?:[,}\r\n]|$))/ },
+  { key: 'elapsedMs', pattern: /\belapsedMs\s*:\s*(\d{1,12})(?=\s*(?:[,}\r\n]|$))/ },
+  { key: 'errorType', pattern: /\berrorType\s*:\s*(?:'([A-Za-z0-9_.-]{1,64})'|([A-Za-z0-9_.-]{1,64})(?=\s*(?:[,}\r\n]|$)))/ },
+  { key: 'upstreamBase', pattern: /\bupstreamBase\s*:\s*(?:'([A-Za-z0-9_.:/-]{1,120})'|([A-Za-z0-9_.:/-]{1,120})(?=\s*(?:[,}\r\n]|$)))/ },
+  { key: 'attempt', pattern: /\battempt\s*:\s*(\d{1,4})(?=\s*(?:[,}\r\n]|$))/ },
 ];
 
 function rebuildProxyMsg(msg: string, homeDir?: string): string {
@@ -56,7 +56,8 @@ function rebuildProxyMsg(msg: string, homeDir?: string): string {
   const fields: string[] = [];
   for (const { key, pattern } of PROXY_FIELDS) {
     const m = pattern.exec(msg);
-    if (m) fields.push(`${key}=${m[1]}`);
+    const val = m?.[1] ?? m?.[2];
+    if (val) fields.push(`${key}=${val}`);
   }
   return fields.length > 0 ? `${marker} ${fields.join(' ')}`.trim() : marker;
 }
