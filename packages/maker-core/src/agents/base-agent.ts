@@ -921,7 +921,6 @@ export interface AgentDeps {
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
 
-  /** Keep the host-side Codex auto-review model route aligned with the live thread. */
   registerCodexReviewerRouteContext?: (args: {
     sessionId: string;
     threadId: string;

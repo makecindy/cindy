@@ -1713,9 +1713,6 @@ export function getMaker(): Maker {
               }
             : {}),
         }),
-      registerCodexReviewerRouteContext: ({ sessionId, threadId, model }) => {
-        registerCodexReviewerRouteContext(sessionId, threadId, model);
-      },
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
       hasCodexUpstreamServerError,
@@ -1725,6 +1722,9 @@ export function getMaker(): Maker {
       armCodexHttpRecovery,
       registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => {
         registerCodexProxyChildThread(parentThreadId, childThreadId);
+      },
+      registerCodexReviewerRouteContext: ({ sessionId, threadId, model }) => {
+        registerCodexReviewerRouteContext(sessionId, threadId, model);
       },
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
       getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,

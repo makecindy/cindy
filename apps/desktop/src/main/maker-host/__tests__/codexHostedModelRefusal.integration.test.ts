@@ -31,7 +31,6 @@ vi.mock('../active-catalog.js', async importOriginal => ({
   },
 }));
 
-// Loading the proxy module graph dominates wall time; keep it out of each test's own timeout.
 beforeAll(async () => {
   await Promise.all([
     import('../session-provider-store.js'),
@@ -140,9 +139,6 @@ it('explains built-in hosted model refusal and preserves custom and local behavi
   }
 }, 15_000);
 
-// #9197: a device-hosted Codex task in Auto sends its Guardian review as `codex-auto-review`. The hosted
-// model check must authorize the task's registered main model, never the placeholder itself, and must
-// keep refusing when nothing is registered or the registered model is not offered by the provider.
 it('authorizes hosted Guardian reviews only through the registered main model', async () => {
   const forwarded: string[] = [];
   const api = createServer(async (req, res) => {
@@ -192,16 +188,13 @@ it('authorizes hosted Guardian reviews only through the registered main model', 
     });
     const refusal = async (response: Response) => ({ status: response.status, code: (await response.json()).error?.code });
 
-    // Nothing registered: the placeholder is never authorized on its own.
     expect(await refusal(await review('native-review-thread'))).toEqual({ status: 403, code: 'remote_model_not_allowed' });
     expect(await refusal(await review('custom-review-thread'))).toEqual({ status: 403, code: 'remote_model_not_allowed' });
 
-    // Registered model that the provider does not offer: still refused.
     proxy.registerReviewerRouteContext('custom-review-session', 'custom-review-thread', 'synthetic-unlisted');
     expect(await refusal(await review('custom-review-thread'))).toEqual({ status: 403, code: 'remote_model_not_allowed' });
     expect(forwarded).toEqual([]);
 
-    // Registered offered model: native OpenAI keeps its native reviewer, a custom provider reviews with the main model.
     proxy.registerReviewerRouteContext('native-review-session', 'native-review-thread', main.id);
     proxy.registerReviewerRouteContext('custom-review-session', 'custom-review-thread', main.id);
     for (const thread of ['native-review-thread', 'custom-review-thread']) {

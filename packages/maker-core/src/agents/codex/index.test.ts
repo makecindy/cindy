@@ -18259,9 +18259,6 @@ describe('CodexAgent MCP thread context hooks', () => {
       model: 'gpt-5.4',
     });
 
-    // The app-server's canonical wire alias is intentionally absent from the
-    // provider catalog. Keep the exact selected catalog model for Guardian's
-    // hosted-provider authorization even while the live thread reports the alias.
     const handlers = host.getThreadHandlers();
     handlers?.threadSettingsUpdated?.({
       threadId: handle.id,

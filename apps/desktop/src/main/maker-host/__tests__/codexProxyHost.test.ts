@@ -5083,7 +5083,6 @@ describe('codex proxy host', () => {
       url: '/responses',
       headers: guardianHeaders('thread-openai-parent'),
     })).toBeNull();
-    // A separately configured native Codex account uses its own provider ID, not 'openai'.
     expect(reviewerTransform(body, {
       method: 'POST',
       url: '/responses',
