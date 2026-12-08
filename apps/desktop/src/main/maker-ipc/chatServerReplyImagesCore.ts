@@ -60,6 +60,10 @@ function imageReferenceMarkdown(refs: Array<{ url: string }>): string {
   return refs.map(ref => `![](<${ref.url.replace(/[&<>\\\r\n]/g, char => `&#${char.charCodeAt(0)};`)}>)`).join('\n');
 }
 
+export function hasLocalChatReplyImages(text: string): boolean {
+  return replyImageReferences(text, () => null).some(ref => localTaskImagePath(ref.url) !== null);
+}
+
 export function createChatReplyImagePreparer(ports: {
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'parseBlobUrl' | 'readFile' | 'resolveSafe'>;
   materializeTaskImageTextResult: ReturnType<typeof createTaskImageDelivery>['materializeTaskImageTextResult'];
@@ -73,14 +77,14 @@ export function createChatReplyImagePreparer(ports: {
     const allowLocalImport = options.allowLocalImport !== false;
     const fileOnly = new Map(relativeImageUrls.map(url => [url, url]));
     const media = replyImageReferences(text, ports.blobStore.parseBlobUrl);
-    if (media.some(ref => !fileOnly.has(ref.url)) && beforeMediaRead) {
+    if (media.some(ref => ref.component || !fileOnly.has(ref.url)) && beforeMediaRead) {
       await beforeMediaRead();
       assertCurrent();
     }
     const originalImages = media.filter(ref => !ref.video);
     const localSources = new Map<string, string>();
     for (const ref of originalImages) {
-      if (fileOnly.has(ref.url)) continue;
+      if (!ref.component && fileOnly.has(ref.url)) continue;
       const local = localTaskImagePath(ref.url);
       if (!local) continue;
       if (!allowLocalImport) throw new Error('ATTACHMENT_UNAVAILABLE');
@@ -109,7 +113,7 @@ export function createChatReplyImagePreparer(ports: {
       if (fileOnlyAttachments.size > BOT_GROUP_ATTACHMENTS_MAX) throw new Error('ATTACHMENT_UNAVAILABLE');
     }
     text = rewriteTaskImageReferences(text, fileOnly, imageLabel);
-    let refs = originalImages.filter(ref => !fileOnly.has(ref.url));
+    let refs = originalImages.filter(ref => ref.component || !fileOnly.has(ref.url));
     const imageMarkdown = imageReferenceMarkdown(refs);
     let replacements = new Map<string, string>();
     let unavailableImages = 0;
@@ -121,7 +125,7 @@ export function createChatReplyImagePreparer(ports: {
           if (local && isNetworkOrDevicePath(local)) throw new Error('ATTACHMENT_UNAVAILABLE');
         }
       }
-      const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown);
+      const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown, undefined, { requireWorkingDir: true });
       assertCurrent();
       if (imported.failures.length || hasLocalTaskImages(imported.text)) {
         if (!omitUnavailable) throw new Error('ATTACHMENT_UNAVAILABLE');
@@ -154,10 +158,12 @@ export function createChatReplyImagePreparer(ports: {
     const attachments: ChatUploadAttachment[] = [];
     const delivered = new Map<string, string>();
     const imageRefs = new Map(refs.map(ref => [ref.url, ref]));
+    const strictUrls = new Set(media.filter(source => source.component).map(source => replacements.get(source.url) ?? source.url));
     for (const source of media) {
       const ref = source.video ? source : imageRefs.get(replacements.get(source.url) ?? source.url);
       if (!ref) continue;
       if (!/^(cindy-media|xdt-image):\/\//.test(ref.url) || delivered.has(ref.url)) continue;
+      const mayOmit = omitUnavailable && !strictUrls.has(ref.url);
       const blob = ports.blobStore.parseBlobUrl(ref.url);
       if (!blob || attachments.length >= BOT_GROUP_ATTACHMENTS_MAX
         || !await sessionCanRead(blob.hash, sessionId, ports.db().drizzle)) throw new Error('ATTACHMENT_UNAVAILABLE');
@@ -169,7 +175,7 @@ export function createChatReplyImagePreparer(ports: {
         stat = await fs.stat(image.absPath);
       } catch (error) {
         assertCurrent();
-        if (omitUnavailable && !source.video && !source.component && (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        if (mayOmit && (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
           delivered.set(ref.url, ref.url);
           unavailableImages += 1;
           continue;
@@ -178,7 +184,7 @@ export function createChatReplyImagePreparer(ports: {
       }
       assertCurrent();
       if (!stat.isFile() || stat.size <= 0 || stat.size > 100 * 1024 * 1024) {
-        if (omitUnavailable && !source.video && !source.component) {
+        if (mayOmit) {
           delivered.set(ref.url, ref.url);
           unavailableImages += 1;
           continue;

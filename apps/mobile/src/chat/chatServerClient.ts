@@ -2,7 +2,7 @@ import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan } from '@cindy/maker-shared/botGroupChat';
 import { readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
-import { isRelevantBotGroupFailure, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
+import { isRelevantBotGroupFailure, teammateChatActivityEvidence, type ChatActivityEvidence, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
@@ -1223,7 +1223,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       return entry;
     },
-    async rosterActivity(roomId: string, snapshot: ChatSnapshot, acknowledgedAt?: number): Promise<TeammateActivity | undefined> {
+    async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<ChatActivityEvidence | undefined> {
       const room = chatId(roomId);
       const results = await Promise.allSettled([
         request<ChatExecution[]>(`/conversations/${room}/executions`),
@@ -1248,7 +1248,6 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const missingPlans = [...new Set(executions.flatMap(row => {
         const at = row.updated_at ? Date.parse(row.updated_at) : NaN;
         return row.status === 'failed' && row.plan_id && Number.isFinite(at) && at >= lastMessageAt
-          && (acknowledgedAt === undefined || at > acknowledgedAt)
           && !plans.some(plan => plan.id === row.plan_id) ? [chatId(row.plan_id)] : [];
       }))];
       if (missingPlans.length) {
@@ -1258,12 +1257,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const planById = new Map(plans.filter((plan): plan is Partial<ChatPlan> & { id: string; status: string } => typeof plan.id === 'string').map(plan => [plan.id, plan]));
       const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
         assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
-      return teammateChatActivity({
+      return teammateChatActivityEvidence({
         executions: answerable,
         plans,
         archived: snapshot.room.archived,
         lastMessageAt,
-        acknowledgedAt,
         isRelevantFailure: row => relevantFailure(row, planById),
       });
     },

@@ -1,4 +1,5 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -451,15 +452,15 @@ describe('Chat Server result delivery and refresh', () => {
     const peerId = '10000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';
     const cindyId = '20000000-0000-4000-8000-000000000098';
-    let acknowledgedAt: number | null = null;
+    const acknowledged: Record<string, number> = {};
     let notifyAck: ((groupIds: readonly string[]) => void) | undefined;
     const onChanged = vi.fn();
     service.dispose();
     deps = {
       ...deps,
       onChanged,
-      readGroupAcknowledgedAt: () => acknowledgedAt,
-      onGroupAcknowledgedChanged: listener => { notifyAck = listener; return () => { notifyAck = undefined; }; },
+      readGroupFailureAcknowledgements: () => acknowledged,
+      onGroupFailureAcknowledged: listener => { notifyAck = listener; return () => { notifyAck = undefined; }; },
     };
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     let executions: Record<string, unknown>[] = [];
@@ -495,7 +496,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
 
     onChanged.mockClear();
-    acknowledgedAt = Date.parse(failedAt);
+    acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse(failedAt);
     notifyAck?.([roomId]);
     await vi.advanceTimersByTimeAsync(500);
     expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
@@ -3821,6 +3822,21 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
     expect(deliveries()[0][2].content[0].text).not.toContain(missing);
     expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
+  });
+
+  it('does not route local images into the importer for an authorized session without a directory', async () => {
+    replyScope.snapshot = { client: { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ workingDir: null, remoteHostId: null, status: 'active', clearedAt: null }],
+    }) }) }) } } };
+    onTestFinished(() => { replyScope.snapshot = null; });
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    await startFileReply();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![Screenshot](/fixture/local.png) after' });
+    expect(deliveries()[0]?.[2].content).toContainEqual(expect.objectContaining({ text: expect.stringContaining('Before Screenshot after') }));
+    const { materializeTaskImageTextResult } = await import('../../cindy-media/taskImageDelivery.js');
+    expect(materializeTaskImageTextResult).not.toHaveBeenCalled();
   });
 
   it.each(['component', 'file', 'revoked'] as const)('checks delivery of a playable MP4 (%s)', async form => {

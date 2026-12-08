@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
+import { projectChatActivity } from '@cindy/maker-shared/teammate-status';
 import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -281,7 +282,7 @@ describe('group list activity', () => {
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'idle' });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/plans?ids=${id(40)}`);
     executions = [failed, { ...failed, plan_id: id(41) }];
-    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(id(1), snapshot())).toMatchObject({ phase: 'error' });
     planStatus = 'waiting';
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
   });
@@ -367,13 +368,19 @@ describe('group list activity', () => {
     executions = [{ status: 'failed', bot_id: id(20), requester_id: id(12), updated_at: failedAt }];
     expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
 
-    executions = [{ status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: failedAt }];
-    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'error' });
-    expect(await client.rosterActivity(value.room.id, value, Date.parse(failedAt))).toEqual({ phase: 'idle' });
-
-    executions = [{ status: 'failed', bot_id: id(22), requester_id: id(11), updated_at: failedAt }];
-    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'error' });
-    expect(await client.rosterActivity(value.room.id, value, Date.parse(failedAt))).toEqual({ phase: 'idle' });
+    executions = [
+      { id: id(51), epoch: 1, status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: failedAt },
+      { id: id(52), epoch: 1, status: 'failed', bot_id: id(22), requester_id: id(11), updated_at: '2026-10-10T00:06:00Z' },
+    ];
+    const evidence = (await client.rosterActivity(value.room.id, value))!;
+    expect(projectChatActivity(evidence)).toEqual({ phase: 'error' });
+    request.mockClear();
+    const acknowledged = new Set([id(52)]);
+    const isAcknowledged = (row: { id?: string; epoch?: number }) => row.epoch === 1 && acknowledged.has(row.id ?? '');
+    expect(projectChatActivity(evidence, isAcknowledged)).toEqual({ phase: 'error' });
+    acknowledged.add(id(51));
+    expect(projectChatActivity(evidence, isAcknowledged)).toEqual({ phase: 'idle' });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it.each([

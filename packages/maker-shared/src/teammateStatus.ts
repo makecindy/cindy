@@ -77,15 +77,25 @@ export function teammateGroupActivity(group: {
   return { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' };
 }
 
-export function teammateChatActivity(input: {
-  executions: readonly {
-    status: string;
-    updated_at?: string;
-    plan_id?: string | null;
-    bot_id?: string;
-    requester_id?: string;
-    mask_owner_id?: string;
-  }[];
+export const GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
+
+export function groupFailureReadKey(groupId: string, executionId: string, epoch: number): string {
+  return GROUP_FAILURE_READ_PREFIX + [groupId, executionId, epoch].join('.');
+}
+
+type ChatFailureIdentity = { id?: string; epoch?: number; updated_at?: string };
+type ChatActivityExecution = ChatFailureIdentity & {
+  status: string;
+  plan_id?: string | null;
+  bot_id?: string;
+  requester_id?: string;
+  mask_owner_id?: string;
+};
+
+type IsAcknowledgedFailure = (row: ChatFailureIdentity, at: number) => boolean;
+
+type ChatActivityInput = {
+  executions: readonly ChatActivityExecution[];
   plans: readonly {
     id?: string;
     status: string;
@@ -94,7 +104,7 @@ export function teammateChatActivity(input: {
     steps?: readonly { position: number; botId: string; status: string }[];
   }[];
   lastMessageAt?: number;
-  acknowledgedAt?: number;
+  isAcknowledgedFailure?: IsAcknowledgedFailure;
   isRelevantFailure?: (row: {
     bot_id?: string;
     requester_id?: string;
@@ -103,7 +113,12 @@ export function teammateChatActivity(input: {
   }) => boolean;
   planning?: boolean;
   archived?: boolean;
-}): TeammateActivity {
+};
+
+export type ChatActivityEvidence = { phase: 'idle' | 'completed' | 'needs-interaction' }
+  | { phase: 'error'; failures: readonly ChatFailureIdentity[]; otherwise: 'idle' | 'completed' };
+
+export function teammateChatActivityEvidence(input: ChatActivityInput): ChatActivityEvidence {
   if (input.archived) return { phase: 'idle' };
   if (input.executions.some(row => row.status === 'needs_input')
     || input.plans.some(plan => plan.status === 'proposed' || plan.status === 'waiting')) return { phase: 'needs-interaction' };
@@ -111,13 +126,20 @@ export function teammateChatActivity(input: {
     && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
   const closedPlans = new Set(input.plans.filter(plan => plan.id
     && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
-  const acknowledgedAt = input.acknowledgedAt;
-  if (recent.some(row => row.status === 'failed'
+  const failures = recent.filter(row => row.status === 'failed'
     && (!row.plan_id || !closedPlans.has(row.plan_id))
-    && (!input.isRelevantFailure || input.isRelevantFailure(row))
-    && (acknowledgedAt === undefined || Date.parse(row.updated_at!) > acknowledgedAt))) {
-    return { phase: 'error' };
-  }
-  if (recent.some(row => row.status === 'succeeded')) return { phase: 'completed' };
-  return { phase: 'idle' };
+    && (!input.isRelevantFailure || input.isRelevantFailure(row)));
+  const otherwise = recent.some(row => row.status === 'succeeded') ? 'completed' : 'idle';
+  return failures.length ? { phase: 'error', failures: failures.map(({ id, epoch, updated_at }) => ({ id, epoch, updated_at })), otherwise }
+    : { phase: otherwise };
+}
+
+export function projectChatActivity(evidence: ChatActivityEvidence, isAcknowledgedFailure?: IsAcknowledgedFailure): TeammateActivity {
+  return { phase: evidence.phase === 'error' && isAcknowledgedFailure
+    && evidence.failures.every(row => isAcknowledgedFailure(row, Date.parse(row.updated_at!)))
+    ? evidence.otherwise : evidence.phase };
+}
+
+export function teammateChatActivity(input: ChatActivityInput): TeammateActivity {
+  return projectChatActivity(teammateChatActivityEvidence(input), input.isAcknowledgedFailure);
 }

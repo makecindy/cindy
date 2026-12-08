@@ -654,7 +654,13 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       && message.isSelf !== true
       && (message.authorKind === 'bot' || (message.authorKind === 'user' && message.isSelf === false))
     );
-    if (chat.server && chat.markRead) { void chat.markRead(incoming.map(message => message.id)); return; }
+    if (chat.server && chat.markRead) {
+      const failures = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'));
+      const messageIds = incoming.map(message => message.id);
+      if (failures.length) void chat.markRead(messageIds, failures.map(message => message.id));
+      else void chat.markRead(messageIds);
+      return;
+    }
     const at = incoming.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
     if (at > 0) void markRemoteResourceRead(user?.id ?? '', deviceId, groupId, at);
     if (chat.markRead) void chat.markRead(incoming.map(message => message.id));
@@ -1341,7 +1347,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain ? shareToMain : undefined,
-      onReact: !deviceId && chat.server && !direct && chat.react ? react : undefined,
+      onReact: !deviceId && chat.server && !direct ? react : undefined,
       onLoadReactors: chat.reactors,
       selectedImages,
       imageShareBusy,

@@ -4823,7 +4823,7 @@ it('acknowledges a Bot’s plan card at the tail, the same range the unread badg
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 
-it('acknowledges visible execution failure timestamps even when only self messages exist', async () => {
+it('acknowledges only displayed execution failures without advancing the group message position', async () => {
   resetBotReadStateForTests();
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   const prompt = msg({ id: 'self-msg', sequence: 1, authorKind: 'user', isSelf: true, content: '@Bot check this', createdAt: 1_000 });
@@ -4831,12 +4831,18 @@ it('acknowledges visible execution failure timestamps even when only self messag
     executionId: 'exec-1', epoch: 1, sourceMessageId: prompt.id, botId: 'bot', botName: 'Bot',
     code: 'RUNTIME_ERROR' as const, planId: null, updatedAt: 5_000,
   };
-  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [prompt], executionFailures: [failure] }) });
+  const update = vi.fn(async (_request: { mark?: Record<string, number> }) => undefined);
+  Object.assign(window.electronAPI, { localDb: { bots: { readState: { update, get: vi.fn(async () => undefined), onChanged: () => () => {} } } } });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [prompt], executionFailures: [failure,
+    { ...failure, executionId: 'other-exec', sourceMessageId: 'other-thread-message', updatedAt: 6_000 },
+  ] }) });
   const view = renderView();
   try {
     await screen.findByText('@Bot check this');
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(5_000);
+    expect(update).toHaveBeenCalledWith({ ownerId: 'account-a', mark: { 'thread:failure.g1.exec-1.1': 5_000 } });
+    expect(update.mock.calls.every(([request]) => !request.mark || !Object.hasOwn(request.mark, 'thread:failure.g1.other-exec.1'))).toBe(true);
+    expect(getBotLastReadAt(botGroupReadKey('g1'))).toBeNull();
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 

@@ -1,7 +1,7 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
-import { botGroupReadKey, markBotRead } from './botReadState';
+import { acknowledgeGroupFailures } from './botReadState';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -522,11 +522,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       || !isDataOwnerGenerationCurrent(windowOwner.current)
       || document.visibilityState !== 'visible' || !document.hasFocus()
       || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
-    acknowledgeVisibleGroupTaskResults(group, root ? [root, ...realReplies] : realReplies, element);
-    const latestFailureAt = executionFailures.reduce((latest, failure) =>
-      typeof failure.updatedAt === 'number' && Number.isFinite(failure.updatedAt)
-        ? Math.max(latest, failure.updatedAt) : latest, 0);
-    if (latestFailureAt > 0) markBotRead(botGroupReadKey(group.id), latestFailureAt);
+    const messages = root ? [root, ...realReplies] : realReplies;
+    acknowledgeVisibleGroupTaskResults(group, messages, element);
+    acknowledgeGroupFailures(group.id, messages, executionFailures);
   }, [group, root, realReplies, executionFailures, visible, hasRead, sharing]);
   useEffect(() => {
     const frame = requestAnimationFrame(acknowledgeTaskResults);

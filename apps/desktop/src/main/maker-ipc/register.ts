@@ -110,7 +110,8 @@ import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setFo
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged, readAcknowledgedBotReadPosition } from './botReadStateStore.js';
+import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
+import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -15869,12 +15870,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
-    readGroupAcknowledgedAt: (groupId) => {
-      try { return readAcknowledgedBotReadPosition(`group:${groupId}`); } catch { return null; }
+    readGroupFailureAcknowledgements: () => {
+      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
     },
-    onGroupAcknowledgedChanged: (listener) => onBotReadStateChanged((keys) => {
-      const groupIds = keys.flatMap((key) => key.startsWith('group:') ? [key.slice('group:'.length)] : []);
-      if (groupIds.length) listener(groupIds);
+    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
+      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
+        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
+      if (groupIds.size) listener([...groupIds]);
     }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;

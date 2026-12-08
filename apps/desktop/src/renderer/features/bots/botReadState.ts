@@ -1,5 +1,7 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
+import type { BotGroupExecutionFailureView, BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
+import { GROUP_FAILURE_READ_PREFIX, groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import { botReadStateProjection, localBotReadIdentity } from './botReadStateSync';
 import { startBotReadStateSync as startLocalReadSync, getBotReadStateSyncStatus } from './botReadStateSync';
 export { getBotReadStateSyncStatus };
@@ -16,6 +18,7 @@ const hostApi = (): HostReadApi | undefined => window.electronAPI?.localDb?.bots
 function applyHostState(state: HostReadState | undefined): void {
   if (!state || state.ownerId !== hostOwner.dataOwnerId || !isDataOwnerGenerationCurrent(hostOwner)) return;
   for (const [key, at] of Object.entries(state.acknowledgedPositions ?? state.positions)) {
+    if (key.startsWith(GROUP_FAILURE_READ_PREFIX)) continue;
     if (Number.isSafeInteger(at) && at > 0) botReadStateProjection.ack(localBotReadIdentity(key), at);
   }
 }
@@ -82,6 +85,14 @@ export function markBotRead(botId: string, at: number = Date.now()): boolean {
   const changed = botReadStateProjection.ack(localBotReadIdentity(botId), Math.floor(at));
   reportToHost({ mark: { [botId]: Math.floor(at) } });
   return changed;
+}
+
+export function acknowledgeGroupFailures(groupId: string, messages: readonly BotGroupMessageView[], failures: readonly BotGroupExecutionFailureView[]): void {
+  const visible = new Set(messages.filter(message => !message.deleted).map(message => message.id));
+  const mark = Object.fromEntries(failures.flatMap(failure => visible.has(failure.sourceMessageId)
+    && Number.isSafeInteger(failure.updatedAt) && failure.updatedAt! > 0
+    ? [[groupFailureReadKey(groupId, failure.executionId, failure.epoch), failure.updatedAt!]] : []));
+  if (Object.keys(mark).length) reportToHost({ mark });
 }
 export function seedMissingBotReadState(botIds: readonly string[], at: number = Date.now()): boolean {
   if (!Number.isFinite(at) || at <= 0) return false;

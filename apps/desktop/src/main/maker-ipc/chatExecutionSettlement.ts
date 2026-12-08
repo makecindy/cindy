@@ -190,7 +190,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
                   pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls,
-                  { omitUnavailable, allowLocalImport: !chatOnly }) };
+                  { omitUnavailable, allowLocalImport: !chatOnly && pending.fileReply.allowLocalImageImport !== false }) };
                 contentText = pending.reply.text;
                 if (pending.fileReply.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
                 if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;

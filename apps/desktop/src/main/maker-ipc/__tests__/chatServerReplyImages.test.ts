@@ -24,7 +24,7 @@ describe('generated reply image attachments', () => {
     f.materialize.mockResolvedValue({ text: `![First](${url}) ![Again](${url})`, replacements: new Map([['xdt-image:///task/generated.png', url]]), failures: [] });
     const source = '![First](xdt-image:///task/generated.png) ![Again](xdt-image:///task/generated.png)';
     const result = await prepareChatReplyImages(source, 'lane', vi.fn());
-    expect(f.materialize).toHaveBeenCalledExactlyOnceWith('lane', '![](<xdt-image:///task/generated.png>)\n![](<xdt-image:///task/generated.png>)');
+    expect(f.materialize).toHaveBeenCalledExactlyOnceWith('lane', '![](<xdt-image:///task/generated.png>)\n![](<xdt-image:///task/generated.png>)', undefined, { requireWorkingDir: true });
     expect(result.text).toBe('First Again');
     expect(result.attachments).toEqual([expect.objectContaining({ url, path: null, category: 'image', size: 3 })]);
     expect(f.canRead).toHaveBeenCalledExactlyOnceWith('a'.repeat(64), 'lane', f.db);
@@ -228,5 +228,15 @@ describe('generated reply image attachments', () => {
       'lane', vi.fn(), [], undefined, [], { omitUnavailable: true, allowLocalImport: false },
     )).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
     expect(f.materialize).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'empty', 'oversized'])('does not omit a %s managed image also required by a component', async state => {
+    const markdown = '![Diagram](' + url + ')';
+    const component = rich({ kind: 'image', props: { src: url, alt: 'Diagram' } });
+    for (const text of [markdown + '\n\n' + component, component + '\n\n' + markdown]) {
+      if (state === 'missing') f.stat.mockRejectedValueOnce(Object.assign(new Error('fixture missing'), { code: 'ENOENT' }));
+      else f.stat.mockResolvedValueOnce({ isFile: () => true, size: state === 'empty' ? 0 : 101 * 1024 * 1024 });
+      await expect(prepareChatReplyImages(text, 'lane', vi.fn(), [], undefined, [], { omitUnavailable: true })).rejects.toThrow();
+    }
   });
 });

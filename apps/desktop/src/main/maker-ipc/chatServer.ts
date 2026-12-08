@@ -9,7 +9,7 @@ import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
-import { isRelevantBotGroupFailure, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { groupFailureReadKey, isRelevantBotGroupFailure, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { app, net, nativeImage } from 'electron';
@@ -386,13 +386,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let actorsStale = false;
   const disabledUntilRead = new Set<string>();
   let localProfilesRevision = 0, localProfilesRead = 0;
-  const errorAlertGroups = new Set<string>();
-  const unsubscribeReadState = deps.onGroupAcknowledgedChanged?.(groupIds => {
+  let failureAcknowledgementRevision = 0;
+  const unsubscribeReadState = deps.onGroupFailureAcknowledged?.(groupIds => {
     if (!current()) return;
-    for (const groupId of groupIds) {
-      summaries.delete(groupId);
-      if (errorAlertGroups.delete(groupId)) changed(groupId, true, false);
-    }
+    failureAcknowledgementRevision++;
+    for (const groupId of groupIds) changed(groupId, true, false);
   });
   const unsubscribeProfiles = subscribeBotProfilesChanged(() => {
     actorsStale = true;
@@ -2186,7 +2184,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...hiddenNoticePageBoundary(live.messages, messages.length),
     };
   }
-  async function detail(roomId: string, options?: unknown, summaryOnly = false, attempt = 0): Promise<BotGroupDetail> {
+  async function detail(roomId: string, options?: unknown, summaryOnly = false, attempt = 0,
+    readFailureAcknowledgements = deps.readGroupFailureAcknowledgements): Promise<BotGroupDetail> {
     id.parse(roomId);
     const attentionGeneration = generation(roomId);
     const attentionConnection = snapshotConnection;
@@ -2329,7 +2328,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       [...page, ...(projection?.messages ?? [])], s.messages, s.members, true, o.shownShares, rawSnapshot.messages.length < THREAD_BACKFILL_PAGE_SIZE);
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
-      return detail(roomId, options, summaryOnly, attempt + 1);
+      return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
     }
     const threadShareUpdates = shares?.updates;
     if (current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) publishGroupAttention(s);
@@ -2369,14 +2368,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       assistantComputers.unshift({ id: selfDeviceId, name: localDeviceName() });
     const memberById = new Map(s.members.map(member => [member.id, member]));
     const planById = new Map(serverPlans.map(plan => [plan.id, plan]));
-    const acknowledgedAt = deps.readGroupAcknowledgedAt?.(roomId) ?? undefined;
+    const acknowledgedFailures = executions.some(row => row.status === 'failed') ? readFailureAcknowledgements?.() : undefined;
     const teammateActivity = teammateChatActivity({
       executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)),
       plans: serverPlans,
       planning: !!deciding,
       archived: s.room.archived,
       lastMessageAt: projected.lastMessage?.createdAt ?? 0,
-      acknowledgedAt,
+      isAcknowledgedFailure: (row, at) => row.id !== undefined && row.epoch !== undefined
+        && (acknowledgedFailures?.[groupFailureReadKey(roomId, row.id, row.epoch)] ?? 0) >= at,
       isRelevantFailure: row => {
         const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
         return isRelevantBotGroupFailure(row, {
@@ -2386,8 +2386,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         });
       },
     });
-    if (teammateActivity.phase === 'error') errorAlertGroups.add(roomId);
-    else errorAlertGroups.delete(roomId);
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
       teammateActivity,
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
@@ -3106,22 +3104,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       round: { status: 'idle', speakers: [], canContinue: false },
     };
   }
-  async function summary(room: Room & { head?: unknown }): Promise<BotGroupDetail> {
+  async function summary(room: Room & { head?: unknown }, readFailureAcknowledgements: () => Readonly<Record<string, number>>): Promise<BotGroupDetail> {
     if (isInactiveRoom(room)) {
       stopFollowingInactiveRoom(room.id, Boolean(room.dissolved_at));
       return inactiveRoomSummary(room);
     }
     const head = typeof room.head === 'string' && /^\d+$/.test(room.head) ? room.head : null;
-    const acknowledgedAt = deps.readGroupAcknowledgedAt?.(room.id) ?? null;
-    const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey, acknowledgedAt]);
+    const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]);
     const known = summaries.get(room.id);
     if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS) return known.value;
     backgroundGate.check();
-    const value = await detail(room.id, undefined, true).catch(error => {
+    const value = await detail(room.id, undefined, true, 0, readFailureAcknowledgements).catch(error => {
       backgroundGate.observe(error);
       throw error;
     });
-    if (key !== null && current() && JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey, deps.readGroupAcknowledgedAt?.(room.id) ?? null]) === key)
+    if (key !== null && current() && JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]) === key)
       summaries.set(room.id, { key, value, at: Date.now() });
     return value;
   }
@@ -3180,6 +3177,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       await syncPersonalList(false, backgroundApi); beginUpgrade();
       const groups: BotGroupDetail[] = [];
       const joinedIds = new Set<string>();
+      let acknowledgements: { revision: number; positions: Readonly<Record<string, number>> } | undefined;
+      const readFailureAcknowledgements = () => {
+        if (acknowledgements?.revision !== failureAcknowledgementRevision) acknowledgements = {
+          revision: failureAcknowledgementRevision, positions: deps.readGroupFailureAcknowledgements?.() ?? {},
+        };
+        return acknowledgements.positions;
+      };
       let after: string | undefined;
       do {
         const page = await readChatRooms(backgroundApi, after);
@@ -3195,7 +3199,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             active.push(room);
           }
         }
-        if (active.length) groups.push(...settledValues(await settleBounded(active, SUMMARY_CONCURRENCY, room => summary(room))));
+        if (active.length) groups.push(...settledValues(await settleBounded(active, SUMMARY_CONCURRENCY, room => summary(room, readFailureAcknowledgements))));
         groups.push(...inactive.map(inactiveRoomSummary));
         after = page.length === 100 ? page.at(-1)!.id : undefined;
       } while (after);
@@ -3347,7 +3351,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       postedThreads.clear();
       for (const roomId of attentionGroups) clearGroupAttention(roomId);
       unsubscribeReadState?.();
-      errorAlertGroups.clear();
       unsubscribeProfiles();
       unsubscribeProjects();
       disposed = true;

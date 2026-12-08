@@ -17,6 +17,7 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { isPathWithin, localTaskImagePath, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import { isNetworkOrDevicePath, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
+import { hasLocalChatReplyImages } from './chatServerReplyImagesCore.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
@@ -211,6 +212,7 @@ export interface PreparedChatReplyFiles {
   text: string;
   attachments: ChatUploadAttachment[];
   relativeImageUrls?: string[];
+  allowLocalImageImport?: false;
   omittedFiles?: number;
   unavailableFiles?: number;
 }
@@ -228,13 +230,15 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     markdown = row ? visibleMessageText('assistant', row.content, { preserveWhitespace: true }) : text;
   }
   const parsed = replyFileLinks(markdown);
+  const strippedLocalImages = () => [...new Set(taskImageReferences(parsed.text)
+    .filter(ref => isChatOnlyStrippedImageUrl(ref.url))
+    .map(ref => ref.url))];
   if (originalWorkingDir === null) {
-    const strippedImages = [...new Set(taskImageReferences(parsed.text)
-      .filter(ref => isChatOnlyStrippedImageUrl(ref.url))
-      .map(ref => ref.url))];
+    const strippedImages = strippedLocalImages();
     return {
       text: parsed.links.length ? parsed.text : text,
       attachments: [] as ChatUploadAttachment[],
+      allowLocalImageImport: false,
       ...(strippedImages.length ? { relativeImageUrls: strippedImages } : {}),
     };
   }
@@ -247,7 +251,8 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   }) : [];
   const handledImages = references.length ? { relativeImageUrls: [...new Set(references.map(ref => ref.url))] } : {};
   const relativeImages = originalWorkingDir ? references : [];
-  if (!parsed.links.length && !relativeImages.length) return { text, attachments: [] as ChatUploadAttachment[], ...handledImages };
+  if (!parsed.links.length && !relativeImages.length && !hasLocalChatReplyImages(parsed.text))
+    return { text, attachments: [] as ChatUploadAttachment[], ...handledImages };
   if (!snapshot) throw unavailable();
   const assertCurrent = () => {
     assertExecution();
@@ -264,13 +269,16 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   const scope = await readSession();
   if (!scope.workingDir || scope.remoteHostId) {
     if (!omitOutsideWorkingDir) throw unavailable();
+    const strippedImages = strippedLocalImages();
     return {
       text: parsed.links.length ? parsed.text : text,
       attachments: [] as ChatUploadAttachment[],
-      ...handledImages,
-      unavailableFiles: parsed.links.length + relativeImages.length,
+      allowLocalImageImport: false,
+      ...(strippedImages.length ? { relativeImageUrls: strippedImages } : {}),
+      unavailableFiles: parsed.links.length + strippedImages.length,
     };
   }
+  if (!parsed.links.length && !relativeImages.length) return { text, attachments: [], ...handledImages };
   if (relativeImages.length && (!originalWorkingDir || scope.workingDir !== originalWorkingDir
     || !path.isAbsolute(originalWorkingDir) || isNetworkOrDevicePath(originalWorkingDir))) throw unavailable();
   const root = await fs.realpath(scope.workingDir!);

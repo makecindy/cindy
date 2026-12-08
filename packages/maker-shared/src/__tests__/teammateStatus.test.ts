@@ -141,16 +141,16 @@ describe('group failure relevance and read acknowledgement', () => {
     };
     expect(teammateChatActivity({
       ...base,
-      executions: [{ status: 'failed', updated_at: first, bot_id: 'my-bot', requester_id: 'peer' }],
-      acknowledgedAt: Date.parse(first),
+      executions: [{ id: 'seen', status: 'failed', updated_at: first, bot_id: 'my-bot', requester_id: 'peer' }],
+      isAcknowledgedFailure: (row, at) => row.id === 'seen' && at <= Date.parse(first),
     }).phase).toBe('idle');
     expect(teammateChatActivity({
       ...base,
       executions: [
-        { status: 'failed', updated_at: first, bot_id: 'my-bot', requester_id: 'peer' },
-        { status: 'failed', updated_at: second, bot_id: 'my-bot', requester_id: 'peer' },
+        { id: 'unseen', status: 'failed', updated_at: first, bot_id: 'my-bot', requester_id: 'peer' },
+        { id: 'seen', status: 'failed', updated_at: second, bot_id: 'my-bot', requester_id: 'peer' },
       ],
-      acknowledgedAt: Date.parse(first),
+      isAcknowledgedFailure: (row, at) => row.id === 'seen' && at <= Date.parse(second),
     }).phase).toBe('error');
   });
 });

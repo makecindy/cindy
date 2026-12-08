@@ -157,7 +157,7 @@ import {
   nonRetryableChatAuthErrorCode,
 } from './chatError';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
-import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
+import { acknowledgeGroupFailures, botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxClaims,
@@ -979,11 +979,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       ? Math.max(latest, message.createdAt) : latest, 0), [realMessages]);
   const latestIncomingRef = useRef(latestIncomingAt);
   latestIncomingRef.current = latestIncomingAt;
-  const latestFailureAt = useMemo(() => (state.kind === 'ready' ? state.group.executionFailures ?? [] : []).reduce((latest, failure) =>
-    typeof failure.updatedAt === 'number' && Number.isFinite(failure.updatedAt)
-      ? Math.max(latest, failure.updatedAt) : latest, 0), [state]);
-  const latestFailureRef = useRef(latestFailureAt);
-  latestFailureRef.current = latestFailureAt;
+  const executionFailures = state.kind === 'ready' ? state.group.executionFailures : undefined;
   const latestSequence = tailMessages.reduce((latest, message) => {
     const position = message.serverSequence ?? String(message.sequence);
     return BigInt(position) > BigInt(latest) ? position : latest;
@@ -1028,11 +1024,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const element = scrollRef.current;
     if (!element || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
     setSeenThrough(latestSequenceRef.current);
-    const at = Math.max(latestIncomingRef.current, latestFailureRef.current);
+    const at = latestIncomingRef.current;
     if (at > 0) markBotRead(botGroupReadKey(groupId), at);
     const current = stateRef.current;
     if (!direct && current.kind === 'ready') {
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
+      acknowledgeGroupFailures(groupId, readMessages.current, current.group.executionFailures ?? []);
     }
     const latest = readMessages.current.at(-1);
     if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
@@ -1064,7 +1061,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge); };
-  }, [acknowledge, latestIncomingAt, latestFailureAt, latestSequence]);
+  }, [acknowledge, latestIncomingAt, executionFailures, latestSequence]);
 
   const plans = useMemo(
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),
