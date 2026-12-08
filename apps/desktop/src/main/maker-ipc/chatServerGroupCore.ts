@@ -399,7 +399,7 @@ export const groupUpdateInput = z.object({
 
 const actorAction = z.object({ actorId: chatId });
 export const groupActionInput = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('read'), messageId: chatId, conversationKind: z.literal('direct').optional() }).strict(),
+  z.object({ type: z.literal('read'), messageId: chatId, conversationKind: z.literal('direct').optional(), failureReadAt: z.number().int().nonnegative().optional() }).strict(),
   z.object({ type: z.literal('assistantDevice'), deviceId: z.string().min(1).max(200) }).strict(),
   z.object({ type: z.literal('cancelAssistantDeviceWait'), executionId: chatId }).strict(),
   z.object({ type: z.literal('notifications'), mode: z.enum(['all', 'mentions', 'none']) }).strict(),
