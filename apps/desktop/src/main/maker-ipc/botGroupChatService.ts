@@ -2140,6 +2140,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 }
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
+  captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };
