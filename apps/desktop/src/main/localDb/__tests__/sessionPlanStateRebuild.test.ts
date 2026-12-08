@@ -404,4 +404,35 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     expect(snapshotOf('rebuild-engine')?.engine).toBe('pi');
     expect(snapshotOf('rebuild-engine')?.turnId).toBe('todo-pi');
   });
+
+  it('Pi 会话不读未标记引擎的旧快照(tQ7b)', async () => {
+    insertSession('legacy-pi', null, 'pi');
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 'legacy-pi'")
+      .run(
+        JSON.stringify({
+          turnId: 'plan:legacy',
+          plan: [{ step: '升级前的旧步骤', status: 'in_progress' }],
+          state: 'active',
+        }),
+      );
+
+    expect(await resolveSessionPlanReconcileDecision('legacy-pi')).toBeNull();
+  });
+
+  it('Codex 会话继续兼容未标记引擎的旧快照(iK3n)', async () => {
+    insertSession('legacy-codex', null, 'codex');
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 'legacy-codex'")
+      .run(
+        JSON.stringify({
+          turnId: 'plan:legacy-codex',
+          plan: [{ step: '升级前的 codex 步骤', status: 'in_progress' }],
+          state: 'active',
+        }),
+      );
+
+    const decision = await resolveSessionPlanReconcileDecision('legacy-codex');
+    expect(decision?.note).toContain('升级前的 codex 步骤');
+  });
 });

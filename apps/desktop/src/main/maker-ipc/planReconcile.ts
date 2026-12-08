@@ -124,7 +124,10 @@ export function isForeignEnginePlanSnapshot(
   snapshot: { engine?: string },
   agentKind: string | null | undefined,
 ): boolean {
-  return typeof snapshot.engine === 'string' && snapshot.engine !== '' && typeof agentKind === 'string' && snapshot.engine !== agentKind;
+  if (typeof agentKind !== 'string' || agentKind === '') return false;
+  const engine = typeof snapshot.engine === 'string' && snapshot.engine !== '' ? snapshot.engine : null;
+  if (engine === null) return agentKind === 'pi' || agentKind === 'cc';
+  return engine !== agentKind;
 }
 
 export async function resolveSessionPlanReconcileDecision(
