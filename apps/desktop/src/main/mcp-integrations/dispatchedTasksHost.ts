@@ -1,5 +1,5 @@
 import type { DispatchedTaskHostRow } from '@cindy/mcps';
-import { and, desc, ne, sql, type SQL } from 'drizzle-orm';
+import { and, desc, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
@@ -41,18 +41,28 @@ function prLine(entries: CachedPr): string | null {
 export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
   return async (args: {
     callerSessionId: string;
+    sessionIds?: string[] | null;
     includeArchived: boolean;
     activeWithinMinutes: number | null;
   }): Promise<{ ok: true; rows: DispatchedTaskHostRow[]; total: number }> => {
+    const scopedSessionIds = args.sessionIds ?? null;
+    if (scopedSessionIds !== null && scopedSessionIds.length === 0) {
+      return { ok: true, rows: [], total: 0 };
+    }
     const now = deps.now?.() ?? Date.now();
     const db = getDbClient().drizzle;
     const activity = sql<number>`COALESCE(${sessions.lastActivityAt}, ${sessions.userSendAt}, ${sessions.updatedAt})`;
     const conditions: SQL[] = [
       sql`${sessions.createdBySession} IS NOT NULL`,
       sql`json_valid(${sessions.createdBySession})`,
+      sql`json_extract(${sessions.createdBySession}, '$.kind') = 'session'`,
       sql`json_extract(${sessions.createdBySession}, '$.sessionId') = ${args.callerSessionId}`,
+      sql`(json_extract(${sessions.createdBySession}, '$.deviceId') IS NULL OR TRIM(CAST(json_extract(${sessions.createdBySession}, '$.deviceId') AS TEXT)) = '')`,
+      isNull(sessions.hiddenAt),
+      or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker'))!,
       ne(sessions.status, 'deleted'),
     ];
+    if (scopedSessionIds !== null) conditions.push(inArray(sessions.id, scopedSessionIds));
     if (!args.includeArchived) conditions.push(ne(sessions.status, 'archived'));
     if (args.activeWithinMinutes !== null) conditions.push(sql`${activity} >= ${now - args.activeWithinMinutes * 60_000}`);
     const where = and(...conditions);

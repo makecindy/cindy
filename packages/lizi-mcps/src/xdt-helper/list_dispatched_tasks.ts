@@ -119,8 +119,16 @@ export function registerListDispatchedTasksTool(
       if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '只能在任务里调用，用来查看本任务派出的任务。');
       const scope = await resolveHistoryScope(deps.history, deps.getSessionContext, null);
       if (!scope.ok) return errorPayload(scope.errorCode, scope.message);
+      if (scope.sessionIds !== null && scope.sessionIds.length === 0) {
+        return okPayload({
+          total: 0,
+          tasks: [],
+          scope_note: '只列本机任务；在其他电脑上新建的派出任务没有列出。',
+        });
+      }
       const result = await list({
         callerSessionId,
+        sessionIds: scope.sessionIds,
         includeArchived: include_archived === true,
         activeWithinMinutes: active_within_minutes ?? null,
       });

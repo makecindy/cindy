@@ -235,6 +235,7 @@ export interface XdtHelperHistoryDeps {
   } | null>;
   listDispatchedTasks?: (args: {
     callerSessionId: string;
+    sessionIds?: string[] | null;
     includeArchived: boolean;
     activeWithinMinutes: number | null;
   }) => Promise<

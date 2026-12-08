@@ -44,7 +44,12 @@ describe('list_dispatched_tasks', () => {
     const listDispatchedTasks = vi.fn(async () => ({ ok: true as const, rows, total: 40 }));
     const reg = setup({ listDispatchedTasks, sessionUrl: (id) => `cindy://session/${id}` });
     const { text, json } = parse(await reg.call('list_dispatched_tasks', { active_within_minutes: 60 }));
-    expect(listDispatchedTasks).toHaveBeenCalledWith({ callerSessionId: 'lead', includeArchived: false, activeWithinMinutes: 60 });
+    expect(listDispatchedTasks).toHaveBeenCalledWith({
+      callerSessionId: 'lead',
+      sessionIds: null,
+      includeArchived: false,
+      activeWithinMinutes: 60,
+    });
     expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(DISPATCHED_TASKS_MAX_BYTES + 512);
     const tasks = json.tasks as Array<Record<string, unknown>>;
     expect(tasks[0]).toMatchObject({ session_id: 's-0', phase: 'errored', pr: 'PR cindy#12' });
@@ -58,16 +63,32 @@ describe('list_dispatched_tasks', () => {
     expect(String(json.hint)).toContain('active_within_minutes');
   });
 
-  it('drops tasks outside a restricted caller’s readable scope', async () => {
-    const listDispatchedTasks = vi.fn(async () => ({ ok: true as const, rows: [row(0), row(1)], total: 2 }));
+  it('pushes restricted caller scope to host and short-circuits empty scopes', async () => {
+    const listDispatchedTasks = vi.fn(async () => ({ ok: true as const, rows: [row(1)], total: 1 }));
     const reg = setup({
       listDispatchedTasks,
       resolveSessionScope: async () => ({ ok: true as const, sessionIds: ['s-1'] }),
     });
     const { json } = parse(await reg.call('list_dispatched_tasks', {}));
+    expect(listDispatchedTasks).toHaveBeenCalledWith({
+      callerSessionId: 'lead',
+      sessionIds: ['s-1'],
+      includeArchived: false,
+      activeWithinMinutes: null,
+    });
     expect((json.tasks as Array<{ session_id: string }>).map((task) => task.session_id)).toEqual(['s-1']);
     expect(json.total).toBe(1);
     expect(json).not.toHaveProperty('truncated');
+
+    const emptyHost = vi.fn();
+    const emptyReg = setup({
+      listDispatchedTasks: emptyHost,
+      resolveSessionScope: async () => ({ ok: true as const, sessionIds: [] }),
+    });
+    const emptyRes = parse(await emptyReg.call('list_dispatched_tasks', {})).json;
+    expect(emptyHost).not.toHaveBeenCalled();
+    expect(emptyRes).toMatchObject({ total: 0, tasks: [] });
+    expect(emptyRes).not.toHaveProperty('truncated');
   });
 
   it('refuses calls made outside a task and rejects plugin callers with UNSUPPORTED_CAPABILITY', async () => {
