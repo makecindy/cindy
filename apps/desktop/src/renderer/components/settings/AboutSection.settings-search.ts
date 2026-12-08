@@ -59,6 +59,7 @@ export const aboutSettings = defineSettings({
   },
   scheduledRelaunchLabel: {
     id: 'settings.about.scheduledRelaunchLabel',
+    isVisible: ({ platform }) => platform !== 'linux',
     fallbackTargetId: 'settings-search-settings-about-autoUpdateLabel',
     tab: 'about',
     targetId: 'settings-search-settings-about-scheduledRelaunchLabel',
@@ -70,6 +71,7 @@ export const aboutSettings = defineSettings({
   },
   scheduledRelaunchTimeLabel: {
     id: 'settings.about.scheduledRelaunchTimeLabel',
+    isVisible: ({ platform }) => platform !== 'linux',
     fallbackTargetId: 'settings-search-settings-about-scheduledRelaunchLabel',
     tab: 'about',
     targetId: 'settings-search-settings-about-scheduledRelaunchTimeLabel',

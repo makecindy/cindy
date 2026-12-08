@@ -20,6 +20,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 
 import { AutoUpdateToggleRow } from '../AboutSection';
+import { aboutSettings } from '../AboutSection.settings-search';
 
 type Payload = { autoRelaunchOnIdle: boolean; scheduledRelaunchHour: number | null; timeZone?: string };
 
@@ -44,6 +45,13 @@ describe('daily forced update installation setting', () => {
     confirm.mockReset();
   });
   afterEach(() => cleanup());
+
+  it('is not offered by settings search on Linux, where the About page hides it', () => {
+    for (const entry of [aboutSettings.scheduledRelaunchLabel, aboutSettings.scheduledRelaunchTimeLabel]) {
+      expect(entry.isVisible?.({ platform: 'linux' } as never)).toBe(false);
+      expect(entry.isVisible?.({ platform: 'darwin' } as never)).toBe(true);
+    }
+  });
 
   it('only appears on the About page', async () => {
     installApi({ autoRelaunchOnIdle: false, scheduledRelaunchHour: null });
