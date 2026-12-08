@@ -354,52 +354,52 @@ html:lang(ko) {
 .cm-editor .cm-dropCursor {
   border-left-color: var(--caret-accent) !important;
 }
-[data-chat-input-root] .ProseMirror :is(ul, ol) {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror :is(ul, ol) {
   margin: 0;
   --composer-list-padding: 1.5em;
   --composer-list-marker-extra: 0em;
   padding-inline-start: 0;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker='、'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker='、'] {
   --composer-list-marker-extra: 0.7em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='2'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='2'] {
   --composer-list-padding: 2.2em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='3'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='3'] {
   --composer-list-padding: 2.8em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='4'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='4'] {
   --composer-list-padding: 3.4em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='5'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='5'] {
   --composer-list-padding: 4em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='6'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='6'] {
   --composer-list-padding: 4.6em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='7'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='7'] {
   --composer-list-padding: 5.2em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='8'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='8'] {
   --composer-list-padding: 5.8em;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker-digits='9'] {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='9'] {
   --composer-list-padding: 6.4em;
 }
-[data-chat-input-root] .ProseMirror ul {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ul {
   list-style-type: disc;
 }
-[data-chat-input-root] .ProseMirror ol {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol {
   list-style-type: decimal;
 }
-[data-chat-input-root] .ProseMirror ol[data-marker=')'] > li::marker {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker=')'] > li::marker {
   content: counter(list-item) ') ';
 }
-[data-chat-input-root] .ProseMirror ol[data-marker='、'] > li::marker {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker='、'] > li::marker {
   content: counter(list-item) '、';
 }
-[data-chat-input-root] .ProseMirror li {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror li {
   direction: ltr;
   margin-inline-start: calc(
     var(--composer-list-padding, 1.5em) + var(--composer-list-marker-extra, 0em)
@@ -407,10 +407,10 @@ html:lang(ko) {
   padding-inline-start: 0.15em;
   overflow-wrap: anywhere;
 }
-[data-chat-input-root] .ProseMirror li:has(> p:first-child:dir(rtl)) {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror li:has(> p:first-child:dir(rtl)) {
   direction: rtl;
 }
-[data-chat-input-root] .ProseMirror li > p {
+:is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror li > p {
   margin: 0;
 }
 

@@ -61,6 +61,10 @@ export default {
       about: 'Mac send flicker regression: real composer/outbox/timeline, controlled slow receipt; row geometry stays stable and failed sends remain retryable',
       data: { ...base, messages: 40, sendStatus: true },
     },
+    'composer-lists': {
+      about: 'The group editor recognizes numbered and bulleted lists, continues them on Shift+Enter and exits on an empty item',
+      data: { ...base, sidebar: false },
+    },
     'human-line-breaks': {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
@@ -549,6 +553,28 @@ export default {
       assert.equal(await pending.locator('article').getAttribute('aria-busy'), 'true');
       await pending.scrollIntoViewIfNeeded();
       await ui.capture('share-pending');
+      return;
+    }
+    if (ui.case === 'composer-lists') {
+      const input = page.locator('[data-bot-group-composer]').getByRole('textbox');
+      for (const [marker, tag, style, lines] of [
+        ['1. ', 'ol', 'decimal', ['第一项', '第二项']],
+        ['- ', 'ul', 'disc', ['无序第一项', '无序第二项']],
+      ]) {
+        await input.pressSequentially(marker);
+        const items = input.locator(`${tag} > li`);
+        await items.first().waitFor();
+        assert.equal(await input.evaluate(element => element === document.activeElement), true);
+        await page.keyboard.insertText(lines[0]);
+        await input.press('Shift+Enter');
+        await page.keyboard.insertText(lines[1]);
+        assert.deepEqual(await items.allTextContents(), lines);
+        assert.equal(await items.first().evaluate(item => getComputedStyle(item).listStyleType), style);
+        await input.press('Shift+Enter');
+        await input.press('Shift+Enter');
+        assert.equal(await items.count(), 2);
+      }
+      await ui.capture('ordered-and-bulleted');
       return;
     }
     if (ui.case === 'human-line-breaks') {

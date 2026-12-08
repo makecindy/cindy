@@ -2178,6 +2178,33 @@ describe('BotGroupChatView', () => {
   });
 
   it.each([
+    ['7. ', '8. ', 'ol'],
+    ['- ', '- ', 'ul'],
+  ])('recognizes %j, continues the list, and sends its original Markdown', async (prefix, next, tag) => {
+    const user = userEvent.setup();
+    renderView();
+    await user.type(await screen.findByRole('textbox'), prefix);
+    const input = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(input);
+    expect(input.querySelectorAll(`${tag} > li`)).toHaveLength(1);
+
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => '第一项' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(input.querySelectorAll(`${tag} > li`)).toHaveLength(2);
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => '第二项' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => '列表之后' } });
+    expect(Array.from(input.querySelectorAll(`${tag} > li`), item => item.textContent)).toEqual(['第一项', '第二项']);
+    expect(input.querySelector(':scope > p')?.textContent).toBe('列表之后');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text)
+      .toBe(`${prefix}第一项\n${next}第二项\n列表之后`));
+  });
+
+  it.each([
     ['long', 'line\n'.repeat(23) + 'last'],
     ['short', 'short text'],
   ])('tells why a %s paste past the topic reply limit does not fit', async (_kind, pasted) => {
