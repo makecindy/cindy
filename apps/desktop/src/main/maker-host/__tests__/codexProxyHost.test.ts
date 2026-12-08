@@ -11363,14 +11363,18 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
   host.registerComposed('session-b', 'thread-b', '');
   const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
   let reqId = 0;
-  const start = async (threadId: string, turnId: string | null) => {
+  const start = async (threadId: string, turnId: string | null, status = 200) => {
     const requestHeaders = { 'thread-id': threadId, 'x-codex-turn-metadata': JSON.stringify({
       thread_id: threadId, turn_id: turnId, request_kind: 'turn',
     }) };
     const ctx = { method: 'POST', url: '/v1/responses', reqId: ++reqId };
     await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
-    return proxy.responseObserver({ ...ctx, status: 200, requestHeaders, upstreamBase: 'https://example.test',
+    const sink = proxy.responseObserver({ ...ctx, status, requestHeaders, upstreamBase: 'https://example.test',
       responseHeaders: { 'content-type': 'text/event-stream' }, requestBody: Buffer.from('{}') });
+    return { ...sink, settle: () => {
+      sink?.onEnd?.();
+      for (const transform of proxy.transformRequest) transform.onRequestSettled?.(ctx.reqId);
+    } };
   };
   const failure = Buffer.from('data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}\n\n');
   const observed = (turn: string) => host.hasCodexUpstreamServerError('session-a', 'thread-a', turn);
@@ -11382,7 +11386,8 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
     expect(observed('turn-2')).toBe(false);
     expect(host.hasCodexUpstreamServerError('session-b', 'thread-a', 'turn-1')).toBe(false);
     expect(host.hasCodexUpstreamServerError('session-b', 'thread-b', 'turn-1')).toBe(false);
-    other?.onEnd?.();
+    first.settle();
+    other.settle();
     const now = performance.now();
     const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 60_000);
     try { expect(observed('turn-1')).toBe(false); } finally { clock.mockRestore(); }
@@ -11391,12 +11396,21 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
     newer?.onData?.(failure);
     older?.onData?.(failure);
     expect(observed('turn-1')).toBe(false);
+    older.settle();
+    newer.settle();
+    const unavailable = await start('thread-a', 'turn-1', 503);
+    unavailable.settle();
+    const recovered = await start('thread-a', 'turn-1');
+    recovered.onData?.(failure);
+    recovered.settle();
+    expect(observed('turn-1')).toBe(true);
     const unknown = await start('thread-a', null);
-    unknown?.onData?.(failure);
+    unknown.onData?.(failure);
+    unknown.settle();
     expect(observed('turn-1')).toBe(false);
     const partial = await start('thread-a', 'turn-2');
     partial?.onData?.(failure.subarray(0, -2));
-    partial?.onEnd?.();
+    partial.settle();
     expect(observed('turn-2')).toBe(false);
   } finally {
     host.unregister('session-a');

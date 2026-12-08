@@ -396,23 +396,34 @@ const smartSubagentRoutesByThread = new Map<
 >();
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
-type ResponsesAttempt = { sessionId: string; turnId: string | null; pending: boolean; ambiguous: boolean; failedAt?: number };
+type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number };
+const activeResponsesByThread = new Map<string, Set<ResponsesAttempt>>();
 const responsesAttemptByThread = new Map<string, ResponsesAttempt>();
 const responsesAttemptByHeaders = new WeakMap<RequestTransformCtx['headers'], ResponsesAttempt>();
 
-function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): void {
+function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): (() => void) | undefined {
   const sessionId = threadToSession.get(threadId);
   if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
   const metadata = parseJsonObject(headerValue(headers, 'x-codex-turn-metadata'));
   const turnId = metadata?.thread_id === threadId && metadata.request_kind === 'turn'
     && !headerValue(headers, 'x-openai-subagent') && typeof metadata.turn_id === 'string'
     ? metadata.turn_id : null;
-  const previous = responsesAttemptByThread.get(threadId);
-  const ambiguous = !!previous && previous.sessionId === sessionId
-    && (previous.turnId === turnId || !previous.turnId) && (previous.pending || previous.ambiguous);
-  const attempt = { sessionId, turnId, pending: true, ambiguous };
+  const active = activeResponsesByThread.get(threadId) ?? new Set<ResponsesAttempt>();
+  const attempt: ResponsesAttempt = { sessionId, turnId, ambiguous: false };
+  for (const other of active) {
+    if (other.sessionId === sessionId && (!turnId || !other.turnId || other.turnId === turnId)) {
+      other.ambiguous = true;
+      attempt.ambiguous = true;
+    }
+  }
+  active.add(attempt);
+  activeResponsesByThread.set(threadId, active);
   responsesAttemptByThread.set(threadId, attempt);
   responsesAttemptByHeaders.set(headers, attempt);
+  return () => {
+    active.delete(attempt);
+    if (!active.size && activeResponsesByThread.get(threadId) === active) activeResponsesByThread.delete(threadId);
+  };
 }
 
 function hasCodexUpstreamServerError(sessionId: string, threadId: string, turnId: string): boolean {
@@ -2958,7 +2969,6 @@ function createCodexResponseObserver(): ResponseObserver {
         ?? (type && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(type) ? type : null);
       if (terminalEvent) {
         seenTerminalEvent = true;
-        if (attempt) attempt.pending = false;
         if (terminalEvent === 'response.completed') {
           done = logProviderServiceTier(ctx, evt.data);
         } else {
@@ -3026,7 +3036,6 @@ function createCodexResponseObserver(): ResponseObserver {
     return {
       onData: ingest,
       onEnd: () => {
-        if (attempt) attempt.pending = false;
         if (done) return;
         text += utf8Decoder.end();
         if (isSse) {
@@ -3045,7 +3054,6 @@ function createCodexResponseObserver(): ResponseObserver {
         done = logProviderServiceTier(ctx, body);
       },
       onError: (err) => {
-        if (attempt) attempt.pending = false;
         if (done) return;
         log.warn('codex provider service tier observer stream error', {
           reqId: ctx.reqId,
@@ -3956,11 +3964,13 @@ async function createCodexProxyHandle(
   const frozenReasoning = createCustomProviderReasoningTransform(frozenCustomProviderRoutes);
   const lateReplayRequests = new WeakSet<Readonly<Record<string, string>>>();
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
+  const settleResponsesAttempt = new Map<number, () => void>();
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
     if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const threadId = selectedThreadIdFromHeaders(ctx.headers);
       if (threadId && threadToSession.has(threadId)) {
-        beginResponsesAttempt(threadId, ctx.headers);
+        const settle = beginResponsesAttempt(threadId, ctx.headers);
+        if (settle) settleResponsesAttempt.set(ctx.reqId, settle);
         capacityRequestByThread.set(threadId, new WeakRef(ctx.headers));
         upstreamCapacityByThread.delete(threadId);
       }
@@ -4405,7 +4415,10 @@ async function createCodexProxyHandle(
         if (normalized !== outgoing) return normalized;
       }
       return reconciled;
-    }, { errorMode: 'reject-request' as const }), (body, ctx) => lateReplayRequests.has(ctx.headers) ? null : normalizeReplayCallIds(body, ctx)),
+    }, { errorMode: 'reject-request' as const, onRequestSettled(reqId: number) {
+      settleResponsesAttempt.get(reqId)?.();
+      settleResponsesAttempt.delete(reqId);
+    } }), (body, ctx) => lateReplayRequests.has(ctx.headers) ? null : normalizeReplayCallIds(body, ctx)),
     routeOpaqueRequestBody: (ctx) => isCodexCustomProviderNamespacePath(ctx.url),
     bypassRequestTransforms: (_body, ctx) => {
       const path = parseCodexCustomProviderPath(ctx.url);
@@ -5003,6 +5016,7 @@ function clearSessionThreads(sessionId: string): string[] {
         handle.forgetWebSocketStateForThread?.(threadId);
       }
       threadToSession.delete(threadId);
+      activeResponsesByThread.delete(threadId);
       responsesAttemptByThread.delete(threadId);
       downshiftByThread.delete(threadId);
       capacityRequestByThread.delete(threadId);
@@ -5044,6 +5058,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThread.clear();
   sessionToThreads.clear();
   threadToSession.clear();
+  activeResponsesByThread.clear();
   responsesAttemptByThread.clear();
   downshiftByThread.clear();
   capacityRequestByThread.clear();
