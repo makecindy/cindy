@@ -758,9 +758,11 @@ describe('server group feature parity', () => {
       origin: 'user',
     };
     const continueOps: string[] = [];
-    let executionStatus: 'running' | 'stopping' = 'running';
+    let executionStatus: 'running' | 'stopping' | 'succeeded' = 'running';
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
+    let holdNextContinue = false;
+    let releaseHeldContinue: (() => void) | null = null;
     let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
     let firstContinueStarted: (() => void) | null = null;
@@ -816,6 +818,13 @@ describe('server group feature parity', () => {
       if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
         const opId = String((body as { operationId?: string } | undefined)?.operationId ?? '');
         continueOps.push(opId);
+        if (holdNextContinue) {
+          holdNextContinue = false;
+          executionStatus = 'succeeded';
+          return new Promise<{ body: { round: number } }>((resolve) => {
+            releaseHeldContinue = () => resolve({ body: { round: 2 } });
+          }) as unknown as { status?: number; body?: unknown };
+        }
         if (firstContinueReturnsActive) {
           firstContinueReturnsActive = false;
           firstContinueStarted?.();
@@ -919,6 +928,25 @@ describe('server group feature parity', () => {
     const delayedStoppedByUser = await delayedStoppedByUserPromise;
     expect(delayedStoppedByUser).toEqual({ ok: true, revision: 12, rerun: 'skipped' });
     expect(continueOps).toHaveLength(5);
+
+    releaseHeldContinue = null;
+    executionStatus = 'running';
+    holdNextContinue = true;
+    const delayedContinueFirstPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v13 continue finishes before response', expectedRevision: 12, clientId: 'edit-continue-delay-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(executionStatus).toBe('succeeded');
+    expect(continueOps).toHaveLength(6);
+    const editAfterFinishedContinue = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v14 edit finished task', expectedRevision: 13, clientId: 'edit-continue-delay-2',
+    });
+    expect(editAfterFinishedContinue).toEqual({ ok: true, revision: 14 });
+    expect(continueOps).toHaveLength(6);
+    releaseHeldContinue!();
+    const delayedContinueFirst = await delayedContinueFirstPromise;
+    expect(delayedContinueFirst).toEqual({ ok: true, revision: 13, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(6);
   });
 
   it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {

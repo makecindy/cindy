@@ -824,7 +824,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
   const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
   const threadIndexRevisions = new Map<string, string>();
-  const pendingEditReruns = new Map<string, { room: string; messageId: string; clientId: string; targetRevision: number; continueOpId: string; createdAt: number }>();
+  const pendingEditReruns = new Map<string, {
+    room: string;
+    messageId: string;
+    clientId: string;
+    targetRevision: number;
+    continueOpId: string;
+    phase: 'patching' | 'waiting_stop' | 'continuing';
+    createdAt: number;
+  }>();
   const latestObservedEditRevisions = new Map<string, number>();
   const roomEditStopGenerations = new Map<string, number>();
   const messageEditStopGenerations = new Map<string, number>();
@@ -3156,6 +3164,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               rerun = 'skipped';
               break;
             }
+            const activeEntry = pendingEditReruns.get(rerunKey);
+            if (activeEntry && activeEntry.continueOpId === continueOpId) activeEntry.phase = 'continuing';
             try {
               await api(`/conversations/${room}/messages/${i.messageId}/continue`, 'POST', { operationId: continueOpId });
               rerun = 'restarted';
@@ -3167,7 +3177,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 break;
               }
               const waitingStop = continueError instanceof ChatResponseError && continueError.message === 'DISCUSSION_ACTIVE';
+              const serverRejectedRetryable = continueError instanceof ChatResponseError && (waitingStop || retryableResponse(continueError));
               const transient = !(continueError instanceof ChatResponseError) || retryableResponse(continueError);
+              if (serverRejectedRetryable) {
+                const retryEntry = pendingEditReruns.get(rerunKey);
+                if (retryEntry && retryEntry.continueOpId === continueOpId) retryEntry.phase = 'waiting_stop';
+              }
               if (!waitingStop && !transient) {
                 rerun = 'skipped';
                 break;
@@ -3214,6 +3229,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 room: roomEditStopGenerations.get(room) ?? 0,
                 message: messageEditStopGenerations.get(msgKey) ?? 0,
               };
+              pending.phase = 'waiting_stop';
               if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
               executionCore.checkRoomLeases(room);
               const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, resumeStopGen);
@@ -3240,14 +3256,22 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) !== stopGenAtCheck.room
           || (messageEditStopGenerations.get(msgKey) ?? 0) !== stopGenAtCheck.message;
         const hasLocalPlanning = planning.get(room)?.sourceMessageId === i.messageId;
-        const hasPendingMessageRerun = Array.from(pendingEditReruns.values()).some(
+        const matchingPending = Array.from(pendingEditReruns.values()).filter(
           entry => entry.room === room && entry.messageId === i.messageId && entry.targetRevision === currentRevision,
         );
+        const hasUnfulfilledPendingRerun = matchingPending.some(
+          entry => entry.phase === 'patching' || entry.phase === 'waiting_stop',
+        );
+        const hasInFlightContinue = matchingPending.some(entry => entry.phase === 'continuing');
         const shouldRerun = i.rerunIfActive !== false && (
           hasLocalPlanning
-          || hasPendingMessageRerun
+          || hasUnfulfilledPendingRerun
           || await api<Execution[]>(`/conversations/${room}/executions`)
-            .then(list => list.some(e => e.source_message_id === i.messageId && !e.plan_id && ['queued', 'running'].includes(e.status)))
+            .then(list => list.some(e =>
+              e.source_message_id === i.messageId
+              && !e.plan_id
+              && (['queued', 'running'].includes(e.status) || (hasInFlightContinue && e.status === 'stopping'))
+            ))
             .catch(() => executionCore.hasActiveSource(room, i.messageId))
         ) && !stoppedSinceCheck();
         const targetRevision = currentRevision + 1;
@@ -3264,6 +3288,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             clientId: i.clientId,
             targetRevision,
             continueOpId,
+            phase: 'patching',
             createdAt: Date.now(),
           });
         }
@@ -3294,6 +3319,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           const pendingEntry = pendingEditReruns.get(rerunKey);
           if (pendingEntry && pendingEntry.continueOpId === continueOpId) {
             pendingEntry.targetRevision = patched.revision;
+            pendingEntry.phase = 'waiting_stop';
           }
           const rerun = await runPendingEditRerun(continueOpId, patched.revision, stopGenAtCheck);
           if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
