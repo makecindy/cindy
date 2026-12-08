@@ -283,10 +283,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const handledNotification = useRef<string | null>(null);
   const threadFocusNonce = useRef(0);
   const previousNavigationKey = useRef(location.key);
-  const [state, setState] = useState<GroupViewState>(() => {
+  const [timeline, setState] = useState<GroupViewState>(() => {
     const group = cachedBotGroupDetail(groupId, direct);
     return group ? { kind: 'ready', group, older: [], olderPlans: [], olderHasMore: group.hasMoreBefore, readToken: 0 } : { kind: 'loading' };
   });
+  const listed = useBotGroupSummary(timeline.kind === 'missing' || (direct && timeline.kind === 'ready') ? null : groupId);
+  const state = useMemo<GroupViewState>(() => {
+    if (timeline.kind !== 'ready' || !listed || !newerGroupSummary(listed, timeline.group)) return timeline;
+    const group = { ...timeline.group, ...listed, archived: listed.archived, dissolvedAt: listed.dissolvedAt, round: timeline.group.round };
+    return { ...timeline, group };
+  }, [timeline, listed]);
   const stateRef = useRef(state); stateRef.current = state;
   const [pendingShares, setPendingShares] = useState<Array<{ sourceId: string; row: BotGroupTimelineMessage;
     revision?: string; owner: ReturnType<typeof getDataOwnerGeneration>; receiptId?: string }>>([]);
@@ -838,12 +844,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (staleSharesKey) loadRef.current();
   }, [staleSharesKey]);
 
-  const detail = state.kind === 'ready' ? state.group : null;
-  const listed = useBotGroupSummary(state.kind === 'missing' || (direct && detail) ? null : groupId);
-  const group = useMemo(() => {
-    if (!detail || !listed || !newerGroupSummary(listed, detail)) return detail;
-    return { ...detail, ...listed, archived: listed.archived, dissolvedAt: listed.dissolvedAt, round: detail.round };
-  }, [detail, listed]);
+  const group = state.kind === 'ready' ? state.group : null;
   const publishDetail = useContext(BotGroupRouteDetailContext);
   useLayoutEffect(() => {
     if (!direct) publishDetail?.(group);
