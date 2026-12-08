@@ -389,7 +389,7 @@ function movedDelivery(remoteResults: Record<string, RemoteSessionHandoffResult>
   const deliveries: string[] = [];
   const invokeRemote = vi.fn(async (deviceId: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
     const { action, sessionId } = args[0] as { action?: string; sessionId: string };
-    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1 } };
+    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
     const address = `${deviceId}::${sessionId}`;
     deliveries.push(address);
     return { ok: true, result: remoteResults[address] };

@@ -9159,6 +9159,10 @@
         "globalOccupied": "Otra aplicación ya la está usando. Elige otra combinación."
       },
       "items": {
+        "away-guard": {
+          "label": "Abrir pantalla de privacidad",
+          "description": "Cubre las pantallas tras 3 segundos para seguir trabajando en tu ausencia. La entrada local bloquea el Mac. Requiere macOS 14 o posterior."
+        },
         "region-screenshot": {
           "label": "Captura de pantalla",
           "description": "Toma una captura de pantalla en cualquier aplicación y luego añádele anotaciones, fíjala en la pantalla o envíala a {{appName}}"
@@ -14178,7 +14182,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga y por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecta tu Cindy para que Cindy pueda trabajar por ti (ahora no tienes ningún Cindy conectado).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, elige un equipo para este grupo para continuar con la solicitud.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
         }
       },
       "settings": {
@@ -19764,6 +19769,17 @@
         "needsAction": "Esperando tu acción",
         "error": "Error",
         "idle": "Inactiva"
+      },
+      "replyAccess": {
+        "offSent": "Mensaje enviado, pero este ordenador no permite el control desde dispositivos de la misma cuenta, así que las respuestas no pueden volver.",
+        "offNotSent": "No se envió. El otro ordenador usa una versión anterior y solo puede recibirlo si este ordenador permite el control desde dispositivos de la misma cuenta.",
+        "revokedSent": "Mensaje enviado, pero revocaste el control de ese ordenador sobre este, así que las respuestas no pueden volver.",
+        "revokedNotSent": "No se envió. El otro ordenador usa una versión anterior y solo puede recibirlo después de que restaures su control sobre este ordenador.",
+        "allow": "Permitir control",
+        "restore": "Restaurar control",
+        "grantedSent": "Permitido. Las respuestas ya pueden llegar aquí.",
+        "grantedNotSent": "Permitido. Pide a esta tarea que lo envíe de nuevo.",
+        "failed": "No se pudo cambiar el ajuste. Inténtalo de nuevo más tarde."
       }
     },
     "botTaskLetter": {
@@ -21480,6 +21496,9 @@
     "remotePiNotFoundHint": "La sesión de Pi en el equipo remoto seleccionado informó de este error durante el turno. Revisa los registros de Pi y la conexión del modelo en ese equipo.",
     "billingWait": "En espera de que se restablezca el saldo o la suscripción. Cuando recuperes el acceso, envía un mensaje con esta conexión para reanudar las tareas programadas.",
     "prTrigger": {
+      "githubReviewHint": "La actividad de revisión no incluye comentarios normales en la conversación de la PR. Sin eventos de GitHub App, también pueden pasar inadvertidas nuevas respuestas en hilos de revisión existentes.",
+      "githubHookTimedHint": "Las comprobaciones programadas solo consultan el estado de la PR. El script previo se ejecuta cuando ocurre el cambio seleccionado. Elige Actividad para ejecutarlo en cada comprobación programada.",
+      "githubHookEventHint": "El script previo solo se ejecuta para el cambio seleccionado. Elige Actividad para que el script filtre eventos de la PR y activa las comprobaciones programadas para ejecutarlo periódicamente.",
       "fallback": "Las comprobaciones programadas continúan sin notificaciones de GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR o MR",
@@ -21689,6 +21708,9 @@
       "manualTrigger": "Activación manual",
       "deferredBanner": "{{reason}} · aplazado {{count}} veces desde {{since}}",
       "recentRuns": "EJECUCIONES RECIENTES · {{count}}",
+      "runsBreakdown": "{{executed}} ejecutadas · {{skipped}} omitidas",
+      "totalTokensSummary": "Total {{tokens}} tokens",
+      "highRoundsNotice": "Alta frecuencia de ejecución ({{count}})",
       "noRunsHeading": "Aún no hay ejecuciones",
       "noRunsHint": "Selecciona Ejecutar ahora o espera a la próxima ejecución programada.",
       "runsLoadFailed": "No se pudo cargar: {{error}}",
@@ -21721,6 +21743,7 @@
       "boundPluginEngineTaskLocationRecovery": "La automatización no puede ejecutarse en la ubicación del motor de complemento de la tarea vinculada. Cambia el motor de la tarea a un equipo compatible o vincula una tarea compatible.",
       "boundPluginEngineModelRecovery": "La configuración del modelo de la automatización no es compatible con el motor de complemento de la tarea vinculada. Configura la automatización para que use el modelo de la tarea.",
       "queueWaitTimeoutRecovery": "La espera en cola venció antes de enviar el mensaje. Cuando la sesión de destino esté libre, elige {{action}} para ejecutarlo.",
+      "prHookStatusOnlyRecovery": "En esta ronda solo se comprobó el estado de la PR; no se ejecutó el script previo. Se ejecuta cuando ocurre el cambio seleccionado. Para ejecutarlo en cada ronda, cambia la condición a Actividad.",
       "automationHost": {
         "notSelected": "No se ha seleccionado un equipo de automatización para este plugin.",
         "mismatch": "Este equipo no es el equipo de automatización seleccionado.",
@@ -23994,10 +24017,10 @@
         "dirUnavailable": "La carpeta en {{device}} no está disponible temporalmente. Revisa la conexión o la unidad de red y vuelve a intentarlo. No se creó el Worker."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporal",
+      "plainWorker": "Worker",
       "companionHint": "Usa el modelo, la memoria, las habilidades y las capacidades de este Amigo.",
       "enableBotCollabTitle": "Iniciar colaboración con {{name}}",
-      "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker temporal para unirse.",
+      "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker para unirse.",
       "companionLeadDefaultTitle": "{{name}} · Colaboración",
       "companionGoalLabel": "¿En qué trabajarán juntos?",
       "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
@@ -26109,6 +26132,7 @@
     "pluginRevoked": "El complemento se desactivó o cambió. Esta página ya no está disponible.",
     "invalidCspDomain": "La vista previa se bloqueó porque la política de seguridad de contenido de la aplicación incluye un dominio no válido.",
     "pluginCspRejected": "La página solicitó un dominio no declarado y se bloqueó.",
+    "openOnPluginComputer": "Abre esta página en la computadora donde se ejecuta este complemento.",
     "filesOnExecutionComputer": "Ver el contenido del archivo en la computadora de ejecución",
     "awaitingApproval": "Esperando tu aprobación",
     "pendingApprovals": "{{count}} aprobaciones pendientes",

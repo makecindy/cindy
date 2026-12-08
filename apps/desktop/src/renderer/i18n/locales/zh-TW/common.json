@@ -9002,6 +9002,10 @@
         "globalOccupied": "已被其他應用程式佔用，請換一個組合鍵"
       },
       "items": {
+        "away-guard": {
+          "label": "開啟隱私畫面",
+          "description": "3 秒後遮住螢幕，讓工作在離開後繼續。本機輸入會觸發系統鎖定。需要 macOS 14 或更新版本。"
+        },
         "region-screenshot": {
           "label": "截圖",
           "description": "在任何應用程式中截圖，可以加上標註、釘選到螢幕，或交給 {{appName}} 處理"
@@ -13985,7 +13989,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連接你的 Cindy 後才能讓 Cindy 替你工作（你的電腦上現在沒有在線的 Cindy）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請先選擇本群組的執行電腦，選好後會繼續這項請求。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援唯讀查閱專案，這次無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型。"
         }
       },
       "settings": {
@@ -19443,6 +19448,17 @@
         "needsAction": "待確認",
         "error": "出錯",
         "idle": "閒置"
+      },
+      "replyAccess": {
+        "offSent": "訊息已送出，但這台電腦沒有允許同帳號裝置控制本機，對方的回覆傳不回來。",
+        "offNotSent": "訊息沒有送出：對方電腦的版本較舊，需要這台電腦先允許同帳號裝置控制本機。",
+        "revokedSent": "訊息已送出，但你撤銷過對方電腦對本機的控制，對方的回覆傳不回來。",
+        "revokedNotSent": "訊息沒有送出：對方電腦的版本較舊，需要先恢復它對本機的控制。",
+        "allow": "允許控制本機",
+        "restore": "恢復控制",
+        "grantedSent": "已允許，對方之後的回覆可以傳回來。",
+        "grantedNotSent": "已允許，可以讓目前的任務再傳一次。",
+        "failed": "無法修改設定，請稍後再試。"
       }
     },
     "botTaskLetter": {
@@ -21091,6 +21107,9 @@
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
+      "githubReviewHint": "審查動態不包含 PR 對話區的一般留言。未接通 GitHub App 事件時，也可能漏掉既有審查討論中的新回覆。",
+      "githubHookTimedHint": "定時輪次僅檢查 PR 狀態，不執行前置檢查指令碼。只有出現所選變化時才執行。若需每輪執行，請選擇「有新動態」。",
+      "githubHookEventHint": "只有出現所選變化時才執行前置檢查指令碼。選擇「有新動態」可由指令碼篩選 PR 事件；若需每輪檢查，還需開啟定時檢查。",
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
       "label": "PR / MR",
       "url": "PR 或 MR 連結",
@@ -21300,6 +21319,9 @@
       "manualTrigger": "手動觸發",
       "deferredBanner": "{{reason}}；自 {{since}} 起已順延 {{count}} 次",
       "recentRuns": "最近執行 · {{count}}",
+      "runsBreakdown": "執行 {{executed}} 次 · 跳過 {{skipped}} 次",
+      "totalTokensSummary": "累計 Token {{tokens}}",
+      "highRoundsNotice": "高頻執行（{{count}} 輪）",
       "noRunsHeading": "暫無執行記錄",
       "noRunsHint": "點選立即執行，或等待下次定時觸發。",
       "runsLoadFailed": "載入失敗：{{error}}",
@@ -21332,6 +21354,7 @@
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
+      "prHookStatusOnlyRecovery": "本輪只核對了 PR 狀態，沒有執行前置檢查指令碼。出現所選變化時才會執行；若需每輪執行，請將觸發條件改成「有新動態」。",
       "automationHost": {
         "notSelected": "尚未為此插件選擇自動化主機。",
         "mismatch": "本輪嘗試執行的電腦不是已選自動化主機。",
@@ -23585,10 +23608,10 @@
         "dirUnavailable": "{{device}} 上的目錄暫時無法存取。請檢查連線或網路磁碟後重試。Worker 沒有建立。"
       },
       "memberLabel": "成員",
-      "temporaryWorker": "臨時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用該夥伴的模型設定、記憶、技能與能力。",
       "enableBotCollabTitle": "由 {{name}} 發起協同",
-      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或臨時 Worker 加入。",
+      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "這次協同要做什麼",
       "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",
@@ -25673,6 +25696,7 @@
     "pluginRevoked": "插件已停用或發生變更，此頁面已失效",
     "invalidCspDomain": "應用程式的內容安全政策中包含無效網域，預覽已遭封鎖。",
     "pluginCspRejected": "頁面要求未宣告的網域，已拒絕載入",
+    "openOnPluginComputer": "請在執行這個插件的電腦上開啟此頁面。",
     "filesOnExecutionComputer": "檔案內容請在執行電腦查看",
     "awaitingApproval": "等待你確認",
     "pendingApprovals": "{{count}} 個待確認",

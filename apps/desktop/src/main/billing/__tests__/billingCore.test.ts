@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { BrowserWindow } from 'electron';
+import { EventEmitter } from 'node:events';
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { claimProxiedChannels } from '../../host-delegation.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../host-ipc-proxy.js';
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 
 import { BILLING_INVOKE } from '../../../shared/billing.js';
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient.js';
@@ -147,7 +151,7 @@ async function runDesktop(channel: string, payload: unknown, outcome: () => Prom
 
 async function runCore(channel: BillingServerChannel, payload: unknown, outcome: () => Promise<unknown>) {
   const { fetch, requests } = recorder(outcome);
-  const { requests: operations } = createBillingOperations({ ...environment, fetch });
+  const { requests: operations } = createBillingOperations({ ...environment, fetch, paymentHistoryFallbacks: new Map() });
   const result = await settle(() => operations[channel](payload));
   return { result, requests };
 }
@@ -202,6 +206,49 @@ describe('billing core shared by Desktop and Host', () => {
     }
   });
 
+  it('keeps the direct payment handler and fails closed before dispatch when the Host cannot negotiate', async () => {
+    const entries = HOST_IPC_FAMILIES.billing!.filter(entry => entry.access === 'write');
+    expect(entries).toHaveLength(14);
+    for (const entry of entries) {
+      const channel = entry.channel as BillingServerChannel;
+      const payload = validPayloads[channel];
+      const { requests } = await runDesktop(channel, payload, () => Promise.reject(new Error('fixture')));
+      expect(requests, channel).toHaveLength(1);
+    }
+    for (const negotiation of ['old', 'mismatch', 'malformed', 'unavailable']) {
+      let paymentRequests = 0;
+      const local = vi.fn();
+      const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+      const ipcMain = {
+        removeHandler(channel: string) { handlers.delete(channel); },
+        handle(channel: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) { handlers.set(channel, fn); },
+      };
+      const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1', instanceId: 'fixture', token: 'fixture-only',
+        readOwner: () => ({ canEnterApp: true, dataOwnerId: 'fixture-owner', ownerGeneration: 1 }),
+        applyAuthState: () => {},
+        fetch: async url => {
+          if (!String(url).endsWith('/control/ipc-manifest')) { paymentRequests++; throw new Error('unexpected payment'); }
+          if (negotiation === 'unavailable') throw new Error('fixture transport failed');
+          const offers = negotiation === 'mismatch' ? entries.map(({ channel }) => ({ channel, fingerprint: 'different' })) : [];
+          return Response.json({ protocol: 1, instanceId: 'fixture', entries: negotiation === 'malformed' ? null : offers });
+        },
+      });
+      const admit = () => {};
+      const routed = registerHostIpcProxies({ entries, ipcMain, proxy, admit: {
+        'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit, 'trusted-main-window-main-frame': admit,
+      } });
+      claimProxiedChannels(ipcMain, () => {}, routed);
+      const event = { sender: new EventEmitter() } as unknown as IpcMainInvokeEvent;
+      for (const { channel } of entries) {
+        ipcMain.handle(channel, local);
+        await expect(handlers.get(channel)!(event, validPayloads[channel as BillingServerChannel]))
+          .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      }
+      expect(local).not.toHaveBeenCalled();
+      expect(paymentRequests).toBe(0);
+    }
+  });
+
   it('returns the portal session URL that the Desktop handler opens', async () => {
     const url = 'https://billing.stripe.com/p/session/test_1';
     const opened: string[] = [];
@@ -217,7 +264,7 @@ describe('billing core shared by Desktop and Host', () => {
         opened.push(target);
       },
     });
-    const core = createBillingOperations({ ...environment, fetch });
+    const core = createBillingOperations({ ...environment, fetch, paymentHistoryFallbacks: new Map() });
 
     await expect(core.requestSubscriptionPortalSession()).resolves.toEqual({ url });
     await expect(

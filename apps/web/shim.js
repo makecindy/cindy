@@ -566,24 +566,17 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'appShortcuts.getState': () => settingsMirror.appShortcuts,
     'appShortcuts.setOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const combo = args?.[1] ?? null;
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      if (id) overrides[id] = combo;
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'set', id: args?.[0], combo: args?.[1] ?? null });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.clearOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      delete overrides[id];
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'clear', id: args?.[0] });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.resetAll': async () => {
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides: {} });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'reset' });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: {} };
     },
