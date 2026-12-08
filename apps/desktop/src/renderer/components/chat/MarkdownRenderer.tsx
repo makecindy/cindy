@@ -15,8 +15,7 @@ import { useImageLoadFailure } from './useImageLoadFailure';
 import { ChatLoadingImage } from './ChatLoadingImage';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
-import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
-import { Fragment } from 'react';
+import { createElement, Fragment, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
@@ -1465,6 +1464,8 @@ function InlineCodeWithTarget({
   );
 }
 
+const FENCED_CODE_CLASS = 'font-mono text-[length:var(--app-code-font-size)]';
+
 function selectionIntersects(code: HTMLElement | null) {
   const selection = code?.ownerDocument.getSelection();
   if (!code || !selection || selection.isCollapsed) return false;
@@ -1489,7 +1490,7 @@ function FenceCode({ className, children, node: _node, ...props }: HTMLAttribute
   const plain = held || typeof children === 'string';
   return (
     <code key={plain ? 'plain' : 'tokens'} ref={plain ? plainCode : undefined}
-      className={cn(className, 'font-mono text-[length:var(--app-code-font-size)]')} {...props}>
+      className={cn(className, FENCED_CODE_CLASS)} {...props}>
       {held ? plainCode.current?.textContent : children}
     </code>
   );
@@ -1782,7 +1783,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         const isInline = !isFencedCode && !className;
         if (!isInline) {
           return (
-            <code className={cn(className, 'font-mono text-[length:var(--app-code-font-size)]')} {...props}>
+            <code className={cn(className, FENCED_CODE_CLASS)} {...props}>
               {children}
             </code>
           );
