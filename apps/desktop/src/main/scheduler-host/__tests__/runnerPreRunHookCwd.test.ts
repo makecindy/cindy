@@ -32,10 +32,12 @@ vi.mock('../pre-run-hook', () => ({
 }));
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: mocks.createMessage,
+  rewindPersistedUserMessageAfterClear: vi.fn(async () => undefined),
 }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
   getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
+  getSessionFsSnapshot: mocks.getSessionRowSnapshot,
   restoreArchivedSessionForSend: mocks.restoreArchivedSessionForSend,
   touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -1078,6 +1080,240 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       ),
     ).rejects.toThrow('account switched during enqueue');
     expect(rearchiveDeferredTarget).not.toHaveBeenCalled();
+  });
+
+  it('evaluates restored baseline without failing on disabled temporary route or leaking stale reroute provider', async () => {
+    const target: {
+      status: string;
+      workingDir: string;
+      agentKind: string;
+      providerId: string;
+      scheduledModelBaseline: string | null;
+    } = {
+      status: 'archived',
+      workingDir: '/repo/.cindy-worktrees/task',
+      agentKind: 'codex',
+      providerId: 'prov-disabled-B',
+      scheduledModelBaseline: JSON.stringify({
+        agentKind: 'codex',
+        model: 'gpt-baseline-A',
+        providerId: 'prov-baseline-A',
+        effort: null,
+        fastMode: false,
+        scopeId: 'scope-2',
+      }),
+    };
+    let currentMeta = {
+      workDir: target.workingDir,
+      agentKind: 'codex' as const,
+      model: 'gpt-temp-B',
+    };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-baseline-A',
+      workDir: target.workingDir,
+      stablePermissionModeState: { mode: 'ask', enabled: false },
+      stablePlanModeState: { enabled: false },
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void; onDispatching?: () => void }): Promise<SessionSendResult> => {
+        await opts?.onAccepted?.();
+        opts?.onDispatching?.();
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+        });
+        return { accepted: true };
+      }),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ ...currentMeta })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const prepareModelPreferences = vi.fn(async () => {
+      target.providerId = 'prov-baseline-A';
+      target.scheduledModelBaseline = null;
+      currentMeta = { ...currentMeta, model: 'gpt-baseline-A' };
+    });
+    const checkModelRoute = vi.fn(async (_agent: string, _model: string, providerId: string | null) => {
+      if (providerId === 'prov-disabled-B') return { kind: 'reject' as const, reason: 'model-disabled' as const };
+      return { kind: 'pass' as const };
+    });
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      prepareModelPreferences,
+      checkModelRoute: checkModelRoute as never,
+    });
+
+    await runner.fire(
+      baseSchedule({ targetSessionId: 'owner', model: undefined, providerId: undefined }),
+      createFireContext(),
+    );
+
+    expect(prepareModelPreferences).toHaveBeenCalledExactlyOnceWith('owner', false);
+    expect(checkModelRoute).not.toHaveBeenCalledWith('codex', 'gpt-temp-B', 'prov-disabled-B');
+    expect(maker.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'owner',
+        model: 'gpt-baseline-A',
+        providerId: 'prov-baseline-A',
+      }),
+    );
+  });
+
+  it('retains and reinstates rollback when direct send or queued dispatch cancels after onAccepted', async () => {
+    const target = {
+      status: 'archived',
+      workingDir: '/repo/.cindy-worktrees/task',
+      agentKind: 'codex',
+      archivedAt: 88_000,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const rearchiveDeferredTarget = vi.fn(async () => {
+      target.status = 'archived';
+    });
+    const cancellingSession = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      workDir: target.workingDir,
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+        await opts?.onAccepted?.();
+        return { accepted: false, reason: 'cancelled-before-dispatch' } as unknown as SessionSendResult;
+      }),
+      onEvent: vi.fn(() => () => {}),
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => cancellingSession),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-6-astra' })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const directRunner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      rearchiveDeferredTarget,
+    });
+
+    const directResult = await directRunner.fire(
+      baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }),
+      createFireContext(),
+    );
+    expect(directResult).toMatchObject({ skipped: true });
+    expect(maker.closeSession).toHaveBeenCalledWith('owner');
+    expect(target.status).toBe('archived');
+    expect(rearchiveDeferredTarget).toHaveBeenCalledExactlyOnceWith('owner', 1_700_000_000_100, 88_000, expect.any(Function));
+
+    rearchiveDeferredTarget.mockClear();
+    vi.mocked(maker.closeSession).mockClear();
+    const liveQueuedSession = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      workDir: target.workingDir,
+      stablePermissionModeState: { mode: 'ask', enabled: false },
+      stablePlanModeState: { enabled: false },
+      getStatus: () => 'active',
+      hasStartedClosing: () => false,
+      manageAsyncUserQuestions: () => [],
+      isTurnRunning: () => false,
+      listBackgroundTasks: () => [],
+      hasLiveBackgroundWork: async () => false,
+      onEvent: vi.fn(() => () => {}),
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    vi.mocked(maker.createSession).mockResolvedValue(liveQueuedSession);
+    vi.mocked(maker.getSession).mockImplementation((id: string) => (id === 'owner' ? liveQueuedSession : undefined));
+    const schedulerQueue = {
+      ensureQueueRestored: vi.fn(async () => true),
+      isSessionBusy: vi.fn(() => false),
+      hasQueuedPrompt: vi.fn(() => false),
+      enqueuePrompt: vi.fn(async (req: {
+        onAccepted: (perms?: { permissionMode?: string; planMode?: boolean }) => Promise<void>;
+        onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => Promise<void>;
+      }) => {
+        queueMicrotask(async () => {
+          await req.onAccepted({ permissionMode: 'ask', planMode: false });
+          await req.onAcceptedRollback?.('cancelled-before-dispatch');
+        });
+        return { clientId: 'queued-client-1' };
+      }),
+      removeQueuedPrompt: vi.fn(),
+      releasePrompt: vi.fn(),
+      isPromptTracked: vi.fn(() => true),
+    };
+    const queuedRunner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      schedulerQueue: schedulerQueue as never,
+      rearchiveDeferredTarget,
+    });
+    const queuedResult = await queuedRunner.fire(
+      baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }),
+      createFireContext(),
+    );
+    expect(queuedResult).toMatchObject({ skipped: true });
+    expect(maker.closeSession).toHaveBeenCalledWith('owner');
+    expect(target.status).toBe('archived');
+    expect(rearchiveDeferredTarget).toHaveBeenCalledExactlyOnceWith('owner', 1_700_000_000_100, 88_000, expect.any(Function));
   });
 
   it.each([
