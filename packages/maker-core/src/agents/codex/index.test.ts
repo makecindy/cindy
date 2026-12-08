@@ -7114,7 +7114,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     await handle.close();
   });
 
-  it('keeps thread/resume developerInstructions on the websocket provider when history already contains them', async () => {
+  it('omits thread/resume developerInstructions on the websocket provider when history already contains them', async () => {
     const registerCodexSystemPromptForThread = vi.fn();
     const agent = new CodexAgent(createDeps(
       { systemPrompt: 'HOST PRODUCT PROMPT' },
@@ -7140,17 +7140,42 @@ describe('CodexAgent.startSession developerInstructions', () => {
     };
 
     expect(params.modelProvider).toBe('cindy_openai');
-    expect(params.developerInstructions).toContain('HOST PRODUCT PROMPT');
-    expect(params.developerInstructions).toContain('USER PROMPT');
+    expect(params.developerInstructions).toBeUndefined();
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-resume-existing-prompt',
       threadId: 'resume-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: expect.stringContaining('USER PROMPT'),
     });
-    expect(handle.codexProductPromptDelivery).toEqual({
-      threadId: 'resume-thread-id',
-      historyHasProductPrompt: true,
+    expect(handle.codexProductPromptDelivery).toBeUndefined();
+    await handle.close();
+  });
+
+  it('reinjects the user prompt on the websocket provider after an invalidation sweep marks the history stale', async () => {
+    const registerCodexSystemPromptForThread = vi.fn();
+    const agent = new CodexAgent(createDeps(
+      { systemPrompt: 'HOST PRODUCT PROMPT' },
+      { registerCodexSystemPromptForThread },
+    ));
+    const host = installFakeHost(agent, undefined, {
+      codexProxyActive: true,
+      remoteCompactionProviderId: 'cindy_openai',
     });
+
+    const handle = await agent.startSession({
+      sessionId: 'session-websocket-resume-swept',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      workingDir: '/repo',
+      resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+      codexHistoryHasProductPrompt: false,
+      userPrompt: 'REFRESHED USER PROMPT',
+    });
+    const params = host.request.mock.calls.find(([method]) => method === Method.ThreadResume)?.[1] as {
+      developerInstructions?: string;
+    };
+
+    expect(params.modelProvider).toBe('cindy_openai');
+    expect(params.developerInstructions).toContain('REFRESHED USER PROMPT');
     await handle.close();
   });
 

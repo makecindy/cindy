@@ -117,6 +117,34 @@ describe('Goal dormant session restore', () => {
     expect(deps.wireSession).toHaveBeenCalledWith(replacement);
   });
 
+  it('waits for prompt invalidation before judging the live session in the fast path', async () => {
+    let settleInvalidation: (() => void) | undefined;
+    const live = {
+      ...fakeSession(),
+      hasPendingSoftRetirement: vi.fn().mockReturnValue(true),
+      closeAfterCurrentTurn: vi.fn().mockResolvedValue('deferred' as const),
+    } as unknown as Session;
+    const deps = baseDeps({
+      maker: {
+        getSession: vi.fn().mockReturnValue(live),
+        getSessionMeta: vi.fn().mockResolvedValue(META),
+        createSession: vi.fn(),
+      },
+      waitUserPromptInvalidationSettled: vi.fn().mockImplementation(
+        () => new Promise<void>((resolve) => {
+          settleInvalidation = resolve;
+        }),
+      ),
+    });
+
+    const restorePromise = restoreSessionForGoal('session-1', deps);
+    await Promise.resolve();
+    expect(settleInvalidation).toBeDefined();
+    expect(deps.maker.createSession).not.toHaveBeenCalled();
+    settleInvalidation?.();
+    await expect(restorePromise).resolves.toBe(live);
+    expect(deps.waitUserPromptInvalidationSettled).toHaveBeenCalledTimes(1);
+  });
   it('keeps a live session whose soft retirement is still deferred behind a busy turn', async () => {
     const live = {
       ...fakeSession(),

@@ -7,7 +7,10 @@ import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
-import { whenColdCodexMarkerSweepSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
+import {
+  whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import type { SessionLike } from './types.js';
 
@@ -41,6 +44,7 @@ export interface RestoreGoalSessionDeps {
     | { status: 'ok'; userPrompt: string | undefined; generation: number }
     | { status: 'read-failed'; generation: number }
   >;
+  waitUserPromptInvalidationSettled?: () => Promise<void>;
 }
 
 export async function restoreSessionForGoal(
@@ -49,6 +53,7 @@ export async function restoreSessionForGoal(
 ): Promise<SessionLike | undefined> {
   const live = deps.maker.getSession(sessionId);
   if (live && live.getStatus?.() !== 'error') {
+    await (deps.waitUserPromptInvalidationSettled ?? whenUserPromptInvalidationSettled)();
     const closingNow = live.hasStartedClosing?.()
       ? true
       : live.hasPendingSoftRetirement?.()
@@ -97,7 +102,7 @@ export async function restoreSessionForGoal(
         );
       }
       if (typeof fresh.userPrompt !== 'string') {
-        // Never-set preference: still pin the read generation so a later save sweeps this runtime.
+        // @preserve never-set preference: pin the read generation so a later save sweeps this runtime.
         (opts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration = fresh.generation;
         return;
       }

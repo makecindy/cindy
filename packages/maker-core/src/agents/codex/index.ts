@@ -7009,7 +7009,7 @@ assertRouteCurrent();
       const shouldSendNativeDeveloperInstructions =
         !!developerInstructions
         && !useProxyChannel
-        && (!!opts.botRuntimeProfile || threadUsesWebSocket || opts.codexHistoryHasProductPrompt !== true);
+        && (!!opts.botRuntimeProfile || opts.codexHistoryHasProductPrompt !== true);
       const providerModels = host.getContextProviderModels?.();
       let useTargetBudget = false;
       if (providerModels) {
