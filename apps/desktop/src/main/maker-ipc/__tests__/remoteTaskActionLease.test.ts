@@ -101,4 +101,27 @@ describe('task action lease on the sending computer', () => {
       receiptId: receipt, sessionId: 'local-task', targetSessionId: 'remote-task', message: 'hello',
     })).toBe(false);
   });
+
+  it('renews a responsive target and checks revocation while a different target never responds', async () => {
+    const slow = Promise.withResolvers<InvokeResultPayload>();
+    const transport = vi.fn(async (deviceId: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      deviceId === 'slow' && (request.renew as string[]).length ? slow.promise : { ok: true, result: {} });
+    setTaskActionLeaseTransport(transport);
+    const allowed = { current: true };
+    const slowId = issue('slow', allowed);
+    const fastId = issue('fast', { current: true });
+    issued.push(slowId, fastId);
+    markRemoteTaskActionReceiptSent(slowId);
+    markRemoteTaskActionReceiptSent(fastId);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    allowed.current = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(transport).toHaveBeenCalledWith('slow', { action: 'task-action-lease', renew: [], revoke: [slowId] });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(transport.mock.calls.filter(([deviceId]) => deviceId === 'fast')).toHaveLength(2);
+    expect(transport.mock.calls.filter(([deviceId]) => deviceId === 'slow')).toHaveLength(2);
+    slow.resolve({ ok: true, result: {} });
+    await vi.advanceTimersByTimeAsync(0);
+  });
 });

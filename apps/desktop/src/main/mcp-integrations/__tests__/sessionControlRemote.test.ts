@@ -25,7 +25,7 @@ import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
   extras: Partial<Pick<SessionControlServiceDeps, 'readSessionContextWindow' | 'commitSessionContextWindowBudget' | 'detachSessionModelGroup'>> = {},
-  sender: { inboundAccessBlock?: () => 'remote-control'; legacyPeer?: boolean } = {},
+  sender: { inboundAccessBlock?: () => 'remote-control' | null; legacyPeer?: boolean } = {},
 ) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
@@ -342,6 +342,25 @@ describe('createRemoteSessionControl', () => {
         ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE,
       });
       expect(legacy.getSteeredItem()).toBeNull();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('refreshes queued reply availability on leased edits in both directions', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      let acceptsReplies = false;
+      const current = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => acceptsReplies ? null : 'remote-control' });
+      const edit = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1' };
+      expect(await current.remote.steerSession({ ...edit, message: 'initial prompt' })).toMatchObject({ ok: true });
+      const initial = current.getSteeredItem()!;
+      current.setQueue([{ ...initial, clientId: edit.queuedMessageId, chatMessage: { ...initial.chatMessage, clientId: edit.queuedMessageId } }]);
+      expect(await current.remote.updateQueuedMessage({ ...edit, message: 'replies blocked' })).toMatchObject({ ok: true });
+      expect(current.getQueue()[0]?.origin).toMatchObject({ replyUnavailable: true });
+      acceptsReplies = true;
+      expect(await current.remote.updateQueuedMessage({ ...edit, message: 'replies restored' })).toMatchObject({ ok: true });
+      expect(current.getQueue()[0]?.origin).toMatchObject({ replyUnavailable: undefined });
     } finally {
       setRemoteBotSessionLookup(null);
     }

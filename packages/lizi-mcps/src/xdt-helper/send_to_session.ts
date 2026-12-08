@@ -113,6 +113,12 @@ export type SendToRemoteSessionCallback = (params: {
   > & { movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
 
+function failedReplyAccessFields(receipt: ReplyAccessReceipt & { movedTo?: TaskMovedReceipt }, fallbackDeviceId?: string): Record<string, unknown> {
+  if (!receipt.replyAccess) return {};
+  const deviceId = receipt.movedTo ? parseQualifiedSessionId(receipt.movedTo.targetSessionId)?.deviceId : fallbackDeviceId;
+  return { ...(deviceId && deviceId !== 'local' ? { target_device_id: deviceId } : {}), ...replyAccessFields(receipt, false) };
+}
+
 function replyAccessFields(receipt: ReplyAccessReceipt, delivered: boolean): Record<string, unknown> {
   if (!receipt.replyAccess) return {};
   const reason = receipt.replyAccess === 'remote-control'
@@ -527,7 +533,7 @@ export function registerSendToSessionTool(
         });
         if (!remote.ok) return errorPayload(remote.errorCode, remote.message, {
           ...movedFields(remote.movedTo, failedDelivery(remote.errorCode)),
-          ...(remote.replyAccess ? { target_device_id: qualified.deviceId, ...replyAccessFields(remote, false) } : {}),
+          ...failedReplyAccessFields(remote, qualified.deviceId),
         });
         const qualifiedId = remote.movedTo?.targetSessionId ?? `${qualified.deviceId}::${qualified.sessionId}`;
         const targetDeviceId = parseQualifiedSessionId(qualifiedId)?.deviceId;
@@ -580,7 +586,7 @@ export function registerSendToSessionTool(
             ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
           } : {}),
           ...movedFields(result.movedTo, failedDelivery(result.errorCode)),
-          ...(result.replyAccess && device ? { target_device_id: device, ...replyAccessFields(result, false) } : {}),
+          ...failedReplyAccessFields(result, device),
         });
       }
 

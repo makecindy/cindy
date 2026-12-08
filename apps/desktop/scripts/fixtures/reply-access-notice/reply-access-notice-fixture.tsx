@@ -20,11 +20,12 @@ void mountPage({
       getState: async () => ({ ...state, linkStatus: 'online' }),
       setEnabled: async (enabled: boolean) => {
         state = { ...state, remoteControlEnabled: enabled };
-        (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('controlEnabled', { remoteControlEnabled: enabled });
+        (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('controlEnabled', state);
         return { remoteControlEnabled: enabled };
       },
       restore: async (deviceId: string) => {
         state = { ...state, revokedControllers: state.revokedControllers.filter(id => id !== deviceId) };
+        (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('controlEnabled', state);
         return { ok: true };
       },
       onControlEnabledChanged: subscription('controlEnabled'),
@@ -48,7 +49,7 @@ void mountPage({
             <AssistantMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/project" currentSessionId="local-task"
               messageClientId={`reply-${row.id}`} content={row.content} agentKind="cc"
               botStartedTasks={row.prompt.delivered ? [{ sessionId: 'studio::release-check', title: '发布检查', created: false }] : []}
-              replyAccess={row.prompt} />
+              replyAccess={[row.prompt]} />
           </div>
         ))}
       </div>

@@ -135,6 +135,7 @@ export interface SessionHandoffControlDeps {
     message: string;
     remotePluginCaller?: SessionControlRemotePluginCaller;
     remoteCapturedRequest?: AgentRequestReceipt;
+    remoteReplyUnavailable?: boolean;
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     beforeMutation?: () => Promise<void>;
   }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
@@ -235,7 +236,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
     senderSessionTitle: sanitizeSourceName(sender.title),
     senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
-    senderReplyUnavailable: !plugin && sender.replyUnavailable === true,
+    senderReplyUnavailable: !plugin && typeof sender.replyUnavailable === 'boolean' ? sender.replyUnavailable : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
   };
 }
@@ -777,6 +778,7 @@ async function handleRemoteSessionControlAction(
       message: body,
       remotePluginCaller,
       remoteCapturedRequest: !parsed.plugin && requestSource ? { kind: 'agent-request', request: requestSource } : undefined,
+      remoteReplyUnavailable: leaseMode ? parsed.senderReplyUnavailable : undefined,
       taskActionDeliveryGuard,
       beforeMutation: taskActionDeliveryGuard,
     });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, Info } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +7,7 @@ import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteDevices, useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -92,18 +92,18 @@ function replyAccessPromptOf(content: unknown): ReplyAccessPrompt | null {
   return { block, deviceId: device, delivered };
 }
 
-export function collectReplyAccessPrompt(turn: readonly ChatMessage[]): ReplyAccessPrompt | null {
+export function collectReplyAccessPrompts(turn: readonly ChatMessage[]): ReplyAccessPrompt[] {
   const sends = new Set<string>();
   for (const message of turn) {
     if (message.role === 'tool_use' && message.toolUseId && isSendToSession(message)) sends.add(message.toolUseId);
   }
-  let found: ReplyAccessPrompt | null = null;
+  const found = new Map<string | null, ReplyAccessPrompt>();
   for (const message of turn) {
     if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
     const prompt = replyAccessPromptOf(message.content);
-    if (prompt && (!found || found.delivered)) found = prompt;
+    if (prompt && (found.get(prompt.deviceId)?.delivered !== false)) found.set(prompt.deviceId, prompt);
   }
-  return found;
+  return [...found.values()];
 }
 
 function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: string; deviceId?: string } | null {
@@ -405,32 +405,33 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
 
 type InboundAccess = { enabled: boolean; revoked: readonly string[] };
 
-const inboundAccessChanged = new Set<() => void>();
-
-function useInboundAccess(active: boolean): [InboundAccess | null, () => Promise<void>] {
+function useInboundAccess(active: boolean): InboundAccess | null {
   const [access, setAccess] = useState<InboundAccess | null>(null);
-  const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const api = window.electronAPI?.deviceLink;
-    if (!api) return;
-    const version = ++generation.current;
-    const owner = getDataOwnerGeneration();
-    const state = await api.getState();
-    if (version === generation.current && isDataOwnerGenerationCurrent(owner))
-      setAccess({ enabled: state.remoteControlEnabled, revoked: state.revokedControllers });
-  }, []);
   useEffect(() => {
-    if (!active) return;
-    const reload = () => { void refresh().catch(() => undefined); };
-    reload();
-    inboundAccessChanged.add(reload);
-    const off = window.electronAPI?.deviceLink?.onControlEnabledChanged?.((payload) => {
-      generation.current += 1;
-      setAccess(previous => previous ? { ...previous, enabled: payload.remoteControlEnabled } : previous);
+    const api = window.electronAPI?.deviceLink;
+    if (!active || !api) return;
+    const owner = getDataOwnerGeneration();
+    let disposed = false;
+    let hasSnapshot = false;
+    let enabledFromEvent: boolean | undefined;
+    const off = api.onControlEnabledChanged?.(({ remoteControlEnabled, revokedControllers }) => {
+      if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      enabledFromEvent = remoteControlEnabled;
+      if (revokedControllers) {
+        hasSnapshot = true;
+        setAccess({ enabled: remoteControlEnabled, revoked: revokedControllers });
+      } else {
+        setAccess(previous => previous ? { ...previous, enabled: remoteControlEnabled } : previous);
+      }
     });
-    return () => { generation.current += 1; inboundAccessChanged.delete(reload); off?.(); };
-  }, [active, refresh]);
-  return [access, refresh];
+    void api.getState().then(state => {
+      if (!disposed && !hasSnapshot && isDataOwnerGenerationCurrent(owner)) {
+        setAccess({ enabled: enabledFromEvent ?? state.remoteControlEnabled, revoked: state.revokedControllers });
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; off?.(); };
+  }, [active]);
+  return access;
 }
 
 const REPLY_ACCESS_MESSAGE = {
@@ -438,15 +439,10 @@ const REPLY_ACCESS_MESSAGE = {
   'controller-revoked': { sent: 'chat.botStartedTasks.replyAccess.revokedSent', notSent: 'chat.botStartedTasks.replyAccess.revokedNotSent' },
 } as const;
 
-export function ReplyAccessNotice({ prompt, hostSessionId }: { prompt: ReplyAccessPrompt; hostSessionId?: string }) {
+function ReplyAccessNotice({ prompt, access, deviceName }: { prompt: ReplyAccessPrompt; access: InboundAccess; deviceName?: string }) {
   const { t } = useTranslation();
-  const selfDeviceId = useOptionalAuthDeviceId();
-  const hostDeviceId = getStickySessionDeviceId(hostSessionId);
-  const onThisComputer = !hostDeviceId || hostDeviceId === 'local' || hostDeviceId === selfDeviceId;
-  const [access, refresh] = useInboundAccess(onThisComputer);
   const [granted, setGranted] = useState(false);
   const [pending, setPending] = useState(false);
-  if (!onThisComputer || !access) return null;
   const block = !access.enabled ? 'remote-control'
     : prompt.deviceId && access.revoked.includes(prompt.deviceId) ? 'controller-revoked' : null;
   if (!block && !granted) return null;
@@ -457,7 +453,6 @@ export function ReplyAccessNotice({ prompt, hostSessionId }: { prompt: ReplyAcce
       if (block === 'remote-control') await api.setEnabled(true);
       else if (prompt.deviceId) await api.restore(prompt.deviceId);
       setGranted(true);
-      for (const reload of [...inboundAccessChanged]) reload();
     } catch {
       toast.error(t('chat.botStartedTasks.replyAccess.failed'));
     } finally {
@@ -468,11 +463,11 @@ export function ReplyAccessNotice({ prompt, hostSessionId }: { prompt: ReplyAcce
     ? t(REPLY_ACCESS_MESSAGE[block][prompt.delivered ? 'sent' : 'notSent'])
     : t(prompt.delivered ? 'chat.botStartedTasks.replyAccess.grantedSent' : 'chat.botStartedTasks.replyAccess.grantedNotSent');
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-13 leading-5 text-[var(--text-secondary)]"
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-13 leading-[1.54] text-[var(--text-secondary)]"
       data-testid="reply-access-notice" data-block={block ?? 'granted'}>
       <span className="flex min-w-0 items-start gap-1.5">
         <Info size={14} strokeWidth={1.75} aria-hidden className="relative top-[3px] shrink-0" />
-        <span role="status" className="min-w-0">{message}</span>
+        <span role="status" className="min-w-0">{deviceName ? <strong>{deviceName}: </strong> : null}{message}</span>
       </span>
       {block ? (
         <Button size="xs" variant="secondary" loading={pending} onClick={() => { void grant(); }}>
@@ -483,8 +478,22 @@ export function ReplyAccessNotice({ prompt, hostSessionId }: { prompt: ReplyAcce
   );
 }
 
+function ReplyAccessNotices({ prompts, hostSessionId }: { prompts: readonly ReplyAccessPrompt[]; hostSessionId?: string }) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const hostDeviceId = getStickySessionDeviceId(hostSessionId);
+  const onThisComputer = !hostDeviceId || hostDeviceId === 'local' || hostDeviceId === selfDeviceId;
+  const access = useInboundAccess(onThisComputer);
+  const devices = useRemoteDevices();
+  if (!onThisComputer || !access) return null;
+  const visible = access.enabled ? prompts : [prompts.find(prompt => !prompt.delivered) ?? prompts[0]!];
+  return visible.map(prompt => <ReplyAccessNotice key={prompt.deviceId ?? ''} prompt={prompt} access={access}
+    deviceName={access.enabled && prompts.length > 1 && prompt.deviceId
+      ? devices.find(device => device.deviceId === prompt.deviceId)?.deviceName ?? prompt.deviceId.slice(0, 8)
+      : undefined} />);
+}
+
 export function BotStartedTasksFooter({ tasks, replyAccess, hostSessionId, messageClientId }: {
-  tasks: readonly BotStartedTask[]; replyAccess?: ReplyAccessPrompt; hostSessionId?: string; messageClientId?: string;
+  tasks: readonly BotStartedTask[]; replyAccess?: readonly ReplyAccessPrompt[]; hostSessionId?: string; messageClientId?: string;
 }) {
   if ((tasks.length === 0 && !replyAccess) || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   const workers = tasks.filter(task => task.orcaDispatch);
@@ -492,7 +501,7 @@ export function BotStartedTasksFooter({ tasks, replyAccess, hostSessionId, messa
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-started-tasks">
       {tasks.filter(task => !task.orcaDispatch).map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
       {workers.length > 0 && <OrcaDispatchLine tasks={workers} hostSessionId={hostSessionId} messageClientId={messageClientId} />}
-      {replyAccess ? <ReplyAccessNotice prompt={replyAccess} hostSessionId={hostSessionId} /> : null}
+      {replyAccess?.length ? <ReplyAccessNotices prompts={replyAccess} hostSessionId={hostSessionId} /> : null}
     </div>
   );
 }
@@ -520,7 +529,7 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
 }
 
 export function BotStartedTasks({ tasks, replyAccess, hostSessionId }: {
-  tasks: readonly BotStartedTask[]; replyAccess?: ReplyAccessPrompt; hostSessionId?: string;
+  tasks: readonly BotStartedTask[]; replyAccess?: readonly ReplyAccessPrompt[]; hostSessionId?: string;
 }) {
   const { t } = useTranslation();
   if ((tasks.length === 0 && !replyAccess) || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
@@ -534,7 +543,7 @@ export function BotStartedTasks({ tasks, replyAccess, hostSessionId }: {
           {tasks.map((task) => <TaskChip key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
         </div>
       </> : null}
-      {replyAccess ? <ReplyAccessNotice prompt={replyAccess} hostSessionId={hostSessionId} /> : null}
+      {replyAccess?.length ? <ReplyAccessNotices prompts={replyAccess} hostSessionId={hostSessionId} /> : null}
     </div>
   );
 }

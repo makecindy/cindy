@@ -100,7 +100,7 @@ export type RenderItem =
       type: 'bot_started_tasks';
       key: string;
       tasks: BotStartedTask[];
-      replyAccess?: ReplyAccessPrompt;
+      replyAccess?: readonly ReplyAccessPrompt[];
     }
   | {
       type: 'tool_media';

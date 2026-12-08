@@ -51,10 +51,16 @@ let leaseTransport: TaskActionLeaseTransport | null = null;
 let leaseTimer: ReturnType<typeof setTimeout> | null = null;
 let leaseTickRunning = false;
 const lastLeaseSentAt = new Map<string, number>();
+const leaseRequests = new Set<string>();
+const urgentRevocations = new Set<string>();
 
 export function setTaskActionLeaseTransport(transport: TaskActionLeaseTransport | null): void {
   leaseTransport = transport;
   if (transport) scheduleLeaseTick();
+  else if (leaseTimer) {
+    clearTimeout(leaseTimer);
+    leaseTimer = null;
+  }
 }
 
 export function issueRemoteTaskActionReceipt(
@@ -64,7 +70,7 @@ export function issueRemoteTaskActionReceipt(
   options: { lease?: boolean } = {},
 ): string {
   for (const [id, receipt] of receipts) if (receipt.expiresAt <= Date.now()) receipts.delete(id);
-  if (receipts.size >= 256) throw new Error('Too many pending remote task actions');
+  if (receipts.size >= TASK_ACTION_LEASE_MAX_IDS) throw new Error('Too many pending remote task actions');
   const guard = captureTaskActionDeliveryGuard();
   const id = randomUUID();
   receipts.set(id, {
@@ -190,26 +196,33 @@ export async function renewTaskActionLeases(now: () => number = Date.now): Promi
     }
     if (!newlyRevoked && now() - (lastLeaseSentAt.get(deviceId) ?? -Infinity) < TASK_ACTION_LEASE_RENEW_INTERVAL_MS) return;
     if (renew.length === 0 && revoke.length === 0) return;
+    const renewalPending = leaseRequests.has(deviceId);
+    const revocationPending = urgentRevocations.has(deviceId);
+    if (renewalPending && (revocationPending || revoke.length === 0)) return;
+    if (renew.length === 0 && revocationPending) return;
+    const pending = renewalPending ? urgentRevocations : leaseRequests;
+    pending.add(deviceId);
     lastLeaseSentAt.set(deviceId, now());
-    for (let offset = 0; offset < Math.max(renew.length, revoke.length); offset += TASK_ACTION_LEASE_MAX_IDS) {
-      const renewBatch = renew.slice(offset, offset + TASK_ACTION_LEASE_MAX_IDS);
-      const revokeBatch = revoke.slice(offset, offset + TASK_ACTION_LEASE_MAX_IDS);
-      let response: InvokeResultPayload;
-      try {
-        response = await transport(deviceId, { action: TASK_ACTION_LEASE_ACTION, renew: renewBatch, revoke: revokeBatch });
-      } catch {
-        continue;
-      }
-      if (!response.ok) continue;
-      for (const id of revokeBatch) receipts.delete(id);
-      const result = response.result as { settled?: unknown; unknown?: unknown } | null;
-      const settled = Array.isArray(result?.settled) ? result.settled : [];
-      const unknown = Array.isArray(result?.unknown) ? result.unknown : [];
-      for (const id of settled) if (typeof id === 'string' && renewBatch.includes(id)) receipts.delete(id);
-      for (const id of unknown) {
-        if (typeof id !== 'string' || !renewBatch.includes(id)) continue;
-        if (receipts.get(id)?.lease?.inFlight === false) receipts.delete(id);
-      }
-    }
+    void sendLeaseUpdate(transport, deviceId, renewalPending ? [] : renew, revocationPending ? [] : revoke)
+      .finally(() => pending.delete(deviceId));
   }));
+}
+
+async function sendLeaseUpdate(transport: TaskActionLeaseTransport, deviceId: string, renew: string[], revoke: string[]): Promise<void> {
+  const sent = new Set(renew.filter(id => receipts.get(id)?.lease?.inFlight === false));
+  let response: InvokeResultPayload;
+  try {
+    response = await transport(deviceId, { action: TASK_ACTION_LEASE_ACTION, renew, revoke });
+  } catch {
+    return;
+  }
+  if (!response.ok) return;
+  for (const id of revoke) receipts.delete(id);
+  const result = response.result as { settled?: unknown; unknown?: unknown } | null;
+  for (const id of Array.isArray(result?.settled) ? result.settled : []) {
+    if (typeof id === 'string' && renew.includes(id)) receipts.delete(id);
+  }
+  for (const id of Array.isArray(result?.unknown) ? result.unknown : []) {
+    if (typeof id === 'string' && sent.has(id) && !receipts.get(id)?.lease?.revoked) receipts.delete(id);
+  }
 }

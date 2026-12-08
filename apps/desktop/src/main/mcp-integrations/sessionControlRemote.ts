@@ -871,7 +871,9 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
               ...(source && (source.plainBody ? source.delegatedText !== undefined : source.userText != null)
                 ? { requestSource: source }
                 : {}),
-              sender,
+              sender: lease && !isPlugin && deps.inboundAccessBlock
+                ? { ...sender, replyUnavailable: Boolean(deps.inboundAccessBlock(params.deviceId)) }
+                : sender,
               taskActionReceipt: receiptId,
               ...(lease ? { taskActionLease: TASK_ACTION_LEASE_VERSION } : {}),
             },

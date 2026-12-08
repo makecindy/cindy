@@ -127,7 +127,7 @@ interface AssistantMessageProps {
   starterOptionsLocked?: boolean;
   botTaskResults?: BotCollaborationMeta[];
   botStartedTasks?: readonly BotStartedTask[];
-  replyAccess?: ReplyAccessPrompt;
+  replyAccess?: readonly ReplyAccessPrompt[];
   turnMoney?: RegionalMoney;
   turnCostUsd?: number;
   turnCostIsEstimate?: boolean;

@@ -287,7 +287,7 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
-import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompt } from './BotStartedTasks';
+import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
 import {
@@ -1755,10 +1755,10 @@ export function buildRenderItems(
     const slice = originalTurnSlice(lo, hi);
     if (!opts?.suppressStartedTasks) {
       const startedTasks = collectBotStartedTasks(slice);
-      const replyAccess = collectReplyAccessPrompt(slice);
-      if (startedTasks.length > 0 || replyAccess) {
+      const replyAccess = collectReplyAccessPrompts(slice);
+      if (startedTasks.length > 0 || replyAccess.length) {
         items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks,
-          ...(replyAccess ? { replyAccess } : {}) });
+          ...(replyAccess.length ? { replyAccess } : {}) });
       }
     }
     const generatedByPath = new Map<string, GeneratedFileRef>();

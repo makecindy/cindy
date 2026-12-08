@@ -103,6 +103,21 @@ describe('send_to_session tool', () => {
     expect(refused.data.reply_access_note).toContain('不要自行重试');
   });
 
+  it('offers to restore the actual remote computer when a moved target rejects delivery', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const failure = { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'not sent',
+      movedTo: { targetSessionId: 'studio::continued' }, replyAccess: 'controller-revoked' as const, replyAccessPrompt: true as const };
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'source', workingDir: '/fixture', agentKind: 'codex' }),
+      sendToSession: async () => failure, sendToRemoteSession: async () => failure,
+    });
+    for (const target_session_id of [UUID, `spare::${UUID}`]) {
+      const result = parse(await registry.call('send_to_session', { target_session_id, message: 'hi' }));
+      expect(result).toMatchObject({ ok: false, data: { moved_to: 'studio::continued',
+        target_device_id: 'studio', reply_access: 'controller_revoked', reply_access_prompt: true } });
+    }
+  });
+
   it('rejects shared targets with files before any delivery, including receipt reconciliation', async () => {
     const registry = new XdtHelperToolRegistry();
     const sendToSession = vi.fn();
