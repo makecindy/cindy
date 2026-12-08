@@ -391,3 +391,55 @@ it('keeps the adopted value when the record on disk is older', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('rechecks durability when the adopted revision is overwritten on disk', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: false, revision: { t: 8000, w: 'cafe0', c: 1 } }),
+  );
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(9000);
+    // reset-modules: 获胜高 revision 的记录事件到达时磁盘仍为获胜记录。
+    vi.resetModules();
+    const mod = await import('./useUsageChipCollapsed');
+    mod.__resetUsageChipCollapsedForTests();
+    const view = renderHook(() => mod.useUsageChipCollapsed());
+    expect(view.result.current.collapsed).toBe(false);
+    const winRecord = JSON.stringify({ value: true, revision: { t: 9001, w: 'bbb', c: 1 } });
+    localStorage.setItem('usageChip.collapsed', winRecord);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: winRecord }));
+    });
+    expect(view.result.current.collapsed).toBe(true);
+    expect(mod.__snapshotReplyForTests()).toBeNull();
+    const staleRecord = JSON.stringify({ value: false, revision: { t: 9000, w: 'aaa', c: 1 } });
+    localStorage.setItem('usageChip.collapsed', staleRecord);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: staleRecord }));
+    });
+    expect(view.result.current.collapsed).toBe(true);
+    expect(mod.__snapshotReplyForTests()).toEqual({
+      type: 'persisted',
+      value: true,
+      revision: { t: 9001, w: 'bbb', c: 1 },
+    });
+    // reset-modules: 相同 revision 的 channel 消息重发触发复核；磁盘恢复后 durable。
+    localStorage.setItem('usageChip.collapsed', winRecord);
+    act(() => {
+      mod.__receiveExternalPreferenceSignalForTests({
+        type: 'persisted',
+        value: true,
+        revision: { t: 9001, w: 'bbb', c: 1 },
+      });
+    });
+    expect(mod.__snapshotReplyForTests()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    vi.unstubAllGlobals();
+  }
+});

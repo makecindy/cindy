@@ -175,7 +175,15 @@ function handleExternalSignal(data: unknown): void {
   const revision = parseRevision((data as { revision?: unknown }).revision);
   const value = (data as { value?: unknown }).value;
   if (type === 'persisted') {
-    if (revision === null || !shouldAdoptExternal(revision)) return;
+    if (revision === null) return;
+    if (!shouldAdoptExternal(revision)) {
+      if (latestChoice !== null && compareRevisions(revision, latestChoice) === 0) {
+        syncRevDurable(revision);
+        return;
+      }
+      revDurable = false;
+      return;
+    }
     noteAdopted(revision);
     if (typeof value === 'boolean') latestValue = value;
     syncRevDurable(revision);
@@ -202,16 +210,16 @@ function consumeExternalStorageEvent(event: StorageEvent): boolean {
     const record = event.newValue === null ? null : parseRecord(event.newValue);
     const revision = record?.revision ?? null;
     if (!shouldAdoptExternal(revision)) {
-      return (
-        revision !== null
-        && latestChoice !== null
-        && compareRevisions(revision, latestChoice) === 0
-      );
+      if (revision !== null && latestChoice !== null && compareRevisions(revision, latestChoice) === 0) {
+        return true;
+      }
+      if (revision !== null && latestChoice !== null) revDurable = false;
+      return false;
     }
     noteAdopted(revision);
     if (revision !== null) {
-      revDurable = true;
       latestValue = record!.value;
+      syncRevDurable(revision);
     }
     adoptExternalPreferenceWrite();
     return true;

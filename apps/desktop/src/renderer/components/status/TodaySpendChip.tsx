@@ -293,10 +293,11 @@ export function shouldRefreshQuotaEnteringTrigger(
   collapseControl: Node | null | undefined,
   chip: Node | null | undefined,
   rowQuotaRefreshed: boolean,
-): boolean {
-  if (!(relatedTarget instanceof Node)) return false;
-  if (collapseControl?.contains(relatedTarget)) return true;
-  return relatedTarget === chip && !rowQuotaRefreshed;
+): { refresh: boolean; rowQuotaRefreshed: boolean } {
+  if (!(relatedTarget instanceof Node)) return { refresh: false, rowQuotaRefreshed };
+  if (collapseControl?.contains(relatedTarget)) return { refresh: true, rowQuotaRefreshed: true };
+  if (relatedTarget === chip && !rowQuotaRefreshed) return { refresh: true, rowQuotaRefreshed: true };
+  return { refresh: false, rowQuotaRefreshed };
 }
 
 function toEpochMs(epochSeconds: number | null | undefined): number | null {
@@ -1345,7 +1346,9 @@ export function TodaySpendChip({
   const handleQuotaPopoverTriggerMouseEnter = React.useCallback((event: React.MouseEvent) => {
     quotaPopoverPointerInsideRef.current = true;
     scheduleQuotaPopoverOpen();
-    if (shouldRefreshQuotaEnteringTrigger(event.relatedTarget, collapseControlRef.current, chipRef.current, quotaRowRefreshedRef.current)) {
+    const decision = shouldRefreshQuotaEnteringTrigger(event.relatedTarget, collapseControlRef.current, chipRef.current, quotaRowRefreshedRef.current);
+    quotaRowRefreshedRef.current = decision.rowQuotaRefreshed;
+    if (decision.refresh) {
       refreshCodexRateLimits();
     }
   }, [scheduleQuotaPopoverOpen, refreshCodexRateLimits]);

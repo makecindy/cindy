@@ -653,19 +653,29 @@ describe('shouldRefreshQuotaEnteringTrigger', () => {
   const outside = document.createElement('span');
   chip.appendChild(collapse);
 
-  it('collapse 控件来源：无论行内是否已刷新都补刷新', () => {
-    expect(shouldRefreshQuotaEnteringTrigger(collapse, collapse, chip, false)).toBe(true);
-    expect(shouldRefreshQuotaEnteringTrigger(collapse, collapse, chip, true)).toBe(true);
+  it('collapse 来源：刷新并把行内标记置为已刷新', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(collapse, collapse, chip, false)).toEqual({
+      refresh: true,
+      rowQuotaRefreshed: true,
+    });
   });
 
-  it('row gap 来源：行未刷新时补一次，已刷新时去重', () => {
-    expect(shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, false)).toBe(true);
-    expect(shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, true)).toBe(false);
+  it('row gap fallback 刷新后置标记，trigger→gap→trigger 往返不再重复刷新', () => {
+    const first = shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, false);
+    expect(first).toEqual({ refresh: true, rowQuotaRefreshed: true });
+    const second = shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, first.rowQuotaRefreshed);
+    expect(second).toEqual({ refresh: false, rowQuotaRefreshed: true });
   });
 
-  it('行外来源与空 relatedTarget 不刷新', () => {
-    expect(shouldRefreshQuotaEnteringTrigger(outside, collapse, chip, false)).toBe(false);
-    expect(shouldRefreshQuotaEnteringTrigger(null, collapse, chip, false)).toBe(false);
+  it('行外来源与空 relatedTarget 不刷新也不改变标记', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(outside, collapse, chip, false)).toEqual({
+      refresh: false,
+      rowQuotaRefreshed: false,
+    });
+    expect(shouldRefreshQuotaEnteringTrigger(null, collapse, chip, true)).toEqual({
+      refresh: false,
+      rowQuotaRefreshed: true,
+    });
   });
 });
 
