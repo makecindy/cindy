@@ -3046,6 +3046,13 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
   getGhostsIpcService: () => ghostsIpcService,
+  worktreeWrites: {
+    ...taskWriteAdmission,
+    getLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    hasLiveSession: sessionId => Boolean(agentGraph?.maker.getSession(sessionId)),
+    publishProgress: (payload, ownerStamp) =>
+      eventHub.publish({ type: 'plugin_push', channel: 'worktree:create-progress', payload, ownerStamp }),
+  },
 });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const ipcRoute = createSkillhubHostIpcRoute({
@@ -3270,6 +3277,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       },
     }),
     getPiPackages: () => agentGraph?.piPackages ?? null,
+    getScheduleGhosts: () => plugins,
     getScheduleOperations: access => access === 'write'
       ? hostScheduler.localWriteOperations
       : hostScheduler.localOperations,

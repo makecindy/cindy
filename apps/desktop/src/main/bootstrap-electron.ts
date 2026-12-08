@@ -1734,6 +1734,7 @@ function installHostClientMode(): boolean {
     readOwner: projectWindowOwnerStamp,
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
+  const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -1796,6 +1797,16 @@ function installHostClientMode(): boolean {
           pick: () => dialog.showOpenDialog(parent!, { properties: ['openDirectory', 'createDirectory'] }),
           authorize: selection => ipcProxy.invoke(entry, [selection], document),
         });
+      }
+      if (entry.channel === 'worktree:create') {
+        const waiting = worktreeCreates.get(document.id) ?? { sender: event.sender, signal: document.signal, count: 0 };
+        waiting.count++;
+        worktreeCreates.set(document.id, waiting);
+        try {
+          return await ipcProxy.invoke(entry, args, document);
+        } finally {
+          if (--waiting.count === 0) worktreeCreates.delete(document.id);
+        }
       }
       const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
         || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
@@ -2088,6 +2099,19 @@ function installHostClientMode(): boolean {
           if (!isTrustedAppRendererWindow(win)) continue;
           if (decision.stamp === undefined) win.webContents.send(channel, payload);
           else win.webContents.send(channel, payload, decision.stamp);
+        }
+        return;
+      }
+      if (channel === 'worktree:create-progress') {
+        const event = payload as { document?: unknown; sessionId?: unknown; progress?: unknown } | null;
+        const waiting = typeof event?.document === 'string' ? worktreeCreates.get(event.document) : undefined;
+        const current = projectWindowOwnerStamp();
+        if (!waiting || waiting.signal.aborted || waiting.sender.isDestroyed() || typeof event?.sessionId !== 'string'
+          || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+          || !current.dataOwnerId || !matchesHostIpcOwnerStamp(ownerStamp, current)) return;
+        const win = BrowserWindow.fromWebContents(waiting.sender);
+        if (win && isTrustedAppRendererWindow(win)) {
+          waiting.sender.send(channel, { sessionId: event.sessionId, progress: event.progress });
         }
         return;
       }

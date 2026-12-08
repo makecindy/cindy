@@ -43,6 +43,7 @@ test('the registry answers each claimed channel with its own captured scope and 
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
     ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
+      'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
       'skillhub:delete-published', 'skillhub:set-published-visibility']);
 });
 
@@ -95,6 +96,10 @@ test('provider auth replies are scoped for every channel', () => {
 
 test('custom provider replies are scoped for every channel', () => {
   assertCompleteReplyFamily('provider-custom');
+});
+
+test('worktree lifecycle replies are scoped for every channel', () => {
+  assertCompleteReplyFamily('worktree-lifecycle');
 });
 
 test('companion cloud replies are scoped for every channel', () => {

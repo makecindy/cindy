@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MobileWorktreeDetectCwdResult } from '@/device-link/mobileMakerTransport';
+import { parseReleasedMobileWorktreeCreateResult } from './releasedMobileWorktreeCreateParser';
 import {
   applyWorktreePreferenceOnHost,
   buildWorktreeCreateRequest,
@@ -777,7 +778,10 @@ describe('worktree 名与 create 入参', () => {
     expect(request.name).toBe(fallbackWorktreeName(1_750_000_000_000));
   });
 
-  it('only accepts complete request-matching worktree:create responses', () => {
+  it.each([
+    ['production parser', parseWorktreeCreateResult],
+    ['released copy the Host lifecycle tests replay', parseReleasedMobileWorktreeCreateResult],
+  ] as const)('the %s only accepts complete request-matching worktree:create responses', (_label, parse) => {
     const request = {
       sessionId: 'session-1',
       baseRepo: '/repo',
@@ -797,14 +801,16 @@ describe('worktree 名与 create 入参', () => {
         recoveryKey: 'recovery-1',
       },
     };
-    expect(parseWorktreeCreateResult(success, request)).toEqual(success);
-    expect(parseWorktreeCreateResult({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } }, request))
+    expect(parse(success, request)).toEqual(success);
+    expect(parse({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } }, request))
       .toEqual({ ok: false, error: { kind: 'CONFLICT', message: 'exists' } });
     for (const malformed of [
       null,
       {},
       { ok: false, error: { kind: 'CONFLICT' } },
       { ok: false, error: { kind: 'CONFLICT', message: 'exists' }, meta: success.meta },
+      { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true,
+        meta: { ...success.meta, generation: 'kept', backgroundCheckoutPending: true } },
       { ok: true, meta: success.meta, error: { kind: 'CONFLICT', message: 'exists' } },
       { ...success, meta: { ...success.meta, path: '' } },
       { ...success, meta: { ...success.meta, sessionId: 'other' } },
@@ -813,7 +819,7 @@ describe('worktree 名与 create 入参', () => {
       { ...success, meta: { ...success.meta, recoveryKey: undefined } },
       { ...success, meta: { ...success.meta, recoveryKey: 'other' } },
     ]) {
-      expect(parseWorktreeCreateResult(malformed, request)).toBeNull();
+      expect(parse(malformed, request)).toBeNull();
     }
   });
 });
