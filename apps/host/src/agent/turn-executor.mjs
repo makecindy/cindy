@@ -1060,7 +1060,9 @@ export function createTurnExecutor(deps) {
       assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
-    peekPendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.peek(id) : undefined,
+    peekPendingHandoff: deps.pendingHandoff
+      ? (id, retryClientId) => deps.pendingHandoff.peek(id, retryClientId)
+      : undefined,
     consumePendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.consume(id) : undefined,
     isClearBoundaryCurrent: deps.isClearBoundaryCurrent,
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
@@ -1090,7 +1092,10 @@ export function createTurnExecutor(deps) {
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
-      if (snapshot.state === 'sealed') return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+      if (snapshot.state === 'sealed') {
+        return snapshot.plan.every(item => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId } : null;
+      }
       const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
       if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
       return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };

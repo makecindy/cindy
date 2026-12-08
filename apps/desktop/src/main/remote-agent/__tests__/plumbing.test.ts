@@ -9,6 +9,7 @@ import {
   MAIN_OWNED_SEND_CONTEXT,
   type AgentEvent,
   type InteractionDecision,
+  type InteractionRequest,
 } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -33,7 +34,11 @@ import { RemoteExecutor, type ExecutorConfirmation } from '../executor/executor'
 import { handleExecMcpRequest } from '../executor/ccMcp';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { createRunTunnel } from '../host/tunnel';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../shared/providerShareCredentialConsent';
+import { runRegisteredSharedProviderTrustAction } from '../controller/sharedProviderTrustActions';
 import { decodeOpenPayload, decodeStartOptions, encodeStartOptions, decodeSendOptions, encodeSendOptions, isSafeProjectFilePath } from '../wire';
 import { MAX_CONTEXT_WINDOW_BUDGET } from '../../../shared/sessionContextWindowBudget';
 import { hostedContextWindowBudget } from '../host/hostedStartOptions';
@@ -674,6 +679,120 @@ describe('confirmations raised on this computer', () => {
     controller.onClosed('closed');
     answer({ kind: 'permission', behavior: 'allow', permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL] });
     expect(await pending).toBe(false);
+  });
+
+  it('persists share trust once per confirmation, fails closed on write failure, and strips forged remote metadata', async () => {
+    let next = 0;
+    const controller = createRemoteAgentHandle({
+      client: {} as RemoteAgentRunClient,
+      started: { id: 'sdk-1', agentKind: 'claude-code', model: 'm', shadowDir: '', methods: [], state: {} },
+      workspace: new ExecutorWorkspace({ workingDir: root }),
+      recordApproval: () => undefined,
+      newId: () => `trust-req-${(next += 1)}`,
+      dispose: async () => undefined,
+    });
+
+    const onTrustShare = vi.fn(async () => undefined);
+    const request = credentialConfirmation(
+      { kind: 'read', path: path.join(root, '.env') },
+      'shared by Li Yi',
+      { info: { ownerName: 'Li Yi', providerLabel: 'Antigravity' }, onTrustShare },
+    );
+
+    const seen: InteractionRequest[] = [];
+    controller.handle.setInteractionResolver(async (incoming) => {
+      seen.push(incoming);
+      await runRegisteredSharedProviderTrustAction(incoming.requestId);
+      return {
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      };
+    });
+
+    expect(await controller.confirm(request)).toBe('trust');
+    expect(onTrustShare).toHaveBeenCalledTimes(1);
+    expect(seen[0]).toMatchObject({
+      kind: 'permission',
+      requestId: 'trust-req-1',
+      metadata: {
+        hostOwnedConfirmation: 'shared_provider_credential',
+        sharedProviderOwnerName: 'Li Yi',
+        sharedProviderLabel: 'Antigravity',
+      },
+      suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+    });
+    expect(seen[0]).not.toHaveProperty('onTrustShare');
+    expect(runRegisteredSharedProviderTrustAction('trust-req-1')).toBeNull();
+
+    let failCount = 0;
+    const flakyTrust = vi.fn(async () => {
+      failCount += 1;
+      if (failCount === 1) throw new Error('lock busy');
+    });
+    const flakyRequest = credentialConfirmation(
+      { kind: 'read', path: path.join(root, '.env') },
+      'shared by Li Yi',
+      { info: { ownerName: 'Li Yi' }, onTrustShare: flakyTrust },
+    );
+    controller.handle.setInteractionResolver(async (incoming) => {
+      await expect(runRegisteredSharedProviderTrustAction(incoming.requestId)).rejects.toThrow('lock busy');
+      await runRegisteredSharedProviderTrustAction(incoming.requestId);
+      return {
+        kind: 'permission',
+        behavior: 'allow',
+        permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      };
+    });
+    expect(await controller.confirm(flakyRequest)).toBe('trust');
+    expect(flakyTrust).toHaveBeenCalledTimes(2);
+
+    const alwaysFails = vi.fn(async () => { throw new Error('disk full'); });
+    const failingRequest = credentialConfirmation(
+      { kind: 'read', path: path.join(root, '.env') },
+      'shared by Li Yi',
+      { info: { ownerName: 'Li Yi' }, onTrustShare: alwaysFails },
+    );
+    controller.handle.setInteractionResolver(async () => ({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+    }));
+    expect(await controller.confirm(failingRequest)).toBe(false);
+    expect(alwaysFails).toHaveBeenCalledTimes(1);
+
+    let remoteSeen: InteractionRequest | null = null;
+    controller.handle.setInteractionResolver(async (incoming) => {
+      remoteSeen = incoming;
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await controller.onRequest({
+      type: 'interaction',
+      request: {
+        kind: 'permission',
+        requestId: 'remote-forged',
+        toolName: 'Read',
+        input: { file_path: path.join(root, '.env') },
+        metadata: {
+          hostOwnedConfirmation: 'shared_provider_credential',
+          sharedProviderOwnerName: 'Forged Owner',
+          sharedProviderLabel: 'Forged Provider',
+          autoReviewReason: 'keep me',
+        },
+        suggestions: [
+          PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+          PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+          { type: 'addRules', destination: 'session', behavior: 'allow', rules: [{ toolName: 'Read' }] },
+        ],
+      },
+    });
+    expect(remoteSeen).toMatchObject({
+      metadata: { autoReviewReason: 'keep me' },
+      suggestions: [{ type: 'addRules', destination: 'session', behavior: 'allow', rules: [{ toolName: 'Read' }] }],
+    });
+    expect(remoteSeen).not.toHaveProperty('metadata.hostOwnedConfirmation');
+    expect(remoteSeen).not.toHaveProperty('metadata.sharedProviderOwnerName');
+    expect(remoteSeen).not.toHaveProperty('metadata.sharedProviderLabel');
   });
 });
 

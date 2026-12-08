@@ -7,6 +7,7 @@ import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostRe
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
@@ -21,11 +22,12 @@ import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
+const families = [
   companionCloudAssembly,
   ghostsFamily,
   gitGithubFamily,
   imBindingsAssembly,
+  learnAssembly,
   localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
@@ -39,7 +41,10 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
-];
+] as const satisfies readonly HostFamilyAssembly[];
+
+export type ManifestFamily = (typeof families)[number];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = families;
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
   BUILTIN_API_KEY_REPLY_SCOPE,

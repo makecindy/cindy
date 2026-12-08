@@ -29,6 +29,7 @@ import {
 } from '../im/shared/channelSessionLanes.js';
 export { SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE, SharedMemoryScrubBlockedError };
 import { decideCindyCompression } from './cindyContextCompression.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildHandoff,
   type HandoffCoverage,
@@ -38,7 +39,7 @@ import {
   type HandoffSourceMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
@@ -339,9 +340,11 @@ export function withReplaySourceNotes(
   );
   const device = readMessageSourceDevice(agentMeta);
   const clientNote = device ? buildClientEnvironmentNote({ device }) : null;
-  if (!sourceNote && !clientNote) return wire;
+  const voiceDictationNote = buildVoiceDictationInputNote(agentMeta.voiceDictation);
+  if (!sourceNote && !clientNote && !voiceDictationNote) return wire;
   let next = wire as HandoffWireMessage;
   if (sourceNote) next = prependNoteToWireUserMessage(next, sourceNote);
+  if (voiceDictationNote) next = prependNoteToWireUserMessage(next, voiceDictationNote);
   if (clientNote) next = prependNoteToWireUserMessage(next, clientNote);
   return typeof next === 'string' ? { type: 'user', content: next } : (next as OverflowReplayWireMessage);
 }
@@ -486,6 +489,7 @@ export interface ContextOverflowRolloverDeps {
   ): Promise<void>;
   setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number): void;
   readPendingHandoffGeneration?(sessionId: string): number;
+  hasPendingUnconsumedHandoff?(sessionId: string): Promise<boolean> | boolean;
   replayUserMessage(
     sessionId: string,
     content: unknown,
@@ -845,9 +849,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       );
       const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
       const label = engineLabelForOverflow(sessionRow.agentKind);
+      const engineKind = dbToMakerEngineKind(normalizeOverflowDbAgentKind(sessionRow.agentKind));
       const { handoff, handoffCoverage } = buildHandoff(plan.handoffMessages, {
         fromLabel: label,
         toLabel: label,
+        fromAgentKind: engineKind,
+        toAgentKind: engineKind,
         sessionId,
         targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, live?.getUsageSnapshot?.().contextWindow),
         nextInputChars: oversized ? CODEX_HISTORY_CONTINUE_MESSAGE.length : extractPlainText(sourceText).length,
@@ -1026,9 +1033,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (live) await deps.closeSession(sessionId);
     target.assertCanCommit?.();
     const label = engineLabelForOverflow(sessionRow.agentKind);
+    const engineKind = dbToMakerEngineKind(normalizeOverflowDbAgentKind(sessionRow.agentKind));
     const { handoff, handoffCoverage } = buildHandoff(source, {
       fromLabel: label,
       toLabel: label,
+      fromAgentKind: engineKind,
+      toAgentKind: engineKind,
       sessionId,
       targetContextWindow: target.verifiedHandoffWindow == null
         ? null : Math.min(target.contextWindow, target.verifiedHandoffWindow),
@@ -1165,9 +1175,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (runtime) await deps.closeSession(sessionId);
     signal.throwIfAborted();
     const label = engineLabelForOverflow(sessionRow.agentKind);
+    const engineKind = dbToMakerEngineKind(normalizeOverflowDbAgentKind(sessionRow.agentKind));
     const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
       fromLabel: label,
       toLabel: label,
+      fromAgentKind: engineKind,
+      toAgentKind: engineKind,
       sessionId,
       targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, liveUsage?.contextWindow),
       reason: botChat || isOversizedHistoryErrorData(lastError) ? 'native-session-recovery' : rebuildReason,
@@ -1231,11 +1244,22 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             source = (await listReplay(sessionId)).filter((message) => message.role !== 'error');
             assertReady();
           }
-          if (target === 'retain-route' && !row.sdkSessionId && row.contextTokens === 0 && source.length === 0) return;
+          if (target === 'retain-route' && !row.sdkSessionId && (row.contextTokens ?? 0) === 0) {
+            if (source.length === 0) return;
+            if (!retry && await deps.hasPendingUnconsumedHandoff?.(sessionId)) {
+              deps.log.info('native session recovery skipped: unconsumed handoff already pending on fresh session', {
+                sessionId,
+              });
+              return;
+            }
+          }
           const companionChat = target ? isCanonicalBotContext(row) : isBotChatContext(row);
+          const engineKind = dbToMakerEngineKind(normalizeOverflowDbAgentKind(row.agentKind));
           const handoffOptions: BuildHandoffOptions = {
             fromLabel: engineLabelForOverflow(row.agentKind),
             toLabel: engineLabelForOverflow(row.agentKind),
+            fromAgentKind: engineKind,
+            toAgentKind: engineKind,
             sessionId,
             targetContextWindow: await rebuildWindow(
               sessionId, row, target && target !== 'retain-route' ? target : undefined, live?.getUsageSnapshot?.().contextWindow,

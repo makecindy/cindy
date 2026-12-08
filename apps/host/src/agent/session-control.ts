@@ -9,7 +9,7 @@ import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/loc
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
 import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
-import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
+import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection, readVisibleSessionQueueBlock } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
@@ -116,6 +116,10 @@ export function createHostSessionControl(ports: {
     isPluginEngineTask: async id => isPluginEngineTask(await ports.getMaker()?.getSessionMeta(id)),
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
+    readQueueBlock: id => readVisibleSessionQueueBlock(
+      () => ports.input.profileHoldReason() ? undefined : coordinator().getVisibleQueueBlock(id),
+      () => getSessionRowSnapshotStrict(id),
+    ),
     getSessionRuntimeDetails: async id => {
       const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
       const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);

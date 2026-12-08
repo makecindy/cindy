@@ -293,6 +293,56 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
   });
 
+  it('delivers a background conclusion without taking the adjacent inbound reply frame', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    try {
+      await im.init();
+      const frame = message({ id: 'next', sender: 'owner', text: 'new question' });
+      client.emit('message.text', frame);
+      await flush();
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      await stream.finalize('background conclusion');
+      expect(client.replyStream).not.toHaveBeenCalled();
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      await im.beginReply('owner');
+      expect(client.replyStream).toHaveBeenCalledWith(frame, expect.any(String), ' ', false);
+    } finally { await im.dispose(); }
+  });
+
+  it('stops a recovered final when the connection changes between the text and its attachment', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const original = new FakeClient();
+    const replacement = new FakeClient();
+    let client = original;
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), 'cindy-wecom-recovery-' + randomUUID());
+    const path = join(mediaDir, 'result.png');
+    await mkdir(mediaDir);
+    try {
+      await writeFile(path, 'test');
+      await im.init();
+      original.sendMessage.mockImplementationOnce(async () => {
+        client = replacement;
+        await im.init();
+        return {};
+      });
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      stream.addExtraImageAbsPath?.(path);
+      await stream.finalize('finished');
+      expect(original.sendMessage).toHaveBeenCalledTimes(1);
+      expect(replacement.uploadMedia).not.toHaveBeenCalled();
+      expect(replacement.sendMediaMessage).not.toHaveBeenCalled();
+      expect(replacement.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps later inbound frames available while terminal attachments use active send", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");

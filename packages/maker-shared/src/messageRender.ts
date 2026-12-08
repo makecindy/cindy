@@ -62,6 +62,7 @@ export interface MessageRenderNormalizedMessage<
   isStreaming?: boolean;
   settledAt?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
   turnCompleted?: boolean;
   failedSamplingAttempt?: boolean;
   media?: readonly MessageRenderToolMediaLike[];

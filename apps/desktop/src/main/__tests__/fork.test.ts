@@ -2753,7 +2753,11 @@ describe('forkSessionAtMessage', () => {
     );
   });
 
-  it('re-arms the copied handoff when forking from the first user after an engine switch', async () => {
+  it.each([false, true])('preserves the handoff when forking from the first user after a switch (compacted=%s)', async (compacted) => {
+    const originalUser = makeMessageRow({
+      id: 'original-user', clientId: 'original-user-client', role: 'user', createdAt: 1000, rowid: 1,
+      content: 'Keep the original implementation constraint.',
+    });
     const boundary = makeMessageRow({
       id: 'switch-boundary',
       clientId: 'switch-boundary-client',
@@ -2764,7 +2768,8 @@ describe('forkSessionAtMessage', () => {
         fromModel: 'gpt-5.4',
         toModel: 'claude-sonnet-4-6',
         fromSdkSessionId: 'parked-codex',
-        handoff: 'full handoff',
+        handoff: compacted ? 'shortened preview' : 'full handoff',
+        ...(compacted ? { handoffChars: 5000 } : {}),
         consumed: true,
       }),
       createdAt: 2500,
@@ -2775,12 +2780,13 @@ describe('forkSessionAtMessage', () => {
       clientId: 'first-claude-user-client',
       role: 'user',
       agentKind: 'cc',
+      content: 'Do not include this anchor in the replay.',
       createdAt: 3000,
       rowid: 20,
     });
     selectQueue.push([makeSourceRow({ sdkSessionId: 'fresh-claude-session' })]);
     selectQueue.push([target]);
-    selectQueue.push([boundary]);
+    selectQueue.push([originalUser, boundary]);
     selectQueue.push([
       makeSourceRow({
         sdkSessionId: null,
@@ -2796,9 +2802,16 @@ describe('forkSessionAtMessage', () => {
       resetHandoffBoundaryClientId: string | null;
       newSession: Record<string, unknown>;
     };
-    expect(txArgs.resetHandoffBoundaryClientId).toBe('switch-boundary-client');
+    expect(txArgs.resetHandoffBoundaryClientId).toBe(compacted ? null : 'switch-boundary-client');
     expect(txArgs.newSession.sdkSessionId).toBeNull();
     expect(txArgs.newSession.agentKind).toBe('cc');
+    if (compacted) {
+      const recovery = forkRecoveryContentFromTx();
+      expect(recovery).toMatchObject({ consumed: false, reason: 'native-session-recovery' });
+      expect(recovery.handoff).toContain(originalUser.content);
+      expect(recovery.handoff).not.toContain(target.content);
+      expect(recovery.handoff).not.toContain('shortened preview');
+    }
   });
 
   it('does not reuse an older Codex turn anchor for the first user after an engine switch', async () => {

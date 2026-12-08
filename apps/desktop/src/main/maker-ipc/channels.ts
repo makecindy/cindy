@@ -367,6 +367,7 @@ export const MAKER_INVOKE = {
   BOT_DELEGATIONS_LIST: 'maker:bot-delegations:list',
   BOT_DELEGATION_CANCEL: 'maker:bot-delegation:cancel',
   BOT_DIRECT_MESSAGE_THREAD_GET: 'maker:bot-direct-message-thread:get',
+  CHAT_SERVER_HIDDEN_GROUPS: 'maker:chat-server:hiddenGroups',
   CHAT_SERVER_MANAGE: 'maker:chat-server:manage',
   GROUP_BOT_SETTINGS_GET: 'maker:group-bot-settings:get',
   GROUP_BOT_SETTINGS_LIST: 'maker:group-bot-settings:list',

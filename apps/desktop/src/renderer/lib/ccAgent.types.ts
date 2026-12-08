@@ -127,6 +127,7 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -197,6 +198,7 @@ export interface CcMeta {
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   botStarterOptions?: string[];
+  botOpening?: { botId: string; invitationId: string; text: string };
   botDirectMessage?: import('../../shared/botDirectMessage').BotDirectMessageMeta;
 
   botGroup?: {
@@ -240,6 +242,7 @@ export interface Session {
   model: string;
   effort: Effort;
   permissionMode: PermissionMode;
+  localAppToolPolicy?: import('../../shared/localAgent').LocalAppToolPolicy | null;
   providerId?: string | null;
   sdkSessionId: string | null;
   totalTokenUsage: number;
