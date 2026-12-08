@@ -363,29 +363,47 @@ function subscriptionState(
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
   const focused = options?.skipPluginFocus ? limits : focusedPluginLimits(source, limits, nowMs);
   const tightestOf = (candidates: WindowState[]) =>
-    candidates.reduce<WindowState | null>(
-      (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
-      null,
-    );
+    candidates.reduce<WindowState | null>((tightest, state) => {
+      if (!tightest) return state;
+      if (state.remaining !== tightest.remaining) {
+        return state.remaining < tightest.remaining ? state : tightest;
+      }
+      if (state.remaining <= 0) {
+        return (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)
+          ? state
+          : tightest;
+      }
+      return tightest;
+    }, null);
   const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
   const poolGroups = groupPoolWindows(source.family, focused);
   let cycleLimit: WindowState | null = null;
   let limit: WindowState | null = null;
+  let limitCycleBlocked = false;
   const resolveGroupLimits = (states: WindowState[]): { gCycle: WindowState | null; gLimit: WindowState | null } => {
     const groupCycles = states.filter(isCycle);
     const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
     const gShort = groupCycles.length > 0 ? tightestOf(states.filter((state) => !isCycle(state))) : null;
+    if (gCycle && gCycle.remaining <= 0) {
+      const spent = tightestOf(states.filter((state) => state.remaining <= 0));
+      return { gCycle, gLimit: spent ?? gCycle };
+    }
     const gShortBlocked = gShort !== null
       && gShort.remaining <= 0
       && gCycle !== null
       && Math.round(gCycle.remaining) > 0;
     return { gCycle, gLimit: gShortBlocked ? gShort : gCycle };
   };
-  const prefersLimit = (candidate: WindowState, current: WindowState | null): boolean => {
+  const prefersLimit = (
+    candidate: WindowState,
+    current: WindowState | null,
+    candidateCycleBlocked: boolean,
+    currentCycleBlocked: boolean,
+  ): boolean => {
     if (!current) return true;
     if (candidate.remaining !== current.remaining) return candidate.remaining < current.remaining;
     if (candidate.remaining <= 0) {
-      if (isCycle(candidate) !== isCycle(current)) return isCycle(candidate);
+      if (candidateCycleBlocked !== currentCycleBlocked) return candidateCycleBlocked;
       return (candidate.window.resetsAtMs ?? Infinity) > (current.window.resetsAtMs ?? Infinity);
     }
     return candidate.leftMs < current.leftMs;
@@ -393,8 +411,14 @@ function subscriptionState(
   if (poolGroups) {
     for (const group of poolGroups) {
       const { gCycle, gLimit } = resolveGroupLimits(group.entries.map((entry) => entry.state));
-      if (gCycle && prefersLimit(gCycle, cycleLimit)) cycleLimit = gCycle;
-      if (gLimit && prefersLimit(gLimit, limit)) limit = gLimit;
+      if (gCycle && prefersLimit(gCycle, cycleLimit, isCycle(gCycle), cycleLimit ? isCycle(cycleLimit) : false)) {
+        cycleLimit = gCycle;
+      }
+      const gCycleBlocked = gLimit !== null && !isShortWindowBlocked({ limit: gLimit, cycleLimit: gCycle });
+      if (gLimit && prefersLimit(gLimit, limit, gCycleBlocked, limitCycleBlocked)) {
+        limit = gLimit;
+        limitCycleBlocked = gCycleBlocked;
+      }
     }
   } else {
     const resolved = resolveGroupLimits(focused);

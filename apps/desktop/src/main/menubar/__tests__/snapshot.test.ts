@@ -2054,4 +2054,71 @@ describe('buildMenubarView All models tab', () => {
     expect(distant).toMatchObject({ fill: 0.5 });
     expect(distant?.cycleFill).toBeUndefined();
   });
+
+  it('shows the latest reset when multiple cycle windows are spent regardless of input order', () => {
+    const earlier = { kind: 'week' as const, usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 };
+    const later = { kind: 'period' as const, usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 43_200 };
+    const view = tabbed([
+      codex('alpha', 100, { windows: [earlier, later] }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 5 * DAY });
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha resets in 5 days', level: 'error' });
+
+    const unknownLater = { kind: 'period' as const, usedPercent: 100, resetsAtMs: null, windowMinutes: 43_200 };
+    const unknownView = tabbed([
+      codex('alpha', 100, { windows: [earlier, unknownLater] }),
+      codex('beta', 20),
+    ]);
+    expect(unknownView.sources.find((entry) => entry.id === 'alpha')).toMatchObject({
+      fill: 0,
+      level: 'error',
+      low: true,
+      resetsAtMs: null,
+    });
+  });
+
+  it('shows a spent short window countdown when it outlasts a spent cycle window without downgrading severity', () => {
+    const view = tabbed([
+      codex('alpha', 100, {
+        windows: [
+          { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 4 * HOUR });
+    expect(cell?.cycleFill).toBeUndefined();
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha resets in 4 hours', level: 'error' });
+  });
+
+  it('keeps a cycle-spent pool with a later short reset above a merely short-blocked pool', () => {
+    const pluginSource: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'plugin-multi',
+      providerId: 'plugin-a',
+      family: 'plugin',
+      logoSvg: familyLogo('plugin'),
+      brand: 'PluginA',
+      account: 'alice@example.com',
+      plan: 'Pro',
+      windows: [
+        { kind: 'custom', label: 'ModelA · 5h', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'ModelA · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelB · 5h', usedPercent: 100, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'ModelB · weekly', usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = tabbed([pluginSource, codex('beta', 20)]);
+    const cell = view.sources.find((entry) => entry.id === 'plugin-multi');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 4 * HOUR });
+    expect(cell?.cycleFill).toBeUndefined();
+  });
 });
