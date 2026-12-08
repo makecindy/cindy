@@ -1,6 +1,7 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
   isAcpAccountVerificationRequiredError,
@@ -31,6 +32,14 @@ function unavailableModelGroupGuidance(message: string): string | null {
   return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
 }
 
+function companionModelRequiredGuidance(message: string): string | null {
+  const refusal = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  const text = message.trim();
+  return text === refusal || text === `[IPC_ERROR] ${refusal}`
+    ? i18n.t('session.tail.companionModelRequired')
+    : null;
+}
+
 function isRequestContextOverflow(message: string, reason: unknown): boolean {
   return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
     && !isRemoteCompactEncryptedContentError(message, reason);
@@ -41,7 +50,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
-  return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+  return reasonStr === UPSTREAM_SERVER_ERROR_REASON || reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
     || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
@@ -54,6 +63,8 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  const companionGuidance = companionModelRequiredGuidance(text);
+  if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);
@@ -113,6 +124,8 @@ export function localizeAgentError(
     retry?: boolean;
   },
 ): string | null {
+  const companionGuidance = companionModelRequiredGuidance(message);
+  if (companionGuidance) return companionGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
@@ -182,6 +195,10 @@ export function localizeAgentError(
   }
   if (message.startsWith('provider-rejected-before-dispatch:')) return null;
   if (isTlsCertificateError(message, reason)) return i18n.t('session.tail.certificateError');
+  if (reason === UPSTREAM_SERVER_ERROR_REASON) {
+    return provider ? i18n.t('session.tail.upstreamServerErrorWithProvider', { provider })
+      : i18n.t('session.tail.upstreamServerError');
+  }
   if (isMobileStreamInterruptedError(message, reason)) {
     return provider
       ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })

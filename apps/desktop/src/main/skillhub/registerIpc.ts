@@ -7,6 +7,7 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap';
 import fs from 'node:fs';
 import { t } from '../i18n.desktop.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isCindyLearnSkillEnabledForListing, setCindySkillEnabled } from './activationPreferences';
 import { isLocalSkillTargetCurrent, isPluginManagedSkillPath, type LocalSkillTarget } from './localSkillTarget';
@@ -1108,24 +1109,25 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         throwIpcError('PRECONDITION_FAILED', 'Skill confirmation is unavailable');
       }
       uninstallConfirmations.add(event.sender.id);
-      let response: number;
+      let confirmed: boolean;
       try {
-        ({ response } = await dialog.showMessageBox(parent, {
-          type: 'warning',
-          title: t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => skill.name),
-          message: t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => skill.name),
+        const title = t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => skill.name);
+        confirmed = await confirmInWindow(parent, {
+          title,
+          message: title,
           detail: [
             t(target.linkOnly ? 'skillhub.management.unlinkDescription' : 'skillhub.management.trashDescription'),
             t(skill.scope === 'project' ? 'skillhub.management.projectScope' : 'skillhub.management.globalScope')
               .replace('{{project}}', () => skill.projectRoot ?? ''),
             t('skillhub.management.sharedImpact'), target.operationPath,
           ].join('\n\n'),
-          buttons: [t('skillhub.detail.uninstallDialog.confirm'), t('skillhub.detail.uninstallDialog.cancel')],
-          defaultId: 1, cancelId: 1, noLink: true,
-        }));
+          confirmText: t('skillhub.detail.uninstallDialog.confirm'),
+          cancelText: t('skillhub.detail.uninstallDialog.cancel'),
+          confirmVariant: 'destructive',
+        });
       } catch { throwIpcError('INTERNAL', 'Could not confirm Skill uninstall; retry'); }
       finally { uninstallConfirmations.delete(event.sender.id); }
-      if (response !== 0) return { success: false, errorCode: 'CANCELLED', message: '' };
+      if (!confirmed) return { success: false, errorCode: 'CANCELLED', message: '' };
       const current = await requireLocalSkill(event, absolutePath, skillId);
       const approvalCurrent = () => !parent.isDestroyed()
         && cleanupGeneration === (cleanupGenerationBySender.get(event.sender) ?? 0)

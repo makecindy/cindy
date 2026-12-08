@@ -13,6 +13,15 @@ mod privacy;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn input_batch(line: &[u8], desktop_changed: bool, input_held: bool) -> Option<Vec<Value>> {
+    let events: Vec<Value> = serde_json::from_slice(line).ok()?;
+    if events.len() > 64 || (desktop_changed && (input_held || !events.is_empty())) {
+        return None;
+    }
+    Some(events)
+}
+
 fn send(input: INPUT) -> bool {
     let ok = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 };
     if !ok {
@@ -255,25 +264,18 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => break,
             Err(_) => break,
         };
-        match desktop.bind() {
-            Ok(true) => {
-                release(&mut keys, &mut buttons);
-                break;
-            }
-            Ok(false) => (),
+        let desktop_changed = match desktop.bind() {
+            Ok(changed) => changed,
             Err(status) => {
                 println!("error input_desktop {status}");
                 io::stdout().flush().ok();
                 break;
             }
-        }
-        let events: Vec<Value> = match serde_json::from_slice(&line) {
-            Ok(v) => v,
-            Err(_) => break,
         };
-        if events.len() > 64 {
+        let input_held = !keys.is_empty() || !buttons.is_empty();
+        let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
-        }
+        };
         for e in events {
             if desktop.bind() != Ok(false) {
                 break 'input;
@@ -356,4 +358,19 @@ fn main() {
         io::stdout().flush().ok();
     }
     release(&mut keys, &mut buttons);
+}
+
+#[cfg(test)]
+mod input_batch_tests {
+    use super::input_batch;
+
+    #[test]
+    fn only_an_idle_heartbeat_can_cross_an_input_desktop_change() {
+        assert_eq!(input_batch(b"[]\n", true, false), Some(vec![]));
+        assert_eq!(input_batch(b"[]\n", true, true), None);
+        assert_eq!(input_batch(b"[{\"kind\":\"release\"}]\n", true, false), None);
+        let key = br#"[{"kind":"key","code":"KeyA","down":true}]"#;
+        assert_eq!(input_batch(key, true, false), None);
+        assert_eq!(input_batch(key, false, false).unwrap().len(), 1);
+    }
 }

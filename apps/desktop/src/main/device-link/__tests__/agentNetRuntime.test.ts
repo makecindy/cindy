@@ -31,7 +31,7 @@ vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.off
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
-  isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, onAgentNetIdentityRefusedChange,
+  isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, agentNetReenrollmentApprovalRequired, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
@@ -977,5 +977,55 @@ it('configures relayUdpServer and stunServers on openScopedAgentNetAppSocket whi
     officialSock.close();
     selfHostedSock.close();
     vi.mocked(outboundFetch).mockReset();
+  }
+});
+
+it('falls back cleanly to Device Link on AGENT_NET_IDENTITY_UNREADABLE when legacy is allowed, and stays fail-closed when encrypted-only is required', async () => {
+  const changes = vi.fn();
+  const off = onAgentNetIdentityRefusedChange(changes);
+  const legacy = vi.fn(async () => 'device-link-socket');
+  try {
+    state.official = true;
+    state.enabled = true;
+    state.onlyEncrypted = false;
+    state.owner = 'unreadable-legacy-allowed';
+    state.officialEnsure.mockRejectedValue(new Error('AGENT_NET_IDENTITY_UNREADABLE'));
+
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
+    expect(agentNetIdentityUnreadable()).toBe(true);
+    expect(agentNetIdentityRefused()).toBe(true);
+    expect(agentNetIdentityRefusalReason()).toBe('AGENT_NET_IDENTITY_UNREADABLE');
+    expect(isAgentNetActive()).toBe(false);
+    expect(changes).toHaveBeenCalled();
+
+    await expect(createAgentNetOrLegacySocket(legacy)).resolves.toBe('device-link-socket');
+    expect(legacy).toHaveBeenCalledTimes(1);
+
+    clearAgentNetLocalIdentityRefusal();
+    expect(agentNetIdentityUnreadable()).toBe(false);
+    expect(agentNetIdentityRefused()).toBe(false);
+
+    state.onlyEncrypted = true;
+    state.owner = 'unreadable-only-encrypted';
+    legacy.mockClear();
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_IDENTITY_UNREADABLE');
+    expect(agentNetIdentityUnreadable()).toBe(true);
+    expect(agentNetIdentityRefused()).toBe(false);
+    expect(legacy).not.toHaveBeenCalled();
+
+    state.owner = 'reenrollment-only-encrypted';
+    state.officialEnsure.mockRejectedValueOnce(
+      Object.assign(new Error('approval required'), { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' }),
+    );
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('approval required');
+    expect(agentNetReenrollmentApprovalRequired()).toBe(true);
+    expect(agentNetIdentityRefused()).toBe(false);
+    expect(isAgentNetActive()).toBe(true);
+    expect(legacy).not.toHaveBeenCalled();
+    clearAgentNetLocalIdentityRefusal();
+    expect(agentNetReenrollmentApprovalRequired()).toBe(false);
+  } finally {
+    clearAgentNetLocalIdentityRefusal();
+    off();
   }
 });

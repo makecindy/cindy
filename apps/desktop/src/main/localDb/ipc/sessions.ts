@@ -1,6 +1,7 @@
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
+import { getRemoteWorkerByProxySession } from '../orcaTeamStore.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
 import { runProjectArchive } from '../projectArchive.js';
@@ -22,6 +23,7 @@ import { captureSessionCreationCancellation } from '../sessionRuntimeCleanup.js'
 import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
+import { clearDesktopComposerDraftForLifecycle } from '../../maker-ipc/composerDraftLifecycle.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
 import { isHostAutoContinuePending, noteHostAutoContinueSessionPatch } from '../sessionInterruptionBoot.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';
@@ -576,6 +578,9 @@ export function broadcastSessionPatched(
     : normalizedPatch;
   if (patch.status === 'deleted' || 'sdkSessionId' in patch || 'clearedAt' in patch || 'agentDeviceId' in patch) {
     scheduleNativeHistoryBackupCleanup(sessionId, patch.status === 'deleted');
+  }
+  if (patch.status === 'deleted' && !isProvisionalSession(sessionId)) {
+    void clearDesktopComposerDraftForLifecycle(sessionId, 'deleted');
   }
   pagePermissionSessionChanged(sessionId, patch);
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
@@ -2355,6 +2360,14 @@ export async function setSessionsStatusInDb(
     return withWorktreeMutation(resources, async () => {
       await beforeMutation?.();
       if (status === 'archived') {
+        for (const id of new Set(sessionIds)) {
+          const remoteWorker = await getRemoteWorkerByProxySession(id);
+          await beforeMutation?.();
+          if (remoteWorker) {
+            throwIpcError('PRECONDITION_FAILED',
+              '跨设备 Worker 请使用 archive_worker 或协同界面的归档操作。未归档任何任务。');
+          }
+        }
         const busyId = sessionIds.find(isBusyForArchive);
         if (busyId !== undefined) {
           throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);

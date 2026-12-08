@@ -1,4 +1,4 @@
-import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, UpdateScheduleInput } from '@cindy/maker-scheduler';
+import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import { summarizeRun } from '@cindy/maker-shared';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
@@ -29,6 +29,14 @@ export interface ScheduleServices {
   scheduler: Scheduler;
   storage: DrizzleScheduleStorage;
   broadcast?(event: SchedulerEvent): void;
+}
+
+function toIpcRuntimeSnapshot({ prechecksInUse: _prechecks, maxConcurrentPrechecks: _precheckLimit, ...snapshot }: SchedulerRuntimeSnapshot) {
+  return {
+    ...snapshot,
+    inFlightRuns: snapshot.inFlightRuns.map((run) =>
+      run.phase === 'precheck' ? { ...run, phase: 'persisting' as const } : run),
+  };
 }
 
 export interface ScheduleOperationEvents {
@@ -267,7 +275,7 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
     },
 
     [MAKER_INVOKE.SCHEDULE_GET_RUNTIME_STATE]: async () =>
-      withScheduler(({ scheduler }) => Promise.resolve(scheduler.getRuntimeSnapshot())),
+      withScheduler(async ({ scheduler }) => toIpcRuntimeSnapshot(scheduler.getRuntimeSnapshot())),
 
     [MAKER_INVOKE.SCHEDULE_GET_UNREAD_COUNT]: async () =>
       withScheduler(({ storage }) => storage.getUnreadRunCount()),
@@ -342,5 +350,5 @@ export function subscribeSchedulerEvents(scheduler: Scheduler, listener: (event:
     );
   });
   scheduler.on('read', listener);
-  scheduler.on('runtime-state', listener);
+  scheduler.on('runtime-state', (event) => listener({ ...event, snapshot: toIpcRuntimeSnapshot(event.snapshot) }));
 }

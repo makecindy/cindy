@@ -5,7 +5,10 @@ import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
 import {
   RealtimeVoiceSession,
+  appendReconnectAudioChunk,
   clearOpeningGreetingAudioCache,
+  createReconnectAudioBuffer,
+  type ReconnectAudioBuffer,
   type RealtimeDisconnectInfo,
 } from './realtimeSession.js';
 import type { RealtimeConnection } from './realtimeModels.js';
@@ -46,6 +49,9 @@ import type { VoiceExitClassification } from './semanticExit.js';
 import { SEMANTIC_VOICE_EXIT_MAX_CHARACTERS } from './semanticExitConfig.js';
 
 const DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS = [1_000] as const;
+const QWEN_DIAL_RATE_LIMIT_MAX_RETRIES = 2;
+const QWEN_DIAL_RATE_LIMIT_MIN_DELAY_MS = 500;
+const QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS = 1_500;
 const DEFAULT_REALTIME_RECONNECT_DELAYS_MS = [1_000, 2_500, 5_000] as const;
 const DEFAULT_SUBTITLE_RECONNECT_DELAYS_MS = [2_000, 5_000, 15_000] as const;
 const SUBTITLE_HEALTHY_RESET_MS = 30_000;
@@ -73,6 +79,7 @@ type Call = {
   pendingRealtime?: RealtimeVoiceSession;
   guideRefreshUsed?: boolean;
   realtimeProtocol?: RealtimeProtocol;
+  connectionIsGatewayNative?: true;
   realtimeMuted?: boolean;
   realtimeQuestion?: boolean;
   realtimeReconnecting?: boolean;
@@ -83,7 +90,10 @@ type Call = {
   cancelRealtimeReconnect?: () => void;
   realtimeConnectionIdentity?: string;
   pendingRealtimeResults?: Array<{ taskId: string; text: string }>;
+  reconnectAudio?: ReconnectAudioBuffer;
   subtitleInput?: VoiceConversationInput | null;
+  subtitleInputReady?: Promise<void>;
+  subtitleReplay?: ReconnectAudioBuffer;
   subtitleInputGeneration?: number;
   subtitleInputTeardown?: Promise<unknown>;
   subtitleFailureReason?: string;
@@ -301,7 +311,7 @@ export class VoiceConversationService {
     const initialConnection = this.deps.realtimeConnection(selection);
     const id = selection.callId, owner = this.deps.owner();
     if (this.lastRealtimeOwner !== null && this.lastRealtimeOwner !== owner) {
-      clearOpeningGreetingAudioCache();
+      clearOpeningGreetingAudioCache({ includeDisk: false });
     }
     this.lastRealtimeOwner = owner;
     if (!acquireVoiceConversationLease(id)) throw new Error('busy');
@@ -319,6 +329,7 @@ export class VoiceConversationService {
       exitUtterance: null,
       exitJudgment: null,
       realtimeProtocol: initialConnection.protocol,
+      connectionIsGatewayNative: initialConnection.gatewayNative,
       realtimeMuted: false,
       realtimeQuestion: false,
       realtimeReconnecting: false,
@@ -388,10 +399,9 @@ export class VoiceConversationService {
       const realtimeStartedAt = Date.now();
       const dialRetryDelays =
         this.deps.realtimeDialRetryDelaysMs ?? DEFAULT_REALTIME_DIAL_RETRY_DELAYS_MS;
-      const maxDialAttempts = 1 + dialRetryDelays.length;
       let connectedSession: RealtimeVoiceSession | undefined;
       let guideReconnectUsed = false;
-      for (let attempt = 1; attempt <= maxDialAttempts; attempt += 1) {
+      for (let attempt = 1; ; attempt += 1) {
         assertCurrent();
         if (!this.isRealtimeStillOwned(call, selection)) {
           throw new Error('connection_changed');
@@ -401,6 +411,7 @@ export class VoiceConversationService {
           selection,
           call.dialogue.nativeContext(),
           assertCurrent,
+          true,
         );
         call.pendingRealtime = session;
         try {
@@ -437,9 +448,17 @@ export class VoiceConversationService {
             continue;
           }
           const failure = session.getLastDisconnect();
+          const rateLimited = failure?.dialRateLimited === true;
+          const retryAfterMs = failure?.retryAfterMs ?? 0;
+          const maxDialAttempts =
+            1 +
+            (rateLimited && dialRetryDelays.length
+              ? QWEN_DIAL_RATE_LIMIT_MAX_RETRIES
+              : dialRetryDelays.length);
           const canRetry =
             attempt < maxDialAttempts &&
             Boolean(failure?.recoverable) &&
+            (!rateLimited || retryAfterMs <= QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS) &&
             failure?.reason !== 'dial_timeout' &&
             failure?.httpStatus !== 408 &&
             this.isRealtimeStillOwned(call, selection);
@@ -459,9 +478,18 @@ export class VoiceConversationService {
             }
             throw error;
           }
-          const delayMs = Math.max(dialRetryDelays[attempt - 1] ?? 0, failure?.retryAfterMs ?? 0);
+          const minDelayMs = Math.max(QWEN_DIAL_RATE_LIMIT_MIN_DELAY_MS, retryAfterMs);
+          const delayMs = rateLimited
+            ? minDelayMs + Math.floor(Math.random() * (QWEN_DIAL_RATE_LIMIT_MAX_DELAY_MS - minDelayMs + 1))
+            : Math.max(dialRetryDelays[attempt - 1] ?? 0, retryAfterMs);
           this.deps.log?.warn('realtime initial dial failed, retrying', {
             callId: call.id,
+            ...(rateLimited
+              ? {
+                  requestedModel: selection.modelId,
+                  dialRateLimited: true,
+                }
+              : {}),
             attempt,
             maxAttempts: maxDialAttempts,
             delayMs,
@@ -470,6 +498,9 @@ export class VoiceConversationService {
             ...(failure?.httpStatus !== undefined ? { httpStatus: failure.httpStatus } : {}),
             ...(failure?.closeCode !== undefined ? { closeCode: failure.closeCode } : {}),
             ...(failure?.closeReasonToken ? { closeReasonToken: failure.closeReasonToken } : {}),
+            ...(failure?.recentServerEvents?.length
+              ? { recentServerEvents: failure.recentServerEvents }
+              : {}),
           });
           if (delayMs > 0) {
             await new Promise<void>((resolve) => {
@@ -516,10 +547,12 @@ export class VoiceConversationService {
     selection: VoiceConversationStart & RealtimeVoiceSelection,
     reference: string | import('@cindy/maker-core').NativeVoiceCallReference,
     assertCurrent: () => void,
+    initialDial = false,
   ): RealtimeVoiceSession {
     let session!: RealtimeVoiceSession;
     session = new RealtimeVoiceSession({
       callId: call.id,
+      initialDial,
       selection,
       connection: () => this.deps.realtimeConnection!(selection),
       ...(selection.providerId === 'xd' && this.deps.realtimeGuide ? {
@@ -558,7 +591,7 @@ export class VoiceConversationService {
       ...(typeof call.dialogue!.manageQueue === 'function'
         ? { manageQueue: (input) => call.dialogue!.manageQueue(input) }
         : {}),
-      interrupted: (itemId) => call.dialogue!.nativeInterrupt(itemId),
+      interrupted: (itemId, omitFromResume) => call.dialogue!.nativeInterrupt(itemId, omitFromResume),
       createAudioGate: call.skipLocalAudioGate
         ? undefined
         : () =>
@@ -573,6 +606,12 @@ export class VoiceConversationService {
       emit: (event) => {
         if (this.call !== call || this.deps.owner() !== call.owner || call.realtime !== session) return;
         this.deps.emit(call.sender, { callId: call.id, inputGeneration: call.inputGeneration, event });
+        if (
+          call.realtimeProtocol === 'qwen-audio-realtime' &&
+          (event.type === 'realtime-idle-ended' || event.type === 'error')
+        ) {
+          void this.end(call.sender, call.id);
+        }
       },
       onDisconnect: (info) => {
         if (
@@ -604,12 +643,16 @@ export class VoiceConversationService {
             reason: info.reason,
             closeCode: info.closeCode,
             ...(info.closeReasonToken ? { closeReasonToken: info.closeReasonToken } : {}),
+            ...(info.recentServerEvents?.length
+              ? { recentServerEvents: info.recentServerEvents }
+              : {}),
             uptimeMs: info.uptimeMs,
             suspendedForDictation: Boolean(call.suspendedForDictation),
           });
           return true;
         }
-        void this.reconnectRealtime(call, selection, assertCurrent, info);
+        const pendingAudio = session.takePendingUserAudio();
+        void this.reconnectRealtime(call, selection, assertCurrent, info, pendingAudio ?? undefined);
         return true;
       },
     });
@@ -744,17 +787,27 @@ export class VoiceConversationService {
     selection: VoiceConversationStart & RealtimeVoiceSelection,
     assertCurrent: () => void,
     info: RealtimeDisconnectInfo,
+    seededAudio?: ReconnectAudioBuffer,
   ): Promise<void> {
     if (call.realtimeReconnecting) return;
     const delays = this.deps.realtimeReconnectDelaysMs ?? DEFAULT_REALTIME_RECONNECT_DELAYS_MS;
     const maxAttempts = delays.length;
+    const seededSubtitleInput = call.subtitleInput;
+    const seededChunkCount = seededAudio?.chunks.length ?? 0;
     call.realtimeReconnecting = true;
     call.realtime = undefined;
+    call.reconnectAudio =
+      !call.realtimeMuted && !call.suspendedForDictation && !call.realtimeQuestion
+        ? (seededAudio ?? createReconnectAudioBuffer())
+        : undefined;
     this.deps.log?.warn('realtime reconnect started', {
       callId: call.id,
       reason: info.reason,
       closeCode: info.closeCode,
       ...(info.closeReasonToken ? { closeReasonToken: info.closeReasonToken } : {}),
+      ...(info.recentServerEvents?.length
+        ? { recentServerEvents: info.recentServerEvents }
+        : {}),
       errorCode: info.errorCode,
       uptimeMs: info.uptimeMs,
       maxAttempts,
@@ -773,6 +826,7 @@ export class VoiceConversationService {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (!isStillOwned()) {
         call.realtimeReconnecting = false;
+        call.reconnectAudio = undefined;
         if (this.call === call && this.deps.owner() === call.owner) {
           this.deps.log?.warn('realtime reconnect aborted', {
             callId: call.id,
@@ -806,6 +860,7 @@ export class VoiceConversationService {
       }
       if (!isStillOwned()) {
         call.realtimeReconnecting = false;
+        call.reconnectAudio = undefined;
         if (this.call === call && this.deps.owner() === call.owner) {
           this.deps.log?.warn('realtime reconnect aborted', {
             callId: call.id,
@@ -821,7 +876,21 @@ export class VoiceConversationService {
       }
       let next: RealtimeVoiceSession | undefined;
       try {
-        const reference = call.dialogue!.nativeReconnectContext?.() ?? call.dialogue!.nativeContext();
+        const excludeTurnId =
+          seededAudio?.inputId &&
+          call.reconnectAudio === seededAudio &&
+          seededAudio.hasSpeech &&
+          !seededAudio.overflowed &&
+          seededAudio.chunks.length > 0 &&
+          !call.realtimeMuted &&
+          !call.suspendedForDictation &&
+          !call.realtimeQuestion
+            ? seededAudio.inputId
+            : undefined;
+        const reference =
+          call.dialogue!.nativeReconnectContext?.(
+            excludeTurnId ? { excludeTurnId } : undefined,
+          ) ?? call.dialogue!.nativeContext();
         next = this.createRealtimeSession(call, selection, reference, assertCurrent);
         call.pendingRealtime = next;
         await next.start();
@@ -833,6 +902,7 @@ export class VoiceConversationService {
         if (!isStillOwned()) {
           next.stop();
           call.realtimeReconnecting = false;
+          call.reconnectAudio = undefined;
           if (this.call === call && this.deps.owner() === call.owner) {
             this.deps.emit(call.sender, {
               callId: call.id,
@@ -842,6 +912,8 @@ export class VoiceConversationService {
           }
           return;
         }
+        const bufferedAudio = call.reconnectAudio;
+        call.reconnectAudio = undefined;
         call.realtime = next;
         call.realtimeReconnecting = false;
         call.realtimeStandby = false;
@@ -862,6 +934,68 @@ export class VoiceConversationService {
         if (!call.subtitleInput && !call.realtimeMuted && !call.suspendedForDictation) {
           this.startRealtimeSubtitleSidecar(call);
         }
+        if (
+          bufferedAudio?.hasSpeech &&
+          !call.realtimeMuted &&
+          !call.suspendedForDictation &&
+          !call.realtimeQuestion
+        ) {
+          if (bufferedAudio.overflowed || !bufferedAudio.chunks.length) {
+            this.deps.log?.warn('realtime reconnect audio lost', {
+              callId: call.id,
+              reason: 'buffer_overflow',
+            });
+            this.deps.emit(call.sender, {
+              callId: call.id,
+              inputGeneration: call.inputGeneration,
+              event: { type: 'realtime-reconnect-audio-lost' },
+            });
+          } else {
+            const replayedBytes = this.call === call && call.realtime === next
+              ? next.replayAudio(bufferedAudio)
+              : 0;
+            const replayFailed = replayedBytes !== bufferedAudio.bytes;
+            if (!replayFailed) {
+              const alreadyTranscribedSeed =
+                bufferedAudio === seededAudio &&
+                (call.subtitleInput === seededSubtitleInput ||
+                  Boolean(
+                    seededAudio.inputId &&
+                      call.dialogue?.hasCompletedNativeUserTurn?.(seededAudio.inputId),
+                  ));
+              const startIndex = alreadyTranscribedSeed ? seededChunkCount : 0;
+              this.queueRealtimeSubtitleReplay(call, bufferedAudio.chunks.slice(startIndex));
+            }
+            if (replayFailed) {
+              this.deps.log?.warn('realtime reconnect audio lost', {
+                callId: call.id,
+                reason: 'replay_failed',
+                replayedBytes,
+                totalBytes: bufferedAudio.bytes,
+              });
+              if (
+                this.call === call &&
+                this.deps.owner() === call.owner &&
+                !call.realtimeReconnecting
+              ) {
+                this.deps.emit(call.sender, {
+                  callId: call.id,
+                  inputGeneration: call.inputGeneration,
+                  event: { type: 'realtime-reconnect-audio-lost' },
+                });
+              }
+            } else {
+              this.deps.log?.info('realtime reconnect audio replayed', {
+                callId: call.id,
+                chunks: bufferedAudio.chunks.length,
+                bytes: replayedBytes,
+              });
+            }
+          }
+        }
+        if (this.call !== call || call.realtime !== next || next.isStopped()) {
+          return;
+        }
         const pendingResults = call.pendingRealtimeResults?.splice(0) ?? [];
         for (const item of pendingResults) {
           next.deliverResult(item.taskId, item.text);
@@ -874,6 +1008,7 @@ export class VoiceConversationService {
         const failure = next?.getLastDisconnect() ?? null;
         if (failure && !failure.recoverable) {
           call.realtimeReconnecting = false;
+          call.reconnectAudio = undefined;
           if (this.call === call && this.deps.owner() === call.owner) {
             this.deps.log?.warn('realtime reconnect aborted', {
               callId: call.id,
@@ -884,6 +1019,9 @@ export class VoiceConversationService {
               ...(failure.httpStatus !== undefined ? { httpStatus: failure.httpStatus } : {}),
               ...(failure.closeCode !== undefined ? { closeCode: failure.closeCode } : {}),
               ...(failure.closeReasonToken ? { closeReasonToken: failure.closeReasonToken } : {}),
+              ...(failure.recentServerEvents?.length
+                ? { recentServerEvents: failure.recentServerEvents }
+                : {}),
               ...(failure.errorCode ? { errorCode: failure.errorCode } : {}),
               ...(failure.quotaExceeded ? { quotaExceeded: true } : {}),
             });
@@ -904,11 +1042,15 @@ export class VoiceConversationService {
           ...(failure?.httpStatus !== undefined ? { httpStatus: failure.httpStatus } : {}),
           ...(failure?.closeCode !== undefined ? { closeCode: failure.closeCode } : {}),
           ...(failure?.closeReasonToken ? { closeReasonToken: failure.closeReasonToken } : {}),
+          ...(failure?.recentServerEvents?.length
+            ? { recentServerEvents: failure.recentServerEvents }
+            : {}),
         });
       }
     }
 
     call.realtimeReconnecting = false;
+    call.reconnectAudio = undefined;
     if (this.call === call && this.deps.owner() === call.owner) {
       this.deps.log?.warn('realtime reconnect exhausted', {
         callId: call.id,
@@ -927,6 +1069,30 @@ export class VoiceConversationService {
       clearTimeout(call.subtitleRestartTimer);
       call.subtitleRestartTimer = undefined;
     }
+  }
+
+  private queueRealtimeSubtitleReplay(call: Call, chunks: ReconnectAudioBuffer['chunks']): void {
+    const sidecar = call.subtitleInput;
+    if (!sidecar || !chunks.length) return;
+    const pending = call.subtitleReplay;
+    const replay = pending ?? createReconnectAudioBuffer();
+    replay.hasSpeech = true;
+    for (const chunk of chunks) appendReconnectAudioChunk(replay, chunk.pcm, chunk.trace);
+    if (pending) return;
+    call.subtitleReplay = replay;
+    void (call.subtitleInputReady ?? Promise.resolve()).then(() => {
+      if (call.subtitleReplay !== replay) return;
+      call.subtitleReplay = undefined;
+      if (this.call !== call || this.deps.owner() !== call.owner) return;
+      if (replay.overflowed) {
+        this.deps.log?.warn('realtime subtitle replay overflowed', { callId: call.id });
+        return;
+      }
+      for (const chunk of replay.chunks) {
+        if (call.subtitleInput !== sidecar) return;
+        sidecar.appendAudio(chunk.pcm, chunk.trace);
+      }
+    });
   }
 
   private scheduleSubtitleSidecarRecovery(
@@ -987,19 +1153,19 @@ export class VoiceConversationService {
     }, delayMs);
   }
 
-  private startRealtimeSubtitleSidecar(call: Call): void {
+  private startRealtimeSubtitleSidecar(call: Call): Promise<void> {
     this.clearSubtitleRestartTimer(call);
     if (
       this.call !== call ||
       !call.realtime ||
-      call.realtimeProtocol !== 'openai-realtime' ||
+      (call.realtimeProtocol !== 'openai-realtime' && !call.connectionIsGatewayNative) ||
       call.realtimeMuted ||
       call.suspendedForDictation ||
       call.realtimeReconnecting ||
       call.realtimeStandby ||
       this.deps.owner() !== call.owner
     )
-      return;
+      return Promise.resolve();
     const sidecarGeneration = (call.subtitleInputGeneration ?? 0) + 1;
     call.subtitleInputGeneration = sidecarGeneration;
     call.subtitleFailureReason = undefined;
@@ -1069,7 +1235,7 @@ export class VoiceConversationService {
     });
     call.subtitleInput = input;
     const prevTeardown = call.subtitleInputTeardown ?? Promise.resolve();
-    void prevTeardown
+    const ready = prevTeardown
       .catch(() => undefined)
       .then(async () => {
         if (!isCurrent() || call.subtitleInput !== input) {
@@ -1094,6 +1260,8 @@ export class VoiceConversationService {
           );
         }
       });
+    call.subtitleInputReady = ready;
+    return ready;
   }
 
   private async stopRealtimeSubtitleSidecar(
@@ -1105,6 +1273,8 @@ export class VoiceConversationService {
     }
     const input = call.subtitleInput;
     call.subtitleInput = null;
+    call.subtitleInputReady = undefined;
+    call.subtitleReplay = undefined;
     call.subtitleInputGeneration = (call.subtitleInputGeneration ?? 0) + 1;
     call.subtitleInputTeardown = Promise.allSettled([call.subtitleInputTeardown, input?.stop()]);
     await call.subtitleInputTeardown;
@@ -1113,6 +1283,10 @@ export class VoiceConversationService {
   setRealtimeQuestion(sender: VoiceCallSender, id: string, pending: boolean): void {
     const call = this.requireCall(sender, id);
     call.realtimeQuestion = pending;
+    if (pending) {
+      call.reconnectAudio = undefined;
+      call.subtitleReplay = undefined;
+    }
     call.realtime?.setQuestion(pending);
   }
 
@@ -1308,6 +1482,7 @@ export class VoiceConversationService {
         return { inputGeneration };
       }
       if (muted) {
+        call.reconnectAudio = undefined;
         call.realtime?.setMuted(true);
         void this.stopRealtimeSubtitleSidecar(call);
       } else {
@@ -1380,6 +1555,7 @@ export class VoiceConversationService {
     call.suspendedForDictation = true;
     if (call.selection.mode === 'realtime') {
       ++call.inputGeneration;
+      call.reconnectAudio = undefined;
       call.realtime?.setMuted(true);
       void this.stopRealtimeSubtitleSidecar(call);
     } else {
@@ -1476,8 +1652,17 @@ export class VoiceConversationService {
     if (inputGeneration === call.inputGeneration) {
       if (call.selection.mode === 'realtime') {
         if (call.suspendedForDictation || call.realtimeStandby || call.realtimeMuted) return;
+        if (call.realtimeReconnecting) {
+          if (!call.realtimeQuestion) {
+            call.reconnectAudio ??= createReconnectAudioBuffer();
+            appendReconnectAudioChunk(call.reconnectAudio, pcm, trace);
+          }
+          return;
+        }
         call.realtime?.audio(pcm, trace);
-        if (!call.realtimeReconnecting) {
+        if (call.subtitleReplay) {
+          appendReconnectAudioChunk(call.subtitleReplay, pcm, trace);
+        } else {
           call.subtitleInput?.appendAudio(pcm, trace);
         }
       } else {
@@ -1639,6 +1824,7 @@ export class VoiceConversationService {
     const call = this.call;
     if (!call || call.sender !== sender || (id && call.id !== id)) return;
     this.call = null;
+    call.inputGeneration += 1;
     call.replyObservation?.release();
     call.cancelRealtimeReconnect?.();
     this.clearSubtitleRestartTimer(call);
@@ -1646,6 +1832,7 @@ export class VoiceConversationService {
     call.realtimeStandby = false;
     call.suspendedForDictation = false;
     call.pendingRealtimeResults = undefined;
+    call.reconnectAudio = undefined;
     this.deps.log?.info('call ended', { callId: call.id });
     this.deps.emit(call.sender, { callId: call.id, event: { type: 'ended' } });
     call.speech?.cancel();
