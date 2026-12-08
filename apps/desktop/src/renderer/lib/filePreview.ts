@@ -2,40 +2,21 @@ import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { tryOpenLocalFileInPluginSidebar } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import type { SessionFileOrigin } from './sessionFileOrigin';
 
-/**
- * Generation counter shared across non-host `shouldOpenTextLightboxForOrigin` callers
- * (GeneratedFilesCard, MarkdownRenderer, ToolCallCard, TurnChangesCard, UserAttachmentChip,
- * UserMessage). Bumping on every new file-open request, FilePreviewLightboxHost open/close,
- * or account switch prevents an older async plugin-opener resolution from opening a stale
- * plugin view or falling through to open a stale native TextLightbox after a newer click.
- */
 let sharedFileOpenGen = 0;
 
 subscribeDataOwnerGeneration(() => {
   sharedFileOpenGen += 1;
 });
 
-/** Invalidate any in-flight `shouldOpenTextLightboxForOrigin` plugin-opener lookup. */
 export function cancelPendingSharedFileOpen(): void {
   sharedFileOpenGen += 1;
 }
-
-/** Legacy callers share one in-app entry; the viewer dispatches by actual file type.
- * No opening side effect here: non-text attachments must not silently leave Cindy.
- * Resource access and remote resolution remain in the viewer's existing host adapters.
- */
 export async function shouldOpenTextLightbox(filePath: string): Promise<boolean> {
   return filePath.length > 0;
 }
 
 export type SharedPluginFilePreviewVerdict = 'handled' | 'cancelled' | 'fallback';
 
-/**
- * Attempt to route a clicked confirmed-local file to an approved `fileOpener.view` plugin
- * before specialized native file previews (image, 3D model, HTML, or text lightbox).
- * Shares `sharedFileOpenGen` so newer clicks, lightbox opens/closes, or owner switches
- * cancel stale in-flight lookups cleanly.
- */
 export async function tryOpenSharedPluginFilePreview(
   ctx: {
     origin: SessionFileOrigin;

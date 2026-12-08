@@ -23,9 +23,6 @@ describe('git-review diffParser', () => {
   });
 
   it('keeps deleted "-- " and added "++ " lines that look like ---/+++ file headers', () => {
-    // Git prefixes body lines, so deleting the SQL comment "-- old note" emits
-    // "--- old note". Dropping it as a header shifted line numbers and made the
-    // staged patch fail `git apply`.
     const diff = parseGitDiff(
       'diff --git a/q.sql b/q.sql\nindex 1111111..2222222 100644\n--- a/q.sql\n+++ b/q.sql\n' +
         '@@ -1,3 +1,3 @@\n SELECT 1;\n--- old note\n-SELECT 2;\n+++ new note\n+SELECT 3;\n',

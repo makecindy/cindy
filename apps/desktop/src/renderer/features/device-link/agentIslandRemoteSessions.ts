@@ -1,14 +1,3 @@
-/**
- * 把其它设备(device-link「我控制它」)任务的实时活动以及主窗左侧任务栏的隐藏/筛选
- * 规则同步给 main,供本机灵动岛与桌面通知使用。
- * ---------------------------------------------------------------------------
- * 范围跟侧栏「任务范围」走:只同步当前范围内、侧栏会展示的远程任务;断线设备的快照
- * 可能停在旧状态,不同步。状态跃迁的判定(何时弹出 / 响铃 / 发通知)在 main 的岛状态机。
- * 伙伴属于账号、不受任务范围限制:主力电脑在那台设备上的伙伴,聊天活动也同步过来。
- * 左侧栏的隐藏与筛选规则同时投影到本机与远程任务:被隐藏的任务运行中与提问仍可上岛,
- * 等待查看与等待处理不在灵动岛出现。
- */
-
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
@@ -62,9 +51,6 @@ export function buildAgentIslandRemoteSessionInputs(
   isSessionSidebarHidden?: (session: Session) => boolean,
 ): AgentIslandRemoteSessionInput[] {
   const inputs: AgentIslandRemoteSessionInput[] = [];
-  // Companions belong to the account, not to a task scope: a companion whose main computer is
-  // another device reports its chat here whatever machine the sidebar is scoped to. Its chat is
-  // a hidden Session, so it is never also in the remote task list.
   for (const bot of remoteBots) {
     if (inputs.length >= AGENT_ISLAND_REMOTE_SESSIONS_MAX) break;
     if (!bot.sessionId || !bot.online) continue;
@@ -85,15 +71,10 @@ export function buildAgentIslandRemoteSessionInputs(
   const companionSessionIds = new Set(inputs.map((input) => input.sessionId));
   for (const session of selectVisibleSessions([], remoteSessions, selection)) {
     const deviceId = session.deviceLinkDeviceId;
-    // Archived tasks stay in history, but the island must forget them: a turn closed before
-    // its terminal event leaves a truncation error behind that outlives the archive (#13473).
-    if (session.status === 'archived') continue;
-    // `connecting` rows are cached/unverified (cold start, relay reconnect): their retained
-    // activity may be stale, so it must not be presented as live in the island.
+    if (session.status === 'archived' || isOrcaWorkerSession(session) || session.orcaLeadSessionId) continue;
     const status = session.deviceLinkConnectionStatus;
     if (!deviceId || status === 'disconnected' || status === 'connecting') continue;
     if (companionSessionIds.has(session.id)) continue;
-    // Companions were added first, so the cap trims tasks, never a companion.
     if (inputs.length >= AGENT_ISLAND_REMOTE_SESSIONS_MAX) break;
     const activity = readActivity(session.id, deviceId);
     if (!activity) continue;
@@ -167,7 +148,6 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
   };
 }
 
-/** 主窗常驻挂载一次(MainLayout)。内容未变时不发 IPC。 */
 export function useAgentIslandRemoteSessionsSync(): void {
   const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
   const remoteSessions = useRemoteProjectSessions();
@@ -231,7 +211,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
   const [snoozeTick, setSnoozeTick] = useState(0);
 
-  // 收件箱模式下稍后处理到期时，自动刷新岛面可见性（不依赖其它事件到来）。
   useEffect(() => {
     if (taskListMode !== 'inbox') return;
     const now = Date.now();
@@ -250,7 +229,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
   }, [taskListMode, localSessions, remoteSessions, snoozeTick]);
 
   const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
-    // filterRevision / snoozeTick 驱动重读 localStorage 筛选配置。
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
@@ -303,7 +281,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
     if (signature === lastRemoteSignatureRef.current) return;
     lastRemoteSignatureRef.current = signature;
     void setRemoteSessions(inputs).catch(() => {
-      // 下一次变化时重发完整列表。
       lastRemoteSignatureRef.current = null;
     });
   }, [remoteSessions, remoteBots, selection, activityRevision, visibilityContext]);

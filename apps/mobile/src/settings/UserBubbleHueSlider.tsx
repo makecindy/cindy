@@ -8,7 +8,6 @@ import {
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useThemedStyles, type ThemeColors } from "@/theme";
 
-/** 种子色的饱和度与亮度固定,用户只挑色相;浅深模式的明暗由共享解析统一处理。 */
 const SATURATION = 0.75;
 const VALUE = 0.9;
 const TRACK = 10;
@@ -40,10 +39,6 @@ export function hexToHue(hex: string): number {
 
 const STOPS = Array.from({ length: 13 }, (_, i) => i * 30);
 
-/**
- * 彩虹色带:外形对齐 iOS 滑块(细轨道 + 圆形滑块),左右点按或拖动选色相。
- * iOS 没有比系统 ColorPicker 更轻的自由选色组件,这里只保留一维选择。
- */
 export function UserBubbleHueSlider({
   value,
   label,
@@ -53,11 +48,8 @@ export function UserBubbleHueSlider({
 }: {
   value: string;
   label: string;
-  /** 拖动中逐帧回调,只用于本页预览;不要在这里写全局偏好。 */
   onChange(hex: string): void;
-  /** 松手或读屏增减时回调一次,宿主在这里保存。 */
   onChangeEnd(hex: string): void;
-  /** 按下/松开时通知宿主,宿主据此暂停外层列表滚动,避免拖动被滚动抢走。 */
   onDragChange?(dragging: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -146,7 +138,6 @@ const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     hit: { height: HIT, justifyContent: "center" },
     track: { marginHorizontal: THUMB / 2 },
-    // 外圈细描边 + 内圈浅色环,在任意色相上都看得清,不用阴影。
     thumb: {
       position: "absolute",
       top: (HIT - THUMB) / 2,

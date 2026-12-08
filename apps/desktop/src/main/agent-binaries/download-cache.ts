@@ -27,7 +27,6 @@ function directoryFor(vendor: VendorKey, asset: VendorAsset): string | undefined
   return path.join(rootFor(vendor), asset.sha256.toLowerCase());
 }
 
-/** Metadata is only a hint; consumers hash the archive again before using it. */
 export function hasPreparedBinaryDownload(vendor: VendorKey, asset: VendorAsset): boolean {
   const directory = directoryFor(vendor, asset);
   if (!directory) return false;
@@ -37,7 +36,6 @@ export function hasPreparedBinaryDownload(vendor: VendorKey, asset: VendorAsset)
   } catch { return false; }
 }
 
-/** Only our hash-named cache children are eligible; live installs are elsewhere. */
 function trim(root: string, keep?: string): void {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
@@ -48,10 +46,6 @@ function trim(root: string, keep?: string): void {
   }
 }
 
-/**
- * An independent, single-slot queue keeps these optional transfers out of the
- * application's update queue. Same-target callers share a task, including About.
- */
 export function prefetchBinaryDownload(vendor: VendorKey, asset: VendorAsset, signal?: AbortSignal): Promise<boolean> {
   const directory = directoryFor(vendor, asset);
   if (!directory) return Promise.resolve(false);
@@ -59,7 +53,6 @@ export function prefetchBinaryDownload(vendor: VendorKey, asset: VendorAsset, si
   const key = rootFor(vendor);
   const previous = inFlight.get(key);
   if (previous?.identity === expectedIdentity) return previous.task;
-  // Serialize different candidates too; the next caller rechecks the cache.
   const task = (async () => {
     if (previous) await previous.task;
     signal?.throwIfAborted();
@@ -68,8 +61,6 @@ export function prefetchBinaryDownload(vendor: VendorKey, asset: VendorAsset, si
       if (!status.held) return false;
       trim(key, asset.sha256.toLowerCase());
       fs.mkdirSync(directory, { recursive: true });
-      // No .verified marker or live-path mutation: this archive cannot be selected
-      // as an installed runtime by either this process or an older Cindy version.
       backgroundDownload ??= createDownloader();
       await backgroundDownload({
         url: `${getBaseUrl()}/${asset.file}`,
@@ -81,7 +72,6 @@ export function prefetchBinaryDownload(vendor: VendorKey, asset: VendorAsset, si
         retry: { maxAttempts: 3 },
       });
       signal?.throwIfAborted();
-      // A channel/endpoint change cannot publish the old source under a new identity.
       if (identity(asset) !== expectedIdentity) return false;
       fs.writeFileSync(path.join(directory, 'ready.json'), expectedIdentity);
       const now = new Date();
@@ -97,7 +87,6 @@ export function prefetchBinaryDownload(vendor: VendorKey, asset: VendorAsset, si
   return task;
 }
 
-/** Copy a verified cache hit into the existing installer, without network IO. */
 export async function copyPreparedBinaryDownload(
   vendor: VendorKey, asset: VendorAsset, destination: string, signal?: AbortSignal,
 ): Promise<boolean> {
@@ -118,13 +107,11 @@ export async function copyPreparedBinaryDownload(
     }
     await fs.promises.mkdir(path.dirname(destination), { recursive: true });
     await fs.promises.copyFile(archive, destination);
-    // The installer now owns its copy and removes it after extraction, as before.
     fs.rmSync(directory, { recursive: true, force: true });
     return true;
   }, signal);
 }
 
-/** Clean abandoned candidates even when the currently installed version is newer. */
 export async function clearPreparedBinaryDownloads(vendor: VendorKey): Promise<void> {
   const root = rootFor(vendor);
   if (!fs.existsSync(root)) return;

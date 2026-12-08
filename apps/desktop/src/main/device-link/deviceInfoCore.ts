@@ -23,7 +23,6 @@ const GENERIC_OEM_VALUES = new Set([
   'unknown',
 ]);
 
-// SMBIOS Type 3 chassis types (DMTF DSP0134)
 const LAPTOP_CHASSIS_TYPES = new Set([8, 9, 10, 14, 31, 32]);
 const TABLET_CHASSIS_TYPES = new Set([30]);
 const MINI_PC_CHASSIS_TYPES = new Set([35, 36]);
@@ -48,10 +47,8 @@ function cleanHardwareToken(value: string | undefined | null): string | null {
 }
 
 export function parseMacProductNameFromIoreg(stdout: string): string | null {
-  // Apple Silicon: `"product-name" = <"Mac Studio (M5 Ultra)">`
   const quoted = /"product-name"\s*=\s*<"([^"]+)">/i.exec(stdout)?.[1];
   if (quoted) return cleanHardwareToken(quoted);
-  // 兼容极少数纯字符串或十六进制 ASCII 输出
   const plain = /"product-name"\s*=\s*"([^"]+)"/i.exec(stdout)?.[1];
   if (plain) return cleanHardwareToken(plain);
   return null;
@@ -177,7 +174,6 @@ export function formatLinuxModelLabel(input: {
   const distro = prettyName ? prettyName.replace(/\s+\([^)]+\)$/, '').trim() : null;
   const parts: string[] = [];
 
-  // 1. 高辨识度专属硬件 / 系统优先
   if (dtModel && /raspberry\s*pi/i.test(dtModel)) {
     parts.push(dtModel.replace(/\s+Rev\s+[\d.]+$/i, '').trim());
   } else if (
@@ -199,12 +195,10 @@ export function formatLinuxModelLabel(input: {
     parts.push(dtModel);
   }
 
-  // 2. 发行版名（如 Ubuntu 24.04 / Arch Linux / Debian 12 / Fedora / NixOS / Alpine）
   if (distro && !parts.some((p) => p.toLowerCase().includes(distro.toLowerCase()))) {
     parts.push(distro);
   }
 
-  // 3. 环境 / 形态补充（容器、WSL、云/虚拟化或物理形态）
   if (input.isContainer) {
     parts.push('Docker');
   } else if (/microsoft|wsl/i.test(input.procVersion ?? '')) {
@@ -254,7 +248,6 @@ async function detectMacModelLabel(): Promise<string | null> {
     env: { ...process.env, LC_ALL: 'C' },
   };
   try {
-    // `-w 0` 禁用管道模式下的 80 列截断，避免缩进较深的 product-name 被截断成 `...$`
     const { stdout } = await execFileAsync(
       '/usr/sbin/ioreg',
       ['-r', '-n', 'product', '-d', '1', '-w', '0'],
@@ -263,7 +256,6 @@ async function detectMacModelLabel(): Promise<string | null> {
     const productName = parseMacProductNameFromIoreg(stdout);
     if (productName) return productName;
   } catch {
-    // Fall through to sysctl / system_profiler.
   }
 
   let hwModel: string | null = null;
@@ -273,7 +265,6 @@ async function detectMacModelLabel(): Promise<string | null> {
     const formatted = hwModel ? formatMacModelIdentifier(hwModel) : null;
     if (formatted) return formatted;
   } catch {
-    // Fall through to system_profiler.
   }
 
   try {
@@ -284,7 +275,6 @@ async function detectMacModelLabel(): Promise<string | null> {
     const profilerName = parseMacModelNameFromProfiler(stdout);
     if (profilerName) return profilerName;
   } catch {
-    // Fall back to raw hw.model if available.
   }
 
   return hwModel;
@@ -327,7 +317,6 @@ async function detectWindowsModelLabel(): Promise<string | null> {
     });
     if (label) return label;
   } catch {
-    // Fall back to registry BIOS keys.
   }
 
   try {

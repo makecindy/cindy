@@ -169,7 +169,6 @@ export function ProjectSettingsSheet({
   };
   const changeName = (value: string) => {
     nameEdited.current = !!value.trim();
-    // Names such as Design/2027 must not silently become GitHub repositories.
     const address = isExplicitProjectRepositoryAddress(value);
     const repository =
       repositoryCreation && address ? parseProjectRepository(value) : null;
@@ -459,7 +458,6 @@ export function ProjectSettingsSheet({
         try {
           new File(saved.uri).delete();
         } catch {
-          /* OS cache cleanup can finish later. */
         }
         let mime = "png";
         if (saved.base64 && saved.base64.length > 299_950) {
@@ -472,7 +470,6 @@ export function ProjectSettingsSheet({
           try {
             new File(saved.uri).delete();
           } catch {
-            /* OS cache cleanup can finish later. */
           }
         }
         if (!saved.base64 || saved.base64.length > 299_950)

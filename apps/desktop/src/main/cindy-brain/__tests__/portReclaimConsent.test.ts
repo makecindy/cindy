@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reclaimLoopbackPort } from '../portReclaim.js';
 
-// Unit: real reclaim entry with synthetic OS command responses; no socket or real
-// termination. Contract: show the process, confirm, then recheck its identity.
-// The resource tests cover address parsing but did not exercise consent or PID replacement.
 const h = vi.hoisted(() => ({ exec: vi.fn(), generation: 0 }));
 vi.mock('node:util', async original => ({ ...await original<typeof import('node:util')>(), promisify: () => h.exec }));
 const pid = process.pid + 10_000;

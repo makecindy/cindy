@@ -6,9 +6,6 @@ type Confirm = Omit<GhostConfirmPush, 'requestId'>;
 type Install = Omit<GhostInstallConsentRequest, 'requestId'>;
 interface Event { type: 'plugin_push'; channel: string; payload: unknown }
 
-/** Delivery adapter for the existing Host confirmation UI. The HTTP transport
- * supplies the authenticated controller identity; plugin pages never do. These
- * pending dialogs are transient and do not confer or persist approval. */
 export function createHostConfirmations(options: { current(): boolean }) {
   const confirms = new WindowConfirmationBridge<Confirm>();
   const installs = new WindowConfirmationBridge<Install>();

@@ -17,7 +17,6 @@ import {
 } from '@/components/chat/userMessageDisplayText';
 import { createPluginRelayImSource } from '../../shared/imMessageSource';
 
-// Keep the real Collapse component; reduced motion makes mounting deterministic.
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 
 vi.mock('@/lib/editLastUserMessage', async (importOriginal) => ({
@@ -25,12 +24,10 @@ vi.mock('@/lib/editLastUserMessage', async (importOriginal) => ({
   commitEditAndResendWithRunningRetry: vi.fn(async () => true),
 }));
 
-// Only replace the host preview request; the message, action bar and edit box stay real.
 vi.mock('@/lib/sessionService', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/sessionService')>(),
   rewindPreview: vi.fn(async () => ({ canRewind: true, filesChanged: [] })),
 }));
-// No preview is opened here; keep their renderer/3D dependency trees out of this fixture.
 vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/components/chat/ModelLightbox', () => ({ ModelLightbox: () => null }));
 vi.mock('@/components/chat/TextLightbox', () => ({ TextLightbox: () => null }));
@@ -45,7 +42,6 @@ afterEach(async () => {
 });
 
 describe('HookTaskCard attached context', () => {
-  // Unit regression: a direct iMessage used to label its sender “非本人” and show the raw channel ID.
   it('shows the sender and branded direct-message source in the rendered heading', () => {
     render(
       <HookTaskCard
@@ -348,11 +344,6 @@ describe('HookTaskCard attached context', () => {
     expect(clone.textContent).toContain('帮我看下这个报错');
   });
 
-  // Value: real UserMessage -> visible edit control -> real prefilled textarea.
-  // Regression: bf25dbaf6b (#4367) restored actions and the editing branch for clean IM.
-  // Existing card/edit-box tests mount those children separately and miss this transition.
-  // Minimal unit input: the last, non-first user-text IM message in an idle task.
-  // Standalone file: 6.69s Vitest / 7.64s command wall, including real message/editor imports.
   it.each([
     ['slack', 'Slack', 'Please check the error', 'Please check the error'],
     ['feishu', '飞书', '<p>Please check<strong> the</strong>\n<em>error</em></p>', 'Please check the\nerror'],
@@ -389,10 +380,6 @@ describe('HookTaskCard attached context', () => {
     expect(commitEditAndResendWithRunningRetry).toHaveBeenLastCalledWith(expect.objectContaining({ text: sourceText }));
   });
 
-  // Value: real UserMessage with the card view model the store derives from a plugin relay
-  // (message-source.md「插件转发的 IM 消息」, 2026-11-16). Anti-impersonation: the Host-stamped plugin
-  // label stays above the card; an owner relay reads like the owner's own channel, others name the
-  // speaker and group. Gap: no existing case renders a card together with a plugin source.
   it.each([
     [false, 'Chris · 来自 微信 群「产品群」'],
     [true, 'Cindy · 来自 微信'],
@@ -576,12 +563,6 @@ describe('HookTaskCard IM text display', () => {
 });
 
 describe('teammate DM attachment-only bubbles in share images', () => {
-  // Value: real UserMessage -> production stripMessageSources, the share-image path.
-  // Regression: #6624 moved teammate DM attachments into the bubble, which was still
-  // marked as a removable source label when it had no text, so sharing dropped the attachment.
-  // Coverage gap: the existing share test only covers IM source headers, not DM attachments.
-  // Minimal unit input: a teammate DM user message with one image or one file and no text.
-  // Standalone file: 3.00s Vitest, including the existing HookTaskCard cases.
   it.each([
     ['image', { images: [{ base64: 'iVBORw0KGgo=', mimeType: 'image/png', originalName: 'shot.png' }] }],
     ['file', { files: [{ name: 'report.pdf', path: '/fixture/report.pdf' }] }],

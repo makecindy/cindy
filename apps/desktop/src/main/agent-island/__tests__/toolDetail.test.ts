@@ -20,7 +20,6 @@ describe('formatIslandToolDetail', () => {
   });
 
   it('keeps the raw command for unclassifiable or destructive commands', () => {
-    // rm 系破坏性命令刻意不进意图规则表:原文即最诚实的展示。
     expect(detail('Bash', { command: 'rm -rf dist' })).toBe('$ rm -rf dist');
     const opaque = 'docker run --rm -v /repo:/w node:22 bash -lc "true"';
     expect(detail('Bash', { command: opaque })).toBe(`$ ${opaque}`);
@@ -29,7 +28,6 @@ describe('formatIslandToolDetail', () => {
   it('keeps model descriptions verbatim with the command as suffix', () => {
     expect(detail('Bash', { command: 'pnpm test', description: 'Run tests' }))
       .toBe('Run tests · $ pnpm test');
-    // 描述已含命令时不重复。
     expect(detail('Bash', { command: 'pnpm test', description: 'Run tests: pnpm test' }))
       .toBe('Run tests: pnpm test');
   });
@@ -56,17 +54,12 @@ describe('formatIslandToolDetail', () => {
   });
 
   it('covers the codex canonical tool shapes with the same shared pipeline', () => {
-    // codex web_search:input 是 { query, action }。
     expect(detail('web_search', { query: 'electron notch api', action: 'search' }))
       .toBe('搜索 electron notch api');
-    // codex update_plan 与 Claude TodoWrite 走同一个 todo 槽。
     expect(detail('update_plan', { plan: [] })).toBe('更新待办');
-    // codex file_change 移动。
     expect(detail('file_change', {
       changes: [{ path: '/repo/src/old.ts', kind: { type: 'update', move_path: '/repo/src/new.ts' }, diff: '' }],
     })).toBe('重命名 old.ts → new.ts');
-    // codex 官方 commandActions 优先于本地规则;多段 action 时取首段意图
-    // (与 mobile 行、IM 卡片的 summarizeToolUseText 单行行为一致)。
     expect(detail('exec', {
       command: 'rg -n useMemo src/renderer',
       commandActions: [{ type: 'search', query: 'useMemo', path: 'src/renderer', command: 'rg' }],
@@ -74,8 +67,6 @@ describe('formatIslandToolDetail', () => {
   });
 
   it('surfaces informative input fields for descriptor-opaque tools (codex MCP elicitation)', () => {
-    // codex MCP elicitation 权限:toolName 只有 `mcp:server` 两段(拆不出 tool),
-    // input 里的 message / toolTitle / toolDescription 才是人话(旧岛行为)。
     expect(detail('mcp:lizi_feishu', {
       serverName: 'lizi_feishu',
       message: '允许写入飞书文档《周报》?',
@@ -85,7 +76,6 @@ describe('formatIslandToolDetail', () => {
       serverName: 'lizi_feishu',
       toolTitle: '写入文档',
     })).toBe('写入文档');
-    // codex permissions 审批:input 无人话字段,回落请求级 description(reason)。
     expect(formatIslandToolDetail('permissions', { permissions: ['network'] }, { wording }, {
       description: 'Needs network access to fetch docs',
     })).toBe('Needs network access to fetch docs');
@@ -98,7 +88,6 @@ describe('formatIslandToolDetail', () => {
     expect(taskLabel!.length).toBeLessThanOrEqual(80);
     expect(detail('mcp:server:tool', { toolTitle: longDescription })!.length).toBeLessThanOrEqual(80);
     expect(detail('SomeUnknownTool', { anything: true })).toBe('正在调用工具…');
-    // A query is tool data, not a reliable description of the current action.
     expect(detail('SomeUnknownTool', { query: 'find usages' })).toBe('正在调用工具…');
   });
 
@@ -118,8 +107,6 @@ describe('formatIslandToolDetail', () => {
     expect(formatIslandToolDetail('CustomTool', undefined, { wording })).toBe('正在调用工具…');
   });
 
-  // #7474: unit regression through the production formatter. Existing MCP coverage
-  // required internal names and never supplied readable metadata or absent input.
   it.each([
     'mcp__lizi_feishu__read_by_url',
     'mcp:lizi_feishu:read_by_url',

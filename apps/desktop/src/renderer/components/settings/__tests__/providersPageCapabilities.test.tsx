@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：ProvidersSection 在一个 can() 全部为 false 的数据来源下渲染，这台电脑的
-//   hook 与 window.electronAPI 一次都不被调用；同一来源 can() 为 true 时同样的读取确实发生。
-// - Bug 依据：另一台设备的设置页会复用这一页(PR2)，没被来源接管的本机读取会把这台电脑的数据显示成那台的。
-// - 现有覆盖缺口：PR1 只把调用换成来源，没有测试证明关掉的区块不再读本机。
-// - 最小失败输入与 tier：Cindy AI、OpenAI 订阅、本机 Ollama、带用量的 API key 供应商各选中一次；unit。
-
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -33,7 +26,6 @@ vi.mock('@/contexts/AuthContext', () => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
-// The page's own subscriptions, and the reads its parts make on this computer.
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
 vi.mock('@/hooks/useCodexAuth', spyModule(['useCodexAuth']));
 vi.mock('@/hooks/useApiKey', spyModule(['useApiKey']));
@@ -102,7 +94,6 @@ import * as subscriptionPlacementModule from '@/components/settings/Subscription
 import { ModelSettingsSourceContext, type ModelSettingsSource } from '@/components/settings/modelSettingsSource';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../../shared/localModelRuntime';
 
-// Model prices come from the price catalog, the same whichever device's page shows them.
 const SHARED_READS = new Set([
   'maker.usage.onModelPricingChanged',
   'maker.usage.getModelPricing',
@@ -149,8 +140,6 @@ function calledLocalReads(): string[] {
     .map(([name]) => name);
 }
 
-// Every call through it is recorded by its path. What a call returns is callable (unsubscribe), awaitable
-// without ever settling, and reads as more of the same, so no caller crashes and no result arrives.
 function recordingApi(calls: string[]): unknown {
   const inert: unknown = new Proxy(function inert() {}, {
     get: (_target, prop) => (prop === Symbol.toPrimitive ? () => '' : inert),
@@ -265,7 +254,6 @@ const scenarios = [
 
 let electronCalls: string[];
 
-// The model list and panel already read another device's settings through this context.
 function modelSettings(apiCalls: string[]): ModelSettingsSource {
   return {
     visibilityVersion: 0,
@@ -326,7 +314,6 @@ describe('providers page capabilities', () => {
     expect(source.hooks.useModelAccessCreditUsageResult).not.toHaveBeenCalledWith(true);
     expect(source.hooks.useClaudeAccountUsageResult).not.toHaveBeenCalledWith(true);
     expect(source.hooks.useXdAssetPrimaryAction).not.toHaveBeenCalledWith(true);
-    // Both plugin-engine hooks subscribe to this computer's engines unless told not to (default true).
     for (const hook of [source.hooks.usePluginEngines, source.hooks.usePluginEnginesSettled]) {
       const calls = vi.mocked(hook).mock.calls as unknown[][];
       expect(calls.length).toBeGreaterThan(0);
@@ -342,21 +329,20 @@ describe('providers page capabilities', () => {
     expect(!!screen.queryByRole('button', { name: 'settings.providers.button.enableProvider' })).toBe(allowed);
   });
 
-  // Without this the assertions above could pass because nothing was rendered at all.
   it('makes the same reads once the source offers every feature', async () => {
     const reads: Record<string, string[]> = {};
     for (const [name, provider] of scenarios) {
       const apiCalls: string[] = [];
       const source = renderPage(provider, true, apiCalls);
       await screen.findByTestId('provider-detail-scroll');
-      await waitFor(() => expect(apiCalls).toContain('maker.scanLocalCli'));
+      await waitFor(() => expect(apiCalls).toContain('maker.requestProviderModelsAutoRefresh'));
+      expect(apiCalls).not.toContain('maker.scanLocalCli');
       if (provider === xd) expect(source.hooks.useModelAccessCreditUsageResult).toHaveBeenCalledWith(true);
       reads[name] = [...calledLocalReads(), ...apiCalls.filter((call) => call === 'maker.localModelStatus')];
       expect(screen.getByTestId('provider-routing-bar')).toBeTruthy();
       cleanup();
       vi.clearAllMocks();
     }
-    // Subscription accounts, the run location and the received-shares group.
     expect(reads['an OpenAI subscription']).toEqual(expect.arrayContaining([
       'useSubscriptionPlacementTargets', 'useProviderBorrow', 'useProviderShareReceived',
     ]));

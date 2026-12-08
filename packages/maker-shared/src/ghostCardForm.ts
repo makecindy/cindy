@@ -1,6 +1,5 @@
 import { parse, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 
-/** Declarative, non-secret text fields. Plugins never supply executable controls. */
 export interface GhostCardFormField {
   name: string;
   label: string;
@@ -42,16 +41,12 @@ function usedMailImageCids(values: Record<string, string>): Set<string> {
   for (const name of ['bodyHtml', 'quoteHtml']) if (values[name]) walk(parse(values[name]));
   return used;
 }
-/** Presentation only: body images keep their MIME parts and preview URLs, but
- * do not also appear as attachments. Removing the reference reveals them again. */
 export function visibleMailAttachments(values: Record<string, string>, field = 'attachmentItems'): MailAttachmentItem[] {
   const files = parseMailAttachmentItems(values[field]) || [];
   if (!files.some(file => file.contentId)) return files;
   const used = usedMailImageCids(values);
   return files.filter(file => !file.contentId || !used.has(file.contentId.replace(/^<|>$/g, '')));
 }
-/** Remove the MIME part and its visible CID image together, preserving the rest
- * of the authored document (including head styles) on both clients. */
 export function removeMailAttachment(values: Record<string, string>, field: string, key: string): Record<string, string> {
   const files = parseMailAttachmentItems(values[field]) || [];
   const file = files.find(f => f.key === key);
@@ -70,8 +65,6 @@ export function canInsertMailImage(values: Record<string, string>, file: MailAtt
   const cid = file.contentId?.replace(/^<|>$/g, '');
   return !cid || !usedMailImageCids(values).has(cid);
 }
-/** Reuse an existing MIME part. Only its CID/disposition changes; its bytes
- * remain at the provider. Preview URLs are never written into the HTML. */
 export function insertMailImage(values: Record<string, string>, field: string, key: string): Record<string, string> {
   const files = parseMailAttachmentItems(values[field]) || [];
   const file = files.find(f => f.key === key);
@@ -99,15 +92,12 @@ export function mailPreviewImages(values: Record<string, string>, images: { cid:
   }
   return [...result].map(([cid, url]) => ({ cid, url }));
 }
-/** Cindy-owned mail presentation, transported inside the existing persisted card.
- * Provider instance + account + draft identify the entity; callId identifies a view. */
 export interface MailCardData {
   accountId: string;
   draftId: string;
   key: string;
   from: string;
   fields: GhostCardFormField[];
-  /** Last verified provider values, used for three-way merging after restart. */
   baseValues?: Record<string, string>;
   attachments: string[];
   images?: { cid: string; url: string }[];
@@ -166,7 +156,6 @@ export function mailCardStatus(mail: MailCardData, now = Date.now()): string {
     ? mail.pendingSend.label.replace('{seconds}', String(Math.max(0, Math.ceil((mail.pendingSend.deadline - now) / 1000))))
     : mail.status;
 }
-/** Remaining portion of the host's ten-second send grace period. */
 export function mailSendRemainingFraction(mail: MailCardData, now = Date.now()): number {
   return mail.pendingSend ? Math.max(0, Math.min(1, (mail.pendingSend.deadline - now) / 10000)) : 0;
 }
@@ -176,13 +165,10 @@ export function readMailCard(html: string): MailCardData | null {
   try { return parseMailCard(JSON.parse(value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))); }
   catch { return null; }
 }
-/** Host-owned marker on a plugin card that a newer card of the same plugin in the same task replaced.
- * The Host prepends it after sanitizing; plugin HTML cannot carry data-cindy-* attributes. */
 const SUPERSEDED_MARKER = /^<div data-cindy-superseded-by="([A-Za-z0-9_:.-]{1,128})" hidden><\/div>/;
 export function markGhostCardSuperseded(html: string, by: string): string {
   return `<div data-cindy-superseded-by="${by}" hidden></div>${html}`;
 }
-/** The card that replaced this one (a generic plugin card or a mail view); views hide replaced cards. */
 export function readGhostCardSupersededBy(html: string): string | undefined {
   return SUPERSEDED_MARKER.exec(html)?.[1] ?? readMailCard(html)?.supersededBy;
 }
@@ -190,7 +176,6 @@ export function isLegacyMailCard(html: string): boolean {
   return !readMailCard(html) && !!readGhostCardFormChange(html)?.startsWith('mail:change:');
 }
 const NAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-/** Adopt remote changes only where this editor has no newer local change. */
 export function mergeGhostCardFormValues(
   local: Record<string, string>,
   base: Record<string, string>,
@@ -203,8 +188,6 @@ export function mergeGhostCardFormValues(
     ]),
   );
 }
-// Only delivery promises, never form text. A chat send must not overtake local
-// editor events still travelling to the Host (especially over device-link).
 const deliveries = new Map<string, Map<string, Promise<boolean>>>();
 export function trackGhostCardFormDelivery(
   scope: string,
@@ -220,7 +203,6 @@ export function trackGhostCardFormDelivery(
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
   });
 }
-/** Retire an editor's failed barrier without letting chat overtake an in-flight edit. */
 export function releaseGhostCardFormDelivery(
   scope: string,
   key: string,
@@ -304,7 +286,6 @@ export function parseGhostCardForm(
   return result;
 }
 
-/** Display parsing only: preserve the original header string for editing/sending. */
 export function ghostCardRecipients(
   value: string,
 ): { address: string; label: string }[] {
@@ -348,7 +329,6 @@ export function ghostCardRecipients(
     }));
 }
 
-/** Both clients measure their own typography; only the packing decision is shared. */
 export function fitGhostCardRecipients(
   available: number,
   groups: { label: number; chips: number[]; more: number[] }[],
@@ -379,11 +359,9 @@ export function fitGhostCardRecipients(
       )
         candidate = i;
     });
-    // Keep one name per group first, then preserve earlier fields (To before Cc).
     if (candidate < 0) break;
     counts[candidate]--;
   }
-  // A shorter name may fit even when the wider group's next name does not.
   for (let i = 0; i < groups.length; i++) {
     while (counts[i] < groups[i].chips.length) {
       counts[i]++;
@@ -396,7 +374,6 @@ export function fitGhostCardRecipients(
   return counts;
 }
 
-/** A stable change action also identifies the editing session across autosave updates. */
 export function readGhostCardFormChange(html: string): string | undefined {
   const match = /<div\b[^>]*\sdata-ghost-change="([a-zA-Z0-9_:-]{1,128})"/.exec(
     html,
@@ -422,7 +399,6 @@ export function parseGhostCardFormValues(
   if (JSON.stringify(value).length > 200000) return null;
   return Object.fromEntries(entries) as Record<string, string>;
 }
-/** Sanitized HTML attributes only; text is never interpreted as markup. */
 export function readGhostCardForm(html: string): GhostCardFormField[] | null {
   const matches = [...html.matchAll(/<div\b[^>]*\sdata-ghost-form="([^"]*)"/g)];
   if (matches.length !== 1) return null;
@@ -436,11 +412,8 @@ export function readGhostCardForm(html: string): GhostCardFormField[] | null {
   );
 }
 
-/** Omit the legacy preview only when a client will render the native fields. */
 export function omitGhostCardFormPreview(html: string): string {
   if (!readGhostCardForm(html)) return html;
-  // Remove nodes, never source substrings: deletion must not join malformed
-  // markup into a new executable tag. Serialization escapes remaining text.
   const doc = parseFragment(html);
   let removed = false;
   const visit = (parent: DefaultTreeAdapterTypes.ParentNode) => {
@@ -458,7 +431,6 @@ export function omitGhostCardFormPreview(html: string): string {
   return removed ? serialize(doc) : html;
 }
 
-/** Narrow navigation-only card links; never accept arbitrary Cindy commands or URL parameters. */
 export function ghostCardSessionLinkId(url: string): string | null {
   return typeof url === 'string' ? /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})$/.exec(url)?.[1] ?? null : null;
 }

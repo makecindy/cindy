@@ -96,7 +96,6 @@ describe('mergeSidebarWindowBack', () => {
       approvalToken: 'approved:v1',
     };
 
-    // Task-scoped plugin file preview tab
     mocks.getBucket.mockReturnValue({
       tabs: [
         {
@@ -135,7 +134,6 @@ describe('mergeSidebarWindowBack', () => {
       }),
     ).toBeNull();
 
-    // Global-scoped plugin file preview tab
     mergeBack.mockClear();
     mocks.findGlobalTab.mockReturnValue({
       id: 'g_sim_view_viewer',

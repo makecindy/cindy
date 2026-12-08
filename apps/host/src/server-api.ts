@@ -3,7 +3,6 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { hostOutbound } from './outbound.mjs';
 
-/** Bound the decoded upstream body, including chunked responses. */
 export async function limitHostApiResponse(response: Response, maxBytes: number): Promise<Response> {
   if (!response.body) return response;
   const reader = response.body.getReader();
@@ -26,8 +25,6 @@ export async function limitHostApiResponse(response: Response, maxBytes: number)
 
 export type GithubRotationReceipt = { ok: true; value: unknown } | { ok: false; error: unknown };
 
-/** Use the Desktop error/refresh contract, with the Node network adapter and a
- * captured account boundary covering requests, refresh and returned payloads. */
 export function createHostServerApi(options: {
   token(): string | null;
   refresh(options?: { serverRejectedToken?: boolean }): Promise<boolean>;
@@ -59,14 +56,11 @@ export function createHostServerApi(options: {
           catch (error) { throw new RequestNotSentError(error); }
         } : check;
         const response = await hostOutbound.outboundFetch(url, { ...request, redirect: 'error' }, beforeDispatch);
-        // Only the lock holder can settle this receipt. Ordinary requests keep
-        // the immediate owner check before reading their response bodies.
         if (!settle || !dispatched) check();
         return init.maxResponseBytes === undefined ? response : limitHostApiResponse(response, init.maxResponseBytes);
       },
       auth: {
         getAccessToken: () => { check(); return options.token(); },
-        // The desktop's request contract says whether the server rejected the token (a 401).
         refresh: async (refreshOptions) => { check(); const refreshed = await options.refresh(refreshOptions); check(); return refreshed; },
         invalidateSession: async reason => { check(); await options.invalidate(reason); },
       },

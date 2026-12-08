@@ -1,27 +1,10 @@
-/**
- * File types a plugin can open for the user (`fileOpener`, schemaVersion 3 only).
- *
- * When the user opens a local file from Cindy with the system default app (a preview's Open
- * button, "open with default app", a modifier click, the file browser), Cindy first offers the
- * file to an enabled plugin that declared its extension. The plugin's logic page receives the
- * absolute path and answers whether it opened the file; otherwise Cindy falls back to the
- * system default app. The plugin receives a host absolute path, so the field requires a `node`
- * worker, the same boundary `pick` uses. Users can turn it off per plugin.
- */
-
 export const GHOST_FILE_OPENER_MAX_EXTENSIONS = 32;
-/** Lowercase, leading dot, same shape as `mcpApps.host` attachment extensions. */
 export const GHOST_FILE_OPENER_EXTENSION_RE = /^\.[a-z0-9][a-z0-9._+-]{0,31}$/;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface GhostFileOpenerDecl {
   extensions: string[];
-  /**
-   * Optional named `mcpApps.host.views[].id` used to open matching local file
-   * links directly in the right sidebar instead of the built-in preview modal.
-   */
   view?: string;
-  /** Future fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
 
@@ -76,7 +59,6 @@ export function parseGhostFileOpener(
   return { ok: true, fileOpener: { ...extra, extensions, ...(view !== undefined ? { view } : {}) } };
 }
 
-/** Whether the declaration covers this file name or path (case-insensitive suffix match). */
 export function ghostFileOpenerMatches(
   decl: Pick<GhostFileOpenerDecl, 'extensions'> | undefined,
   fileName: string,
@@ -86,11 +68,6 @@ export function ghostFileOpenerMatches(
   return decl.extensions.some((ext) => base.endsWith(ext) && base.length > ext.length);
 }
 
-/**
- * Market cap: the real package may only open a subset of the reviewed extensions,
- * and may only bind a sidebar `view` that was reviewed (dropping `view` is narrowing;
- * adding or retargeting `view` widens runtime capability).
- */
 export function ghostFileOpenerWithinCap(
   actual: Pick<GhostFileOpenerDecl, 'extensions' | 'view'> | undefined,
   cap: Pick<GhostFileOpenerDecl, 'extensions' | 'view'> | undefined,

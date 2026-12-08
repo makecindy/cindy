@@ -324,6 +324,9 @@ export type GhostHarnessDecl = {
    * host model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in. */
   hostModelRouting?: GhostHarnessHostModelRouting;
   standaloneProvider?: false | true;
+  byokModelRelay?: {
+    protocol: "anthropic-messages";
+  };
   [key: string]: unknown;
 };
 
@@ -342,9 +345,6 @@ export type GhostHarnessHostModelRouting = {
 
 export type GhostFileOpenerDecl = {
   extensions: Array<string>;
-  /** Optional named `mcpApps.host.views[].id` used to open matching local file
-   * links directly in the right sidebar instead of the built-in preview modal. */
-  view?: string;
   [key: string]: unknown;
 };
 

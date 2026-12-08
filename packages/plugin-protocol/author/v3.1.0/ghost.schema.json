@@ -1360,6 +1360,18 @@
               "const": true
             }
           ]
+        },
+        "byokModelRelay": {
+          "type": "object",
+          "required": [
+            "protocol"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "anthropic-messages"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": {}
@@ -1422,12 +1434,6 @@
           "minItems": 1,
           "uniqueItems": true,
           "maxItems": 32
-        },
-        "view": {
-          "description": "Optional named `mcpApps.host.views[].id` used to open matching local file\nlinks directly in the right sidebar instead of the built-in preview modal.",
-          "type": "string",
-          "pattern": "\\S",
-          "maxLength": 64
         }
       },
       "additionalProperties": {}

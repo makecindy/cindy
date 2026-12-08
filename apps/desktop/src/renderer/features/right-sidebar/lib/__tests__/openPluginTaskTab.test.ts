@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// - 生产入口与可观察结果:openPluginTaskTab 对真实 store 的写入(任务桶里的页签、激活页签、可见性请求)。
-// - Bug / 规则依据:同一任务里每个插件实例至多一个任务页;不同任务各有自己的一份;
-//   全局页签在前时,打开的任务页要请求露出(实机:全局「模拟器」挡住了刚开的任务页)。
-// - 现有覆盖缺口:新入口。最小失败输入:同一插件在同一任务里连开两次。
-// - tier:unit。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetStore, addTab, ensureHydrated, getBucket } from '../../store';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
@@ -67,8 +62,6 @@ const taskTabs = (sessionId: string) =>
   getBucket(sessionId).tabs.filter((tab) => tab.kind === 'plugin-task').map((tab) => tab.state);
 
 describe('openPluginTaskTab', () => {
-  // D2: sender route success means delivery or queueing, while only the receiver's store can accept the tab.
-  // Existing routing coverage does not exercise the same Host event across those two stages. tier: unit.
   it.each(['routed', 'queued'] as const)('records the original event in the accepting window after %s', async route => {
     const previous = getDataOwnerGeneration();
     setDataOwnerGeneration('tab-owner', 1);
@@ -88,7 +81,6 @@ describe('openPluginTaskTab', () => {
     }
   });
 
-  // D2: the minimum negative input is a rejected insert or a queued event from the previous owner.
   it('does not record failed task tabs or successful opens from a superseded owner', async () => {
     const previous = getDataOwnerGeneration();
     setDataOwnerGeneration('tab-owner', 1);
@@ -107,8 +99,6 @@ describe('openPluginTaskTab', () => {
     }
   });
 
-  // Named global pages must be created and activated by the actual sidebar host,
-  // not merely persisted by its main-window mirror. Real tab owner/approval; tier: unit.
   it.each(['attached', 'routed', 'stale-context'] as const)('opens global named pages through the sidebar owner: %s', async route => {
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
       approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3,
@@ -127,8 +117,6 @@ describe('openPluginTaskTab', () => {
     expect(getActiveGlobalTabId()).toBe(route === 'attached' ? target!.id : previous.id);
     if (route !== 'attached') expect(target).toBeUndefined();
   });
-  // PR #12676: the selected worktree may differ from the task's original /repo.
-  // Exercise the sidebar router and tab state; static input is readable without context approval.
   it.each([true, false])('opens the selected worktree only with task context permission (%s)', async allowed => {
     installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
       manifest: { schemaVersion: 3, id: 'sim', name: 'Sim', kind: 'chip', entry: 'main.js', version: '1',
@@ -142,7 +130,6 @@ describe('openPluginTaskTab', () => {
     await openPluginUiView('sim', 'board', 'task-1');
     expect(taskTabs('task-1')).toEqual([{ instanceId: 'sim', resourceViewId: 'board', resourceInput: {} }]);
   });
-  // 同一实例的不同资源有独立身份；重复打开沿原任务桶更新参数，不产生新页。
   it('opens named task resources through the original owner and updates their input in place', async () => {
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'one', resourceInput: { selected: 'a' } });
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'two' });
@@ -154,8 +141,6 @@ describe('openPluginTaskTab', () => {
     expect(routeSidebarCommand).toHaveBeenLastCalledWith({ type: 'open-plugin-task', sessionId: 'task-1',
       instanceId: 'sim', resourceViewId: 'one', resourceInput: { selected: 'b' } }, { userInitiated: true });
   });
-  // #9496 discussion_r4533414901：省略 input 重开应清空旧参数；已有用例只覆盖显式更新。
-  // unit：真实任务桶与持久化回执；最小输入为 { selected: 'a' } 后不传 input。
   it('clears omitted input when reopening a named task page', async () => {
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'one', resourceInput: { selected: 'a' } });
     const firstId = getBucket('task-1').tabs[0].id;
@@ -165,8 +150,6 @@ describe('openPluginTaskTab', () => {
     expect(taskTabs('task-1')).toEqual([expected]);
     expect(rows.get(firstId)?.state).toEqual(expected);
   });
-  // PR #6939 discussion_r4357791816：先开页、后挂载目标任务时不能丢失选中。
-  // unit：无 Shell 订阅，验证真实任务桶与全局/组激活位；保留其他组与弹出窗口选择。
   it.each(['same-group', 'other-group', 'popped-out', 'passive'] as const)(
     'selects the target before its shell mounts without disturbing unrelated views: %s',
     async (state) => {
@@ -189,7 +172,6 @@ describe('openPluginTaskTab', () => {
     },
   );
 
-  // 弹出窗口自己的激活位与主窗任务桶不同；即使桶已激活目标也必须送选中请求。
   it('reveals an existing popped-out tab without stealing native focus', async () => {
     await openPluginTaskTab('task-1', 'sim');
     const tab = getBucket('task-1').tabs[0];
@@ -291,7 +273,6 @@ describe('openPluginTaskTab', () => {
     };
     const fileInput = { path: 'secret/report.docx', filePath: '/repo/secret/report.docx' };
 
-    // 1. Global view: localStorage must NOT persist resourceInput; live ephemeral store serves it.
     await openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth });
     const globalTab = getGlobalTabs().find((tab) => (tab.state as { resourceViewId?: string }).resourceViewId === 'global-board')!;
     expect((globalTab.state as { resourceInput?: unknown }).resourceInput).toBeUndefined();
@@ -299,7 +280,6 @@ describe('openPluginTaskTab', () => {
       readEphemeralPluginResourceInput(globalPluginResourceKey('sim', 'global-board'), ghost),
     ).toEqual(fileInput);
 
-    // 2. Task view: SQLite row must NOT persist resourceInput; live ephemeral store serves it.
     await openPluginUiView('sim', 'board', 'task-1', fileInput, '/repo', { fileOpenerAuth });
     const persistedTaskRow = [...rows.values()].find((row) => row.sessionId === 'task-1' && row.kind === 'plugin-task')!;
     expect((persistedTaskRow.state as { resourceInput?: unknown }).resourceInput).toBeUndefined();
@@ -307,13 +287,11 @@ describe('openPluginTaskTab', () => {
       readEphemeralPluginResourceInput(taskPluginResourceKey('task-1', 'sim', 'board'), ghost),
     ).toEqual(fileInput);
 
-    // 3. Approval change invalidates live ephemeral input immediately.
     const updatedGhost: InstalledGhost = { ...ghost, approval: { state: 'approved', revision: 'two' } };
     expect(
       readEphemeralPluginResourceInput(taskPluginResourceKey('task-1', 'sim', 'board'), updatedGhost),
     ).toBeUndefined();
 
-    // 4. Account switch clears all in-memory ephemeral inputs.
     setDataOwnerGeneration('other-owner', 2);
     expect(
       readEphemeralPluginResourceInput(globalPluginResourceKey('sim', 'global-board'), ghost),
@@ -354,7 +332,6 @@ describe('openPluginTaskTab', () => {
     };
     const fileInput = { path: 'docs/second.docx', filePath: '/repo/docs/second.docx' };
 
-    // Pre-create task tab and global tab, then mark both as popped out in another window.
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'board' });
     const taskTab = getBucket('task-1').tabs[0]!;
     const globalTab = addGlobalPluginTab('sim', { ghost, resourceViewId: 'global-board' })!;
@@ -367,7 +344,6 @@ describe('openPluginTaskTab', () => {
     window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
     visibility.mockClear();
 
-    // 1. Popped-out task tab: forwards pluginFilePreview via sidebarTabWindow.focus, strips SQLite input, leaves local Map clean.
     await expect(
       openPluginUiView('sim', 'board', 'task-1', fileInput, '/repo', { fileOpenerAuth }),
     ).resolves.toBeUndefined();
@@ -387,7 +363,6 @@ describe('openPluginTaskTab', () => {
     expect((rows.get(taskTab.id)?.state as { resourceInput?: unknown }).resourceInput).toBeUndefined();
     expect(visibility).not.toHaveBeenCalled();
 
-    // 2. Popped-out global tab: forwards pluginFilePreview via sidebarTabWindow.focus, leaves local Map clean.
     await expect(
       openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth }),
     ).resolves.toBeUndefined();
@@ -405,7 +380,6 @@ describe('openPluginTaskTab', () => {
       readEphemeralPluginResourceInput(globalPluginResourceKey('sim', 'global-board'), ghost),
     ).toBeUndefined();
 
-    // 3. Unreachable popped-out window (focus returns false): fails closed so caller falls back to native preview.
     focus.mockResolvedValueOnce(false);
     await expect(
       openPluginUiView('sim', 'board', 'task-1', fileInput, '/repo', { fileOpenerAuth }),
@@ -416,7 +390,6 @@ describe('openPluginTaskTab', () => {
       openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth }),
     ).rejects.toThrow('MCP_APP_HOST_NOT_READY');
 
-    // 4. Mismatched resourceInput vs fileOpenerAuth.filePath is rejected before touching sidebarTabWindow.focus.
     focus.mockClear();
     await expect(
       openPluginUiView('sim', 'board', 'task-1', { path: '/etc/passwd', filePath: '/etc/passwd' }, '/repo', { fileOpenerAuth }),
@@ -475,7 +448,6 @@ describe('openPluginTaskTab', () => {
       approval: { state: 'approved', revision: 'v1' },
     } as unknown as InstalledGhost;
 
-    // 1) User toggles fileOpener off (clearEphemeralPluginResourceInputsForInstance) while hydration/routing is pending.
     let releaseRoute!: (value: 'attached') => void;
     vi.mocked(routeSidebarCommand).mockImplementationOnce(
       () => new Promise((resolve) => { releaseRoute = resolve; }),
@@ -492,7 +464,6 @@ describe('openPluginTaskTab', () => {
     expect(readEphemeralPluginResourceInput(key, approvedGhost)).toBeUndefined();
     expect(getBucket('task-race').tabs).toHaveLength(0);
 
-    // 2) Main/Host revalidation fails after hydration resolves.
     const revalidateFileOpener = vi.fn(async () => false);
     expect(
       await openPluginTaskTab('task-race', 'sim', {
@@ -507,7 +478,6 @@ describe('openPluginTaskTab', () => {
     expect(readEphemeralPluginResourceInput(key, approvedGhost)).toBeUndefined();
     expect(getBucket('task-race').tabs).toHaveLength(0);
 
-    // 3) Request cancelled while routing is pending does not write ephemeral input or open tab.
     let cancelled = false;
     let releaseCancelledRoute!: (value: 'attached') => void;
     vi.mocked(routeSidebarCommand).mockImplementationOnce(

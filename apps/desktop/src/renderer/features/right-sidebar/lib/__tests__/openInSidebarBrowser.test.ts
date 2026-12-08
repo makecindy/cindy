@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * openInSidebarBrowser — 覆盖两块确定性逻辑:
- *  - pathToFileUrl:Windows 盘符 / POSIX / 空格 / 中文 / `#` `?` 的 file:// 编码
- *  - openUrlInSidebarBrowser:addTab(web-browser, 正确 initialState) +
- *    requestRightSidebarVisibility('open', {sessionId}) 的调用次序与参数
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../store', async (importOriginal) => {
@@ -88,7 +81,6 @@ describe('openUrlInSidebarBrowser', () => {
 
   it('adds a fresh web-browser tab with the canonical initial state, then requests visibility', async () => {
     await openUrlInSidebarBrowser('s1', 'https://example.com/');
-    // hydrate 竞态防护:addTab 前必须先 ensureHydrated(同一 session)。
     expect(ensureHydrated).toHaveBeenCalledWith('s1');
     expect(vi.mocked(ensureHydrated).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(addTab).mock.invocationCallOrder[0],
@@ -119,7 +111,6 @@ describe('openUrlInSidebarBrowser', () => {
     });
   });
 
-  // unit：原测试只记录开页调用。同任务同实例同 URL 并发打开是最小失败输入，真实任务桶应只新增一页。
   const previewOptions = (instanceId = 'preview-ghost', reuseExisting = true) => ({
     userInitiated: false,
     pluginPreview: {

@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * AddProviderWizard — preset 直达入口(引导卡「其他供应商」行)关键不变量:
- *   1. entry={kind:'preset',presetId}:presets 异步载入后直达表单步(step 2,
- *      名称预填预设名),一次性消费。
- *   2. presetId 在目录里不存在 → 回落目录第一步,不假装直达。
- *   3. API Key 输入默认遮罩,但必须能显形核对——粘错 key / 多余空格 / 前缀不对
- *      在遮罩下查不出来。向导曾漏掉这个切换,只有编辑弹窗有(见 SettingsTextInput)。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +14,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
 }));
 
-// The lazily mounted legacy plugin settings panel reads the current data owner.
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/contexts/AuthContext')>()),
   useAuth: () => ({ mode: 'local', dataOwnerId: null }),
@@ -257,9 +247,6 @@ const claudeOnlyPreset = {
   },
 };
 
-// Identified handoffs and the "use API key" path show the preset form before the preset
-// catalog loads; Next stays disabled until then, and React drops a click on a disabled
-// button. Wait for the enabled button, as a user would, instead of racing the catalog.
 async function clickNext() {
   const next = await screen.findByRole('button', { name: 'settings.providers.wizard.next' });
   await waitFor(() => expect(next.hasAttribute('disabled')).toBe(false));
@@ -338,7 +325,6 @@ beforeEach(() => {
       }],
     })), onChanged: vi.fn(() => () => undefined) },
     maker: {
-      // Providers another subscription account may join (2026-11-13); tests that need some override it.
       listProviders: vi.fn(async () => ({ providers: [] })),
       llamaCppEnsure: vi.fn(async () => undefined),
       llamaCppStatus: vi.fn(async () => ({ installed: false, supported: true, running: false, models: [] })),
@@ -366,7 +352,6 @@ beforeEach(() => {
           claudeOnlyPreset,
         ],
       })),
-      // 列模型失败场景兜底(Greptile P1 回归):官方 API 预设必须靠推荐模型仍可完成。
       fetchProviderModels: vi.fn(async () => ({ ok: false, code: 'NETWORK' })),
     },
   };
@@ -403,15 +388,10 @@ it('uses two real HTTP reads for the Token Rhythm wizard three-engine discovery'
   }
 });
 
-// #8485 unit: the editable vLLM preset can discover Magpie, too. Existing form
-// tests skipped Wizard's per-engine picks and its two final config projections.
-// Minimal failure: a successful source response (or removal) was lost at save.
 describe('Magpie sources through preset discovery', () => {
   const baseUrl = 'http://127.0.0.1:3425/v1';
   const source = (agent: AgentKind) => ({ kind: 'magpie' as const, providerId: `supplier-${agent}`, snapshotId: `receipt-${agent}` });
 
-  // New preset entry: existing vLLM coverage cannot catch missing Magpie selection,
-  // its API-key form or the differing Messages/Responses/Chat runtime addresses.
   it('saves the shipped Magpie preset with edited addresses and distinct complete route IDs', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
     vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
@@ -517,9 +497,6 @@ describe('Magpie sources through preset discovery', () => {
   });
 });
 
-// Unit reproduction of #8204: use the unchanged bundled DeepSeek preset and
-// original reported model. Keep the current bundled preset as a control; the
-// historical compact preset is a separate fixture, not a claim about live data.
 it.each([
   ['bundled', 'offline'], ['bundled', 'shared-discovery'],
   ['historical-compact', 'offline'], ['historical-compact', 'shared-discovery'],
@@ -536,13 +513,9 @@ it.each([
       }
     }
     if (catalogKind === 'split-compact-fixture') {
-      // Separate constructed boundary: different per-engine inventories sharing
-      // one modelsUrl activate preservePresetOwnership. This is not live data.
       preset.runtimes['claude-code']!.models = preset.runtimes['claude-code']!.models.slice(0, 1);
     }
     expect(preset.runtimes['claude-code']!.models.some(m => m.id === id)).toBe(catalogKind === 'bundled');
-    // Control: the production runtime resolver already accepts this exact model
-    // through the product's active declaration when CC membership is present.
     const projected = buildUserProvider({ id: 'reproduction', name: 'Reproduction', runtimes: {
       'claude-code': { catalogPresetId: preset.id, baseUrl: preset.runtimes['claude-code']!.baseUrl,
         models: [{ id, name: id }] },
@@ -575,8 +548,6 @@ it.each([
   },
 );
 
-// Unit: a shared /models response cannot borrow a compatible interface to
-// override the Registry's CC/Codex membership. Verify the actual saved config.
 it('keeps Registry engine exclusions through shared discovery and saving', async () => {
   const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!);
   const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
@@ -612,8 +583,6 @@ it('keeps Registry engine exclusions through shared discovery and saving', async
   expect(idsFor('pi')).toEqual(expect.arrayContaining([id, 'media-only']));
 });
 
-// Unit: replay the public declaration retained by the actual instance, including
-// its Pi Messages base (the earlier compact fixture used a different Pi base).
 it('retained remote catalog keeps Vision Exp CC membership after merging', async () => {
   const snapshot = JSON.stringify({ version: '2', providers: BUNDLED_CATALOG.providers,
     presets: [retainedDeepSeek.preset], modelRegistry: retainedDeepSeek.registry });
@@ -636,7 +605,6 @@ it('retained remote catalog keeps Vision Exp CC membership after merging', async
   fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-reproduction-fake' } });
   fireEvent.click(screen.getByText('settings.providers.wizard.next'));
   const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('label')!;
-  // The unchanged hint must disappear because the actual membership is fixed.
   expect(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
   fireEvent.click(row);
   fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
@@ -647,8 +615,6 @@ it('retained remote catalog keeps Vision Exp CC membership after merging', async
   expect(saved.runtimes['claude-code']!.models.some(m => m.id === id)).toBe(true);
 });
 
-// Unit: legacy shared discovery must still offer and save genuinely new IDs.
-// The original regression fixtures only discover a model known to the V6 registry.
 it.each(['missing', 'v5'] as const)('keeps new shared-discovery models with %s Registry', async kind => {
   const preset = parseCatalog({ version: '2', providers: BUNDLED_CATALOG.providers,
     presets: [retainedDeepSeek.preset] }).presets![0];
@@ -670,8 +636,6 @@ it.each(['missing', 'v5'] as const)('keeps new shared-discovery models with %s R
   }
 });
 
-// PR #8427 review regressions: use real catalog entries and the production save
-// projection. Previous shared-discovery tests only used fully migrated DeepSeek.
 it('keeps LongCat discovery in its uncovered legacy Messages runtime', async () => {
   const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'longcat')!;
   vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({
@@ -795,7 +759,6 @@ it.each(['delayed', 'failed'] as const)('waits for a %s catalog before building 
 });
 
 describe('AddProviderWizard — preset 直达', () => {
-  // Unit: select the reviewed release after catalog recovery, both for a new install and an older install without ACP.
   it.each(['not-installed', 'update-available'] as const)('opens the reviewed official engine release for %s', async installState => {
     __resetInstalledGhostsStoreForTest();
     const action = installState === 'not-installed' ? 'settings.providers.wizard.installAndConfigure' : 'settings.ghosts.market.update';
@@ -829,13 +792,13 @@ describe('AddProviderWizard — preset 直达', () => {
     await waitFor(() => expect(install).toHaveBeenCalledWith('official-engine', {
       ...(installState === 'update-available' ? { expectedInstalledApproval: 'approved:previous' } : {}),
       expectedReleaseId: 'r1', expectedManifest: { harnesses: [{ protocol: 'acp' }] }, allowSourceReplacement: false,
+      installSource: 'official_model_setup',
     }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     expect(screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' })).toHaveProperty('value', 'harness');
     expect(query.mock.calls).toEqual([[null], [null], ['next']]);
   });
 
-  // A successful detail read can replace cached text while the selected step stays mounted.
   it.each(['Updated description', null])('shows reviewed plugin metadata with description %s', async description => {
     const cached = { name: 'Listed engine', description: 'Listed description', ghostId: 'engine', pluginId: 'official-engine' };
     const officialModelPlugins = vi.fn().mockResolvedValue({
@@ -974,13 +937,11 @@ describe('AddProviderWizard — preset 直达', () => {
   it('presets 载入后直达表单步:名称预填预设名,出现 API Key 输入', async () => {
     renderWizard('deepseek');
 
-    // step 2 预设表单:名称输入预填 DeepSeek(nameLabel 只在表单步渲染)。
     await waitFor(() =>
       expect(screen.getByText('settings.providers.wizard.nameLabel')).not.toBeNull(),
     );
     expect(screen.getByDisplayValue('DeepSeek')).not.toBeNull();
     expect(screen.getByPlaceholderText('sk-…')).not.toBeNull();
-    // 不在目录步(搜索框只在 step 1)。
     expect(screen.queryByPlaceholderText('settings.providers.wizard.searchPlaceholder')).toBeNull();
   });
 
@@ -989,11 +950,9 @@ describe('AddProviderWizard — preset 直达', () => {
 
     const keyInput = await screen.findByPlaceholderText('sk-…');
     expect(keyInput.getAttribute('type')).toBe('password');
-    // 密钥框要挡住密码管理器建议与拼写红线(普通文本字段则保留浏览器默认,不禁用)。
     expect(keyInput.getAttribute('autocomplete')).toBe('off');
     expect(keyInput.getAttribute('spellcheck')).toBe('false');
 
-    // 遮罩态按钮语义是「显示密钥」,点击后翻转为「隐藏密钥」。
     fireEvent.click(screen.getByLabelText('settings.apiKey.showKey'));
     expect(keyInput.getAttribute('type')).toBe('text');
 
@@ -1004,9 +963,6 @@ describe('AddProviderWizard — preset 直达', () => {
   it('密钥框底色是 DESIGN.md §4 的 --surface-elevated,不是 settings 的 ivory', async () => {
     renderWizard('deepseek');
 
-    // 共享化时把底色顺手换成 --settings-input-bg 会退化:该 token 解析到
-    // --surface-card-ivory,而 ProvidersSection 的卡片本身就是这个值,行内密钥框会与卡片
-    // 同色、只剩边框。DESIGN.md §4 input/text 规定 fill = --surface-elevated。
     const cls = (await screen.findByPlaceholderText('sk-…')).className;
     expect(cls).toContain('bg-[var(--surface-elevated)]');
     expect(cls).not.toContain('bg-[var(--settings-input-bg)]');
@@ -1023,11 +979,9 @@ describe('AddProviderWizard — preset 直达', () => {
       }),
     );
 
-    // 授权步:有「授权」按钮与「改用 API Key」替代路径。
     const useApiKey = await screen.findByText('settings.providers.wizard.useApiKey');
     fireEvent.click(useApiKey);
 
-    // 切到官方 API 预设表单:名称预填 Anthropic API,baseUrl 展示官方端点。
     await waitFor(() =>
       expect(screen.getByText('settings.providers.wizard.nameLabel')).not.toBeNull(),
     );
@@ -1051,13 +1005,11 @@ describe('AddProviderWizard — preset 直达', () => {
     await waitFor(() =>
       expect(screen.getByText('settings.providers.wizard.nameLabel')).not.toBeNull(),
     );
-    // 填 key 后进入第三步(拉取被 mock 为失败)。
     fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test' } });
     await clickNext();
     await waitFor(() =>
       expect(screen.getByText('settings.providers.wizard.fetchFailed')).not.toBeNull(),
     );
-    // 降级:推荐模型仍在清单里,完成按钮可用(不被空列表堵死)。
     expect(screen.getByText('Claude Opus 5')).not.toBeNull();
     expect(screen.getByText('Claude Sonnet 5')).not.toBeNull();
     expect(screen.getAllByText('Claude Haiku 4.5').length).toBeGreaterThan(0);
@@ -1087,7 +1039,6 @@ describe('AddProviderWizard — preset 直达', () => {
     await waitFor(() => expect(screen.getByText('Claude Opus 5')).not.toBeNull());
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
 
-    // 默认资料保持继承；保存引用后仍解析出目录窗口。
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(1));
     const config = vi.mocked(createCustomProvider).mock.calls[0][0];
     const models = config.runtimes['claude-code']?.models ?? [];
@@ -1419,8 +1370,6 @@ describe('AddProviderWizard — preset 直达', () => {
   });
 
   it('拉取新增模型带端点上报的 contextWindow 入库(Codex P1 回归)', async () => {
-    // 预设未收录的发现模型没有预设窗口可回填:丢弃端点上报值会让它落 200K
-    // 默认,显示与压缩阈值双错——完成创建必须把发现值写进配置。
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
       ok: true,
       models: [{ id: 'deepseek-v4', name: 'DeepSeek V4', contextWindow: 262_144 }],
@@ -1432,7 +1381,6 @@ describe('AddProviderWizard — preset 直达', () => {
     );
     fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test' } });
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
-    // 拉取新增模型默认不勾选,点选后完成。
     fireEvent.click(await screen.findByText('DeepSeek V4'));
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
 
@@ -1447,8 +1395,6 @@ describe('AddProviderWizard — preset 直达', () => {
   });
 
   it('双 runtime 各自端点发现同一模型不同窗口时按 runtime 分别入库(Codex P1 回归)', async () => {
-    // 同一 model id 在两端窗口可以不同(如 cc=1M / codex=272K):共享一个发现值
-    // 会让其中一端显示与压缩阈值双错,必须按 agent 分槽各取各的端点上报值。
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockImplementation(
       async ({ agent }: { agent: 'claude-code' | 'codex' | 'pi' }) => ({
         ok: true,
@@ -1667,7 +1613,6 @@ describe('AddProviderWizard — preset 直达', () => {
   it('presetId 不存在 → 回落目录第一步', async () => {
     renderWizard('nonexistent');
 
-    // presets 载入完成后仍停在目录步(搜索框在,表单步标记不在)。
     await waitFor(() =>
       expect(
         screen.getByPlaceholderText('settings.providers.wizard.searchPlaceholder'),
@@ -1717,10 +1662,6 @@ it.each(['audioModels', 'embeddingModels'] as const)('opens key setup for a disc
 });
 
 
-// #8065 r4435924110: unit/jsdom, real wizard with a deferred secret-store IPC.
-// Existing builtin coverage only saved immediately; the OAuth guard test uses
-// a different handler. Save + Escape must retain this dialog while pending;
-// success completes once, failure restores editing and cancellation.
 it.each(['success', 'failure'] as const)('guards builtin key saving until %s', async outcome => {
   const provider = { ...anthropicProvider, id: 'gemini', name: 'Gemini', auth: { method: 'apiKey' } } as ProviderView;
   let succeed!: () => void;
@@ -1884,14 +1825,11 @@ it('imports the same discovered OpenRouter identity, capabilities and prices int
     const model = provider.models[agent]![0];
     expect(model).toMatchObject({ contextWindow: 1048576, nativeApi: 'openai-completions',
       cost: { input: 0.75864, output: 1.51728 } });
-    // OpenRouter serves Messages, Responses and Chat for every model: no local conversion.
     expect(modelProtocolComparison(provider, { [agent]: model }).forAgent(agent)?.mode).toBe('matching');
     expect(model.defaultEnabled).toBe(true);
   }
 });
 
-// #15641: exercise the actual wizard save and runtime projection for one Pi-only
-// preset entry with the same model offered by live discovery to all three engines (unit).
 it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 output and engine defaults when %s', async mode => {
   const id = 'z-ai/glm-5.4';
   const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
@@ -1953,7 +1891,6 @@ describe.each([true, false])('native defaults with discovery available=%s', disc
     const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
     const provider = buildUserProvider(saved, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
     agents.forEach(agent => {
-      // Model selection must not be persisted as a per-engine visibility override.
       expect(saved.runtimes[agent]!.models.find(m => m.id === id)).not.toHaveProperty('defaultEnabled');
       const model = provider.models[agent]!.find(m => m.id === id)!;
       expect(model).toMatchObject({ nativeApi, defaultEnabled: true });
@@ -1968,7 +1905,6 @@ it('imports an OpenCode Go Responses model into all three engines', async () => 
     for (const model of runtime!.models) model.defaultEnabled = false;
   }
   window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [preset] }));
-  // Go's shared discovery only returns IDs. Its protocol/capabilities come from the catalog.
   window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true,
     models: [{ id: 'gpt-5.6-luna', name: 'Go Luna' }] }));
   renderWizard('opencode-go');
@@ -2007,7 +1943,6 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
     onProviderOAuthProgress: vi.fn(() => () => undefined),
     listProviders: vi.fn(async () => ({ providers: [{ ...buildUserProvider(created), connected: true }] })),
   });
-  // #9997: auth success precedes model selection; only the real dialog completion returns.
   openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
   parkFirstRunGuideForConnection([]);
   const view = renderWizard('openrouter');
@@ -2035,8 +1970,6 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
   expect(vi.mocked(deleteCustomProvider).mock.calls.length).toBe(deletedBefore);
 });
 
-// Unit regression: login discovery reports the same model to all three engines,
-// but the saved defaults should only enable Pi unless the user reselects it.
 it.each([false, true])('keeps OpenRouter OAuth engine defaults distinct from discovery (reselected: %s)', async reselected => {
   const id = 'z-ai/glm-5.4';
   const agents = ['claude-code', 'codex', 'pi'] as const;
@@ -2249,8 +2182,6 @@ it('sets up Sub2API from one site address and retains discovered capabilities in
   }
 });
 
-// Scheme-2 handoff must keep connection ownership and user choices; the managed-local
-// entry tests above do not cover an independently addressed LM Studio deployment.
 describe('identified provider handoff', () => {
   const model = { id: 'private-alias', name: 'My model', contextWindow: 4096, route: { baseUrl: 'https://relay.example/team/v1', wireProtocol: 'openai-chat' as const } };
   const detected = {
@@ -2441,8 +2372,6 @@ describe('identified provider handoff', () => {
   });
 });
 describe('speech models in the existing provider wizard', () => {
-  // PR #6768 unit regression: speech choices must be reached before a long chat
-  // catalog. Existing setup tests checked membership/defaults, never reading order.
   it('puts Aliyun speech choices before the discovered general catalog and keeps the recommendation selected', async () => {
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models:
       Array.from({ length: 100 }, (_, index) => ({ id: `chat-${index}`, name: `Chat ${index}`, mode: 'chat' })),
@@ -2475,7 +2404,6 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   }
-  // Renderer unit, #15359: selecting a bare transcription ID must save a media row for both engines.
   it('groups and saves OpenAI file transcription separately from dedicated realtime and search', async () => {
     const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api'];
     const data = [...ids.map(id => ({ id })), { id: 'declared-model', mode: 'audio_speech', nativeApi: 'openai-audio-speech' }];
@@ -2533,7 +2461,6 @@ describe('speech models in the existing provider wizard', () => {
       { model_id: 'new-voice-model', name: 'New speech model', can_do_text_to_speech: true },
     ])! });
     await enter('elevenlabs-api');
-    // 通用模型行也是勾选框，这里只看语音区：未展开「更多」时不列出该语音模型。
     expect(within(screen.getByRole('region', { name: 'settings.providers.speechSetup.title' })).queryByRole('checkbox', { name: /eleven_flash_v2_5/ })).toBeNull();
     fireEvent.click(screen.getByText('settings.providers.speechSetup.more'));
     const discovered = screen.getByRole('checkbox', { name: /New speech model/ });
@@ -2556,9 +2483,6 @@ describe('speech models in the existing provider wizard', () => {
       expect.objectContaining({ id: 'my-private-speech-model', mode: 'audio_speech' }),
     ]);
   });
-  // #6768 review regression (unit): the actual wizard saves an unchecked discovered
-  // TTS model, then the management switch must restore its companion picker entry.
-  // Existing tests stopped at defaultEnabled:false or disabled every saved addition.
   it('can show a previously unchecked discovered speech model through model management', async () => {
     const syncVisibility = vi.fn<(owner: string, generation: number, overrides: Record<string, boolean>) => Promise<void>>(async () => undefined);
     Object.assign(window.electronAPI.maker, {
@@ -2607,12 +2531,9 @@ describe('speech models in the existing provider wizard', () => {
   });
 });
 
-// PR #6768 / #6660 integration regression (Renderer unit): the real wizard and
-// additions dialog must save defaults supported at the configured endpoint.
 it.each(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'])(
   'offers and saves only the realtime ID returned by OpenAI (%s)',
   async (id) => {
-    // The preset and the supplemental endpoint catalog both have offline candidates.
     const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openai-api')!);
     preset.runtimes.codex!.models.push({ id: 'gpt-realtime-mini', name: 'Offline Realtime Mini' });
     vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({
@@ -2689,8 +2610,6 @@ it.each([true, false])('discovers mainland GLM realtime in the normal preset wiz
   for (const route of routes) expect(route).toMatchObject({ id, protocol: 'glm-realtime', pickerVisible: true });
 });
 
-// Previous tests asserted one brand-wide CosyVoice default; a public DashScope
-// URL is the smallest failing input. No live credentials or synthesis required.
 describe('Alibaba speech recommendations follow the actual endpoint', () => {
   const endpoints = [
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-tts-flash'],
@@ -2834,9 +2753,6 @@ describe('existing connection speech additions', () => {
   });
 });
 
-// Review regression: a mixed provider with no preset models and no directory must
-// retain the chat fallback alongside speech suggestions. Prior LiteLLM coverage
-// used a URL without speech support (Renderer unit, mock discovery, no requests).
 describe('general manual fallback beside speech suggestions', () => {
   it.each([
     ['OpenAI', 'https://api.openai.com/v1'],
@@ -2889,10 +2805,6 @@ it('focuses a search target and reports a missing or empty-directory target to i
   await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
 });
 
-// #8065 r4430831420: unit/jsdom, real connector entry and mocked IPC.
-// Existing coverage checked only callback count, not its failure reason or toast.
-// A non-ready result or rejected ensure must keep its specific error, not claim
-// that the still-valid provider disappeared from the catalog.
 it.each([
   ['port-conflict', 'settings.providers.local.conflict'],
   ['stopped', 'settings.providers.local.status.stopped'],
@@ -2954,9 +2866,6 @@ it('blocks supplier switches and custom-form navigation until the Ollama search 
   await waitFor(() => expect(onDone).toHaveBeenCalledWith('cindy-local-ollama'));
 });
 
-// #8065 r4430752290: existing entry tests resolve the directory before switching.
-// Renderer unit, deferred IPC: each public choice must keep its own setup/input
-// when the original search entry's directory subsequently resolves or rejects.
 it.each(['oauth', 'oauth-api', 'builtin-key', 'ollama', 'failed-directory'] as const)(
   'keeps the newer %s choice after the search directory settles', async choice => {
     let resolve!: (value: { presets: typeof deepseekPreset[] }) => void;
@@ -3007,9 +2916,6 @@ it('returns the untouched search draft once when its directory fails', async () 
   await waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce());
 });
 
-// #8065 r4431018996: renderer unit; prior failed-directory coverage only used
-// a missing remote preset. A rejected catalog must retain static speech/official
-// setup for search callers and direct deep links rather than strand step 1.
 it.each([
   { presetId: 'elevenlabs-api', name: 'ElevenLabs', search: true },
   { presetId: 'elevenlabs-api', name: 'ElevenLabs', search: false },
@@ -3025,9 +2931,6 @@ it.each([
   expect(unavailable).not.toHaveBeenCalled();
 });
 
-// #8065 r4431297879: name search retains bundled targets when IPC fails.
-// Cover both search and ordinary deep links, plus an explicit ready-empty result
-// so an actual target removal is not silently resurrected by the offline copy.
 it.each([true, false])('opens bundled DeepSeek when directory IPC fails (search=%s)', async search => {
   vi.mocked(window.electronAPI.maker.listProviderPresets).mockRejectedValueOnce(new Error('directory unavailable'));
   const unavailable = vi.fn();
@@ -3074,17 +2977,6 @@ it('offers one Google Gemini API setup and saves a shared key with all chat mode
   expect(keys).toEqual(Object.fromEntries(Object.keys(preset.runtimes).map(agent => [agent, 'fake-gemini-key'])));
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：AddProviderWizard（showOfficialModelPlugins）→ 订阅账号区「Google Gemini」→
- *   自动安装/启用官方 Antigravity 插件 → 自动检测引擎/引导 CLI → 原生 Google 登录并回传插件引擎 providerId。
- * - Bug／规则依据：产品需求（运营商添加直接支持 Google Gemini 订阅并自动安装 Antigravity 插件）与
- *   plugin-security-and-authoring.md（经由 pluginMarket.detail + installReviewedMarketRelease 走标准确认与身份核验）。
- * - 现有覆盖缺口：原有测试仅覆盖手动点选「官方模型插件」的二次确认页，未覆盖 Google Gemini 订阅入口、
- *   安装/启用、取消重试、CLI 就绪后的原生登录或旧版设置完成，以及区分已有归属和可用连接。
- * - 最小失败输入：未装插件、权限取消、没有原生登录方法的 CLI 从 unavailable 变为 available；已有退出登录的基础或独立账号。
- * - tier：unit（jsdom 组件行为，进程内 IPC fake）。
- */
 describe('AddProviderWizard — Google Gemini subscription', () => {
   const ANTIGRAVITY_ENGINE_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const makeInstalledAntigravity = (enabled = true) => ({
@@ -3208,36 +3100,31 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       />,
     );
 
-    // Google Gemini appears under subscriptions and Antigravity is not duplicated in official model plugins.
     const geminiRow = await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ });
     expect(screen.queryByText('settings.providers.wizard.officialModelPlugins')).toBeNull();
 
-    // Searching by "antigravity" still surfaces Google Gemini.
     const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
     fireEvent.change(search, { target: { value: 'antigravity' } });
     expect(screen.getByRole('button', { name: /Google Gemini/ })).toBeTruthy();
 
-    // Clicking Google Gemini immediately triggers automatic installation without an extra install button.
     fireEvent.click(geminiRow);
     await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
     expect(install).toHaveBeenCalledWith('market-agy-1', {
       expectedReleaseId: 'rel-0.7.2',
+      installSource: 'gemini_subscription_setup',
       expectedManifest: expect.objectContaining({ id: 'cindy-antigravity-acp' }),
       allowSourceReplacement: false,
     });
 
-    // Declining the permission dialog shows calm retry state, not an error alert.
     const installBtn = await screen.findByRole('button', {
       name: 'settings.providers.wizard.googleGeminiSubscription.installAction',
     });
     expect(screen.queryByRole('alert')).toBeNull();
 
-    // Retrying installs the plugin and starts waiting for the engine.
     fireEvent.click(installBtn);
     await waitFor(() => expect(install).toHaveBeenCalledTimes(2));
     await screen.findByText('settings.providers.wizard.googleGeminiSubscription.detecting');
 
-    // Engine reports CLI missing -> shows CLI guidance, then auto-transitions when CLI becomes available.
     act(() => {
       pushEngines?.([makeEngineView('unavailable')]);
     });
@@ -3395,7 +3282,6 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     fireEvent.click(signInBtn);
     await screen.findByText('settings.providers.wizard.googleGeminiSubscription.signingInHint');
 
-    // Going back cancels the in-flight Google sign-in.
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     await waitFor(() =>
       expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
@@ -3405,7 +3291,6 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     );
     resolveLogin({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
 
-    // Re-entering and clicking API key switches cleanly to the Google Gemini API preset.
     fireEvent.click(await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ }));
     const useApiKey = await screen.findByRole('button', { name: 'settings.providers.wizard.useApiKey' });
     fireEvent.click(useApiKey);
@@ -3474,7 +3359,6 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       }),
     );
 
-    // Placement choice appears with standalone selected by default and existing Google Gemini as merge target.
     const placement = await screen.findByTestId('subscription-sign-in-placement');
     expect(within(placement).getByText('subscriptionAccounts.placement.signInSeparate')).toBeTruthy();
     expect(within(placement).getByText('subscriptionAccounts.placement.signInInto')).toBeTruthy();

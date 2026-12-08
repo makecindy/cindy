@@ -1,11 +1,3 @@
-/**
- * 预创建 worktree 补偿回收 IPC。
- *
- * 手机/桌面控制端的远程新建流程会先用预生成 sessionId 创建 worktree，再调用
- * maker:create-session。只有第二步确定失败、用户明确放弃并返回编辑时才调用本口。
- * handler 只编排身份、参数、session ownership 与互斥；path / recoveryKey 的登记匹配、
- * dirty 与分支安全裁决仍由 WorktreeManager 负责。
- */
 import type { DiscardPrecreatedWorktreeResult } from '../worktree/WorktreeManager.js';
 import { formatPrecreatedWorktreePreservedMessage } from '../../shared/remotePrecreatedWorktreeLedger.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -21,7 +13,6 @@ const MAX_RECOVERY_KEY_LENGTH = 256;
 export interface PrecreatedWorktreeDiscardHandlerDeps {
   assertCaller(event: unknown): void;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
-  /** DB row 或 live Maker handle 任一存在即表示该 session 已认领 worktree。 */
   isSessionClaimed(sessionId: string): Promise<boolean>;
   discard(
     sessionId: string,
@@ -47,7 +38,6 @@ async function readSessionClaimed(
   try {
     return await deps.isSessionClaimed(sessionId);
   } catch {
-    // ownership 无法确认时 fail closed；不把 DB/路径细节带回不可信调用方。
     throwIpcError('INTERNAL', '无法确认预创建 worktree 的会话归属');
   }
 }
@@ -96,7 +86,6 @@ export function registerPrecreatedWorktreeDiscardHandler(
         let result: DiscardPrecreatedWorktreeResult;
         try {
           const options = {
-            // WorktreeManager 在真正删除前再次调用，封住 ownership 查询后的竞态窗口。
             canRemove: async () => !(await readSessionClaimed(deps, sessionId)),
             reclaimOrphanedRuntimeLeases: true,
           };

@@ -209,7 +209,6 @@ export interface VoiceSessionControllerDeps {
   ): (sessionId: string) => Promise<SessionActivitySnapshot>;
   getVisibleSessionTarget?(sessionId: string): Promise<{ id: string; title: string | null } | null>;
   openSessionWindow?(sessionId: string): void;
-  /** Optional redacted summary of the first blocking pending interaction in a session. */
   getPendingInteractionSummary?(sessionId: string): VoiceCallPendingInteractionSummary | null;
   subscribeActivity?: VoiceSessionController['subscribeActivity'];
   now?(): number;
@@ -219,8 +218,6 @@ const HOME_PATH_PREFIX_RE =
   /(?:\/(?:Users|home)\/[^/\s"'`<>|;]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|;]+)/g;
 
 function scrubVoiceSummaryText(raw: string): string {
-  // Scrub full un-truncated string FIRST (URL userinfo, CLI flags, vendor tokens,
-  // PEM blocks, headers, high-entropy fallback), then strip home path prefixes.
   return scrubToolLoopEvidence(raw).replace(HOME_PATH_PREFIX_RE, '~');
 }
 
@@ -266,20 +263,11 @@ function extractSafeBrowserSummary(input: Record<string, unknown>): string {
         return `browser ${action} (${parsed.hostname})`;
       }
     } catch {
-      /* Ignore malformed URLs; never expose raw string. */
     }
   }
-  // Never forward typed text, form values, cookies, or raw selectors to voice providers.
   return `browser ${action}`;
 }
 
-/**
- * Project a pending interaction into a least-privilege, scrubbed summary safe
- * to send to external realtime voice providers:
- * - Scrubs full strings BEFORE any truncation (`scrubToolLoopEvidence`)
- * - Never forwards shell commands, raw file diffs, browser typed text, raw MCP/plugin arg values,
- *   or full local home paths/cwd annotations.
- */
 export function summarizeInteractionRequestForVoice(
   request: InteractionRequestLike & {
     title?: unknown;
@@ -316,7 +304,6 @@ export function summarizeInteractionRequestForVoice(
       const subject = action.subject || readRawString(input.ghost_id) || 'plugin';
       rawSummary = scrubVoiceSummaryText(`${subject} · ${innerTool}`);
     } else if (action.kind === 'mcp') {
-      // Only the call_tool dispatcher names its inner tool in `input.name`; elsewhere it is an argument.
       const mcpTool = parseMcpToolName(toolName)?.tool ?? toolName;
       const innerTool = mcpTool === 'call_tool' ? readRawString(input.name) || mcpTool : mcpTool;
       rawSummary = scrubVoiceSummaryText(
@@ -406,11 +393,6 @@ export function authorizeVoiceQueueItem(
   return { ok: true };
 }
 
-/**
- * Host-side session controller for live voice calls. Reuses canonical
- * `maker-ipc` activity, steering, graceful-stop, and queue-control boundaries
- * under the call's owner/clear/binding authorization guard.
- */
 export function createVoiceSessionController(
   deps: VoiceSessionControllerDeps,
 ): VoiceSessionController {
@@ -438,7 +420,6 @@ export function createVoiceSessionController(
       deps.steerStoredControlMessage(sessionId, clientId),
     moveQueuedMessage: (sessionId, clientId, position) =>
       deps.moveStoredControlMessage(sessionId, clientId, position),
-    // 语音队列工具暂不暴露停点操作；hold 会因回读不到 held 而判失败，不会静默成功。
     holdQueuedMessage: () => undefined,
     releaseQueueHold: () => undefined,
   });
@@ -582,7 +563,6 @@ export function createVoiceSessionController(
               };
             }
             if (outcome === 'queued') {
-              // The coordinator already owns ACK-uncertain input in a paused queue; never enqueue a second copy.
               const inspection = deps.getQueueInspection(input.targetSessionId);
               const entry = inspection.find((q) => q.queuedMessageId === input.clientId);
               return {
@@ -763,7 +743,6 @@ export function createVoiceSessionController(
           message: nextText,
           updateText: (expected) =>
             deps.updateQueuedMessageText(input.targetSessionId, expected, nextText, (updated) => {
-              // Revoke desktop composer privilege when text is edited via the voice model.
               revokeTrustedDesktopQueuedOrigin(updated);
               updated.autoReviewUserText = { kind: 'agent-request' };
               return updated;

@@ -1,4 +1,3 @@
-/** 同账号地址管理的安全投影，不含签名密钥、请求正文或任务提示词。 */
 export interface WebhookAccountEndpoint {
   id: string;
   url: string;

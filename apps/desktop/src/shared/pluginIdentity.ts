@@ -1,7 +1,6 @@
 import { isValidPluginNamespace } from '@cindy/plugin-protocol';
 import { GHOST_SCHEME, ghostInstallApprovalToken, ghostPartition, isValidGhostId, type GhostInstallApproval } from './ghost.js';
 
-/** Host-owned authoring domain; never an organization identity. */
 export const LOCAL_PLUGIN_NAMESPACE = 'local';
 
 export function isOrganizationPluginNamespace(namespace: string | null | undefined): namespace is string {
@@ -12,7 +11,6 @@ interface InstalledGhostIdentitySource {
   manifest: { id: string };
   dir?: string;
   namespace?: string | null;
-  /** Registry instance key. Storage uses this and never a path-derived alias. */
   instanceKey?: string;
   namespaceState?: 'confirmed' | 'unconfirmed' | 'pending';
 }
@@ -21,11 +19,6 @@ function isGhostIdValue(value: string): boolean {
   return isValidGhostId(value);
 }
 
-/**
- * A missing namespace is an old wire protocol state, not the root namespace.
- * Once an installation is committed, callers must use a known identity with
- * namespace === null for root or a non-empty namespace for an organization.
- */
 type PluginNamespaceState =
   | { kind: 'legacy' }
   | { kind: 'known'; namespace: string | null };
@@ -35,7 +28,6 @@ export interface PluginLogicalIdentity {
   ghostId: string;
 }
 
-/** Stable account resource, shared by schedule drafts and the resident plugin slot. */
 export function pluginAutomationHostKey(namespace: string | null, ghostId: string): string {
   const channel = namespace === null ? 'public' : namespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'org.' + namespace;
   return channel + '/' + ghostId;
@@ -70,7 +62,6 @@ export function hasDeliveryNamespace<T extends object>(
   return Object.prototype.hasOwnProperty.call(value, 'namespace');
 }
 
-/** Persist only a known identity. Missing stays legacy and is not written as root. */
 export function deliveryNamespaceFields(
   value: object,
 ): { namespace: string | null } | Record<string, never> {
@@ -114,8 +105,6 @@ export function downloadIdentityMatchesPlugin(
     download.releaseId !== undefined &&
     download.ghostId !== undefined &&
     hasDeliveryNamespace(download);
-  // A detail that already carries namespace must not accept a download that
-  // omits identity. Missing detail namespace stays compatible with old downloads.
   if (pluginHasNamespace && !downloadComplete) return false;
   const hasDownloadIdentity =
     download.pluginId !== undefined ||
@@ -131,12 +120,10 @@ export function downloadIdentityMatchesPlugin(
   );
 }
 
-/** Organization-scoped installs live under this reserved content/state root. */
 export const PLUGIN_NS_INSTALL_ROOT = '_ns';
 export const PLUGIN_ROOT_INSTALL_DIR = '_root';
 export const PLUGIN_ROOT_INSTALL_ROOT = `${PLUGIN_NS_INSTALL_ROOT}/${PLUGIN_ROOT_INSTALL_DIR}`;
 
-/** Archive ids are not namespaces and are not directory keys. */
 const ARCHIVE_INSTANCE_KEY_RE = /^arch_[a-f0-9]{32}$/;
 
 export function isArchiveInstanceKey(value: unknown): value is string {
@@ -150,7 +137,6 @@ export function isPluginInstanceKey(value: unknown): value is string {
   );
 }
 
-/** Posix-style relative id: `helper` or `_ns/acme/helper`. Safe for directories. */
 export function pluginInstallRelId(identity: PluginLogicalIdentity): string {
   if (identity.namespace === null) return identity.ghostId;
   return `${PLUGIN_NS_INSTALL_ROOT}/${identity.namespace}/${identity.ghostId}`;
@@ -186,12 +172,6 @@ export function isValidPluginInstallRelId(value: unknown): value is string {
   return typeof value === 'string' && parsePluginInstallRelId(value) !== null;
 }
 
-/**
- * Flat filesystem/vault/session id.
- * Root stays `helper`; organization instances use `_ns__<namespace>__<ghostId>`.
- * Double underscore is unambiguous because neither namespace nor ghostId contains `_`.
- * Do not persist pluginInstallRelId (`/`) as a vault or file name.
- */
 export function pluginStoragePart(identity: PluginLogicalIdentity): string {
   if (identity.namespace === null) return identity.ghostId;
   return `${PLUGIN_NS_INSTALL_ROOT}__${identity.namespace}__${identity.ghostId}`;
@@ -222,7 +202,6 @@ export function isValidPluginStoragePart(value: unknown): value is string {
   return typeof value === 'string' && parsePluginStoragePart(value) !== null;
 }
 
-/** Runtime / UI instance id: helper, _ns/acme/helper, or _ns__acme__helper. */
 export function parsePluginInstanceId(value: string): PluginLogicalIdentity | null {
   return parsePluginInstallRelId(value) ?? parsePluginStoragePart(value);
 }
@@ -235,7 +214,6 @@ export function pluginInstanceInstallRelId(value: string): string | null {
     ? pluginNewInstallRelId(identity) : pluginInstallRelId(identity);
 }
 
-/** Runtime / UI instance id: storage part or install rel id. */
 export function isGhostInstanceId(value: unknown): value is string {
   return typeof value === 'string' && parsePluginInstanceId(value) !== null;
 }
@@ -273,18 +251,10 @@ export function installedGhostStoragePart(ghost: InstalledGhostIdentitySource): 
   return installedGhostPhysicalKeys(ghost).storagePart;
 }
 
-/** Renderer WebView attach claim. Main matches the physical instance key, not the logical one. */
 export function installedGhostWebviewPartitionClaim(ghost: InstalledGhostIdentitySource): string {
   return ghostPartition(installedGhostStoragePart(ghost));
 }
 
-/**
- * 从插件面板 URL 推导单活许可作用域(renderer 申请与 main did-attach-webview 共用同一口径):
- *   - 任务页(`?session=<id>`)按任务隔离,不同任务的任务页可并存,同一任务的拆/合窗严格单活;
- *   - 面板/主视图按入口 HTML 隔离:panel.html 与 mainView.html 不同时可并存(对齐 pluginPlacement),
- *     指向同一 HTML 时共享同一单活槽位。
- * 返回值不得写入日志(可能包含 session id 或页面路径)。
- */
 export function ghostPanelSlotScopeFromUrl(rawUrl: string): string | undefined {
   try {
     const parsed = new URL(rawUrl);
@@ -297,11 +267,6 @@ export function ghostPanelSlotScopeFromUrl(rawUrl: string): string | undefined {
   }
 }
 
-/**
- * 内部单活许可关联查询参数:renderer 拿到 acquirePanelSlot 签发的 token 后附在 `<webview src>`
- * 上,main 侧 `will-attach-webview` 立即提取并剥离,guest 页面不可见;未申请许可的豁免视图
- * (`mainView.multiple: true` / 设置页)不带此参数,避免误绑到同文件面板的单活槽位。
- */
 export const GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM = '__cindy_panel_slot_token';
 
 const MAX_GHOST_PANEL_SLOT_TOKEN_LENGTH = 128;
@@ -342,11 +307,6 @@ export function stripGhostPanelSlotTokenFromUrl(rawUrl: string): {
   }
 }
 
-/**
- * Library / vault keys are storage parts. Prefer the installed ghost so an
- * in-place stamp keeps the original directory; otherwise canonicalize an IPC
- * instance id (`helper`, `_ns/acme/helper`, `_ns__acme__helper`).
- */
 export function resolvePluginLibraryStorageKey(
   instanceId: string,
   ghost?: InstalledGhostIdentitySource | null,
@@ -356,14 +316,6 @@ export function resolvePluginLibraryStorageKey(
   return relId ? pluginInstallStoragePart(relId) : null;
 }
 
-/**
- * Directory and vault/runtime keys for an already-installed ghost.
- *
- * After an in-place namespace stamp the logical identity is namespaced, but the
- * plugin still lives at the original root directory. Deriving keys from
- * `installedGhostLogicalIdentity` stops/uninstalls `_ns/<ns>/<id>` while OAuth,
- * KV and the runtime stay on `<id>`.
- */
 export function installedGhostPhysicalKeys(
   ghost: InstalledGhostIdentitySource,
 ): { relId: string; storagePart: string } {
@@ -406,23 +358,6 @@ export function findInstalledGhostByIdentity<T extends {
   );
 }
 
-/**
- * Resolve a UI/IPC instance id to the installed ghost that owns that physical
- * directory. Prefer storage-part equality so in-place migrated plugins keep
- * their original directory key instead of a logical namespaced identity.
- */
-/**
- * Exact instance key or the content path of that same install.
- * Does not fall through to a logical namespace alias.
- */
-
-/**
- * Local file import updates a root install of this ghost id, never an
- * organization instance. Pending legacy directories have no namespace field
- * and stay on the update path; Main still rejects an organization package.
- * Confirmed or unconfirmed root uses namespace null. More than one match
- * is not a root update.
- */
 export function findInstalledRootGhostForFileImport<
   T extends {
     manifest: { id: string };
@@ -439,7 +374,6 @@ export function findInstalledRootGhostForFileImport<
   return matches.length === 1 ? matches[0]! : null;
 }
 
-/** File import updates only the authoring copy; old and market installations stay in place. */
 export function findInstalledLocalGhostForFileImport<T extends {
   manifest: { id: string }; namespace?: string | null; namespaceState?: 'confirmed' | 'unconfirmed' | 'pending';
 }>(ghosts: readonly T[], ghostId: string): T | null {
@@ -458,11 +392,6 @@ export function findInstalledGhostByInstanceId<T extends InstalledGhostIdentityS
     installedGhostPhysicalRelId(ghost) === instanceId);
 }
 
-/**
- * The only logical/instance resolver.
- * An omitted namespace matches only when ghostId is unique.
- * Anything that is not a bare ghost id is an instance key.
- */
 export function resolvePluginInstanceQuery<T extends {
   manifest: { id: string };
   dir?: string;
@@ -505,11 +434,6 @@ function listInstalledGhostsByGhostId<T extends { manifest: { id: string } }>(
   return ghosts.filter((ghost) => ghost.manifest.id === ghostId);
 }
 
-/**
- * `namespace === undefined` means the caller omitted it: unique ghostId is
- * allowed, two or more same-name instances are ambiguous.
- * `null` means root; a string means that organization.
- */
 function isPendingLegacyGhost(ghost: {
   namespaceState?: 'confirmed' | 'unconfirmed' | 'pending';
 }): boolean {
@@ -536,15 +460,10 @@ export function resolveInstalledGhost<
     }
     const ghost = findInstalledGhostByIdentity(ghosts, identity);
     if (ghost) return { status: 'unique', ghost };
-    // A pending upgrade install has no confirmed namespace. namespace null is
-    // the only address in the ambiguity candidate list, and it must not be
-    // stolen from a real root install.
     if (namespace === null) {
       const sameName = ghosts.filter((candidate) => candidate.manifest.id === ghostId);
       const pending = sameName.filter((candidate) =>
         isPendingLegacyGhost(candidate) && !hasDeliveryNamespace(candidate));
-      // A lone pending install is not root. null selects it only when an
-      // ambiguity candidate labeled it that way beside another instance.
       if (sameName.length > 1 && pending.length === 1) return { status: 'unique', ghost: pending[0]! };
       if (sameName.length > 1 && pending.length > 1) return { status: 'ambiguous', candidates: pending };
     }
@@ -556,12 +475,6 @@ export function resolveInstalledGhost<
   return { status: 'ambiguous', candidates };
 }
 
-/**
- * Pick the installed instance a delivery/install target should update.
- * Known namespace (including root null) matches that identity only.
- * Omitted namespace is allowed only when ghostId is unique; two same-name
- * instances must not silently share consent or an update.
- */
 export function findInstalledGhostForDeliveryTarget<
   T extends { manifest: { id: string }; namespace?: string | null },
 >(ghosts: readonly T[], target: { ghostId: string; namespace?: string | null }): T | undefined {
@@ -590,7 +503,6 @@ export function formatInstalledGhostAmbiguity(
   return `插件 ${ghostId} 存在多个实例（${labels.join('、')}）。请指定 namespace：null 表示 root，字符串 local 表示本地开发副本，其它字符串表示企业 orgSlug。`;
 }
 
-/** JSON-safe ledger / map key. Root and legacy stay `ghostId`; org uses storage part. */
 export function pluginLedgerRecordKey(plugin: {
   ghostId: string;
   namespace?: string | null;
@@ -601,10 +513,6 @@ export function pluginLedgerRecordKey(plugin: {
   return plugin.ghostId;
 }
 
-/**
- * Same slash-command in a different known namespace may coexist.
- * A legacy (unstamped) holder still conflicts with everyone.
- */
 export function findConflictingGhostCommand<
   T extends {
     manifest: { id: string; command?: string };
@@ -643,11 +551,6 @@ export function listGhostsByCommand<
 }
 
 
-/**
- * A blocked instance registry must not invent a root install for an
- * organization plugin, or rewrite an organization directory as root.
- * Returns a user-facing reason, or null when the placement may proceed.
- */
 export function organizationMarketPlacementError(input: {
   scope?: string | null;
   requestedNamespace: string | null;
@@ -664,7 +567,6 @@ export function organizationMarketPlacementError(input: {
   return null;
 }
 
-/** Market install and update both wait until the instance registry can be read. */
 export function blockedInstanceRegistryMarketError(blocked: boolean): string | null {
   return blocked ? '插件注册表暂不可用，市场安装和更新已暂停，请稍后重试' : null;
 }

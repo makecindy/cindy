@@ -5,7 +5,6 @@ export const GROUP_READING_PAGE_SIZE = 50;
 export interface GroupReadingPage {
   messages: BotGroupMessageView[];
   plans: BotGroupPlanView[];
-  /** Exclusive raw server cursor, including rows hidden by the presentation layer. */
   next: string | null;
 }
 type WindowState = GroupReadingPage & { failed: boolean; loaded: boolean; before?: string | null; loadingBefore?: boolean };
@@ -47,7 +46,6 @@ export function mergeReadingMessages(older: BotGroupMessageView[], newer: BotGro
   });
 }
 
-/** A visit owns its forward pages. The normal room subscription continues to own the latest page. */
 export class BotGroupUnreadWindow {
   private entry: string | null | undefined;
   private tailFloor: bigint | null = null;
@@ -68,13 +66,11 @@ export class BotGroupUnreadWindow {
   private listeners = new Set<() => void>();
   private pending = false;
   private firstRequest?: { after: string; page: Promise<GroupReadingPage> };
-  /** Warm the entry page alongside the latest-page verification. The verified cursor decides whether to use it. */
   prefetch(after: string, fetch: (cursor: string) => Promise<GroupReadingPage>) {
     if (this.closed || this.firstRequest?.after === after) return;
     const page = fetch(after);
     const request = { after, page };
     this.firstRequest = request;
-    // Discard a failed speculative prefetch (e.g. while offline) so later online load() fetches fresh.
     void page.catch(() => {
       if (this.firstRequest === request) this.firstRequest = undefined;
     });
@@ -107,8 +103,6 @@ export class BotGroupUnreadWindow {
           page = await request.page;
         } catch {
           if (this.closed) return;
-          // If an in-flight speculative prefetch rejected just as the room recovered online,
-          // retry once with a fresh verified fetch instead of landing on a retry-only error state.
           page = await fetch(after);
         }
       } else {

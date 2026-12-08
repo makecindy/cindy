@@ -140,8 +140,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
     setApplying(false);
   }, [changeSet.id]);
 
-  // 内嵌在 RSB(协同 worker 面板)里时把 review tab 开到宿主(lead)的可见桶;
-  // 主实例 hostSessionId 为 null,openTurnReview 落到本会话桶,行为不变。
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
     void openTurnReview(sessionId, [changeSet.id], {
@@ -182,8 +180,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
       notifyApplied();
     } catch (error) {
       if (!current()) return;
-      // A lost response does not prove the host failed to write. Reconcile once;
-      // never replay the mutation. Reconnect also refreshes the cards.
       if (deviceId) {
         try {
           const summaries = await turnChangeReadApiFor(deviceId).listTurnChangeSets(sessionId);
@@ -197,7 +193,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               return;
             }
           }
-        } catch { /* Reconnect refresh in useTurnChangeSets remains authoritative. */ }
+        } catch { }
       }
       if (!current()) return;
       const code = extractIpcError(error)?.code;
@@ -229,8 +225,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               : t('chat.turnChanges.partialTitle')}
           </div>
           {files.length > 0 && (
-            // 零文件卡的语义是「发生了变更但没录下内容」,+0 −0 会被误读成
-            // 「没有变化」,所以增删统计只在录到文件时显示。
             <div className="mt-0.5 text-12 tabular-nums">
               <span className="text-[var(--diff-add-fg)]">+{changeSet.additions}</span>{' '}
               <span className="text-[var(--diff-del-fg)]">-{changeSet.deletions}</span>
@@ -284,8 +278,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
             </Button>
           )}
           {files.length > 0 && (
-            // 零文件卡没有可展示的 diff,审查面板必然为空;这类卡只承担
-            // 「有变更但未记录」的警示职责,不提供死路入口。
             <Button variant="secondary" size="md" compact type="button" onClick={() => openReview()}>
               {t('chat.turnChanges.review')}
             </Button>

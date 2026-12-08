@@ -1,7 +1,3 @@
-/**
- * 分享的人这边的「需要换一台」凭证(provider-groups.md §6.1)：凭证紧挨在错误前面到达，只给那次错误用；
- * 交接后登记给下一次打开，带走即用掉；用户亲自接手时作废。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

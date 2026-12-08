@@ -20,24 +20,16 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   bindAddress?: string;
   bindPort?: number;
   stunServers?: string[];
-  /** The relay's UDP address for relayed datagrams; see TransportOptions.relayUdpServer. */
   relayUdpServer?: string;
-  /** Offer and accept only public direct-path candidates (tests and benchmarks force the relay path with it). */
   publicCandidatesOnly?: boolean;
   tap?: TransportOptions['tap'];
   udpTraffic?: TransportOptions['udpTraffic'];
-  /**
-   * The native engine (packages/agent-net-native/node): its module, given as the path to load it from. The engine gets the
-   * client identity's own keys. Without it, or when it fails, the transport is the WASM core as before; `onFallback` says why.
-   * Tests and benchmarks that tap datagrams or bind an address/port keep the WASM core, which has those.
-   */
   native?: { binding: NodeNativeBinding | string; onFallback?(code: string): void };
   portMapping?: boolean;
   onLog?: TransportOptions['onLog'];
   webrtcRuntime?: TransportOptions['webrtcRuntime'];
   webrtcRole?: TransportOptions['webrtcRole'];
 }
-/** Node bindings; device-link routing and framing are shared with mobile. */
 export class AgentNetSocket extends PortableSocket {
   static async open(options: AgentNetSocketOptions): Promise<AgentNetSocket> {
     return this.openWithBindings({ ...options, bindings: {
@@ -88,7 +80,6 @@ export class AgentNetSocket extends PortableSocket {
   }
 }
 
-/** This computer's IPv4 and usable IPv6 addresses; read again on network changes. */
 async function interfaceAddresses(): Promise<string[]> {
   const found: string[] = [];
   for (const entries of Object.values(os.networkInterfaces())) {
@@ -100,16 +91,10 @@ async function interfaceAddresses(): Promise<string[]> {
   }
   return [...new Set(found)];
 }
-/**
- * STUN and relay UDP servers for the native engine, resolved as the WASM transport resolves them (stun.ts `resolveUdpHost`):
- * behind a transparent proxy whose DNS answers with Fake-IPs (198.18.0.0/15), the real address from DoH. A name that does not
- * resolve now goes to the engine as it is, and the engine looks it up again itself.
- */
 async function resolveUdpServer(server: string): Promise<string> {
   const [host, port] = splitHostPort(server);
   if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return server;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // The system lookup has no timeout of its own; past this the engine gets the name and looks it up itself.
   const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), UDP_SERVER_RESOLVE_TIMEOUT_MS); });
   try {
     const address = await Promise.race([resolveUdpHost(host), late]);
@@ -118,17 +103,11 @@ async function resolveUdpServer(server: string): Promise<string> {
   } finally { clearTimeout(timer); }
 }
 const UDP_SERVER_RESOLVE_TIMEOUT_MS = 3_000;
-/** A private key's raw bytes as base64url: the JWK `d` of an X25519 key is its secret, of an Ed25519 key its seed. */
 const rawPrivateKey = (key: KeyObject): string => {
   const raw = key.export({ format: 'jwk' }).d;
   if (!raw) throw new Error('AGENT_NET_NATIVE_KEY_UNAVAILABLE');
   return raw;
 };
-/**
- * The transport on the native engine, with the client identity's own keys. Peers know this device by its transport key; one
- * that came out different would make every peer refuse the handshake, so the engine's is checked here and the WASM core is
- * used instead.
- */
 async function createNativeTransport(options: AgentNetSocketOptions, native: NonNullable<AgentNetSocketOptions['native']>,
   request: TransportOptions): Promise<NativeTransport> {
   const binding = typeof native.binding === 'string' ? loadNodeNativeBinding(native.binding) : native.binding;

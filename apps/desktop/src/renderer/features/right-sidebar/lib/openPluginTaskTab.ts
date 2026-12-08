@@ -18,11 +18,6 @@ import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { isTabHostedHere } from './tabHosting';
 
-/**
- * 在指定任务的右侧栏打开插件任务页(taskView):同一任务里每个插件实例至多一个
- * 任务页页签,已有则聚焦。后台插件请求传 userInitiated:false，不抢分离侧栏的前台；
- * 显式跳转只接受 Main 已验证真实手势的来源，并在目标 Shell 挂载前保留选中。
- */
 export async function openPluginTaskTab(
   sessionId: string,
   instanceId: string,
@@ -33,9 +28,7 @@ export async function openPluginTaskTab(
     resourceWorkingDir?: string;
     fileOpenerAuth?: RsbPluginFileOpenerAuth;
     usageActivation?: PluginViewUsageActivation;
-    /** Optional cancellation predicate checked before each async sidebar mutation/delivery. */
     isCancelled?: () => boolean;
-    /** Optional Main/Host revalidation hook invoked after async hydration before writing ephemeral file-opener input. */
     revalidateFileOpener?: () => Promise<boolean>;
   } = {},
 ): Promise<boolean> {
@@ -69,7 +62,6 @@ export async function openPluginTaskTab(
     ...(effectiveResourceInput ? { resourceInput: effectiveResourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
   };
-  // File-opener preview inputs stay ephemeral in memory and are never persisted to SQLite.
   const persistedResource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
     ...(!ephemeralFilePreview && effectiveResourceInput ? { resourceInput: effectiveResourceInput } : {}),
@@ -174,8 +166,6 @@ export async function openPluginTaskTab(
       if (isCancelled?.()) return false;
     }
     if (tabId) {
-      // 跨任务导航可能尚未挂载目标 Shell，不能只发送会丢失的一次性 reveal。
-      // 直接写既有激活位；组归属和弹出位置仍以用户的放置记忆为准。
       if (userInitiated && !isTabPoppedOut(tabId)) {
         const groupId = getTabGroup(tabId);
         setGroupActiveTabId(groupId, sessionId, tabId);
@@ -200,7 +190,5 @@ export async function openPluginTaskTab(
     }
     return true;
   }
-  // Detached sidebar queued the command for replay once ready; do not treat it as
-  // declined or callers would fall back to native preview and later duplicate-open.
   return route === 'queued';
 }

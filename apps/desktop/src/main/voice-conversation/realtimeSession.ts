@@ -90,22 +90,15 @@ type Tool = {
   handled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
-// Up to 2 tool-enabled continuations = 3 chained tool steps per user turn
-// (e.g. list_tasks -> open_task -> get_chat_state), then tool_choice="none".
 const MAX_TOOL_CHAIN_DEPTH = 2;
-// Retain a single authoritative passive liveChatUpdate item carrying a rolling
-// message window + latest state so smaller models never read a stale sibling item.
 const MAX_RETAINED_SYNC_ITEMS = 1;
 const MAX_SYNC_ROLLING_MESSAGES = 4;
 const MAX_BUFFER = 8 * 1024 * 1024;
-/** Threshold above which a completed taskResult uses two-stage headline narration. */
 const LONG_TASK_RESULT_CHARS = 600;
-/** Trailing 16 kHz mono PCM16 silence appended on mute (1400ms > 1200ms server VAD). */
 const MUTE_CLOSE_SILENCE_BYTES = 44_800;
 const OPENING_GREETING_CACHE_MAX_ENTRIES = 8;
-const OPENING_GREETING_CACHE_MIN_BYTES = 4_800; // 100ms at 24 kHz mono PCM16
-const OPENING_GREETING_CACHE_MAX_BYTES = 512 * 1024; // ~10.9s max
-/** Slice cached greeting PCM into 100ms frames (4,800 B @ 24 kHz PCM16) for Watch/Mobile streaming & mid-greeting barge-in. */
+const OPENING_GREETING_CACHE_MIN_BYTES = 4_800;
+const OPENING_GREETING_CACHE_MAX_BYTES = 512 * 1024;
 const OPENING_GREETING_CHUNK_BYTES = 4_800;
 
 const openingGreetingAudioCache = new Map<string, Buffer>();
@@ -117,7 +110,6 @@ export function clearOpeningGreetingAudioCache(): void {
 function getCachedOpeningGreetingAudio(key: string): Buffer | undefined {
   const hit = openingGreetingAudioCache.get(key);
   if (!hit) return undefined;
-  // Refresh LRU recency.
   openingGreetingAudioCache.delete(key);
   openingGreetingAudioCache.set(key, hit);
   return hit;
@@ -239,21 +231,13 @@ function buildCoalescedTaskResultPayload(
     }),
   };
 }
-/**
- * When server-side VAD (`create_response: true`) finishes a user turn, wait briefly
- * for the server's automatic `response.created` before flushing queued background
- * `taskResult` items. Prevents racing `response.create` or burying `taskResult`
- * ahead of the user's utterance, while never stranding a result if VAD cancels.
- */
 const SERVER_USER_RESPONSE_GRACE_MS = 1_500;
 const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.:/-]{1,64}$/;
-// Desktop uses UUIDs, while the mobile controller generates mcall IDs.
 const DIAGNOSTIC_CALL_ID =
   /^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|mcall-[a-z0-9]{1,12}-[a-z0-9]{1,8})$/;
 const HANDSHAKE_BODY_MAX_BYTES = 4_096;
 const HANDSHAKE_BODY_TIMEOUT_MS = 500;
 const NORMAL_CLOSE_TIMEOUT_MS = 1_000;
-/** Interactive voice calls abort instead of hammering early or hanging past this Retry-After window. */
 export const MAX_REALTIME_RETRY_AFTER_MS = 10_000;
 const QUOTA_ERROR_CODES = new Set([
   'quota_exceeded',
@@ -321,7 +305,6 @@ export type RealtimeDisconnectInfo = {
   stage?: 'websocket_handshake' | 'session_setup' | 'active';
   httpStatus?: number;
   closeCode?: number;
-  /** Controlled allowlisted close-reason token; never arbitrary peer text. */
   closeReasonToken?: string;
   errorCode?: string;
   errorType?: string;
@@ -386,10 +369,6 @@ export function isRealtimeQuotaErrorPayload(
   return typeof message === 'string' && message.trim().length > 0 && isQuotaExhaustedErrorMessage(message);
 }
 
-/**
- * Classify a WebSocket close reason against a strict allowlist plus the shared
- * quota-exhaustion matcher so arbitrary upstream/private peer text never enters logs.
- */
 function classifyCloseReason(rawReason: string): {
   closeReasonToken?: string;
   quotaExceeded: boolean;
@@ -411,11 +390,6 @@ function classifyCloseReason(rawReason: string): {
   return { quotaExceeded: false };
 }
 
-/**
- * Read a bounded prefix of a rejected WebSocket HTTP handshake response to
- * extract safe diagnostic tokens, `x-should-retry`, `Retry-After`, and
- * chat-aligned quota exhaustion classification without ever logging raw body text.
- */
 export function readRealtimeHandshakeRefusal(
   response: IncomingMessage,
   onDone: (refusal: RealtimeHandshakeRefusal) => void,
@@ -459,7 +433,6 @@ export function readRealtimeHandshakeRefusal(
           parsedMessage = parsed.error.message;
         }
       } catch {
-        // Non-JSON bodies still go through deterministic quota text matching below.
       }
     }
     const quotaExceeded =
@@ -512,8 +485,6 @@ function isNonRecoverableCloseCode(code: number | undefined): boolean {
 
 function isNonRecoverableHttpStatus(status: number | undefined): boolean {
   if (status === undefined) return false;
-  // followRedirects is disabled and valid WebSocket upgrades return 101, so any
-  // non-5xx unexpected-response status other than 408 / 429 never recovers on retry.
   return status < 500 && status !== 408 && status !== 429;
 }
 
@@ -550,8 +521,6 @@ export class RealtimeVoiceSession {
   private acceptAudioAfterMs = 0;
   private question = false;
   private speakingInput: string | null = null;
-  // More than one unserved commit can share the next model response. The audio
-  // can still play, but a task cannot be attributed to either user's utterance.
   private queuedReply?: { inputId: string | null };
   private requestedInput: string | null = null;
   private latestInput: string | null = null;
@@ -636,7 +605,6 @@ export class RealtimeVoiceSession {
       loadGuide?(force: boolean): Promise<RealtimeVoiceGuide | undefined>;
       assertCurrent(): void;
       reference: string | NativeVoiceCallReference;
-      /** Optional Gemini Live thinking-level override (defaults to protocol default). */
       thinkingLevel?: GeminiLiveThinkingLevel;
       transcriptionPrompt?: string;
       transcriptionLanguage?: string;
@@ -667,7 +635,6 @@ export class RealtimeVoiceSession {
       createAudioGate?(): AudioGate | undefined;
       connect?(connection: RealtimeConnection): Promise<WebSocket>;
       onDisconnect?(info: RealtimeDisconnectInfo): boolean | void;
-      /** Optional diagnostic hook for protocol-level benchmarks and tests. */
       onWireEvent?(dir: 'send' | 'receive', event: Record<string, unknown>): void;
       now?(): number;
       log?: {
@@ -727,7 +694,6 @@ export class RealtimeVoiceSession {
     this.deps.assertCurrent();
     if (this.stopped) throw new Error('call_ended');
     const { reference } = this.deps;
-    // Use the call prompt's locale, including a remote controller's override.
     const dialBinding = withRealtimeGatewayLocale(
       binding,
       typeof reference === 'string' ? undefined : reference.locale,
@@ -738,7 +704,6 @@ export class RealtimeVoiceSession {
           dialBinding,
           this.deps.assertCurrent,
         );
-    // An owner change or End while resolving the proxy must dispose the late socket.
     this.socket = socket;
     if (this.stopped) {
       socket.on('error', () => undefined);
@@ -825,9 +790,6 @@ export class RealtimeVoiceSession {
         this.fail(isTimeout ? 'dial_timeout' : 'socket_error');
       });
       socket.once('unexpected-response', (_request, response) => {
-        // Handling this event suppresses ws's default abort. Read a bounded
-        // body prefix so gateway 429 quota denials & x-should-retry are
-        // classified before fail() terminates the pending socket.
         handshakeRefused = true;
         clearTimeout(timer);
         if (this.dialTimer === timer) this.dialTimer = undefined;
@@ -1027,16 +989,12 @@ export class RealtimeVoiceSession {
         const input = this.inputs.get(this.speakingInput);
         if (input) input.suppressed = true;
       }
-      // Separate capture generations on the provider's audio clock. Even if no
-      // speech_started has arrived yet, VAD can backdate the next onset into
-      // its pre-roll. Trailing silence (>1200ms) also closes an unfinished turn.
       if (this.inputAudioMs > 0) {
         this.sendAudio(new ArrayBuffer(MUTE_CLOSE_SILENCE_BYTES));
         if (this.adapter.isGeminiLive && this.ready && this.socket?.readyState === WebSocket.OPEN) {
           try {
             this.send({ type: 'input_audio_buffer.commit' });
           } catch {
-            // Socket already closing
           }
         }
       }
@@ -1119,7 +1077,6 @@ export class RealtimeVoiceSession {
         if (!this.adapter.requestsUserResponses && !suppressed) {
           this.armServerUserResponseWait();
         } else {
-          // A suppressed input will never generate its own reply; resume queued work now.
           const hasPending = this.pendingContinuation || this.pendingResults.length > 0;
           const resumeResult = hasPending && suppressed;
           if ((this.queuedReply && this.inputs.get(id)?.committed) || resumeResult) {
@@ -1187,9 +1144,6 @@ export class RealtimeVoiceSession {
     } else if (type === 'conversation.item.input_audio_transcription.failed' && id) {
       const input = this.inputs.get(id);
       if (!input || input.text !== undefined) return;
-      // Auxiliary input transcription failure degrades to a missing user bubble
-      // rather than dropping the audio-to-audio call; exact-original handoff
-      // still refuses to dispatch because input.text is empty.
       input.text = '';
       if (input.suppressed) this.send({ type: 'conversation.item.delete', item_id: id });
       if (!this.muted && (!input.suppressed || input.question))
@@ -1269,8 +1223,6 @@ export class RealtimeVoiceSession {
       if (typeof e.response_id === 'string' && e.response_id) {
         this.spokenResponses.add(e.response_id);
       }
-      // Track estimated real-time speaker playback horizon (24 kHz mono PCM16 = 48 bytes/ms)
-      // so optional taskProgress updates never stack onto audio still playing on Desktop/Mobile.
       const now = this.now();
       const wasBusy = now < this.playbackBusyUntilMs;
       const deltaDurationMs = pcm.length / 48;
@@ -1610,9 +1562,6 @@ export class RealtimeVoiceSession {
     }
     if (this.adapter.untaggedToolResults) this.pendingUntaggedTool = tool;
     const input = tool.inputId ? this.inputs.get(tool.inputId) : undefined;
-    // When the realtime model supplies an explicit `request`, dispatch immediately
-    // without waiting for auxiliary input transcription. Legacy supplement-only
-    // callers (e.g. Qwen/GLM) still wait for native input transcription.
     if (tool.name === 'handoff_task' && !tool.request && input && input.text === undefined) {
       tool.timer ??= setTimeout(() => {
         tool.inputId = null;
@@ -1760,7 +1709,6 @@ export class RealtimeVoiceSession {
             },
             {
               toolName: tool.name,
-              // Opening a task is non-terminal: the model may still need to inspect it.
               triggerResponse: true,
               allowToolsOnContinue: Boolean(
                 res.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
@@ -1939,7 +1887,6 @@ export class RealtimeVoiceSession {
           this.pendingToolChainInputId = null;
         }
       }
-      // Gemini Live always generates a follow-up reply upon receiving toolResponse.
       this.pendingContinuation = true;
       if (options.allowToolsOnContinue && !this.pendingLockTools) {
         this.pendingExplicitKind = 'tool-read';
@@ -1958,8 +1905,6 @@ export class RealtimeVoiceSession {
         this.pendingToolChainInputId = null;
       }
     }
-    // If the model already spoke a confirmation/filler in the same response
-    // that called a mutating tool, do not trigger a second reply on success.
     if (options.triggerResponse) {
       this.pendingContinuation = true;
       if (options.allowToolsOnContinue && !this.pendingLockTools) {
@@ -2018,11 +1963,6 @@ export class RealtimeVoiceSession {
     }
   }
 
-  /**
-   * Inject a user text turn directly over the realtime socket (`input_text` +
-   * `response.create`). Drives the exact same tool-chaining, sync, and safety
-   * state machine as spoken audio turns (used by repeatable voice benchmarks).
-   */
   sendTextTurn(text: string): string | null {
     const trimmed = text.trim();
     if (!trimmed || this.stopped || !this.ready || this.socket?.readyState !== WebSocket.OPEN) {
@@ -2060,11 +2000,6 @@ export class RealtimeVoiceSession {
     return id;
   }
 
-  /**
-   * Passively sync live chat updates (new non-voice messages or state changes)
-   * into the realtime conversation context via `conversation.item.create`
-   * WITHOUT triggering `response.create` (zero unsolicited speech).
-   */
   syncChatContext(update: VoiceChatSyncUpdate): boolean {
     if (this.stopped || !this.ready || this.socket?.readyState !== WebSocket.OPEN) return false;
     if (!update.messages.length && !update.state && !update.activeTasksUpdate) return false;
@@ -2130,8 +2065,6 @@ export class RealtimeVoiceSession {
             activeTasksUpdate: activeTasksToSend ?? null,
           })
         : null;
-    // On append-only protocols (e.g. Gemini Live without item deletion), skip
-    // duplicate state-only snapshots to keep long-call input tokens bounded.
     if (!syncItemId && messagesToSend.length === 0 && stateJson !== null && stateJson === this.lastSyncedStateJson) {
       return;
     }
@@ -2202,20 +2135,12 @@ export class RealtimeVoiceSession {
     this.serverUserResponseTimer = undefined;
   }
 
-  /**
-   * Queue a completed background task result for delivery at the next clean
-   * turn boundary. Deferring `conversation.item.create` until neither the user
-   * nor the model is mid-turn prevents the result from being inserted ahead of
-   * an in-progress user utterance and buried/ignored by the next response.
-   */
   deliverResult(taskId: string, text: string): boolean {
     if (this.resultIds.has(taskId)) return true;
     if (this.stopped || !this.ready || this.socket?.readyState !== WebSocket.OPEN) return false;
     this.resultIds.add(taskId);
     const cleaned = sanitizeVoiceCallResultForSpeech(text, 16_000);
     this.pendingResults.push({ taskId, text: cleaned });
-    // Supersede an in-flight or still-playing progress update so the final
-    // result does not stack behind stale progress chatter.
     if (this.awaitingResponse && this.awaitingExplicitKind === 'progress') {
       this.supersedePendingProgress = true;
     } else if (
@@ -2233,20 +2158,9 @@ export class RealtimeVoiceSession {
     return true;
   }
 
-  /**
-   * Drain any queued task results that have not yet been sent over the socket,
-   * so the host can replay them after an automatic realtime reconnect.
-   */
   takePendingResults(): Array<{ taskId: string; text: string }> {
     return this.pendingResults.splice(0);
   }
-  /**
-   * Speak a brief opening greeting right after the entry sound cue finishes so
-   * the user clearly knows listening is active and they can start talking.
-   * Strictly non-disruptive: never fires if the user already spoke, is muted,
-   * has a pending question, or another response/tool is already active, and
-   * always disables tool invocation for the greeting turn.
-   */
   speakOpeningGreeting(greetingText: string): boolean {
     if (
       this.stopped ||
@@ -2365,12 +2279,6 @@ export class RealtimeVoiceSession {
     }
   }
 
-  /**
-   * Deliver an optional, non-disruptive progress milestone while a long handoff
-   * is still running. Only fires when the call is completely quiet/idle (including
-   * client speaker playback) so it never interrupts the user, stacks behind ongoing
-   * audio, or queues stale updates.
-   */
   deliverProgress(taskId: string, progress: VoiceCallTaskProgress): boolean {
     if (
       this.stopped ||
@@ -2393,10 +2301,6 @@ export class RealtimeVoiceSession {
     }
     const summary = progress.summary.trim().slice(0, 240);
     if (!summary) return false;
-    // Gateway wire contract (xindong/litellm#334 Qwen Realtime adapter):
-    // The gateway inspects the first input_text JSON object of role:"system" items
-    // for top-level `taskProgress` (with optional `taskId`) and `narrationRequirement`
-    // to build Qwen's proactive narration trigger. Coordinate with AI Gateway before renaming.
     const isWaitingInteraction = progress.kind === 'waiting_interaction';
     const progressPayload = JSON.stringify({
       taskProgress: {
@@ -2444,7 +2348,6 @@ export class RealtimeVoiceSession {
     if (
       (!this.pendingContinuation && !this.queuedReply && !this.pendingResults.length) ||
       this.runningTools.size > 0 ||
-      // A background reply would supersede the GLM call awaiting its transcript or handoff receipt.
       (this.pendingUntaggedTool && this.canAnswerTool(this.pendingUntaggedTool)) ||
       this.response ||
       this.awaitingResponse ||
@@ -2517,10 +2420,6 @@ export class RealtimeVoiceSession {
         return;
       }
       if (resultsToFlush.length > 0) {
-        // Gateway wire contract (xindong/litellm#334 Qwen Realtime adapter):
-        // The gateway inspects the first input_text JSON object of role:"system" items
-        // for top-level `taskResult` (with optional `taskId`) and `narrationRequirement`
-        // to direct Qwen's proactive narration. Coordinate with AI Gateway before renaming.
         const coalesced = buildCoalescedTaskResultPayload(resultsToFlush);
         this.send({
           type: 'conversation.item.create',
@@ -2643,7 +2542,6 @@ export class RealtimeVoiceSession {
   }
   stop(): void {
     if (this.stopped) return;
-    // Close/error listeners must see the session as stopped before we touch the socket.
     this.stopped = true;
     clearTimeout(this.dialTimer);
     this.dialTimer = undefined;
@@ -2704,7 +2602,6 @@ export class RealtimeVoiceSession {
       return;
     }
 
-    // Do not keep the call or its lease alive while waiting for the peer.
     const finish = () => {
       clearTimeout(timer);
       socket.off('close', finish);

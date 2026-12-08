@@ -34,10 +34,7 @@ interface ArchivePorts {
   yieldToUser?(): Promise<void>;
 }
 
-/** One host-owned scan at a time. Status writes always use the ordinary lifecycle. */
 export function createTaskArchiveEngine(ports: ArchivePorts) {
-  // A real timer leaves a gap in both the main event loop and the shared DB queue.
-  // Awaiting an already-resolved promise alone would only yield to microtasks.
   const yieldToUser = ports.yieldToUser ?? (() => delay(25));
   let revision = 0;
   let flight: Promise<void> | null = null;
@@ -130,8 +127,6 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
       previewFlight.enabled === enabled
     )
       return previewFlight.promise;
-    // Multiple windows share one in-flight count for the same owner and rule.
-    // Do not retain a completed count: activity and draft state may have changed.
     const promise = countPreview(scope, version, days, enabled).finally(() => {
       if (previewFlight?.promise === promise) previewFlight = null;
     });
@@ -194,8 +189,6 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
             assertScope(scope, version);
             ports.warn(error);
           }
-          // Release the route lock before yielding; new input must not wait for
-          // the rest of the batch. Slow individual archives also yield promptly.
           if (++writesSinceYield >= 8 || ports.now() - chunkStarted >= 16) await pause();
         }
         afterId = rows[rows.length - 1].id;
@@ -206,8 +199,6 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
       if (entries.size && ports.scope() === scope) {
         pruneBatches(scope);
         const batchId = randomUUID();
-        // Keep separate receipts for overlapping eight-second toasts. The extra
-        // time allows delivery to a busy renderer without extending UI lifetime.
         batches.set(batchId, { scope, expiresAt: ports.now() + 60_000, entries });
         ports.notice({ ownerId: ports.ownerId(), batchId, count: entries.size });
       }

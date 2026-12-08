@@ -22,7 +22,6 @@ import { findReceivedShare, providerShareAccessEpoch } from './providerShareGues
 import { pendingCleanupStandbyGuests, reconcileStandbyGuest, standbyGuestFenceState } from './providerShareAvailabilityGuests.js';
 import { withAvailabilityPolicyLock, rememberAvailabilityShare } from './providerShareAvailabilityPolicy.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
-/** Offline-owner admission. This contains public identities and grants, never provider credentials. */
 import { parseProviderSharePeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
 import { remoteInvocationModels, supportsSubscriptionFastPolicy, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getDeviceId } from '../authManager.js';
@@ -65,7 +64,6 @@ export function shareAvailabilityRequest<T>(
     ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend, options?.expectedErrors) : undefined, options);
 }
 
-/** Only the live owner publishes; failed reads publish no permission, not an unrestricted default. */
 export function publishShareAvailability(shares: readonly ProviderShareOwned[]): Promise<void> {
   if (!shares.length) return Promise.resolve();
   return withAvailabilityPolicyLock(() => publishUnlocked(shares));
@@ -85,8 +83,6 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
       continue;
     }
     const priorKind = standbyPublishBackoff.kind(key);
-    // Allow a local disable/revocation to break through an earlier enabled-mode
-    // 400/409 window once, while pacing repeated disabled-mode 400/409 failures.
     const bypassForRevocation = !enabledLocally
       && (priorKind === 'bad_request' || priorKind === 'conflict')
       && !standbyPublishBackoff.isDisabledRevocation(key);
@@ -100,7 +96,6 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
         const current = await shareAvailabilityRequest<{ revision: number; executors: Executor[] }>(share.shareId, 'policy', {}, false, probeOptions);
         assertCurrent();
         if (attempt > 0 && current.revision === previousRevision) {
-          // Revision did not advance between attempts: deterministic conflict, not a transient CAS race.
           throw Object.assign(new Error('Standby policy conflict'), { statusCode: 409, code: 'CONFLICT' });
         }
         previousRevision = current.revision;
@@ -126,7 +121,6 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
           assertCurrent();
           for (const row of resolved) {
             const member = row.member;
-            // Never turn a third-party share or a local-only connection into a standby.
             if (member.kind !== 'device' || member.paused || !member.agentDeviceId
               || readDeviceLinkSettings().disabledControlDeviceIds.includes(member.agentDeviceId)) continue;
             if (row.state === 'offline') {
@@ -151,9 +145,6 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
           const fast = groupFastPolicyStore.outgoing()[share.providerId];
           policy.fastRevision = fast?.revision ?? 0;
           policy.allowFast = fast?.allowFast === true && currentGroup.allowFast !== false;
-          // Describe the same effective restriction sent to executors, including
-          // offline registrations. Keep the source catalogs intact so allowing Fast
-          // again cannot hide genuine per-executor capability differences.
           if (supportsSubscriptionFastPolicy(source) && !policy.allowFast) {
             policy.executors = policy.executors.map(executor => ({ ...executor,
               models: executor.models.map(model => ({ ...model,
@@ -183,7 +174,6 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
           if (!currentEnabled) markStandbyDisabledConverged(key);
           break;
         }
-        // CAS prevents a slow catalog read from overwriting a later published revocation.
         policy.revision = current.revision;
         if (policy.executors.length > 0 || policy.members.length > 0) {
           await rememberAvailabilityShare(share.shareId, share.providerId);
@@ -242,7 +232,6 @@ function catalogBackoffError(kind: StandbySyncFailureKind): ServerApiError {
   return new ServerApiError('NOT_FOUND', 404, 'Standby catalog unavailable');
 }
 
-/** Provider and capability reads in one refresh share only the in-flight download, never a cached grant. */
 export async function readShareAvailabilityCatalog(
   shareId: string,
   options?: { preSend?: () => void },
@@ -340,7 +329,6 @@ const preparations = new Map<string, Promise<void>>();
 function standbyProbeKey(controller: string): string {
   return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), controller]);
 }
-/** Called by the executor before admitting the guest. Server response, not guest input, supplies every grant field. */
 export async function prepareShareAvailability(
   controller: string,
   options?: {
@@ -398,9 +386,6 @@ export async function prepareShareAvailability(
         for (const item of delegatedProviderShareLeases()) if (item.peer === controller && item.lease.availability) {
           invalidateProviderShareDelegation(item.peer, item.sessionId, item.lease.nonce);
         }
-        // An absent standby policy/endpoint does not prove that the share member
-        // was removed. Direct owner grants use the same guest history: retain it
-        // until verified membership reapproval or an authenticated owner forget.
       }
       if (options?.opportunistic && !mustVerifyLive && kind) {
         const state = standbyPrepareBackoff.fail(key, kind);
@@ -458,7 +443,6 @@ export async function acceptShareAvailability(controller: string, sessionId: str
   await shareAvailabilityRequest(peer.shareId, 'accept', { memberId: peer.memberId, guestDeviceId: peer.deviceId, sessionId, generation: item.lease.generation });
 }
 
-/** Capture the receipt before execution: revoking the local grant must not strand its capacity. */
 export async function beginShareAvailabilityTurn(controller: string, sessionId: string, executionId: string,
   captureCompletion: (complete: () => Promise<void>) => void): Promise<void> {
   const item = delegatedProviderShareLeases().find(row => row.peer === controller && row.sessionId === sessionId);
@@ -469,7 +453,6 @@ export async function beginShareAvailabilityTurn(controller: string, sessionId: 
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const generation = item.lease.generation;
-  // Register before the request: an error can mean the server accepted but its reply was lost.
   captureCompletion(async () => {
     assertCurrent();
     if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new ProviderShareScopeChangedError();
@@ -480,10 +463,6 @@ export async function beginShareAvailabilityTurn(controller: string, sessionId: 
 
 export async function refreshStandbyGuests(): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
-  // Background refresh only verifies guests holding a live standby lease or an
-  // unfinished cleanup fence (pendingCleanup === true). Dormant historical guests
-  // keep their durable joinedAt fence on disk and are verified synchronously by
-  // foreground prepareShareAvailability before any new admission.
   const livePeers = new Set<string>();
   for (const item of delegatedProviderShareLeases()) {
     if (item.lease.availability) livePeers.add(item.peer);
@@ -505,7 +484,6 @@ export async function refreshStandbyGuests(): Promise<void> {
     catch (error) {
       assertCurrent();
       if (standbyProbeKey(controller) !== key) throw new ProviderShareScopeChangedError();
-      // A failed read never renews a lease or removes membership history.
     }
   }
 
@@ -528,7 +506,6 @@ export async function refreshStandbyGuests(): Promise<void> {
         if (state.firstFailure) log.warn('shared standby guest cleanup unavailable', details);
         else log.debug('shared standby guest cleanup still unavailable', details);
       }
-      // A failed read never renews a lease or removes membership history.
     }
   }
 }

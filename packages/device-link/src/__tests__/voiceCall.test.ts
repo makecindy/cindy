@@ -170,8 +170,6 @@ describe('remote voice call device-link contract', () => {
         speed: 1.25,
       },
     });
-    // Gateway model-specific ranges are enforced by Desktop using the guide.
-    // The same speed must not widen the BYOK OpenAI or non-OpenAI contract.
     const guided = {
       mode: 'realtime', providerId: 'xd', modelId: 'cindy/example',
       voice: '', protocol: 'openai-realtime', speed: 2,

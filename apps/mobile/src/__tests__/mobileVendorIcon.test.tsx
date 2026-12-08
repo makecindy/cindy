@@ -25,9 +25,6 @@ vi.mock('react-native-svg', () => ({
   Path: ({ fill }: { fill: string }) => <path fill={fill} />,
 }));
 
-// Unit / #12735: the real task icon and its SVG mark must use the running
-// status color when the icon is the monochrome Antigravity data URL.
-// Previously only the generic fallback took this color when no image existed.
 describe('mobile Antigravity task icon', () => {
   it('uses the running color for the monochrome mark and preserves other artwork', () => {
     const renderRunning = (iconDataUrl: string) => renderToStaticMarkup(

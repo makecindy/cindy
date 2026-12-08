@@ -286,7 +286,6 @@ describe('AccountSwitcherDialog', () => {
     ).toBe(false);
   });
 
-  // §8.5: Host refuses switch when turns are running in another surface; prompt existing dialog and retry with interruptConfirmed.
   it('prompts existing confirmation dialog and retries with interruptConfirmed when Host reports RUNNING_TURNS_CONFIRMATION_REQUIRED', async () => {
     const onOpenChange = vi.fn();
     switchAccount

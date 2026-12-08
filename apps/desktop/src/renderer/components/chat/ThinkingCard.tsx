@@ -1,33 +1,5 @@
 import { formatSessionDuration as formatDuration } from '@/lib/sessionDurationFormat';
 import { useTranslation } from 'react-i18next';
-/**
- * ThinkingCard
- * ---------------------------------------------------------------------------
- * Renders an Anthropic extended-thinking block inside the message stream.
- *
- * Visual contract (sourced from `.pen` reference frames `T9eNL` collapsed
- * and `9QkTY` expanded):
- *   - Header row: `gap:6 padding:[2,0]`, lucide sparkles 14×14 in
- *     `--msg-tool-card-chevron`, summary Inter 14 normal in same color,
- *     trailing chevron 14×14. No card chrome.
- *   - Body: `padding:[6,0,6,12]`, 2px left border `--agent-actions-rail`,
- *     paragraphs Inter 14 italic in `--thinking-body-text`.
- *
- * Variants:
- *   1. in_progress — model is currently emitting thinking_delta events
- *   2. final       — finished; "Thought for Xs" summary
- *   3. redacted    — server-side redacted reasoning, no plaintext
- *
- * v2 changes (2026-04-20 — F8 + F9):
- *   - **Default collapsed for every state**, including streaming. Streaming
- *     state still shows `✦ Thinking...` with animated dots + duration, but
- *     the body stays folded until the user clicks.
- *   - Persisted per-block via `useExpandedBlockMemory`. Storage key is
- *     `thinking:<startedAt>` so the block survives re-renders without
- *     needing a stable clientId from the parent.
- *   - Removed `isTurnActive` + `userInteractedRef` dual state machine —
- *     the persistent hook is the single source of truth.
- */
 
 import { CHAT_CHEVRON_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 import {
@@ -46,33 +18,17 @@ import { ThinkingText } from './ThinkingText';
 
 interface ThinkingCardProps {
   renderItemKey?: string;
-  /** Thinking content with lightweight inline emphasis. Empty for redacted blocks. */
   content: string;
-  /** True while the model is still streaming this block (delta still
-   *  arriving). Drives the in-progress dots + duration ticker. */
   isStreaming?: boolean;
-  /** Wall-clock ms when streaming started (for live elapsed counter). */
   startedAt?: number;
-  /** Frozen duration in ms once the block is final. */
   durationMs?: number;
-  /** True for server-redacted blocks (no plaintext available). Claude-only. */
   isRedacted?: boolean;
-  /** True when the turn was aborted before reasoning completed. Codex-only.
-   *  Claude 的 thinking 不会单独发 aborted 状态(turn_aborted 整体复位)。
-   *  与 isRedacted 互斥 —— 同一 message 不会两个都为 true。 */
   aborted?: boolean;
-  /** Stable per-block id for the persistence layer. Falls back to
-   *  `startedAt` (ms timestamp), which is unique enough for one session. */
   blockKey?: string;
 }
 
-/**
- * Format ms with hours/days for long durations, always retaining minutes.
- * Exported for reuse by WorkGroupBlock (same display convention).
- */
 export { formatDuration };
 
-/** Shared body wrapper — left-railed container mirroring AgentActionsBlock. */
 function BodyRail({ children }: { children: React.ReactNode }) {
   return (
     <div
@@ -97,7 +53,6 @@ export const ThinkingCard = memo(function ThinkingCard({
   blockKey,
 }: ThinkingCardProps) {
   const { t } = useTranslation();
-  // Live elapsed counter while streaming. Re-renders every 500ms.
   const [elapsedMs, setElapsedMs] = useState(0);
   useEffect(() => {
     if (!isStreaming || !startedAt) return;
@@ -108,10 +63,6 @@ export const ThinkingCard = memo(function ThinkingCard({
     return () => clearInterval(id);
   }, [isStreaming, startedAt]);
 
-  // Persisted expand state. Stable key prefers the explicit blockKey, falls
-  // back to startedAt timestamp. Redacted blocks never expand so they don't
-  // need this — but consuming the hook unconditionally keeps the order of
-  // hook calls stable across renders.
   const persistedKey = useMemo(() => {
     if (blockKey) return `thinking:${blockKey}`;
     if (startedAt) return `thinking:${startedAt}`;
@@ -123,13 +74,10 @@ export const ThinkingCard = memo(function ThinkingCard({
     setExpanded((v) => !v);
   }, [setExpanded]);
 
-  // ── Redacted variant ─────────────────────────────────────────────────
   if (isRedacted) {
     return (
       <div data-render-item-key={renderItemKey} className="flex w-full justify-start">
         <div className="w-full">
-          {/* select-none:另两个变体的 header 是 <button> 天然禁选,redacted 分支
-              是纯 div,需显式对齐,避免状态短语可被划选 */}
           <div className="flex select-none items-center gap-1.5 px-2 py-0.5">
             <span className="inline-flex h-[1lh] items-center shrink-0">
               <Sparkles
@@ -151,9 +99,6 @@ export const ThinkingCard = memo(function ThinkingCard({
     );
   }
 
-  // ── In-progress variant ──────────────────────────────────────────────
-  // Default collapsed (F8). Header shows sparkles + "Thinking" + animated
-  // dots + live duration. Body only renders when the user expands.
   if (isStreaming) {
     return (
       <div data-render-item-key={renderItemKey} className="flex w-full justify-start">
@@ -218,8 +163,6 @@ export const ThinkingCard = memo(function ThinkingCard({
     );
   }
 
-  // ── Final / aborted variant ───────────────────────────────────────────
-  // aborted 是 Codex 专属(turn_aborted 时 reasoning 提前结束),Claude 不传。
   const summary = t(aborted ? 'chat.thinking.aborted' : 'chat.thinking.completed', {
     duration: formatDuration(durationMs ?? 0, t),
   });

@@ -22,10 +22,6 @@ export interface AuthorizedPluginFilePreviewInput extends Record<string, unknown
   filePath: string;
 }
 
-/**
- * Derive the canonical `{ path, filePath }` payload solely from a Main/Host-revalidated
- * `resolvedFilePath` (plus optional `workingDir` for a strict subpath display relative path).
- */
 export function buildAuthorizedPluginFilePreviewInput(
   resolvedFilePath: string,
   workingDir?: string | null,
@@ -37,11 +33,6 @@ export function buildAuthorizedPluginFilePreviewInput(
   };
 }
 
-/**
- * Verify that an accompanying `resourceInput` strictly matches the Main/Host-revalidated
- * `resolvedFilePath` (exact key set `{ path, filePath }`, exact `filePath`, and `path`
- * equal to either `resolvedFilePath` or its strict `workingDir`-relative subpath).
- */
 export function matchesAuthorizedPluginFilePreviewInput(
   rawInput: Record<string, unknown> | undefined,
   resolvedFilePath: string,
@@ -65,15 +56,6 @@ interface EphemeralPluginResourceEntry {
   fileOpenerAuth?: RsbPluginFileOpenerAuth;
 }
 
-/**
- * In-memory, non-persisted resource input channel for `fileOpener.view` sidebar opens.
- *
- * Local file paths opened by a user click must never be persisted to `localStorage` or
- * SQLite and replayed across restarts, account switches, plugin updates, or toggle-offs.
- * Entries are bound to the live data-owner generation, plugin approval token, and Main/Host
- * file-opener preference revision, and are cleared immediately across every renderer window
- * on account switches, tab closes, or `fileOpener` disable broadcasts.
- */
 const entries = new Map<string, EphemeralPluginResourceEntry>();
 const instanceClearRevisions = new Map<string, number>();
 const latestPrefRevisions = new Map<string, number>();
@@ -100,12 +82,6 @@ function ensureFileOpenerPushSubscribed(): void {
   });
 }
 
-/**
- * Apply a Main/Host-broadcast `ghosts:file-opener-changed` preference update in this renderer.
- * Disabling revokes all cached entries for `instanceId`, records the Main-issued revision,
- * and notifies subscribers so mounted views in main, detached, and popped-out windows drop
- * the file input immediately.
- */
 export function applyPluginFileOpenerPreferenceChange(
   payload: PluginFileOpenerChangedPayload,
   ownerStamp?: DataOwnerPushStamp,
@@ -201,11 +177,6 @@ export function setEphemeralPluginResourceInput(
   notify();
 }
 
-/**
- * Snapshot a live, revalidatable `SidebarTabPluginFilePreviewPayload` from this renderer's
- * in-memory ephemeral store for cross-window pop-out / merge-back handoff. The receiving
- * window still revalidates `fileOpenerAuth` via Main/Host before exposing the input.
- */
 export function readEphemeralPluginFilePreviewPayload(params: {
   sessionId: string | null;
   instanceId: string;

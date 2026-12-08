@@ -11,7 +11,6 @@ function sameReadings(previous: DeviceConnectionReadings, next: DeviceConnection
   return true;
 }
 
-/** RTT changes on ACKs without a roster event. Sample only local counters while the list is visible. */
 export function useDeviceConnectionReadings(focused: boolean, ids: string[], read: ReadDeviceConnections) {
   const [readings, setReadings] = useState(NO_DEVICE_CONNECTIONS);
   useEffect(() => {

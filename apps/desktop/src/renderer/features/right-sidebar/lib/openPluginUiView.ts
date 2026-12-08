@@ -16,7 +16,6 @@ import { getApprovedGhostHostUi } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
 
-/** Named resources use existing global/task tab owners and stable identity. */
 export async function openPluginUiView(
   instanceId: string,
   viewId: string,

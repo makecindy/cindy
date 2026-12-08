@@ -29,14 +29,7 @@ export interface PluginFilePreviewRequest {
   sessionId?: string | null;
   workingDir?: string | null;
   origin: SessionFileOrigin;
-  /** Must be positively confirmed local (`ChatSessionFileContextValue.localConfirmed === true`). */
   localConfirmed?: boolean;
-  /**
-   * Whether `sessionId`'s own right-sidebar bucket is reachable from this view
-   * (`useSidebarPanelReachable(sessionId)`). Defaults to `true` when omitted so
-   * direct callers with a reachable task session remain concise; embedded worker
-   * streams pass `false` so task-scoped `fileOpener.view` falls back to native preview.
-   */
   taskSidebarReachable?: boolean;
 }
 
@@ -71,10 +64,6 @@ function canUseTaskSidebar(request: Pick<PluginFilePreviewRequest, 'sessionId' |
   return Boolean(request.sessionId) && request.taskSidebarReachable !== false;
 }
 
-/**
- * Find eligible enabled, approved plugins that declare `fileOpener.view`
- * matching `filePath` (positively confirmed local files only; preserves installed list order).
- */
 export function findPluginFilePreviewCandidates(
   request: PluginFilePreviewRequest,
   ghosts: readonly InstalledGhost[] = safeReadInstalledGhosts(),
@@ -116,8 +105,6 @@ async function resolveFileOpenerPreviewInMain(
   hasSessionId: boolean,
 ): Promise<PluginFileOpenerPreviewResolution | null> {
   const resolver = window.electronAPI?.ghosts?.resolveFileOpenerPreview;
-  // Fail closed when the Main-side path guard IPC is unavailable: never hand
-  // an unvalidated Renderer path directly to a plugin.
   if (typeof resolver !== 'function') return null;
   try {
     return await resolver(filePath, { hasSessionId });
@@ -167,7 +154,6 @@ async function revalidatePluginFilePreviewDetailed(params: {
   if (!fileOpenerAuth.filePath || !resourceViewId) return null;
   if (scope === 'task' && (!sessionId || isSessionRegisteredRemote(sessionId))) return null;
   const effectiveWorkingDir = fileOpenerAuth.workingDir ?? workingDir ?? null;
-  // Reject mismatched parallel input immediately before invoking Main/Host.
   if (!matchesAuthorizedPluginFilePreviewInput(resourceInput, fileOpenerAuth.filePath, effectiveWorkingDir)) {
     return null;
   }
@@ -217,13 +203,6 @@ async function revalidatePluginFilePreviewDetailed(params: {
   };
 }
 
-/**
- * Revalidate a queued/routed `fileOpener.view` sidebar command immediately before
- * delivery in the receiving renderer host (detached sidebar replay boundary).
- * Re-runs Main/Host path + `fileOpener` toggle + owner + approval checks, rejects any
- * `resourceInput` whose path diverges from the revalidated `filePath`, and returns a
- * freshly rebuilt `{ path, filePath }` derived solely from the revalidated path.
- */
 export async function revalidateQueuedPluginFilePreviewCommand(params: {
   instanceId: string;
   resourceViewId: string;
@@ -239,13 +218,6 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
 
 const poppedOutPreviewGen = new Map<string, number>();
 
-/**
- * Revalidate and apply a cross-window `fileOpener.view` preview payload delivered to an
- * already-popped-out sidebar tab window (`SidebarTabWindowLayout`). Re-checks Main/Host
- * authorization, rejects mismatched paths, rebuilds the delivered input strictly from the
- * revalidated `filePath`, clears stale ephemeral input on failure, and drops superseded
- * completions for the same tab.
- */
 export async function applyPoppedOutPluginFilePreview(params: {
   tabId: string;
   sessionId: string | null;
@@ -289,14 +261,6 @@ export async function applyPoppedOutPluginFilePreview(params: {
   return true;
 }
 
-/**
- * Attempt to open a clicked local file directly in an eligible plugin's
- * right-sidebar MCP App view. Validates the target path in Main (realpath,
- * allowlist, and cache-root exclusion) and revalidates the active owner,
- * approval revision, matching extension, and view after the IPC returns.
- * Returns `true` when handled; returns `false` on decline/error so callers
- * fall back seamlessly to the built-in preview.
- */
 export async function tryOpenLocalFileInPluginSidebar(
   request: PluginFilePreviewRequest,
   options?: { isCancelled?: () => boolean },
@@ -363,7 +327,6 @@ export async function tryOpenLocalFileInPluginSidebar(
       return true;
     } catch {
       if (!isStillCurrent()) return false;
-      // Try next candidate or fall back to Cindy's native file preview modal.
     }
   }
   return false;

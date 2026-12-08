@@ -189,7 +189,6 @@ describe('openPluginFilePreview', () => {
 
   it('ignores unconfirmed local ownership, remote files, unapproved extensions, disabled plugins, and missing task session', () => {
     mocks.ghosts = [makeGhost()];
-    // Origin-injection race: origin is transiently local while localConfirmed is false/undefined.
     expect(
       findPluginFilePreviewCandidates({
         filePath: '/remote-repo/docs/report.docx',
@@ -248,7 +247,6 @@ describe('openPluginFilePreview', () => {
   });
 
   it('revalidates active owner and plugin approval/extension after the async Main check', async () => {
-    // 1. Account/owner changes while the Main IPC is pending.
     mocks.ghosts = [makeGhost()];
     mocks.resolveFileOpenerPreview.mockImplementationOnce(async () => {
       setDataOwnerGeneration('owner-2', 2);
@@ -265,7 +263,6 @@ describe('openPluginFilePreview', () => {
     ).toBe(false);
     expect(mocks.openPluginUiView).not.toHaveBeenCalled();
 
-    // 2. Plugin at the same instanceId is replaced with a newer approval revision covering only .xlsx.
     setDataOwnerGeneration('owner-1', 1);
     mocks.ghosts = [makeGhost()];
     mocks.resolveFileOpenerPreview.mockImplementationOnce(async () => {
@@ -372,7 +369,6 @@ describe('openPluginFilePreview', () => {
       localConfirmed: true,
     };
     const firstCall = shouldOpenTextLightboxForOrigin(ctx, '/repo/docs/first.docx');
-    // Allow firstCall to advance past the initial check and enter the Main IPC call.
     await Promise.resolve();
     const secondCall = shouldOpenTextLightboxForOrigin(ctx, '/repo/docs/second.docx');
 
@@ -389,7 +385,6 @@ describe('openPluginFilePreview', () => {
       }),
     );
 
-    // First request resolves late: must NOT open plugin view AND must return false (no stale native lightbox).
     resolveFirst(makeMainResolution({ filePath: '/repo/docs/first.docx' }));
     expect(await firstCall).toBe(false);
     expect(mocks.openPluginUiView).toHaveBeenCalledTimes(1);
@@ -404,7 +399,6 @@ describe('openPluginFilePreview', () => {
       approvalToken: 'approved:rev-1',
     };
 
-    // 1. Authorized while live state matches: returns freshly rebuilt input bound to revalidated path.
     expect(
       await revalidateQueuedPluginFilePreviewCommand({
         instanceId: '_ns__local__doc-editor',
@@ -416,7 +410,6 @@ describe('openPluginFilePreview', () => {
       }),
     ).toEqual({ path: 'docs/report.docx', filePath: '/repo/docs/report.docx' });
 
-    // 1b. Mismatched or spoofed resourceInput (e.g. blocked/unrelated path paired with a valid envelope) is rejected before IPC.
     mocks.resolveFileOpenerPreview.mockClear();
     expect(
       await revalidateQueuedPluginFilePreviewCommand({
@@ -450,7 +443,6 @@ describe('openPluginFilePreview', () => {
     ).toBeNull();
     expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
 
-    // 2. Dropped when Main rejects (e.g. fileOpener toggled off while queued).
     mocks.resolveFileOpenerPreview.mockResolvedValueOnce(null);
     expect(
       await revalidateQueuedPluginFilePreviewCommand({
@@ -462,7 +454,6 @@ describe('openPluginFilePreview', () => {
       }),
     ).toBeNull();
 
-    // 3. Dropped when symlink/path resolves differently at delivery time.
     mocks.resolveFileOpenerPreview.mockResolvedValueOnce(
       makeMainResolution({ filePath: '/repo/docs/different.docx' }),
     );
@@ -476,7 +467,6 @@ describe('openPluginFilePreview', () => {
       }),
     ).toBeNull();
 
-    // 4. Dropped when approval revision changed while queued.
     mocks.ghosts = [makeGhost({ approval: { state: 'approved', revision: 'rev-2' } })];
     expect(
       await revalidateQueuedPluginFilePreviewCommand({
@@ -488,7 +478,6 @@ describe('openPluginFilePreview', () => {
       }),
     ).toBeNull();
 
-    // 5. Dropped immediately when data owner switched while queued.
     mocks.ghosts = [makeGhost()];
     setDataOwnerGeneration('owner-2', 2);
     expect(
@@ -519,7 +508,6 @@ describe('openPluginFilePreview', () => {
       },
     };
 
-    // 1. Mismatched scope/sessionId fails closed before IPC.
     expect(
       await applyPoppedOutPluginFilePreview({
         tabId: 'tab-1',
@@ -529,7 +517,6 @@ describe('openPluginFilePreview', () => {
     ).toBe(false);
     expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
 
-    // 2. Authorized payload writes the rebuilt input into this window's in-memory ephemeral store.
     expect(
       await applyPoppedOutPluginFilePreview({
         tabId: 'tab-1',
@@ -544,7 +531,6 @@ describe('openPluginFilePreview', () => {
       ),
     ).toEqual(payload.resourceInput);
 
-    // 2b. Spoofed resourceInput paired with a valid envelope is rejected and clears the stale ephemeral entry.
     expect(
       await applyPoppedOutPluginFilePreview({
         tabId: 'tab-1',
@@ -562,7 +548,6 @@ describe('openPluginFilePreview', () => {
       ),
     ).toBeUndefined();
 
-    // 3. Newer click supersedes an in-flight older click for the same popped-out tab.
     let resolveSlow!: (value: unknown) => void;
     mocks.resolveFileOpenerPreview
       .mockImplementationOnce(() => new Promise((resolve) => { resolveSlow = resolve; }))
@@ -687,14 +672,12 @@ describe('openPluginFilePreview', () => {
       filePath: '/repo/docs/report.docx',
     });
 
-    // Wrong ownerStamp must be ignored.
     pushRef.current?.(
       { instanceId: '_ns__local__doc-editor', enabled: false, revision: 3 },
       { dataOwnerId: 'other-owner', ownerGeneration: 99 },
     );
     expect(readEphemeralPluginResourceInput(key, ghost as never)).toBeDefined();
 
-    // Matching ownerStamp disable broadcast clears this window's ephemeral entry immediately.
     pushRef.current?.(
       { instanceId: '_ns__local__doc-editor', enabled: false, revision: 3 },
       { dataOwnerId: 'owner-1', ownerGeneration: 1 },
@@ -708,7 +691,6 @@ describe('openPluginFilePreview', () => {
       }),
     ).toBeNull();
 
-    // A stale write with older prefRevision (2 < 3) is rejected even if re-enabled later.
     applyPluginFileOpenerPreferenceChange(
       { instanceId: '_ns__local__doc-editor', enabled: true, revision: 4 },
       { dataOwnerId: 'owner-1', ownerGeneration: 1 },
@@ -758,7 +740,6 @@ describe('openPluginFilePreview', () => {
       expect(await tryOpenSharedPluginFilePreview(ctx, filePath)).toBe('handled');
     }
 
-    // Explicit View Source bypass skips plugin routing and falls back to native viewer.
     expect(await tryOpenSharedPluginFilePreview(ctx, '/repo/index.html', { skipPluginOpener: true })).toBe('fallback');
   });
 });

@@ -1,17 +1,3 @@
-/**
- * Claude canUseTool 在**没有** interactionResolver 时的 fail-closed 行为单测。
- *
- * 背景: 正常流程里 Session 构造时必定注入 resolver(见 session.ts), 故 handle 上
- * interactionResolver 为 null 只可能是 misconfiguration / 裸 handle 直用。安全拦截
- * 逻辑必须 fail-closed —— 缺 resolver 时只放行已知只读工具, 其它(写文件 / 跑命令 /
- * 外发 / 未知)一律 deny, 不再依赖 SDK permissionMode 兜底。
- *
- * 覆盖:
- *  - 无 resolver + 危险 / 未知工具 → deny
- *  - 无 resolver + 只读工具 → allow(且透传 input)
- *  - 有 resolver → 一律走原 dispatchInteraction 逻辑(含只读工具也交给 resolver),
- *    resolver 的 allow / deny 决策被如实映射
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,7 +61,6 @@ function createDeps(): AgentDeps {
   };
 }
 
-/** 最小可用的 SDK Query 假实现: 消息流永远挂起, 控制方法全部记录调用。 */
 function createFakeQuery() {
   return {
     [Symbol.asyncIterator]() {
@@ -102,7 +87,6 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
-/** 起一个裸 handle(默认不注入 interactionResolver), 暴露 SDK query 的 canUseTool。 */
 async function startBareSession() {
   const configDir = await makeTempDir();
   process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -177,12 +161,10 @@ describe('ClaudeCodeAgent canUseTool with interactionResolver (unchanged path)',
       return { kind: 'permission', behavior: 'allow', updatedInput: { edited: true } };
     });
 
-    // 危险工具走 resolver → allow, 且用 resolver 返回的 updatedInput。
     const writeResult = await canUseTool('Write', { path: '/tmp/a' }, { toolUseID: 't-write' });
     expect(writeResult.behavior).toBe('allow');
     expect(writeResult.updatedInput).toEqual({ edited: true });
 
-    // 只读工具在**有 resolver**时也交给 resolver(不因白名单短路), 证明白名单只作用于无 resolver 分支。
     const readResult = await canUseTool('Read', { path: '/tmp/b' }, { toolUseID: 't-read' });
     expect(readResult.behavior).toBe('allow');
 

@@ -1,9 +1,3 @@
-/**
- * Registry entries for `ghosts:*` (installed plugin runtime queries, preferences,
- * unread/recent-usage updates, session focus forwarding, and card height reporting).
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const GHOST_CONTROL_POINT_ID_ENUM = [

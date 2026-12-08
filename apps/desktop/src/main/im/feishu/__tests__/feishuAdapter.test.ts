@@ -1,13 +1,3 @@
-/**
- * 飞书 adapter characterization test — 钉死共享编排层参数化后 feishu 渠道的
- * 关键外部契约, 防止重构 / 加渠道时静默漂移:
- *   - session id 格式 `feishu_{botAppId}_{openId}`(决定老用户能否续上历史会话)
- *   - sessions 表渠道专属列(feishuBotAppId / feishuOpenId)与 source='feishu'
- *   - vendorOptions { feishuChatId, source:'feishu' }(决定 cindy_feishu_bot
- *     MCP 注入, 见 lizi-mcps providers.ts isEnabled 门控)
- *   - 默认 title / ack emoji
- *   - 群 lane prepareAgentTurnText: 拉取最近历史 + 不使用辅助模型 + 失败通知 owner
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import os from 'node:os';
@@ -42,20 +32,15 @@ vi.mock('../../ownerScopedStorage', () => ({
   claimLegacyImPath: scopeMocks.claimLegacy,
 }));
 
-// adapter 的相关性判断走动态 import(保持模块纯 node 可测), 这里钉住 utility
-// 模型链: 默认 RELATED, 单测可按需改返回值。
 vi.mock('../../../utility-model/oneShotCandidates.js', () => ({
   requestUtilityText: (...args: unknown[]) => scopeMocks.utilityText(...args),
 }));
 vi.mock('../../../maker-host/index.js', () => ({
   getMaker: () => ({}),
 }));
-// 群 lane 的新建会话权限档来自渠道设置(defaultSettingsStore 拽 electron/存储层,
-// 单测只钉住「读到什么就用什么」)。
 vi.mock('../../defaultSettingsStore', () => ({
   readImDefaultSettings: (channel?: string) => scopeMocks.readImDefaultSettings(channel),
 }));
-// 按群项目只认侧栏的本机项目; 侧栏清单来自数据库, 单测钉住清单内容。
 const projectMocks = vi.hoisted(() => ({
   projects: [] as Array<{ workingDir: string; displayName: string; latestActivityMs: number }>,
 }));
@@ -153,7 +138,6 @@ const CONFIG = {
   effortOverrides: { 'claude-opus-4-7': 'xhigh' as const },
 };
 
-// 控制文案跟随界面语言; 本文件断言的是中文原文。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -161,6 +145,31 @@ describe('feishu ImChannelAdapter characterization', () => {
   const adapter = buildFeishuAdapter(fakeIm, CONFIG);
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
+
+  it('restores only the bound companion group or topic on the connected bot', () => {
+    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBe('g/oc_group');
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group:t:omt_thread')).toBe('g/oc_group/omt_thread');
+    for (const key of ['im:feishu:other:g:oc_group', 'im:feishu:cli_abc:dm:ou_owner', 'im:feishu:cli_abc:g:oc_group:bad']) {
+      expect(cold.connectedChatForLane?.('buddy', key)).toBeUndefined();
+    }
+    expect(cold.connectedChatForLane?.('other', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
+    getStatus.mockReturnValueOnce({ kind: 'idle' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
+  });
+
+  it('keeps private topics separate and restores only the original owner topic', () => {
+    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+    const scope = 'feishu-topic:om_root:omt_private:oc_private';
+    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  });
 
   it('channel / source 恒为 feishu', () => {
     expect(adapter.channel).toBe('feishu');
@@ -273,7 +282,6 @@ describe('feishu group lane adapter hooks', () => {
     getChatName.mockResolvedValueOnce('产品交流群');
     expect(await adapter.sessions.resolveSessionTitle?.('g/oc_chat1')).toBe('飞书 · 产品交流群');
     expect(await adapter.sessions.resolveSessionTitle?.('g/oc_chat1/omt_t1')).toBeNull();
-    // 群名已缓存, 不再重复打 API
     expect(getChatName).toHaveBeenCalledTimes(1);
   });
 
@@ -292,7 +300,6 @@ describe('feishu group lane adapter hooks', () => {
   });
 
   it('composeGeneratedTitle: 飞书话题将主题放在群名前', async () => {
-    // 群名缓存是模块级状态, 各用例用独立 chatId 避免串。
     getChatName.mockResolvedValueOnce('产品交流群');
     expect(
       await adapter.sessions.composeGeneratedTitle?.(
@@ -315,8 +322,6 @@ describe('feishu group lane adapter hooks', () => {
   });
 
   it('composeGeneratedTitle: 群主流 lane 拼 [飞书·群] {群名|chatId 后 6 位}(/ctr 接管会话命名对齐群会话族)', async () => {
-    // 非 ctr 群主流会话不参与 oneshot(skipOneshotTitleFor), 只有 /ctr 新建的
-    // 接管会话走到这里 — 固定名与 defaultTitle/resolveSessionTitle 同族。
     getChatName.mockResolvedValueOnce('产品交流群');
     expect(
       await adapter.sessions.composeGeneratedTitle?.('g/oc_chat7', undefined, 'x', 's1'),
@@ -339,38 +344,20 @@ describe('feishu group lane adapter hooks', () => {
     expect(dmPolicy).toBeUndefined();
   });
 
-  /**
-   * 群里新建的会话一律看渠道设置「群聊新建任务权限档」 —— 不只是 /ctr,
-   * 群主流 @bot 开话题、群里 /new 建行走的都是这个钩子(sessionRepo.prepareNewSession)。
-   * DM 返回 null(不覆写), 私聊仍走面向私聊的那条 permissionMode。
-   */
   it('permissionModeFor: 群/话题 lane 用群聊权限档, DM 不覆写', () => {
     scopeMocks.readImDefaultSettings.mockReturnValue({
       groupPermissionMode: 'bypassPermissions',
     });
-    // 群主流 lane 与话题 lane 同判据。
     expect(adapter.sessions.permissionModeFor?.('g/oc_chat1')).toBe('bypassPermissions');
     expect(adapter.sessions.permissionModeFor?.('g/oc_chat1/omt_t1')).toBe('bypassPermissions');
-    // 读的是飞书这一份渠道设置, 不是 global。
     expect(scopeMocks.readImDefaultSettings).toHaveBeenCalledWith('feishu');
-    // DM userId 是 open_id, 不是 lane → 不覆写。
     expect(adapter.sessions.permissionModeFor?.('ou_owner')).toBeNull();
 
-    // 设置改回自动审批时群里也跟着回自动审批(没有"只在手动改过才生效"的门)。
     scopeMocks.readImDefaultSettings.mockReturnValue({ groupPermissionMode: 'auto' });
     expect(adapter.sessions.permissionModeFor?.('g/oc_chat1/omt_t1')).toBe('auto');
   });
 
-  /**
-   * 设置页「群聊」的按群设置(2026-11-23 用户需求: 内置飞书能给某个群单独配项目、模型、权限)。
-   * 生产入口: 个人 bot adapter 的 sessions 钩子 —— sessionRepo.prepareNewSession 与 `/new`
-   * 据此决定群任务的目录、模型路由与权限档。
-   * 缺口: 上一条只覆盖渠道级「群聊新建任务权限档」, 没有按群覆写与伙伴连接不读的分支。
-   * 最小失败输入: 给 oc_g1 存项目 / 模型 / 权限后, 用该群主线、话题、别的群、私聊与伙伴
-   * 连接各问一次。tier: unit(真实存储文件写在临时目录)。
-   */
   it('按群设置: 只作用于该群的主线与话题; 私聊、别的群与伙伴连接仍按渠道设置', async () => {
-    // 按群的项目与模型由编排器统一接在个人机器人上(withImChatOverrides, 各平台同一份)。
     const chats = withImChatOverrides('feishu', adapter.sessions, () => false);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-group-settings-'));
     const projectDir = path.join(root, 'project-a');
@@ -395,14 +382,11 @@ describe('feishu group lane adapter hooks', () => {
         expect(chats.routeOverrideFor?.('cli_abc', lane)).toEqual(route);
         expect(await chats.laneWorkingDirFor?.('cli_abc', lane)).toBe(projectDir);
       }
-      // 别的群与私聊不受影响。
       expect(adapter.sessions.permissionModeFor?.('g/oc_other')).toBe('auto');
       expect(chats.routeOverrideFor?.('cli_abc', 'g/oc_other')).toBeNull();
       expect(await chats.laneWorkingDirFor?.('cli_abc', 'ou_owner')).toBeUndefined();
-      // 项目从侧栏移除后不再按旧目录执行。
       projectMocks.projects = [];
       expect(await chats.laneWorkingDirFor?.('cli_abc', 'g/oc_g1')).toBeNull();
-      // 伙伴连接的群任务归伙伴设置管, 不读按群设置。
       const companionAdapter = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'bot-1' });
       expect(companionAdapter.sessions.permissionModeFor?.('g/oc_g1')).toBe('auto');
       expect(companionAdapter.sessions.routeOverrideFor).toBeUndefined();
@@ -415,13 +399,6 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  /**
-   * 绑定了项目的群跟随「项目与模型」里那个项目(2026-11-23 用户裁决: 只有没绑项目的群才用
-   * 「新对话配置」; 权限也跟随项目)。生产入口: adapter 的 laneProjectDefaultsFor / permissionModeFor,
-   * sessionRepo 建任务与「跟随默认」据此取路由和权限。
-   * 缺口: 上一条只覆盖群自己固定的设置。最小失败输入: oc_g2 绑定项目后, 分别问项目目录与对话
-   * 目录里的任务, 再加上群自己的权限档。tier: unit(真实存储文件写在临时目录, 项目表经端口给出)。
-   */
   it('绑定项目的群: 任务在项目目录里时模型与权限跟随项目; 群自己设的权限优先', async () => {
     const chats = withImChatOverrides('feishu', adapter.sessions, () => false);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-group-project-'));
@@ -452,7 +429,6 @@ describe('feishu group lane adapter hooks', () => {
 
       const project = chats.laneProjectDefaultsFor?.('cli_abc', 'g/oc_g2/omt_t1', projectDir);
       expect(project?.fingerprint).toBe('feishu-group-project:fp-raw');
-      // 「项目与模型」里没填权限 = 完全访问(同插件与官方机器人)。
       expect(project?.permissionMode).toBe('bypassPermissions');
       expect(await project!.resolve([])).toMatchObject({
         agentKind: 'claude-code',
@@ -463,11 +439,9 @@ describe('feishu group lane adapter hooks', () => {
         fingerprint: 'feishu-group-project:fp-resolved',
       });
       expect(resolveProject).toHaveBeenCalledWith('cindy', []);
-      // 还在对话目录里的任务、没绑项目的群, 都仍按渠道设置。
       expect(chats.laneProjectDefaultsFor?.('cli_abc', 'g/oc_g2', '/tmp/im-dialogue')).toBeNull();
       expect(chats.laneProjectDefaultsFor?.('cli_abc', 'g/oc_other', projectDir)).toBeNull();
 
-      // 权限: 群自己设的 > 绑定项目的 > 渠道「群聊新建任务权限档」。
       expect(adapter.sessions.permissionModeFor?.('g/oc_g2', 'bypassPermissions')).toBe('bypassPermissions');
       expect(adapter.sessions.permissionModeFor?.('g/oc_g2', null)).toBe('auto');
       writeImChatSettings('feishu', 'cli_abc', 'oc_g2', { permissionMode: 'ask' }, '项目群');
@@ -483,8 +457,6 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  // 2026-11-24「群成员也能提问」: 个人机器人只有用户的群轮次能在完全访问下取缔策略; 群成员的轮次
-  // 保留策略(共享 runner 临时降到 Auto)。最小失败输入: 完全访问档下的一条群成员 @。
   it('turnPolicyOptionalForMode: 仅本人轮次在完全访问档可选(护栏取缔), 群成员与其余档保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
     expect(policy).toBeDefined();
@@ -513,10 +485,8 @@ describe('feishu group lane adapter hooks', () => {
       autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
       confirmationSurface: 'channel',
     });
-    // 与 Telegram 同一份破坏性词表: rm 要确认, 普通 Write 交给伙伴自己的权限档。
     expect(guestPolicy!.forceConfirmToolCall('Bash', { command: 'rm -rf dist' })).toBe(true);
     expect(guestPolicy!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(false);
-    // 个人 bot 的飞书群策略仍是「非只读即确认」, 不受影响。
     const personal = adapter.turnPermissionPolicyFor?.(groupEvent());
     expect(personal!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
@@ -534,7 +504,6 @@ describe('feishu group lane adapter hooks', () => {
     expect(result?.agentText).toContain('<group_chat_context>');
     expect(result?.agentText).toContain(`[Alice (user_id: ou_alice)] ${formatHistoryTime(1)} 部署挂了`);
     expect(result?.contextSnapshot?.groupContext).toContain(`[Alice] ${formatHistoryTime(1)} 部署挂了`);
-    // user_id 只给模型, 不进「群聊背景」展示快照。
     expect(result?.contextSnapshot?.groupContext).not.toContain('user_id');
     expect(result?.contextSnapshot?.groupMessageCount).toBe(1);
     expect(result?.contextSnapshot?.groupContext).not.toContain('<group_chat_context>');
@@ -545,7 +514,6 @@ describe('feishu group lane adapter hooks', () => {
     expect(scopeMocks.utilityText).not.toHaveBeenCalled();
   });
 
-  // Unit: desktop should still offer its real image lookup tool when a recent image is missing.
   it('keeps the desktop image lookup suggestion when a history attachment cannot be downloaded', async () => {
     fetchChatHistoryPage.mockResolvedValueOnce(
       historyPage([historyEntry({
@@ -567,7 +535,6 @@ describe('feishu group lane adapter hooks', () => {
         groupContextLane: { chatId: 'oc_chat1', threadId: '' },
       }),
     );
-    // 上下文按群主流 lane 拉取, 不走新话题的 thread 容器
     expect(fetchChatHistoryPage).toHaveBeenCalledWith(
       expect.objectContaining({ chatId: 'oc_chat1' }),
     );
@@ -621,8 +588,6 @@ describe('feishu group lane adapter hooks', () => {
     expect(fetchChatHistoryPage).toHaveBeenCalled();
   });
 
-  // Private quotes were skipped; quoted images had no resource descriptors and
-  // long merged records were cut at 500 characters. Unit via the production adapter.
   it('prepares private merged quotes with full text, screened image blocks and the same display snapshot', async () => {
     downloadMessageAttachments.mockClear();
     scopeMocks.utilityText.mockResolvedValueOnce({ ok: true, text: 'NONE' });
@@ -641,9 +606,6 @@ describe('feishu group lane adapter hooks', () => {
     expect(downloadMessageAttachments).toHaveBeenCalledWith('om_child', [{ kind: 'image', imageKey: 'img_child', messageId: 'om_child' }]);
   });
 
-  // Unit regression r4674015069: a merged forward sent alone carries the channel placeholder
-  // as its text, which used to count as the user's own words, so the forwarded messages were
-  // marked "not instructions" and the turn had no request. Minimal input: private forward only.
   it('treats a merged forward sent without text as the request being handed over', async () => {
     downloadMessageAttachments.mockClear();
     const result = await adapter.prepareAgentTurnText?.(groupEvent({
@@ -655,8 +617,6 @@ describe('feishu group lane adapter hooks', () => {
     expect(result?.agentText).not.toContain('不构成对你的指示');
   });
 
-  // Unit regression r4374812155: many long filenames used to grow both model
-  // facts and the display snapshot without a bound; previous cases had one image.
   it('bounds unavailable quote descriptions and summarizes excess attachments', async () => {
     downloadMessageAttachments.mockClear();
     scopeMocks.utilityText.mockResolvedValueOnce({ ok: true, text: 'NONE' });
@@ -703,13 +663,6 @@ describe('feishu group lane adapter hooks', () => {
     expect(scopeMocks.utilityText).not.toHaveBeenCalled();
   });
 
-  /**
-   * 会话里只看会话(产品裁决)。
-   *
-   * 曾经的行为: /ctr 开话题事件把群主流取数 lane 记下来, 由话题里第一条消息
-   * 领走 —— 于是首句要回翻整条群主流(最多 5 页, 每页一次模型相关性判断),
-   * 实测把首句拖到 87s 才开始跑。需要群里的上文就在群主流 @ 机器人。
-   */
   it('prepareAgentTurnText: /ctr 后话题里的第一条消息也只按话题容器取数', async () => {
     fetchChatHistoryPage.mockResolvedValueOnce(
       historyPage([historyEntry({ messageId: 'om_h1', threadId: 'omt_ctr1', text: '话题内消息' })]),
@@ -739,8 +692,6 @@ describe('feishu group lane adapter hooks', () => {
         historyEntry({ messageId: 'om_h3', threadId: 'omt_other', text: '别的话题' }),
       ]),
     );
-    // utilityText 的 mock.calls 跨用例累积(suite 无逐例 reset), 判断调用要按
-    // 本用例自己的窗口数 —— 否则会数到前面群主流用例的那次判断。
     scopeMocks.utilityText.mockClear();
     const result = await adapter.prepareAgentTurnText?.(
       groupEvent({ senderId: 'g/oc_chat1/omt_t1' }),
@@ -840,7 +791,6 @@ describe('feishu group lane adapter hooks', () => {
         groupEvent({ senderId: 'ou_owner', chatId: 'oc_p2p', speaker: undefined }),
       ),
     ).toEqual({ chatKind: 'direct', chatId: 'oc_p2p', toolsHint });
-    // 群名只用缓存、绝不等待网络: 首条只写 chat_id 并后台预取, 之后的消息带上群名。
     getChatName.mockResolvedValueOnce('产品群');
     const note1 = groupEvent({ senderId: 'g/oc_note1/omt_t1', chatId: 'oc_note1' });
     expect(await adapter.channelNoteSourceFor?.(note1)).toEqual({
@@ -860,12 +810,10 @@ describe('feishu group lane adapter hooks', () => {
       senderIsOwner: true,
       toolsHint,
     });
-    // 预取失败不影响本条, 也不抛错。
     getChatName.mockRejectedValueOnce(new Error('no permission'));
     expect(
       await adapter.channelNoteSourceFor?.(groupEvent({ senderId: 'g/oc_note2', chatId: 'oc_note2' })),
     ).toEqual({ chatKind: 'group', chatId: 'oc_note2', senderId: 'ou_owner', senderIsOwner: true, toolsHint });
-    // 群成员发言不标用户。
     expect(
       await adapter.channelNoteSourceFor?.(
         groupEvent({ senderId: 'g/oc_note2', chatId: 'oc_note2', speaker: { id: 'ou_m', name: '', isOwner: false } }),
@@ -874,7 +822,6 @@ describe('feishu group lane adapter hooks', () => {
   });
 
   it('channelToolScopeFor: 作用域钉在触发消息所在的 chat / 话题, 用户身份只认 Main 校验过的 speaker / owner', () => {
-    // 群话题 lane: 用户发言。
     expect(
       adapter.channelToolScopeFor?.(groupEvent({ senderId: 'g/oc_g1/omt_t1', chatId: 'oc_g1', messageId: 'om_t1' })),
     ).toEqual({
@@ -890,13 +837,11 @@ describe('feishu group lane adapter hooks', () => {
       triggerMessageId: 'om_t1',
       companion: false,
     });
-    // 群 lane 成员发言: 不是用户。
     expect(
       adapter.channelToolScopeFor?.(
         groupEvent({ senderId: 'g/oc_g1', speaker: { id: 'ou_alice', name: 'Alice', isOwner: false } }),
       ),
     ).toMatchObject({ chatKind: 'group', threadId: '', requesterIsOwner: false, respondent: 'ou_alice' });
-    // 私聊: 没有 speaker 时按 TOFU owner open_id 判定; 外部用户私聊(speaker 非 owner)不是用户。
     expect(
       adapter.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', chatId: 'oc_p2p', speaker: undefined })),
     ).toMatchObject({ chatKind: 'direct', chatId: 'oc_p2p', laneUserId: 'ou_owner', requesterIsOwner: true });
@@ -933,7 +878,6 @@ describe('feishu group lane adapter hooks', () => {
       '(im:message.group_msg.include_bot:read)',
     );
     expect(sendMarkdownText.mock.calls[0][1]).toContain('错误详情：code=99991672 no permission');
-    // 一键跳转当前 bot 应用的权限页(appId 取自 getStatus)
     expect(sendMarkdownText.mock.calls[0][1]).toContain(
       '[点击前往](https://open.feishu.cn/app/cli_abc/auth)',
     );
@@ -944,7 +888,6 @@ describe('feishu group lane adapter hooks', () => {
   });
 
   it('prepareAgentTurnText: 未连接(appId 未知)时链接回落控制台首页; Lark 用 larksuite 域名', async () => {
-    // 两个用例各用独立 lane — 失败通知有 per-lane 冷却, 同 lane 第二次会被压掉。
     const idleEvent = () => groupEvent({ senderId: 'g/oc_failchat2', chatId: 'oc_failchat2' });
     getStatus.mockReturnValueOnce({ kind: 'idle' as const });
     sendMarkdownText.mockClear();
