@@ -1,5 +1,7 @@
 export type ComposerVoiceShortcutEvent =
-  | { phase: 'down' | 'cancel' | 'interrupt' }
+  | { phase: 'down' }
+  | { phase: 'cancel' }
+  | { phase: 'interrupt' }
   | { phase: 'up'; duration: number };
 
 export interface ComposerKeyboardVoiceActions {
