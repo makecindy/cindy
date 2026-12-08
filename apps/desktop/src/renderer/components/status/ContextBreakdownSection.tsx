@@ -55,6 +55,10 @@ export function ContextBreakdownSection({
   const { t } = useTranslation();
   const [breakdown, setBreakdown] = useState<ContextBreakdownResult | null>(null);
   const reqSeqRef = useRef(0);
+  const contextTokensRef = useRef(contextTokens);
+  contextTokensRef.current = contextTokens;
+  const contextWindowRef = useRef(contextWindow);
+  contextWindowRef.current = contextWindow;
 
   useEffect(() => {
     setBreakdown(null);
@@ -74,8 +78,8 @@ export function ContextBreakdownSection({
         if (!fetcher) return;
 
         const result = await fetcher(sessionId, {
-          reportedContextTokens: contextTokens,
-          reportedContextWindow: contextWindow,
+          reportedContextTokens: contextTokensRef.current,
+          reportedContextWindow: contextWindowRef.current,
         });
 
         if (!active || seq !== reqSeqRef.current) return;
@@ -90,7 +94,7 @@ export function ContextBreakdownSection({
     return () => {
       active = false;
     };
-  }, [sessionId, deviceId, remoteHostId, contextTokens, contextWindow, inspectTrigger]);
+  }, [sessionId, deviceId, remoteHostId, inspectTrigger]);
 
   if (
     deviceId ||

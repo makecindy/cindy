@@ -297,4 +297,58 @@ describe('ContextBreakdownSection', () => {
     expect(screen.getByText('Second session response')).toBeDefined();
     expect(screen.queryByText('pnpm test:run')).toBeNull();
   });
+
+  it('does not refetch when contextTokens or contextWindow changes while inspectTrigger is unchanged', async () => {
+    mockGetContextBreakdown.mockResolvedValue(sampleBreakdown);
+
+    const { rerender } = render(
+      <ContextBreakdownSection
+        sessionId="session-123"
+        inspectTrigger={1}
+        contextTokens={20_000}
+        contextWindow={200_000}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockGetContextBreakdown).toHaveBeenCalledTimes(1);
+    });
+
+    rerender(
+      <ContextBreakdownSection
+        sessionId="session-123"
+        inspectTrigger={1}
+        contextTokens={25_000}
+        contextWindow={200_000}
+      />,
+    );
+
+    rerender(
+      <ContextBreakdownSection
+        sessionId="session-123"
+        inspectTrigger={1}
+        contextTokens={25_000}
+        contextWindow={300_000}
+      />,
+    );
+
+    expect(mockGetContextBreakdown).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ContextBreakdownSection
+        sessionId="session-123"
+        inspectTrigger={2}
+        contextTokens={30_000}
+        contextWindow={300_000}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockGetContextBreakdown).toHaveBeenCalledTimes(2);
+      expect(mockGetContextBreakdown).toHaveBeenLastCalledWith('session-123', {
+        reportedContextTokens: 30_000,
+        reportedContextWindow: 300_000,
+      });
+    });
+  });
 });
