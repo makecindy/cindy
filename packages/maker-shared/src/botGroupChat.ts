@@ -1414,7 +1414,7 @@ export interface ChatInvitePreview {
   publicAddress?: string;
 }
 export type ChatGroupAction =
-  | { type: 'read'; messageId: string; conversationKind?: 'direct'; failureReadAt?: number }
+  | { type: 'read'; messageId: string; readSeq?: string; conversationKind?: 'direct'; failureReadAt?: number }
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }

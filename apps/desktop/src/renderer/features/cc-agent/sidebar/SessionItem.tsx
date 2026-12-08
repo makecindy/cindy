@@ -261,6 +261,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 
 export interface SessionItemProps {
   inboxMode?: boolean;
+  pinnedRow?: boolean;
   inboxRemoteRank?: number;
   hideInboxActions?: boolean;
   navigationOnly?: boolean;
@@ -305,6 +306,7 @@ export function hasSessionSelectionModifier(modifiers?: SessionClickModifiers): 
 export const SessionItem = withSidebarNavigation<SessionItemProps>(function SessionItem({
   navigate,
   inboxMode = false,
+  pinnedRow = false,
   inboxRemoteRank,
   hideInboxActions = false,
   session,
@@ -345,6 +347,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const rowIdentity = resolveSidebarRowIdentity({
     session,
     taskInfoFields,
+    pinnedRow,
     inboxMode,
     sourceLabel,
     hideRemoteIcon,

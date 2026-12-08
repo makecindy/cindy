@@ -20022,6 +20022,7 @@
       "taskInfo": {
         "harness": "Ikon Harness",
         "project": "Ikon proyek",
+        "projectPinnedHint": "Selalu tampil di Sematan",
         "projectName": "Nama proyek",
         "automation": "Ikon otomatisasi",
         "teammate": "Foto profil Rekan",
@@ -26411,6 +26412,7 @@
     "refresh": "Segarkan kuota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Perbarui sisa kuota",
     "managementUnavailable": "Akun langganan tidak dapat dikelola di jendela ini.",
     "pluginLoginTimeout": "Waktu untuk masuk habis. Coba masuk lagi.",
     "pluginLoginBusy": "Proses masuk sedang berlangsung. Tunggu sampai selesai.",

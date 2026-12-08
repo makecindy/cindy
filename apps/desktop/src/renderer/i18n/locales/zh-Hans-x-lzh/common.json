@@ -19936,6 +19936,7 @@
       "taskInfo": {
         "harness": "Harness 图标",
         "project": "案徽",
+        "projectPinnedHint": "置頂恆顯",
         "projectName": "案名",
         "automation": "自运徽",
         "teammate": "同伴像",
@@ -26301,6 +26302,7 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "更新余额",
     "managementUnavailable": "此窗暂不可管理订阅之账号。",
     "pluginLoginTimeout": "登录逾时，请重试。",
     "pluginLoginBusy": "方登录，请俟其毕。",

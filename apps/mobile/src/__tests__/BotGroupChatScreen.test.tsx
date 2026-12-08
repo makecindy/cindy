@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData, type ChatMaskState } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
+import { chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -12,7 +12,7 @@ import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
-import { useWallpaper, WallpaperContext, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 
 const testThemeContext = createContext('light');
@@ -939,11 +939,8 @@ describe('group timeline', () => {
         members: [], cursor: '2', messages: [rootMessage, notice], reads: [
           { thread_key: 'main', read_seq: '1' }, ...(thread ? [{ thread_key: rootId, read_seq: '1', following: true }] : []),
         ] } };
-    const unread = () => chatRoomRow(page.snapshot.room, page.snapshot, selfId).chatUnread?.count;
-    expect(unread()).toBe(1);
-    const request = vi.fn().mockResolvedValue({ readSeq: '2' });
-    const client = createChatServerClient(request);
-    h.chat = { ...h.chat, server: true, markRead: (ids: string[]) => client.markRead(roomId, page, ids),
+    const markRead = vi.fn();
+    h.chat = { ...h.chat, server: true, markRead,
       state: { kind: 'ready', group: chatGroupView(page, selfId) } };
     await act(async () => root.render(el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: roomId,
       threadRootId: page.threadRootId })));
@@ -953,14 +950,10 @@ describe('group timeline', () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
       h.scroll.onContentSizeChange(400, 2000);
     });
-    expect(request).not.toHaveBeenCalled();
-    expect(unread()).toBe(1);
+    expect(markRead).not.toHaveBeenCalled();
     await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1500 },
       contentSize: { height: 2000 }, layoutMeasurement: { height: 500 } } }));
-    expect(request).toHaveBeenCalledWith(`/conversations/${roomId}/read`, 'POST', {
-      operationId: `read-${thread ? rootId : 'main'}:2`, readSeq: '2', ...(thread ? { threadRootId: rootId } : {}),
-    });
-    expect(unread()).toBe(0);
+    expect(markRead).toHaveBeenCalledWith(expect.arrayContaining([noticeId]));
   });
 
   it('returns from history without new messages and resumes following the tail', async () => {
@@ -1646,7 +1639,7 @@ describe('group timeline', () => {
     expect(steps[1]?.textContent).toContain('groupChat.plan.stepExecuting');
   });
 
-  it.each(['dark', 'light'] as const)('backs group timeline content over wallpaper in %s mode', async mode => {
+  it.each(['dark', 'light'] as const)('keeps group timeline rows transparent over wallpaper while tinting user bubbles in %s mode', async mode => {
     const actual = await vi.importActual<typeof import('@/session/BotGroupSpeakerRow')>('@/session/BotGroupSpeakerRow');
     const speaker = vi.spyOn(await import('@/session/BotGroupSpeakerRow'), 'BotGroupSpeakerRow').mockImplementation(actual.BotGroupSpeakerRow);
     onTestFinished(() => { speaker.mockRestore(); });
@@ -1662,21 +1655,19 @@ describe('group timeline', () => {
       return el(WallpaperContext.Provider, { value: { ...wallpaper, selected, appearance } },
         el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }));
     }
-    const fill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    const readingFill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    const raisedFill = wallpaperRaisedFill(palettes[mode].surfaceElevated, mode, appearance);
     for (const selected of ['custom', 'none'] as const) {
       await act(async () => root.render(el(testThemeContext.Provider, { value: mode }, el(Chat, { selected }))));
       const speakers = all('botGroup.speaking');
       expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.waitingConfirm');
       expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.speaking.planning');
-      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, byId('botGroup.message.userBubble')!]) {
-        const surface = row.closest(`[data-fill="${fill}"]`);
-        expect(Boolean(surface), row.getAttribute('data-testid') ?? '').toBe(selected !== 'none');
-        if (surface) {
-          expect(surface.parentElement?.closest(`[data-fill="${fill}"]`)).toBeNull();
-          expect(surface.querySelector(`[data-fill="${fill}"]`)).toBeNull();
-          expect(surface.closest('[style*="padding-bottom"]')).not.toBe(surface);
-        }
+      const userBubble = byId('botGroup.message.userBubble')!;
+      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, userBubble]) {
+        expect(row.closest(`[data-fill="${readingFill}"]`), row.getAttribute('data-testid') ?? '').toBeNull();
       }
+      expect(userBubble.getAttribute('data-fill')).toBe(selected === 'none' ? palettes[mode].surfaceElevated : raisedFill);
+      expect(userBubble.parentElement?.closest('[data-fill]')).toBeNull();
     }
   });
 

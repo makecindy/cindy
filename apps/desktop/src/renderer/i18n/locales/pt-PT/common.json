@@ -20247,6 +20247,7 @@
       "taskInfo": {
         "harness": "Ícone do harness",
         "project": "Ícone do projeto",
+        "projectPinnedHint": "Sempre visível em Afixados",
         "projectName": "Nome do projeto",
         "automation": "Ícone de automatização",
         "teammate": "Avatar do amigo",
@@ -26754,6 +26755,7 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Atualizar quota restante",
     "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",
     "pluginLoginBusy": "Já está a iniciar sessão. Aguarde a conclusão.",
