@@ -16,6 +16,7 @@ import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pl
 import {
   listPluginEngineSeparateProviders,
   onPluginEngineAccountsChanged,
+  readPluginEngineSeparateProviderUsage,
   readPluginEngineTaskUsage,
 } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../../desktop/src/shared/pluginEngines.js';
@@ -70,6 +71,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    readSeparateProviderUsage: readPluginEngineSeparateProviderUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),

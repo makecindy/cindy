@@ -1472,6 +1472,22 @@ export async function readPluginEngineTaskUsage(
   return usage;
 }
 
+export async function readPluginEngineSeparateProviderUsage(
+  key: string,
+): Promise<GhostHarnessUsage | null> {
+  const ref = resolvePluginEngineProvider(pluginEngineProviderId(key));
+  if (!ref || ref.suffix === null) return null;
+  const engine = liveEngine(ref.engineKey);
+  if (!engine || engine.availability.state === 'unavailable' || !engine.reportsUsage || !engine.accounts?.methods.length) return null;
+  const pool = readPluginEnginePool(ref.engineKey);
+  const first = pool ? providerAccounts(pool, ref.suffix).find((account) => !account.paused) : undefined;
+  if (!first) return null;
+  const state = currentRuntime();
+  const usage = await readUsage(state, ref, first.id);
+  assertOwner(state);
+  return usage;
+}
+
 export async function readPluginEnginePoolAccountUsages(
   providerId: string,
 ): Promise<'unsupported' | Array<{ usage: GhostHarnessUsage | null }> | undefined> {
