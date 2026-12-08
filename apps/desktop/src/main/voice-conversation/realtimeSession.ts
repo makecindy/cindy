@@ -152,6 +152,7 @@ export type ReconnectAudioBuffer = {
   bytes: number;
   hasSpeech: boolean;
   overflowed: boolean;
+  inputId?: string;
 };
 
 export function createReconnectAudioBuffer(): ReconnectAudioBuffer {
@@ -707,6 +708,8 @@ export class RealtimeVoiceSession {
   private preRollAudio: ReconnectAudioBuffer = createReconnectAudioBuffer();
   private pendingUserAudio: ReconnectAudioBuffer | null = null;
   private disconnectedPendingAudio: ReconnectAudioBuffer | null = null;
+  private pendingReplayedInput?: { id: string; throughAudioMs: number };
+  private readonly canonicalInputIds = new Map<string, string>();
   private pendingGreetingCapture: {
     key: string;
     responseId: string | null;
@@ -844,6 +847,30 @@ export class RealtimeVoiceSession {
     const pending = this.disconnectedPendingAudio;
     this.disconnectedPendingAudio = null;
     return pending;
+  }
+
+  markReplayedInput(inputId: string, replayedBytes: number): void {
+    if (this.stopped || !inputId || replayedBytes <= 0) return;
+    this.pendingReplayedInput = {
+      id: inputId,
+      throughAudioMs: this.inputAudioMs + replayedBytes / 32,
+    };
+  }
+
+  private canonicalInputId(id: string): string {
+    return this.canonicalInputIds.get(id) ?? id;
+  }
+
+  private bindReplayedInputId(id: string, audioStartMs?: number): string {
+    const pending = this.pendingReplayedInput;
+    if (pending) {
+      this.pendingReplayedInput = undefined;
+      if (audioStartMs === undefined || audioStartMs < pending.throughAudioMs) {
+        this.canonicalInputIds.set(id, pending.id);
+        return pending.id;
+      }
+    }
+    return this.canonicalInputId(id);
   }
 
   async start(): Promise<void> {
@@ -1252,6 +1279,7 @@ export class RealtimeVoiceSession {
     if (muted) {
       this.preRollAudio = createReconnectAudioBuffer();
       this.pendingUserAudio = null;
+      this.pendingReplayedInput = undefined;
       this.acceptAudioAfterMs = this.inputAudioMs;
       if (this.speakingInput) {
         const input = this.inputs.get(this.speakingInput);
@@ -1273,6 +1301,7 @@ export class RealtimeVoiceSession {
     if (pending) {
       this.preRollAudio = createReconnectAudioBuffer();
       this.pendingUserAudio = null;
+      this.pendingReplayedInput = undefined;
     }
     if (pending && this.speakingInput) {
       const input = this.inputs.get(this.speakingInput);
@@ -1381,7 +1410,11 @@ export class RealtimeVoiceSession {
         question: this.question && !stale,
       });
       if (!suppressed) {
-        this.deps.beginTurn(id, 'user');
+        const turnId = this.bindReplayedInputId(
+          id,
+          typeof e.audio_start_ms === 'number' ? e.audio_start_ms : undefined,
+        );
+        this.deps.beginTurn(turnId, 'user');
         const seeded = this.preRollAudio;
         this.preRollAudio = createReconnectAudioBuffer();
         this.pendingUserAudio = {
@@ -1389,6 +1422,7 @@ export class RealtimeVoiceSession {
           bytes: seeded.bytes,
           hasSpeech: true,
           overflowed: seeded.overflowed,
+          inputId: turnId,
         };
       }
       if (this.adapter.untaggedToolResults && this.latestInput !== id) this.latestInput = null;
@@ -1420,7 +1454,8 @@ export class RealtimeVoiceSession {
         const suppressed = this.question || this.muted;
         this.inputs.set(id, { suppressed, question: this.question });
         if (!suppressed) {
-          this.deps.beginTurn(id, 'user');
+          const turnId = this.bindReplayedInputId(id);
+          this.deps.beginTurn(turnId, 'user');
           const seeded = this.preRollAudio;
           this.preRollAudio = createReconnectAudioBuffer();
           this.pendingUserAudio = {
@@ -1428,6 +1463,7 @@ export class RealtimeVoiceSession {
             bytes: seeded.bytes,
             hasSpeech: true,
             overflowed: seeded.overflowed,
+            inputId: turnId,
           };
         }
       }
@@ -1474,7 +1510,9 @@ export class RealtimeVoiceSession {
       }
       input.text = e.transcript;
       if (input.suppressed) this.send({ type: 'conversation.item.delete', item_id: id });
-      if (!input.suppressed && input.text!.trim()) this.deps.turn(id, 'user', input.text!);
+      if (!input.suppressed && input.text!.trim()) {
+        this.deps.turn(this.canonicalInputId(id), 'user', input.text!);
+      }
       if (!this.muted && (!input.suppressed || input.question))
         this.deps.emit({
           type: 'realtime-utterance',
@@ -1514,6 +1552,7 @@ export class RealtimeVoiceSession {
       if (responseKind === 'user') {
         this.preRollAudio = createReconnectAudioBuffer();
         this.pendingUserAudio = null;
+        this.pendingReplayedInput = undefined;
       }
       if (
         responseKind === 'greeting' &&
@@ -2204,13 +2243,14 @@ export class RealtimeVoiceSession {
       }
 
       const hasContent = Boolean(tool.request || input?.text?.trim());
+      const handoffId = id ? this.canonicalInputId(id) : '';
       const rawResult: RealtimeHandoffResult =
         canMutate && hasContent
           ? await (tool.delivery !== undefined
-              ? this.deps.handoff(id!, tool.supplement, tool.request || undefined, tool.delivery)
+              ? this.deps.handoff(handoffId, tool.supplement, tool.request || undefined, tool.delivery)
               : tool.request
-                ? this.deps.handoff(id!, tool.supplement, tool.request)
-                : this.deps.handoff(id!, tool.supplement))
+                ? this.deps.handoff(handoffId, tool.supplement, tool.request)
+                : this.deps.handoff(handoffId, tool.supplement))
           : false;
       const accepted = typeof rawResult === 'boolean' ? rawResult : rawResult.accepted;
       const outputPayload: boolean | Record<string, unknown> =
@@ -2378,6 +2418,7 @@ export class RealtimeVoiceSession {
     this.clearServerUserResponseWait();
     this.preRollAudio = createReconnectAudioBuffer();
     this.pendingUserAudio = null;
+    this.pendingReplayedInput = undefined;
     this.playbackBusyUntilMs = 0;
     this.activePlaybackKind = null;
     this.flushPendingChatSync();
@@ -2950,7 +2991,9 @@ export class RealtimeVoiceSession {
       if (this.pendingUserAudio) {
         this.disconnectedPendingAudio = this.pendingUserAudio;
       } else if (this.preRollAudio.hasSpeech && !this.response && !this.awaitingResponse) {
-        this.disconnectedPendingAudio = this.preRollAudio;
+        this.disconnectedPendingAudio = this.pendingReplayedInput
+          ? { ...this.preRollAudio, inputId: this.pendingReplayedInput.id }
+          : this.preRollAudio;
       }
     }
     if (this.adapter?.isDashScope) {
@@ -3042,6 +3085,8 @@ export class RealtimeVoiceSession {
     this.recentServerEvents.length = 0;
     this.preRollAudio = createReconnectAudioBuffer();
     this.pendingUserAudio = null;
+    this.pendingReplayedInput = undefined;
+    this.canonicalInputIds.clear();
     this.totalBuffered = 0;
 
     const socket = this.socket;

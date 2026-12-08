@@ -876,7 +876,21 @@ export class VoiceConversationService {
       }
       let next: RealtimeVoiceSession | undefined;
       try {
-        const reference = call.dialogue!.nativeReconnectContext?.() ?? call.dialogue!.nativeContext();
+        const excludeTurnId =
+          seededAudio?.inputId &&
+          call.reconnectAudio === seededAudio &&
+          seededAudio.hasSpeech &&
+          !seededAudio.overflowed &&
+          seededAudio.chunks.length > 0 &&
+          !call.realtimeMuted &&
+          !call.suspendedForDictation &&
+          !call.realtimeQuestion
+            ? seededAudio.inputId
+            : undefined;
+        const reference =
+          call.dialogue!.nativeReconnectContext?.(
+            excludeTurnId ? { excludeTurnId } : undefined,
+          ) ?? call.dialogue!.nativeContext();
         next = this.createRealtimeSession(call, selection, reference, assertCurrent);
         call.pendingRealtime = next;
         await next.start();
@@ -937,6 +951,9 @@ export class VoiceConversationService {
               event: { type: 'realtime-reconnect-audio-lost' },
             });
           } else {
+            if (bufferedAudio === seededAudio && seededAudio.inputId) {
+              next.markReplayedInput(seededAudio.inputId, bufferedAudio.bytes);
+            }
             let replayedBytes = 0;
             let replayFailed = false;
             for (const chunk of bufferedAudio.chunks) {
@@ -952,9 +969,14 @@ export class VoiceConversationService {
               replayedBytes += chunk.pcm.byteLength;
             }
             if (!replayFailed) {
-              const startIndex = bufferedAudio === seededAudio && call.subtitleInput === seededSubtitleInput
-                ? seededChunkCount
-                : 0;
+              const alreadyTranscribedSeed =
+                bufferedAudio === seededAudio &&
+                (call.subtitleInput === seededSubtitleInput ||
+                  Boolean(
+                    seededAudio.inputId &&
+                      call.dialogue?.hasCompletedNativeUserTurn?.(seededAudio.inputId),
+                  ));
+              const startIndex = alreadyTranscribedSeed ? seededChunkCount : 0;
               this.queueRealtimeSubtitleReplay(call, bufferedAudio.chunks.slice(startIndex));
             }
             if (replayFailed) {

@@ -5,7 +5,11 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
 import { hasVoiceConversationLease } from '../lease.js';
 import { SpeechError } from '../speechError.js';
-import { nativeVoiceCallInstructions, type NativeVoiceCallReference } from '@cindy/maker-core';
+import {
+  VoiceCallContext,
+  nativeVoiceCallInstructions,
+  type NativeVoiceCallReference,
+} from '@cindy/maker-core';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { CINDY_REALTIME_MODEL_ID, type RealtimeVoiceGuide } from '../../../shared/realtimeVoice.js';
@@ -2274,4 +2278,208 @@ it.each([false, true])('keeps subtitle audio in capture order with a delayed sid
   expect(appendAudio.mock.calls.map(([pcm]) => new Int16Array(pcm)[0])).toEqual([
     1_000, 2_000, 3_000,
   ]);
+});
+
+it('reconciles already-transcribed replayed user speech across reconnect without duplicating history or turns', async () => {
+  const tone = (bytes: number, amplitude: number): ArrayBuffer => {
+    const samples = new Int16Array(bytes / 2);
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = i % 2 === 0 ? amplitude : -amplitude;
+    }
+    return samples.buffer;
+  };
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const peers: WebSocket[] = [];
+  const sessionInstructions: string[] = [];
+  const socketAppends: number[][] = [];
+  server.on('connection', (socket) => {
+    const idx = peers.length;
+    peers.push(socket);
+    socketAppends.push([]);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        sessionInstructions[idx] = String(e.session?.instructions ?? '');
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      } else if (e.type === 'input_audio_buffer.append') {
+        socketAppends[idx]!.push(Buffer.from(e.audio, 'base64').byteLength);
+      }
+    });
+  });
+
+  const dispatchedHandoffs: Array<{ inputId: string; original: string }> = [];
+  const context = new VoiceCallContext({
+    callId: 'reconcile-call',
+    identity: '',
+    reference: '',
+    changed: () => {},
+    generate: async () => '',
+    handoff: async (input) => {
+      dispatchedHandoffs.push({ inputId: input.inputId, original: input.original });
+      return true;
+    },
+  });
+  context.recordNativeTurn('u_0', 'user', '先记住这个前置问题', true);
+  context.recordNativeTurn('a_0', 'assistant', '记住了', true);
+
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: (): NativeVoiceCallReference => ({
+      companionName: 'Cindy',
+      identity: '',
+      locale: 'zh-CN',
+    }),
+    nativeReconnectContext: (options?: { excludeTurnId?: string }): NativeVoiceCallReference => ({
+      companionName: 'Cindy',
+      identity: '',
+      locale: 'zh-CN',
+      callResumeTurns: context.record.turns
+        .filter((turn) => turn.complete && turn.id !== options?.excludeTurnId)
+        .map((turn) => ({ role: turn.role, content: turn.text })),
+    }),
+    hasCompletedNativeUserTurn: (id: string) =>
+      context.record.turns.some((turn) => turn.id === id && turn.role === 'user' && turn.complete),
+    beginNativeTurn: (id: string) => context.beginNativeTurn(id),
+    nativeTurn: (id: string, role: 'user' | 'assistant', text: string, complete = true) =>
+      context.recordNativeTurn(id, role, text, complete),
+    nativeHandoff: (id: string, supplement: string, request?: string) =>
+      context.handoffNativeTurn(id, supplement, request),
+    nativeInterrupt: (id: string) => context.interruptNativeTurn(id),
+  };
+
+  const emit = vi.fn();
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: 'ws://127.0.0.1:' + address.port,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [10],
+    createProvider: vi.fn(async () => {
+      throw new Error('no sidecar');
+    }),
+    connection: vi.fn((): never => {
+      throw new Error('no tts');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'reconcile-call',
+  });
+
+  peers[0]!.send(
+    JSON.stringify({
+      type: 'input_audio_buffer.speech_started',
+      item_id: 'u_1',
+      audio_start_ms: 0,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ event: { type: 'realtime-input-start', itemId: 'u_1' } }),
+    ),
+  );
+  service.audio(1, 'reconcile-call', tone(6_400, 1_500), undefined, 0);
+  peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'u_1' }));
+  peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u_1' }));
+  peers[0]!.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'u_1',
+      transcript: '帮我查一下今天天气',
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(context.record.turns.map((turn) => turn.id)).toEqual(['u_0', 'a_0', 'u_1']),
+  );
+
+  peers[0]!.close(1001, 'Going away');
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ event: { type: 'realtime-reconnected' } }),
+    ),
+  );
+
+  expect(sessionInstructions[1]).toContain('先记住这个前置问题');
+  expect(sessionInstructions[1]).not.toContain('帮我查一下今天天气');
+  await vi.waitFor(() => expect(socketAppends[1]!.length).toBeGreaterThanOrEqual(1));
+
+  peers[1]!.send(
+    JSON.stringify({
+      type: 'input_audio_buffer.speech_started',
+      item_id: 'u_2',
+      audio_start_ms: 0,
+    }),
+  );
+  peers[1]!.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'u_2' }));
+  peers[1]!.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u_2' }));
+  peers[1]!.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'u_2',
+      transcript: '帮我查一下今天天气',
+    }),
+  );
+  peers[1]!.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_2' } }));
+  peers[1]!.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp_2',
+      item_id: 'tool_1',
+      call_id: 'fc_1',
+      name: 'handoff_task',
+      arguments: JSON.stringify({ request: '帮我查一下今天天气', supplement: '' }),
+    }),
+  );
+  peers[1]!.send(JSON.stringify({ type: 'response.done', response: { id: 'resp_2', status: 'completed' } }));
+  await vi.waitFor(() => expect(dispatchedHandoffs).toHaveLength(1));
+  expect(dispatchedHandoffs[0]).toEqual({ inputId: 'u_1', original: '帮我查一下今天天气' });
+  expect(context.record.turns.map((turn) => ({ id: turn.id, text: turn.text }))).toEqual([
+    { id: 'u_0', text: '先记住这个前置问题' },
+    { id: 'a_0', text: '记住了' },
+    { id: 'u_1', text: '帮我查一下今天天气' },
+  ]);
+
+  peers[1]!.send(
+    JSON.stringify({
+      type: 'input_audio_buffer.speech_started',
+      item_id: 'u_3',
+      audio_start_ms: 5_000,
+    }),
+  );
+  peers[1]!.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'u_3',
+      transcript: '顺便看看明天',
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(context.record.turns.map((turn) => turn.id)).toEqual(['u_0', 'a_0', 'u_1', 'u_3']),
+  );
 });
