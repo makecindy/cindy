@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { release as osRelease } from 'node:os';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
 import type { DesktopPermissionStatus } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
@@ -387,20 +387,14 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     if (shortcutTimer || controller?.masked || deps.screenLocked()) return;
     await prepareAwayGuardPermission();
     if ((await readDesktopInputPermission()) !== 'granted') {
-      await dialog.showMessageBox({
-        type: 'warning',
-        message: t('settings.windowBehavior.awayGuard.permission'),
-      });
+      deps.notifyFailure('permission');
       return;
     }
     shortcutTimer = setTimeout(() => {
       shortcutTimer = null;
-      void controller?.activate().catch(async (error) => {
+      void controller?.activate().catch((error) => {
         log.warn('manual away cover failed', error);
-        await dialog.showMessageBox({
-          type: 'warning',
-          message: t('settings.windowBehavior.awayGuard.previewUnavailable'),
-        });
+        deps.notifyFailure(awayGuardFailure(error));
       });
     }, AWAY_GUARD_PREVIEW_DELAY_MS);
   });
