@@ -99,6 +99,30 @@ describe('Bot canonical Session registry', () => {
     await expect(read()).resolves.toBeUndefined();
   });
 
+  it('recognizes local companion-created tasks before the first send records responsibility', async () => {
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, remote_host_id TEXT, orca_role TEXT,
+        source TEXT, created_by_session TEXT);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, requesting_bot_id TEXT, target_bot_id TEXT, child_session_id TEXT);
+      INSERT INTO bot_profiles VALUES ('creator', 'active'), ('other-bot', 'active');
+      INSERT INTO sessions VALUES
+        ('main', 'active', NULL, NULL, 'bot', NULL),
+        ('child', 'active', NULL, NULL, NULL, '{"kind":"session","sessionId":"main","botId":"creator"}'),
+        ('ordinary', 'active', NULL, NULL, NULL, NULL),
+        ('spoofed', 'active', NULL, NULL, NULL, '{"kind":"session","sessionId":"main","botId":"other-bot"}'),
+        ('remote-creator', 'active', NULL, NULL, NULL, '{"kind":"session","sessionId":"main","botId":"creator","deviceId":"remote"}');
+      INSERT INTO bot_session_links VALUES ('main-link', 'creator', 'main', 'canonical', NULL);
+    `);
+    const read = captureLocalCompanionDelegation('child');
+    await expect(read()).resolves.toEqual({ botId: 'creator', linkId: 'main-link' });
+    for (const id of ['ordinary', 'spoofed', 'remote-creator']) {
+      await expect(captureLocalCompanionDelegation(id)()).resolves.toBeUndefined();
+    }
+    sqlite.exec("UPDATE bot_session_links SET archived_at = 1 WHERE id = 'main-link'");
+    await expect(read()).resolves.toBeUndefined();
+  });
+
   it('fails closed when the registry has no canonical link', async () => {
     await expect(resolveBotCanonicalSession('bot-1')).resolves.toEqual({
       status: 'missing',

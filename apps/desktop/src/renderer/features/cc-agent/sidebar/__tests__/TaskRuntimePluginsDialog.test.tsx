@@ -45,12 +45,17 @@ it('starts unselected and saves only explicit task choices', async () => {
   }]]);
 });
 
-it('enables request control on local codex, disables it on remote or acp tasks, and ignores stale owner saves', async () => {
+it('enables request control on local Codex and managed ACP, and ignores stale owner saves', async () => {
   const { rerender } = render(<TaskRuntimePluginsDialog session={{ ...session, agentKind: 'codex' }} onDismiss={dismiss} />);
   const codexEditor = await screen.findByRole('checkbox', { name: 'will-model-request' });
   expect((codexEditor as HTMLInputElement).disabled).toBe(false);
 
-  rerender(<TaskRuntimePluginsDialog session={{ ...session, remoteHostId: 'ssh-box' }} onDismiss={dismiss} />);
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, providerId: 'acp-plugin:fixture:dsh@provider' }} onDismiss={dismiss} />);
+  expect((screen.getByRole('checkbox', { name: 'will-model-request' }) as HTMLInputElement).disabled).toBe(false);
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, providerId: 'acp-plugin:fixture:dsh' }} onDismiss={dismiss} />);
+  expect((screen.getByRole('checkbox', { name: 'will-model-request' }) as HTMLInputElement).disabled).toBe(true);
+
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, providerId: 'acp-plugin:fixture:dsh@provider', remoteHostId: 'ssh-box' }} onDismiss={dismiss} />);
   const remoteEditor = await screen.findByRole('checkbox', { name: 'will-model-request' });
   expect((remoteEditor as HTMLInputElement).disabled).toBe(true);
   setDataOwnerGeneration('other-owner');

@@ -457,8 +457,8 @@ describe('task runtime plugin control', () => {
 
   it('composes only selected providers in task order', async () => {
     const f = fixture({ 'will-start-turn': [{ pluginId: 'second', onFailure: 'block' }, { pluginId: 'first', onFailure: 'block' }] });
-    f.screen.mockImplementation(async (_point, data, target) => {
-      if (!('route' in data)) throw new Error('Route fixture required');
+    f.screen.mockImplementation(async (_point, data, target): Promise<GhostRuntimeControlPointResult> => {
+      if (!('route' in data) || data.route.agentKind === 'acp') throw new Error('Built-in route fixture required');
       return { action: 'route', ghostId: target.pluginId, ghostName: target.pluginId,
         reason: '', route: { ...data.route, model: `${data.route.model}-next` } };
     });
@@ -995,6 +995,21 @@ describe('task runtime plugin control', () => {
       retention.dropSession('task-x');
       rmSync(rootDir, { recursive: true, force: true });
     }
+  });
+
+  it('lets local managed ACP defer explicit payload selection to the proxy', async () => {
+    const settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: 'block' as const }] };
+    const f = fixture(settings);
+    const managedAcpRequestSupported = vi.fn(async (id: string) => id === 'managed');
+    const service = createTaskRuntimePlugins({
+      control: f.control, readSettings: () => settings,
+      readRoute: async () => { throw new Error('Task runtime unavailable'); },
+      managedAcpRequestSupported,
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    await expect(service.prepare('managed', 'hello')).resolves.toEqual({});
+    await expect(service.prepare('standalone', 'hello')).rejects.toThrow('Task runtime unavailable');
+    expect(f.screen).not.toHaveBeenCalled();
   });
 
   it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(

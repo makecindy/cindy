@@ -1,4 +1,6 @@
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+
+import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
@@ -49,7 +51,27 @@ export function captureLocalCompanionDelegation(sessionId: string) {
           eq(sessions.status, 'active'), isNull(sessions.remoteHostId),
           or(isNull(sessions.orcaRole), eq(sessions.orcaRole, 'lead'))))
         .limit(1);
-      return ownerCurrent() ? delegation : undefined;
+      if (!ownerCurrent()) return undefined;
+      if (delegation) return delegation;
+
+      // The local handoff writes its creator into the task row before enqueueing the first message.
+      const [child] = await db.client.drizzle.select({ createdBy: sessions.createdBySession })
+        .from(sessions)
+        .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active'),
+          isNull(sessions.remoteHostId), or(isNull(sessions.orcaRole), eq(sessions.orcaRole, 'lead'))))
+        .limit(1);
+      const creator = parseSessionCreatedBy(child?.createdBy);
+      if (!creator?.botId || creator.deviceId || creator.sessionId === sessionId || !ownerCurrent()) return undefined;
+      const [link] = await db.client.drizzle.select({ botId: botSessionLinks.botId, linkId: botSessionLinks.id })
+        .from(botSessionLinks)
+        .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+        .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+        .where(and(eq(botSessionLinks.sessionId, creator.sessionId), eq(botSessionLinks.botId, creator.botId),
+          inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine']),
+          isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'), eq(sessions.status, 'active'),
+          eq(sessions.source, 'bot'), isNull(sessions.remoteHostId)))
+        .limit(1);
+      return ownerCurrent() ? link : undefined;
     } catch {
       return undefined;
     }

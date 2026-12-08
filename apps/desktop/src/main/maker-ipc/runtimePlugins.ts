@@ -26,6 +26,7 @@ export function createTaskRuntimePlugins(deps: {
   routeAvailable(route: GhostModelRoute): Promise<boolean>;
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
   requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
+  managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
 }) {
   return {
@@ -62,9 +63,12 @@ export function createTaskRuntimePlugins(deps: {
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
         if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
-        const selected = ordinaryTargets?.length
-          ? await deps.readRoute(sessionId)
-          : await deps.readRoute(sessionId).catch(() => undefined);
+        // Managed ACP has no built-in route. Its proxy invokes the hook on the wire request.
+        const selected = await deps.readRoute(sessionId).catch(async error => {
+          if (!ordinaryTargets?.length) return undefined;
+          if (!await deps.managedAcpRequestSupported?.(sessionId)) throw error;
+          return undefined;
+        });
         if (!selected || (!ordinaryTargets?.length && selected.agentKind !== 'pi')) return {};
         const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
         const directClaudeSubscription = selected.agentKind === 'cc'

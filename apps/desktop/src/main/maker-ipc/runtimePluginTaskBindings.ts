@@ -1,12 +1,15 @@
 import { assembleSystemPromptSections, resolveAgentCredentialMode, TASK_SYSTEM_PROMPT, type EngineKind, type Maker } from '@cindy/maker-core';
 import { and, eq, ne } from 'drizzle-orm';
 import { parseRuntimePluginSettings } from '../../shared/pluginRuntime.js';
+import { matchesHostModelProviderAllowlist, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { RuntimePluginControlError, type createRuntimePluginControl } from '../cindy-brain/runtimeControl.js';
 import { resolveGhostUserHookModel, withGhostUserHookModel } from '../cindy-brain/subscriptionGateway.js';
 import type { createRuntimePluginHost } from '../cindy-brain/runtimePluginHostCore.js';
 import { isAnthropicWireModel } from '../maker-host/claude-gateway-config.js';
 import { hasClaudeNativeLogin as defaultHasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { hasCompanionPayloadPlugins, readCompanionPayloadGrants, readRuntimePluginSettings, readTaskRuntimePluginSettings, setCompanionPayloadPlugin, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { isXaiSubscriptionProviderId } from '../maker-host/subscription-account-auth.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -18,7 +21,7 @@ import { botProfiles } from '../localDb/schema.js';
 import { activeDataOwnerId, isOwnerBoundaryPending } from '../ownerContext.js';
 import { createTaskRuntimePlugins } from './runtimePlugins.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
-import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
+import { readAcpSessionRuntimeProfiles, type createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
 
 type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type ReadProfiles = ReturnType<typeof createReadSessionRuntimeProfiles>;
@@ -85,6 +88,18 @@ export function createPrepareTaskRuntimePluginTurn({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
     readCompanionPayloadTargets,
+    managedAcpRequestSupported: async sessionId => {
+      const profiles = await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
+      const route = profiles?.pendingMutation?.profile ?? profiles?.effective;
+      if (route?.agentKind !== 'acp' || route.agentDeviceId || maker.getSession(sessionId)?.remoteHostId) return false;
+      const provider = pluginEngineHostProviderIdFromProviderId(route.providerId);
+      if (!provider || provider.startsWith('byok-')) return false;
+      const key = pluginEngineKeyFromProviderId(route.providerId);
+      const routing = getPluginHarnessRegistry().list().find(harness => harness.key === key)?.hostModelRouting;
+      return !!routing?.protocols.length && matchesHostModelProviderAllowlist(
+        routing.providers, provider, { xai: () => isXaiSubscriptionProviderId(provider) },
+      );
+    },
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
