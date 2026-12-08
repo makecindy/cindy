@@ -495,10 +495,11 @@ it('blocks a share with stale continuity status when the host is offline without
   }));
 });
 
-it.each([false, true])('allows sending via an online standby share when the host computer is offline (cached=%s)', async (useCache) => {
-  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: true, hostDeviceOnline: false, standbyOnline: true });
+it.each([[false, true], [true, true], [false, false], [true, false]] as const)(
+  'allows sending via a live standby catalog despite owner offline (cached=%s, renderer standby=%s)', async (useCache, standbyOnline) => {
+  receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: standbyOnline, hostDeviceOnline: false, standbyOnline });
   const standbyProviders = { providers: [{ id: 'shared', name: 'Shared', connected: true,
-    agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }] };
+    agents: ['pi'], routing: {}, models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
   if (useCache) cachedProviders.mockReturnValue(standbyProviders);
   const invoke = vi.fn(async (_device: string, channel: string) => {
     if (channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');

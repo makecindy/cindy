@@ -273,11 +273,10 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
 
         let providersRes = initialProvidersRes;
         let providersFromCache = cachedSourceReady;
-        const mayUseStandby = selectedShare && (directShare ? directShare.standbyOnline === true : true);
         const earlyDefinitiveKey = selectedShare
           ? firstRejectedErrorKey([providersRes, statusRes], definitiveShareErrorKey)
           : null;
-        if (!earlyDefinitiveKey && statusOfflineOrStale && cachedSourceReady && mayUseStandby) {
+        if (!earlyDefinitiveKey && statusOfflineOrStale && cachedSourceReady) {
           const [liveProvidersRes] = await Promise.allSettled([
             invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', []),
           ]);
@@ -293,7 +292,6 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           readProviderMetadataContinuity(providersRes.value)?.stale === true;
         const providersFreshStandbyReady =
           statusOfflineOrStale &&
-          mayUseStandby &&
           !providersFromCache &&
           providerProbe.status === 'ready' &&
           providerProbe.sourceReady &&
@@ -314,7 +312,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         if (
           shareDefinitiveKey ||
           (statusFailedOrStale && !providersFreshStandbyReady) ||
-          (shareLocallyOffline && !hostProvenOnline) ||
+          (shareLocallyOffline && !hostProvenOnline && !providersFreshStandbyReady) ||
           (selectedShare && providersStale) ||
           providerProbe.status === 'error' ||
           (providerProbe.status === 'unsupported' &&
