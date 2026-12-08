@@ -288,7 +288,6 @@ export async function openLocalAgentRuntime(
         }
         await fs.rm(temporary, { recursive: true, force: true }).catch(() => {});
         unregisterVisibleRuntime?.();
-        if (handle) visibleHost?.released(sessionId);
       })().catch((error) => {
         closing = undefined;
         throw error;
@@ -430,7 +429,11 @@ export async function openLocalAgentRuntime(
     return next;
   };
   const start = (resume?: string, expected = epoch) => locked(() => startUnlocked(resume, expected));
-  if (visibleHost) unregisterVisibleRuntime = registerLocalAgentVisibleRuntime(sessionId, input.access === 'full' ? 'native' : 'client-only', close);
+  if (visibleHost) {
+    unregisterVisibleRuntime = registerLocalAgentVisibleRuntime(
+      sessionId, input.access === 'full' ? 'native' : 'client-only', close, visibleHost.released,
+    );
+  }
   try {
     handle = await start(resumeBinding.native);
   } catch (error) {

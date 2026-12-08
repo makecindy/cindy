@@ -104,7 +104,7 @@ function fixture() {
 it('keeps permission edits read-only until the visible app releases the task', async () => {
   const f = fixture();
   const close = vi.fn(async () => unregister());
-  const unregister = registerLocalAgentVisibleRuntime('task', 'native', close);
+  const unregister = registerLocalAgentVisibleRuntime('task', 'native', close, vi.fn());
   try {
     await expect(f.setMode('ask')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     await expect(f.setPlan(true)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });

@@ -35,11 +35,14 @@ export function registerLocalAgentVisibleRuntime(
   sessionId: string,
   toolPolicy: LocalAppToolPolicy,
   close: (sendLockHeld: boolean) => Promise<void>,
+  released: (sessionId: string) => void,
 ): () => void {
   const runtime = { toolPolicy, close };
   externalRuntimes.set(sessionId, runtime);
   return () => {
-    if (externalRuntimes.get(sessionId) === runtime) externalRuntimes.delete(sessionId);
+    if (externalRuntimes.get(sessionId) !== runtime) return;
+    externalRuntimes.delete(sessionId);
+    released(sessionId);
   };
 }
 

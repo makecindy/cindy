@@ -66,14 +66,17 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { visible?: boolean; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { opening?: (id: string) => void; released?: (id: string) => void; visible?: boolean; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
   const maker = { startLocalAgentSession: vi.fn(async (..._args: any[]) => first) };
   const host = {
-    open: vi.fn(async (_options: any) => first),
-    released: vi.fn(),
+    open: vi.fn(async (opts: { id: string; permissionMode?: string }) => {
+      options.opening?.(opts.id);
+      return first;
+    }),
+    released: vi.fn(options.released),
     persistInput: vi.fn(async (..._args: any[]) => {}),
     close: vi.fn(async (_id: string, session: any) => session.close()),
   };
@@ -356,6 +359,17 @@ describe('local client runtime lifecycle', () => {
     await takeOverLocalAgentVisibleSession(id);
     expect(localAppToolPolicy(id)).toBeNull();
     expect(f.host.released).toHaveBeenCalledWith(id);
+  });
+
+  it('clears the displayed app control when a visible task fails to finish opening', async () => {
+    let openedId: string | undefined;
+    const released = vi.fn((id: string) => expect(localAppToolPolicy(id)).toBeNull());
+    await expect(fixture({ visible: true, released, opening: id => {
+      openedId = id;
+      expect(localAppToolPolicy(id)).toBe('client-only');
+      throw new Error('open failed after task publication');
+    } })).rejects.toThrow();
+    expect(released).toHaveBeenCalledExactlyOnceWith(openedId);
   });
 
   it('fences the app before handing the visible task to Cindy', async () => {
