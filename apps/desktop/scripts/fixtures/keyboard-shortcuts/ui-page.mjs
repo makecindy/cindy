@@ -13,8 +13,35 @@ export default {
     'show-main-window': { about: 'Find the platform default, rebind it, handle a conflict, clear it and restore the default' },
     'show-main-window-voice': { about: 'Keep an existing voice shortcut when it matches the new main-window default' },
     'show-main-window-account-switch': { about: 'Keep, restore and clear a saved main-window binding used by another account for voice input' },
+    'reset-all-occupied': { about: 'See the occupied key when resetting all shortcuts, retain the prior settings and retry' },
   },
   async check(page, ui) {
+    if (ui.case === 'reset-all-occupied') {
+      const name = await ui.t('settings.shortcuts.items.region-screenshot.label');
+      await page.getByRole('textbox').fill(name);
+      const shot = page.locator('#settings-shortcut-region-screenshot');
+      const reset = await ui.t('settings.shortcuts.resetAll');
+      const confirmReset = async () => {
+        await page.getByRole('button', { name: reset, exact: true }).click();
+        await page.getByRole('alertdialog').getByRole('button', { name: reset, exact: true }).click();
+      };
+      await confirmReset();
+      const hint = await ui.t('settings.shortcuts.errors.globalOccupied');
+      const occupied = page.getByText(hint);
+      await occupied.waitFor();
+      if (ui.role !== 'before') {
+        const combo = { darwin: '⌥⌘C', win32: 'Ctrl+Alt+C', linux: 'Alt+Shift+A' }[ui.platform];
+        assert.equal(await occupied.textContent(), `${combo} · ${hint}`);
+      }
+      assert.equal(await shot.locator('kbd').last().textContent(), 'F18');
+      await ui.capture('occupied');
+      await ui.emit('release-occupied-key', null);
+      await confirmReset();
+      await page.getByRole('button', { name: reset, exact: true }).waitFor({ state: 'detached' });
+      await occupied.waitFor({ state: 'detached' });
+      assert.equal(await shot.locator('kbd').last().textContent(), 'A');
+      return;
+    }
     if (ui.case.startsWith('show-main-window')) {
       if (ui.role === 'before' && ui.case !== 'show-main-window-account-switch') return;
       const name = await ui.t('settings.shortcuts.items.show-main-window.label');

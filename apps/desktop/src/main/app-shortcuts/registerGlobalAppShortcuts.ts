@@ -1,5 +1,11 @@
 import { globalShortcut } from 'electron';
-import { comboToElectronAccelerator, voiceInputShortcutToAppShortcutCombo, type AppShortcutId } from '../../shared/appShortcuts.js';
+import {
+  appShortcutCombosEqual,
+  comboToElectronAccelerator,
+  voiceInputShortcutToAppShortcutCombo,
+  type AppShortcutCombo,
+  type AppShortcutId,
+} from '../../shared/appShortcuts.js';
 import { createLogger } from '../logger.js';
 import { voiceShortcutRegistration } from '../voice-input/voiceShortcutRegistration.js';
 import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore.js';
@@ -11,6 +17,10 @@ import {
 } from './index.js';
 
 const log = createLogger('app-shortcuts');
+
+function sameBinding(a: AppShortcutCombo | null | undefined, b: AppShortcutCombo | null | undefined): boolean {
+  return a === b || Boolean(a && b && appShortcutCombosEqual(a, b));
+}
 
 export function registerGlobalAppShortcuts(
   handlers: { showMainWindow: () => void; captureRegion: () => void },
@@ -80,12 +90,24 @@ export function registerGlobalAppShortcuts(
       sync();
     }
   });
-  store.setShowShortcutReservation((combo) => {
-    const accelerator = comboToElectronAccelerator(combo, process.platform);
-    if (!accelerator) return false;
-    if (registered.has(accelerator)) return () => {};
-    if (!claim('show-main-window', accelerator, handlers.showMainWindow)) return false;
-    return () => release(accelerator);
+  store.setGlobalShortcutReservation((previous, next) => {
+    const before = store.getEffectiveMap(undefined, previous);
+    const after = store.getEffectiveMap(undefined, next);
+    const acquired: string[] = [];
+    const rollback = () => acquired.forEach(release);
+    for (const [id, perform] of actions) {
+      const combo = after.get(id)?.[0];
+      if (!combo) continue;
+      if (sameBinding(before.get(id)?.[0], combo) && sameBinding(previous[id], next[id])) continue;
+      const accelerator = comboToElectronAccelerator(combo, process.platform);
+      if (accelerator && registered.has(accelerator)) continue;
+      if (!accelerator || !claim(id, accelerator, perform)) {
+        rollback();
+        return { unavailable: combo };
+      }
+      acquired.push(accelerator);
+    }
+    return acquired.length ? rollback : undefined;
   });
   let initial = true;
   const unsubscribeVoice = voiceInputDataStore.observeShortcut((shortcut) => {
@@ -99,7 +121,7 @@ export function registerGlobalAppShortcuts(
     unsubscribeVoice();
     voiceShortcutRegistration.off('released', onVoiceReleased);
     store.setVoiceShortcut(null);
-    store.setShowShortcutReservation(undefined);
+    store.setGlobalShortcutReservation(undefined);
     for (const accelerator of registered.keys()) release(accelerator);
   };
 }

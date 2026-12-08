@@ -248,11 +248,87 @@ describe('desktop global shortcuts', () => {
     native.keys.set('F18', otherApp);
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
     expect(snapshot().globalFailures).toEqual(['region-screenshot', 'show-main-window']);
+    setOverride('copy-session-link', 'F19');
+    expect(disk()['copy-session-link']).toEqual(key('F19'));
     setOverride('region-screenshot', null);
     expect(snapshot().globalFailures).toEqual(['show-main-window']);
     setOverride('show-main-window', null);
     expect(snapshot().globalFailures).toEqual([]);
     expect([...native.keys.values()]).toEqual([otherApp, otherApp]);
+  });
+
+  it('checks both sides of a host swap while recording has released their previous registrations', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    setOverride('show-main-window', 'F17');
+    record(true);
+    const external = vi.fn();
+    native.keys.set('F17', external);
+    const swap = () => getAppShortcutStore().commitHost(
+      { 'show-main-window': key('F18'), 'region-screenshot': key('F17') },
+      ['show-main-window', 'region-screenshot'], {},
+    );
+    await expect(swap()).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(native.keys.has('F18')).toBe(false);
+    expect(native.keys.get('F17')).toBe(external);
+    expect(disk()).toEqual({ 'show-main-window': key('F17'), 'region-screenshot': key('F18') });
+    native.keys.delete('F17');
+    await swap();
+    record(false);
+    native.keys.get('F18')!();
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(captureRegion).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === 'linux')('reserves reactivated defaults together before resetting local and global overrides', () => {
+    const mac = process.platform === 'darwin';
+    const showDefault = mac ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const captureDefault = mac ? 'Ctrl+Shift+A' : 'Alt+Shift+A';
+    const showLabel = mac ? '⌥⌘C' : showDefault;
+    const captureLabel = mac ? '⌃⇧A' : captureDefault;
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    setBinding({}, 'copy-session-link', { ...key('KeyC'), ctrl: !mac, meta: mac, alt: true });
+    const file = path.join(native.directory, 'app-shortcuts.v1.json');
+    const original = fs.readFileSync(file);
+    const overrides = snapshot().overrides;
+    const capture = native.keys.get('F18');
+    const external = vi.fn();
+    native.keys.set(showDefault, external);
+    expect(() => resetBindings({})).toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${showLabel}`);
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(snapshot().overrides).toEqual(overrides);
+    expect(native.keys.get(showDefault)).toBe(external);
+    expect(native.keys.get('F18')).toBe(capture);
+    native.keys.delete(showDefault);
+
+    native.keys.set(captureDefault, external);
+    expect(() => resetBindings({})).toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${captureLabel}`);
+    expect(native.keys.has(showDefault)).toBe(false);
+    expect(native.keys.get(captureDefault)).toBe(external);
+    expect(native.keys.get('F18')).toBe(capture);
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(snapshot().overrides).toEqual(overrides);
+    native.keys.delete(captureDefault);
+
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      expect(native.keys.has(showDefault)).toBe(true);
+      expect(native.keys.has(captureDefault)).toBe(true);
+      throw new Error('disk full');
+    });
+    expect(() => resetBindings({})).toThrow('APP_SHORTCUTS_WRITE_FAILED');
+    expect([...native.keys.keys()]).toEqual(['F18']);
+    native.keys.get('F18')!();
+    expect(captureRegion).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(snapshot().overrides).toEqual(overrides);
+
+    resetBindings({});
+    expect(disk()).toEqual({});
+    expect(native.keys.has('F18')).toBe(false);
+    native.keys.get(showDefault)!();
+    native.keys.get(captureDefault)!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(captureRegion).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])('retains the old key and file on rejected rebind (recording=%s)', recording => {

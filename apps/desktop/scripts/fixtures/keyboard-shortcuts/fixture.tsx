@@ -1,17 +1,26 @@
 import { mountPage, subscription } from '../../ui-page/harness';
 import { KeyboardShortcutsSection } from '../../../src/renderer/components/settings/KeyboardShortcutsSection';
-import type { AppShortcutCombo, AppShortcutId, AppShortcutOverrides } from '../../../src/shared/appShortcuts';
+import { formatAppShortcutCombo, type AppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../../src/shared/appShortcuts';
 import type { VoiceInputShortcut } from '../../../src/shared/voiceInputData';
 import { createIpcError } from '../../../src/shared/ipc-errors';
 
 mountPage({
   host: (ctx) => {
-    const overrides: AppShortcutOverrides = {};
+    let overrides: AppShortcutOverrides = {};
     if (ctx.case === 'companions') {
       overrides['open-companion:removed'] = { code: 'KeyU', ctrl: true, alt: true, meta: false, shift: false };
     }
     const state = () => ({ platform: ctx.platform, linuxX11: ctx.platform === 'linux', overrides: { ...overrides } });
     const modifiers = { ctrl: ctx.platform !== 'darwin', meta: ctx.platform === 'darwin', alt: true, shift: false };
+    const occupiedCombo = ctx.platform === 'linux'
+      ? { ...modifiers, code: 'KeyA', ctrl: false, shift: true }
+      : { ...modifiers, code: 'KeyC' };
+    let occupied = ctx.case === 'reset-all-occupied';
+    if (occupied) {
+      if (ctx.platform !== 'linux') overrides['toggle-sidebar'] = occupiedCombo;
+      overrides['region-screenshot'] = { code: 'F18', meta: false, ctrl: false, shift: false, alt: false };
+    }
+    subscription('release-occupied-key')(() => { occupied = false; });
     const savedVoice: VoiceInputShortcut = {
       trigger: 'keyboard', code: 'KeyJ', key: 'j', modifiers: { ...modifiers, fn: false },
     };
@@ -30,9 +39,15 @@ mountPage({
         getState: state,
         onChanged: (callback: typeof notify) => { notify = callback; },
         setRecording: () => {},
+        resetAll: async () => {
+          if (occupied) throw createIpcError('APP_SHORTCUT_UNAVAILABLE', formatAppShortcutCombo(occupiedCombo, ctx.platform));
+          overrides = {};
+          notify(state());
+          return state();
+        },
         setOverride: async (id: AppShortcutId, combo: AppShortcutCombo | null) => {
           if (ctx.case === 'show-main-window' && id === 'show-main-window' && combo?.code === 'KeyY') {
-            throw createIpcError('APP_SHORTCUT_UNAVAILABLE', 'Occupied fixture key');
+            throw createIpcError('APP_SHORTCUT_UNAVAILABLE', formatAppShortcutCombo(combo, ctx.platform));
           }
           overrides[id] = combo;
           notify(state());

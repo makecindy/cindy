@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isLinuxX11Session } from '../linuxX11Session.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
+import { formatAppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import {
   AppShortcutStore,
   APP_SHORTCUTS_FILE_NAME,
@@ -111,14 +111,16 @@ function runStoreMutation(mutation: () => AppShortcutOverrideRejection | null, i
       `failed to save app shortcut overrides: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (rejection) {
-    throwIpcError(rejection === 'global-unavailable' ? 'APP_SHORTCUT_UNAVAILABLE' : 'INVALID_PARAMS', rejectionMessage(rejection, id));
+  if (!rejection) return;
+  if (typeof rejection === 'object') {
+    throwIpcError('APP_SHORTCUT_UNAVAILABLE', formatAppShortcutCombo(rejection.unavailable, process.platform));
   }
+  throwIpcError('INVALID_PARAMS', rejectionMessage(rejection, id));
 }
 
 const recordingResetHooked = new WeakSet<Electron.WebContents>();
 
-function rejectionMessage(rejection: AppShortcutOverrideRejection, id: unknown): string {
+function rejectionMessage(rejection: Extract<AppShortcutOverrideRejection, string>, id: unknown): string {
   switch (rejection) {
     case 'unknown-id':
       return `unknown app shortcut id: ${String(id)}`;
@@ -136,8 +138,6 @@ function rejectionMessage(rejection: AppShortcutOverrideRejection, id: unknown):
       return 'shortcut combo cannot be expressed as a menu accelerator on macOS';
     case 'global-unusable':
       return 'shortcut combo cannot be used as a system-wide shortcut';
-    case 'global-unavailable':
-      return 'system-wide shortcut could not be registered';
     case 'conflict':
       return 'shortcut combo conflicts with another shortcut in an overlapping scope';
   }

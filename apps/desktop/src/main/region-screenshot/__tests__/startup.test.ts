@@ -40,7 +40,7 @@ vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../app-shortcuts', () => ({
   getAppShortcutStore: () => ({
     setVoiceShortcut: () => false,
-    setShowShortcutReservation: vi.fn(),
+    setGlobalShortcutReservation: vi.fn(),
     subscribe: () => () => {},
     getEffectiveCombos: (id: string) => id === 'region-screenshot' ? ['screenshot'] : [],
   }),

@@ -292,13 +292,11 @@ export function KeyboardShortcutsSection({
     (requestId: number, err: unknown, id?: AppShortcutId) => {
       if (requestId !== mutationRequestIdRef.current) return;
       const ipcError = extractIpcError(err);
-      const message = t(
-        ipcError?.code === 'APP_SHORTCUT_UNAVAILABLE'
-          ? 'settings.shortcuts.errors.globalOccupied'
-          : ipcError?.code === 'INVALID_PARAMS'
-            ? 'settings.shortcuts.errors.notBindable'
-            : 'settings.shortcuts.errors.saveFailed',
-      );
+      const message = ipcError?.code === 'APP_SHORTCUT_UNAVAILABLE'
+        ? `${ipcError.message.replace(`[${ipcError.code}] `, '')} · ${t('settings.shortcuts.errors.globalOccupied')}`
+        : t(ipcError?.code === 'INVALID_PARAMS'
+          ? 'settings.shortcuts.errors.notBindable'
+          : 'settings.shortcuts.errors.saveFailed');
       if (id) setError({ id, message });
       else setGlobalError(message);
     },

@@ -31,6 +31,10 @@ const log = createLogger('app-shortcuts:store');
 
 export const APP_SHORTCUTS_FILE_NAME = 'app-shortcuts.v1.json';
 
+type UnavailableShortcut = { unavailable: AppShortcutCombo };
+type GlobalShortcutReservation = (previous: AppShortcutOverrides, next: AppShortcutOverrides) =>
+  UnavailableShortcut | (() => void) | undefined;
+
 export type AppShortcutOverrideRejection =
   | 'unknown-id'
   | 'not-rebindable'
@@ -40,7 +44,7 @@ export type AppShortcutOverrideRejection =
   | 'system-reserved'
   | 'menu-inexpressible'
   | 'global-unusable'
-  | 'global-unavailable'
+  | UnavailableShortcut
   | 'conflict';
 
 export interface AppShortcutStoreOptions {
@@ -53,13 +57,13 @@ export interface AppShortcutStoreOptions {
 export class AppShortcutStore {
   private overrides: AppShortcutOverrides | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
-  private reserveShowShortcut?: (combo: AppShortcutCombo) => false | (() => void);
+  private reserveGlobalShortcuts?: GlobalShortcutReservation;
   private voiceCombo: AppShortcutCombo | null = null;
 
   constructor(private readonly options: AppShortcutStoreOptions) {}
 
-  setShowShortcutReservation(reserve: typeof this.reserveShowShortcut): void {
-    this.reserveShowShortcut = reserve;
+  setGlobalShortcutReservation(reserve: GlobalShortcutReservation | undefined): void {
+    this.reserveGlobalShortcuts = reserve;
   }
 
   setVoiceShortcut(combo: AppShortcutCombo | null): boolean {
@@ -121,8 +125,8 @@ export class AppShortcutStore {
       return {
         ...(Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] }),
         prepareWrite: () => {
-          const undo = this.reserveChangedShowShortcut(previous, current);
-          if (undo === false) throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
+          const undo = this.prepareGlobalShortcuts(previous, current);
+          if (typeof undo === 'object') throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
           return undo;
         },
       };
@@ -159,16 +163,13 @@ export class AppShortcutStore {
     return getEffectiveAppShortcuts(overrides, this.options.platform, yieldToCombos, this.options.linuxX11);
   }
 
-  private reserveChangedShowShortcut(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
-    if (!this.reserveShowShortcut) return;
+  private prepareGlobalShortcuts(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
+    if (!this.reserveGlobalShortcuts) return;
     const old = previous['show-main-window'];
     const candidate = next['show-main-window'];
-    if (old === candidate || (old && candidate && appShortcutCombosEqual(old, candidate))) return;
-
-    if (candidate && this.voiceCombo && appShortcutCombosEqual(this.voiceCombo, candidate)) return false;
-    const effective = this.getEffectiveMap(undefined, next).get('show-main-window')?.[0];
-    if (!effective) return;
-    return this.reserveShowShortcut(effective);
+    if (candidate && this.voiceCombo && appShortcutCombosEqual(candidate, this.voiceCombo)
+      && !(old && appShortcutCombosEqual(old, candidate))) return { unavailable: candidate };
+    return this.reserveGlobalShortcuts(previous, next);
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
@@ -281,8 +282,8 @@ export class AppShortcutStore {
 
   private replaceOverrides(next: AppShortcutOverrides): AppShortcutOverrideRejection | null {
 
-    const rollbackReservation = this.reserveChangedShowShortcut(this.load(), next);
-    if (rollbackReservation === false) return 'global-unavailable';
+    const rollbackReservation = this.prepareGlobalShortcuts(this.load(), next);
+    if (typeof rollbackReservation === 'object') return rollbackReservation;
     try {
       this.save(next);
     } catch (error) {
