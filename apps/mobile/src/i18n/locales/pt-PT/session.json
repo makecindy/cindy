@@ -712,6 +712,7 @@
     "readableHistoryRecoveryDescription": "Mantenha o histórico da conversa e a tarefa original. Reenvie a sua última mensagem na nova tarefa.",
     "requestFormatError": "A aplicação enviou um pedido inválido, pelo que não foi possível concluir esta resposta.",
     "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
+    "companionModelRequired": "Não há um modelo disponível para este amigo no computador principal. Nesse computador, selecione um modelo ativo em Definições → Fornecedores de modelos → Encaminhamento inteligente → Modelos dos amigos e tente enviar novamente a mensagem original.",
     "replyFailed": "Não foi possível concluir a resposta",
     "usageLimitReached": "A conta do modelo atingiu o limite de utilização",
     "showErrorDetails": "Detalhes do erro",

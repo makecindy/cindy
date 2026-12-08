@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "Riwayat obrolan dan tugas asli tetap disimpan. Kirim ulang pesan terakhirmu di tugas baru.",
     "requestFormatError": "Aplikasi mengirim format permintaan yang salah, sehingga balasan ini tidak bisa diselesaikan.",
     "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
+    "companionModelRequired": "Tidak ada model yang tersedia untuk rekan ini di komputer utamanya. Di komputer tersebut, pilih model yang aktif di Pengaturan → Penyedia Model → Perutean Cerdas → Model Rekan, lalu coba kirim lagi pesan awal.",
     "replyFailed": "Balasan belum selesai",
     "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
     "showErrorDetails": "Detail error",
