@@ -13,9 +13,9 @@ import { AppShortcutStore } from '../AppShortcutStore';
 import { registerAppShortcutIpc } from '../index';
 import type { AppShortcutCombo } from '../../../shared/appShortcuts';
 
-const combo = (code: string, alt = false): AppShortcutCombo => ({ code, meta: true, ctrl: false, alt, shift: false });
-const desktopCombo = combo('KeyJ');
-const hostCombo = combo('KeyK', true);
+const combo = (code: string): AppShortcutCombo => ({ code, meta: false, ctrl: false, alt: false, shift: false });
+const desktopCombo = combo('F13');
+const hostCombo = combo('F14');
 
 let dataDir = '';
 const file = () => path.join(dataDir, 'app-shortcuts.v1.json');
