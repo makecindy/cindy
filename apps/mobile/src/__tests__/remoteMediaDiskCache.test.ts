@@ -94,6 +94,35 @@ describe('remoteMediaDiskCache', () => {
     await cache.store(URL_A, 'https://new', 'application/pdf', 1000, 'b'.repeat(64));
     expect(await cache.lookup(URL_A)).toMatchObject({ version: 'b'.repeat(64), size: 1000 });
   });
+  it.each([true, false])('safely releases a retired revision during a rewrite (success: %s)', async (success) => {
+    const { io, files } = memoryIO();
+    const cache = createRemoteMediaDiskCache(io);
+    const oldVersion = 'a'.repeat(64);
+    const newVersion = 'b'.repeat(64);
+    await cache.store(URL_A, 'https://old', 'image/png', 1000, oldVersion);
+    const release = cache.protect(URL_A);
+    try {
+      await cache.store(URL_A, 'https://new', 'image/png', 1000, newVersion);
+      const revise = Promise.withResolvers<() => void>();
+      const oldFileName = `${cacheKeyOf(URL_A)}-${oldVersion}.png`;
+      vi.mocked(io.download).mockImplementationOnce(async (_url, name) => {
+        await new Promise<void>((resolve) => revise.resolve(resolve));
+        if (!success) return null;
+        files.set(name, 1000);
+        return 1000;
+      });
+      const write = cache.store(URL_A, 'https://restored', 'image/png', 1000, oldVersion);
+      const finishWrite = await revise.promise;
+      release();
+      expect(files.has(oldFileName)).toBe(true);
+      finishWrite();
+      expect(await write).toBe(success);
+      expect(files.has(oldFileName)).toBe(success);
+      expect(await cache.lookup(URL_A)).toMatchObject({ version: success ? oldVersion : newVersion });
+    } finally {
+      release();
+    }
+  });
   it('protects the source of a pending copy while reclaiming other entries', async () => {
     const h = memoryIO();
     let capacity = 10_000;
