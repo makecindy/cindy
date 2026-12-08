@@ -92,7 +92,7 @@ export class CardActionPendingTracker {
       if (entry.record.clickId !== clickId) continue;
       if (entry.ghostId !== senderGhostId) return false;
       if (status === 'done') {
-        if (!isGhostCardPendingLocking(entry.record)) return true;
+        if (entry.record.phase === 'rejected') return true;
         this.deps.log?.info('card-action acknowledged', { callId, status });
         this.drop(callId, entry, true);
         return true;

@@ -163,6 +163,8 @@ describe('card click lifecycle', () => {
     expect(tracker.acknowledge('other-plugin', { clickId: lastClickId(), status: 'rejected' })).toBe(false);
     expect(tracker.acknowledge('github', { clickId: lastClickId(), status: 'rejected', note: '  Branch\nis behind  ' })).toBe(true);
     expect(tracker.view('call')).toMatchObject({ phase: 'rejected', note: 'Branch is behind' });
+    expect(tracker.acknowledge('github', { clickId: lastClickId(), status: 'done' })).toBe(true);
+    expect(tracker.view('call')).toMatchObject({ phase: 'rejected', note: 'Branch is behind' });
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
   });
 
@@ -175,6 +177,30 @@ describe('card click lifecycle', () => {
     expect(tracker.acknowledge('github', { clickId: lastClickId(), status: 'done' })).toBe(true);
     expect(tracker.view('call')).toBeNull();
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
+  });
+
+  it.each([false, true])('clears the unconfirmed notice on a late done receipt (accepted: %s)', async (accepted) => {
+    const { tracker, dispatcher, changes, lastClickId } = setup();
+    await dispatcher.dispatch('call', 'pr:publish');
+    const clickId = lastClickId();
+    if (accepted) expect(tracker.acknowledge('github', { clickId, status: 'accepted' })).toBe(true);
+    vi.advanceTimersByTime(accepted ? 300_000 : 45_000);
+    expect(tracker.view('call')?.phase).toBe('unconfirmed');
+    expect(tracker.acknowledge('github', { clickId, status: 'done' })).toBe(true);
+    expect(tracker.view('call')).toBeNull();
+    expect(changes.at(-1)).toEqual({ callId: 'call', sessionId: 's', pending: null });
+  });
+
+  it('keeps a retry pending when the original click reports done', async () => {
+    const { tracker, dispatcher, lastClickId } = setup();
+    await dispatcher.dispatch('call', 'pr:publish');
+    const originalClickId = lastClickId();
+    vi.advanceTimersByTime(45_000);
+    await dispatcher.dispatch('call', 'pr:publish');
+    const retryClickId = lastClickId();
+    expect(retryClickId).not.toBe(originalClickId);
+    expect(tracker.acknowledge('github', { clickId: originalClickId, status: 'done' })).toBe(false);
+    expect(tracker.view('call')).toMatchObject({ clickId: retryClickId, phase: 'pending' });
   });
 
   it('keeps the earlier 8 s lock for buttons without processing text and never reports them slow', async () => {
