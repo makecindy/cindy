@@ -798,13 +798,14 @@ it('retries failed uncreated-session outbox records in place without navigating 
   };
   outbox.records = [uncreated];
   let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  const alive = { current: 'task-uncreated' };
   function Harness() {
     hooks = usePendingOutboxActions({
       deviceId: 'pc',
       deviceName: 'Mac Studio',
       sessionId: 'task-uncreated',
       router: { push },
-      outboxSessionAliveRef: { current: 'task-uncreated' },
+      outboxSessionAliveRef: alive,
       setError: vi.fn(),
       setQueueSelectedClientId: select,
       t: ((key: string) => key) as TFunction,
@@ -912,6 +913,13 @@ it('retries failed uncreated-session outbox records in place without navigating 
     expect(ordinaryDelete).not.toHaveBeenCalled();
     act(() => hooks.deleteConfirmedSession(undefined, ordinaryDelete));
     expect(ordinaryDelete).toHaveBeenCalledOnce();
+    outbox.records = [uncreated];
+    let finishWrite!: () => void;
+    outbox.update.mockImplementationOnce(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    act(() => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    alive.current = 'different-task';
+    await act(async () => finishWrite());
+    expect(deleted).not.toHaveBeenCalled();
   } finally {
     outbox.records = [];
     remoteSessionStore.clear();

@@ -5955,10 +5955,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem, deleteConfirmedSession } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
-    onDeletedUncreatedSession: deferredGoBackOneLevel,
+    onDeletedUncreatedSession: () => { if (navigation.isFocused()) deferredGoBackOneLevel(); },
   });
   useEffect(() => observeConfirmedCreationCancellation(mobileDurableOutbox, outboxOwner.accountKey, deviceId, sessionId, () => {
-    if (isMobileAuthOwnerCurrent(outboxOwner) && outboxSessionAliveRef.current === sessionId && navigation.isFocused()) {
+    if (isMobileAuthOwnerCurrent(outboxOwner) && outboxSessionAliveRef.current === sessionId
+      && deviceIdRef.current === deviceId && navigation.isFocused()) {
       deferredGoBackOneLevel();
     }
   }), [outboxOwner, deviceId, sessionId, navigation, deferredGoBackOneLevel]);
@@ -12860,13 +12861,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   }} />
                 </>} />
               )}
-              {cancellingCreation && !failedCreationRecord && dismissedCancellation !== cancellingCreation.item.clientId && (
-                <ErrorNotice message={t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed')}
-                  dismissLabel={t('session.tail.dismissNotice')}
-                  onDismiss={() => setDismissedCancellation(cancellingCreation.item.clientId)}
-                  testID="session.creationCancellationPending" />
-              )}
-              {!creationTask?.enteredWithAttachments && failedCreationRecord && (() => {
+              {cancellingCreation && (() => {
+                const clientId = cancellingCreation.item.clientId;
+                const retry = cancellingCreation.state === 'failed' ? <ErrorNoticeAction
+                  primary label={t('session.screen.retry')} onPress={() => retryStoredOutboxItem(clientId)}
+                  testID="session.creationFailure.retry" /> : null;
+                if (dismissedCancellation === clientId) return retry;
+                return <ErrorNotice message={t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed')}
+                  dismissLabel={t('session.tail.dismissNotice')} onDismiss={() => setDismissedCancellation(clientId)}
+                  testID="session.creationCancellationPending" actions={retry} />;
+              })()}
+              {!creationTask?.enteredWithAttachments && failedCreationRecord && !failedCreationRecord.cancelRequested && (() => {
                 const failureKind = failedCreationRecord.creation?.failureKind
                   ?? classifyOutboxCreationFailure(failedCreationRecord.error ?? '');
                 const canFallbackToProjectFolder = Boolean(
@@ -12874,25 +12879,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 );
                 const reason = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
-                const message = failedCreationRecord.cancelRequested && failedCreationRecord.creation?.worktree
-                  ? t('session.new.worktreeCleanupPending')
-                  : failureKind === 'worktree' ? t('session.new.worktreeCreateFailed', { message: reason }) : reason;
+                const message = failureKind === 'worktree' ? t('session.new.worktreeCreateFailed', { message: reason }) : reason;
                 const deleteAction = <ErrorNoticeAction
                   label={t('session.common.delete')}
                   onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
                   testID="session.creationFailure.delete"
                 />;
-                if (failedCreationRecord.cancelRequested || isReturningOutboxCreationToEdit(failedCreationRecord)) {
-                  const returningToEdit = !failedCreationRecord.cancelRequested;
+                if (isReturningOutboxCreationToEdit(failedCreationRecord)) {
                   return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={<>
                     <ErrorNoticeAction
                       primary
-                      label={t(returningToEdit ? 'session.screen.backToEdit' : 'session.screen.retry')}
-                      onPress={returningToEdit ? () => void returnFailedOutboxCreationToEdit()
-                        : () => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                      label={t('session.screen.backToEdit')}
+                      onPress={() => void returnFailedOutboxCreationToEdit()}
                       testID="session.creationFailure.retry"
                     />
-                    {returningToEdit && deleteAction}
+                    {deleteAction}
                   </>} />;
                 }
                 return (

@@ -93,7 +93,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
     })),
     getSession: vi.fn(async () => null),
     getNewMakerWorktreeBranchPref: vi.fn(async (_baseRepo: string) => ({ baseRepo: '/repo', sourceBranch: 'release', revision: 1 })),
-    patchSessionMeta: vi.fn(async () => ({})),
+    patchSessionMeta: vi.fn(async () => ({ id: 'sess-1', status: 'deleted' })),
     worktree: {
       detectCwd: vi.fn(async () => ({
         isGitRepo: true,
