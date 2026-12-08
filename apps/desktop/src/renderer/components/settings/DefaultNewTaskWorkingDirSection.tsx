@@ -4,7 +4,8 @@ import { Folder, RotateCcw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
-import { isDataOwnerIdCurrent, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { normalizeProjectKey } from '../../../shared/projectKeys';
 import { toast } from '@/lib/toast';
 import {
   setDefaultNewTaskWorkingDir,
@@ -33,9 +34,17 @@ export function DefaultNewTaskWorkingDirSection({ ownerId }: { ownerId: string |
       }
       const result = await window.electronAPI.showOpenDirectoryDialog();
       if (result.canceled || !result.path || !isDataOwnerIdCurrent(owner)) return;
+      const projectKey = normalizeProjectKey(`local:${result.path}`);
+      if (!projectKey) return;
+      const selectionOwner = getDataOwnerGeneration();
+      await window.electronAPI.sidebarSettings.setProjectHidden(projectKey, false, {
+        dataOwnerId: ownerId,
+        ownerGeneration: selectionOwner.generation,
+      });
+      if (!isDataOwnerGenerationCurrent(selectionOwner)) return;
       setDefaultNewTaskWorkingDir(ownerId, result.path);
     } catch {
-      toast.error(t('settings.defaultNewTaskWorkingDir.failed'));
+      if (isDataOwnerIdCurrent(owner)) toast.error(t('settings.defaultNewTaskWorkingDir.failed'));
     } finally {
       pending.current = false;
       setBusy(false);

@@ -7,6 +7,7 @@ import { setDefaultNewTaskWorkingDir } from '../../../src/renderer/state/default
 import { getLastCreatedTaskWorkspace, rememberCreatedTaskWorkspace, resolveDeviceSwitchWorkspace } from '../../../src/renderer/state/lastCreatedTaskWorkspace';
 import { patchDraft, setNewMakerDraftOwner, useNewMakerDraft } from '../../../src/renderer/state/newMakerDraft';
 import { clearHiddenLocalProjectWorkspace, resolveVisibleLocalDefaultWorkingDir } from '../../../src/renderer/state/removedProjectWorkspace';
+import { DefaultNewTaskWorkingDirSection } from '../../../src/renderer/components/settings/DefaultNewTaskWorkingDirSection';
 import { FolderPickerPopover } from '../../../src/renderer/components/new-chat/FolderPickerPopover';
 import { SessionProjectMoveSubmenu } from '../../../src/renderer/features/cc-agent/sidebar/SessionProjectMoveSubmenu';
 import { Button } from '../../../src/renderer/components/ui/button';
@@ -15,9 +16,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../..
 setDataOwnerGeneration('fixture', 1);
 const localProject = 'D:/work/cindy';
 const defaultRemovalCase = ctx.case === 'removed-local-default';
-const removalCase = ctx.case === 'removed-local' || defaultRemovalCase;
+const defaultReselectionCase = ctx.case === 'reselected-local-default';
+const removalCase = ctx.case === 'removed-local' || defaultRemovalCase || defaultReselectionCase;
 const hiddenProjects = ['local:d:/work/cindy'];
-if (defaultRemovalCase) {
+let settingsHiddenProjects = hiddenProjects;
+if (defaultReselectionCase) {
+  setDefaultNewTaskWorkingDir('fixture', localProject);
+} else if (defaultRemovalCase) {
   setNewMakerDraftOwner('fixture');
   setDefaultNewTaskWorkingDir('fixture', localProject);
   patchDraft({ deviceLinkDeviceId: 'studio', workingDir: '/studio/Remote Project', explicitNoProject: false });
@@ -55,6 +60,24 @@ function RemovedLocalProjectFixture() {
   </div>;
 }
 
+function ReselectedLocalDefaultFixture() {
+  const options = useProjectPickerOptions();
+  const [workingDir, setWorkingDir] = useState(() =>
+    resolveVisibleLocalDefaultWorkingDir('fixture', settingsHiddenProjects, 'win32'),
+  );
+  const { t } = useTranslation();
+  return <div className="space-y-4 p-8">
+    <DefaultNewTaskWorkingDirSection ownerId="fixture" />
+    <Button data-testid="reopen-new-chat" onClick={() =>
+      setWorkingDir(resolveVisibleLocalDefaultWorkingDir('fixture', settingsHiddenProjects, 'win32'))}>
+      {t('ccAgent.sidebar.newDialogue')}
+    </Button>
+    <output data-testid="local-default-selection" className="ms-3 text-sm">
+      {getProjectPickerDisplayName(workingDir, options) ?? t('newChat.folderPicker.dialogue')}
+    </output>
+  </div>;
+}
+
 function PickerFixture() {
   const options = useProjectPickerOptions();
   const [open, setOpen] = useState(false);
@@ -79,6 +102,16 @@ function PickerFixture() {
 mountPage({
   host: () => ({
     platform: 'win32',
+    showOpenDirectoryDialog: async () => ({ canceled: false, path: localProject }),
+    sidebarSettings: {
+      setProjectHidden: async (key: string, hidden: boolean, stamp: { dataOwnerId: string; ownerGeneration: number }) => {
+        if (key !== `local:${localProject}` || hidden || stamp.dataOwnerId !== 'fixture' || stamp.ownerGeneration !== 1) {
+          throw new Error('Unexpected default project selection');
+        }
+        settingsHiddenProjects = [];
+        return true;
+      },
+    },
     localDb: {
       recentWorkdirs: { list: async () => [
         ...(!removalCase ? [{ path: localProject, exists: true, lastUsedAt: '2026-10-29T00:00:00.000Z' }] : []),
@@ -94,5 +127,7 @@ mountPage({
       },
     },
   }),
-  render: () => removalCase ? <RemovedLocalProjectFixture /> : <PickerFixture />,
+  render: () => defaultReselectionCase
+    ? <ReselectedLocalDefaultFixture />
+    : removalCase ? <RemovedLocalProjectFixture /> : <PickerFixture />,
 });

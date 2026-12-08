@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDefaultNewTaskWorkingDir, setDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
+import { resolveVisibleLocalDefaultWorkingDir } from '@/state/removedProjectWorkspace';
 import { DefaultNewTaskWorkingDirSection } from '../DefaultNewTaskWorkingDirSection';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -28,7 +29,11 @@ describe('default working directory setting', () => {
         cancel = () => resolve({ canceled: true });
       }))
       .mockResolvedValueOnce({ canceled: false, path: '/projects/cindy' });
-    vi.stubGlobal('electronAPI', { showOpenDirectoryDialog: choose });
+    const unhide = vi.fn(async () => false);
+    vi.stubGlobal('electronAPI', {
+      showOpenDirectoryDialog: choose,
+      sidebarSettings: { setProjectHidden: unhide },
+    });
     render(<DefaultNewTaskWorkingDirSection ownerId="owner-a" />);
 
     fireEvent.click(
@@ -46,17 +51,66 @@ describe('default working directory setting', () => {
       ).toBe(false),
     );
     expect(getDefaultNewTaskWorkingDir('owner-a')).toBeNull();
+    expect(unhide).not.toHaveBeenCalled();
 
     fireEvent.click(
       screen.getByRole('button', { name: 'settings.defaultNewTaskWorkingDir.choose' }),
     );
     await screen.findByText('/projects/cindy');
     expect(getDefaultNewTaskWorkingDir('owner-a')).toBe('/projects/cindy');
+    expect(unhide).toHaveBeenCalledOnce();
 
     fireEvent.click(
       screen.getByRole('button', { name: 'settings.defaultNewTaskWorkingDir.clear' }),
     );
     await waitFor(() => expect(getDefaultNewTaskWorkingDir('owner-a')).toBeNull());
+    expect(unhide).toHaveBeenCalledOnce();
+  });
+
+  it('allows an explicitly reselected removed project to become the default again', async () => {
+    const owner = getDataOwnerGeneration();
+    const path = 'D:/Work/Cindy';
+    const hidden = new Set(['local:d:/work/CINDY/']);
+    setDefaultNewTaskWorkingDir('owner-a', path);
+    expect(resolveVisibleLocalDefaultWorkingDir('owner-a', hidden, 'win32')).toBeNull();
+    const unhide = vi.fn(async () => {
+      hidden.clear();
+      return true;
+    });
+    vi.stubGlobal('electronAPI', {
+      platform: 'win32',
+      showOpenDirectoryDialog: vi.fn(async () => ({ canceled: false, path })),
+      sidebarSettings: { setProjectHidden: unhide },
+    });
+    render(<DefaultNewTaskWorkingDirSection ownerId="owner-a" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaultNewTaskWorkingDir.choose' }));
+
+    await waitFor(() => expect(unhide).toHaveBeenCalledExactlyOnceWith('local:D:/Work/Cindy', false, {
+      dataOwnerId: owner.dataOwnerId,
+      ownerGeneration: owner.generation,
+    }));
+    expect(resolveVisibleLocalDefaultWorkingDir('owner-a', hidden, 'win32')).toBe(path);
+  });
+
+  it('does not save a default when the account changes while restoring project visibility', async () => {
+    let finish!: (changed: boolean) => void;
+    const unhide = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    vi.stubGlobal('electronAPI', {
+      showOpenDirectoryDialog: vi.fn(async () => ({ canceled: false, path: '/projects/private-a' })),
+      sidebarSettings: { setProjectHidden: unhide },
+    });
+    render(<DefaultNewTaskWorkingDirSection ownerId="owner-a" />);
+    const choose = screen.getByRole('button', { name: 'settings.defaultNewTaskWorkingDir.choose' });
+
+    fireEvent.click(choose);
+    await waitFor(() => expect(unhide).toHaveBeenCalledOnce());
+    setDataOwnerGeneration('owner-b');
+    finish(true);
+
+    await waitFor(() => expect(choose.hasAttribute('disabled')).toBe(false));
+    expect(getDefaultNewTaskWorkingDir('owner-a')).toBeNull();
+    expect(getDefaultNewTaskWorkingDir('owner-b')).toBeNull();
   });
 
   it('discards a directory selection completed after switching accounts', async () => {

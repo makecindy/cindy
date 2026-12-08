@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 export default {
   name: 'project-picker-aliases', entry: './picker-fixture.tsx', viewport: { width: 620, height: 440 },
-  real: 'useProjectPickerOptions, useProjectAliases, FolderPickerPopover, SessionProjectMoveSubmenu and hidden project workspace reconciliation',
+  real: 'useProjectPickerOptions, useProjectAliases, FolderPickerPopover, SessionProjectMoveSubmenu, DefaultNewTaskWorkingDirSection and hidden project workspace reconciliation',
   notCovered: 'Real database persistence, full new-task submission and task relocation; fixture host supplies saved aliases and paths.',
   stubs: {'src/renderer/contexts/AuthContext': {partial: 'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});'}},
   cases: {
@@ -15,10 +15,33 @@ export default {
     move: { about: 'Move-task menu displays the same saved alias and selects the original directory' },
     'removed-local': { about: 'New Chat recovers Dialogue from a stored local project removed from the picker list' },
     'removed-local-default': { about: 'Switching from another computer to local skips a removed default directory' },
+    'reselected-local-default': { about: 'Reselecting a hidden local default in Settings enables it for a fresh task' },
     'move-explicit-project': { about: 'Explicit membership is disabled even when execution uses a checkout' },
   },
-  async ready(page) { await page.getByTestId('open-picker').waitFor(); },
+  async ready(page) {
+    await page.getByTestId('open-picker').or(page.getByTestId('local-default-selection')).waitFor();
+  },
   async check(page, ui) {
+    if (ui.case === 'reselected-local-default') {
+      const selection = page.getByTestId('local-default-selection');
+      assert.equal(await selection.textContent(), await ui.t('newChat.folderPicker.dialogue'));
+      await ui.capture('removed-default-suppressed');
+      const choose = page.getByRole('button', { name: await ui.t('settings.defaultNewTaskWorkingDir.choose'), exact: true });
+      await choose.click();
+      await choose.evaluate(button => new Promise(resolve => {
+        if (!button.disabled) return resolve();
+        const observer = new MutationObserver(() => {
+          if (button.disabled) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(button, { attributes: true, attributeFilter: ['disabled'] });
+      }));
+      await page.getByTestId('reopen-new-chat').click();
+      assert.equal(await selection.textContent(), 'cindy');
+      await ui.capture('reselected-default-restored');
+      return;
+    }
     const picker = page.getByTestId('open-picker');
     if (ui.case === 'removed-local' || ui.case === 'removed-local-default') {
       assert.equal(await picker.textContent(), ui.case === 'removed-local' ? 'cindy' : 'Remote Project');
