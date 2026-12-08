@@ -82,6 +82,42 @@ const label = "[#4022](pr.md)";`;
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+// Test value
+// - Production entry and observable result: matchBareColors keeps division-heavy source color-free.
+// - Bug basis: PR #8543 review; the former RegExp-prefix check copied every source prefix.
+// - Existing coverage gap: existing Markdown tests contain few slashes and did not catch quadratic prefix work.
+// - Minimal failure input: 20,000 repetitions of "a/b;".
+// - Tier: unit; an instrumented String.slice count checks work complexity without a timing threshold.
+test('division-heavy source does not rescan the full prefix for each slash', () => {
+  const source = 'a/b;'.repeat(20_000);
+  const originalSlice = String.prototype.slice;
+  let prefixCopies = 0;
+  String.prototype.slice = function (start, ...args) {
+    if (start === 0 && typeof args[0] === 'number' && args[0] > 64) prefixCopies++;
+    return Reflect.apply(originalSlice, this, [start, ...args]);
+  };
+  let values;
+  try {
+    values = matchBareColors(source);
+  } finally {
+    String.prototype.slice = originalSlice;
+  }
+  assert.deepEqual(values, []);
+  assert.equal(prefixCopies, 0);
+});
+
+// Test value
+// - Production entry and observable result: inspectFile does not block a PR number in JSX title text.
+// - Bug basis: PR #8543 review; JSX closing-tag slashes were mistaken for RegExp starts.
+// - Existing coverage gap: the existing RegExp fixture had no closing JSX tag before its Markdown label.
+// - Minimal failure input: JSX closing tags followed by title="[#4022](pr.md)".
+// - Tier: unit; invokes the production added-line inspector and the shared matcher.
+test('JSX closing tags do not make later Markdown title numbers look like colors', () => {
+  const source = 'const view = <><span></span><p title="[#4022](pr.md)">copy</p></>;';
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
