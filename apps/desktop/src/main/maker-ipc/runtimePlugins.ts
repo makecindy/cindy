@@ -63,7 +63,6 @@ export function createTaskRuntimePlugins(deps: {
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
         if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
-        // Managed ACP has no built-in route. Its proxy invokes the hook on the wire request.
         const selected = await deps.readRoute(sessionId).catch(async error => {
           if (!ordinaryTargets?.length) return undefined;
           if (!await deps.managedAcpRequestSupported?.(sessionId)) throw error;

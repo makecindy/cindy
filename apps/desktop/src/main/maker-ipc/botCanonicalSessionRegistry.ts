@@ -54,7 +54,6 @@ export function captureLocalCompanionDelegation(sessionId: string) {
       if (!ownerCurrent()) return undefined;
       if (delegation) return delegation;
 
-      // The local handoff writes its creator into the task row before enqueueing the first message.
       const [child] = await db.client.drizzle.select({ createdBy: sessions.createdBySession })
         .from(sessions)
         .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active'),
