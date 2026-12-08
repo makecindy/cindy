@@ -11,6 +11,7 @@ const GLYPH_DESCENDERS = new Set(['j', 'g', 'y', 'p', 'q']);
 const SURFACE_GLYPHS = {
   'cluster-glyph': 'j',
   'cluster-compact': 'J',
+  'cluster-cjk': '林',
   'cluster-row': 'J',
   'stack-header': 'J',
   'thread-18': 'J',
@@ -121,9 +122,15 @@ export default {
         const glyphRight = Math.min(png.width, Math.ceil((info.glyphBox.left + info.glyphBox.width) * dpr));
         const ink = glyphInkBounds(png.data, png.width, png.height, fill, inset, glyphLeft, glyphRight);
         measurements.push({ id: cell.id, kind: 'surface', descender: true, dpr, info, ink });
+        if (!(Number.parseFloat(info.fontSize) >= 10)) {
+          failures.push(cell.id + ': avatar glyph is smaller than 10px (font=' + info.fontSize + ')');
+        }
         if (!ink) {
           failures.push(cell.id + ': no glyph ink found for ' + JSON.stringify(cell.glyph));
           continue;
+        }
+        if (ink.topGap < 2) {
+          failures.push(cell.id + ': glyph clipped at circle top (topGap=' + ink.topGap + 'px)');
         }
         if (ink.bottomGap < 2) {
           failures.push(cell.id + ': descender clipped at circle bottom (bottomGap=' + ink.bottomGap + 'px, circle=' + info.width + 'px, font=' + info.fontSize + ', lh=' + info.lineHeight + ')');

@@ -172,7 +172,7 @@ describe('BotAvatar rendering', () => {
     expect(botAvatarInitial('')).toBe('?');
   });
 
-  it('caps the glyph at 55% of the circular frame so descenders never clip', () => {
+  it('renders the avatar glyph inside a size container with a tight line height', () => {
     const { container } = render(
       <BotAvatar bot={{ name: 'join', avatar: 'j', avatarColor: 'teal' }} size="sm" />,
     );

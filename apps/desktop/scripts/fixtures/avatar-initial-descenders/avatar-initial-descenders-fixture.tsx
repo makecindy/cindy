@@ -9,12 +9,13 @@ const NAMES = ['June', 'Gary', 'Yara', 'Peter', 'Quinn', 'Alice', 'Mia', 'Ivan']
 const GLYPHS = ['j', 'g', 'y', 'p', 'q', 'a', 'm'];
 
 const MEMBER_JOIN = { botId: 'join', name: 'join', avatar: null, avatarColor: 'teal' };
+const MEMBER_LIN = { botId: 'd', name: '林青', avatar: null, avatarColor: 'green' };
 const FIVE_MEMBERS = [
   MEMBER_JOIN,
   { botId: 'a', name: 'Cindy', avatar: null, avatarColor: 'violet' },
   { botId: 'b', name: 'Nova', avatar: null, avatarColor: 'blue' },
   { botId: 'c', name: 'Chris', avatar: null, avatarColor: 'amber' },
-  { botId: 'd', name: '林青', avatar: null, avatarColor: 'green' },
+  MEMBER_LIN,
 ];
 const FIVE_GLYPH_MEMBERS = [
   { ...MEMBER_JOIN, avatar: 'j' },
@@ -66,6 +67,9 @@ function Grid() {
         </Cell>
         <Cell testId="cell-cluster-compact">
           <BotGroupSidebarAvatar members={FIVE_MEMBERS} compact />
+        </Cell>
+        <Cell testId="cell-cluster-cjk">
+          <BotGroupSidebarAvatar members={[MEMBER_LIN, ...FIVE_MEMBERS.slice(0, 4)]} compact />
         </Cell>
         <Cell testId="cell-cluster-row">
           <BotGroupSidebarAvatar members={FIVE_MEMBERS} />
