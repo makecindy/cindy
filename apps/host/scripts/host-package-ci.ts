@@ -2,23 +2,18 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
+import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
 const regions = ['cn', 'global'] as const;
-const target = process.env.HOST_TARGET;
-const output = process.env.HOST_OUT ?? (process.env.RUNNER_TEMP && path.join(process.env.RUNNER_TEMP, 'host-release'));
-const mode = process.argv[2];
-assert.ok(mode === 'build' || mode === 'smoke', 'Expected build or smoke');
 const platform = process.platform;
-assert.ok(target === 'linux-x64' || target === 'darwin-arm64' || target === 'win32-x64', 'Unsupported package target');
-assert.equal(`${platform}-${process.arch}`, target, 'Run on the native target');
-assert.ok(output && path.isAbsolute(output), 'HOST_OUT must be an absolute path');
+const target = `${platform}-${process.arch}`;
 
 type Region = typeof regions[number];
 type Release = { region: Region; version: string; arch: string; platform: string; environment?: string };
@@ -26,7 +21,6 @@ type Archive = { region: Region; version: string; file: string; sha256: string; 
 type PackageIndex = { commit: string; target: string; label: string; archives: Archive[] };
 
 const readJson = async <T>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
-const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 const run = (cmd: string, args: string[], cwd: string, env = process.env) =>
   execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
 
@@ -51,7 +45,7 @@ async function checkRelease(dir: string, region: Region) {
   return release;
 }
 
-async function build(output: string, target: string) {
+async function build(output: string, commit: string) {
   const manifestPath = path.join(repo, 'apps/desktop/package.json');
   const tag = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF_TYPE === 'tag'
     ? process.env.GITHUB_REF_NAME : undefined;
@@ -86,7 +80,7 @@ async function build(output: string, target: string) {
     const name = packageName(label, region);
     const dir = path.join(output, name);
     const endpointOptions = { allowEnvOverride: false, authRegion: region };
-    run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', 'vite.renderer.config.ts'], repo, {
+    run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG)], repo, {
       ...buildEnv, ...desktopClientBuildEnv(endpointOptions),
     });
     run(process.execPath, ['scripts/build.mjs', '--region', region, '--output', dir], host, buildEnv);
@@ -102,7 +96,7 @@ async function build(output: string, target: string) {
   }
   const index: PackageIndex = { target, commit, label, archives };
   await writeFile(path.join(output, 'host-package-index.json'), JSON.stringify(index, null, 2) + '\n');
-  await writeFile(path.join(output, 'SHA256SUMS'), archives.map(a => `${a.sha256}  ${a.file}\n`).join(''));
+  await writeFile(path.join(output, 'SHA256SUMS'), formatArchiveChecksums(archives));
   await appendFile(process.env.GITHUB_OUTPUT!, `artifact=cindy-host-${label}-${target}\n`);
   await appendFile(process.env.GITHUB_STEP_SUMMARY!, [
     `### Cindy Host ${label} for ${target}`, '', `Commit \`${commit}\`.`, '',
@@ -111,8 +105,13 @@ async function build(output: string, target: string) {
   ].join('\n'));
 }
 
+function formatArchiveChecksums(archives: Archive[]) {
+  return archives.map(archive => `${archive.sha256}  ${archive.file}\n`).join('');
+}
+
 async function verifyInventory(dir: string, archive: Archive) {
   const inventory = path.join(dir, 'SHA256SUMS.json');
+  assert.ok((await lstat(inventory)).isFile(), 'SHA256SUMS.json must be a regular file');
   assert.equal(await sha256(inventory), archive.inventorySha256, 'Inventory digest');
   const expected = new Map(Object.entries(await readJson<Record<string, string>>(inventory)));
   async function visit(folder: string) {
@@ -131,11 +130,34 @@ async function verifyInventory(dir: string, archive: Archive) {
   assert.equal(expected.size, 0, 'Inventory contains missing files');
 }
 
-async function smoke(output: string) {
+export async function unpackVerifiedHostPackages(output: string, temporary: string, commit: string) {
   const index = await readJson<PackageIndex>(path.join(output, 'host-package-index.json'));
   assert.equal(index.target, target);
   assert.equal(index.commit, commit);
   assert.deepEqual(index.archives.map(a => a.region), regions);
+  assert.ok((await readFile(path.join(output, 'SHA256SUMS'), 'utf8')) === formatArchiveChecksums(index.archives),
+    'SHA256SUMS does not match the archive index');
+  const releaseDirs = new Map<Region, string>();
+  for (const archive of index.archives) {
+    const name = packageName(index.label, archive.region);
+    assert.equal(archive.file, `${name}.tar.gz`);
+    const file = path.join(output, archive.file);
+    assert.equal(await sha256(file), archive.sha256, 'Archive digest');
+    const regionRoot = await mkdtemp(path.join(temporary, `${archive.region} release `));
+    run('tar', ['-xzf', file], regionRoot);
+    const entries = await readdir(regionRoot, { withFileTypes: true });
+    assert.ok(entries.length === 1 && entries[0].name === name && entries[0].isDirectory(),
+      `Unexpected archive root for ${archive.region}: expected only ${name}`);
+    const dir = path.join(regionRoot, name);
+    await verifyInventory(dir, archive);
+    const release = await checkRelease(dir, archive.region);
+    assert.equal(release.version, archive.version);
+    releaseDirs.set(archive.region, dir);
+  }
+  return releaseDirs;
+}
+
+async function smoke(output: string, commit: string) {
   const temporary = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy host archive '));
   try {
     const home = path.join(temporary, 'home');
@@ -146,17 +168,8 @@ async function smoke(output: string) {
     for (const key of ['LC_ALL', 'LC_CTYPE', 'XDT_OFFICIAL_SHARED_PROFILE', 'SSH_AUTH_SOCK',
       'http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NODE_OPTIONS', 'NODE_PATH',
       'CINDY_HOST_REGION', 'CINDY_HOST_ENDPOINT_DIR', 'VITE_CINDY_AUTH_REGION']) delete env[key];
-    for (const archive of index.archives) {
-      const name = packageName(index.label, archive.region);
-      assert.equal(archive.file, `${name}.tar.gz`);
-      const file = path.join(output, archive.file);
-      assert.equal(await sha256(file), archive.sha256, 'Archive digest');
-      run('tar', ['-xzf', file], temporary);
-      const dir = path.join(temporary, name);
-      const release = await checkRelease(dir, archive.region);
-      assert.equal(release.version, archive.version);
-      await verifyInventory(dir, archive);
-      env[`CINDY_TEST_HOST_RELEASE_${archive.region.toUpperCase()}`] = dir;
+    for (const [region, dir] of await unpackVerifiedHostPackages(output, temporary, commit)) {
+      env[`CINDY_TEST_HOST_RELEASE_${region.toUpperCase()}`] = dir;
     }
     env.CINDY_TEST_HOST_RELEASE = env.CINDY_TEST_HOST_RELEASE_GLOBAL;
     run(process.execPath, ['scripts/release-region.e2e.mjs'], host, env);
@@ -167,5 +180,14 @@ async function smoke(output: string) {
   }
 }
 
-if (mode === 'build') await build(output, target);
-else await smoke(output);
+if (import.meta.main) {
+  const output = process.env.HOST_OUT ?? (process.env.RUNNER_TEMP && path.join(process.env.RUNNER_TEMP, 'host-release'));
+  const mode = process.argv[2];
+  assert.ok(mode === 'build' || mode === 'smoke', 'Expected build or smoke');
+  assert.ok(target === 'linux-x64' || target === 'darwin-arm64' || target === 'win32-x64', 'Unsupported package target');
+  assert.equal(target, process.env.HOST_TARGET, 'Run on the native target');
+  assert.ok(output && path.isAbsolute(output), 'HOST_OUT must be an absolute path');
+  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  if (mode === 'build') await build(output, commit);
+  else await smoke(output, commit);
+}

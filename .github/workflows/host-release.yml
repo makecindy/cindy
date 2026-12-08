@@ -24,9 +24,16 @@ on:
       - 'apps/host/src/main.ts'
       - 'apps/host/src/background.mjs'
       - 'apps/host/src/control.mjs'
+      - 'apps/host/src/profile-path.mjs'
       - 'apps/host/src/runtime-layout.mjs'
+      - 'apps/host/src/runtime-lock.ts'
       - 'apps/host/src/ipc-route.mjs'
       - 'apps/host/src/server.mjs'
+      - 'apps/host/src/web-client-build.mjs'
+      - 'apps/desktop/vite.renderer.config.ts'
+      - 'apps/web/shim.js'
+      - 'config/endpoint.json'
+      - 'config/endpoint.global.json'
       - 'scripts/shared/client-endpoint-build-env.mjs'
 
 permissions:
