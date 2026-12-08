@@ -2924,9 +2924,11 @@ export class Scheduler extends EventEmitter {
     const residentImpacted =
       existing.lifecycle === 'resident' &&
       !residentExecutorIdentityEquals(existing, nextSchedule);
+    let fenceHeld = false;
     if (residentImpacted) {
       this.activeSchedules.delete(id);
       this.enterResidentTeardownFence(id);
+      fenceHeld = true;
       this.abortResidentEnsure(id);
       await this.abortInflightAndWait(id, new Set());
       await this.releaseResidentExecutorQuiet(existing);
@@ -2967,6 +2969,8 @@ export class Scheduler extends EventEmitter {
         this.abortResidentEnsure(id);
         await this.abortInflightAndWait(id, new Set());
         await this.releaseResidentExecutorQuiet(existing);
+        this.exitResidentTeardownFence(id);
+        fenceHeld = false;
       }
       this.refreshAutomaticDispatchSchedules(updated);
       if (updated.status === 'active') {
@@ -2976,9 +2980,8 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.delete(id);
         this.retireResident(updated);
       }
-      this.exitResidentTeardownFence(id);
     } finally {
-      this.exitResidentTeardownFence(id);
+      if (fenceHeld) this.exitResidentTeardownFence(id);
     }
     if (
       updated.status === 'active' && updated.lifecycle === 'resident' &&
@@ -3188,7 +3191,6 @@ export class Scheduler extends EventEmitter {
       this.replanLatestIssue.delete(id);
       this.replanWriteReceipts.delete(id);
       this.activeSchedules.delete(id);
-      if (fenced) this.exitResidentTeardownFence(id);
       if (deferralCleared) this.emitRuntimeState();
       this.emitScheduleChanged(id, schedule);
       return previousFailure;

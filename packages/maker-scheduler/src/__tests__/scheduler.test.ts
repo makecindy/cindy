@@ -9625,7 +9625,6 @@ describe('resident lifecycle (持续运行)', () => {
     ...residentInput,
     residentConfig: { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 60_000, stopGraceMs: FAST_STOP_GRACE_MS },
   };
-  const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 
   const yieldUntil = async (cond: () => boolean, tries = 500): Promise<void> => {
@@ -9822,6 +9821,45 @@ describe('resident lifecycle (持续运行)', () => {
     }
   });
 
+  it('纯元数据编辑不得减掉其他变更持有的围栏', async () => {
+    vi.useFakeTimers();
+    try {
+      const clock = new FakeClock();
+      const events: string[] = [];
+      let finishRelease!: () => void;
+      const h = makeHarness({
+        clock,
+        ensureResidentExecutor: async () => { events.push('ensure'); },
+        releaseResidentExecutor: async () => {
+          events.push('release:start');
+          await new Promise<void>((resolve) => { finishRelease = resolve; });
+          events.push('release:settled');
+        },
+      });
+      await h.scheduler.start();
+      const s = await h.scheduler.create(fastStopResidentInput);
+      events.length = 0;
+      const paused = h.scheduler.pause(s.id);
+      await vi.advanceTimersByTimeAsync(FAST_STOP_GRACE_MS / 2);
+      const renamed = h.scheduler.update(s.id, { name: 'renamed-while-releasing' });
+      await vi.advanceTimersByTimeAsync(FAST_STOP_GRACE_MS);
+      await renamed;
+      await paused;
+      expect(events).toEqual(['release:start']);
+      const resumed = h.scheduler.resume(s.id);
+      let resumeSettled = false;
+      void resumed.then(() => { resumeSettled = true; }, () => { resumeSettled = true; });
+      await vi.advanceTimersByTimeAsync(FAST_STOP_GRACE_MS * 2);
+      expect(resumeSettled).toBe(false);
+      finishRelease();
+      await resumed;
+      expect(events[0]).toBe('release:start');
+      expect(events.at(-1)).toBe('ensure');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('释放钩子始终不结束时围栏按兜底上限放行，恢复不会永久阻塞', async () => {
     vi.useFakeTimers();
     try {
@@ -9850,6 +9888,53 @@ describe('resident lifecycle (持续运行)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('释出失败后围栏计数必须归零，不歏漏', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => { throw new Error('boom'); },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const fences = (h.scheduler as unknown as { residentTeardownFences: Map<string, number> }).residentTeardownFences;
+    await h.scheduler.pause(s.id);
+    expect(fences.size).toBe(0);
+    await h.scheduler.update(s.id, { name: 'renamed' });
+    expect(fences.size).toBe(0);
+    const resumed = h.scheduler.resume(s.id);
+    await expect(resumed).resolves.toBeTruthy();
+    expect(fences.size).toBe(0);
+  });
+
+  it('释出未结算期间同一计划的运行请求被围栏挡住', async () => {
+    const clock = new FakeClock();
+    const events: string[] = [];
+    let finishRelease!: () => void;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { events.push('ensure'); },
+      releaseResidentExecutor: async () => {
+        events.push('release:start');
+        await new Promise<void>((resolve) => { finishRelease = resolve; });
+        events.push('release:settled');
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    events.length = 0;
+    const fences = (h.scheduler as unknown as { residentTeardownFences: Map<string, number> })
+      .residentTeardownFences;
+    const paused = h.scheduler.pause(s.id);
+    const manual = await h.scheduler.runNow(s.id, { manual: true });
+    expect(manual.deferred).toBeUndefined();
+    expect(fences.get(s.id)).toBe(1);
+    finishRelease();
+    await paused;
+    expect(events).toEqual(['release:start', 'release:settled']);
+    expect(fences.size).toBe(0);
   });
 
   it('暂停放掉执行体；暂停期间不再投递', async () => {
