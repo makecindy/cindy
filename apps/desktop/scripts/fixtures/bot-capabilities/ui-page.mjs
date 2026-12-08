@@ -9,6 +9,7 @@ export default {
     learned: { about: 'A learned skill page with its switch, content, edit and delete' },
     payload: { about: 'Search finds a folded plugin by display name and the user can grant or revoke it', viewport: { width: 640, height: 1536 } },
     empty: { about: 'No learned skills yet' },
+    'mcp-unavailable': { about: 'Learned skills remain available while the MCP catalog is unavailable and after retry' },
   },
   async ready(page) { await page.getByRole('switch').first().waitFor(); },
   async check(page, ui) {
@@ -47,6 +48,16 @@ export default {
       await page.getByText(await ui.t('bots.capabilities.empty')).waitFor();
       await searchFor('context folder');
       await delegationPlugin.and(page.locator('[aria-checked="true"]')).waitFor();
+    }
+    if (ui.case === 'mcp-unavailable') {
+      const learned = page.getByRole('switch', { name: 'review-personal-memory' });
+      const retry = page.getByRole('button', { name: await ui.t('bots.retry') });
+      await retry.waitFor();
+      await learned.waitFor();
+      await ui.capture('learned-with-retry');
+      await retry.click();
+      await retry.waitFor({ state: 'hidden' });
+      await learned.waitFor();
     }
     if (ui.case === 'core' || ui.case === 'learned') {
       const name = ui.case === 'core' ? await ui.t('bots.capabilities.core.name') : 'review-personal-memory';

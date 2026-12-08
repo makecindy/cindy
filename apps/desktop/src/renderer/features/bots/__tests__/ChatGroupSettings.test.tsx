@@ -123,6 +123,8 @@ vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
+  isDataOwnerPushCurrent: () => true,
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
 }));
@@ -570,6 +572,20 @@ it('edits only this member avatar and hides editing on older servers', async () 
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
     groupId: 'room', action: { type: 'avatar', actorId: 'me', avatar: { type: 'reset' } },
   }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+});
+it('lets owners and admins change the group picture on servers that support it', async () => {
+  const admin = (value: BotGroupSummary): BotGroupSummary => ({ ...value, members: value.members.map(member => member.isSelf ? { ...member, role: 'admin' } : member) });
+  const view = renderAt({ ...group(), supportsGroupAvatar: true });
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update(admin(group()));
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update({ ...admin(group()), supportsGroupAvatar: true, archived: true });
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update({ ...admin(group()), supportsGroupAvatar: true, avatarUrl: 'https://example.com/group.png' });
+  fireEvent.click(screen.getByRole('button', { name: key('changeGroupPicture') }));
+  fireEvent.click(screen.getByRole('button', { name: key('groupPictureHint') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'groupAvatar', avatar: { type: 'reset' } } }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
 });
 it('lets a member change their own nickname while group management and another owner’s grant stay out of reach', async () => {

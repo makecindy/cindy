@@ -40,6 +40,7 @@ mountPage({
   host: (ctx) => {
     const learned = ctx.case === 'empty' || ctx.case === 'official' ? [] : LEARNED;
     const payloadPluginEnabled = { main: false, delegations: false };
+    let mcpCatalogUnavailable = ctx.case === 'mcp-unavailable';
     return {
       ghosts: {
         listControlPointCandidates: async () => [
@@ -68,7 +69,13 @@ mountPage({
       },
       maker: {
         onMcpChanged: subscription('mcp'),
-        listCustomMcpServers: async () => ({ agentKind: 'pi', servers: [{ id: 'search-gateway', name: 'Search Gateway', available: true }] }),
+        listCustomMcpServers: async () => {
+          if (mcpCatalogUnavailable) {
+            mcpCatalogUnavailable = false;
+            throw new Error('Invalid MCP catalog context');
+          }
+          return { agentKind: 'pi', servers: [{ id: 'search-gateway', name: 'Search Gateway', available: true }] };
+        },
         listAgentSkills: async () => ({ success: true, skills: ctx.case === 'official' ? [
           { name: 'pr', description: 'Follow a pull request through review and merge', enabled: true, cindyOfficial: true },
           { name: 'cindy-skill-creator', description: 'Create a Cindy Skill', enabled: false, cindyOfficial: true },
@@ -79,7 +86,7 @@ mountPage({
     };
   },
   render: ctx => <Page payload={ctx.case === 'payload'} initial={{
-    modelChain: [], modelChainOverride: null, skillMode: 'allowlist', skillsExcluded: [], mcpMode: 'inherit', mcpServers: [],
+    projectMode: ctx.case === 'mcp-unavailable', modelChain: [], modelChainOverride: null, skillMode: 'allowlist', skillsExcluded: [], mcpMode: 'inherit', mcpServers: [],
     toolsetMode: 'inherit', toolsets: [], memory: true, permissions: 'ask',
   } as unknown as BotCapabilities} />,
 });

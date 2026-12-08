@@ -15,7 +15,7 @@ export function GhostConfirmDialogHost() {
       if (!payload || typeof payload.requestId !== 'string' || typeof payload.body !== 'string') {
         return;
       }
-      const { requestId, ghostName, iconDataUrl, body, confirmText, cancelText, danger } = payload;
+      const { requestId, ghostName, iconDataUrl, title, body, confirmText, cancelText, danger } = payload;
       if (pending.has(requestId)) return;
       const abort = new AbortController(); pending.set(requestId, abort);
       dismiss ??= window.electronAPI.ghosts?.onConfirmDismissed?.(({ requestId }) => pending.get(requestId)?.abort());
@@ -27,9 +27,14 @@ export function GhostConfirmDialogHost() {
       void (async () => {
         let confirmed = false;
         try {
+          const resolvedTitle =
+            typeof title === 'string' && title.trim().length > 0
+              ? title
+              : t('settings.ghosts.confirm.dialogTitle', { name: ghostName });
           confirmed = await confirm({
-            title: t('settings.ghosts.confirm.dialogTitle', { name: ghostName }),
+            title: resolvedTitle,
             description: body,
+            ...(body.includes('\n') ? { textClassName: 'whitespace-pre-line' } : {}),
             content: (
               <span className="inline-flex items-center gap-1.5">
                 {iconDataUrl && (

@@ -154,6 +154,20 @@ it('offers diagnosis after expanding details with a redacted prompt for the fail
   expect(prompt).not.toContain('private-reason-value');
 });
 
+it('shows buddy model setup in the live send error and waits for an explicit retry', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const retry = vi.fn();
+  const error = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()}
+  />));
+  expect(host.textContent).toContain(i18n.t('session.tail.companionModelRequired'));
+  expect(retry).not.toHaveBeenCalled();
+  await act(async () => clickText(i18n.t('message.queue.retrySend')));
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
   it.each(['live', 'tail'] as const)('offers explicit %s recovery without automatically retrying', async surface => {
     await i18n.changeLanguage(locale);

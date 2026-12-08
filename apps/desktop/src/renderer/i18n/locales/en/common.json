@@ -1505,6 +1505,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "The limit for running terminals has been reached. Close a running terminal and try again.",
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
     "DEVICE_LINK_NOT_CONNECTED": "Remote connection is not ready. Check your network and try again.",
@@ -3022,7 +3023,8 @@
           "zoomOut": "Zoom out",
           "exportFailed": "Couldn't export the adjusted avatar"
         }
-      }
+      },
+      "myQrCode": "My QR code"
     },
     "contactChange": {
       "phone": {
@@ -12583,6 +12585,7 @@
       "processExited": "Process exited (code {{code}})",
       "processKilled": "Process killed (signal {{signal}})",
       "restart": "Restart",
+      "capacityReached": "The limit for running terminals has been reached. Close one running terminal and try again.",
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
       "restoreFailed": "Couldn’t restore terminal output.",
@@ -14374,6 +14377,9 @@
           "myProfile": "My profile in this group",
           "groupAvatar": "Change group avatar",
           "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+          "groupPicture": "Group photo",
+          "changeGroupPicture": "Change group photo",
+          "groupPictureHint": "Everyone in this group sees it. Reset to show members' photos.",
           "editProfile": "Edit name and photo",
           "nickname": "My name in this group",
           "nicknameHint": "Only shown here. Leave empty to use your profile name.",
@@ -14584,6 +14590,9 @@
         "dissolve": "Dissolve group",
         "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, and invitations will expire. Members keep access to the history they can already read.",
         "hide": "Remove from my list",
+        "hiddenGroups": "Hidden group chats",
+        "hiddenGroupsEmpty": "No hidden group chats",
+        "unhide": "Unhide",
         "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
         "leave": "Leave group",
         "leaveNote": "You and your companions will leave this group. You will no longer receive new messages or have access to its history.",
@@ -14958,6 +14967,30 @@
         "backupFailed": "Couldn’t back up the original profile; your correction has not been applied. Check available disk space and retry.",
         "saveFailed": "The buddy has not been restored. Your edits are still here; try again.",
         "reload": "Reload Profile"
+      },
+      "sync": {
+        "label": "Cloud sync",
+        "onHint": "Keeps a copy of conversations, profile and memories in the cloud, so it can carry on from another computer or while this one is offline",
+        "offHint": "Runs on this computer only. Conversations and profile never go through the cloud",
+        "clearing": "Runs on this computer only · Deleting what the cloud kept…",
+        "cleared": "Runs on this computer only · What the cloud kept has been deleted",
+        "clearAction": "Delete what the cloud kept",
+        "offTitle": "Turn off cloud sync for “{{name}}”?",
+        "offDescription": "{{name}} will run on this computer only. Conversations, profile, memories and skills stop uploading, and your other devices reach it through device link.",
+        "offDescriptionClear": "{{name}} will run on this computer only. Conversations, profile, memories and skills stop uploading, and your other devices reach it through device link. Files attached to messages are fully removed only once the server supports it.",
+        "offLimits": "While sync is off, {{name}} can’t join group chats or move to another computer, and your other devices can’t see it while this computer is offline.",
+        "offClear": "Also delete the conversations and profile already in the cloud",
+        "offConfirm": "Turn off sync",
+        "onTitle": "Turn on cloud sync for “{{name}}”?",
+        "onDescription": "Profile, memories and skills upload again. Only conversations from now on sync to the cloud.",
+        "onConfirm": "Turn on sync",
+        "clearTitle": "Delete what the cloud kept for “{{name}}”?",
+        "clearDescription": "Deletes the conversations, profile, memories and skills kept in the cloud. Records on this computer stay. Files attached to messages are fully removed only once the server supports it.",
+        "clearConfirm": "Delete",
+        "notHere": "Cloud sync can only be changed on the computer {{name}} runs on",
+        "offline": "Can’t reach the cloud. Try again later",
+        "stillClearing": "Still deleting what the cloud kept. Turn sync back on once it’s done",
+        "failed": "Couldn’t change cloud sync for {{name}}. Try again later"
       }
     },
     "market": {
@@ -19336,6 +19369,7 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
+      "mailSending": "Sending…",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this task",
@@ -19413,6 +19447,13 @@
       "untitled": "Untitled task",
       "startedOne": "Started",
       "handedToOne": "Handed to",
+      "orcaHandedTo": "Handed to",
+      "orcaSeparator": ", ",
+      "orcaAnd": " and ",
+      "orcaUnnamed_one": "{{count}} unnamed Worker",
+      "orcaUnnamed_other": "{{count}} unnamed Workers",
+      "orcaMore": "and {{count}} Workers in all",
+      "orcaCollapse": "Show less",
       "status": {
         "running": "Running",
         "needsAction": "Waiting for you",
@@ -19574,7 +19615,19 @@
       "costHint": "A larger window holds more content and may cost more.",
       "technical": "Technical details",
       "auto": "Automatic compaction",
-      "autoHelp": "Codex automatically compacts context near its compaction threshold."
+      "autoHelp": "Codex automatically compacts context near its compaction threshold.",
+      "breakdownTitle": "Breakdown",
+      "breakdownEstimated": "Estimated",
+      "breakdownTopItems": "Top Items",
+      "breakdownNote": "Categories and top items are estimated from local history. Total tokens are reported by the model runtime.",
+      "breakdownCategoryUser": "User",
+      "breakdownCategoryAssistant": "Assistant",
+      "breakdownCategoryTools": "Tools",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Unattributed",
+      "breakdownTruncatedBadge": "Truncated",
+      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Task context window",
@@ -19990,6 +20043,7 @@
       "taskInfo": {
         "harness": "Harness icon",
         "project": "Project icon",
+        "projectPinnedHint": "Always shown in Pinned",
         "projectName": "Project name",
         "automation": "Automation icon",
         "teammate": "Buddy avatar",
@@ -21034,6 +21088,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unknown",
     "off": "Off",
     "minimal": "Minimal",
     "low": "Low",
@@ -26398,6 +26453,7 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Refresh remaining quota",
     "managementUnavailable": "Subscription accounts can’t be managed in this window.",
     "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
@@ -26945,7 +27001,32 @@
     "keepEditing": "Keep editing",
     "discard": "Discard",
     "colors": {
-      "default": "Default (follow theme)"
+      "default": "Default (follow theme)",
+      "soft": "Soft",
+      "vivid": "Vivid",
+      "gradient": "Gradient",
+      "peach": "Peach",
+      "apricot": "Apricot",
+      "butter": "Butter",
+      "lime": "Lime",
+      "mint": "Mint",
+      "aqua": "Aqua",
+      "sky": "Sky",
+      "periwinkle": "Periwinkle",
+      "lilac": "Lilac",
+      "orchid": "Orchid",
+      "sakura": "Sakura",
+      "rosy": "Rosy",
+      "gradient-sunset": "Sunset",
+      "gradient-glow": "Afterglow",
+      "gradient-grape": "Grape",
+      "gradient-ocean": "Ocean",
+      "gradient-forest": "Forest",
+      "gradient-lime": "Lime",
+      "gradient-rainbow": "Rainbow",
+      "gradient-holo": "Holographic",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Project directories",
     "directoriesHint": "Applies to all tasks in this project from their next turn. Existing task-specific directories are kept.",

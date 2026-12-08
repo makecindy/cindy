@@ -426,6 +426,7 @@
     "discardQueueEdit": "放弃编辑排队消息",
     "savingHint": "正在保存修改，完成后再操作。",
     "composerPlaceholder": "输入远程消息",
+    "holdToTalkPlaceholder": "继续聊一聊，或按住说话",
     "openSessionMenu": "打开任务菜单",
     "searchTitle": "搜索当前任务",
     "searchPlaceholder": "搜索当前任务的消息",
@@ -476,6 +477,7 @@
     "workspaceProject": "项目",
     "selectProject": "选择项目",
     "composerPlaceholder": "今天我们做点什么呢~",
+    "holdToTalkPlaceholder": "今天做点什么，或按住说话",
     "voiceSelectDeviceFirst": "请选择设备后再使用语音输入。",
     "creatingSession": "正在创建任务",
     "slowSend": {
@@ -707,6 +709,7 @@
     "readableHistoryRecoveryDescription": "带上对话记录继续，原任务保留。请在新任务中重新发送刚才的消息。",
     "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",
     "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
+    "companionModelRequired": "伙伴的主力电脑上没有可用的伙伴模型。请在那台电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」中选一个已开启的模型，再重试原消息。",
     "replyFailed": "回复未完成",
     "usageLimitReached": "模型账号已达到用量上限",
     "showErrorDetails": "错误详情",

@@ -1,3 +1,4 @@
+import { checkHostIpcArgs, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ProvidersSection } from '../../../src/renderer/components/settings/ProvidersSection';
@@ -31,6 +32,15 @@ const snapshot = {
   },
 };
 const refreshControl = { defer: false, pending: false, release: (): void => {} };
+const customMutationChecks: { action: 'disconnect' | 'delete'; scope: unknown; error: string | null }[] = [];
+function customMutation(action: 'disconnect' | 'delete', args: unknown[]) {
+  const entry = findHostIpcEntry('maker:provider:custom:' + action);
+  if (!entry) throw new Error('Missing custom provider contract');
+  const error = checkHostIpcArgs(entry, args);
+  customMutationChecks.push({ action, scope: args[1], error });
+  if (error) throw new Error(error);
+  return { ok: true as const };
+}
 const keySaveControl = { pending: false, release: (): void => {} };
 const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   const now = Date.now();
@@ -76,6 +86,7 @@ Object.assign(window, { providerSourcesFixture: {
   snapshot,
   groupControl,
   refreshControl,
+  customMutationChecks,
   keySaveControl,
   subscriptionControl,
   devices: [{ deviceId: 'fixture-host', name: 'Studio', platform: 'darwin' }],
@@ -91,6 +102,15 @@ mountPage({
       received.push({ ...received[0], shareId: 'fixture-second', memberId: 'second-member',
         hostDeviceId: 'second-host', deviceName: 'Private second computer' });
     }
+    if (ctx.case === 'custom-owner-scope') {
+      setDataOwnerGeneration('fixture-owner', 1);
+      providers.push({
+        ...provider('anthropic', 'Fixture API'),
+        id: 'fixture-api', source: 'user', auth: { method: 'apiKey' },
+        agents: ['codex'], models: { codex: [{ id: 'fixture-model', name: 'Fixture model', efforts: [], defaultEffort: null }] },
+      });
+      snapshot.providerOrder = providers.map(item => item.id);
+    }
     refreshControl.defer = ctx.case === 'wizard-reopen';
     if (ctx.case.startsWith('legacy-upgrade')) providers.push(...['one', 'two'].map(suffix => ({
       ...provider('openai'), id: `legacy-openai-${suffix}`, name: `Old login ${suffix}`,
@@ -98,11 +118,12 @@ mountPage({
       ...(ctx.case === 'legacy-upgrade-shared' && suffix === 'one' ? { connected: false, suspended: true } : {}),
       models: { codex: [{ id: 'fixture-model', name: 'Fixture model', efforts: [], defaultEffort: null }] },
     })));
-    if (ctx.case.startsWith('legacy-upgrade')) snapshot.providerOrder = providers.map(item => item.id);
-    if (ctx.case === 'builtin-save-guard') snapshot.providers.push({
+    if (ctx.case === 'builtin-save-guard' || ctx.case.endsWith('-key-editor')) snapshot.providers.push({
       ...provider('anthropic'), id: 'gemini', name: 'Gemini', connected: false,
+      removed: ctx.case.endsWith('-key-editor') ? false : undefined,
       agents: [], auth: { method: 'apiKey' }, audioModels: [{ id: 'fixture-media', name: 'Fixture' }],
     });
+    if (ctx.case.startsWith('legacy-upgrade') || ctx.case.endsWith('-key-editor')) snapshot.providerOrder = providers.map(item => item.id);
     return {
       subscriptionAccounts: {
         command: async (command: SubscriptionAccountCommand) => {
@@ -135,7 +156,11 @@ mountPage({
         await new Promise<void>(resolve => { keySaveControl.release = () => { keySaveControl.pending = false; resolve(); }; });
       },
       maker: {
-        listProviders: async () => snapshot,
+        listProviders: async () => ctx.case === 'custom-owner-scope'
+          ? { providers, providerOrder: snapshot.providerOrder, dataOwnerId: 'fixture-owner', ownerGeneration: 1 }
+          : snapshot,
+        disconnectCustomProvider: async (...args: unknown[]) => customMutation('disconnect', args),
+        deleteCustomProvider: async (...args: unknown[]) => customMutation('delete', args),
         scanLocalCli: async () => ({ detections: [] }),
         requestProviderModelsAutoRefresh: async () => ({ ok: true }),
         setProviderOrder: forbid('setProviderOrder'),
