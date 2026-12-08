@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
 const STORAGE_KEY = 'usageChip.collapsed';
-const STORAGE_REV_KEY = 'usageChip.collapsed.rev';
 const CHANGE_EVENT = 'usage-chip-collapsed-changed';
 
 interface PreferenceRevision {
@@ -10,16 +9,17 @@ interface PreferenceRevision {
   c: number;
 }
 
+interface PersistedPreferenceRecord {
+  value: boolean;
+  revision: PreferenceRevision;
+}
+
 const WINDOW_ID = Math.random().toString(36).slice(2);
 let memoryPreference: boolean | null = null;
 let canPersistPreference = true;
 let revCounter = 0;
 let revDurable = true;
 let latestChoice: PreferenceRevision | null = null;
-
-function encodeRevision(revision: PreferenceRevision): string {
-  return `${revision.t}-${revision.w}-${revision.c}`;
-}
 
 function parseRevision(raw: unknown): PreferenceRevision | null {
   if (typeof raw === 'string') {
@@ -44,15 +44,38 @@ function compareRevisions(a: PreferenceRevision, b: PreferenceRevision): number 
     || a.c - b.c;
 }
 
-function refreshDurableChoice(): void {
+function parseRecord(raw: string | null): PersistedPreferenceRecord | null {
+  if (raw === null) return null;
   try {
-    const durable = parseRevision(localStorage.getItem(STORAGE_REV_KEY));
-    if (durable === null) return;
-    const before = latestChoice;
-    noteAdopted(durable);
-    if (latestChoice !== before) revDurable = true;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const value = (parsed as { value?: unknown }).value;
+    const revision = parseRevision((parsed as { revision?: unknown }).revision);
+    if (typeof value !== 'boolean' || revision === null) return null;
+    return { value, revision };
   } catch {
+    return null;
   }
+}
+
+function encodeRecord(value: boolean, revision: PreferenceRevision): string {
+  return JSON.stringify({ value, revision });
+}
+
+function readPersistedRecord(): PersistedPreferenceRecord | null {
+  try {
+    return parseRecord(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function refreshDurableChoice(): void {
+  const durable = readPersistedRecord()?.revision ?? null;
+  if (durable === null) return;
+  const before = latestChoice;
+  noteAdopted(durable);
+  if (latestChoice !== before) revDurable = true;
 }
 
 function nextLocalRevision(): PreferenceRevision {
@@ -77,17 +100,18 @@ function noteAdopted(revision: PreferenceRevision | null): void {
 }
 
 function syncRevDurable(revision: PreferenceRevision): void {
-  try {
-    revDurable = localStorage.getItem(STORAGE_REV_KEY) === encodeRevision(revision);
-  } catch {
-    revDurable = false;
-  }
+  const record = readPersistedRecord();
+  revDurable = record !== null && compareRevisions(record.revision, revision) === 0;
 }
 
 export function getUsageChipCollapsed(): boolean {
   if (!canPersistPreference) return memoryPreference ?? true;
   try {
-    return localStorage.getItem(STORAGE_KEY) !== 'false';
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw === null) return true;
+    const record = parseRecord(raw);
+    if (record !== null) return record.value;
+    return raw !== 'false';
   } catch {
     return memoryPreference ?? true;
   }
@@ -107,7 +131,7 @@ function adoptExternalPreferenceWrite(): void {
 
 type MemorySnapshotReply =
   | { type: 'memory'; value: boolean; revision: PreferenceRevision }
-  | { type: 'persisted'; revision: PreferenceRevision };
+  | { type: 'persisted'; value: boolean; revision: PreferenceRevision };
 
 function buildMemorySnapshotReply(): MemorySnapshotReply | null {
   if (latestChoice === null) return null;
@@ -115,7 +139,9 @@ function buildMemorySnapshotReply(): MemorySnapshotReply | null {
     if (memoryPreference === null) return null;
     return { type: 'memory', value: memoryPreference, revision: latestChoice };
   }
-  if (!revDurable) return { type: 'persisted', revision: latestChoice };
+  if (!revDurable) {
+    return { type: 'persisted', value: getUsageChipCollapsed(), revision: latestChoice };
+  }
   return null;
 }
 
@@ -134,44 +160,41 @@ function handleExternalSignal(data: unknown): void {
     return;
   }
   const revision = parseRevision((data as { revision?: unknown }).revision);
+  const value = (data as { value?: unknown }).value;
   if (type === 'persisted') {
     if (revision === null || !shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
     syncRevDurable(revision);
     adoptExternalPreferenceWrite();
-    window.dispatchEvent(new Event(CHANGE_EVENT));
+    window.dispatchEvent(
+      typeof value === 'boolean'
+        ? new CustomEvent<boolean>(CHANGE_EVENT, { detail: value })
+        : new Event(CHANGE_EVENT),
+    );
     return;
   }
-  if (type === 'memory' && typeof (data as { value?: unknown }).value === 'boolean') {
+  if (type === 'memory' && typeof value === 'boolean') {
     if (!shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
     revDurable = false;
     canPersistPreference = false;
-    memoryPreference = (data as { value: boolean }).value;
-    window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: (data as { value: boolean }).value }));
+    memoryPreference = value;
+    window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: value }));
   }
 }
 
 function consumeExternalStorageEvent(event: StorageEvent): boolean {
-  if (event.key === STORAGE_REV_KEY) {
-    const revision = parseRevision(event.newValue);
+  if (event.key === STORAGE_KEY) {
+    const revision = event.newValue === null ? null : parseRecord(event.newValue)?.revision ?? null;
     if (!shouldAdoptExternal(revision)) {
-      if (
+      return (
         revision !== null
         && latestChoice !== null
         && compareRevisions(revision, latestChoice) === 0
-      ) {
-        return true;
-      }
-      return false;
+      );
     }
     noteAdopted(revision);
-    revDurable = true;
-    adoptExternalPreferenceWrite();
-    return true;
-  }
-  if (event.key === STORAGE_KEY) {
-    if (!shouldAdoptExternal(null)) return false;
+    if (revision !== null) revDurable = true;
     adoptExternalPreferenceWrite();
     return true;
   }
@@ -182,13 +205,10 @@ function consumeExternalStorageEvent(event: StorageEvent): boolean {
 
 let preferenceChannel: BroadcastChannel | null = null;
 if (typeof window !== 'undefined') {
-  try {
-    const seeded = parseRevision(localStorage.getItem(STORAGE_REV_KEY));
-    if (seeded !== null) {
-      latestChoice = seeded;
-      revDurable = true;
-    }
-  } catch {
+  const seeded = readPersistedRecord();
+  if (seeded !== null) {
+    latestChoice = seeded.revision;
+    revDurable = true;
   }
   try {
     if (typeof window.BroadcastChannel === 'function') {
@@ -223,30 +243,24 @@ export function useUsageChipCollapsed() {
     setCollapsedState(next);
     const revision = nextLocalRevision();
     latestChoice = revision;
+    let durableWrite = true;
     try {
-      localStorage.setItem(STORAGE_KEY, String(next));
+      localStorage.setItem(STORAGE_KEY, encodeRecord(next, revision));
       canPersistPreference = true;
       memoryPreference = null;
     } catch {
+      durableWrite = false;
       canPersistPreference = false;
       memoryPreference = next;
     }
-    if (canPersistPreference) {
-      try {
-        localStorage.setItem(STORAGE_REV_KEY, encodeRevision(revision));
-        revDurable = true;
-      } catch {
-        revDurable = false;
-      }
-      try {
-        preferenceChannel?.postMessage({ type: 'persisted', revision });
-      } catch {
-      }
-    } else {
-      try {
+    revDurable = durableWrite;
+    try {
+      if (durableWrite) {
+        preferenceChannel?.postMessage({ type: 'persisted', value: next, revision });
+      } else {
         preferenceChannel?.postMessage({ type: 'memory', value: next, revision });
-      } catch {
       }
+    } catch {
     }
     window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: next }));
   }, []);

@@ -395,7 +395,7 @@ it('collapses usage by default and persists only an explicit display choice', ()
 
   fireEvent.click(trigger);
   expect(trigger.textContent).toContain('本任务');
-  expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: false });
   view.unmount();
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.getByTestId('task-usage-trigger').textContent).toContain('本任务');
@@ -406,12 +406,12 @@ it('collapses usage by default and persists only an explicit display choice', ()
   act(() => vi.advanceTimersByTime(300));
   act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
   expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('本任务');
-  expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: true });
 
   fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
   act(() => vi.advanceTimersByTime(300));
   expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
-  expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: true });
 });
 
 it('storage event replaces a failed-write fallback with the shared preference', () => {
@@ -429,9 +429,9 @@ it('storage event replaces a failed-write fallback with the shared preference', 
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 
   setItem.mockRestore();
-  localStorage.setItem('usageChip.collapsed', 'false');
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 5}-cafe1-1` }));
+  const sharedExpandRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 5, w: 'cafe1', c: 1 } });
+  localStorage.setItem('usageChip.collapsed', sharedExpandRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: sharedExpandRecord }));
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 
   view.unmount();
@@ -454,9 +454,9 @@ it('remounted chip adopts a preference written while unmounted', () => {
   view.unmount();
 
   setItem.mockRestore();
-  localStorage.setItem('usageChip.collapsed', 'false');
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 5}-cafe1-2` }));
+  const unmountedExpandRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 5, w: 'cafe1', c: 2 } });
+  localStorage.setItem('usageChip.collapsed', unmountedExpandRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: unmountedExpandRecord }));
 
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
@@ -478,12 +478,12 @@ it('recovered same-value write still reaches the other window', () => {
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   const writes = vi.spyOn(Storage.prototype, 'setItem');
   act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
-  expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
+  expect(writes).toHaveBeenCalledWith('usageChip.collapsed', expect.stringContaining('"revision"'));
   writes.mockRestore();
 
   fireEvent(window, new StorageEvent('storage', {
-    key: 'usageChip.collapsed.rev',
-    newValue: localStorage.getItem('usageChip.collapsed.rev') ?? '',
+    key: 'usageChip.collapsed',
+    newValue: localStorage.getItem('usageChip.collapsed') ?? '',
   }));
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
@@ -503,15 +503,18 @@ it('ignores delayed storage revisions older than a newer failed-write choice', (
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
   setItem.mockRestore();
 
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: '1-aaa0-1' }));
+  const staleRecord = JSON.stringify({ value: false, revision: { t: 1, w: 'aaa0', c: 1 } });
+  localStorage.setItem('usageChip.collapsed', staleRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: staleRecord }));
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 
   view.unmount();
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 10}-cafe1-9` }));
+  const newerRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 10, w: 'cafe1', c: 9 } });
+  localStorage.setItem('usageChip.collapsed', newerRecord);
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: newerRecord }));
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
@@ -605,19 +608,17 @@ it('收起归还焦点（直点与同步）不触发额度刷新，真实聚焦�
   expect(document.activeElement).toBe(trigger);
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
 
-  const expandRev = `${Date.now() + 10}-peer0001-1`;
+  const expandRecord = JSON.stringify({ value: false, revision: { t: Date.now() + 10, w: 'peer0001', c: 1 } });
   await act(async () => {
-    localStorage.setItem('usageChip.collapsed', 'false');
-    localStorage.setItem('usageChip.collapsed.rev', expandRev);
-    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: expandRev }));
+    localStorage.setItem('usageChip.collapsed', expandRecord);
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: expandRecord }));
   });
   const resurfacedCollapseButton = screen.getByTestId('task-usage-collapse');
-  const collapseRev = `${Date.now() + 20}-peer0001-2`;
+  const collapseRecord = JSON.stringify({ value: true, revision: { t: Date.now() + 20, w: 'peer0001', c: 2 } });
   await act(async () => {
     resurfacedCollapseButton.focus();
-    localStorage.setItem('usageChip.collapsed', 'true');
-    localStorage.setItem('usageChip.collapsed.rev', collapseRev);
-    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: collapseRev }));
+    localStorage.setItem('usageChip.collapsed', collapseRecord);
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: collapseRecord }));
   });
   expect(document.activeElement).toBe(trigger);
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
@@ -903,7 +904,7 @@ it('收起态键盘聚焦时焦点留在触发器上，点击可展开并记住�
   expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
   expect(document.activeElement).toBe(trigger);
   fireEvent.click(trigger);
-  expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+  expect(JSON.parse(localStorage.getItem('usageChip.collapsed') ?? 'null')).toMatchObject({ value: false });
   expect(trigger.textContent).toContain('周限');
 });
 

@@ -141,11 +141,10 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     });
     expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 
-    const collapseRev = `${Date.now() + 10}-peer0003-1`;
+    const collapseRecord = JSON.stringify({ value: true, revision: { t: Date.now() + 10, w: 'peer0003', c: 1 } });
     await act(async () => {
-      localStorage.setItem('usageChip.collapsed', 'true');
-      localStorage.setItem('usageChip.collapsed.rev', collapseRev);
-      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: collapseRev }));
+      localStorage.setItem('usageChip.collapsed', collapseRecord);
+      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: collapseRecord }));
     });
     expect(document.activeElement).toBe(document.body);
     const { __resetUsageChipCollapsedForTests } = await import('@/hooks/useUsageChipCollapsed');

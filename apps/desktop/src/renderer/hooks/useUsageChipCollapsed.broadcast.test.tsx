@@ -21,7 +21,24 @@ function resetFakeChannels(): void {
   fakeChannels.length = 0;
 }
 
-it('announces and adopts a persisted preference when revision storage is full', async () => {
+type PersistedRecord = { value?: unknown; revision?: { t?: number; w?: string; c?: number } } | null;
+
+function readPersistedRecord(): PersistedRecord {
+  const raw = localStorage.getItem('usageChip.collapsed');
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw) as PersistedRecord;
+  } catch {
+    return raw as unknown as PersistedRecord;
+  }
+}
+
+function recordRevision(raw: PersistedRecord): { t?: number; c?: number } | null {
+  if (raw !== null && typeof raw === 'object' && raw.revision !== undefined) return raw.revision;
+  return null;
+}
+
+it('announces and adopts a persisted preference when record storage is full', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
   const { useUsageChipCollapsed, __resetUsageChipCollapsedForTests } = await import('./useUsageChipCollapsed');
@@ -32,8 +49,9 @@ it('announces and adopts a persisted preference when revision storage is full', 
   receiver.addEventListener('message', received);
   const view = renderHook(() => useUsageChipCollapsed());
   const originalSetItem = Storage.prototype.setItem;
+  let failWrites = true;
   const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-    if (key === 'usageChip.collapsed.rev' || (key === 'usageChip.collapsed' && value === 'false')) {
+    if (failWrites && key === 'usageChip.collapsed') {
       throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
     }
     return originalSetItem.call(this, key, value);
@@ -43,6 +61,7 @@ it('announces and adopts a persisted preference when revision storage is full', 
   expect(received).toHaveBeenCalledWith(expect.objectContaining({
     data: expect.objectContaining({ type: 'memory', value: false, revision: expect.anything() }),
   }));
+  failWrites = false;
   view.unmount();
   localStorage.setItem('usageChip.collapsed', 'true');
   act(() => receiver.postMessage({ type: 'memory', value: false, revision: { t: Date.now() + 10, w: 'peer1', c: 1 } }));
@@ -52,9 +71,9 @@ it('announces and adopts a persisted preference when revision storage is full', 
   act(() => receiver.postMessage({ type: 'persisted', revision: { t: Date.now() + 20, w: 'peer1', c: 2 } }));
   expect(remounted.result.current.collapsed).toBe(true);
   act(() => remounted.result.current.setCollapsed(true));
-  expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
+  expect(writes).toHaveBeenCalledWith('usageChip.collapsed', expect.stringContaining('"revision"'));
   expect(received).toHaveBeenCalledWith(expect.objectContaining({
-    data: expect.objectContaining({ type: 'persisted', revision: expect.anything() }),
+    data: expect.objectContaining({ type: 'persisted', value: true, revision: expect.anything() }),
   }));
   writes.mockRestore();
   remounted.unmount();
@@ -72,7 +91,7 @@ it('replays a failed-write choice to renderers that open later', async () => {
   const view1 = renderHook(() => mod1.useUsageChipCollapsed());
   const originalSetItem = Storage.prototype.setItem;
   const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-    if (key === 'usageChip.collapsed.rev' || (key === 'usageChip.collapsed' && value === 'true')) {
+    if (key === 'usageChip.collapsed') {
       throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
     }
     return originalSetItem.call(this, key, value);
@@ -80,7 +99,11 @@ it('replays a failed-write choice to renderers that open later', async () => {
   act(() => view1.result.current.setCollapsed(true));
   spy.mockRestore();
   expect(view1.result.current.collapsed).toBe(true);
-  expect(mod1.__snapshotReplyForTests()).not.toBeNull();
+  expect(mod1.__snapshotReplyForTests()).toEqual({
+    type: 'memory',
+    value: true,
+    revision: { t: expect.any(Number), w: expect.any(String), c: expect.any(Number) },
+  });
 
   // reset-modules: 模拟晚开的独立渲染进程，验证新通道请求并接收现有窗口快照。
   vi.resetModules();
@@ -105,12 +128,12 @@ it('keeps local revisions monotonic when the OS clock moves backward', async () 
   try {
     vi.setSystemTime(5000);
     act(() => view.result.current.setCollapsed(false));
-    const first = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    const first = recordRevision(readPersistedRecord());
     vi.setSystemTime(4000);
     act(() => view.result.current.setCollapsed(true));
-    const second = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
-    expect(Number(second[0])).toBeGreaterThanOrEqual(Number(first[0]));
-    expect(Number(second[2])).toBeGreaterThan(Number(first[2]));
+    const second = recordRevision(readPersistedRecord());
+    expect(second?.t).toBeGreaterThanOrEqual(first?.t ?? Number.NaN);
+    expect(second?.c).toBeGreaterThan(first?.c ?? Number.NaN);
   } finally {
     vi.useRealTimers();
     view.unmount();
@@ -118,13 +141,15 @@ it('keeps local revisions monotonic when the OS clock moves backward', async () 
   }
 });
 
-it('seeds a new renderer from the persisted revision so a rolled-back clock stays newer', async () => {
+it('seeds a new renderer from the persisted record so a rolled-back clock stays newer', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
   const future = Date.now() + 60_000;
-  localStorage.setItem('usageChip.collapsed', 'false');
-  localStorage.setItem('usageChip.collapsed.rev', `${future}-peer1-7`);
-  // reset-modules: 模拟时钟回拨后才打开的全新渲染进程，验证模块初始化读到 durable revision。
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: false, revision: { t: future, w: 'peer1', c: 7 } }),
+  );
+  // reset-modules: 模拟时钟回拨后才打开的全新渲染进程，验证模块初始化读到持久化 revision。
   vi.resetModules();
   const mod = await import('./useUsageChipCollapsed');
   const view = renderHook(() => mod.useUsageChipCollapsed());
@@ -133,8 +158,7 @@ it('seeds a new renderer from the persisted revision so a rolled-back clock stay
   try {
     vi.setSystemTime(future - 1_000);
     act(() => view.result.current.setCollapsed(true));
-    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
-    expect(Number(parts[0])).toBeGreaterThan(future);
+    expect(recordRevision(readPersistedRecord())?.t).toBeGreaterThan(future);
   } finally {
     vi.useRealTimers();
     localStorage.removeItem('usageChip.collapsed');
@@ -144,24 +168,28 @@ it('seeds a new renderer from the persisted revision so a rolled-back clock stay
   }
 });
 
-it('refreshes the durable revision before a local choice under a rolled-back clock', async () => {
+it('refreshes the durable record before a local choice under a rolled-back clock', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
-  localStorage.setItem('usageChip.collapsed', 'true');
-  localStorage.setItem('usageChip.collapsed.rev', '8000-peer1-3');
-  // reset-modules: 在场窗口 B 在 A 写入新 durable revision 前打开且未处理 A 的信号，只读到旧值。
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: true, revision: { t: 8000, w: 'peer1', c: 3 } }),
+  );
+  // reset-modules: 在场窗口 B 在另一窗口写入新持久化记录前打开且未处理其信号，只读到旧值。
   vi.resetModules();
   const mod = await import('./useUsageChipCollapsed');
   const view = renderHook(() => mod.useUsageChipCollapsed());
-  localStorage.setItem('usageChip.collapsed.rev', '9000-peer1-4');
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: true, revision: { t: 9000, w: 'peer1', c: 4 } }),
+  );
   vi.useFakeTimers();
   try {
     vi.setSystemTime(1000);
     act(() => view.result.current.setCollapsed(false));
     expect(view.result.current.collapsed).toBe(false);
-    expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
-    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
-    expect(Number(parts[0])).toBeGreaterThan(9000);
+    const record = readPersistedRecord();
+    expect(recordRevision(record)?.t).toBeGreaterThan(9000);
   } finally {
     vi.useRealTimers();
     localStorage.removeItem('usageChip.collapsed');
@@ -171,22 +199,24 @@ it('refreshes the durable revision before a local choice under a rolled-back clo
   }
 });
 
-it('replays a non-durable revision to renderers that open later', async () => {
+it('replays a quota-failed choice to renderers that open later', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
-  localStorage.setItem('usageChip.collapsed', 'false');
-  localStorage.setItem('usageChip.collapsed.rev', '5000-cafe0-1');
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: false, revision: { t: 5000, w: 'cafe0', c: 1 } }),
+  );
   vi.useFakeTimers();
   try {
     vi.setSystemTime(9000);
-    // reset-modules: 模拟值落盘但 revision 配额失败的在场窗口，通道须注册进本测试总线。
+    // reset-modules: 模拟记录配额失败、选择只能留在内存的在场窗口，通道须注册进本测试总线。
     vi.resetModules();
     const mod1 = await import('./useUsageChipCollapsed');
     mod1.__resetUsageChipCollapsedForTests();
     const view1 = renderHook(() => mod1.useUsageChipCollapsed());
     const originalSetItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-      if (key === 'usageChip.collapsed.rev') {
+      if (key === 'usageChip.collapsed') {
         throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
       }
       return originalSetItem.call(this, key, value);
@@ -195,7 +225,8 @@ it('replays a non-durable revision to renderers that open later', async () => {
     spy.mockRestore();
     expect(view1.result.current.collapsed).toBe(true);
     expect(mod1.__snapshotReplyForTests()).toEqual({
-      type: 'persisted',
+      type: 'memory',
+      value: true,
       revision: { t: 9000, w: expect.any(String), c: expect.any(Number) },
     });
 
@@ -206,8 +237,7 @@ it('replays a non-durable revision to renderers that open later', async () => {
     expect(view2.result.current.collapsed).toBe(true);
     vi.setSystemTime(8500);
     act(() => view2.result.current.setCollapsed(false));
-    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
-    expect(Number(parts[0])).toBeGreaterThan(9000);
+    expect(recordRevision(readPersistedRecord())?.t).toBeGreaterThan(9000);
     view2.unmount();
     view1.unmount();
   } finally {
@@ -218,11 +248,13 @@ it('replays a non-durable revision to renderers that open later', async () => {
   }
 });
 
-it('relays an adopted non-durable revision after the originator closes', async () => {
+it('relays an adopted quota-failed choice after the originator closes', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
-  localStorage.setItem('usageChip.collapsed', 'false');
-  localStorage.setItem('usageChip.collapsed.rev', '5000-cafe0-1');
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: false, revision: { t: 5000, w: 'cafe0', c: 1 } }),
+  );
   vi.useFakeTimers();
   try {
     vi.setSystemTime(9000);
@@ -231,14 +263,14 @@ it('relays an adopted non-durable revision after the originator closes', async (
     const modA = await import('./useUsageChipCollapsed');
     modA.__resetUsageChipCollapsedForTests();
     const viewA = renderHook(() => modA.useUsageChipCollapsed());
-    // reset-modules: 模拟发起者 B——值落盘、revision 配额失败。
+    // reset-modules: 模拟发起者 B——记录配额失败，选择只能留在内存。
     vi.resetModules();
     const modB = await import('./useUsageChipCollapsed');
     modB.__resetUsageChipCollapsedForTests();
     const viewB = renderHook(() => modB.useUsageChipCollapsed());
     const originalSetItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-      if (key === 'usageChip.collapsed.rev') {
+      if (key === 'usageChip.collapsed') {
         throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
       }
       return originalSetItem.call(this, key, value);
@@ -247,7 +279,8 @@ it('relays an adopted non-durable revision after the originator closes', async (
     spy.mockRestore();
     expect(viewB.result.current.collapsed).toBe(true);
     expect(modA.__snapshotReplyForTests()).toEqual({
-      type: 'persisted',
+      type: 'memory',
+      value: true,
       revision: { t: 9000, w: expect.any(String), c: expect.any(Number) },
     });
 
@@ -259,11 +292,68 @@ it('relays an adopted non-durable revision after the originator closes', async (
     expect(viewC.result.current.collapsed).toBe(true);
     vi.setSystemTime(8500);
     act(() => viewC.result.current.setCollapsed(false));
-    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
-    expect(Number(parts[0])).toBeGreaterThan(9000);
+    expect(recordRevision(readPersistedRecord())?.t).toBeGreaterThan(9000);
     viewC.unmount();
     viewB.unmount();
     viewA.unmount();
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the persisted record paired when another window writes mid-flight', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: false, revision: { t: 8000, w: 'cafe0', c: 1 } }),
+  );
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(9000);
+    // reset-modules: 窗口 A——其记录写完成后、广播发出前，另一窗口的完整原子写插入。
+    vi.resetModules();
+    const modA = await import('./useUsageChipCollapsed');
+    modA.__resetUsageChipCollapsedForTests();
+    const viewA = renderHook(() => modA.useUsageChipCollapsed());
+    const originalSetItem = Storage.prototype.setItem;
+    let interleaved = false;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      const result = originalSetItem.call(this, key, value);
+      if (!interleaved && key === 'usageChip.collapsed') {
+        interleaved = true;
+        originalSetItem.call(
+          this,
+          'usageChip.collapsed',
+          JSON.stringify({ value: false, revision: { t: 9001, w: 'aaa', c: 1 } }),
+        );
+      }
+      return result;
+    });
+    act(() => viewA.result.current.setCollapsed(true));
+    spy.mockRestore();
+    expect(interleaved).toBe(true);
+    await act(async () => {
+      modA.__receiveExternalPreferenceSignalForTests({
+        type: 'persisted',
+        value: false,
+        revision: { t: 9001, w: 'aaa', c: 1 },
+      });
+    });
+    const record = readPersistedRecord();
+    expect(recordRevision(record)?.t).toBeGreaterThanOrEqual(9001);
+    expect(record && typeof record === 'object' ? record.value : undefined).toBe(false);
+    const legacyRev = localStorage.getItem('usageChip.collapsed.rev');
+    if (legacyRev !== null) {
+      const parts = legacyRev.split('-');
+      expect(recordRevision(record)?.t).toBe(Number(parts[0]));
+      expect(recordRevision(record)?.c).toBe(Number(parts[2]));
+    }
+    expect(viewA.result.current.collapsed).toBe(modA.getUsageChipCollapsed());
+    expect(viewA.result.current.collapsed).toBe(false);
   } finally {
     vi.useRealTimers();
     localStorage.removeItem('usageChip.collapsed');
