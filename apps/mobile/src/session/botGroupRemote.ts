@@ -271,6 +271,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     mentions: parseMentions(record.mentions),
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
+    ...(id(record.failureSourceMessageId) ? { failureSourceMessageId: id(record.failureSourceMessageId)! } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
     ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)

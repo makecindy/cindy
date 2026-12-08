@@ -557,13 +557,13 @@ async function openTopicMenu(messageId: string) {
   const menu = byId(`botGroup.thread.context.${messageId}`);
   expect(menu).not.toBeNull();
 }
-async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1') {
+async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1', drawerCoveringChat = false) {
   h.chat = { pending: [],
     ...h.chat,
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
+    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
 }
 
 beforeEach(() => {
@@ -2602,16 +2602,19 @@ describe('group settings', () => {
     const markFailureRead = vi.fn();
     Object.assign(h.chat, { server: false, verified: true, markFailureRead });
     const notices = [1, 2].map(epoch => message(`execution-failure:run:${epoch}`, epoch, {
-      kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT',
+      kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT', failureSourceMessageId: 'source',
     }));
-    await render(group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices }), 'ready', undefined, 'mac');
+    const data = group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices });
+    await render(data, 'ready', undefined, 'mac', 'g1', true);
     await act(async () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
       for (const [index, notice] of notices.entries()) {
         (byId(`botGroup.row.${notice.id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 50 + index * 800, height: 60 } } });
       }
     });
-    expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt]]);
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await render(data);
+    expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId]]);
   });
 
   it.each(['settings', 'catchup'])('acknowledges a visible failure arriving under %s only after dismissal', async sheet => {
@@ -2631,7 +2634,7 @@ describe('group settings', () => {
     expect(byId(sheet === 'settings' ? 'botGroup.settings' : 'botGroup.mention.mention')).not.toBeNull();
     expect(markFailureRead).not.toHaveBeenCalled();
     await click(sheet === 'settings' ? 'botGroup.settings.close' : 'botGroup.mask.catchup.close');
-    expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt);
+    expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt, undefined);
   });
 
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {

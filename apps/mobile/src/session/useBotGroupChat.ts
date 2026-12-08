@@ -228,12 +228,12 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   void presenceVersion;
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
   const sentFailureReads = useRef({ identity, ids: new Set<string>() });
-  const markFailureRead = useCallback((noticeId: string) => {
+  const markFailureRead = useCallback((noticeId: string, _at: number, sourceMessageId?: string) => {
     if (sentFailureReads.current.identity !== identity) sentFailureReads.current = { identity, ids: new Set() };
     const { ids } = sentFailureReads.current;
     if (ids.has(noticeId)) return;
     ids.add(noticeId);
-    void act('read', { failureNoticeId: noticeId }).catch(() => { ids.delete(noticeId); });
+    void act('read', { failureNoticeId: noticeId, ...(sourceMessageId ? { sourceMessageId } : {}) }).catch(() => { ids.delete(noticeId); });
   }, [act, identity]);
   const hostOffline = network !== 'unavailable'
     && status === 'online'

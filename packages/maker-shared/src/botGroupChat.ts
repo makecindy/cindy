@@ -266,6 +266,7 @@ export interface BotGroupMessageView {
   mentions: BotGroupMention;
   noticeCode: BotGroupNoticeCode | null;
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
+  failureSourceMessageId?: string;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
   runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;

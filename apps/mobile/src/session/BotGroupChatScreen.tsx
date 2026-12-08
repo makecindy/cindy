@@ -210,6 +210,7 @@ const REPLY_AVATAR_GAP = 10;
 const COMPACT_BUBBLE_MAX_CHARS = 140;
 
 type BotGroupChatScreenProps = {
+  drawerCoveringChat?: boolean;
   deviceId: string; deviceName: string; groupId: string; messageId?: string; notificationResponse?: string; threadRootId?: string;
 };
 
@@ -241,7 +242,7 @@ function UnsupportedRemoteThread({ deviceId, deviceName, groupId }: BotGroupChat
   </SafeAreaView>;
 }
 
-function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notificationResponse, threadRootId }: BotGroupChatScreenProps) {
+function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId, messageId, notificationResponse, threadRootId }: BotGroupChatScreenProps) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -750,7 +751,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     return unsubscribe;
   }, [readTarget, catchup, focused, foreground, previewVisibility, mask.markRead, mask.mentions]);
   const modalPresented = useHasActiveNativeModal();
-  const timelineCovered = modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
+  const timelineCovered = drawerCoveringChat || modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
   const markFailureRead = chat.markFailureRead;
   useEffect(() => {
     if (!focused || !foreground || timelineCovered || !markFailureRead || !group) return;
@@ -760,7 +761,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         const read = () => {
           if (acknowledged || hasActiveNativeModal() || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
           acknowledged = true;
-          markFailureRead(message.id, message.createdAt);
+          markFailureRead(message.id, message.createdAt, message.failureSourceMessageId);
         };
         const unsubscribe = previewVisibility.subscribe(message.id, read);
         read();

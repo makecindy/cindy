@@ -407,9 +407,13 @@ describe('bot group remote resources', () => {
       expect(chat.supportsFailureNoticeRead).toBe(true);
       const ids = chat.messages.filter(message => message.runtimeFailureCode).map(message => message.id);
       expect(ids).toEqual(['execution-failure:run:1', 'execution-failure:run:2']);
-      const read = (failureNoticeId: string) => remoteResourceRegistry.invoke(context, { client: request.client,
-        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'read', resourceRef: request.ref, input: { failureNoticeId } });
-      group.messages = [];
+      const read = (failureNoticeId: string, sourceMessageId = 'm1') => remoteResourceRegistry.invoke(context, { client: request.client,
+        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'read', resourceRef: request.ref, input: { failureNoticeId, sourceMessageId } });
+      expect(chat.messages.filter(message => message.runtimeFailureCode).map(message => message.failureSourceMessageId)).toEqual(['m1', 'm1']);
+      service.getGroup.mockImplementation(async (_groupId, options) => ({ ok: true, group: { ...group, messages: [],
+        executionFailures: group.executionFailures!.filter(failure => options?.sourceMessageIds?.includes(failure.sourceMessageId)),
+      } }));
+      await expect(read(ids[0]!, 'm2')).rejects.toMatchObject({ code: 'NOT_FOUND' });
       await expect(read('execution-failure:gone:1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
       await read(ids[0]!);
       expect(loadAcknowledgedBotReadState()).toEqual({ 'thread:failure.g1.run.1': 10 });

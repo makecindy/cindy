@@ -250,12 +250,12 @@ it('negotiates an exact failure read with a connected computer', async () => {
   data.supportsFailureNoticeRead = true;
   await act(async () => { result.reload(); });
   await act(async () => {
-    result.markFailureRead!('execution-failure:run:1', 10);
-    result.markFailureRead!('execution-failure:run:1', 10);
+    result.markFailureRead!('execution-failure:run:1', 10, 'source');
+    result.markFailureRead!('execution-failure:run:1', 10, 'source');
   });
   const calls = h.link.invoke.mock.calls.filter(call => call[1] === 'maker:remote-resources:invoke');
   expect(calls).toHaveLength(1);
-  expect(calls[0]![2][0]).toMatchObject({ actionId: 'read', input: { failureNoticeId: 'execution-failure:run:1' } });
+  expect(calls[0]![2][0]).toMatchObject({ actionId: 'read', input: { failureNoticeId: 'execution-failure:run:1', sourceMessageId: 'source' } });
 });
 
 async function pushRecovery() {
