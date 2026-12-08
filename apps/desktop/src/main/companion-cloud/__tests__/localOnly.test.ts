@@ -3,6 +3,7 @@ import { carryCompanionCloudSync, readCompanionCloudSync, type CompanionCloudSyn
 import { createCompanionHomeRegistry } from '../homes.js';
 import { clearCompanionRoom, clearCompanionValues } from '../localOnly.js';
 import { COMPANION_INSTALL_KEY, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
+import { STORE_OFF_RETRY_MS } from '../store.js';
 import { TOMBSTONE_HASH } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState, rejection, type ApiHandler } from './fakes.js';
 
@@ -77,9 +78,10 @@ describe('clearing what the cloud kept', () => {
 });
 
 let runtime: CompanionCloudRuntime | undefined;
-afterEach(() => { runtime?.dispose(); runtime = undefined; });
+afterEach(() => { runtime?.dispose(); runtime = undefined; vi.useRealTimers(); });
 
 function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; handler?: ApiHandler; retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
+  patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void;
   rows?: Array<{ id: string; createdAt: number }> } = {}) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null,
     homeDeviceId: options.home === undefined ? 'desk' : options.home }];
@@ -87,7 +89,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
   const order: string[] = [];
   const { api, calls } = fakeApi((route, method, data, actorId) => {
     if (route === '/actors') return actors.map(actor => ({ ...actor }));
-    if (method === 'PATCH') { order.push(`PATCH ${JSON.stringify(data)}`); return {}; }
+    if (method === 'PATCH') { order.push(`PATCH ${JSON.stringify(data)}`); return options.patch?.(data) ?? {}; }
     if (options.handler) return options.handler(route, method, data, actorId);
     if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
     if (route === '/conversations') return { id: ROOM };
@@ -111,6 +113,8 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
   const refresh = vi.fn(async () => undefined);
   runtime = startCompanionCloud({ api, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: 'desk', current: () => true,
     initialKick: false, uploadIntervalMs: 3_600_000, mirrorIntervalMs: 3_600_000,
+    ...(options.storeEnabled ? { store: { enabled: options.storeEnabled } } : {}),
+    ...(options.backgroundCheck ? { backgroundMirror: { api, check: options.backgroundCheck } } : {}),
     bots: () => actors.filter(a => !a.disabled && a.homeDeviceId === 'desk').map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: refresh, log: { warn: vi.fn(), info: vi.fn() },
     cloudSync: { read: () => sync, set: (_botId, next) => { sync = next; }, offIds: () => sync.off ? ['bot_mia'] : [] } });
@@ -147,7 +151,7 @@ describe('turning a companion\'s cloud sync off and on', () => {
     } });
     expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
     await vi.waitFor(() => expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]));
-    expect(t.order).toEqual(['write false', 'clear companion.profile.v1',
+    expect(t.order).toEqual(['write false', `PATCH ${JSON.stringify({ disabled: false, expectedHomeDeviceId: 'desk' })}`, 'clear companion.profile.v1',
       `PATCH ${JSON.stringify({ disabled: true, expectedHomeDeviceId: 'desk' })}`, 'delete m1']);
     expect(t.calls.find(call => call.method === 'DELETE')?.actorId).toBeUndefined();
   });
@@ -157,6 +161,77 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(await t.runtime.setCloudSync('bot_mia', false)).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'laptop' });
     expect(t.writeCloudSync).not.toHaveBeenCalled();
     expect(t.order).toEqual([]);
+  });
+
+  it.each([false, true])('rolls back the local switch on a concurrent takeover (clear = %s)', async clearCloud => {
+    const t = setup({ sync: { off: false, since: 5 }, patch: () => {
+      throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'laptop' });
+    } });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'laptop' });
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.writeCloudSync).toHaveBeenLastCalledWith('bot_mia', true, 5, expect.any(Function));
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.calls.some(call => call.route === '/preferences')).toBe(false);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(t.state.isDemoted('bot_mia')).toBe(true);
+  });
+
+  it.each(['capability missing', 'endpoint disabled'])('keeps a store deletion pending while the %s', async failure => {
+    vi.useFakeTimers();
+    let recovered = false;
+    const key = 'companion.skill.v1:large';
+    const route = '/companion-store/changes?after=0&limit=200';
+    const t = setup({ storeEnabled: () => failure === 'endpoint disabled' || recovered, handler: (path, method) => {
+      if (path === route) {
+        if (!recovered) throw rejection(404, 'COMPANION_STORE_DISABLED');
+        return { entries: [{ key, hash: 'old', revision: 1 }], cursor: '1', hasMore: false };
+      }
+      if (path === '/companion-store/entry' && method === 'POST') return { revision: 2 };
+      if (path === '/preferences' || path.includes('/messages?')) return [];
+      if (path === '/conversations') return { id: ROOM };
+      throw new Error(`unexpected ${method} ${path}`);
+    } });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.stored = { [key]: { hash: 'old', revision: 1 } }; });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', clearing: true }]);
+    expect(t.actors[0]?.disabled).toBe(true);
+    expect(t.calls.some(call => call.route.includes('/messages?'))).toBe(false);
+    recovered = true;
+    await vi.advanceTimersByTimeAsync(STORE_OFF_RETRY_MS);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.state.bot('bot_mia')?.stored?.[key]).toEqual({ hash: TOMBSTONE_HASH, revision: 2 });
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it('waits out a room-deletion cooldown that spans more than one clearing interval', async () => {
+    vi.useFakeTimers();
+    let retryAt = 0;
+    let attempts = 0;
+    const t = setup({ backgroundCheck: () => {
+      if (Date.now() < retryAt) throw new Error('DEFERRED');
+    }, handler: (route, method) => {
+      if (route === '/conversations') return { id: ROOM };
+      if (route === '/preferences') return [];
+      if (route.includes('/messages?')) return attempts > 1 ? [] : [{ id: 'm1', seq: '1', authorId: 'human', deleted: false }];
+      if (method === 'DELETE') {
+        attempts++;
+        if (attempts === 1) {
+          retryAt = Date.now() + 75_000;
+          throw rejection(429, 'RATE_LIMIT');
+        }
+        return {};
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    } });
+    await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(attempts).toBe(1);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', clearing: true }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(attempts).toBe(2);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
   });
 
   it('turns back on by enabling the identity before the profile says so, and mirrors only what came after', async () => {

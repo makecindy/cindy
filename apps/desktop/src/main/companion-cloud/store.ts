@@ -70,6 +70,7 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
 
   return {
     active,
+    supported: options.enabled,
     retryNow() { offUntil = 0; },
     async revisions(actorId: string): Promise<Map<string, { revision: number; hash: string }>> {
       const out = new Map<string, { revision: number; hash: string }>();

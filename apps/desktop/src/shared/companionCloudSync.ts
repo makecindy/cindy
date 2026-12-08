@@ -17,7 +17,7 @@ export function readCompanionCloudSync(config: Record<string, unknown> | null | 
 export function carryCompanionCloudSync(
   next: Record<string, unknown>,
   previous: Record<string, unknown>,
-  change?: { enabled: boolean; at: number },
+  change?: { enabled: boolean; at: number | undefined },
 ): void {
   delete next[COMPANION_CLOUD_SYNC_FIELD];
   delete next[COMPANION_CLOUD_SYNC_SINCE_FIELD];

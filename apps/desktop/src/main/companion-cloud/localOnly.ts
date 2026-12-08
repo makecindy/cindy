@@ -37,14 +37,14 @@ export async function clearCompanionValues(input: {
     state.update(botId, actorId, entry => { entry.prefs[row.key] = { hash: TOMBSTONE_HASH, revision }; });
   }
   const store = input.store;
-  if (!store) return;
-  store.retryNow();
-  if (!store.active()) return;
-  let revisions: Map<string, { revision: number; hash: string }>;
-  try { revisions = await store.revisions(actorId); } catch (error) {
-    if (!store.active()) return;
-    throw error;
+  if (!store?.active()) {
+    const entry = state.bot(botId);
+    if (store?.supported() || (entry?.actorId === actorId && Object.entries(entry.stored ?? {}).some(
+      ([key, value]) => !input.keep.has(key) && value.hash !== TOMBSTONE_HASH,
+    ))) throw new Error('COMPANION_STORE_UNAVAILABLE');
+    return;
   }
+  const revisions = await store.revisions(actorId);
   for (const [key, entry] of revisions) {
     if (input.keep.has(key) || entry.hash === TOMBSTONE_HASH) continue;
     const revision = await store.write(actorId, key, null, entry.revision);
