@@ -1351,6 +1351,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           snapshots.clear();
           for (const roomId of rooms.keys()) invalidate(roomId);
           ws.send(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: actorCursor }));
+          deps.onAccountChangesResumed?.(false);
           for (const [roomId, cursor] of rooms) ws.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: cursor }));
           syncReadyList();
           void flushOptimisticReads();
@@ -1500,6 +1501,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           if (event.error?.code === 'CURSOR_AHEAD') {
             actorCursor = '0'; workPolling.reset();
             ws.send(JSON.stringify({ type: 'subscribe', scope: event.scope, after: actorCursor }));
+            deps.onAccountChangesResumed?.(true);
             return;
           }
           const head = event.error?.details?.head;
@@ -1514,6 +1516,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             actorCursor = head;
             triggerClaim(undefined, 'reconnect');
             ws.send(JSON.stringify({ type: 'subscribe', scope: event.scope, after: head }));
+            deps.onAccountChangesResumed?.(true);
           })().catch(() => ws.close());
         } else if (event.type === 'scope_error' && event.scope.startsWith('conversation:')) {
           const roomId = event.scope.slice(13);

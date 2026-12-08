@@ -801,11 +801,19 @@ class Builder {
     return this.sourceTitle(source);
   }
 
+  private pooledIdentityFamily(source: MenubarSubscriptionInput): string {
+    if (source.family !== 'plugin') return source.family;
+    if (isAntigravityProviderId(source.providerId, source.brand)) return 'plugin:antigravity';
+    return `plugin:${source.providerId.replace(/~[a-z0-9]{8}$/, '')}`;
+  }
+
   private who(source: MenubarSourceInput): string {
     const name = this.baseName(source);
     if (source.kind !== 'subscription' || !source.pooled || source.shared) return name;
+    const familyKey = this.pooledIdentityFamily(source);
     const peers = this.input.sources.filter((candidate): candidate is MenubarSubscriptionInput =>
-      candidate.kind === 'subscription' && !!candidate.pooled && !candidate.shared && this.baseName(candidate) === name);
+      candidate.kind === 'subscription' && !!candidate.pooled && !candidate.shared
+      && this.pooledIdentityFamily(candidate) === familyKey && this.baseName(candidate) === name);
     if (peers.length < 2) return name;
     const plan = source.plan?.trim() || '';
     const samePlan = peers.filter(candidate => (candidate.plan?.trim() || '') === plan);

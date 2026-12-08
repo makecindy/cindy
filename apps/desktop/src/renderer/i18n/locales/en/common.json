@@ -15277,7 +15277,8 @@
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
         "proOptionHint": "~{{price}}/min · Pro tier, stronger understanding, billed by usage",
         "byokHint": "You can also bring your own API key (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, or compatible proxies).",
-        "manageByok": "Bring Your Own Key"
+        "manageByok": "Bring Your Own Key",
+        "repeatAfterReconnect": "Connection restored. Repeat what you just said."
       },
       "openConversation": "Open conversation",
       "dragFloatingBar": "Drag to move, double-click to reset",
@@ -20007,10 +20008,11 @@
         "expand": "Expand this device"
       },
       "deviceView": {
-        "label": "List layout",
-        "list": "Single list",
         "devices": "By device",
-        "moreDevices": "More devices"
+        "moreDevices": "More devices",
+        "deviceBar": "Device bar",
+        "barShown": "Show",
+        "barHidden": "Hide"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",

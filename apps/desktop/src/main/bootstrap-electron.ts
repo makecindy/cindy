@@ -195,6 +195,7 @@ import {
 import { prewarmMacComputerPermissionGuideHelper } from './computer-permission-guide/MacComputerPermissionGuideNativeHost.js';
 import { handleOpenChatGPTApp } from './chatgpt-app.js';
 import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from './provider-sync/localProviderChanges.js';
 import {
   setTurnChangeSetWindowBroadcast,
   waitForTurnChangeSetActions,
@@ -904,7 +905,7 @@ import {
 } from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
-import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
+import { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
 import { registerTaskManagementIpc } from './task-management/ipc.desktop.js';
 import { registerModelVisibilityOwnerClaimIpc } from './maker-host/model-visibility-owner-claim.js';
 import { registerRemotePrecreatedWorktreeLedgerIpc } from './remotePrecreatedWorktreeLedger';
@@ -2219,13 +2220,7 @@ function installHostClientMode(): boolean {
       } else if (domain === 'shortcuts') {
         sendToAllWindows('app-shortcuts:changed', value);
       } else if (domain === 'sidebar') {
-        const val = value as { pinnedProjectKeys?: unknown[]; hiddenProjectKeys?: unknown[] } | undefined;
-        if (Array.isArray(val?.pinnedProjectKeys)) {
-          sendToAllWindows('sidebar-settings:pinned-order-changed', val.pinnedProjectKeys);
-        }
-        if (Array.isArray(val?.hiddenProjectKeys)) {
-          sendToAllWindows('sidebar-settings:hidden-project-keys-changed', val.hiddenProjectKeys);
-        }
+        broadcastSidebarSettingsFromFile();
       }
     },
     onSessionChanged: (event: any) => {
@@ -6819,6 +6814,7 @@ const registerIpcHandlers = () => {
         }
       }
     }
+    notifyLocalProvidersChanged();
   };
 
   ipcMain.handle(
