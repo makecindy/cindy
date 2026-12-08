@@ -15,12 +15,14 @@ export type TeammateFolderDialogRequest =
   | { kind: 'rename' | 'move-folder' | 'delete'; folder: TeammateFolder }
   | { kind: 'move-buddy'; key: string; name: string };
 
+type MoveAction = Extract<TeammateOrganizationAction, { type: 'move-buddy' | 'move-folder' }>;
+
 export function TeammateFolderDialog({ request, organization, submit, close, restoreFocus }: {
   request: TeammateFolderDialogRequest;
   organization: TeammateOrganization;
   submit: (action: TeammateOrganizationAction) => boolean;
   close: () => void;
-  restoreFocus: () => void;
+  restoreFocus: (move?: MoveAction) => void;
 }) {
   const { t } = useTranslation();
   const { folders, membership } = organization;
@@ -32,6 +34,7 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
   const destination = chosenDestination ?? parentId ?? 'root';
   const [error, setError] = useState(false);
   const initial = useRef<HTMLElement | null>(null);
+  const completedMove = useRef<MoveAction>(undefined);
   const inputId = useId();
   const title = request.kind === 'create' ? t(request.parentId ? 'bots.folders.createChild' : 'bots.folders.create')
     : request.kind === 'rename' ? t('bots.folders.rename')
@@ -58,8 +61,9 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
       case 'move-folder': action = { type: 'move-folder', id: request.folder.id, parentId: target }; break;
       case 'move-buddy': action = { type: 'move-buddy', key: request.key, folderId: target }; break;
     }
-    if (submit(action)) close();
-    else setError(true);
+    if (!submit(action)) { setError(true); return; }
+    if (action.type === 'move-buddy' || action.type === 'move-folder') completedMove.current = action;
+    close();
   };
 
   return (
@@ -69,7 +73,7 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
         <Dialog.Content
           className="modal-panel fixed inset-0 z-modal-raised m-auto h-fit max-h-[85vh] w-[min(400px,calc(100vw-32px))] overflow-y-auto p-4 outline-none"
           onOpenAutoFocus={event => { event.preventDefault(); (initial.current ?? document.getElementById(inputId))?.focus(); }}
-          onCloseAutoFocus={event => { event.preventDefault(); restoreFocus(); }}
+          onCloseAutoFocus={event => { event.preventDefault(); restoreFocus(completedMove.current); }}
           onEscapeKeyDown={event => { if (event.isComposing || event.keyCode === 229) event.preventDefault(); }}
         >
           <form onSubmit={onSubmit}>

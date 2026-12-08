@@ -937,12 +937,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
     menuRestoreFocusRef.current = false;
     setFolderDialog({ request, origin, owner: getDataOwnerGeneration() });
   };
-  const focusOrganization = (key?: string, folderId?: string) => {
+  const focusOrganization = (key?: string, folderId?: string, preferredFolderId?: string) => {
     const rows = [...(sidebarRef.current?.querySelectorAll<HTMLElement>('[data-teammate-organization-key]') ?? [])];
     const row = rows.find(element => element.dataset.teammateOrganizationKey === key && !element.closest(HIDDEN_ORGANIZATION_TARGET));
     const toggles = [...(sidebarRef.current?.querySelectorAll<HTMLElement>('[data-teammate-folder-toggle]') ?? [])];
-    const path = teammateFolderPath(organization.folders, folderId).reverse();
-    const header = path.map(folder => toggles.find(button => button.dataset.teammateFolderToggle === folder.id && !button.closest(HIDDEN_ORGANIZATION_TARGET))).find(Boolean);
+    const folderIds = teammateFolderPath(organization.folders, folderId).map(folder => folder.id).reverse();
+    if (preferredFolderId) folderIds.unshift(preferredFolderId);
+    const header = folderIds.map(id => toggles.find(button => button.dataset.teammateFolderToggle === id && !button.closest(HIDDEN_ORGANIZATION_TARGET))).find(Boolean);
     const rowButton = row instanceof HTMLButtonElement ? row : row?.querySelector<HTMLElement>('button');
     (rowButton ?? header ?? avatarOverflowRef.current ?? sidebarRef.current?.querySelector<HTMLElement>('button'))?.focus();
   };
@@ -1365,10 +1366,17 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
         <TeammateFolderDialog request={resolvedFolderRequest} organization={organization}
           close={() => setFolderDialog(null)}
           submit={action => updateOrganization(action, folderDialog.owner)}
-          restoreFocus={() => {
+          restoreFocus={move => {
             if (!isDataOwnerGenerationCurrent(folderDialog.owner)) return;
-            if (folderDialog.origin?.isConnected && !folderDialog.origin.closest('[inert]')) folderDialog.origin.focus();
-            else focusOrganization(resolvedFolderRequest.kind === 'move-buddy' ? resolvedFolderRequest.key : undefined);
+            if (folderDialog.origin?.isConnected && !folderDialog.origin.closest(HIDDEN_ORGANIZATION_TARGET)) {
+              folderDialog.origin.focus();
+            } else if (move?.type === 'move-buddy') {
+              focusOrganization(resolveBuddyKey(move.key), move.folderId ?? undefined);
+            } else if (move?.type === 'move-folder') {
+              focusOrganization(undefined, move.parentId ?? undefined, move.id);
+            } else {
+              focusOrganization(resolvedFolderRequest.kind === 'move-buddy' ? resolvedFolderRequest.key : undefined);
+            }
           }} />
       )}
       {menuLocalBot && renderBotContextMenu(menuLocalBot, !deviceId && menuLocalBot.id === botId)}

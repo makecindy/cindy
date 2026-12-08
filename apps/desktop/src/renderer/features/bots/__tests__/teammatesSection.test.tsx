@@ -6,6 +6,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -833,6 +834,42 @@ describe('one Cindy entry across devices', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(readMembership('fixture-owner')).toEqual({ [peerKey]: 'work' });
+  });
+
+  it.each([
+    { kind: 'buddy', collapsed: true, focus: 'Destination' },
+    { kind: 'folder', collapsed: true, focus: 'Destination' },
+    { kind: 'folder', collapsed: false, focus: 'Moving' },
+  ])('restores keyboard focus after moving $kind (collapsed: $collapsed)', async ({ kind, collapsed, focus }) => {
+    const user = userEvent.setup();
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem(key, JSON.stringify({
+      folders: [
+        { id: 'destination', name: 'Destination', parentId: null, collapsed },
+        { id: 'nested', name: 'Nested', parentId: 'destination', collapsed: false },
+        { id: 'moving', name: 'Moving', parentId: null, collapsed: false },
+      ], membership: {}, pins: [], legacyUnpinned: [],
+    }));
+    await renderSidebar();
+    const origin = kind === 'buddy' ? screen.getByText('Writer').closest('button')!
+      : screen.getByRole('button', { name: /bots.folders.actions.*Moving/ });
+    origin.focus();
+    await user.keyboard(kind === 'buddy' ? '{Shift>}{F10}{/Shift}' : '{Enter}');
+    (await screen.findByRole('menuitem', { name: kind === 'buddy' ? 'bots.folders.moveBuddy' : 'bots.folders.move' })).focus();
+    await user.keyboard('{Enter}');
+    screen.getByRole('combobox', { name: 'bots.folders.destination' }).focus();
+    await user.keyboard('{Enter}');
+    (await screen.findByRole('option', { name: 'Destination / Nested' })).focus();
+    await user.keyboard('{Enter}');
+    screen.getByRole('button', { name: 'bots.folders.save' }).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(origin.isConnected).toBe(false);
+    const stored = JSON.parse(localStorage.getItem(key)!);
+    expect(kind === 'buddy' ? stored.membership['[null,"writer"]']
+      : stored.folders.find((folder: { id: string }) => folder.id === 'moving').parentId).toBe('nested');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: focus })));
   });
 
   it.each(['buddy', 'folder'] as const)('distinguishes a literal folder name from a nested destination when moving a %s', async kind => {
