@@ -460,9 +460,17 @@ describe('normalizeExcerpt', () => {
   });
 
   it('剥掉 HTML 注释,含剥一层后才拼出的隐藏注释', () => {
+    const nested = (depth: number) => '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth);
     expect(normalizeExcerpt('<!-- cindy:marker -->\n正文')).toBe('正文');
-    expect(normalizeExcerpt('<!<!---->-- hidden -->可见')).toBe('可见');
+    expect(normalizeExcerpt(nested(1) + '可见')).toBe('可见');
+    expect(normalizeExcerpt(nested(3) + '可见')).toBe('可见');
   });
+
+  it('深层嵌套注释只扫有限轮,不随层数平方变慢', () => {
+    const depth = 20_000;
+    const nested = '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth) + '可见';
+    expect(normalizeExcerpt(nested).length).toBeLessThanOrEqual(NAV_RAIL_EXCERPT_MAX_CHARS);
+  }, 2_000);
 
   it('截断到摘要上限', () => {
     expect(normalizeExcerpt('长'.repeat(500))).toHaveLength(NAV_RAIL_EXCERPT_MAX_CHARS);

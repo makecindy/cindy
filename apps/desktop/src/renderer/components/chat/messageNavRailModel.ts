@@ -142,13 +142,17 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
   );
 }
 
+const HTML_COMMENT_STRIP_MAX_PASSES = 8;
+
 function stripHtmlComments(raw: string): string {
   let stripped = raw;
   let previous: string;
+  let passes = 0;
   do {
     previous = stripped;
     stripped = stripped.replace(/<!--[\s\S]*?-->/g, '');
-  } while (stripped !== previous);
+    passes += 1;
+  } while (stripped !== previous && passes < HTML_COMMENT_STRIP_MAX_PASSES);
   return stripped;
 }
 
