@@ -759,9 +759,10 @@ describe('server group feature parity', () => {
     };
     const continueOps: string[] = [];
     let executionStatus: 'running' | 'stopping' | 'succeeded' | 'cancelled' = 'running';
+    let failExecutionsLookup = false;
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
-    let holdNextContinue: 'ok' | '503' | null = null;
+    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | null = null;
     let releaseHeldContinue: (() => void) | null = null;
     let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
@@ -782,6 +783,9 @@ describe('server group feature parity', () => {
         };
       }
       if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        if (failExecutionsLookup) {
+          return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        }
         return {
           body: [{
             id: '90000000-0000-4000-8000-000000000099',
@@ -821,13 +825,16 @@ describe('server group feature parity', () => {
         if (holdNextContinue) {
           const outcome = holdNextContinue;
           holdNextContinue = null;
-          executionStatus = outcome === 'ok' ? 'succeeded' : 'cancelled';
+          executionStatus = outcome === 'ok_succeeded' ? 'succeeded' : 'cancelled';
           return new Promise<{ status?: number; body: Record<string, unknown> }>((resolve) => {
-            releaseHeldContinue = () => resolve(
-              outcome === 'ok'
-                ? { body: { round: 2 } }
-                : { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } },
-            );
+            releaseHeldContinue = () => {
+              if (outcome === 'ok_running') executionStatus = 'running';
+              resolve(
+                outcome === '503'
+                  ? { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } }
+                  : { body: { round: 2 } },
+              );
+            };
           }) as unknown as { status?: number; body?: unknown };
         }
         if (firstContinueReturnsActive) {
@@ -936,21 +943,23 @@ describe('server group feature parity', () => {
 
     releaseHeldContinue = null;
     executionStatus = 'running';
-    holdNextContinue = 'ok';
+    holdNextContinue = 'ok_succeeded';
     const delayedContinueFirstPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v13 continue finishes before response', expectedRevision: 12, clientId: 'edit-continue-delay-1',
     });
     await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
     expect(executionStatus).toBe('succeeded');
     expect(continueOps).toHaveLength(6);
-    const editAfterFinishedContinue = await service.chatServer!.editMessage!({
+    const editAfterFinishedContinuePromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v14 edit finished task', expectedRevision: 13, clientId: 'edit-continue-delay-2',
     });
-    expect(editAfterFinishedContinue).toEqual({ ok: true, revision: 14 });
-    expect(continueOps).toHaveLength(6);
     releaseHeldContinue!();
-    const delayedContinueFirst = await delayedContinueFirstPromise;
+    const [delayedContinueFirst, editAfterFinishedContinue] = await Promise.all([
+      delayedContinueFirstPromise,
+      editAfterFinishedContinuePromise,
+    ]);
     expect(delayedContinueFirst).toEqual({ ok: true, revision: 13, rerun: 'restarted' });
+    expect(editAfterFinishedContinue).toEqual({ ok: true, revision: 14 });
     expect(continueOps).toHaveLength(6);
 
     releaseHeldContinue = null;
@@ -962,16 +971,46 @@ describe('server group feature parity', () => {
     await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
     expect(executionStatus).toBe('cancelled');
     expect(continueOps).toHaveLength(7);
-    const editWhileContinueInFlight = await service.chatServer!.editMessage!({
+    const editWhileContinueInFlightPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v16 edit while continue in flight', expectedRevision: 15, clientId: 'edit-continue-503-2',
     });
-    expect(editWhileContinueInFlight).toEqual({ ok: true, revision: 16 });
-    expect(continueOps).toHaveLength(7);
     releaseHeldContinue!();
+    const editWhileContinueInFlight = await editWhileContinueInFlightPromise;
     await vi.advanceTimersByTimeAsync(200);
     const delayedContinue503 = await delayedContinue503Promise;
-    expect(delayedContinue503).toEqual({ ok: true, revision: 15, rerun: 'restarted' });
+    expect(editWhileContinueInFlight).toEqual({ ok: true, revision: 16, rerun: 'restarted' });
+    expect(delayedContinue503).toEqual({ ok: true, revision: 15, rerun: 'skipped' });
     expect(continueOps).toHaveLength(8);
+
+    releaseHeldContinue = null;
+    executionStatus = 'running';
+    holdNextContinue = 'ok_running';
+    const delayedContinueStartsRunPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v17 continue starts new run before response', expectedRevision: 16, clientId: 'edit-continue-run-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(executionStatus).toBe('cancelled');
+    expect(continueOps).toHaveLength(9);
+    const editReconcilesNewRunPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v18 edit cancels newly started run and reruns', expectedRevision: 17, clientId: 'edit-continue-run-2',
+    });
+    releaseHeldContinue!();
+    const [delayedContinueStartsRun, editReconcilesNewRun] = await Promise.all([
+      delayedContinueStartsRunPromise,
+      editReconcilesNewRunPromise,
+    ]);
+    expect(delayedContinueStartsRun).toEqual({ ok: true, revision: 17, rerun: 'restarted' });
+    expect(editReconcilesNewRun).toEqual({ ok: true, revision: 18, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(10);
+
+    failExecutionsLookup = true;
+    const failedExecutionsCheck = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v19 blocked when executions lookup fails', expectedRevision: 18, clientId: 'edit-exec-503-1', rerunIfActive: true,
+    });
+    failExecutionsLookup = false;
+    expect(failedExecutionsCheck.ok).toBe(false);
+    expect(storedMessage.revision).toBe(18);
+    expect(continueOps).toHaveLength(10);
   });
 
   it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {
