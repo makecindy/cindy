@@ -157,10 +157,6 @@ export function CompanionStartedTasks({ tasks, standalone = false, ...navigation
   );
 }
 
-/**
- * Quiet origin pill under the task header when this task was opened by another task via
- * `send_to_session` (create mode); tapping navigates straight to the exact originating session.
- */
 export function SessionOriginBanner({
   origin,
   hostDeviceId,

@@ -15,21 +15,11 @@ import { goBackGuarded } from '@/utils/backGuard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { useTranslation } from 'react-i18next';
 
-/** Settings cards stop growing here, so wide windows keep a readable line length. */
 export const SETTINGS_CONTENT_MAX_WIDTH = 720;
 
-/**
- * True inside the detail column of the wide-window settings split. A page there
- * shares the settings screen's wallpaper and navigation; it draws only its own
- * title row and content.
- */
 const SettingsPaneContext = createContext(false);
 export const SettingsPaneProvider = SettingsPaneContext.Provider;
 
-/**
- * Title row for one column of the settings split, the in-page counterpart of a
- * navigation bar: an optional back button, a centered title and an optional action.
- */
 export function SettingsPaneHeader({
   backTestID,
   onBack,
@@ -57,12 +47,6 @@ export function SettingsPaneHeader({
   );
 }
 
-/**
- * Shared frame for second-level settings pages: the same wallpaper, header, card
- * fill and spacing as the settings home, so moving a group here changes nothing
- * but where it lives. `overlays` render outside the scroll view (picker sheets).
- * In the wide-window split the same page renders as the detail column instead.
- */
 export function SettingsSubpage({
   children,
   headerRight,
@@ -75,7 +59,6 @@ export function SettingsSubpage({
   headerRight?: ReactNode;
   keyboardShouldPersistTaps?: 'always' | 'handled' | 'never';
   overlays?: ReactNode;
-  /** Prefix for `.screen`, `.backButton`, `.title` and `.scroll`. */
   testID: string;
   title: string;
 }) {

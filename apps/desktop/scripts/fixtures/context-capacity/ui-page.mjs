@@ -79,7 +79,6 @@ export default {
     assert.equal(await ring.textContent(), ui.data.claude ? '40%' : ui.data.high ? '92%' : '12%');
     assert.equal(await page.getByRole('radiogroup').count(), 0);
     await ui.capture('entry', { locator: page.locator('[data-testid="context-footer"]') });
-    // Hover must allow moving into the same card to reach its options.
     await ring.hover();
     const card = page.getByRole('dialog');
     await card.waitFor();
@@ -113,7 +112,6 @@ export default {
     const height = await page.evaluate(() => window.innerHeight);
     assert.ok(box && box.y >= -1 && box.y + box.height <= height + 1,
       `Expanded controls stay within the viewport: ${JSON.stringify(box)} / ${height}`);
-    // Keyboard entry and dismissal work without triggering compaction or a budget write.
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'hidden' });
     await ring.focus();

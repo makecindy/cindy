@@ -1,8 +1,3 @@
-/**
- * outboundMediaCompress.test.ts — outboundMedia 与出方向压缩的接线:
- * base64 / xdt-image:// 来源压缩后走 uploadBuffer,普通磁盘路径保持字节精确不压,
- * 压缩不可用时回退原上传路径。压缩模块整体 mock,只验路由与参数。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
@@ -17,7 +12,6 @@ const mayCompressOutboundImage = vi.hoisted(() => vi.fn());
 vi.mock('../outboundImageCompress', () => ({
   compressOutboundImage,
   mayCompressOutboundImage,
-  // 常量随真实实现口径 mock(整模块 mock 后必须显式提供,否则 import 得 undefined 让护栏恒假)
   OUTBOUND_IMAGE_INPUT_MAX_BYTES: 48 * 1024 * 1024,
 }));
 
@@ -51,17 +45,13 @@ beforeEach(() => {
     contentType: 'image/jpeg',
     sha256: SHA256,
   });
-  // 与真实实现同口径:png/jpeg 可能压,其它 mime 直通不读盘。
   mayCompressOutboundImage.mockImplementation(
     (mime: string | undefined) => mime === 'image/png' || mime === 'image/jpeg',
   );
-  // 默认输入体量在护栏内(48MB 上限见 OUTBOUND_IMAGE_INPUT_MAX_BYTES)。
   statFile.mockResolvedValue({ size: 1024 });
 });
 
 describe('base64 来源', () => {
-  // Unit regression: old coverage checked upload bytes, not the retained offline copy.
-  // A compressed send must retain the same bytes/ref before handing off its message.
   it('retains the actual compressed upload for offline history before returning', async () => {
     const bytes = Buffer.from([9, 9]);
     compressOutboundImage.mockResolvedValue({ bytes, contentType: 'image/jpeg', ext: 'jpg' });

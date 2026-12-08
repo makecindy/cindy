@@ -31,16 +31,19 @@ function unavailableModelGroupGuidance(message: string): string | null {
   return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
 }
 
+function companionModelRequiredGuidance(message: string): string | null {
+  const refusal = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  const text = message.trim();
+  return text === refusal || text === `[IPC_ERROR] ${refusal}`
+    ? i18n.t('session.tail.companionModelRequired')
+    : null;
+}
+
 function isRequestContextOverflow(message: string, reason: unknown): boolean {
   return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
     && !isRemoteCompactEncryptedContentError(message, reason);
 }
 
-/**
- * 临时的供应商故障(繁忙、回复中途中断、上游 5xx、网络不可达):用户关掉尾部提示后，历史错误卡
- * 仍给这类失败留「重试」入口(对齐桌面 ErrorMessageCard)。被安全策略、限流或账号
- * 引导替换正文的失败不算，重试与正文无关。
- */
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
@@ -58,15 +61,10 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
   return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]') || requiresConfigurationChange(message);
 }
 
-/**
- * Mobile history errors and recovery-less live failures share this guidance.
- * Retrying cannot fix missing host credentials, a lost Codex thread or content
- * encrypted for a different provider. Desktop has additional local-context gates.
- */
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  const companionGuidance = companionModelRequiredGuidance(text);
+  if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
-  // 「共享凭证连不上」是可恢复的：电脑上把链接权限修好就能重试。归到「不可重试」会把
-  // 历史错误提示条里的「重试」按钮藏掉 —— 用户修好了权限，却没地方再试一次（#10301 review P2）。
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);
   if (authGuidance) return authGuidance;
@@ -91,11 +89,6 @@ const TOOL_LOOP_I18N_KEYS: Record<MobileToolLoopErrorKind, string> = {
   contract: 'session.tail.toolUseLoopDetectedWithCount',
 };
 
-/**
- * Parse the bounded details emitted by maker-core before using the count in UI
- * interpolation. Older rows may omit the details, so callers can still use
- * the generic reason-based copy.
- */
 export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopErrorDetails | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as { kind?: unknown; count?: unknown };
@@ -118,11 +111,6 @@ export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopE
   return { kind: raw.kind, count: raw.count };
 }
 
-/**
- * Localize stable agent error reasons for both the normal message stream and
- * the session-tail banner. Returning null keeps unrelated error rows on their
- * existing auth-guidance/raw-message paths.
- */
 export function localizeAgentError(
   reason: unknown,
   toolLoop: MobileToolLoopErrorDetails | null,
@@ -132,22 +120,20 @@ export function localizeAgentError(
   providerCtx?: {
     providerId?: string | null;
     providerName?: string | null;
-    /** 旁边有「重试」按钮(尾部提示、关掉提示后的历史卡)：临时故障改用「可点按『重试』」措辞。 */
     retry?: boolean;
   },
 ): string | null {
+  const companionGuidance = companionModelRequiredGuidance(message);
+  if (companionGuidance) return companionGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
-  // 安全策略拦截优先于鉴权 / 过载 / 状态码等宽泛分支，避免被载荷里的状态码误导。
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     return provider
       ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })
       : i18n.t('session.tail.providerSafetyRefusal');
   }
-  // 「共享凭证连不上」的引导文案走这里：它可恢复，不能占用「不可重试」那条路
-  // （见 describeNonRetryableAgentError），但提示条仍要显示这段可执行的说明。
   if (isCodexSharedAuthLinkUnavailableError(message)) {
     return describeAgentAuthError(message);
   }
@@ -224,7 +210,6 @@ export function localizeAgentError(
       ? i18n.t('session.tail.upstreamStatusErrorWithProvider', { provider, status: upstreamStatus })
       : i18n.t('session.tail.upstreamStatusError', { status: upstreamStatus });
   }
-  // 与桌面同一口径：网络类失败说明服务不可达。带稳定错误码的远程失败保留各自引导。
   if (!parseAgentErrorCode(message) && isMobileNetworkError(message)) {
     return i18n.t(retry ? 'session.tail.networkUnreachableRetry' : 'session.tail.networkUnreachable');
   }
@@ -243,17 +228,12 @@ export function localizeAgentError(
   return null;
 }
 
-/**
- * Personal WeChat cannot use Full access, so the shared outage key must not
- * suggest that mode when the task being viewed came from WeChat.
- */
 export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): string {
   return sessionSource === 'wechat'
     ? 'AUTO_REVIEW_UNAVAILABLE_WECHAT'
     : 'AUTO_REVIEW_UNAVAILABLE';
 }
 
-/** Unknown provider messages stay in diagnostic details, never in the localized summary. */
 export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: unknown): string {
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
@@ -266,16 +246,11 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   const key = code ? `session.remoteError.${code}` : null;
   if (key && i18n.exists(key)) return key;
   if (isResponsesLiteParallelToolCallsError(message)) return 'session.tail.requestFormatError';
-  // The account ran out of its periodic allowance: say so instead of "reply failed".
   return isAccountUsageLimitReachedText(message)
     ? 'session.tail.usageLimitReached'
     : 'session.tail.replyFailed';
 }
 
-/**
- * Copy for a recognized remote / runtime code in a one-shot action error (fork and the like).
- * Unknown codes return null so the caller keeps its own fallback instead of "reply failed".
- */
 export function remoteActionErrorI18nKey(message: string): string | null {
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';

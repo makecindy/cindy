@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：跨平台无 Node 依赖的 `resolveUdpServerPortable` / `resolveHostViaFetchDoh` / `isFakeIp` / `parseDohIpv4`
- *   （被 Desktop `stun.ts` 与 Mobile `agentNetRuntime.ts` 共用），验证普通/局域网域名直通不走外部 DoH、Fake-IP `198.18.0.0/15` 经直连 IP DoH 避让、
- *   以及 DoH 失败或系统 DNS 超时时的安全回退。
- * - Bug／规则依据：透明代理 Fake-IP 避让规则（Desktop `stun.ts` 2026-11-22），同步覆盖移动端 STUN 与中转 UDP 解析。
- * - 现有覆盖缺口：此前仅测试 Node 侧 `stun.ts`，缺少跨平台 fetch-based DoH 竞速与私有局域网直通测试。
- * - 最小失败输入：正常/局域网解析、`198.18.0.42` 命中 Fake-IP、单 DoH 500 竞速回退与超时回退。
- * - tier：unit（全内存 mock fetch，实测 < 20ms）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import {
   isFakeIp, isIpv4Literal, parseDohIpv4, resolveHostViaFetchDoh, resolveUdpServerPortable, splitHostPort,
@@ -68,19 +58,16 @@ describe('portable Fake-IP and DoH UDP server resolution', () => {
     })).toBe('198.51.100.77:3478');
     expect(fetchMock).toHaveBeenCalled();
 
-    // When DoH returns no usable real IPv4, keep the system lookup result rather than throwing.
     expect(await resolveUdpServerPortable('relay.example.com:3478', {
       systemLookup: async () => '198.19.0.12',
       resolveReal: async () => null,
     })).toBe('198.19.0.12:3478');
 
-    // When system DNS returns null or times out, return the original host:port for engine fallback.
     expect(await resolveUdpServerPortable('slow.example.com:3478', {
       systemLookup: () => new Promise<string | null>(() => undefined),
       timeoutMs: 10,
     })).toBe('slow.example.com:3478');
 
-    // Direct resolveHostViaFetchDoh aborts/returns null if all endpoints fail.
     expect(await resolveHostViaFetchDoh('relay.example.com', {
       fetchImpl: vi.fn(async () => { throw new Error('offline'); }) as unknown as typeof fetch,
       timeoutMs: 50,

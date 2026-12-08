@@ -13,16 +13,6 @@ const NO_PUBLISH: HomeDeviceRosterPublishPolicy = {
   publishSearchModels: false,
 };
 
-/**
- * Coordinates which mounted MobileHome instance (root Home vs. task-drawer Home)
- * may publish global device roster projections into remoteSessionStore.
- *
- * A secondary/pre-warmed Home mounts with `devices = []` and may receive a single
- * `lastPresenceSnapshot` before `readDeviceList()` ever runs. Pushing an empty or
- * presence-only subset into `setDeviceIdentity` makes `buildDeviceIdentity` treat
- * other bound devices with the same display name as stale and hijack their
- * `canonicalDeviceId` mid-session.
- */
 export class HomeDeviceRosterPublisher {
   private owner: { accountGeneration: number; ownerId: string } | null = null;
 
@@ -89,8 +79,6 @@ export class HomeDeviceRosterPublisher {
       };
     }
     if (state === 'cleared') {
-      // A presence patch arriving on top of a cleared empty list is still an incomplete
-      // subset until the next complete `readDeviceList()` settles.
       const authoritativeEmpty = deviceCount === 0;
       return {
         publishIdentity: authoritativeEmpty,

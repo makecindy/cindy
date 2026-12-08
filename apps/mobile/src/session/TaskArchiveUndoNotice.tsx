@@ -1,7 +1,3 @@
-/**
- * 卡片「离开后自动归档」成功后的可撤销提示(与电脑端同样停留 8 秒)。归档发生在用户离开任务页之后,
- * 计时留在应用根部；有输入框时提示嵌入其上方，没有输入框时由根浮层承接。同一时间只显示最近一次。
- */
 import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -54,8 +50,6 @@ export function TaskArchiveUndoHost() {
   );
 }
 
-/** In normal layout above the focused composer: keyboard and multiline height follow for free.
- * The root host retains the timer across route changes and covers screens without a composer. */
 export function TaskArchiveUndoSlot({ active }: { active: boolean }) {
   const notice = useSyncExternalStore(subscribe, () => current);
   const styles = useThemedStyles(makeStyles);

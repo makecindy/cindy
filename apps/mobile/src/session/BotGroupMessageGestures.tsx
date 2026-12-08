@@ -158,7 +158,6 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
   const fireReply = () => replyRef.current?.();
   const cancelChildPresses = () => { for (const suppress of suppressorsRef.current) suppress(); };
 
-  // Keep gesture identity stable across renders; callbacks read through refs.
   const pan = useMemo(() => {
     if (!enabled || !hasReply) return null;
     return Gesture.Pan()

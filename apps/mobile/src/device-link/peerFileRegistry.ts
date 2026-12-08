@@ -10,10 +10,6 @@ export function installPeerReset(value: (device: string) => void) {
   return () => { if (reset === value) reset = null; };
 }
 export function resetMobilePeer(device: string) { reset?.(device); }
-/**
- * Whether file bytes to this computer may go on its Agent-Net session instead of WebRTC (DeviceLinkContext: a same-account
- * computer whose calls go on the session right now). The computer must also offer `streamTransport` in its `caps`.
- */
 let streamTransport: ((device: string) => boolean) | null = null;
 export function installPeerStreamTransport(value: (device: string) => boolean) {
   streamTransport = value;
@@ -25,7 +21,6 @@ export function installPeerUpload(value: PeerUpload) {
   return () => { if (upload === value) upload = null; };
 }
 export async function tryMobilePeerUpload(...args: Parameters<PeerUpload>) { return upload?.(...args) ?? null; }
-/** 读整份文件之前确认直连可用(只查对端能力,不传字节);没有可用传输时视为不可直连。 */
 type PeerUploadProbe = (device: string, size: number) => Promise<boolean>;
 let uploadProbe: PeerUploadProbe | null = null;
 export function installPeerUploadProbe(value: PeerUploadProbe) {
@@ -49,7 +44,6 @@ export interface LocalPeerMedia {
   size: number;
   mimeType: string;
   version?: string;
-  /** True only when the peer returned a transcoded preview rendition instead of the original file. */
   preview?: boolean;
 }
 const localUris = new WeakMap<object, { uri: string; expiresAt: string }>();
@@ -70,13 +64,11 @@ export function releasePeerMedia(uri: string) {
   try {
     entry.dispose();
   } catch {
-    /* The next process sweeps interrupted staging files. */
   }
 }
 export function clearPeerMedia() {
   for (const uri of owned.keys()) releasePeerMedia(uri);
 }
-/** Short-lived staging only. Consumers copy into their existing preview/cache ownership. */
 export function recordPeerMedia(
   value: LocalPeerMedia,
   uri: string,
@@ -126,17 +118,14 @@ export async function tryMobilePeerFile(
   return download?.(device, url, signal, trace, metadata, onProgress) ?? null;
 }
 
-/** Budget includes retained files; reserve room for the consumer copy and keep 256 MiB free. */
 export function canStagePeerMedia(size: number, availableBytes = Infinity): boolean {
   return Number.isSafeInteger(size) && size >= 0 && size <= FILE_PEER_MAX_BYTES &&
     ownedBytes + size <= 4 * 1024 * 1024 * 1024 &&
     availableBytes >= 2 * size + PEER_FILE_DISK_RESERVE_BYTES;
 }
 
-/** Keep the existing transfer reserve free even when keeping reusable disk copies. */
 export const PEER_FILE_DISK_RESERVE_BYTES = 256 * 1024 * 1024;
 
-/** A range is transient and must never enter the complete-file/version cache. */
 export async function tryMobilePeerFileRange(device: string, url: string, range: FilePeerRange, signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void, onStart?: () => void) {
   return download?.(device, url, signal, undefined, undefined, onProgress, range, onStart) ?? null;

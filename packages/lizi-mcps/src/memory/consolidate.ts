@@ -1,13 +1,3 @@
-/**
- * memory/consolidate.ts — memory_consolidate tool
- *
- * 把多个分片合并成一个新分片 (写新条目 + 删源 + 重建索引, 原子化)。
- * LLM 收到 size warning ('shard-size-exceeded' / 'index-size-exceeded') 后调,
- * 或者 review 工具发现可合并条目主动调。
- *
- * 防呆: 不允许把 target 写到正要被删的 source (会自删) — store 层已处理。
- */
-
 import { z } from 'zod';
 
 import { shardNameSchema, withStore } from './_shared.js';

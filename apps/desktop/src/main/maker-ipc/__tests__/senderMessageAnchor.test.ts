@@ -1,15 +1,3 @@
-/**
- * 测试价值：
- * - 生产入口与可观察结果：经 `readSessionSenderMessageAnchor` / `resolveSenderMessageAnchor` /
- *   `isVisibleSenderAnchorRow`（Desktop 主进程与 Node Host 共用的来源锚点解析器）验证：
- *   1) 显式锚点（如 `/review` 卡片或远端 Worker inputClientId）直接生效且清洗非法值；
- *   2) 活跃输入 / 重试来源若为隐藏行（合成触发、自动续跑、异步提问回执、伙伴内部协调、子 Agent 行）
- *      会被跳过并回退到最近的可见用户/助手消息，确保点击来源总能滚动并高亮；
- *   3) 遵循 `sessions.clearedAt` 与 `messages.rewindAt`，不指向已清空或已回退的历史消息。
- * - 规则依据：docs/product-rules/message-source.md「来源对话段定位（2026-12-05）」。
- * - 最小失败输入：内存 SQLite 会话表与消息表，含隐藏合成触发、清空/回退边界与正常可见消息。tier: unit。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig, type AnySQLiteTable } from 'drizzle-orm/sqlite-core';
@@ -156,15 +144,12 @@ describe('senderMessageAnchor', () => {
     });
     insertMessage({ sessionId: 's-1', clientId: 'u-2', role: 'user', content: '把结论发给前端任务', createdAt: 2_300 });
 
-    // Live reader prefers the active visible candidate over the newest DB row (e.g. steering/turn input).
     setSessionSenderAnchorCandidateReader((sid) => (sid === 's-1' ? ['u-hidden', 'u-1'] : []));
     await expect(readSessionSenderMessageAnchor(db, 's-1')).resolves.toBe('u-1');
 
-    // When all candidates are hidden or absent, falls back to newest visible user row (skipping u-hidden).
     setSessionSenderAnchorCandidateReader(() => ['u-hidden', 'missing-id']);
     await expect(readSessionSenderMessageAnchor(db, 's-1')).resolves.toBe('u-2');
 
-    // Assistant fallback when a session only has visible assistant messages (e.g. system card / reply).
     insertSession('s-assistant-only');
     insertMessage({
       sessionId: 's-assistant-only',

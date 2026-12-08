@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Issue #12014 / PR #11991: a companion homed on another computer, opened inside the first
-// connection window (relay still `connecting`, device directory not read yet), reads
-// "connecting" with a spinner instead of the offline banner and "continue on this computer".
 const writer = {
   id: 'writer', deviceId: 'home', deviceName: 'Home iMac', name: 'Writer', avatar: '🦉', avatarColor: 'gray',
   description: '', preview: '', sessionId: 'writer-chat', online: false, activityAt: 0,

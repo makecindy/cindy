@@ -1,20 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Private-chat topic panel resizing (#8751).
- *
- * 测试价值
- * - 生产入口与可观察结果：渲染真实的 `BotDmThreadHost` → `BotDmThreadPanel` → `ThreadPanel`，
- *   用 `useBotDmThreads().openThread` 打开话题（即「创建话题」按钮走的路径），再拖动
- *   `role="separator"` 手柄；可观察结果是面板 `<aside>` 的 inline width 与 maxWidth 变化、
- *   手柄的 aria 数值跟随，即宽表格不再被 28rem 上限裁切。
- * - Bug／规则依据：#8751；群聊话题在 #6721 已支持拖拽/方向键调宽，#7193 把两侧收敛到共享
- *   `ThreadPanel`，但私聊宿主从未传入 `resize`，因此手柄根本不渲染。
- * - 现有覆盖缺口：`BotGroupChatView.test.tsx` 只覆盖群聊分支；既有私聊用例
- *   （botSessionPresentation 等）把 `BotDmThreadHost` 整个 mock 掉了。
- * - 最小失败输入：修复前私聊面板没有 separator，`getByRole('separator')` 直接抛错。
- * - tier：unit（jsdom + 与群聊用例同款 geometry stub；无真实窗口、无网络）。
- */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,7 +60,6 @@ function SummaryProbe({ visible }: { visible: boolean }) {
   return <span>{threads.get('c1')?.replyCount ?? 0} replies</span>;
 }
 
-/** The production entry the header's 创建话题 button uses. */
 function OpenThreadButton({ rootClientId }: { rootClientId: string }) {
   const threads = useBotDmThreads() as BotDmThreadsValue;
   const open = useCallback(() => threads.openThread(rootClientId), [threads, rootClientId]);
@@ -221,7 +205,6 @@ describe('private topic panel resize', () => {
     const handle = within(panel).getByRole('separator', { name: 'diffPanel.shell.resizeHandleAria' });
     Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
 
-    // Before the first drag the shared panel keeps its CSS default.
     expect(panel.style.width).toBe('');
     expect(panel.style.maxWidth).toBe('');
 

@@ -26,7 +26,6 @@ type ReferencedMessageLookup =
   | { state: 'missing' };
 
 export interface AgentInputReferenceHydrationOptions {
-  /** Main-owned live turn lookup. null means the runtime cannot be observed. */
   isSessionTurnRunning?: (sessionId: string) => boolean | null;
 }
 
@@ -192,10 +191,6 @@ function readPersistedReferences(
   }
 }
 
-/**
- * Validate reference metadata and hydrate missing message bodies from the
- * authoritative host DB before the queue accepts/persists the item.
- */
 export async function hydrateQueuedAgentReferences(
   queued: AgentInputQueuedMessage,
   opts: AgentInputReferenceHydrationOptions = {},
@@ -224,8 +219,6 @@ export async function hydrateQueuedAgentReferences(
           hostSnapshot: resolved.snapshot,
         };
       } catch {
-        // DB handover can race input preparation. Keep the exact stable Bot ID;
-        // projection will use the one-call status fallback instead of inventing state.
         return base;
       }
     }
@@ -237,8 +230,6 @@ export async function hydrateQueuedAgentReferences(
         reference.messageClientId,
       );
     } catch {
-      // Cross-device references may not exist in this host DB. The bounded
-      // Composer-captured body remains a valid fallback.
     }
     const sourceText = lookup.state === 'visible'
       ? lookup.text ?? ''

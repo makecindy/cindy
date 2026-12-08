@@ -1,8 +1,3 @@
-/**
- * 生产入口：ensureOfficialAgentNetClient；官方 CSR、续签、固定根与账号边界。
- * 依据：V2 独立身份/现有凭据安全规则；已有私有中转测试不覆盖账号 enrollment。
- * 最小失败输入：两个同时初始化、续签更换根、请求期间换账号；tier：unit，只有宿主 IO 边界注入。
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import { enrollmentPayload } from '@cindy/agent-net-protocol';
@@ -44,9 +39,6 @@ beforeEach(() => {
   state.deviceId = 'unit-device'; state.retired = [];
 });
 afterEach(() => vi.useRealTimers());
-// Bug (2026-11-23): after a removal the stored certificate is revoked but unexpired, so enrollment kept returning it and the
-// device never asked again. 「重新加入」 enrolls whatever the expiry, asks for the removal to be lifted and keeps the keys; a
-// temporary failure must not hand back the revoked certificate as if it had worked.
 it('enrolls again on rejoin while the stored certificate is unexpired, and never falls back to it', async () => {
   const first = await ensureOfficialAgentNetClient('Unit device');
   await ensureOfficialAgentNetClient('Unit device');
@@ -67,8 +59,6 @@ it('single-flights account enrollment and keeps the signed identity in the exist
   expect((await ensureOfficialAgentNetClient('Renamed')).identity.signingKey).toBe(first.identity.signingKey);
   expect(state.requests).toBe(1);
 });
-// 2026-11-23：两台电脑共用硬件身份，用户在冲突提示里给这台换了新身份并重启。旧证书属于让出去的
-// 身份，这台要按新身份重新登记，不能卡在 AGENT_NET_IDENTITY_MISMATCH；其它身份不符照旧拒绝。
 it('enrolls again under a replacement identity but still rejects any other identity mismatch', async () => {
   const original = await ensureOfficialAgentNetClient('Unit device');
   state.deviceId = 'other-device';
@@ -85,10 +75,6 @@ it('enrolls again under a replacement identity but still rejects any other ident
   expect((await ensureOfficialAgentNetClient('Unit device')).certificate.deviceId).toBe('second-replacement');
   expect(state.requests).toBe(3);
 });
-// Bug #10092 review: the account-handover close resolves an official-service
-// task's authority while the boundary is pending, possibly after the user
-// selected a self-hosted relay; the old gates captured no member and the
-// Agent-Net share stayed open. Ordinary traffic must still refuse both.
 it('resolves the outgoing official identity for handover close despite a pending boundary or selected relay', async () => {
   const enrolled = await ensureOfficialAgentNetClient('Unit device'), writes = state.writes.length;
   state.pending = true; state.relay = { relayId: 'selected-private' };
@@ -116,8 +102,6 @@ it('does not persist a late certificate after the account changes', async () => 
   expect(state.writes.every((entry) => entry.agentNet === undefined)).toBe(true);
 });
 
-// Offline restart during the final 24h was not covered by successful enrollment
-// or root-pinning tests. Real certificates and vault boundary, no I/O or waits.
 it.each([0, 503])('retains an unexpired identity on enrollment status %s and renews on the next attempt', async status => {
   const first = await ensureOfficialAgentNetClient('Unit device'), saved = state.secrets.get(officialAgentNetSlot());
   saved.agentNet.certificate = issueCertificate(state.root, { networkId: first.certificate.networkId, subject: first.certificate.subject,
@@ -147,7 +131,6 @@ it('does not retain a certificate past expiry or after an authoritative renewal 
   await expect(ensureOfficialAgentNetClient('Unit device')).rejects.toMatchObject({ status: 0 });
 });
 
-// Hold an ordinary enrollment open while Rejoin and the next connection request their credentials.
 it('uses the rejoined certificate for a connection arriving during rejoin', async () => {
   const waiting = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();

@@ -148,7 +148,6 @@ describe('describeToolUse — command tools', () => {
         commandActions: [{ type: 'search', command: 'grep -n foo src/', query: 'foo', path: 'src/' }],
       }),
     ).toMatchObject({ intent: { action: 'search', target: 'foo', path: 'src/' } });
-    // commandActions 全是 unknown → 回退本地规则解析。
     expect(
       describeToolUse('exec', {
         command: 'pnpm test',
@@ -254,7 +253,6 @@ describe('describeToolUse — pi builtin tools (lowercase, path field)', () => {
   });
 
   it('maps pi read/edit/write/ls to file actions regardless of edit input shape', () => {
-    // legacy 顶层形态也必须仍然是 file/edit 描述符(路径来自 path)。
     expect(describeToolUse('edit', {
       path: '/repo/a.ts',
       oldText: 'x',
@@ -487,7 +485,6 @@ describe('describeToolUse — mcp / dynamic / collab', () => {
       targetCount: 2,
     });
 
-    // Legacy persisted payload without targets only has receiverThreadIds: expose count, never UUIDs.
     const legacy = describeToolUse('collab:wait', {
       senderThreadId: '019d8f44-1111-7222-8333-444444444444',
       receiverThreadIds: [
@@ -618,17 +615,11 @@ describe('piEditReplacements', () => {
     expect(piEditReplacements({ path: '/repo/a.ts' })).toEqual([]);
     expect(piEditReplacements({ edits: 'nope' })).toEqual([]);
     expect(piEditReplacements({ edits: [null, 42, {}] })).toEqual([]);
-    // 顶层只给一半不成段(pi 自己也要求两侧都是字符串才归一化)。
     expect(piEditReplacements({ oldText: 'x' })).toEqual([]);
     expect(piEditReplacements({ newText: 'y' })).toEqual([]);
   });
 });
 
-/**
- * 这组断言的由来是一次真机事故:伙伴用 cindy_docs 做出了一份 8 页 PPT、文件确实
- * 落盘了,但对话里只有模型自己写的一行路径 —— 没有卡,作品集里也没有。原因是
- * 产物判定只认 Write / file_change,MCP 工具做出来的文件在结构上根本不算产物。
- */
 describe('MCP 工具的产出文件(outPath 约定)', () => {
   it('带 outPath 的 MCP 调用被算作新建了那个文件', () => {
     const d = describeToolUse('mcp__cindy_docs__make_pptx', {
@@ -668,7 +659,6 @@ describe('中间件不算成品(素材候选)', () => {
       outPath: 'documents/report.pdf',
     });
     expect(sourcePathCandidatesFromDescriptor(d)).toContain('tmp/design.html');
-    // 产物本身不会把自己列成素材。
     expect(sourcePathCandidatesFromDescriptor(d)).not.toContain('documents/report.pdf');
   });
 
@@ -686,10 +676,6 @@ describe('中间件不算成品(素材候选)', () => {
   });
 });
 
-// Value: includeCommandIntent: false lets outline and projection callers read structural
-// tool metadata (command text, MCP createdPath, file edits) without running shell intent lexing.
-// Gap: new describeToolUse option; verifies command intent is omitted while all other fields stay intact.
-// Minimal input: Bash, exec, and MCP delivery tool_use rows; tier: unit.
 describe('describeToolUse includeCommandIntent option', () => {
   it('omits command intent for shell tools while preserving command text and non-command descriptors', () => {
     const bash = describeToolUse('Bash', { command: 'git status && git diff --stat', cwd: '/repo' }, { includeCommandIntent: false });

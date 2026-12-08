@@ -1,32 +1,3 @@
-/**
- * 用量核心与端口的接线（guard 层）。
- *
- * 四个用量广播模块和六个回合记账模块都使用不带 Electron 的核心（`*Core.ts`），由 Node Host
- * 与桌面共用。核心从两个端口模块（`usageBroadcastPorts.ts`、`maker-ipc/turnUsagePorts.ts`）取进程相关
- * 的函数；桌面在原路径留一个包装，用原来的 import 绑上这些端口，再 `export *` 核心。下面几条静态契约
- * 保证桌面行为不变：
- *
- * 1. 桌面生产代码只经包装用核心：核心与端口模块只被自己的包装和同组核心导入；包装从端口模块只取
- *    绑定函数。直接导入核心的桌面文件拿到的是没绑端口的模块，用量写库与推送在桌面上悄悄失效。
- * 2. 核心（连同它导入的同组核心）从端口模块取的每个名字，都由它自己的包装绑上，或由这个包装导入的
- *    另一个包装绑上。少绑一处，桌面调到时抛错（turnUsagePorts）或静默拒绝（usageBroadcastPorts）。
- *    例：Pi 包装不再导入回执包装时，回执核心用的 broadcastSessionSpend 等没人绑。
- * 3. 包装为核心导入的每个同组核心，导入那个核心的包装，导入图与搬移前相同。
- * 4. 核心在模块加载时不调用端口：`export * from` 先求值核心，包装的绑定才运行，所以端口只能在
- *    函数体里调用；顶层的调用会在绑定之前调到空端口。顶层只取端口的引用（如 defaultDeps 里的
- *    `enqueue: enqueueDurableWrite`）没有问题：端口模块导出的是固定的转发函数，调用时才查已绑的实现。
- *
- * 测试价值
- * - 生产入口与可观察结果：桌面十个用量模块的导入图与端口绑定；失效时桌面的花费、用量写库或窗口
- *   推送不再发生，或调用时抛 "is not bound"。
- * - 规则依据：放行表一·13 的 3b、3c 裁定（桌面内嵌模式下行为零变化）；架构原则里桌面与 Host 共用
- *   业务主体的端口注入。
- * - 现有覆盖缺口：行为测试各自导入需要的包装，把缺的绑定补上了（例如 sessionEventPipeline 测试自己
- *   导入回执包装，去掉 Pi 包装对它的导入时仍是绿的）；没有测试读桌面全部生产文件的导入。
- * - 最小失败输入：某个桌面生产文件直接导入一个核心；Pi 包装去掉 `import './piUsageReceipts.js'`；
- *   任一包装删掉一处绑定；核心顶层引用一个端口。
- * - tier：guard。只读源码文本的跨文件静态契约，不经生产入口。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -88,7 +59,6 @@ function parse(file: string): ts.SourceFile {
   return source;
 }
 
-/** The file a relative specifier names, or null for a package or a file that is not TypeScript source. */
 function resolve(from: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) return null;
   const base = path.resolve(path.dirname(from), specifier).replace(/\.(?:m?js|tsx?)$/, '');
@@ -100,14 +70,11 @@ function resolve(from: string, specifier: string): string | null {
 
 interface Import {
   target: string;
-  /** Value names it takes (`import { a, b as c }` gives a and b); `*` for a namespace or `export *`. */
   names: string[];
-  /** Local name → imported name. */
   locals: Map<string, string>;
   line: number;
 }
 
-/** The runtime imports of a file: static imports and re-exports, and dynamic `import()`. Type-only ones are left out. */
 function importsOf(file: string): Import[] {
   const source = parse(file);
   const out: Import[] = [];
@@ -148,10 +115,6 @@ function importsOf(file: string): Import[] {
   return out;
 }
 
-/**
- * The desktop production files whose text names a core or a port module. A relative specifier that
- * reaches one of them contains its file name, so the files that do not are left unparsed.
- */
 function productionFilesNaming(names: string[], dir = desktopSrc, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name === '__tests__' || entry.name === '__mocks__') continue;
@@ -165,7 +128,6 @@ function productionFilesNaming(names: string[], dir = desktopSrc, out: string[] 
   return out;
 }
 
-/** For a port module: each exported name → the port keys it delegates to (`ports.key` or `port('key')`). */
 function portKeysByExport(portFile: string): Map<string, Set<string>> {
   const source = parse(portFile);
   const out = new Map<string, Set<string>>();
@@ -198,7 +160,6 @@ function portKeysByExport(portFile: string): Map<string, Set<string>> {
   return out;
 }
 
-/** The port keys a wrapper binds: the property names of the object passed to its group's bind function. */
 function boundKeys(wrapper: string, bind: string): Set<string> {
   const keys = new Set<string>();
   const visit = (node: ts.Node) => {
@@ -216,7 +177,6 @@ function boundKeys(wrapper: string, bind: string): Set<string> {
   return keys;
 }
 
-/** Port module → the keys bound once `wrapper` has loaded: its own bindings and those of every wrapper it imports, transitively. */
 function boundAfterLoading(wrapper: string, seen = new Set<string>(), out = new Map<string, Set<string>>()): Map<string, Set<string>> {
   if (seen.has(wrapper)) return out;
   seen.add(wrapper);
@@ -230,7 +190,6 @@ function boundAfterLoading(wrapper: string, seen = new Set<string>(), out = new 
   return out;
 }
 
-/** The cores a core runs with: itself and the cores it imports, transitively. */
 function coresLoadedWith(core: string, out = new Set<string>()): Set<string> {
   if (out.has(core)) return out;
   out.add(core);
@@ -242,7 +201,6 @@ function coresLoadedWith(core: string, out = new Set<string>()): Set<string> {
 
 const rel = (file: string) => path.relative(desktopSrc, file).split(path.sep).join('/');
 
-/** Whether `id` is called where it stands: `id()`, `new id()`, `id\`\``, or a member of it is called (`id.m()`). */
 function isCalled(id: ts.Identifier): boolean {
   const callee = (node: ts.Node) => (ts.isCallExpression(node.parent) || ts.isNewExpression(node.parent)) && node.parent.expression === node
     || ts.isTaggedTemplateExpression(node.parent) && node.parent.tag === node;

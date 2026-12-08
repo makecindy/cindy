@@ -4,8 +4,6 @@ import { EXIT, visit } from 'unist-util-visit';
 
 type SourcePoint = NonNullable<Root['position']>['start'];
 
-// Bullets copied from rich text are not CommonMark list markers. Mobile also
-// uses one em-space per copied list level.
 const BULLET = String.raw`[•◦▪](?=[\t ]+\S)`;
 export const unicodeListMarkerAtStart = new RegExp(String.raw`^\u2003*${BULLET}`);
 const candidateLine = new RegExp(String.raw`^(?:[\t ]*>)*([\t \u2003]*)${BULLET}`);
@@ -39,8 +37,6 @@ function collectCandidates(lines: string[], tree: Root, source: string): Candida
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) return;
-    // A loose sublist can look like indented code before its Unicode parent
-    // is recognized. Fenced code and inline constructs are never candidates.
     const indentedCode = node.type === 'code' && !/^(?:```|~~~)/.test(source.slice(start, start + 3));
     if (!indentedCode && !(node.type === 'text' && parent?.type === 'paragraph')) return;
     while (index < candidates.length && candidates[index].offset < end) {
@@ -78,8 +74,6 @@ function normalize(lines: string[], candidates: Candidate[]) {
 
   const restorePositions = (tree: Root) => {
     if (!growth) return;
-    // Downstream plugins slice the original VFile for link and media targets.
-    // Restore offsets as well as columns after widening em-space indentation.
     const restorePoint = (point: SourcePoint): SourcePoint => {
       const line = point.line - 1;
       let shift = 0;
@@ -113,8 +107,6 @@ export const remarkUnicodeListMarkers: Plugin<[], string, Root> = function () {
     const candidates = collectCandidates(lines, tree, source);
     if (!candidates.length) return tree;
 
-    // Let CommonMark decide which candidates really are list markers after
-    // their parents have been normalized. Keep unclaimed text/code verbatim.
     const probe = normalize(lines, candidates);
     const result = parse(probe.source, file);
     const accepted = new Set<Candidate>();

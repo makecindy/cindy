@@ -9,11 +9,6 @@ import type { DesktopAccountDeletionChallenge } from '@/lib/authService';
 import { cn } from '@/lib/utils';
 import { Checkbox } from '@/components/ui/checkbox';
 
-/**
- * Server-gated personal-account deletion entry and OTP confirmation dialog.
- * Network, receipt storage, confirmation recovery, and local logout remain in
- * Electron main; this component only owns display state and user input.
- */
 export function AccountDeletionSection() {
   const { t } = useTranslation();
   const {
@@ -102,7 +97,6 @@ export function AccountDeletionSection() {
         setErrorCode(result.code);
         return;
       }
-      // Main has already torn down this account and broadcast logged-out state.
       setOpen(false);
     } catch {
       setErrorCode('AUTH_REQUEST_FAILED');

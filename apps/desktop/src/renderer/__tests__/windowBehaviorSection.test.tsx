@@ -86,9 +86,6 @@ afterEach(() => {
 describe('WindowBehaviorSection login startup', () => {
   const label = 'settings.windowBehavior.loginItem.label';
 
-  // Unit regression (PR #8481): the shared row stamped every switch with the
-  // section ID. Existing toggle tests covered saving, not search-control binding.
-  // Render all four macOS rows and verify their actual switches own distinct IDs.
   it('binds each rendered behavior switch to its own searchable definition', async () => {
     installWindowBehaviorApi('darwin');
     window.electronAPI.windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
@@ -127,7 +124,6 @@ describe('WindowBehaviorSection login startup', () => {
     await act(async () => {});
   });
 
-  // Review: an unrecognized Linux install must say why the switch is disabled.
   it('explains a disabled switch when the Linux installation cannot start at login', async () => {
     const api = installWindowBehaviorApi('linux');
     api.getLoginItem.mockResolvedValue({
@@ -172,7 +168,6 @@ describe('WindowBehaviorSection login startup', () => {
     render(<WindowBehaviorSection />);
     const toggle = screen.getByRole('switch', { name: label });
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    // macOS rejects a write during its native status read. Keep the row stable while locked.
     let finish!: (state: LoginItemState) => void;
     api.getLoginItem.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     fireEvent.focus(window);
@@ -254,8 +249,6 @@ describe('WindowBehaviorSection close behavior', () => {
     await waitFor(() => expect(api.setLinuxCloseBehavior).toHaveBeenCalledWith('quit'));
     expect(api.setWindowsCloseBehavior).not.toHaveBeenCalled();
 
-    // Regression (Linux parity): swallowActivationClick row must render on Linux
-    // with its searchable ID and without the macOS restart note. Tier: unit (jsdom).
     const swallowControl = document
       .getElementById(windowBehaviorSettings.swallowActivationClickLabel.targetId)
       ?.querySelector('[role="switch"]');
@@ -265,9 +258,6 @@ describe('WindowBehaviorSection close behavior', () => {
     expect(screen.queryByText('settings.windowBehavior.macRestartNote')).toBeNull();
   });
 
-  // 依据：B6 要求 Linux 检测到 StatusNotifierWatcher 后提供托盘配额卡片开关且使用 Linux 专属文案，未检测到时隐藏。
-  // 覆盖缺口：已有 Linux 用例未覆盖 menubar.available=true 时的开关文案。最小失败输入：Linux 下 getMenubarState 返回 available=true。
-  // tier: unit (jsdom)。
   it('shows Linux tray quota card toggle only when StatusNotifierWatcher tray panel is available', async () => {
     installWindowBehaviorApi('linux');
     const { windowBehavior } = window.electronAPI;
@@ -293,7 +283,6 @@ describe('WindowBehaviorSection close behavior', () => {
 
   it('keeps tray and quit on Windows', async () => {
     const api = installWindowBehaviorApi('win32');
-    // Unit regression for #11277: exercise the searchable Windows hover-card switch.
     const { windowBehavior } = window.electronAPI;
     windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
     windowBehavior.setMenubarEnabled = vi.fn(async (enabled) => ({ available: true, enabled }));
@@ -327,9 +316,6 @@ describe('WindowBehaviorSection close behavior', () => {
   });
 });
 
-// docs/product-rules/privacy-screen.md (2026-11-14): the privacy screen keeps the
-// computer awake, so 「保持电脑唤醒」 shows as included and cannot be turned off while it
-// is on; the away delay only appears with the privacy screen.
 describe('AwayFromComputerSection', () => {
   it.each([false, true])('shows keep-awake as included when the privacy screen is %s', (enabled) => {
     awayGuard.state = { ...awayGuard.state, enabled };

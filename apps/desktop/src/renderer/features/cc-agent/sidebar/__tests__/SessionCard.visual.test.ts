@@ -253,11 +253,10 @@ function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
   );
 }
 
-/** 临时切到指定的任务信息勾选项，结束后恢复原 localStorage 状态。 */
 function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): void {
   const previous = localStorage.getItem(TASK_INFO_KEY);
   try {
-    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields }));
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 4, fields }));
     act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
     fn();
   } finally {
@@ -267,7 +266,6 @@ function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): v
   }
 }
 
-/** 取本次渲染的行根元素(带 data-sidebar-session-row 标记)。 */
 function sessionRowEl(): HTMLElement {
   const el = screen
     .getByTestId('visual-case')
@@ -325,8 +323,6 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  // 2026-11-27 user decision (task-inbox.md): inbox Done rows display archivedAt (falling
-  // back to regular activity for legacy rows), while regular list mode keeps lastActivityAt.
   it.each(['list', 'text'] as const)(
     'shows archivedAt only for archived rows in inbox mode (%s row)',
     (variant) => {
@@ -395,8 +391,6 @@ describe('SessionCard visual cases', () => {
     expect(row).toBeTruthy();
     expect(scrollIntoView).not.toHaveBeenCalled();
 
-    // The old source guard never exercised this transition. Keep the real
-    // SessionItem effect and helper in this unit regression; only stub native DOM.
     view.rerender(createElement(SessionItem, { ...props, isActive: true }));
     expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'smooth' });
     expect(scrollIntoView.mock.contexts).toEqual([row]);
@@ -419,8 +413,6 @@ describe('SessionCard visual cases', () => {
       onRename: vi.fn(),
       onTogglePin: vi.fn(),
     };
-    // The pinned rows and the main list are different parents, so a move between them remounts the
-    // row. 'pinnedProject' is the task under its pinned project; 'none' is a collapsed section.
     type Place = 'pinned' | 'pinnedProject' | 'main' | 'none';
     function Sidebar({ pinned, place }: { pinned: boolean; place: Place }) {
       useMarkActiveTaskUnpinned(props.session.id, pinned);
@@ -444,17 +436,14 @@ describe('SessionCard visual cases', () => {
     view.rerender(sidebar(true, 'pinned'));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-    // Unpinned into its pinned project's list, still inside the pinned section.
     scrollIntoView.mockClear();
     view.rerender(sidebar(false, 'pinnedProject'));
     expect(scrollIntoView).not.toHaveBeenCalled();
 
-    // Pinned while the pinned section is collapsed, then unpinned: there was no row to unmount.
     view.rerender(sidebar(true, 'none'));
     view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).not.toHaveBeenCalled();
 
-    // A later mount in the main list (e.g. its project expanding) still reveals the open task.
     view.rerender(sidebar(false, 'none'));
     view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
@@ -504,10 +493,6 @@ describe('SessionCard visual cases', () => {
     expect(screen.getByText('等待插件设置')).toBeTruthy();
   });
 
-  // Regression: remote-supplier tasks have local messages, but agentDeviceId hid export.
-  // The existing shared-task menu cases cover guests, not owner tasks using a remote agent.
-  // Unit tier: render the production rows and inspect the menu opened by a context click.
-  // Standalone file: 5.28s on Windows; existing imports take 3.50s, test bodies 0.76s.
   it.each(['list', 'text'] as const)('offers history export for a remote supplier in the %s row', async (variant) => {
     const session = { ...sessionCardVisualCases[0].session, agentDeviceId: 'remote-device' };
     const props = {
@@ -613,7 +598,6 @@ describe('SessionCard visual cases', () => {
           }
         }
       }
-      // A task created in another UI language must still get its original creation time.
       await i18n.changeLanguage('en');
       renderCase(visualCase.id, {
         session: {
@@ -686,14 +670,9 @@ describe('SessionCard visual cases', () => {
     ]);
   });
 
-  // 2026-08-12 用户反馈:列表模式下选中会改变行高,把上下行推移、列表跳动。
-  // 根因是 active 态加了真实 border 而未选中时没有——列表行高由内容撑开,
-  // 1px 边框直接把该行加高 2px。改用 inset shadow(画在盒内、不参与布局),
-  // 与 SessionItem(文字模式)当年的修法一致。
   it('列表模式:选中态不引入改变盒模型的 border(行高与未选中一致)', () => {
     renderCase('short-idle-cc', { variant: 'list', isActive: true });
     const activeRow = sessionRowEl();
-    // 描边走 inset shadow,不是 border —— 后者会撑高行。
     expect(activeRow.className).toContain(
       'shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)]',
     );
@@ -703,7 +682,6 @@ describe('SessionCard visual cases', () => {
     cleanup();
     renderCase('short-idle-cc', { variant: 'list', isActive: false });
     const idleRow = sessionRowEl();
-    // 未选中同样没有 border —— 两态盒模型一致,切换不产生高度差。
     expect(idleRow.className).not.toMatch(/(^|\s)border(\s|$)/);
   });
 
@@ -846,8 +824,6 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  // 2026-11-08 用户定稿:置顶卡片统一高度(标题 1 行 + 正文固定 2 行位 + meta 行)。
-  // 旧版无正文时不渲染正文区、summary 正文放宽到 3 行,同列卡片高度不一、两列底边错开。
   it('keeps pinned cards on one height budget whether the body is empty, short or a long summary', () => {
     const shortCase = sessionCardVisualCases.find((item) => item.id === 'short-idle-cc')!;
     const summaryCase = sessionCardVisualCases.find((item) => item.id === 'summary-long-body')!;
@@ -878,7 +854,6 @@ describe('SessionCard visual cases', () => {
     expect(new Set(budgets.map((item) => item.bodyBox)).size).toBe(1);
   });
 
-  // 2026-11-09 用户定:置顶卡片标题单行但不能只截断,悬停卡片时与列表行一样用跑马灯带过全名。
   it('plays the shared title marquee when hovering a pinned card with an overflowing title', () => {
     const widths = [
       vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
@@ -1012,17 +987,13 @@ describe('SessionCard visual cases', () => {
         projectOptions: [],
       };
 
-      // card 变体(评审定稿):标题纯文字,自动化标志下沉到底部 meta 行。
       const { container: cardContainer } = render(createElement(SessionCard, commonProps));
       const cardTitle = cardContainer.querySelector('.sidebar-title-marquee');
       expect(cardTitle?.textContent).toContain('自动化日报巡检');
-      // 标题里不再有自动化图标……
       expect(cardTitle?.querySelector('[aria-label="查看自动化任务"]')).toBeNull();
-      // ……但它仍在卡片内(底部 meta 行)。
       expect(cardContainer.querySelector('[aria-label="查看自动化任务"]')).not.toBeNull();
       cleanup();
 
-      // list 变体保持原有标题前缀契约不变:自动化图标仍在标题里。
       const { container: listContainer } = render(
         createElement(SessionCard, { ...commonProps, variant: 'list' }),
       );
@@ -1117,7 +1088,6 @@ describe('SessionCard visual cases', () => {
     const titleSlot = title.parentElement!;
     expect(card.contains(title)).toBe(true);
     expect(title.classList.contains('invisible')).toBe(true);
-    // 编辑时不渲染跑马灯轨道:轨道自带 visibility:visible,会穿透 invisible 从透明输入框下透出旧标题。
     expect(title.querySelector('.sidebar-title-marquee__track')).toBeNull();
     expect(titleSlot).toBe(overlay.parentElement);
     expect(titleSlot.classList.contains('relative')).toBe(true);
@@ -1174,8 +1144,6 @@ describe('SessionCard visual cases', () => {
       expect(action.className).not.toContain('border-sidebar-border');
       expect(action.querySelector('svg')?.getAttribute('width')).toBe('14');
     }
-    // C 期起 time 包在 SessionInfoMeta 的 span 里;最近的 div 祖先才是让位容器。
-    // 信息层与操作占位叠在同一格,槽根仍是 group/slot,中间多一层 max-content grid。
     const listTimeFade = listContainer.querySelector('time')?.closest('div');
     expect(listTimeFade?.className).toContain('group-focus-within/slot:opacity-0');
     expect(listTimeFade?.closest('[class*="group/slot"]')?.className).toContain('group/slot');
@@ -1236,7 +1204,6 @@ describe('SessionCard visual cases', () => {
       expect(confirmPill.className).toContain('var(--surface-elevated)');
       expect(confirmPill.className).not.toContain('[--button-face-bg:transparent]');
       if (variant === 'list') {
-        // 让位容器是 time 最近的 div 祖先(time 嵌在 SessionInfoMeta span 内)。
         expect(container.querySelector('time')?.closest('div')?.className).toContain('invisible');
         const confirmReserve = Array.from(container.querySelectorAll<HTMLElement>('button[aria-hidden="true"]')).find(
           (node) =>
@@ -1245,7 +1212,6 @@ describe('SessionCard visual cases', () => {
             node.textContent === '归档',
         );
         expect(confirmReserve).toBeTruthy();
-        // The reserved width must use the same primitive geometry as the visible pill.
         for (const className of ['cindy-button', 'h-[22px]', 'px-3', 'text-13', 'font-medium', 'border', 'whitespace-nowrap', 'w-max', 'min-w-14']) {
           expect(confirmReserve?.classList.contains(className)).toBe(true);
           expect(confirmPill.classList.contains(className)).toBe(true);
@@ -1256,6 +1222,23 @@ describe('SessionCard visual cases', () => {
       }
     },
   );
+
+  it.each(['list', 'card'] as const)('shows and clears the remote Worker running indicator in %s form', variant => {
+    const base = sessionCardVisualCases.find(item => item.id === 'short-idle-cc')!;
+    const session = { ...base.session, id: 'remote-worker', orcaRole: 'worker' as const, orcaLeadSessionId: 'lead',
+      deviceLinkDeviceId: 'host', deviceLinkConnectionStatus: 'connected' as const };
+    const view = renderCase(base.id, { variant, session });
+    try {
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+      act(() => applyRemoteSessionActivity('host', { sessionId: session.id, phase: 'running', compactDetail: '', attention: false }));
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).not.toBeNull();
+      act(() => applyRemoteSessionActivity('host', { sessionId: session.id, phase: 'completed', compactDetail: '', attention: false }));
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+    } finally {
+      act(() => clearRemoteSessionActivity());
+      view.unmount();
+    }
+  });
 
   it('shows a single running indicator with Harness hidden in pinned cards and list rows', () => {
     const previous = localStorage.getItem(TASK_INFO_KEY);
@@ -1460,10 +1443,6 @@ describe('SessionCard visual cases', () => {
       ),
     ).toBe(true);
   });
-  // 2026-12-05 用户要求：重启后自动继续中的任务不显示红色出错，失败或放弃才变红
-  // (docs/product-rules/network-outage-auto-recovery.md)。生产入口为侧栏文字行与列表行；
-  // 现有用例只覆盖排队档。最小失败输入：带 autoContinuePending 的未结束 turn —— 修复前
-  // 显示空闲时间或红点。unit，续跑确认（lastTurnEndedAt 推进）后自愈，host 推回中断时变红。
   it.each(['list', 'text'] as const)('shows a %s row being continued after restart as waiting, never red', async (variant) => {
     const i18n = createInstance();
     await i18n.init({
@@ -1499,12 +1478,10 @@ describe('SessionCard visual cases', () => {
     expect(indicator?.getAttribute('aria-label')).toBe('等待自动继续');
     view.unmount();
 
-    // The provider accepted the continuation: a lingering flag must not keep the row waiting.
     const accepted = renderRow({ ...waiting, lastTurnEndedAt: 2000 });
     expect(statusOf(accepted.container)).toBeNull();
     accepted.unmount();
 
-    // The automatic continuation gave up: the host pushes the interruption back and it is red.
     const released = renderRow({ ...waiting, autoContinuePending: false, interruptedTurnStartedAt: 1000 });
     expect(statusOf(released.container)).toBe('error');
   });
@@ -1522,7 +1499,6 @@ describe('SessionCard visual cases', () => {
     expect(sessionRowEl().querySelector('[data-sidebar-right-status="running"]')).toBeNull();
     view.unmount();
 
-    // The remote row must not fall back to a same-ID local activity either.
     mocks.runningDetailBySession.set(session.id, 'local turn is running');
     renderCase(base.id, {
       session: { ...session, deviceLinkDeviceId: 'target' },
@@ -1588,7 +1564,6 @@ describe('SessionCard visual cases', () => {
       const dots = dotsFor(container);
       expect(dots).not.toBeNull();
       expect(dots!.querySelectorAll('[aria-label="Red tag"], [aria-label="Blue tag"]')).toHaveLength(2);
-      // 文档顺序:标题在前、色球紧随其后;右侧信息槽(ml-auto)内不含色球。
       const title = titleNode(container);
       expect(title.compareDocumentPosition(dots!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       const infoSlot = container.querySelector<HTMLElement>('.ml-auto');
@@ -1605,7 +1580,6 @@ describe('SessionCard visual cases', () => {
       const { container } = renderVariant(variant, { ...baseSession, tags });
       const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]');
       expect(row).not.toBeNull();
-      // CINDY 的 hover 底是半透明叠加色,用作外圈会透出色球本色、描边消失。
       expect(row!.className).not.toMatch(/--task-tag-ring-bg:hsl\(var\(--sidebar-item-hover\)\)/);
     });
 
@@ -1613,7 +1587,6 @@ describe('SessionCard visual cases', () => {
       const { container } = renderVariant('card', { ...baseSession, tags });
       const titleRow = dotsFor(container)!.closest<HTMLElement>('.items-start')!;
       expect(titleRow.className).toContain('group-hover/card:pr-14');
-      // 让位与操作钮显隐同源:按操作钮自身 focus-within,而非整张卡片获得焦点。
       expect(titleRow.className).toContain('peer-focus-within/card-actions:pr-14');
       expect(titleRow.className).not.toContain('group-focus-within/card:pr-14');
       const actions = container.querySelector<HTMLElement>('.peer\\/card-actions')!;
@@ -1621,7 +1594,6 @@ describe('SessionCard visual cases', () => {
       expect(actions.compareDocumentPosition(titleRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(actions.parentElement).toBe(titleRow.parentElement);
       cleanup();
-      // 无标签时同样让位:悬停跑马灯要在操作钮左侧带完全名(2026-11-09)。
       const { container: untagged } = renderVariant('card', { ...baseSession, tags: [] });
       expect(untagged.querySelector('[class*="group-hover/card:pr-14"]')).not.toBeNull();
     });
@@ -1641,8 +1613,6 @@ describe('SessionCard visual cases', () => {
         expect(pill.className).toContain(cls);
         expect(spacer!.className).toContain(cls);
       }
-      // 占位与色球同在标题行,位于色球之后;确认态不再叠加固定 pr-14。
-      // 占位外包零高度容器:只贡献宽度,不撑高单行标题(卡片高度与瀑布流不动)。
       const titleRow = dotsFor(container)!.closest<HTMLElement>('.items-start')!;
       const spacerBox = spacer!.parentElement!;
       expect(spacerBox.parentElement).toBe(titleRow);
@@ -1654,14 +1624,6 @@ describe('SessionCard visual cases', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实渲染 SessionItem / SessionCard（text / list / card 三种置顶形态），
-  //   验证收件箱模式下置顶项显示项目图标、隐藏项目名与自动化标识，且不显示稍后处理／完成／更多／归档按钮，
-  //   右键菜单仍可用且不含稍后处理；已归档项保留取消归档。
-  // - Bug／规则依据：docs/product-rules/task-inbox.md「收件箱项目图标」（2026-11-26 用户决定）。
-  // - 现有覆盖缺口：此前用例只测普通模式与 TaskInbox，未覆盖 inboxMode + hideInboxActions 的三形态。
-  // - 最小失败输入：带 workingDir、sourceLabel 和已绑定自动化的置顶任务在 inboxMode + hideInboxActions 下渲染。
-  // - tier：unit（jsdom 组件渲染，复用本文件现有测试环境，无网络或磁盘 I/O）。
   describe('收件箱模式下的置顶项显示规则', () => {
     let electronApiDescriptor: PropertyDescriptor | undefined;
     beforeEach(() => {
@@ -1725,21 +1687,19 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
-      '%s: 沿用收件箱显示（项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
+      '%s: 沿用收件箱显示（默认无项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
       (variant) => {
         mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
           scheduleForCase(pinnedProjectTask.id, 'active'),
         ]);
         const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
 
-        // 行首 / 卡片底栏显示项目图标，不显示内联项目名与自动化标识。
-        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).toBeNull();
         expect(container.querySelector('[data-project-source]')).toBeNull();
         expect(container.querySelector('.lucide-timer')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
         expect(screen.queryByRole('button', { name: '绑定自动化任务' })).toBeNull();
 
-        // 不显示稍后处理、完成、更多、归档按钮；悬停不把时间槽隐藏。
         expect(container.querySelectorAll('button')).toHaveLength(0);
         if (variant === 'card') {
           expect(container.querySelector('.peer\\/card-actions')).toBeNull();
@@ -1750,12 +1710,23 @@ describe('SessionCard visual cases', () => {
           expect(infoSlot.querySelector('[class*="group-hover/card:opacity-0"]')).toBeNull();
         }
 
-        // 右键菜单仍可用，且不包含稍后处理。
         const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
         fireEvent.contextMenu(row);
         const menu = screen.getByRole('menu');
         expect(within(menu).getByRole('menuitem', { name: '取消置顶' })).toBeTruthy();
         expect(within(menu).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 在「任务标识」里勾选项目图标后，收件箱置顶项行首 / 卡片底栏显示项目图标',
+      (variant) => {
+        withTaskInfoFields(['time', 'project'], () => {
+          const { container, unmount } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+          expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+          expect(container.querySelector('[data-project-source]')).toBeNull();
+          unmount();
+        });
       },
     );
 
@@ -1775,14 +1746,6 @@ describe('SessionCard visual cases', () => {
       },
     );
 
-    // 测试价值
-    // - 生产入口与可观察结果：真实渲染 SessionItem / SessionCard（text / list / card 三形态），
-    //   验证收件箱里已断线的同账号远端任务右键菜单保留「稍后处理」、卡片悬停保留「完成」、
-    //   离线完成后右键与悬停均允许「取消归档」，且置顶区与普通任务列表仍保持原写保护。
-    // - Bug／规则依据：docs/product-rules/task-inbox.md「离线电脑任务的待同步处理」。
-    // - 现有覆盖缺口：此前用例只验证了置顶区与在线任务，未覆盖断线远端任务在收件箱三形态下的右键菜单与卡片操作。
-    // - 最小失败输入：带 deviceLinkDeviceId + deviceLinkConnectionStatus='disconnected' 的任务在 inboxMode=true 下右键。
-    // - tier：unit（jsdom 组件渲染，复用本文件现有测试环境，无网络或磁盘 I/O）。
     describe('收件箱模式下的断线远端任务操作入口', () => {
       afterEach(() => {
         resetOfflineInboxIntents();
@@ -1797,8 +1760,6 @@ describe('SessionCard visual cases', () => {
         deviceLinkConnectionStatus: 'disconnected',
       };
 
-      // #15518: queued archive rows must explain the pending sync on hover. Previous
-      // coverage checked only menu availability for inbox completion (jsdom unit).
       it.each(['text', 'list', 'card'] as const)(
         '%s: 普通已归档任务悬停显示离线归档待同步提示',
         async (variant) => {
@@ -1813,7 +1774,6 @@ describe('SessionCard visual cases', () => {
       );
 
       it.each(['text', 'list', 'card'] as const)(
-        // 2026-12-03 用户决定：离线电脑的任务可直接归档（离线意图，上线后补做）；置顶、重命名、删除仍需在线。
         '%s: 收件箱断线任务右键显示稍后处理与归档、悬停保留完成，其余写操作仍禁用',
         (variant) => {
           const onAction = vi.fn();
@@ -1906,29 +1866,26 @@ describe('SessionCard visual cases', () => {
           source: 'desktop',
           orcaRole: 'lead',
         };
-        // 默认仅开启项目图标、关闭 Harness 图标：即使在项目分组内（不传 sourceLabel），协同任务也显示项目图标、不显示协同图标。
         const { container, unmount } = renderVariant(variant, {
           session: orcaProjectTask,
           sourceLabel: undefined,
           inboxMode: false,
         });
-        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).toBeNull();
         expect(container.querySelector('.lucide-users-round')).toBeNull();
         unmount();
 
-        // 同时关闭项目图标与 Harness 图标：协同图标与项目图标均隐藏。
-        withTaskInfoFields(['time'], () => {
-          const hiddenView = renderVariant(variant, {
+        withTaskInfoFields(['time', 'project'], () => {
+          const projectView = renderVariant(variant, {
             session: orcaProjectTask,
             sourceLabel: undefined,
             inboxMode: false,
           });
-          expect(hiddenView.container.querySelector('[data-project-monogram]')).toBeNull();
-          expect(hiddenView.container.querySelector('.lucide-users-round')).toBeNull();
-          hiddenView.unmount();
+          expect(projectView.container.querySelector('[data-project-monogram]')).not.toBeNull();
+          expect(projectView.container.querySelector('.lucide-users-round')).toBeNull();
+          projectView.unmount();
         });
 
-        // 显式开启 Harness 图标：协同任务显示 UsersRound 图标。
         withTaskInfoFields(['time', 'harness'], () => {
           const harnessView = renderVariant(variant, {
             session: orcaProjectTask,
@@ -1944,46 +1901,57 @@ describe('SessionCard visual cases', () => {
     it.each(['text', 'list', 'card'] as const)(
       '%s: 显示项目图标时，任务运行中直接在项目图标外呈现素雅细环，卡片模式不再并排重复转圈',
       (variant) => {
-        const runningView = renderVariant(variant, {
+        const defaultRunningView = renderVariant(variant, {
           session: pinnedProjectTask,
           sourceLabel: 'Cindy',
           inboxMode: false,
           isRunning: true,
         });
-        const ring = runningView.container.querySelector('[data-project-icon-running="true"]');
-        expect(ring).not.toBeNull();
-        expect(ring?.getAttribute('data-size')).toBe(variant === 'card' ? 'sm' : null);
-        expect(runningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
-        if (variant === 'card') {
-          expect(runningView.container.querySelector('.lucide-loader-circle')).toBeNull();
-        }
-        runningView.unmount();
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+        expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
+        defaultRunningView.unmount();
 
-        const idleView = renderVariant(variant, {
-          session: pinnedProjectTask,
-          sourceLabel: 'Cindy',
-          inboxMode: false,
-          isRunning: false,
-        });
-        expect(idleView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
-        idleView.unmount();
+        withTaskInfoFields(['time', 'project'], () => {
+          const runningView = renderVariant(variant, {
+            session: pinnedProjectTask,
+            sourceLabel: 'Cindy',
+            inboxMode: false,
+            isRunning: true,
+          });
+          const ring = runningView.container.querySelector('[data-project-icon-running="true"]');
+          expect(ring).not.toBeNull();
+          expect(ring?.getAttribute('data-size')).toBe(variant === 'card' ? 'sm' : null);
+          expect(runningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
+          if (variant === 'card') {
+            expect(runningView.container.querySelector('.lucide-loader-circle')).toBeNull();
+          }
+          runningView.unmount();
 
-        // 对话型任务显示左侧对话图标时，运行中走常规 Thinking Orange 呼吸态，不套项目细环。
-        const dialogueTask: Session = {
-          ...pinnedProjectTask,
-          id: 'pinned-dialogue-running',
-          workspaceKind: 'dialogue',
-          workingDir: '',
-        };
-        const dialogueView = renderVariant(variant, {
-          session: dialogueTask,
-          sourceLabel: undefined,
-          inboxMode: true,
-          isRunning: true,
+          const idleView = renderVariant(variant, {
+            session: pinnedProjectTask,
+            sourceLabel: 'Cindy',
+            inboxMode: false,
+            isRunning: false,
+          });
+          expect(idleView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+          idleView.unmount();
+
+          const dialogueTask: Session = {
+            ...pinnedProjectTask,
+            id: 'pinned-dialogue-running',
+            workspaceKind: 'dialogue',
+            workingDir: '',
+          };
+          const dialogueView = renderVariant(variant, {
+            session: dialogueTask,
+            sourceLabel: undefined,
+            inboxMode: true,
+            isRunning: true,
+          });
+          expect(dialogueView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+          expect(dialogueView.container.querySelector('.session-status-breathing')).not.toBeNull();
+          dialogueView.unmount();
         });
-        expect(dialogueView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
-        expect(dialogueView.container.querySelector('.session-status-breathing')).not.toBeNull();
-        dialogueView.unmount();
       },
     );
   });

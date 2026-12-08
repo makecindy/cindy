@@ -33,7 +33,6 @@ test('every actual cloud ingress transforms and compiles without editing client 
     assert.equal(fs.readFileSync(file,'utf8'),original);
     assert.throws(()=>transformMaintenanceSource(result,target),/twice/);
     if(target.endsWith('agent-input-coordinator.ts')){
-      // Control steering bypasses steer(); it must pass the same new-input gate.
       const body=result.slice(result.indexOf('async steerControlInput('));
       assert.match(body.slice(0,body.indexOf('{',body.indexOf(')'))+80),/cloudMaintenance\.run\('agent-input', async \(\) => \{/);
     }
@@ -51,13 +50,10 @@ test('startup connects the gate to the explicit hooks, and only the core quit ch
   assert.match(out,/from '\.\/instance-runtime\/maintenance\.js'/);
   assert.match(out,/from '\.\/lifecycle\.js'/);
   assert.throws(()=>transformMaintenanceSource('function start() {}',bootstrap),/activity integration changed/);
-  // The quit chain reports its own steps; its log wording is not part of the build.
   assert.ok(!targets.includes('apps/desktop/src/main/lifecycle.ts'));
   assert.equal(transformMaintenanceSource("log.warn('anything');",'apps/desktop/src/main/lifecycle.ts'),null);
 });
 
-// Executes the actual overlaid scheduler with in-memory storage and a fake clock:
-// startup must not skip a fire that became due while the instance was stopped.
 test('sealed replacement preserves due schedules and executes each once after release', { skip: !source }, async () => {
   const require = createRequire(path.join(source, 'package.json')), esbuild = require('esbuild');
   const relative = 'packages/maker-scheduler/src/engine/scheduler.ts';

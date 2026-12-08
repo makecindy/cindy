@@ -14,8 +14,6 @@ import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCard
 import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
-// Unit: the bound runner and the model's real card entry share the same persistent grant.
-// A legacy plan or one intervening rebind must never put a single message on the wire.
 let dir: string;
 let runId = 'first';
 let personal = false;
@@ -97,8 +95,6 @@ it('requires confirmation for an old plan, including after detach and rebind to 
   expect(await feishuDeliveryPreview(schedule)).toMatchObject({ state: 'confirm' });
 });
 
-// Unit, #15755: a second, personal binding makes official preparation fail before
-// the channel is ready. Only a previously authorized plan owes an official delivery.
 it.each([false, true])('reports an unresolvable official target only with a grant (grant=%s)', async granted => {
   if (granted) await authorizeSavedSchedule(schedule, 'desktop');
   personalBinding = 'personal-bot';
@@ -118,8 +114,6 @@ it.each([false, true])('reports an unresolvable official target only with a gran
   } finally { run.release(); }
 });
 
-// Unit, #15755: a newer client may leave a new reason or more history rows.
-// A new run must still save its pre-send receipt, send once and record delivery.
 it.each([1, 1025])('delivers with newer run history (%i entries)', async count => {
   const file = path.join(dir, 'scheduled-feishu-runs.json');
   const entries = Array.from({ length: count }, (_, index) => ({
@@ -144,8 +138,6 @@ it.each([1, 1025])('delivers with newer run history (%i entries)', async count =
   } finally { run.release(); }
 });
 
-// Unit: the scheduled official send previously forwarded native UI data and machine-local
-// paths verbatim. Inspect the final text handed to the real run's transport boundary.
 it.each([
   ['```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"result","kind":"heading","props":{"text":"完成"}}\n```\n\n[报告](/local/result.txt)', '### 完成\n\n报告'],
   ['```cindy', '部分内容未能显示。'],
@@ -159,7 +151,6 @@ it.each([
   } finally { run.release(); }
 });
 
-// Unit: silent completion must persist its disposition without using the outbound transport.
 it('records a silent official run without sending its final text', async () => {
   await authorizeSavedSchedule(schedule, 'desktop');
   const run = await begin();
@@ -170,8 +161,6 @@ it('records a silent official run without sending its final text', async () => {
   } finally { run.release(); }
 });
 
-// Unit: using the production confirmation and finish entries, lose the transport after grant,
-// then optionally reconnect before output. Missing display metadata never revokes the binding.
 it.each([false, true])('retains an existing grant while the official channel reconnects (online=%s)', async reconnect => {
   groupName = undefined;
   const view = await feishuDeliveryPreview(schedule);
@@ -189,8 +178,6 @@ it.each([false, true])('retains an existing grant while the official channel rec
   } finally { run.release(); }
 });
 
-// Unit, #15755: exercise the real card and run completion entries. An unsupported card
-// with acknowledged text used to fail the run; permission and uncertain outcomes still must.
 it.each([
   ['CARD_SCHEDULE_UNSUPPORTED', '不支持定时任务'], ['UNSUPPORTED', '不支持定时任务'], ['OUTCOME_UNKNOWN', '送达状态未知'],
   ['CARD_SEND_UNKNOWN', '送达状态未知'], ['INVALID_ARGS', '参数'], ['BINDING_MISMATCH', '绑定已变更'],
@@ -218,7 +205,6 @@ it.each([
   } finally { current.release(); }
 });
 
-// Unit, #15755: an acknowledged retry clears only that card operation's earlier failure.
 it.each([false, true])('settles a reconnected card operation independently (another failure=%s)', async anotherFailure => {
   await authorizeSavedSchedule(schedule, 'desktop');
   online = false;
@@ -253,7 +239,6 @@ it.each(['OUTCOME_UNKNOWN', 'CARD_UNAVAILABLE'])('reuses the card and bound requ
   } finally { resumed.release(); }
 });
 
-// Unit: first confirmation into a full valid ledger used to invalidate all grants.
 it.each([false, true])('bounds the grant ledger after confirmation (orphan present=%s)', async orphan => {
   const hash = (value: string) => createHash('sha256').update(value).digest('hex');
   const oldIds = Array.from({ length: 1024 }, (_, index) => 'old-' + index);
@@ -270,7 +255,6 @@ it.each([false, true])('bounds the grant ledger after confirmation (orphan prese
   expect(await feishuDeliveryPreview(schedule)).toMatchObject({ state: 'authorized' });
 });
 
-// Unit: a receipt write failure at the Feishu boundary must preserve the original refusal.
 it('retains the card error when the run ledger becomes unreadable before completion', async () => {
   await authorizeSavedSchedule(schedule, 'desktop');
   const run = await begin();
@@ -298,7 +282,6 @@ it('preserves an unreadable grant file and leaves the scheduled result on the de
 
 
 it('sends a desktop-bound plan to the personal topic and refuses to widen the target when the anchor disappears', async () => {
-  // The native Feishu API is the boundary. A thread container cannot be passed as a reply message ID.
   const native = vi.fn<FeishuToolTransport['callApi']>(async args => {
     if (args.path.endsWith('/is_in_chat')) return { data: { is_in_chat: true } };
     if (args.method === 'GET') return { data: { items: [{ message_id: 'anchor', chat_id: 'group', thread_id: 'topic' }] } };

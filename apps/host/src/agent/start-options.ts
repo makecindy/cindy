@@ -1,18 +1,3 @@
-/**
- * Host's Maker `prepareStartOptions` / close cleanup: the parts of the desktop's
- * start hook (apps/desktop/src/main/maker-host/index.ts, `lifecycleHooks`) that
- * apply to a task the Host runs, in the desktop's order.
- *
- * Deliberately absent here, with where they land:
- * - remote-device lookup: a background service starts its own tasks. Orca and
- *   companion starts enter through their owner-scoped runtime ports;
- * - account-model discovery barrier: the desktop waits for its account provider
- *   discovery (ensureCurrentAccountProviderReadiness). The Host's equivalent is its
- *   provider catalog refresh, which applies the account's gateway models to the
- *   active catalog; `ensureProviderCatalog` waits for it, so a task restored right
- *   after startup does not resolve against an incomplete catalog.
- */
-
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
 
@@ -43,19 +28,11 @@ import { collectGroupCollaborationSkillMount, isGroupCindyTask } from '../../../
 export interface HostStartOptionsPorts {
   modelContext: HostModelContext;
   companion?: ReturnType<typeof createHostCompanionStart>;
-  /** Subscription Fast policies of the Host's provider groups; absent without a Codex runtime. */
   fastPolicies?: Pick<ReturnType<typeof createSubscriptionFastPolicies>, 'createSubscriptionFastPolicy'> | null;
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
-  /** Applies the account's provider models to the active catalog (Host listProviders). */
   ensureProviderCatalog?: () => Promise<unknown>;
-  /** Re-derives each engine's model list from the selectable catalog. */
   refreshModels?: () => void;
-  /** Codex caches skills/list per cwd; drop it after new shared Skill links. */
   reloadCodexSkills?: (workingDir: string) => Promise<unknown>;
-  /**
-   * Runs a pending restart of the shared Codex runtime before a local Codex session joins it, as the
-   * desktop's start hook does (maker-host/index.ts setBeforeLocalCodexSessionStartHook).
-   */
   beforeLocalCodexSessionStart?: () => Promise<unknown>;
 }
 
@@ -71,11 +48,7 @@ function providerNotReady(): Error {
 
 export function createHostStartOptions(ports: HostStartOptionsPorts) {
   const owner = activeOwnerScopeKey();
-  // Same root as the desktop (index.ts configureSessionModelInterfaceStorage).
   configureSessionModelInterfaceStorage(() => ownerScopedPath('model-interface-snapshots'));
-  // The desktop's worktree runtime leases (maker-host/index.ts worktreeRuntimeLeases): one per
-  // start, released when the start fails without a live runtime, when its cleanup succeeds and
-  // on close; a window recycling worktrees in the same profile treats a held one as in use.
   const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
   const releaseLease = async (sessionId: string, options: CreateSessionOptions) => {
     const lease = worktreeRuntimeLeases.get(options);
@@ -92,24 +65,15 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
   });
 
   async function prepareStartOptions(sessionId: string, opts: CreateSessionOptions): Promise<void> {
-    // The desktop reports this when signed out or during an account switch; keep
-    // its marker so callers can tell "sign in again" from a transient failure.
     const ownerCurrent = () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
     if (!ownerCurrent()) throw providerNotReady();
     if (ports.ensureProviderCatalog) {
       try { await ports.ensureProviderCatalog(); }
       catch { throw providerNotReady(); }
-      // The desktop rechecks the owner after its wait; so does the Host.
       if (!ownerCurrent()) throw providerNotReady();
     }
-    // The desktop refreshes these lists on every catalog change; the Host at least
-    // before each start, against the catalog it just applied.
     ports.refreshModels?.();
-    // Plugin engines (`acp`, docs/plans/acp-plugin-bridge.md) are not catalog routes:
-    // skip built-in catalog lookup, Fast policy and built-in pricing hooks while keeping
-    // owner checks, provider freeze, worktree lease, shared Skill links and disabled plugins.
     const agentKind = builtinAgentKindOrNull(opts.agentKind);
-    // The dispatch boundary every creation path shares; providerId is final here.
     freezeSessionProviderAtStart(sessionId, opts.providerId);
     const interfaceProvider = agentKind ? getActiveCatalog().providers.find(p => p.id === opts.providerId) : undefined;
     const interfaceModel = agentKind ? interfaceProvider?.models[agentKind]?.find(m => m.id === opts.model) : undefined;
@@ -121,18 +85,13 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
       opts.fastModePolicy = ports.fastPolicies.createSubscriptionFastPolicy(sessionId, () => getSessionProvider(sessionId)
         ?? ports.modelContext.resolveContextProviderId(ports.modelContext.getSelectableCatalog(), agentKind, null, opts.model));
     }
-    // The task's working context budget, settled against the catalog and model limits.
     await budget.applySessionContextWindowBudgetToCreateOpts(sessionId, opts, getActiveCatalog());
     if (opts.agentKind === 'pi' && opts.thinkingEnabled === undefined) {
       const thinkingEnabled = getThinkingEnabledFromMemory(opts.agentKind, opts.providerId, opts.model);
       if (thinkingEnabled !== undefined) opts.thinkingEnabled = thinkingEnabled;
     }
     if (agentKind) {
-      // The desktop reads the session's Fast axis from this store; the Host starts it
-      // from the options it is about to run and keeps it in step with later changes.
       setSessionFastMode(sessionId, opts.fastMode ?? false);
-      // The proxy's provider bridges read the task's effort from this store; the desktop
-      // hydrates it at start against the current model's capabilities (register.ts).
       setSessionEffort(sessionId, interfaceModel
         ? resolveCompatibleSessionRuntimeEffort(interfaceModel, (opts.effort ?? null) as Parameters<typeof resolveCompatibleSessionRuntimeEffort>[1])
         : opts.effort ?? null);
@@ -148,8 +107,6 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     if (!createOpts.remoteHostId && createOpts.workingDir) {
       const lease = await hostWorktreeRuntimeLeases.acquireWorktreeRuntimeLease(sessionId, createOpts.workingDir);
       if (lease) worktreeRuntimeLeases.set(opts, lease);
-      // Recheck after acquiring the directory lease: cancellation may have
-      // arrived during preparation or through another local instance.
       hostPrecreatedCancellation.assertPrecreatedSessionNotCancelled(sessionId);
     }
     if (!opts.remoteHostId && opts.workingDir) {
@@ -167,7 +124,6 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
       if (!ownerCurrent()) throw providerNotReady();
       if (mount) opts.hostSkills = [mount];
     }
-    // Plugins the user disabled for this workdir.
     const disabledPluginIds = [...new Set(createPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir))];
     opts.vendorOptions = {
       ...(opts.vendorOptions ?? {}),
@@ -175,11 +131,6 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     };
   }
 
-  /**
-   * The desktop's onBeforeStart (maker-host/index.ts): a local Codex session first runs the pending
-   * restart of the shared Codex runtime, then the shared Skill links are prepared. Maker calls this
-   * once for each session it starts, so each Codex start runs the restart at most once.
-   */
   async function onBeforeStart(context: { agentKind: string; workingDir?: string; remoteHostId?: string }): Promise<void> {
     if (context.agentKind === 'codex' && !context.remoteHostId) await ports.beforeLocalCodexSessionStart?.();
     if (context.remoteHostId || !context.workingDir) return;
@@ -191,13 +142,9 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
   }
 
   return {
-    /** The desktop's configured context window of a route (model-context-settings.ts), on the Host's ports. */
     resolveConfiguredContextWindow: budget.resolveConfiguredContextWindow,
-    /** The task's window budget the user set (null: the route's default). */
     readStoredSessionContextWindowBudget: budget.readStoredSessionContextWindowBudget,
-    /** Whether a budget change changes a route's effective window (the budget core, as the desktop's). */
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
-    /** Authoritative session context window bounds (model-context-settings.ts), on the Host's ports. */
     resolveSessionContextWindowBounds: budget.resolveSessionContextWindowBounds,
     prepareStartOptions,
     onBeforeStart,

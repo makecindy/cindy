@@ -1,21 +1,3 @@
-/**
- * Ends SSH sessions of keys that just lost access on this target (decision 11, 2026-11-26). Linux first; macOS only
- * supports "end all" for now. Shared by the desktop and the Node Host; no Electron imports.
- *
- * OpenSSH runs each login as a root-owned monitor (`sshd: <user> [priv]`, or `sshd-session: <user> [priv]` from 9.8)
- * with an unprivileged child owned by the user (`sshd: <user>@pts/0` / `sshd-session: <user>@notty`). Ending that child
- * closes the connection. This module only ever signals such children: same uid as Cindy, named for Cindy's own OS user,
- * never root-owned processes or the daemon, and never the session Cindy itself runs in.
- *
- * Which key a session used:
- * 1. `SSH_USER_AUTH` (sshd `ExposeAuthInfo yes`, set on Cindy cloud images): the environment of the session's shell
- *    names a file listing the exact public key. Preferred when present.
- * 2. Otherwise the sshd log line of the monitor PID: `Accepted publickey for <user> from <ip> port <p> ssh2: ED25519
- *    SHA256:<fp>` (journald, else /var/log/auth.log; the Ubuntu cloud user is in group adm). The last line for a live
- *    monitor PID is that monitor's own login.
- * A session whose key cannot be determined is reported as unmapped and left running; this module never ends every
- * session on its own. Ending all same-user sessions is a separate, explicitly confirmed action.
- */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -39,35 +21,24 @@ export interface SshProcess {
 
 export interface SessionTerminatorPorts {
   platform: NodeJS.Platform | string;
-  /** Cindy's OS user name and uid; only that user's session processes are ever signalled. */
   user: string;
   uid: number;
-  /** This process; the SSH session it runs inside (if any) is never ended. */
   selfPid: number;
   listProcesses(): Promise<SshProcess[]>;
-  /** NUL-separated environment of a same-user process, or null when unreadable. */
   readEnviron(pid: number): Promise<string | null>;
-  /** The `SSH_USER_AUTH` file named by a session, or null when it is not a safe, readable file. */
   readAuthInfo(file: string): Promise<string | null>;
-  /** sshd log text that mentions these monitor PIDs (journald, else auth.log); empty when unreadable. */
   readAuthLog(monitorPids: readonly number[]): Promise<string>;
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void;
   wait(ms: number): Promise<void>;
 }
 
 export interface SessionTerminationReport {
-  /** False where this cannot work yet (fingerprint mapping off Linux; everything off macOS/Linux). */
   supported: boolean;
   terminated: number;
-  /** Sessions of this user whose key could not be determined; they keep running. */
   unmapped: number;
 }
 
 export interface SessionTerminator {
-  /**
-   * Whether this computer can end the sessions of particular keys (terminateFingerprints): Linux, not running as root.
-   * Elsewhere a revoked key's open sessions keep running; the settings UI says so before the person revokes a device.
-   */
   readonly endsKeySessions: boolean;
   terminateFingerprints(fingerprints: ReadonlySet<string>): Promise<SessionTerminationReport>;
   terminateAll(): Promise<SessionTerminationReport>;
@@ -76,7 +47,6 @@ export interface SessionTerminator {
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ACCEPTED = /\b(?:sshd|sshd-session)\[(\d+)\]: Accepted publickey for (\S+) from \S+ port \d+ ssh2: [A-Z0-9-]+ (SHA256:[A-Za-z0-9+/]{43})\b/;
 
-/** Parses `ps -eo pid=,ppid=,uid=,args=` output. */
 export function parseProcessTable(output: string): SshProcess[] {
   const rows: SshProcess[] = [];
   for (const line of output.split('\n')) {
@@ -86,7 +56,6 @@ export function parseProcessTable(output: string): SshProcess[] {
   return rows;
 }
 
-/** Monitor PID → fingerprint of the key its login was accepted with (the last line per PID wins). */
 export function parseAcceptedPublickeyLog(log: string, user: string): Map<number, string> {
   const byMonitor = new Map<number, string>();
   for (const line of log.split('\n')) {
@@ -100,7 +69,6 @@ export function createSessionTerminator(ports: SessionTerminatorPorts): SessionT
   const session = new RegExp(`^(?:sshd|sshd-session): ${escapeRegExp(ports.user)}@\\S+`);
   const identity = (row: SshProcess) => `${row.pid}:${row.ppid}:${row.uid}:${row.command}`;
 
-  /** Same-user session children, minus the one this process runs in. */
   function sessionsOf(table: readonly SshProcess[]): SshProcess[] {
     const byPid = new Map(table.map((row) => [row.pid, row]));
     const ancestors = new Set<number>();
@@ -126,24 +94,21 @@ export function createSessionTerminator(ports: SessionTerminatorPorts): SessionT
     return null;
   }
 
-  /** Signals the given sessions; a process that changed identity since the table was read is left alone. */
   async function end(targets: readonly SshProcess[]): Promise<number> {
     if (!targets.length) return 0;
     const live = async (wanted: ReadonlySet<string>) => (await ports.listProcesses()).filter((row) => wanted.has(identity(row)));
     const signalled = new Set<string>();
     for (const row of await live(new Set(targets.map(identity)))) {
-      try { ports.kill(row.pid, 'SIGTERM'); signalled.add(identity(row)); } catch { /* already gone */ }
+      try { ports.kill(row.pid, 'SIGTERM'); signalled.add(identity(row)); } catch { }
     }
     if (!signalled.size) return 0;
     await ports.wait(KILL_GRACE_MS);
-    // Only a session that got SIGTERM and is still the same process is forced.
     for (const row of await live(signalled)) {
-      try { ports.kill(row.pid, 'SIGKILL'); } catch { /* already gone */ }
+      try { ports.kill(row.pid, 'SIGKILL'); } catch { }
     }
     return signalled.size;
   }
 
-  // Running as root, "same user" would mean root's sessions: never touch those.
   const endsKeySessions = ports.platform === 'linux' && ports.uid !== 0;
 
   return {
@@ -177,7 +142,6 @@ export function createSessionTerminator(ports: SessionTerminatorPorts): SessionT
   };
 }
 
-/** Reads up to `max` bytes from the start; works for /proc files, whose size reads as 0. */
 async function readHead(file: string, max: number): Promise<string | null> {
   try {
     const handle = await fs.open(file, 'r');
@@ -200,7 +164,6 @@ async function readHead(file: string, max: number): Promise<string | null> {
   }
 }
 
-/** The last `max` bytes of a regular file (the newest log lines). */
 async function readTail(file: string, max: number): Promise<string | null> {
   try {
     const handle = await fs.open(file, 'r');
@@ -218,7 +181,6 @@ async function readTail(file: string, max: number): Promise<string | null> {
   }
 }
 
-/** The Node implementation: `ps`, /proc, journalctl or /var/log/auth.log, process.kill. */
 export function nodeSessionTerminatorPorts(platform: NodeJS.Platform | string = process.platform): SessionTerminatorPorts {
   const info = os.userInfo();
   return {
@@ -232,7 +194,6 @@ export function nodeSessionTerminatorPorts(platform: NodeJS.Platform | string = 
     },
     readEnviron: (pid) => readHead(`/proc/${pid}/environ`, 256 * 1024),
     async readAuthInfo(file) {
-      // sshd writes it as `<tmp>/sshauth.XXXX`, owned by the user; anything else is not followed.
       if (!path.isAbsolute(file) || !/^sshauth\.[A-Za-z0-9]+$/.test(path.basename(file))) return null;
       const stat = await fs.lstat(file).catch(() => null);
       if (!stat?.isFile() || stat.uid !== info.uid) return null;
@@ -244,7 +205,7 @@ export function nodeSessionTerminatorPorts(platform: NodeJS.Platform | string = 
         const { stdout } = await execFileAsync('journalctl', ['--no-pager', '-q', '-o', 'short', '-n', '2000',
           ...monitorPids.map((pid) => `_PID=${pid}`)], { encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
         if (stdout.trim()) return stdout;
-      } catch { /* no journal access; try the syslog file */ }
+      } catch { }
       const wanted = new Set(monitorPids.map(String));
       const log = await readTail('/var/log/auth.log', MAX_AUTH_LOG_BYTES);
       return (log ?? '').split('\n').filter((line) => wanted.has(/\[(\d+)\]:/.exec(line)?.[1] ?? '')).join('\n');

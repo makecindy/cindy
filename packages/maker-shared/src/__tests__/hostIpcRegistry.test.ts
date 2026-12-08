@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：HOST_IPC_ENTRIES / hostIpcFingerprint / checkHostIpcArgs / checkHostIpcValue；
- *   窗口与 Host 通过指纹判断同一通道的参数与返回形状是否一致，Host 用同一校验器拒绝非法参数。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md 第 1a 批「已登记通道是跨版本合同」；
- *   窗口与 Host 版本可以长期并存，悄悄改签名会让旧窗口拿到它不认识的形状。
- * - 现有覆盖缺口：新模块，没有相邻测试。
- * - 最小失败输入：改动已登记条目的 params/result/contractVersion 而不换通道名；空白会话 id；
- *   新条目追加在末尾而不是按名排序（多个 PR 同时登记会落在同一行冲突）；可选字段缺失或取值越界。
- * - tier：unit（纯数据与纯函数）。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -21,16 +10,13 @@ import {
   type HostIpcEntry,
 } from '../hostIpcRegistry';
 
-/**
- * Locked contracts. A failure here means a registered channel's arguments,
- * result shape or meaning changed: older windows and Hosts keep talking to each
- * other for as long as a task runs, so register a new channel name instead of
- * editing this table. Keys stay sorted (checked below).
- */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
   'binding:list-attached': '250dd675cb37438c',
   'binding:resolve-session': 'f590945c3a4ed832',
+  'binding:revoke': 'e1b36e7807097fc5',
+  'buddy-workspace:choose': '1b38a7c5829ffd8a',
   'buddy-workspace:get': '2d656cd76d9e5263',
+  'buddy-workspace:reset': '3f4d817097c7b7d8',
   'builtin-api-key-has': '41e8bf32d9992e99',
   'builtin-api-key-remove': '223cf9082558a0b3',
   'builtin-api-key-store': '8557de7372c6ba68',
@@ -43,10 +29,14 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:reset-settings': '3788a2987f6c1e1b',
   'database-size-warning:set-settings': '243ee38faa168f76',
   'device-link:cloud-computer-entry': 'f3e8139ca00d2841',
+  'device-link:cloud-computer-host-update': '9bff55748363419b',
+  'device-link:cloud-computer-host-update-status': 'dbae9a983ff2c074',
   'device-link:cloud-computer-list': 'be604065cd19ee93',
   'device-link:cloud-computer-power': 'd5d8355bd2498ef2',
   'device-link:cloud-computer-reconnect': 'f84d762562fdcf2d',
+  'dialogue-workspace:choose': '7df6079dd3614e5a',
   'dialogue-workspace:get': 'ddf62b6cb56a1dd3',
+  'dialogue-workspace:reset': '27204c996e400fc8',
   'ghosts:activate-browser': 'f8be79cd6846c1c3',
   'ghosts:card:report-height': 'b66329a720923625',
   'ghosts:clear-unread': '5fcd99158eddcf86',
@@ -73,14 +63,18 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'git-context:github-app:disconnect': 'f709e01fdb48d27d',
   'git-context:github-app:install': '9b0f8603d46db6a9',
   'git-context:github-app:status': 'd006d3377506baed',
+  'git-context:github-item:resolve': 'c7244436fd68d657',
+  'git-context:github-read': '5ce30187b08560dd',
   'git-context:github-setup:cancel': '546e2392e2c03d5f',
   'git-context:github-setup:connection': '5aabc51e2b41ccaf',
   'git-context:github-setup:start': '7ddbd431f970c886',
   'git-context:github-setup:status': '40866d9cdfa1ce03',
   'git-context:github-star:add': '843bfa68cc9a4c6c',
   'git-context:github-star:check': '10f2212162627cd3',
+  'git-context:mr-status': 'e34a00f1c40e2c7f',
   'git-context:pr-refs:list': 'b6454c820dc514e6',
   'git-context:pr-refs:list-all': '852e88dca5f3bba3',
+  'git-context:pr-status': 'd5861f9cc379bfea',
   'local-db:bots:list': '0d40ebd8fe324100',
   'local-db:bots:model-chain-settings-get': '94e8033fa6152d2f',
   'local-db:bots:model-chain-settings-reset': '756e6e6432337950',
@@ -96,12 +90,19 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:agent:pi-kernel-state': '401a0d06c6af5cc2',
   'maker:api-key:present': 'ef683af9a825bba6',
   'maker:auto-title': '5d5c53c639441fda',
+  'maker:auxiliary-model-health:dismiss': '3beb99b79e3b890c',
+  'maker:auxiliary-model-health:get': '11302ed6d2ed09e7',
+  'maker:auxiliary-model-route-health:get': '29bdc5677019572a',
+  'maker:auxiliary-model-settings:get': '2eadff66503f449a',
+  'maker:auxiliary-model-settings:set': '9312c6a3726b5a74',
+  'maker:auxiliary-model-settings:test': 'f8d5fd9517cea20c',
   'maker:bot-group:list': 'fb06394f1460885c',
   'maker:bot-group:outbox': 'b29aa8f80e165e63',
   'maker:bot-group:outbox-command': '6c073cd32c990c67',
   'maker:bot-group:send': '1f54a2ec492d6b5e',
   'maker:browser:open-for-login': '2cca4820ab36d7ff',
   'maker:browser:status': '555d8e12d62fe1a1',
+  'maker:claude-oauth:status': 'd6823d1b194546cd',
   'maker:claude-session-route:get': '5ecd714df283636f',
   'maker:codex-compaction:get': '9cda9ed92449f337',
   'maker:codex-compaction:set': 'c2a4617a5d991d86',
@@ -109,6 +110,15 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:compaction:get-state': '929b4ff642e1719d',
   'maker:compaction:reset-pct': 'b8c59c548d8942ca',
   'maker:compaction:set-pct': '5585fff9b5b34012',
+  'maker:companion-cloud:attachment': '714e365a68eb754a',
+  'maker:companion-cloud:cindy-copies': '0ae2fa6af070a912',
+  'maker:companion-cloud:dismiss-notices': 'b4fd8fb122b2c4a8',
+  'maker:companion-cloud:home-choices': '56ec520f7bf287a4',
+  'maker:companion-cloud:repair-profile': '90fdc88d7c597e28',
+  'maker:companion-cloud:state': '1436afcbed449d76',
+  'maker:companion-cloud:switch-home': '2d48ee5e31b960cc',
+  'maker:companion-cloud:take-over': 'b58f76a54a397256',
+  'maker:companion-cloud:transcript': 'fec29be5c913a1d8',
   'maker:get-context-window-bounds': 'be91ae223a3e7c65',
   'maker:git-safety:get': '2448cdd9b94fe15e',
   'maker:git-safety:reset': 'f5e26a3943a014d5',
@@ -158,6 +168,10 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:plugins:list': '4cd3458987ae4628',
   'maker:plugins:set-enabled': 'fc41308af6c6f873',
   'maker:plugins:set-project-enabled': '059392ca166fc708',
+  'maker:provider:custom:create': 'e1646b891533e9e1',
+  'maker:provider:custom:delete': '1d23f7546249e80e',
+  'maker:provider:custom:disconnect': '60f117a20ddb0d33',
+  'maker:provider:custom:update': 'ce71339105b83a6c',
   'maker:provider:local-cli-scan': 'f1f7460eff7805b9',
   'maker:provider:order:set': 'aab1c56a189321ad',
   'maker:provider:presentation:set': '862ca7cebc98e276',
@@ -166,7 +180,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:remote-ssh:install-agent': '6639b4c0840f81ff',
   'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
+  'maker:remote-ssh:prepare-codex-daemon': '04c6b2bc8e9fae60',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',
@@ -236,7 +252,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'profile:get-state': 'fd41b87b871e1277',
+  'projects-root:choose': '25810b5205db84f9',
   'projects-root:get': '5f883946962d2788',
+  'projects-root:reset': '5a7bf7e40554723f',
   'skillhub:cancel-install': '65f66f1507878b01',
   'skillhub:cancel-publish': 'cb66850c46ba510c',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
@@ -304,25 +322,19 @@ describe('host IPC registry', () => {
       expect(actual[channel], `${channel}: registered signature changed; use a new channel name or keep it compatible`)
         .toBe(fingerprint);
     }
-    // New entries must be locked here too, so the next edit to them is caught.
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
-    // Local audience only on the generic route; read and write entries both have defined replay rules.
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
   it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
-    // Desktop waits for the run's terminal state, but the wait stays finite and
-    // below Node fetch's five-minute response-header limit (reviewer-2 round 9 P1).
     expect(runNow.timeoutMs).toBe(270_000);
     expect(runNow.timeoutMs!).toBeLessThan(300_000);
     expect(runNow.awaitsAcceptedWork).toBe(true);
-    // Waiting policy is not part of the wire contract.
     expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
-    // Sorted lists put parallel additions in different places instead of all at the end.
     expect(Object.keys(HOST_IPC_FAMILIES)).toEqual(sorted(Object.keys(HOST_IPC_FAMILIES)));
     for (const [family, entries] of Object.entries(HOST_IPC_FAMILIES)) {
       const channels = entries.map((entry) => entry.channel);
@@ -351,13 +363,11 @@ describe('host IPC registry', () => {
 
   it('checks arguments like the embedded handler and result shapes strictly', () => {
     const entry = findHostIpcEntry('maker:side-chat:list:v1')!;
-    // Same acceptance as requireString(): blank ids are rejected, not looked up.
     expect.soft(checkHostIpcArgs(entry, ['parent-1'])).toBeNull();
     for (const args of [[], ['a', 'b'], [''], ['   '], [42], 'parent-1']) {
       expect.soft(checkHostIpcArgs(entry, args), JSON.stringify(args)).toMatch(/argument|args/);
     }
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1' }])).toBeNull();
-    // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
   });
@@ -368,7 +378,6 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1 }])).toBeNull();
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1, [identity]: true }]))
       .toBe('argument 1 has a field that is not part of the contract');
-    // Known keys are contract names and stay in the position of a nested problem.
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
@@ -447,7 +456,6 @@ describe('host IPC registry', () => {
 
   it('accepts absent optional fields and refuses values outside a closed set', () => {
     const entry = findHostIpcEntry('maker:session-background-tasks:list')!;
-    // Same acceptance as the embedded `typeof` check: any string, including empty.
     expect(checkHostIpcArgs(entry, [''])).toBeNull();
     expect(checkHostIpcArgs(entry, [undefined])).toMatch(/argument 1/);
     expect(checkHostIpcValue(entry.result, { tasks: [], pendingContinuations: 0 })).toBeNull();
@@ -481,11 +489,9 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(writeEntry.result, undefined)).toBeNull();
     expect(checkHostIpcValue(writeEntry.result, null)).toBe('value must be undefined');
     expect(checkHostIpcValue(writeEntry.result, {})).toBe('value must be undefined');
-    // Nullable changes the contract shape, so it must change the fingerprint.
     const nonNullable: HostIpcEntry = { ...writeEntry, params: [{ type: 'string', nonBlank: true }] };
     expect(hostIpcFingerprint(nonNullable)).not.toBe(hostIpcFingerprint(writeEntry));
 
-    // Optional + nullable object property accepts absent, undefined, null, or valid string.
     const optionalNullableObj = {
       type: 'object' as const,
       properties: { note: { type: 'string' as const, optional: true, nullable: true } },
@@ -496,7 +502,6 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(optionalNullableObj, { note: 'ok' })).toBeNull();
     expect(checkHostIpcValue(optionalNullableObj, { note: 1 })).toBe('value.note must be a string');
 
-    // Nullable array items allow null elements while rejecting undefined or wrong types.
     const nullableItems = { type: 'array' as const, items: { type: 'string' as const, nullable: true } };
     expect(checkHostIpcValue(nullableItems, ['a', null])).toBeNull();
     expect(checkHostIpcValue(nullableItems, [undefined])).toBe('value[0] must be a string');
@@ -531,7 +536,6 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(mapSchema, { 'a:b:c': true, 'd:e:f': false })).toBeNull();
     expect(checkHostIpcValue(mapSchema, [])).toBe('value must be an object');
     expect(checkHostIpcValue(mapSchema, { a: true, b: true, c: true })).toBe('value has too many entries');
-    // Key names are user data and must never appear in error strings.
     const badValueErr = checkHostIpcValue(mapSchema, { 'secret-key': 'nope' });
     expect(badValueErr).toBe('value[*] must be a boolean');
     expect(badValueErr).not.toContain('secret-key');
@@ -556,7 +560,6 @@ describe('host IPC registry', () => {
     const opaque = { type: 'json' as const };
     expect(checkHostIpcValue(opaque, { nested: { any: ['json', 1, null, true] } })).toBeNull();
     expect(checkHostIpcValue(opaque, null)).toBeNull();
-    // A shared, non-cyclic reference is JSON; only ancestors count as a cycle.
     const shared = { value: 1 };
     expect(checkHostIpcValue(opaque, { first: shared, second: shared })).toBeNull();
     const cyclic: Record<string, unknown> = {};
@@ -565,7 +568,6 @@ describe('host IPC registry', () => {
       new Date(), new Map(), cyclic]) {
       expect(checkHostIpcValue(opaque, invalid)).toBe('value must be JSON data');
     }
-    // Depth is bounded so an adversarial nesting cannot exhaust the stack.
     const nest = (levels: number) => {
       let value: unknown = 'leaf';
       for (let i = 0; i < levels; i += 1) value = { value };

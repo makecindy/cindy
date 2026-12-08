@@ -18,7 +18,6 @@ const mocks = vi.hoisted(() => ({
   hasSuccessfulRunSince: vi.fn(),
 }));
 
-// 保留真正的 startScheduler 装配，只隔离 Electron、持久化和后台服务。
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
   pluginAutomationAccount: () => ({ run: mocks.accountRun }),
 }));
@@ -27,7 +26,6 @@ vi.mock('@cindy/maker-scheduler', () => ({ Scheduler: class {
   constructor(options: SchedulerOptions) { mocks.schedulerOptions = options; }
   async start() {}
   async stop() {}
-  // A quiet round re-archives its task (quietRunArchive); these runs are never silenced.
   isRunSilenced() { return false; }
 } }));
 vi.mock('../../localDb/dialogueWorkspace', () => ({ dialogueWorkspaceRoots: () => [] }));
@@ -78,7 +76,6 @@ vi.mock('../script-capability-broker.desktop', () => ({ SchedulerScriptCapabilit
 vi.mock('../notifier.desktop', () => ({ DesktopNotifier: class {} }));
 vi.mock('../../im/feishu/notificationOrigin', () => ({ sendFeishuSessionNotification: vi.fn() }));
 vi.mock('../../wecomGroupNotification', () => ({ wecomGroupNotificationService: {} }));
-// 模型组选路的装配静态导入了本机解析器(会读 Electron 路径)，这里只验排队装配。
 vi.mock('../../model-groups/sessionStart.desktop.js', () => ({ modelGroupSessionStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false } }));
 
 import { resetScheduler, startScheduler } from '../index.desktop';
@@ -100,8 +97,6 @@ afterEach(async () => {
 });
 
 describe('scheduler queue wiring', () => {
-  // #12168, unit: a timer with an MR and a pre-run hook must only read status.
-  // The resulting watch event can dispatch the runner after the task page has closed.
   it('samples GitLab status on a timer and dispatches the runner only on the follow-up event', async () => {
     const refreshSchedulePr = vi.fn(async () => null);
     const readPrMergedAt = vi.fn(async () => null);
@@ -121,8 +116,6 @@ describe('scheduler queue wiring', () => {
     await runner.fire(schedule as never, { ...ctx, runId: 'change', trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } });
     expect(mocks.runnerFire).toHaveBeenCalledTimes(1);
   });
-  // A merged PR's follow-up kept firing every 5 minutes because nothing ended it once its own
-  // post-merge round was skipped or deferred. It gets that round, then the host ends it.
   it.each([
     { case: 'a round completed since the merge', minutesAgo: 10, succeeded: true, ends: true },
     { case: 'the grace period passed without one', minutesAgo: 121, succeeded: false, ends: true },
@@ -154,8 +147,6 @@ describe('scheduler queue wiring', () => {
       expect(mocks.storageUpdate).not.toHaveBeenCalled();
     }
   });
-  // Unit, PR #14017: a PR edit while reading GitHub must invalidate the old merge result.
-  // The ordinary post-merge cases use a static schedule and miss this interleaving.
   it('keeps a follow-up active when its PR changes during the merge lookup', async () => {
     const schedule = { id: 'follow', status: 'active', recurring: true, createdAt: 0,
       prTrigger: { url: 'https://github.com/owner/repo/pull/7', change: 'any' },
@@ -179,12 +170,6 @@ describe('scheduler queue wiring', () => {
     expect(mocks.storageUpdate).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startScheduler 装配的 runner.fire 在收到 pr-status watch 触发且缓存确认 PR 已合并并已处理时，
-  //   零网络调用直接结案（expireAt 落库、返回 skipped、不调用 promptRunner/preRunHook）。
-  // - Bug／规则依据：已合并 PR 此前只在 timed 触发走 endMergedPrFollow，pr-status watch 重试期间仍反复触发 gate。
-  // - 现有覆盖缺口：既有 endMergedPrFollow 用例仅传 timed:true，未覆盖 pr-status 路径。
-  // - 最小失败输入与 tier：unit，trigger.source='pr-status' + readCachedPrMergedAt 返回已合并时间戳 + hasSuccessfulRunSince=true。
   it('ends an already-merged PR follow-up on pr-status watch using cache-only merge lookup without network calls', async () => {
     const url = 'https://github.com/owner/repo/pull/550';
     const readPrMergedAt = vi.fn(async () => Date.now() - 10 * 60_000);
@@ -281,12 +266,9 @@ describe('scheduler queue wiring', () => {
     expect(restore).toBe(mocks.restore);
     await expect(restore!('restored-session')).resolves.toBe(restored);
     expect(mocks.restore).toHaveBeenCalledExactlyOnceWith('restored-session');
-    // Production startup must retain schedule-wide quota deduplication, including fresh-session fires.
     mocks.quotaWait.mockResolvedValue('old-quota-session');
     await expect(mocks.runnerDeps?.findUsageLimitWait?.('schedule')).resolves.toBe('old-quota-session');
     expect(mocks.quotaWait).toHaveBeenCalledExactlyOnceWith('schedule');
-    // #7104 / unit: runner tests inject this bridge directly; startup must also
-    // forward the live recovery clock so old messages still receive courtesy.
     const actionAt = restored ? 1_000_000 : null;
     mocks.lastUserActionAt.mockReturnValue(actionAt);
     expect(mocks.runnerDeps?.schedulerQueue?.getLastUserActionAt?.('restored-session'))

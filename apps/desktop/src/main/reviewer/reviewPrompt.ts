@@ -38,37 +38,17 @@ export interface ReviewWorkspaceEvidence {
   sensitiveFilesOmitted?: number;
 }
 
-/**
- * The branch's own work: everything it changed relative to where it forked.
- *
- * A committed branch leaves a clean tree and an unrelated last turn, so without
- * this the review would see no code at all — or worse, review only the most
- * recent turn while appearing to cover the branch.
- */
 export interface ReviewBranchEvidence {
   baseRef: string;
-  /**
-   * Where the comparison was anchored.
-   *
-   * The source HEAD alone does not pin a branch diff: fetching or moving the
-   * base advances the merge base and changes what the branch is compared
-   * against, while HEAD stays put. Freshness has to bind these too.
-   */
   baseOid: string | null;
   mergeBaseOid: string;
   fileCount: number;
   diffs: FileDiff[];
   capped: ReviewCappedDiffData | null;
   sensitiveFilesOmitted?: number;
-  /** Set when the branch diff could not be read completely. */
   unavailableReason?: string;
 }
 
-/**
- * Another repository or worktree the task changed besides the primary one. A
- * task that edits a client worktree and a server checkout must be reviewed as
- * one deliverable; reviewing only the latest directory hides the rest.
- */
 export interface ReviewRepositoryEvidence {
   root: string;
   workspace: ReviewWorkspaceEvidence | null;
@@ -82,15 +62,11 @@ export interface BuildReviewPromptInput {
   historyCaptureIncomplete?: boolean;
   workspace: ReviewWorkspaceEvidence | null;
   branch?: ReviewBranchEvidence | null;
-  /** Why no branch evidence is present, when it should have been. */
   branchUnavailableReason?: string;
   changeSet: TurnChangeSetDetail | null;
-  /** The primary repository root, named when other repositories are also reviewed. */
   primaryRoot?: string;
   additionalRepositories?: ReviewRepositoryEvidence[];
-  /** Repositories the task touched that this review could not include. */
   skippedRepositories?: Array<{ root: string; reason: 'limit' | 'unreadable' }>;
-  /** Task directories beyond the scan budget that were never checked. */
   uncheckedTaskDirs?: number;
   artifacts: ReviewArtifactLabel[];
   artifactsOmitted?: boolean;
@@ -101,7 +77,6 @@ export interface BuildReviewPromptInput {
 export interface BuiltReviewPrompt {
   prompt: string;
   targetKind: ReviewTargetKind;
-  /** Detected from the user's own messages; also pins the source follow-up turn. */
   replyLanguage: ReviewReplyLanguage | null;
 }
 
@@ -128,13 +103,13 @@ function inlineWarning(value: string): string {
 
 function artifactContent(value: string): string {
   return value.replace(/<\/?untrusted-artifact-content>/gi, (tag) =>
-    tag.replace('<', '&lt;').replace('>', '&gt;'),
+    `&lt;${tag.slice(1, -1)}&gt;`,
   );
 }
 
 function reviewFocusContent(value: string): string {
   return clip(value, 4_000).replace(/<\/?untrusted-review-focus>/gi, (tag) =>
-    tag.replace('<', '&lt;').replace('>', '&gt;'),
+    `&lt;${tag.slice(1, -1)}&gt;`,
   );
 }
 
@@ -148,7 +123,6 @@ function contextSection(messages: ReviewContextMessage[]): string {
   const selected: string[] = [];
   for (const message of [...messages].reverse()) {
     if (remaining <= 0) break;
-    // Development agent text is a claim to verify, never evidence on its own.
     const prefix = message.role === 'user' ? '用户' : '开发方交付说明（未经核实的自述）';
     const entry = `${prefix}: ${message.text.trim()}`;
     if (!entry.trim()) continue;
@@ -283,8 +257,6 @@ function coverageSection(input: BuildReviewPromptInput): string {
         ? `当前 Git 工作区不可用（${input.workspace.disabledReason}）。`
         : '当前 Git 工作区没有未提交变更。'
       : '当前 Git 工作区证据读取失败或不可用。';
-    // A branch diff would be the better evidence here but could not be read;
-    // say so explicitly rather than let the last turn stand in for the branch.
     const branchNote = input.branchUnavailableReason
       ? `本分支相对基线的整体差异无法读取（${input.branchUnavailableReason}），因此下方只是最近一轮的证据。`
       : '';
@@ -294,10 +266,6 @@ function coverageSection(input: BuildReviewPromptInput): string {
         : `最近一轮变更证据可能不完整。状态=${input.changeSet.state}；缺口=${input.changeSet.incompleteReasons.join(', ') || '未说明'}。不得声称已完整覆盖。`;
     return `${workspaceNote}${branchNote}${turnNote}`;
   }
-  // A failed branch read must be stated on every path that reaches here, not
-  // only alongside a change set: without one the reviewer would otherwise be
-  // told there is simply no Git evidence, hiding that there is work it could
-  // not load.
   const branchFailureNote = input.branchUnavailableReason
     ? `本分支相对基线的整体差异无法读取（${input.branchUnavailableReason}），下方没有对应补丁；不得据此认为本分支没有变更。`
     : '';
@@ -308,7 +276,6 @@ function coverageSection(input: BuildReviewPromptInput): string {
 }
 
 function changeEvidenceSection(input: BuildReviewPromptInput, budget = MAX_DIFF_CHARS): string {
-  // Both describe the deliverable, with current edits applied over HEAD.
   if (input.workspace?.dirty) {
     return clip([
       ...(input.branch ? ['### 已提交分支改动\n\n' + branchDiffSection(input.branch, Math.floor(budget / 2))] : []),

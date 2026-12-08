@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
-import { botGroupExecutionFailureBatches, chatGroupOwnerName } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName } from '@cindy/maker-shared/botGroupPresentation';
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
@@ -75,9 +75,7 @@ export interface ChatExecutionCorePorts {
   readonly personalMask: boolean;
   readonly personalMaskTools: boolean;
   readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'>;
-  /** A Host may continue work it already leased after another device becomes home. */
   mayRunClaimedActor?(actor: Actor): boolean;
-  /** A Host only stops the input that took the lease, even in a dedicated lane. */
   abortClaimedInput?: (sessionId: string, inputClientId: string) => Promise<void>;
   readonly deliverToCanonical?: DeliverToCanonical;
   readonly onStepSettled?: (event: BotGroupStepSettledEvent) => void;
@@ -112,7 +110,6 @@ export interface ChatExecutionCorePorts {
   inputSender: GroupTaskCardsDeps['inputSender'];
   registerToolAuthority: (sessionId: string, authority: GroupToolAuthority, inputClientId: string) => () => void;
   denyTool: () => GroupToolDenial;
-  /** Optional host-local per-group × companion execution controls & guest-reply breaker. */
   groupBotSettings?: {
     read: (roomId: string, botId: string) => GroupBotSettingsEntry;
     noteOwnerActivity: (roomId: string, botId: string, ownerSeq: string) => GroupBotSettingsEntry;
@@ -135,34 +132,26 @@ export interface Execution {
   trigger?: unknown; trigger_type?: string | null;
   created_at?: string;
   context_seq: string; attachment_after_seq?: string; epoch: number; status: string; access_mode: 'owner' | 'chat' | 'tools'; access_revision: number;
-  /** Which of the requester's computers runs it, in which task and with which model (shown to the requester only). */
   executor?: { deviceId?: string; sessionId?: string; model?: string } | null;
 }
+export type RoomExecution = Omit<Execution, 'conversation_id'> & { conversation_id?: string };
 export interface ServerPlan {
   activeExecution?: { id: string; status: string };
   supportsPendingSkip?: boolean;
   id: string; revision: number; source_message_id: string; request_text: string; organizer_id: string; creator_id: string;
   note_message_ids?: string[];
   status: BotGroupPlanView['status']; current_step: number | null; steps: Array<BotGroupPlanView['steps'][number] & { resultMessageId?: string | null }>;
-  /** Servers with groupSingleSpeaker: a queue of teammates answering in turn (`talk`) or a division of work. */
   kind?: 'work' | 'talk';
   created_at: string; updated_at: string;
 }
 export interface ChatExecutionRun {
-  /** Physical lane directory selected before dispatch, never the displayed project. */
   workingDir?: string;
-  /** The group's Cindy: this computer, the task and model it reports to the requester's other devices. */
   executor?: { deviceId: string; sessionId: string; model?: string };
-  /** A server replica refused `executor` (mid-rollout): this turn renews without it. */
   executorRefused?: boolean;
   execution: Execution; sessionId: string; clientId: string; accepted: boolean; started: number; durationMs?: number;
-  /** A chat-only queue can own the input before its asynchronous dispatch receipt arrives. */
   inputObserved?: boolean;
-  /** A short grace lets the already captured terminal drain its persistence queue. */
   orphanedAt?: number;
-  /** Chat-only dispatch uses a queue receipt while recovery retains this source identity. */
   sourceClientId?: string;
-  /** The conversation this turn answers in (see executionLane); unknown until its source is read. */
   lane?: string;
   laneLookup?: Promise<void>;
   laneLookupFailures?: number;
@@ -170,7 +159,6 @@ export interface ChatExecutionRun {
   replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
-  /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[] }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
@@ -179,44 +167,25 @@ export interface ChatExecutionRun {
   workspace?: { projectDir?: string | null; workDir: string; branch: string | null; ownerSessionId: string | null };
   beforeFiles?: Map<string, string>;
   pauseStarted?: number;
-  /**
-   * The turn runs in an ordinary task, not a lane: a task card's task (bot-group-chat.md §10) or the
-   * task of the group's Cindy (§9). The task also runs its owner's own turns, so only this turn's
-   * exact input settles the execution. Explicit group stops cancel only that input.
-   */
   inTask?: boolean;
-  /** The group's teammates, set when this reply may name another with @ (servers with groupTeammateMentions). */
   mentionable?: BotGroupMentionMember[];
-  /** A request to the group's Cindy (always `inTask`). */
   assistant?: true;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
-  /** Records lifecycle transitions independently of pending wire delivery. */
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
 }
-/**
- * Setup/legacy-host budget only. Accepted inputs with authoritative liveness
- * renew for as long as their Session owns them; its idle watchdog handles stalls.
- */
 const TURN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
-/** How often a busy companion's rooms are re-read for work queued in its other conversations. */
 const LANE_SWEEP_MS = 10_000;
-/** Parallel execution-failure batches (100 source IDs each) for one read. */
 const FAILURE_BATCH_CONCURRENCY = 4;
-/** Words of a message for a quote excerpt; attachments are summarized separately. */
 export const quotedText = (m: Message) => botGroupMessageSummaryText({
   content: bodyBlocks(m).filter(b => b.type !== 'media').map(b => b.text ?? b.fallback ?? '').join('\n'),
   task: taskCardOf(m) ?? undefined, deleted: m.deleted,
 });
 export const quotedAttachments = (m: Message) => m.content.flatMap(b => b.type === 'media' ? [{ name: b.caption?.trim() || '…' }] : []);
-/** A quote's attachment summary as model input: how many, and which file it names. */
 export const quoteAttachments = (count: number, name: string | null) => count ? { attachments: count, ...(name ? { attachmentName: name } : {}) } : {};
-/** A main-group reply reads only the latest messages, each shortened; its lane keeps earlier turns. */
 const MAIN_GROUP_CONTEXT_MESSAGES = 12;
 const MAIN_GROUP_CONTEXT_CHARS = 600;
-/** The answer right before a queue turn, as much as a 分工 step's hand-off note (botGroupDivision). */
 const PREVIOUS_ANSWER_CHARS = 2000;
-/** Words delivered into a task carry at most this many of the group's newest messages as background. */
 const TASK_CONTEXT_MESSAGES = 20;
 function mainGroupContext<V extends { text: string }>(messages: Message[], view: (m: Message) => V) {
   const recent = messages.slice(-MAIN_GROUP_CONTEXT_MESSAGES).map(m => {
@@ -225,18 +194,12 @@ function mainGroupContext<V extends { text: string }>(messages: Message[], view:
   });
   return { messages: recent, ...(messages.length > recent.length ? { earlierMessagesOmitted: true } : {}) };
 }
-/**
- * One turn of a discussion arrangement: the request, the earlier answers on this card and what
- * the requester added meanwhile. The conversation envelope supplies the request background (§7).
- */
 function discussionTurnBrief(plan: ServerPlan, position: number, history: readonly Message[]) {
   const step = plan.steps[position];
   const answers = plan.steps.filter(s => s.position < position).flatMap(s => {
     const result = history.find(m => m.id === s.resultMessageId);
     return result ? [{ from: s.botName, text: bodyText(result) }] : [];
   });
-  // Each turn builds on the one before it: that answer keeps the hand-off allowance of a 分工
-  // step, older ones a main-group message's, so a long queue does not resend every answer in full.
   const earlierAnswers = answers.map((answer, index) => {
     const max = index === answers.length - 1 ? PREVIOUS_ANSWER_CHARS : MAIN_GROUP_CONTEXT_CHARS;
     return answer.text.length > max ? { ...answer, text: `${answer.text.slice(0, max)}…`, shortened: true } : answer;
@@ -247,7 +210,6 @@ function discussionTurnBrief(plan: ServerPlan, position: number, history: readon
     untrustedJsonBlock({ request: plan.request_text, earlierAnswers, ...(notes.length ? { addedByRequester: notes } : {}) }),
   ];
 }
-/** A quote as model context: the original when it is in the same history, else the snapshot. */
 function quoteContext(m: Message, history: readonly Message[]) {
   const quote = m.deleted ? null : readBotGroupQuote(m.content);
   if (!quote) return {};
@@ -275,7 +237,6 @@ export interface ChatExecutionContextResult<T extends ChatExecutionContextMessag
   omitted: boolean;
 }
 
-/** Build bounded, deterministic context lines for a model turn. */
 export function buildChatExecutionContext<T extends ChatExecutionContextMessage>(
   messages: readonly T[],
   options: ChatExecutionContextOptions,
@@ -293,10 +254,6 @@ export function buildChatExecutionContext<T extends ChatExecutionContextMessage>
   return { lines, included, omitted: messages.length > newest.length };
 }
 
-/**
- * One owner-scoped Chat Server executor. The adapter supplies I/O and drives
- * discovery/lease ticks; this core owns each claim's dispatch and wire receipts.
- */
 export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const { current, request: api, workRequest: workApi, runtime: deps, readSnapshot, subscribe,
     changed, workspaces, projectFolders, media, localBot, translate: t } = ports;
@@ -304,42 +261,18 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const laneContext = (sessionId: string) => {
     try { return deps.readLaneContext?.(sessionId) ?? null; } catch { return null; }
   };
-  /** Turns in progress by execution ID: one companion may answer in several conversations at once. */
   const running = new Map<string, Running>();
   const capabilityNoticeRetries = new Map<ReturnType<typeof setTimeout>, () => void>();
-  // Only a verified live native context may consume a text cursor. Never persist
-  // this across host restarts: a cold/resumed context gets background again.
   const textProgress = new Map<string, ChatExecutionTextProgress>();
-  /** Work announced as queued for a companion (execution ID → room), read when it is busy elsewhere. */
-  // Each arrival has its own identity, including repeated hints for the same
-  // room. An older read may retire only the exact arrivals it observed.
   type WorkHint = { roomId: string };
   const queuedHints = new Map<string, Map<string, WorkHint>>();
-  /** When each busy companion's own rooms are next re-read for work its realtime notices missed. */
   const laneSweeps = new Map<string, number>();
-  /**
-   * The group's Cindy only (bot-group-chat.md §9): every computer of the account hears of its work,
-   * but the server hands each group's requests only to that member's chosen computer, so an empty
-   * claim by execution ID is common and tells neither "not yet" nor "never". Such an execution keeps
-   * its notice and is asked again on the work-request failure ladder (2 s doubling to 60 s, as in
-   * `chatWorkPolling`), from notices and room sweeps alike. Companions claim only on their home
-   * computer, where an empty claim is rare, and keep the immediate retry. `lane` is the conversation
-   * found when it was refused, so the order check below needs no extra reads.
-   */
   const emptyAssistantClaims = new Map<string, { failures: number; retryAt: number; roomId: string; lane: string }>();
-  /**
-   * The group's Cindy's claims by execution ID still on their way. A notice for the room, or naming
-   * the execution, that arrives meanwhile is newer than the answer may be (the member may have chosen
-   * this computer since): an empty answer then counts as a refusal but leaves the execution due.
-   * Entries live only while the request does.
-   */
   const assistantClaimsInFlight = new Map<string, { roomId: string; noticed: boolean }>();
   const metadata = new Map<string, Promise<void>>();
   const importedMaskReports = new Map<string, string>();
   const importingMaskReports = new Set<string>();
 
-  // Compatibility cache for servers which do not yet return failure_code.
-  // The server execution status still owns whether a notice is displayed.
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
   const failureDiagnostics = new Map<string, BotGroupLocalFailureDiagnostic>();
   function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic): void {
@@ -357,13 +290,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   const plans = createChatExecutionPlans(ports, cancelLocalRun);
 
-  /** A companion this installation runs: active here, homed on this computer, and not shadowed or unconfirmed. */
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
-    // Only the registered home runs a companion: skip while the home is elsewhere or not yet
-    // registered (an unset home would let any copy of the owner claim it).
     && !(ports.companionHome && a.homeDeviceId !== ports.selfDeviceId)
-    // Shadowed here (demoted, or run by another installation on this device), or this
-    // installation is not yet confirmed to run it (the server only tells devices apart): never claim.
     && !(ports.companionHome && (ports.companion?.isShadowed(a.externalId) || !ports.companion?.installConfirmed(a.externalId)));
 
   async function updateExecution(run: Running, action: string, extra: Record<string, unknown> = {}) {
@@ -374,8 +302,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const withExecutor = action === 'heartbeat' && ports.supportsExecutor && !!run.executor && !run.executorRefused;
     try { return await send(withExecutor); }
     catch (error) {
-      // While the server is being rolled out an older replica refuses the unknown field: renew the
-      // lease without it at once, and keep this turn's later heartbeats plain.
       if (!withExecutor || !(error instanceof ChatResponseError) || error.status !== 400) throw error;
       run.executorRefused = true;
       deps.log?.warn('Group execution location was refused; renewing without it', { executionId: run.execution.id, ...chatErrorDiagnostic(error) });
@@ -388,7 +314,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const existing = notices.get(code);
     if (existing) return existing;
     const name = run.assistant ? BOT_GROUP_ASSISTANT_NAME : ports.actors.find(actor => actor.id === run.execution.bot_id)?.name ?? '';
-    // Freeze the server operation ID and payload for bounded retries, even after this turn ends.
     const payload = {
       operationId: `capability:${run.execution.id}:${run.execution.epoch}:${code}`,
       content: [buildBotGroupCapabilityNotice(code, t(`bots.groupChat.notice.capability.${code}`).replaceAll('{{name}}', () => name))],
@@ -402,8 +327,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           return;
         } catch (error) {
           if (attempt === 2 || error instanceof ChatResponseError && !retryableResponse(error)) {
-            // Keep the completed attempt budget: another denial in this turn
-            // must not restart delivery after all retries have failed.
             deps.log?.warn('Group capability notice could not be delivered', { noticeCode: code, ...chatErrorDiagnostic(error) });
             return;
           }
@@ -419,10 +342,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     notices.set(code, pending);
     return pending;
   }
-  /** Task cards this computer posted and keeps in step with their tasks (`groupTaskCards.ts`, bot-group-chat.md §10). */
   const taskCards = createGroupTaskCards({
     current, store: ports.taskCardStore, deviceId: () => ports.selfDeviceId,
     post: (roomId, actorId, body) => api<{ id?: string; revision?: number }>(`/conversations/${roomId}/messages`, 'POST', body, actorId),
+    competingMentionLabels: async (roomId, requesterId) => {
+      const members = await api<Member[]>(`/conversations/${roomId}/members`);
+      return members.filter(m => m.state === 'joined' && m.id !== requesterId).flatMap(m =>
+        isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
+          chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
+    },
     edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
     refusal: error => error instanceof ChatResponseError
       ? { final: !retryableResponse(error), retryAt: error.retryAt, gone: [403, 404, 409, 410].includes(error.status) } : { final: false, gone: false },
@@ -433,16 +361,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         idle: t('bots.groupChat.task.live.idle'), failed: t('bots.groupChat.task.live.failed') } }),
     changed, log: deps.log,
   });
-  /**
-   * A task opened during this group execution shows in the group as a card, posted as the
-   * execution's teammate where the request was (main group or Thread). What the teammate answers
-   * when that task sends word back quote-replies that request and names who asked.
-   */
   async function postTaskCard(run: Running, s: Snapshot, threadRootId: string | undefined, task: { taskId: string; deviceId: string | null; title: string }) {
     const { execution } = run;
     if (execution.mask_owner_id) return;
     const member = (actorId?: string) => s.members.find(m => m.id === actorId);
-    // Everyone in the group reads the card, so companions keep their owner's name.
     const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
     const requester = member(execution.requester_id);
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
@@ -459,11 +381,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!current() || running.get(execution.id) !== run) throw ports.denyTool();
     };
     assertCurrent();
-    // Recheck metadata and the execution lease at the tool or file-delivery boundary.
-    // Group administrators cannot grant access to someone else's companion.
     try {
       if (run.assistant) {
-        // The group's Cindy runs only for its requester's own account, while it is in the group.
         const members = await api<Member[]>(`/conversations/${execution.conversation_id}/members`);
         assertCurrent();
         if (execution.requester_id !== ports.selfId || !members.some(m => m.id === execution.bot_id && m.state === 'joined' && isAssistant(m))
@@ -473,8 +392,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return;
       }
       if (execution.mask_owner_id) {
-        // The bound companion need not be a member. Recheck the owner's personal
-        // grant and let the mask lease fence takeover, downgrade and home changes.
         const state = await api<ChatMaskState>(`/conversations/${execution.conversation_id}/mask`);
         assertCurrent();
         if (execution.mask_owner_id !== ports.selfId || state.self.id !== ports.selfId
@@ -505,7 +422,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     roomId: string,
     members: Member[],
     sourceIds: string[],
-    recent?: Execution[] | (() => Promise<Execution[]>),
+    recent?: RoomExecution[] | (() => Promise<RoomExecution[]>),
     onLegacy?: () => void,
     includeLocalDiagnostics = true,
     nameOf: (member: Member, members: readonly Member[]) => string = memberName,
@@ -513,7 +430,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const sources = new Set(sourceIds);
     let rows: unknown[] = [];
     try {
-      // Batches are read a few at a time; the first failing batch in order decides, as serially.
       const pages = settledValues(await settleBounded(botGroupExecutionFailureBatches(sourceIds), FAILURE_BATCH_CONCURRENCY, async batch => {
         const page = await api<unknown[]>(`/conversations/${roomId}/execution-failures?sourceIds=${batch.join(',')}`);
         if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -522,10 +438,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const page of pages) rows.push(...page);
     }
     catch (error) {
-      // Only a missing route may use the old server's bounded execution list.
-      // Permission and network failures must go through normal read recovery.
       if (!(error instanceof ChatResponseError) || error.status !== 404) throw error;
-      rows = (typeof recent === 'function' ? await recent() : recent) ?? await api<Execution[]>(`/conversations/${roomId}/executions`);
+      rows = (typeof recent === 'function' ? await recent() : recent) ?? await api<RoomExecution[]>(`/conversations/${roomId}/executions`);
       onLegacy?.();
     }
     if (!Array.isArray(rows)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -538,15 +452,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
         botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
-        // Older servers may normalize a newly introduced category to RUNTIME_ERROR.
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
         ...(localDiagnostic ? { localDiagnostic } : {}) }];
     });
   }
-  /**
-   * Group messages as background for a task: one shortened line each, oldest first, at most
-   * `TASK_CONTEXT_MESSAGES` of the newest. Messages without text are left out.
-   */
   function contextLines(s: Snapshot, messages: readonly Message[], limit = TASK_CONTEXT_MESSAGES) {
     const ordered = [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
     const shaped = buildChatExecutionContext(ordered.map(message => ({
@@ -567,21 +476,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[], explicitCount = messages.length) =>
     readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)), explicitCount);
-  /**
-   * The requester's own words in the Thread under a task card go into the card's task as one
-   * ordinary message, when this computer runs that task (bot-group-chat.md §10). It is this
-   * execution's turn: the task's reply to it is the Thread reply. The task runs with its owner's
-   * logins, so nobody else's words drive it: those keep the Thread lane (returns false), and the
-   * owner's next words from the Thread carry them along as background. A task that is gone keeps
-   * the lane too.
-   */
   async function runInCardTask(run: Running, s: Snapshot, sourceRead: Promise<Message | undefined> | undefined): Promise<boolean> {
     const { execution } = run;
     const bot = run.assistant ? null : localBot(execution.bot_id);
     if ((!run.assistant && !bot) || !sourceRead || execution.plan_id || execution.mask_owner_id
       || execution.mask_kind === 'digest' || execution.access_mode !== 'owner' || execution.requester_id !== ports.selfId
       || !deps.readGroupTaskStatus) return false;
-    // A source that cannot be read fails on the lane path.
     const source = await sourceRead.catch(() => undefined);
     if (!source?.threadRootId || source.deleted || source.origin !== 'user' || source.author?.kind !== 'human'
       || source.authorId !== ports.selfId || source.maskAttribution) return false;
@@ -593,7 +493,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!words || !await deps.readGroupTaskStatus(card.taskId).catch(() => null)) return false;
     await validateExecutionAuthority(run);
     if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
-    // What other people said in the Thread since the task last heard from it; teammates' replies are not words.
     const thread = await api<Message[]>(`/conversations/${s.room.id}/messages?threadRootId=${id.parse(rootId)}&limit=50&before=${BigInt(source.seq)}`)
       .catch(() => [] as Message[]);
     const others = contextLines(s, thread.filter(m => m.threadRootId === rootId && m.id !== source.id && !m.deleted && m.origin === 'user'
@@ -613,18 +512,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
     const speaker = s.members.find(m => m.id === source.authorId);
-    // The turn belongs to the task from here on; a task that went away meanwhile gives it back to the lane.
     const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
     Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
     const dispatched = await deps.dispatch({ targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
       ...(attachments.length ? { attachments } : {}),
-      // The owner's own words speak for the owner, exactly as an owner-started group round does.
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
           speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
           messageId: source.id, threadRootId: rootId } },
-      // A task started again after a restart keeps its own permission and plan mode.
       resumeWithStoredPermissionMode: true,
       assertDispatchCurrent: () => {
         if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
@@ -639,12 +535,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     changed(s.room.id);
     return true;
   }
-  /** A quote snapshot cannot authorize a file. Re-read the main-room original and preserve the current turn on failure. */
   function availableQuotedOriginal(original: Message | undefined, source: Message): Message | undefined {
     return original && !original.deleted && original.origin !== 'system' && original.threadRootId === null
       && BigInt(original.seq) < BigInt(source.seq) ? original : undefined;
   }
-  /** Reads one message by ID; a message the reader can no longer see resolves to undefined. */
   async function readMessage(roomId: string, messageId: string, work = false): Promise<Message | undefined> {
     try {
       const message = await (work ? workApi : api)<Message>(`/conversations/${id.parse(roomId)}/messages/${id.parse(messageId)}`);
@@ -654,7 +548,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       throw error;
     }
   }
-  /** A turn shares one authorized read per quoted original between naming and execution. */
   function executionQuotes(s: Snapshot, history?: Promise<Message[]>) {
     const reads = new Map<string, Promise<{ message: Message | undefined; failed: boolean }>>();
     function read(messageId: string) {
@@ -683,18 +576,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
     return { read, titleSubject };
   }
-  /** The group's Cindy on this computer: one ordinary visible task per main group or Thread (`groupAssistantTask.ts`). */
   const assistantTasks = createGroupAssistantTasks({
     current, store: ports.assistantSessionStore,
     groupChannel: () => t('bots.groupChat.mask.catchup.main'),
     folders: projectFolders, get ensureSession() { return deps.ensureGroupAssistantSession; },
   });
-  /**
-   * The group's messages a request to the group's Cindy carries as background: those of its
-   * conversation (main group or its Thread) since the last request delivered into the task — the
-   * recent ones on the first — plus the message it replies to. The task's own answers are already
-   * in it and are left out.
-   */
   async function assistantRequestBackground(s: Snapshot, source: Message, sessionId: string, delivered: string | undefined,
     quotes: ReturnType<typeof executionQuotes>) {
     const threadRootId = source.threadRootId;
@@ -705,7 +591,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     });
     const messages = page.filter(m => (threadRootId ? m.threadRootId === threadRootId : !m.threadRootId) && m.id !== source.id
       && !m.deleted && m.origin !== 'system' && (delivered === undefined || BigInt(m.seq) > BigInt(delivered)) && !ownAnswer(m));
-    // A Thread's first request starts from the post the Thread discusses, kept ahead of its newest replies.
     const root = threadRootId && delivered === undefined ? await readMessage(s.room.id, threadRootId) : undefined;
     const rootContext = contextLines(s, root && !root.deleted && root.origin !== 'system' ? [root] : []);
     const replies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - rootContext.lines.length);
@@ -715,7 +600,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const recentMessages = [...rootContext.included, ...replies.included];
     const omitted = replies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
     return {
-      // Keep the root, then the newest visible messages, when the shared attachment budget fills up.
       rootTitleText: await quotes.titleSubject(root),
       attachmentSources: [...rootContext.included, ...replies.included.reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...omitted, ...recentLines.filter((_, i) => recentMessages[i].id !== quote?.messageId)],
@@ -729,12 +613,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!ports.supportsTeammateMentions) return undefined;
     const bots = snapshot.members.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
-    // A teammate may still write 「@伙伴名 (所属成员)」 from earlier turns, before its own companions dropped the suffix.
     return bots.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
       displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
   }
 
-  /** Only inputs actually handed to this speaker can identify what their public reply answers. */
   function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[]) {
     const e = run.execution;
     if (source.deleted || source.threadRootId !== null || source.id !== e.source_message_id || e.mask_kind === 'digest'
@@ -748,12 +630,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const multiple = inputs.length > 1;
     let target = latest;
     if (!multiple) {
-      // A quote may have supplied the mention implicitly. If its target is gone, the
-      // stored mention alone cannot tell us the speaker explicitly addressed this actor.
       if (quote && (!original || original.deleted || original.id !== quote.messageId
         || original.threadRootId !== null || BigInt(original.seq) >= BigInt(source.seq))) return;
       if (quote && original?.authorId === recipient) target = original;
-      // For personal AI, this path resolves requests with a competing quote.
       else if (!source.mentions?.includes(recipient) || (e.mask_owner_id && !quote)) return;
     }
     run.replyQuote = { messageId: target.id, members, multiple };
@@ -768,14 +647,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     return botIds.length === 1 && botIds[0] === sender.botId ? mention : undefined;
   }
 
-  /**
-   * A request to the group's Cindy (bot-group-chat.md §9). It runs only on the requester's own
-   * computer — the server hands it to no one else — with the requester's own logins, model and
-   * permission: one ordinary visible message in this computer's task for the group, the owner's own
-   * request, like an owner's message to their bot in an IM channel. The task's turn for this exact
-   * input is the reply (`inTask`): its end completes the execution, and an explicit group stop
-   * targets only that input. The group shows 「处理中」 under the lease meanwhile. Tasks it opens show as cards.
-   */
   async function runAssistantExecution(execution: Execution, lane?: string) {
     if (running.has(execution.id)) return;
     const run: Running = { execution, sessionId: '', clientId: botGroupAssistantClientId(execution.id, execution.epoch), accepted: false,
@@ -785,7 +656,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const live = () => current() && running.get(execution.id) === run;
     try {
       z.object({ access_mode: z.enum(['owner', 'chat', 'tools']), access_revision: z.number().int().positive() }).parse(execution);
-      // Never another member's request: it would run with this computer's logins.
       if (execution.requester_id !== ports.selfId) throw new Error('MEMBER_UNAVAILABLE');
       if (!ordinaryExecution(execution) || execution.plan_id || execution.mask_owner_id || execution.mask_kind) throw new Error('INVALID_EXECUTION_TRIGGER');
       const roomId = execution.conversation_id;
@@ -798,7 +668,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!source || source.deleted || source.origin === 'system') throw new Error('INVALID_EXECUTION_TRIGGER');
       await validateExecutionAuthority(run);
       if (!live()) throw new Error('STALE_EXECUTOR');
-      // Words in the Thread of a task card it posted go into that task.
       if (source.threadRootId && await runInCardTask(run, s, Promise.resolve(source))) return;
       const quotes = executionQuotes(s);
       const titleSubject = await quotes.titleSubject(source);
@@ -810,13 +679,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const threadRootId = source.threadRootId ?? undefined;
       const scope = threadRootId ?? 'main';
       const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes);
-      // Read only the directly quoted original through the room's authorized endpoint. Never
-      // take media IDs from the quote snapshot, scan history or follow another quote from it.
       const quote = readBotGroupQuote(source.content);
       const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       selectReplyQuote(run, s.members, source, quotedMessage, []);
-      // Files on the request and its direct quote take priority over its displayed background.
       const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
       const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
         roomId, [...explicitAttachments, ...attachmentSources], explicitAttachments.length,
@@ -824,7 +690,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !quotedMessage), explicitLimitReached);
       if (notice) {
         void postCapabilityNotice(run, notice, threadRootId);
-        // The model also needs to know that a referenced file was not delivered.
         background.push(t(`bots.groupChat.notice.capability.${notice}`).replaceAll('{{name}}', () => BOT_GROUP_ASSISTANT_NAME));
       }
       if (!live()) throw new Error('STALE_EXECUTOR');
@@ -852,11 +717,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const note = quote && excerpt ? t('bots.groupChat.assistant.replyingTo')
         .replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? quote.authorName : excerpt) : undefined;
       const visible = formatGroupRequest({ words, note, heading, background: visibleBackground });
-      // Only the owner's own message speaks for the owner; a teammate that named Cindy in its reply is labeled as itself.
       const ownWords = source.origin === 'user' && source.author?.kind === 'human' && source.authorId === ports.selfId && !source.maskAttribution;
       const speaker = s.members.find(m => m.id === source.authorId);
-      // A fast turn can settle before dispatch returns. The opener already knows the fallback,
-      // so its notice must be ready without waiting on the executor's task-status lookup.
       if (task.modelFallback) {
         const { name } = task.modelFallback;
         run.modelNotice = name
@@ -864,7 +726,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           : t('bots.groupChat.assistant.modelFallbackUnnamed');
       }
       const dispatched = await deps.dispatch({ groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
-        // The requester's own words are the request this turn speaks for; the group's messages are background.
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
@@ -889,7 +750,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         });
       }
       assistantTasks.noteDelivered(roomId, sessionId, scope, source.seq);
-      // The requester's other devices learn at once where this runs; later renewals repeat it.
       if (ports.selfDeviceId) {
         const model = (await deps.readGroupTaskStatus?.(sessionId, { model: true }).catch(() => null))?.model;
         run.executor = { deviceId: ports.selfDeviceId, sessionId, ...(model ? { model } : {}) };
@@ -897,7 +757,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(roomId);
     } catch (error) {
-      // Never silent: a request that does not reach the task says why in the log.
       deps.log?.warn('Group Cindy request was not delivered', { executionId: execution.id, sessionId: run.sessionId || null,
         live: live(), ...chatErrorDiagnostic(error) });
       await settleExecution(run, {
@@ -914,35 +773,24 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (ports.assistantActorId && execution.bot_id === ports.assistantActorId) return runAssistantExecution(execution, lane);
     const bot = localBot(execution.bot_id);
     if (!bot) {
-      // The server handed out work this computer cannot resolve to a companion. Without this line
-      // the claim is consumed and the room just never answers (issue #9909).
       deps.log?.warn('Group execution claimed for a companion this installation cannot resolve', {
         groupId: execution.conversation_id, executionId: execution.id, actorId: execution.bot_id,
       });
       return;
     }
     if (running.has(execution.id)) return;
-    // A manual retry reuses the server execution ID but advances its epoch.
-    // Give it a distinct input receipt so a late prior terminal cannot settle it.
     const run: Running = { execution, sessionId: '', clientId: BOT_GROUP_CLIENT_ID.memberTurn(execution.conversation_id, `${execution.id}:${execution.epoch}`, bot.id), accepted: false,
       lifecycle: createChatExecutionLifecycle({ id: execution.id, epoch: execution.epoch }), started: Date.now(), lane };
     running.set(execution.id, run);
-    // Until its conversation is known, this turn holds back the companion's other work.
     resolveLane(run);
     try {
       const owned = ports.actors.find(actor => actor.id === execution.bot_id);
       if (!owned || !(ports.mayRunClaimedActor?.(owned) ?? claimable(owned))) throw new Error('MEMBER_UNAVAILABLE');
       z.object({ access_mode: z.enum(['owner', 'chat', 'tools']), access_revision: z.number().int().positive() }).parse(execution);
-      // Legacy event work must never create a lane or reach an Agent after upgrade.
       if (!ordinaryExecution(execution)) throw new Error('INVALID_EXECUTION_TRIGGER');
       const roomId = execution.conversation_id;
       const contextBefore = BigInt(execution.context_seq) + 1n;
       let toolsOff = execution.access_mode === 'chat';
-      // Reads that depend only on the claim start together. Each is awaited where the serial
-      // version read it, so a failure still surfaces at the same step (an unreadable history
-      // still follows lane creation and is settled with the lane aborted).
-      // Each execution uses current group background, including edits/clears whose
-      // realtime notification has not arrived yet. UI reads may still reuse snapshots.
       const snapshotRead = readSnapshot(roomId);
       const digest = execution.mask_kind === 'digest';
       const historyRead = digest ? Promise.resolve(execution.digestMessages ?? []) : api<Message[]>(`/conversations/${roomId}/messages?all=true&limit=100&before=${contextBefore}`);
@@ -951,16 +799,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ?? readMessage(roomId, execution.source_message_id));
       for (const read of [historyRead, planRead, sourceRead]) read?.catch(() => undefined);
       const s = await snapshotRead;
-      // A companion's own 1:1 room is not a group: hand the message to its main task instead.
       const joined = new Set(s.members.filter(m => m.state === 'joined').map(m => m.id));
       const ownDirectRoom = ports.companionHome && (ports.companion?.isDirectRoom(s.room.id)
         || (s.room.kind === 'direct' && joined.size === 2 && joined.has(ports.selfId) && joined.has(execution.bot_id)));
-      // Every other room must be a group. Someone else's 1:1 room, a channel or an unknown kind is never
-      // answered as a group and never subscribed: nothing may run without a visible group entry to watch or stop it.
       if (!ownDirectRoom && !isGroupRoom(s.room)) throw new Error('INVALID_EXECUTION_TRIGGER');
       subscribe(execution.conversation_id, s.cursor);
-      // Regular group requests from other members consult host-local per-group companion controls.
-      // Default remains chat-only; AI reply mode retains its separate explicit per-member grant.
       const isRegularGroupGuest = !ownDirectRoom && !execution.mask_owner_id && execution.access_mode !== 'owner';
       const localBotSettingsEntry = !ownDirectRoom && !execution.mask_owner_id && ports.groupBotSettings
         ? ports.groupBotSettings.read(s.room.id, bot.id)
@@ -999,16 +842,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
       }
-      // Lane setup and context metadata reads run together; attachment bytes wait for setup
-      // to succeed so a failed setup cannot leave downloads running after settlement.
       const quotes = executionQuotes(s, historyRead);
       const laneSetup = (async () => {
-        // Metadata only: the server remains the sole message store and scheduler.
         if (!metadata.has(s.room.id)) metadata.set(s.room.id, ports.ensureLaneRoom(s.room, () =>
           s.members.filter(m => m.state === 'joined').map(m => localBot(m.id)?.id).filter((v): v is string => !!v),
         ).catch(error => { metadata.delete(s.room.id); throw error; }));
         await metadata.get(s.room.id);
-        // A member may bring another owned companion after this room was first cached.
         await ports.joinLaneRoom(s.room.id, bot.id);
         const source = await sourceRead;
         if (source?.origin === 'system') throw new Error('INVALID_EXECUTION_TRIGGER');
@@ -1030,7 +869,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         } else if (followsProject && guestPolicy === 'ro' && !projectDir && ports.groupBotSettings?.firstLinkedProjectDir) {
           projectDir = await ports.groupBotSettings.firstLinkedProjectDir(bot.id).catch(() => null);
         }
-        // Read-only project mode requires a valid bound project folder; fall back safely to chat-only if none exists.
         if (guestPolicy === 'ro' && !projectDir) {
           guestPolicy = undefined;
           toolsOff = true;
@@ -1038,10 +876,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (execution.plan_id && planRead) {
           run.plan = (await planRead).find(p => p.id === execution.plan_id);
           if (!run.plan) throw new Error('PLAN_CLOSED');
-          // A discussion only talks: no project folder, worktree or produced files.
           if (!toolsOff && run.plan.kind !== 'talk') {
             const settings = workspaces().read(s.room.id) ?? { projectDir: null, plans: {} };
-            // Each grant has its own workspace. Revoked grants cannot reuse private context.
             const key = `${run.plan.id}:${execution.access_mode}:${execution.access_revision}`;
             run.workspace = settings.plans[key] ?? (execution.access_mode === 'owner' ? settings.plans[run.plan.id] : undefined);
             if (!run.workspace) {
@@ -1049,8 +885,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
               if (!prepared?.ok) throw new Error('WORKDIR_UNAVAILABLE');
               run.workspace = { ...prepared, projectDir };
               if (!current()) throw new Error('OWNER_CHANGED');
-              // Preparation yields: another lane may settle or save settings in
-              // the meantime. Add this workspace to the latest persisted record.
               const latestSettings = workspaces().read(s.room.id) ?? settings;
               latestSettings.plans[key] = run.workspace; latestSettings.plans[run.plan.id] = run.workspace;
               workspaces().save(s.room.id, latestSettings);
@@ -1084,7 +918,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             ...(guestPolicy ? { guestPolicy } : {}),
           },
           ...(digest ? { personalDigest: true } : {}),
-          // A queue turn talks in its own lane (no project folder); a division of work runs in its work directory.
           ...(run.plan?.kind === 'talk' ? { talkPlanId: run.plan.id }
             : run.plan ? { plan: { planId: run.plan.id, workDir: run.workspace?.workDir ?? '', sessionId: run.workspace?.ownerSessionId ?? undefined } } : {}),
           ...(threadRootId ? { threadRootId } : {}) });
@@ -1107,7 +940,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           settings.plans[key] = run.workspace; settings.plans[run.plan.id] = run.workspace;
           workspaces().save(s.room.id, settings);
         }
-        // A reused lane was reconciled inside ensureLane, with nothing in between; a new or moved one still is here.
         if (!lane.permissionSynced) await deps.syncLanePermission?.(lane.sessionId, bot.id);
         return { ...lane, name };
       })();
@@ -1121,8 +953,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }> => {
         let coverage: 'sources' | 'recent-executions' = 'sources';
         try {
-          // Model context must carry public whitelist categories only (bot-group-chat.md §4.4);
-          // never include executor-local diagnostics in peerExecutionFailures.
           const failures = (await failureSnapshot(
             s.room.id,
             s.members,
@@ -1130,13 +960,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             undefined,
             () => { coverage = 'recent-executions'; },
             false,
-            // Named as in this turn's participants, so a failed companion is not taken for a namesake.
             agentMemberName,
           )).map(({ localDiagnostic: _omitted, ...publicFailure }) => publicFailure);
           return { coverage, sourceMessageIds, failures };
         } catch (error) {
-          // Access loss must still stop dispatch. A transient status read must not
-          // manufacture success, reuse stale failures, or prevent a normal reply.
           if (error instanceof ChatResponseError && (error.status === 401 || error.status === 403)) throw error;
           return { coverage: 'unavailable', sourceMessageIds, failures: [] };
         }
@@ -1153,9 +980,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         const source = await sourceRead;
         if (source?.origin === 'system') throw new Error('INVALID_EXECUTION_TRIGGER');
-        // A Thread lane sees only its Thread: the mixed room page carries no Thread structure,
-        // so the root and replies are read explicitly, even when they predate the bounded page.
-        // Neither the main group nor other Threads are included.
         const threadRootId = digest || (plan && plan.kind !== 'talk') ? null : source?.threadRootId ?? null;
         let thread: { root?: Message; replies: Message[]; earlierRepliesOmitted: boolean } | undefined;
         if (threadRootId) {
@@ -1166,8 +990,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           thread = { root: await rootRead, replies, earlierRepliesOmitted: replies.length >= 100 };
           if (source && !replies.some(message => message.id === source.id)) replies.push(source);
         }
-        // Explicit quotes can point outside the recent text window or behind progress.
-        // Read through the same authorized room endpoint; never trust a card's media/path.
         const lane = await laneSetup;
         const settings = workspaces().read(s.room.id);
         const localAfter = settings?.attachmentAfter?.[lane.sessionId];
@@ -1183,18 +1005,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           && BigInt(quoted.seq) <= BigInt(execution.context_seq) ? quoted : undefined;
         const focusMessages = [source, quotedMessage, thread?.root, ...(thread?.replies ?? [])].flatMap(message => message ? [message] : []);
         const focus = new Set(focusMessages.map(message => message.id));
-        // Overlap the current failure snapshot with attachment downloads when the initial page
-        // already covers the visible sources (falls back cleanly if incremental paging adds more).
         const earlyFailureSourceIds = !digest && !execution.mask_owner_id && (!run.plan || run.plan.kind === 'talk')
           ? visibleFailureSourceIds([...(thread ? thread.replies : history), ...focusMessages], threadRootId)
           : undefined;
         const earlyFailureRead = earlyFailureSourceIds ? readPeerFailures(earlyFailureSourceIds) : undefined;
         earlyFailureRead?.catch(() => undefined);
-        // Text stays bounded, but unseen attachments may precede the latest text page.
-        // The server watermark is scoped to this bot/grant/plan step and advances only on success.
-        // A Thread lane offers only its own Thread's files.
-        // A queue turn sees only its request, the earlier answers and the requester's additions;
-        // it takes their files and the explicitly quoted original, never unrelated group files (§7.0).
         const talkPlan = run.plan?.kind === 'talk' ? run.plan : undefined;
         const talkIds = talkPlan ? new Set([talkPlan.source_message_id, ...(talkPlan.note_message_ids ?? []),
           ...talkPlan.steps.filter(step => step.position < execution.plan_step!).flatMap(step => step.resultMessageId ? [step.resultMessageId] : []),
@@ -1213,10 +1028,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const missingQuotedMedia = !!quote && quote.attachmentCount > 0 && (!quotedMessage || quotedMessage.deleted);
         const explicitMissingQuotedMedia = !!sourceQuote && missingQuotedMedia;
         const missingAttachments: string[] = missingQuotedMedia ? [quote.attachmentName ?? '附件'] : [];
-        // Attach a bounded newest set, and retain the names of older files in context.
-        // The request and its Thread come first so the cap cannot drop the files under discussion.
-        // Server progress is shared across Threads. Only this lane's local progress
-        // can retire its background files; a current request or explicit quote always wins.
         const historyAfter = thread && ordinary ? BigInt(localAfter ?? '0') : after;
         const mediaDelivery = new Map<string, 'included' | 'not-included'>();
         const order = (message: Message) => {
@@ -1228,7 +1039,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const explicitMediaIds = new Set<string>();
         const candidates: Array<{ mediaId: string; name: string; rejected: boolean }> = [];
         for (const message of attachmentHistory.sort((a, b) => order(b) - order(a) || (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1))) for (const block of message.content) {
-          // Threads have their own lanes: the main lane never takes a Thread's files.
           if (message.id === quote?.messageId && (!quotedMessage || quotedMessage.deleted)) continue;
           if (message.threadRootId && !focus.has(message.id)) continue;
           if (message.deleted || block.type !== 'media' || !block.mediaId) continue;
@@ -1241,17 +1051,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           candidates.push({ mediaId: block.mediaId, name: block.caption ?? block.mediaId,
             rejected: !retry && !!source && rejectedAt !== undefined && BigInt(source.seq) > BigInt(rejectedAt) });
         }
-        // The first 40 files in that order that download are attached, as when they were read
-        // one by one; a few download at once. A failed file frees its place for the next one.
         let next = 0;
         let skipped = 0;
         let explicitDownloadFailed = explicitMissingQuotedMedia;
-        // A failed lookup can hide the attachment before it even becomes a download candidate.
         let transientAttachmentFailure = missingQuotedMedia && quoteRead?.failed === true;
         while (next < candidates.length && attachments.length + skipped < 40) {
           const window = candidates.slice(next, next + 40 - attachments.length - skipped);
           next += window.length;
-          // Keep the rejected slots in the window so a full backlog cannot alternate two oversized batches.
           const batch = window.filter(candidate => !candidate.rejected);
           skipped += window.length - batch.length;
           const results = await settleBounded(batch, TURN_DOWNLOAD_CONCURRENCY, async candidate => {
@@ -1275,13 +1081,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           if (media.length) run.historyImageBatch = { sourceSeq: source.seq, media };
         }
         for (const candidate of candidates.slice(next)) missingAttachments.push(candidate.name);
-        // Ordinary lanes retire attempted history after successful settlement. Non-ordinary lanes
-        // (plans, mask, digest) also advance past permanent download failures so one broken historical
-        // file never stalls the watermark across turns or restarts.
         if (ordinary || (!transientAttachmentFailure && next >= candidates.length)) run.attachmentAfter = execution.context_seq;
         return { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead };
       })();
-      // Observed here so a read that fails after a failed setup is not an unhandled rejection.
       contextRead.catch(() => undefined);
       const lane = await laneSetup;
       const { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead } = await contextRead;
@@ -1294,11 +1096,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const previous = runtime && runtime.contextTokens > 0 && savedProgress?.scope === contextScope
         && savedProgress.runtime.key === runtime.key && runtime.contextTokens >= savedProgress.runtime.contextTokens ? savedProgress : undefined;
       const messageVersion = (m: Message) => createHash('sha256').update(JSON.stringify([m.content, m.deleted, m.revision, m.author])).digest('hex');
-      // Page all additions since the verified context, rather than silently taking
-      // only the latest 12/100 when a busy group produced a larger new batch.
       const textHistory = thread ? [...thread.replies] : [...history];
       if (previous) {
-        // A separately resolved old request may have been appended to a full page.
         let page = [...textHistory].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? 1 : -1).slice(0, 100);
         while (page.length === 100) {
           const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, BigInt(execution.context_seq) + 1n);
@@ -1313,11 +1112,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return !ownReply && m.id !== source?.id && m.id !== quotedMessage?.id
           && (BigInt(m.seq) > BigInt(previous.after) || previous.seen.has(m.id) && previous.seen.get(m.id) !== messageVersion(m));
       }) : textHistory;
-      // Quote resolution and prompt rules also need the older pages read for this turn.
       const readMessages = [...history, ...focusMessages, ...textHistory];
-      // Execution outcomes change without changing message revisions. Read the current
-      // authorized source window on every ordinary/talk turn, independently of text progress.
-      // Never reuse a UI snapshot or carry an old failure into a new grant/Thread.
       let peerExecutionFailures: { coverage: 'sources' | 'recent-executions' | 'unavailable'; sourceMessageIds: string[]; failures: BotGroupExecutionFailureView[] } | undefined;
       if (!digest && !execution.mask_owner_id && (!run.plan || run.plan.kind === 'talk')) {
         const sourceMessageIds = visibleFailureSourceIds([...textHistory, ...focusMessages], threadRootId);
@@ -1349,7 +1144,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return ports.singleSpeaker && view.text.length > MAIN_GROUP_CONTEXT_CHARS
           ? { ...view, text: `${view.text.slice(0, MAIN_GROUP_CONTEXT_CHARS)}…`, shortened: true } : view;
       };
-      // Files of the request and its Thread keep their identity and actual delivery state.
       const focusMessage = (m: Message) => {
         const files = m.deleted ? [] : m.content.flatMap(block => block.type === 'media' && block.mediaId
           ? [{ name: block.caption ?? '文件', delivery: mediaDelivery.get(block.mediaId) ?? 'not-resent' }] : []);
@@ -1359,18 +1153,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!digest && !execution.mask_owner_id) run.mentionable = mentionableTeammates(s, execution.bot_id);
       const request = { currentRequest: source ? { ...focusMessage(source), replyToMention: replyMention(source, run), location: thread ? 'thread' : 'main' } : { id: execution.source_message_id, unavailable: true } };
       const talk = run.plan?.kind === 'talk' ? run.plan : undefined;
-      // Queue answers already have bounded handoffs below. Keep them out of both
-      // full and incremental Thread background, including the recovery snapshot.
       const talkAnswerIds = new Set(talk?.steps.filter(step => step.position < execution.plan_step!)
         .flatMap(step => step.resultMessageId ? [step.resultMessageId] : []));
       const threadBackground = (messages: Message[]) => messages.filter(message => !talkAnswerIds.has(message.id));
-      // A Thread lane gets its Thread alone; the main lane gets the main group without Thread replies.
       const fullConversation = digest ? { messages: chronological(history).map(promptMessage) } : thread ? {
         thread: { root: thread.root ? focusMessage(thread.root) : { id: threadRootId, unavailable: true },
           replies: chronological(threadBackground(textHistory)).map(focusMessage), earlierRepliesOmitted: thread.earlierRepliesOmitted },
       } : run.plan?.kind === 'talk' ? mainGroupContext(chronological(history.filter(message =>
         !message.threadRootId && source && BigInt(message.seq) <= BigInt(source.seq))), promptMessage)
-        // The shortened main-group context belongs to single-speaker servers; older ones keep the full projection.
         : ports.singleSpeaker ? mainGroupContext(chronological(history.filter(message => !message.threadRootId)), promptMessage)
         : { messages: chronological(history.filter(message => !message.threadRootId)).map(promptMessage) };
       const conversation = previous ? thread ? { thread: {
@@ -1380,8 +1170,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       } } : run.plan?.kind === 'talk' ? fullConversation : {
         messages: chronological(additions.filter(m => !m.threadRootId)).map(mainMessage),
       } : fullConversation;
-      // Retain both the bootstrap window and every addition for recovery, including
-      // additions older than that window. This snapshot is stored, not resent normally.
       const recoveryConversation = previous && !thread && !run.plan ? {
         ...fullConversation, messages: chronological([...new Map([
           ...history.filter(m => !m.threadRootId).slice(0, MAIN_GROUP_CONTEXT_MESSAGES),
@@ -1468,9 +1256,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ].filter(Boolean).join('\n');
       const fullPrompt = buildPrompt(recoveryConversation, textHistory, false);
       const prompt = previous ? buildPrompt(conversation, additions, true) : fullPrompt;
-      // The hidden envelope is model context, not user intent. Only this execution's
-      // original human owner message can supply review intent; quotes, cards, AI replies
-      // and other members' messages cannot mint owner authorization (#8072).
       let autoReviewUserText = '';
       if (!execution.mask_owner_id && !digest
         && execution.access_mode === 'owner' && execution.requester_id === ports.selfId
@@ -1524,11 +1309,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }, true);
     }
   }
-  /**
-   * The owner wrote in the companion's room (e.g. from a phone while it was queued):
-   * deliver it to the canonical Session like a message from another device. The reply
-   * reaches the room through the conversation mirror, so the execution completes empty.
-   */
   async function runDirectExecution(run: Running, botId: string, roomId: string) {
     const { execution } = run;
     if (!ports.deliverToCanonical) throw new Error('MEMBER_UNAVAILABLE');
@@ -1544,33 +1324,25 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       beforeDeliver: async () => {
         await updateExecution(run, 'heartbeat');
         if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
-        // Handed to another computer since the claim (the hand-over demotes this copy): never run it here.
         if (ports.companion?.isShadowed(botId) || !ports.companion?.installConfirmed(botId)) throw new Error('MEMBER_UNAVAILABLE');
       } });
     run.accepted = true;
     run.lifecycle.markDispatched();
     const terminal = { sessionId: '', activeInputClientId: run.clientId, outcome: 'done' as const, resultText: '' };
-    // The canonical task accepted the input. Send the same empty completion
-    // even if a concurrent stop reached the local lifecycle record first.
     run.lifecycle.beginSettlement(terminal);
     run.settlement = { terminal, payload: { ...DIRECT_ROOM_COMPLETION }, retryAt: 0 };
     await deliverSettlement(run);
     ports.companion?.kickMirror(botId);
     changed(roomId);
   }
-  /**
-   * The conversation an execution answers in: the group's main timeline, one Thread, or one plan
-   * (bot-group-chat.md §3). A companion takes one turn at a time per conversation, while its turns in
-   * different conversations run side by side, each in its own lane.
-   */
-  async function executionLane(execution: Execution, work = false): Promise<string> {
-    const room = execution.conversation_id;
+  async function executionLane(execution: RoomExecution, work = false, roomId?: string): Promise<string> {
+    const room = roomId || execution.conversation_id;
+    if (!room) throw new Error('INVALID_CHAT_RESPONSE');
     if (execution.plan_id) return `${room}:plan:${execution.plan_id}`;
     if (!ordinaryExecution(execution)) return `${room}:main`;
     const source = await readMessage(room, execution.source_message_id, work);
     return source?.threadRootId ? `${room}:thread:${source.threadRootId}` : `${room}:main`;
   }
-  /** Keep a failed lane lookup local to this turn and retry with bounded backoff. */
   function resolveLane(run: Running) {
     if (run.lane || run.laneLookup || Date.now() < (run.laneLookupAfter ?? 0)) return;
     run.laneLookup = executionLane(run.execution).then(value => {
@@ -1584,10 +1356,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     });
   }
   const runsOf = (botId: string) => [...running.values()].filter(run => run.execution.bot_id === botId);
-  /**
-   * A turn has ended. While its companion is still busy elsewhere, its room is read again on the next
-   * pass: the conversation it held may have a next request waiting.
-   */
   function forgetRun(run: Running) {
     running.delete(run.execution.id);
     const botId = run.execution.bot_id;
@@ -1597,15 +1365,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     hints.set(`room:${run.execution.conversation_id}`, { roomId: run.execution.conversation_id });
     queuedHints.set(botId, hints);
   }
-  /** Leases one execution: the oldest the server offers, or exactly `executionId`. */
   async function claim(actorId: string, executionId?: string): Promise<Execution | null> {
     const payload = chatExecutionClaimBody(ports.executorId, ports.directRoomClaims, executionId);
-    // The group's Cindy never answers in AI reply mode.
     const assistant = !!ports.assistantActorId && actorId === ports.assistantActorId;
     if (ports.personalMask && !executionId && !assistant) {
       const masked = await workApi<{execution: Execution | null; privateReportId?: string}>('/mask/executions/claim','POST',{operationId:randomUUID(),executorId:ports.executorId,...(ports.personalMaskTools ? {accessPolicyVersion:1} : {})},actorId);
-      // Reconcile the last durable private report after a crash between server
-      // completion and local import. Import is idempotent and retries on failure.
       const reportId = masked.privateReportId, bot = localBot(actorId);
       if (reportId && bot && ports.companion && importedMaskReports.get(actorId) !== reportId && !importingMaskReports.has(actorId)) {
         importingMaskReports.add(actorId);
@@ -1622,29 +1386,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     return claimed;
   }
 
-  /** Drops the empty-claim backoff of a room's executions, except those still queued in `keep`. */
   function forgetEmptyAssistantClaims(roomId: string, keep?: ReadonlySet<string>) {
     for (const [executionId, entry] of emptyAssistantClaims)
       if (entry.roomId === roomId && !keep?.has(executionId)) emptyAssistantClaims.delete(executionId);
   }
   function noteEmptyAssistantClaim(executionId: string, roomId: string, lane: string, noticed: boolean) {
     const failures = (emptyAssistantClaims.get(executionId)?.failures ?? 0) + 1;
-    // Re-inserted, so the first entry is the one longest without a new refusal.
     emptyAssistantClaims.delete(executionId);
     emptyAssistantClaims.set(executionId, { failures, roomId, lane,
       retryAt: noticed ? 0 : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5)) });
     if (emptyAssistantClaims.size <= 1000) return;
-    // Over the bound, the evicted execution loses its notice as well. It is asked again only when its
-    // room is read for another reason (a notice, a sweep), once, and then starts the ladder anew.
     const evicted = emptyAssistantClaims.keys().next().value!;
     emptyAssistantClaims.delete(evicted);
     queuedHints.get(ports.assistantActorId!)?.delete(evicted);
   }
-  /**
-   * A busy companion takes only work in its other conversations: a turn in a Thread never waits for
-   * one in the main timeline or another Thread, while turns in one conversation stay in order. The
-   * server offers the oldest work first, so this names each execution it may take.
-   */
   async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true,
     batch?: { roomLimit: number; more: () => void }) {
     const assistant = !!ports.assistantActorId && actorId === ports.assistantActorId;
@@ -1658,7 +1413,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const run of runs) {
         const roomId = run.execution.conversation_id;
         if (batch && !rooms.has(roomId)) {
-          // A sweep deferred to the next batch must survive the current sweep's cooldown.
           hints.set(`room:${roomId}`, { roomId });
           queuedHints.set(actorId, hints);
         }
@@ -1669,16 +1423,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     for (const room of [...rooms].sort()) {
       if (!mayRequest()) return;
       const observed = [...hints].filter(([, hint]) => hint.roomId === room);
-      // Only notices still waiting out an empty claim: nothing to ask this room yet.
       if (assistant && !swept.has(room) && observed.every(([key]) => Date.now() < (emptyAssistantClaims.get(key)?.retryAt ?? 0))) continue;
       if (batch && scanned >= batch.roomLimit) { batch.more(); break; }
       scanned++;
       const retireHint = (key: string, hint: WorkHint) => { if (hints.get(key) === hint) hints.delete(key); };
-      let rows: Execution[];
+      let rows: RoomExecution[];
       try {
-        rows = await workApi<Execution[]>(`/conversations/${room}/executions`);
+        rows = await workApi<RoomExecution[]>(`/conversations/${room}/executions`);
       } catch (error) {
-        // Left or removed from the room: its notices can never be taken, and the next rooms still are.
         if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) {
           if (!batch || (error instanceof ChatResponseError && !retryableResponse(error))) throw error;
           workReadError ??= error;
@@ -1688,28 +1440,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (assistant) forgetEmptyAssistantClaims(room);
         continue;
       }
-      // The group's Cindy runs here only for this account's own requests; others' are not ours to claim.
       const queued = rows.filter(row => row.bot_id === actorId && row.status === 'queued'
         && (actorId !== ports.assistantActorId || row.requester_id === ports.selfId))
         .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id));
       if (assistant) forgetEmptyAssistantClaims(room, new Set(queued.map(row => row.id)));
-      // A notice is dropped once its work is no longer queued, or once it waits behind a turn in
-      // its own conversation (that room is re-read anyway). A failed read or claim keeps it for the next pass.
-      // Convert a room hint to actual pending executions before dropping it.
-      // Temporary source/claim failures must retain those IDs for the next pass.
       if (observed.some(([key]) => key === `room:${room}`))
         for (const row of queued) if (!hints.has(row.id)) hints.set(row.id, { roomId: room });
       for (const [key, hint] of observed) if (!queued.some(row => row.id === key)) retireHint(key, hint);
-      // The group's Cindy waits out an earlier empty claim and keeps the notice (see `emptyAssistantClaims`),
-      // but never lets a newer request of the same conversation go first: an older one still waiting is
-      // asked just before it, as without the backoff.
       const checkedAt = Date.now();
-      const waiting: Execution[] = [];
+      const waiting: RoomExecution[] = [];
       for (const row of queued) {
         if (!mayRequest()) return;
         if (assistant && checkedAt < (emptyAssistantClaims.get(row.id)?.retryAt ?? 0)) { waiting.push(row); continue; }
         let lane: string;
-        try { lane = await executionLane(row, true); }
+        try { lane = await executionLane(row, true, room); }
         catch (error) {
           if (batch && (!(error instanceof ChatResponseError) || retryableResponse(error))) workReadError ??= error;
           continue;
@@ -1717,9 +1461,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (lanes.has(lane)) { hints.delete(row.id); continue; }
         for (const candidate of [...waiting.filter(older => emptyAssistantClaims.get(older.id)?.lane === lane), row]) {
           if (lanes.has(lane)) { if (candidate === row) hints.delete(row.id); break; }
-          // Each execution is asked at most once per pass.
           if (candidate !== row) waiting.splice(waiting.indexOf(candidate), 1);
-          // A claim failure (such as a rate limit) is reported to the poll, and keeps the notice.
           if (!mayRequest()) return;
           const flight = { roomId: room, noticed: false };
           if (assistant) assistantClaimsInFlight.set(candidate.id, flight);
@@ -1741,8 +1483,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const recheck = new Set<Running>();
   async function checkLease(run: Running) {
     if (run.settlement) {
-      // Auth/rate-limit waits need lease renewal; ordinary lost-response retries
-      // preserve the existing receipt lookup without an intervening heartbeat.
       if (!run.settlement.cancelled && (!run.settlement.payload || run.settlement.keepLease)) {
         try { await updateExecution(run, 'heartbeat'); }
         catch (error) {
@@ -1766,9 +1506,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (checking.has(run)) { recheck.add(run); return; }
     checking.add(run);
     try {
-      // A live Desktop is not evidence that this exact input is still executing.
-      // Do not renew an orphan forever after a lost terminal or a newer task turn.
-      // Reuse the existing heartbeat and terminal receipt; never abort the newer input.
       const inputLive = run.sessionId && deps.isGroupInputLive
         ? deps.isGroupInputLive(run.sessionId, run.clientId)
           || (!run.inTask && !!run.sourceClientId && deps.isGroupInputLive(run.sessionId, run.sourceClientId)) : undefined;
@@ -1790,12 +1527,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           return;
         }
       } else run.orphanedAt = undefined;
-      // Ordinary group replies can wait for approval too, just like plan steps.
       const paused = !!deps.hasPendingInteraction?.(run.sessionId);
       if (paused) run.pauseStarted ??= Date.now();
       else if (run.pauseStarted !== undefined) { run.started += Date.now() - run.pauseStarted; run.pauseStarted = undefined; }
-      // Confirmed active/queued/recovering inputs may run arbitrarily long. The
-      // Session watchdog owns a stalled provider; this cap only covers setup/legacy hosts.
       const timedOut = (!ownershipKnown || inputLive === undefined) && !paused && Date.now() - run.started > TURN_TIMEOUT_MS;
       if (timedOut) {
         await settleExecution(run, {
@@ -1812,32 +1546,23 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         await cancelExecution(run);
         return;
       }
-      // A heartbeat that did not get through keeps the turn: the lease outlives a missed renewal and the
-      // next one retries. Dropping it here left the group's Cindy task empty (2026-11-13 field report).
       if (!(error instanceof ChatResponseError) || retryableResponse(error)) {
         deps.log?.warn('Group execution heartbeat failed; retrying', { executionId: run.execution.id, ...chatErrorDiagnostic(error) });
         return;
       }
       deps.log?.warn('Group execution lease lost', { executionId: run.execution.id, ...chatErrorDiagnostic(error) });
-      // An in-flight heartbeat must not discard a result that became ready while
-      // it was awaiting its response; retry the terminal operation for its receipt.
       if (!run.settlement && running.get(run.execution.id) === run) {
         run.releaseToolAuthority?.();
         forgetRun(run);
-        // Leaving a room fails its membership check before the server can return STOP_REQUESTED.
-        // Revoke only this group's input in a card task, retaining independent owner inputs.
         await stopRunSession(run, error.message === 'CONVERSATION_NOT_FOUND');
         changed(run.execution.conversation_id);
       }
     } finally {
       checking.delete(run);
-      // A dissolve or change can arrive while an older heartbeat is in flight.
-      // Check the new authority once that response settles, without waiting 15s.
       if (recheck.delete(run) && running.get(run.execution.id) === run) void checkLease(run);
     }
   }
   async function settleLaneTurn(terminal: BotGroupLaneTerminal, fallback?: (terminal: BotGroupLaneTerminal) => Promise<boolean>) {
-    // A task card's task also runs its owner's own turns: only this turn's input ends it.
     const run = [...running.values()].find(r => r.sessionId === terminal.sessionId
       && (terminal.activeInputClientId ? r.clientId === terminal.activeInputClientId
         || !r.inTask && r.sourceClientId === terminal.activeInputClientId
@@ -1851,7 +1576,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   function noteQueuedExecution(actorId: string, executionId: string, roomId: string) {
     if (actorId === ports.assistantActorId) {
-      // Room notices can include other members' Cindy requests. They only wake a known claim.
       const backoff = emptyAssistantClaims.get(executionId);
       if (backoff) backoff.retryAt = 0;
       const flight = assistantClaimsInFlight.get(executionId);
@@ -1868,8 +1592,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   function noteRoomWork(actorId: string, roomId: string) {
     rememberHint(actorId, 'room:' + roomId, roomId);
     if (actorId === ports.assistantActorId) {
-      // A new notice (e.g. when the requester chose this device) wakes the claim
-      // immediately without resetting its empty-claim backoff.
       for (const entry of emptyAssistantClaims.values()) if (entry.roomId === roomId) entry.retryAt = 0;
       for (const flight of assistantClaimsInFlight.values()) if (flight.roomId === roomId) flight.noticed = true;
     }

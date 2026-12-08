@@ -46,10 +46,6 @@ function payload(overrides: Partial<BotSettingsPayload> = {}): BotSettingsPayloa
   };
 }
 
-/**
- * Test harness: a mutable "current draft" + a baseline that only advances on a
- * successful commit — exactly the contract the React hook implements.
- */
 function harness(options: { textDelayMs?: number; instantDelayMs?: number } = {}) {
   let current = payload();
   let baseline = payload();
@@ -95,7 +91,6 @@ function harness(options: { textDelayMs?: number; instantDelayMs?: number } = {}
     failNextCommits(count: number) {
       failNext = count;
     },
-    /** Hold the next commit open so a trailing edit lands mid-flight. */
     gate() {
       resolveGate = () => undefined;
       return {
@@ -113,9 +108,6 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-// #10985: unit coverage through the production scheduler. Existing retry tests
-// only cover transient errors; a 12001-unit changed source must never reach IPC,
-// including blur/retry/unmount, while the complete draft remains editable.
 it('blocks oversized edits across save boundaries and resumes after correction', async () => {
   const h = harness();
   h.edit({ identitySource: 'x'.repeat(12001) });
@@ -189,8 +181,6 @@ describe('normalizeBotSettingsPayload', () => {
 
     expect(result.name).toBe('PR steward');
     expect(result.description).toBe('spaced');
-    // The host trims every profile text (`readText`); comparing the same way keeps
-    // surrounding whitespace from reading as an unsaved change.
     expect(result.identitySource).toBe('kept as typed');
   });
 
@@ -206,11 +196,8 @@ describe('normalizeBotSettingsPayload', () => {
     expect(next.name).toBe('Filo ');
     expect(next.description).toBe('Own releases\n');
     expect(next.identitySource).toBe('You ship.\n\n');
-    // Nothing unsaved: the whitespace alone does not trigger another save.
     expect(botSettingsPayloadEqual(normalizeBotSettingsPayload(next, 'Filo'), saved)).toBe(true);
-    // A cleared name still snaps back to the saved one rather than staying blank.
     expect(reconcileBotSettingsDraft(saved, { ...draft, name: '' }, saved).name).toBe(saved.name);
-    // A newer value from elsewhere still replaces an untouched field.
     expect(reconcileBotSettingsDraft(saved, saved, { ...saved, description: 'From phone' }).description).toBe('From phone');
   });
 
@@ -225,9 +212,6 @@ describe('normalizeBotSettingsPayload', () => {
       capabilities: capabilities(),
       skills: [],
     };
-    // The mount-time baseline goes through the same normalizer, so a padded
-    // stored value must not read as dirty on open (which would write to disk —
-    // and on an archived Bot, write at all).
     expect(
       botSettingsPayloadEqual(
         normalizeBotSettingsPayload(draft, 'PR steward'),
@@ -258,8 +242,6 @@ describe('botSettingsPayloadEqual', () => {
   });
 
   it('treats a null and an undefined providerId as the same "none"', () => {
-    // The store normalizes to null while local state may hold undefined; a
-    // phantom diff here would autosave on every page open.
     expect(
       botCapabilitiesEqual(capabilities({ providerId: null }), capabilities({ providerId: undefined })),
     ).toBe(true);
@@ -288,8 +270,6 @@ describe('createBotSettingsAutosave scheduling', () => {
 
   it('commits a discrete selection right away and merges the whole burst into one call', async () => {
     const h = harness();
-    // One interaction in the capability editor can write capabilities and skills
-    // in the same handler; both must land as a single IPC.
     h.edit({ capabilities: capabilities({ skillMode: 'allowlist' }), skills: ['review'] });
     h.autosave.schedule('instant');
     h.autosave.schedule('instant');
@@ -308,13 +288,11 @@ describe('createBotSettingsAutosave scheduling', () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expect(h.commits).toHaveLength(1);
-    // The toggle's prompt save carries the freshly typed text along with it.
     expect(h.commits[0]?.name).toBe('Typed too');
   });
 
   it('sends no IPC when the scheduled burst left the payload unchanged', async () => {
     const h = harness();
-    // Typed and reverted: the payload is back to the saved snapshot.
     h.edit({ name: 'PR stewardX' });
     h.edit({ name: 'PR steward' });
     h.autosave.schedule('text');
@@ -347,9 +325,6 @@ describe('createBotSettingsAutosave scheduling', () => {
 });
 
 describe('createBotSettingsAutosave flush & failure', () => {
-  // PR #11347 review regression (unit): the public scheduler must retain a
-  // reverted draft while a different snapshot may still reach persistence.
-  // Previous detached coverage changed to a third value, never the old baseline.
   it.each([false, true])('keeps a reverted draft pending until the older write settles (rejected=%s)', async rejected => {
     const h = harness();
     if (rejected) h.failNextCommits(1);
@@ -373,8 +348,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // PR #11347 review regression (unit): one public flush must share its 30s
-  // budget across serial requests. Existing timeout coverage used one request.
   it('bounds concurrent navigation flushes across an earlier save and a trailing save', async () => {
     const h = harness();
     const firstGate = h.gate();
@@ -403,8 +376,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit regression: a host that never answers used to hold both the spinner
-  // and every navigation flush forever. Existing rejection tests always settled.
   it('ends the UI wait without acknowledging or duplicating an unconfirmed write', async () => {
     const h = harness();
     const gate = h.gate();
@@ -417,8 +388,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     expect(h.autosave.hasPendingModelSelection()).toBe(true);
     await Promise.all([flushing, h.autosave.retry(), h.autosave.flush()]);
     expect(h.commits).toHaveLength(1);
-    // Only the real receipt can acknowledge the choice; waiting longer or
-    // pressing retry cannot manufacture success or resend an unknown write.
     gate.release();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.statuses.at(-1)).toBe('saved');
@@ -505,7 +474,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     expect(h.commits).toHaveLength(1);
     expect(h.commits[0]?.identitySource).toBe('You are a delivery steward.');
 
-    // The cancelled debounce timer must not fire a second, redundant IPC.
     await vi.advanceTimersByTimeAsync(2000);
     expect(h.commits).toHaveLength(1);
   });
@@ -528,7 +496,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
   });
 
   it('flushDetached() writes nothing when the page was never edited', () => {
-    // Guards the read-only surfaces (archived Bot) against an autosave-induced write.
     const h = harness();
     h.autosave.flushDetached();
     expect(h.commits).toHaveLength(0);
@@ -550,7 +517,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.commits).toHaveLength(1);
 
-    // Edited again mid-flight: dropping this would lose the last keystrokes.
     h.edit({ description: 'second' });
     h.autosave.schedule('instant');
     await vi.advanceTimersByTimeAsync(0);
@@ -628,8 +594,6 @@ describe('createBotSettingsAutosave flush & failure', () => {
 
 
 describe('settings changes preserve independently joined capabilities', () => {
-  // Unit regression: a concurrent read must not replace the location of a
-  // pending explicit re-selection, even if the route itself was unchanged.
   it('retains the remote primary mirror while retrying an unchanged selection', () => {
     const local = payload();
     const route = { ...local.capabilities.modelChain[0]!, agentDeviceId: 'share:one' };

@@ -10,8 +10,6 @@ const response = (kind = 'realtime_voice') => ({
   modelId, guide: { schemaVersion: 1, kind, realtimeVoice },
 });
 
-// Unit: overlapping settings/call reads share a single authenticated path.
-// A retired HTTP response may not supply the voice for a newer catalog/account.
 it('merges concurrent reads, caches the result and discards old scopes', async () => {
   let owner = 'first';
   let catalog = {};
@@ -43,7 +41,6 @@ it('merges concurrent reads, caches the result and discards old scopes', async (
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-// Missing/network responses and other kinds all degrade once per snapshot.
 it.each(['404', 'network', 'wrong kind', 'wrong model', 'invalid default'])('treats %s as no guide', async (failure) => {
   const fetch = vi.fn(async () => {
     if (failure === '404' || failure === 'network') throw new Error(failure);

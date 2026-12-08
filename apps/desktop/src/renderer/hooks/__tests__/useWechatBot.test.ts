@@ -94,8 +94,6 @@ describe('useWechatBot', () => {
     await waitFor(() => expect(result.current.state).toEqual(connected));
   });
 
-  // #6492 r4318273410, unit: owner repair during the initial GET must finish
-  // loading without remounting; unmount and a different owner must still drop it.
   it.each([
     'unmounted', 'same-owner-repair', 'different-owner',
   ])('handles the initial load after %s', async (boundary) => {
@@ -171,9 +169,6 @@ describe('useWechatBot', () => {
     expect(api.resetWorkingDirectory).toHaveBeenCalledTimes(1);
   });
 
-  // #6492 r4318178122, unit: cached A + delayed directory response + B opening
-  // before its GET resolves must not expose A's binding or let A's action clear B.
-  // Existing unmount coverage only fences initial GETs, not cached/mutation results.
   it('isolates cached settings and late mutations across account switches', async () => {
     const a = installWechatApi({ phase: 'connected', bound: true, queuedTasks: 0 });
     const settingsA = { version: 1 as const, workingDir: null, workingDirAvailable: true, companionBotId: 'bot-a' };
@@ -231,7 +226,6 @@ describe('useWechatBot with a window API that is not identity-stable', () => {
     setDataOwnerGeneration('owner-a');
     __testing.resetCache();
     const getState = vi.fn(async () => disconnectedState());
-    // UI harnesses (and any bridge that proxies the API) hand out a fresh object per access.
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       get wechatBot() {
         return {

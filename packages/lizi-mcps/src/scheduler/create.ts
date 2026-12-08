@@ -1,18 +1,3 @@
-/**
- * scheduler/create.ts — schedule_create tool
- *
- * 接收 CreateScheduleInput 同形 payload，透传给 scheduler.create()，返回新建
- * 出的 Schedule（含自动算好的 nextFireAt）。
- *
- * 注意：
- *  - kind 默认 'cron'（当前唯一支持的 kind）
- *  - effort 通过 zod enum 提前白名单校验（runner 也校验，UI 也校验，三道防线）
- *  - notify 是嵌套对象 `{desktop, feishu}`，与 Phase 1 Schedule 类型一致
- *  - timezone 必须是 IANA tz id（'Asia/Shanghai' / 'America/New_York' 等）；
- *    cron parser 验证不通过时 scheduler.create() 抛 'invalid timezone' →
- *    INVALID_PARAMS
- */
-
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
@@ -315,7 +300,6 @@ export function registerScheduleCreateTool(
           if (!input.scriptConfig?.command?.trim() || !(input.workingDir ?? '').trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command 和目标电脑上已存在的 workingDir');
           }
-          // Older receiving devices may still require an explicit empty string.
           input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
@@ -369,9 +353,6 @@ export function registerScheduleCreateTool(
             throw new Error('invalid request: dedicatedSession.baseRef 不能与 useWorktree=false 同时使用');
           }
         }
-        // script 模式工具层前置校验(引擎也校验,这里保证报错落 INVALID_PARAMS 且
-        // 消息可直接指导模型自纠;agent 模式则补回 prompt 非空校验——schema 里
-        // prompt 已放宽为 optional 以兼容 script 模式)。
         if ((input.executionMode ?? 'agent') === 'script') {
           if (!input.scriptConfig?.command?.trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command');
@@ -389,8 +370,6 @@ export function registerScheduleCreateTool(
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }
         if (input.intervalMs !== undefined || dedicatedSession) {
-          // intervalMs 模式下引擎不解析 cronExpr / timezone,工具层补回这道校验;
-          // dedicatedSession 模式下提前校验,避免无效 cron/timezone 造成无谓建任务再回滚。
           assertCronAndTimezoneValid(input.cronExpr, input.timezone);
         }
         if (input.preRunHook?.command?.trim() && !deps.hookScript?.stabilizeCommand) {
@@ -399,9 +378,6 @@ export function registerScheduleCreateTool(
           );
         }
         if (bindToCurrentSession) {
-          // 代码确定地把"跟进当前对话"翻成 targetSessionId,杜绝 agent 复用上下文里
-          // 过期的 session id 绑错会话(fork / 接管场景尤其容易踩)。识别不到当前会话
-          // 时报错(消息含 "invalid" → INVALID_PARAMS)而非静默绑错。
           const sessionId = getSessionContext?.().sessionId;
           if (!sessionId) {
             throw new Error(
@@ -480,7 +456,9 @@ export function registerScheduleCreateTool(
             const source = await deps.getSessionProject(caller);
             if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
           }
-          created = await scheduler.create(input);
+          created = await (caller && input.targetSessionId === caller && deps.withReplyOrigin
+            ? deps.withReplyOrigin(caller, () => scheduler.create(input))
+            : scheduler.create(input));
         } catch (err) {
           if (provisioned) {
             await provisioned.rollback().catch(() => undefined);

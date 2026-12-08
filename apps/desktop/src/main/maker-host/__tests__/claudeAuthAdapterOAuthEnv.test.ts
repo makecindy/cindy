@@ -1,13 +1,3 @@
-/**
- * claudeAuthAdapterOAuthEnv.test.ts —— DesktopClaudeAuthAdapter 的 Claude 订阅鉴权契约。
- *
- * Claude 订阅只经内置 Claude Code CLI 自己的登录使用(Anthropic 不允许第三方应用收集、
- * 存储或中转订阅凭证):
- *   - 订阅会话(oauth-bearer)的 getAuthEnv 不递任何凭证,只补系统代理 env;
- *   - 未指定来源时网关 key 优先(与未连订阅时一致),没有网关 key 才交给本机登录;
- *   - 独立 Claude 账号已停用,不递凭证;
- *   - gateway-key / provider-oauth 形态保持原样。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildClaudeEnv } from '../../../../../../packages/maker-core/src/agents/claude-code/env-builder.js';
 
@@ -40,7 +30,6 @@ vi.mock('electron', () => ({
   safeStorage: { isEncryptionAvailable: () => h.encryptionAvailable },
 }));
 
-// Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
@@ -100,7 +89,6 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   }),
 }));
 
-// getAuthEnv 前置的共享 skills 预热会碰真实文件系统 —— 剪断(与本测试无关)。
 vi.mock('../shared-global-skills.js', () => ({
   prepareSharedGlobalSkillLinks: async () => ({ warnings: [], persistentWarnings: [] }),
   prepareSharedProjectSkillLinks: async () => ({ warnings: [] }),
@@ -122,7 +110,6 @@ vi.mock('../anthropic-compat-proxy-host.js', () => ({
   isAnthropicCompatProxyHandleReady: () => h.proxyReady,
 }));
 
-// Load the adapter once during collection; keep cold transforms outside auth deadlines.
 import * as mod from '../auth-adapters.js';
 
 const CREDENTIAL_KEYS = [
@@ -171,7 +158,6 @@ describe('DesktopClaudeAuthAdapter — Claude 订阅只经 CLI 自己的登录',
     await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toEqual({
       authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth',
     });
-    // 会话启动要结论:登录态缓存超过 60s 就重读 CLI。
     expect(h.readLoginCalls).toEqual([{ maxAgeMs: 60_000 }]);
     const env = await adapter.getAuthEnv({ credentialMode: 'oauth-bearer' });
     for (const key of CREDENTIAL_KEYS) expect(env[key]).toBeUndefined();
@@ -243,12 +229,10 @@ describe('DesktopClaudeAuthAdapter — Claude 订阅只经 CLI 自己的登录',
   it('未指定来源 + 无网关 key:非 Anthropic 模型不交给订阅,经 proxy 隐式桥(占位 key)', async () => {
     h.gatewayKey = null;
     const adapter = new mod.DesktopClaudeAuthAdapter();
-    // 没有 authSource → maker-core 不按订阅会话起 CLI,仍设 proxy BASE_URL。
     await expect(adapter.getState({ model: 'glm-5' })).resolves.toEqual({ authenticated: true });
     await expect(adapter.getAuthEnv({ model: 'glm-5' })).resolves.toMatchObject({
       ANTHROPIC_API_KEY: mod.CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY,
     });
-    // Anthropic 一方模型照常交给本机登录。
     await expect(adapter.getState({ model: 'claude-opus-4-7' })).resolves.toMatchObject({ authSource: 'oauth' });
     const env = await adapter.getAuthEnv({ model: 'claude-opus-4-7' });
     for (const key of CREDENTIAL_KEYS) expect(env[key]).toBeUndefined();

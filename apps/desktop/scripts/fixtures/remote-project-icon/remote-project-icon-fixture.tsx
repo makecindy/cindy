@@ -2,9 +2,6 @@ import { AppFrame, mountPage } from '../../ui-page/harness';
 import { RemoteProjectIcon } from '../../../src/renderer/features/cc-agent/sidebar/RemoteProjectIcon';
 import type { DeviceLinkConnectionStatus } from '../../../src/renderer/lib/ccAgent.types';
 
-// The three device-link connection states side by side, inside sidebar row geometry.
-// `connecting` is new: cold-start cache seed / relay reconnect, before any authoritative
-// snapshot. It must read as "still checking" (normal glyph, dimmed), not as offline.
 const ROWS: Array<{ status: DeviceLinkConnectionStatus; label: string }> = [
   { status: 'connected', label: 'Studio iMac' },
   { status: 'connecting', label: 'MacBook Air' },

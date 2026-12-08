@@ -1,43 +1,4 @@
 #!/usr/bin/env node
-/**
- * Inventory every IPC channel the desktop main process registers and how far
- * cindy-host covers it when the window runs as a client.
- *
- * Channel names are resolved with the TypeScript checker (literals, constant
- * objects, template literals, `as const` loops, `Object.entries` of handler
- * maps, and one-parameter wrappers followed to their call sites), so the result
- * is generated rather than maintained by hand.
- *
- * Each channel lands in one category:
- *   contract  — proxied to cindy-host (HOST_CONTRACT_CHANNELS, the extra
- *               client-mode proxies in host-delegation.ts, and the entries of
- *               the Host's generic IPC route in maker-shared hostIpcEntries/)
- *   client    — registered by client mode itself (connection status, retry)
- *   A         — must be served by the backend (reads or writes data or runtime
- *               state the backend owns)
- *   B         — stays in Desktop, including explicitly retained transitional channels
- *   C         — undecided, with the reason (usually it touches both sides)
- *
- * Ownership comes from OWNERSHIP_RULES (file / prefix) plus a dependency check:
- * the handler and the functions it calls (two levels, desktop sources only, not
- * their nested callbacks) are scanned for window-only Electron APIs (GUI_EXPORTS / GUI_MEMBERS). A backend
- * domain whose handler uses one becomes C; an unlisted channel is A unless its
- * handler uses one, then C.
- *
- * Usage:
- *   node scripts/host-channel-coverage.mjs                 # rewrite docs/host/channel-coverage.md, print the counts summary
- *   node scripts/host-channel-coverage.mjs --json <file>   # also write the raw inventory with every count
- *   node scripts/host-channel-coverage.mjs --usage <file>  # rank backend gaps by another usage report
- *   node scripts/host-channel-coverage.mjs --stdout        # print the doc instead of writing it
- *   node scripts/host-channel-coverage.mjs --check         # verify CI invariants (0 unresolved, 0 rejected window channels) without writing;
- *                                                          # prints the summary on failure
- *
- * The committed doc holds one line per channel and no counts, so parallel PRs merge cleanly; the
- * counts go to stdout, --json and, when GITHUB_STEP_SUMMARY is set, the CI job summary.
- *
- * The ranking defaults to the committed fixture-tour report (USAGE_REL_PATH);
- * how to record a new one is in apps/desktop/scripts/host-client-usage-tour.mjs.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -54,12 +15,6 @@ export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-lo
 
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
-/**
- * Ownership rules, first match wins. A channel matches on its name or on its
- * registering module (path under apps/desktop/src/main). B and C are final; an
- * A rule only names the domain, and the dependency check can still turn it
- * into C. Reasons are printed in the doc, so keep them short.
- */
 export const OWNERSHIP_RULES = [
   {
     owner: 'B',
@@ -120,6 +75,12 @@ export const OWNERSHIP_RULES = [
     reason: '本机输入设备与语音',
     channel: /^(voice-input|voice-conversation|xbox-gamepad|worklouder-codex|codex-micro-guard|app-shortcuts:set-recording)/,
     module: /^(voice-input|voice-conversation|xbox-gamepad|worklouder-codex)\b/,
+  },
+  {
+    owner: 'B',
+    reason: 'Windows 托盘额度面板：只属于面板窗口自身的事件（就绪、绘制、尺寸与收起），只有发出事件的那个面板窗口能收到',
+    channel: /^quota-tray:/,
+    module: /^quota-overview\/windowsPanel\b/,
   },
   {
     owner: 'B',
@@ -209,18 +170,14 @@ export const OWNERSHIP_RULES = [
   { owner: 'A', reason: 'Cindy Make', channel: /^app:(.*cindy-make|cindy-versions)/ },
 ];
 
-/** A-rule domains whose synchronous reads the window serves from the shared profile files. */
 export const SYNC_LOCAL_DOMAINS = new Set(['设置与偏好', '账号与凭据']);
 
-/** Electron exports that only a window process can use. */
 export const GUI_EXPORTS = new Set([
   'dialog', 'shell', 'clipboard', 'Menu', 'MenuItem', 'screen', 'desktopCapturer', 'Notification',
   'globalShortcut', 'systemPreferences', 'nativeTheme', 'Tray', 'TouchBar', 'BrowserView',
   'WebContentsView', 'powerSaveBlocker', 'nativeImage', 'autoUpdater',
 ]);
-/** Sender trust checks: client mode authenticates with the Host token instead, so they are not window work. */
 export const GUI_SKIP_MODULES = /\/src\/main\/security\//;
-/** Members of otherwise neutral Electron objects that act on a window or the app shell. */
 export const GUI_MEMBERS = {
   BrowserWindow: new Set(['fromWebContents', 'getFocusedWindow', 'fromId', 'fromBrowserView']),
   app: new Set(['focus', 'dock', 'setBadgeCount', 'relaunch', 'quit', 'exit', 'setLoginItemSettings',
@@ -294,9 +251,7 @@ const REGISTER_METHODS = new Map([
   ['once', 'event'],
 ]);
 
-/** Window API dependency scan shared by inventory and focused source-analysis tests. */
 export function createWindowApiScanner(checker) {
-  // TypeScript uses slash paths on Windows too; normalize both sides before matching.
   const sourcePath = (file) => file.replace(/\\/g, '/');
   const desktopSourcePrefix = sourcePath(path.join(desktopRoot, 'src')) + '/';
   const isDesktopSource = (sf) => sf && !sf.isDeclarationFile && sourcePath(sf.fileName).startsWith(desktopSourcePrefix);
@@ -324,8 +279,6 @@ export function createWindowApiScanner(checker) {
     const found = new Set();
     memo.set(fn, found);
     const visitBody = (node) => {
-      // A called function's nested callbacks are wiring that may run later (e.g. an
-      // `openExternal` dependency), not part of this call; the handler's own are.
       if (depth > 0 && node !== fn.body && ts.isFunctionLike(node)) return;
       if (ts.isIdentifier(node)) {
         const name = GUI_EXPORTS.has(node.text) ? electronExport(node) : null;
@@ -344,8 +297,6 @@ export function createWindowApiScanner(checker) {
       }
       ts.forEachChild(node, visitBody);
     };
-    // Defaults run as part of the call, just like the body. Nested callback
-    // declarations retain the same bounded scan policy as callbacks in the body.
     for (const parameter of fn.parameters) if (parameter.initializer) visitBody(parameter.initializer);
     visitBody(fn.body);
     return found;
@@ -355,11 +306,6 @@ export function createWindowApiScanner(checker) {
 
 const ITERATION_METHODS = new Set(['map', 'flatMap', 'forEach', 'filter']);
 
-/**
- * Keys of `X` when `decl` is the key of an iteration callback over it:
- * `Object.entries(X).map(([key, value]) => …)` or `Object.keys(X).map(key => …)`.
- * The key's own type is just `string`, so only X's declared properties name it.
- */
 export function callbackEntryKeys(decl, checker) {
   let parameter;
   let source;
@@ -386,11 +332,6 @@ export function callbackEntryKeys(decl, checker) {
   return names.length ? names : null;
 }
 
-/**
- * Statically known string values of an expression (literal types, constants,
- * templates, `+` concatenation, enum members, iteration keys). `wrapperArguments`
- * resolves a parameter through its call sites; without it parameters stay unknown.
- */
 export function createConstResolver(checker, wrapperArguments = () => null) {
   const literalStrings = (type) => {
     if (type.isStringLiteral()) return [type.value];
@@ -434,7 +375,6 @@ export function createConstResolver(checker, wrapperArguments = () => null) {
       }
       const keys = decl && callbackEntryKeys(decl, checker);
       if (keys) return keys;
-      // `handle(name, …)` helpers that build the channel from a parameter.
       if (decl && ts.isParameter(decl) && ts.isIdentifier(expr) && depth < 4) {
         const args = wrapperArguments(decl);
         if (!args || !args.length) return null;
@@ -479,17 +419,12 @@ export function scanIpcRegistrations(program, service, sources) {
     return current;
   };
 
-  /** True when a type can carry arbitrary string keys not enumerated by `getPropertiesOfType`. */
   const isOpenObjectType = (type) => Boolean(
     (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never))
     || type.getStringIndexType()
     || ((type.isUnion() || type.isIntersection()) && type.types.some((member) => isOpenObjectType(member))),
   );
 
-  /**
-   * Enumerate all static property names of a closed object (or union of closed objects).
-   * Returns `null` when the type (or any union member) is open/dynamic so callers fail closed.
-   */
   const closedObjectPropertyNames = (type) => {
     if (isOpenObjectType(type)) return null;
     if (type.isUnion()) {
@@ -504,7 +439,6 @@ export function scanIpcRegistrations(program, service, sources) {
     return checker.getPropertiesOfType(type).map((p) => p.getName());
   };
 
-  /** Property names of an object literal, including string/computed keys and closed spread objects. */
   const objectLiteralKeys = (obj) => {
     const keys = [];
     let complete = true;
@@ -528,7 +462,6 @@ export function scanIpcRegistrations(program, service, sources) {
     return complete && keys.length ? keys : null;
   };
 
-  /** Property names of the value an `Object.entries(x)` / `Object.keys(x)` loop iterates. */
   const entriesKeys = (identifier) => {
     const symbol = checker.getSymbolAtLocation(identifier);
     const decl = symbol?.valueDeclaration;
@@ -548,7 +481,6 @@ export function scanIpcRegistrations(program, service, sources) {
     return names?.length ? names : declaredObjectKeys(target);
   };
 
-  /** Keys of `x` when `const x: Record<string, …> = { … }` or `const x = makeHandlers()` hides literal keys behind an index signature. */
   const declaredObjectKeys = (target) => {
     if (!ts.isIdentifier(target)) return null;
     const decl = checker.getSymbolAtLocation(target)?.valueDeclaration;
@@ -581,7 +513,6 @@ export function scanIpcRegistrations(program, service, sources) {
   };
 
 
-  /** Call sites of the function that declares `parameter`, with the argument at its index. */
   const wrapperArguments = (parameter) => {
     const fn = parameter.parent;
     const index = fn.parameters.indexOf(parameter);
@@ -622,18 +553,10 @@ export function scanIpcRegistrations(program, service, sources) {
     return args;
   };
 
-  /**
-   * Resolve property `propName` on a call-site object argument.
-   * Returns:
-   * - `string[]` when statically resolved to known literal value(s),
-   * - `undefined` ONLY when `arg` is a provably closed object that omits `propName`,
-   * - `null` when `propName` cannot be statically proven (open/dynamic/computed/depth limit).
-   */
   const objectPropertyValues = (arg, propName, depth = 0) => {
     if (depth > 4 || !arg) return null;
     const unwrapped = unwrapExpr(arg);
     if (ts.isObjectLiteralExpression(unwrapped)) {
-      // Later properties override earlier ones, matching JS object spread semantics.
       let resolved = undefined;
       for (const prop of unwrapped.properties) {
         if (ts.isSpreadAssignment(prop)) {
@@ -677,7 +600,6 @@ export function scanIpcRegistrations(program, service, sources) {
     return decl && ts.isParameter(decl) ? decl : undefined;
   };
 
-  /** Resolve a registration's channel; wrapper parameters resolve at (and are attributed to) their call sites. */
   const resolveChannel = (expr, depth = 0) => {
     const parameter = parameterOf(expr);
     if (parameter && !literalStrings(checker.getTypeAtLocation(expr)) && depth < 3) {
@@ -717,11 +639,6 @@ export function scanIpcRegistrations(program, service, sources) {
     return [{ values: null, site: expr }];
   };
 
-  /**
-   * `{ handle(channel, handler) { registry.handle(channel, …) } }` adapters that
-   * only forward to another registry. Their callers register through a receiver
-   * this scan already counts, so an unresolved forward is not a missing channel.
-   */
   const isForwardingAdapter = (expr) => {
     const parameter = parameterOf(expr);
     const fn = parameter?.parent;
@@ -730,9 +647,7 @@ export function scanIpcRegistrations(program, service, sources) {
   };
   const adapters = [];
 
-  // --- Window-only Electron API use by a handler (dependency check) ---
   const { functionBody, guiOf } = createWindowApiScanner(checker);
-  /** True when a handler answers synchronously (assigns `<event>.returnValue`). */
   const syncMemo = new Map();
   const assignsReturnValue = (fn) => {
     if (syncMemo.has(fn)) return syncMemo.get(fn);
@@ -756,7 +671,6 @@ export function scanIpcRegistrations(program, service, sources) {
       return Boolean(fn && assignsReturnValue(fn));
     });
   };
-  /** Window APIs used by the handler arguments of the call that registers `site`. */
   const handlerGui = (site) => {
     const call = site.parent;
     if (!call || !ts.isCallExpression(call)) return [];
@@ -855,12 +769,6 @@ function enclosingFunctionName(node) {
   return undefined;
 }
 
-/**
- * Values of every `property: …` assignment in `sf` (optionally only inside
- * function `within`). A value the resolver cannot name is returned in
- * `unresolved` instead of being dropped: a silently skipped contract channel
- * would be reported as window-local while the client actually proxies it.
- */
 export function collectContractChannels(sf, property, constValues, { within, defaultKind = 'invoke' } = {}) {
   const values = [];
   const unresolved = [];
@@ -893,10 +801,6 @@ export function collectContractChannels(sf, property, constValues, { within, def
   return { values, unresolved };
 }
 
-/**
- * `HOST_CONTRACT_CHANNELS.map((def) => ({ channel: def.desktopChannel, … }))`
- * re-reads contract entries whose names come from the contract file itself.
- */
 function isContractPassThrough(expr) {
   if (!ts.isPropertyAccessExpression(expr) || expr.name.text !== 'desktopChannel' || !ts.isIdentifier(expr.expression)) return false;
   for (let fn = expr.parent; fn; fn = fn.parent) {
@@ -911,7 +815,6 @@ function isContractPassThrough(expr) {
   return false;
 }
 
-/** Generation stops when any proxied channel name cannot be resolved statically. */
 export function requireResolvedContract(unresolved) {
   if (!unresolved.length) return;
   const sites = unresolved.map((entry) => `${entry.file}:${entry.line} ${entry.expression}`).join('\n  ');
@@ -920,12 +823,6 @@ export function requireResolvedContract(unresolved) {
 
 export const HOST_IPC_ENTRIES_PREFIX = 'packages/maker-shared/src/hostIpcEntries/';
 
-/**
- * Functions the client-mode branch of `registerMakerIpcsAfterSplash` calls.
- * Their registrations run in client mode too. Read from source, so a
- * window-local registration added after the client snapshot is not reported
- * as rejected; generation stops if the branch can no longer be found.
- */
 export function clientModeRegistrars(sf) {
   const names = new Set();
   let found = false;
@@ -953,13 +850,6 @@ export function clientModeRegistrars(sf) {
   return names;
 }
 
-/**
- * Registrar functions called only on embedded-only paths in `bootstrap-electron.ts`
- * (the post-return body of `registerMakerIpcsAfterSplash` or `if (!hostClientMode)`
- * blocks) and never on shared or client-mode paths. Used by `--check` to catch live
- * source regressions where a window-class channel is moved out of client mode or
- * newly added on an embedded-only path even if committed snapshots are older.
- */
 export function embeddedOnlyRegistrars(sf, clientRegistrars = clientModeRegistrars(sf)) {
   const embedded = new Set();
   const reachable = new Set(clientRegistrars);
@@ -1005,19 +895,16 @@ export function embeddedOnlyRegistrars(sf, clientRegistrars = clientModeRegistra
   return onlyEmbedded;
 }
 
-/** Channels the client proxies to cindy-host, read from the same sources the client uses. */
 function readContract(program, checker, constValues) {
   const contractFile = program.getSourceFiles().find((sf) => rel(sf.fileName) === 'packages/maker-shared/src/hostChannelContract.ts');
   const delegationFile = program.getSourceFile(path.join(mainRoot, 'host-delegation.ts'));
   const bootstrapFile = program.getSourceFile(path.join(mainRoot, 'bootstrap-electron.ts'));
   if (!contractFile || !delegationFile || !bootstrapFile) throw new Error('host channel contract sources not found');
-  // Channels the Host serves through its generic route, one family per file.
   const registryFiles = program.getSourceFiles().filter((sf) => rel(sf.fileName).startsWith(HOST_IPC_ENTRIES_PREFIX));
   if (!registryFiles.length) throw new Error(`host IPC registry entries (${HOST_IPC_ENTRIES_PREFIX}) not found`);
   const parts = [
     collectContractChannels(contractFile, 'desktopChannel', constValues),
     collectContractChannels(delegationFile, 'channel', constValues),
-    // Sync channels prefetched from the host at client-mode start.
     collectContractChannels(bootstrapFile, 'channel', constValues, { within: 'installHostClientMode', defaultKind: 'sync' }),
     ...registryFiles.map((sf) => collectContractChannels(sf, 'channel', constValues)),
   ];
@@ -1027,7 +914,6 @@ function readContract(program, checker, constValues) {
 
 const MAIN_PREFIX = 'apps/desktop/src/main/';
 
-/** The desktop module that owns a registration: packages register through a desktop adapter. */
 export function owningFile(registration) {
   if (registration.file.startsWith(MAIN_PREFIX) || !registration.registeredAt) return registration.file;
   return registration.registeredAt.replace(/:\d+$/, '');
@@ -1039,12 +925,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
   return `${sync ? 'sync' : kind}:${channel}`;
 }
 
-/**
- * contract / client first, then ownership. `basis` says which part decided:
- * `rule` (OWNERSHIP_RULES), `dependency` (window API use or a synchronous
- * handler), or `default`. `sub` refines S (local / mirror) and C (backend /
- * window / two-phase / special).
- */
 export function classify(registration, contract) {
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (registration.enclosing === 'installHostClientMode') return { category: 'client' };
@@ -1053,7 +933,6 @@ export function classify(registration, contract) {
   const rule = OWNERSHIP_RULES.find((r) => r.channel?.test(registration.channel) || r.module?.test(module));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
-    // A synchronous answer cannot wait for an HTTP round trip to the Host.
     if (!rule || rule.owner === 'W' || SYNC_LOCAL_DOMAINS.has(rule.reason)) {
       const reason = rule?.reason === '账号与凭据'
         ? '同步通道·账号提示：只读 profile 里的首帧提示（事件流连上之前就要回答），登录状态仍以 Host 为准'
@@ -1093,41 +972,31 @@ export const SUB_LABELS = {
 };
 const subKey = (row) => (row.sub ? `${row.category}:${row.sub}` : null);
 
-/** What the Host still has to implement: A plus the backend half of C. */
 export function isHostWork(row) {
   return row.category === 'A' || (row.category === 'C' && (row.sub === 'backend' || row.sub === 'two-phase'));
 }
-/** Channels the window keeps answering itself when it runs as a client. */
 export function isWindowClass(row) {
   return row.category === 'B' || row.category === 'W' || (row.category === 'S' && row.sub === 'local')
     || (row.category === 'C' && row.sub === 'window');
 }
 
-/** Location for the doc: file only, so the doc does not go stale with every edit (lines stay in --json). */
 const fileOnly = (site) => site.replace(MAIN_PREFIX, '').replace(/:\d+$/, '');
 
 const channelKey = (kind, channel) => `${kind}:${channel}`;
 
 const unservedCount = (entry) => entry.missing + entry.unsupported;
 
-/**
- * Real calls per channel. An embedded run (`mode: 'embedded'`) counts every call
- * the window made; a client run counts only calls that found no handler.
- * Reports come from apps/desktop/src/main/ipcChannelUsage.ts.
- */
 export function usageCounts(usage) {
   const counts = new Map();
   if (!usage) return counts;
   for (const [channel, entry] of Object.entries(usage.channels ?? {})) {
     const count = usage.mode === 'client' ? unservedCount(entry) : entry.count;
-    // Old reports keyed only by channel; entry.kind is the only recorded kind.
     const key = usage.version === 2 ? channel : channelKey(entry.kind, channel);
     if (count > 0) counts.set(key, count);
   }
   return counts;
 }
 
-/** Channels matching `filter` ranked by real calls; channels outside the inventory count as Host work. */
 export function rankUsage(rows, usage, filter = isHostWork) {
   const byChannel = new Map(rows.map((row) => [channelKey(row.kind, row.channel), row]));
   return [...usageCounts(usage)]
@@ -1146,14 +1015,6 @@ export function rankUsage(rows, usage, filter = isHostWork) {
     .sort((a, b) => b.count - a.count || a.channel.localeCompare(b.channel) || a.kind.localeCompare(b.kind));
 }
 
-/**
- * What a window-class channel does in client mode today, from the handler
- * snapshots of a client-mode run and an embedded run. Absent from the client
- * snapshot but present in the embedded one means the window rejects it although
- * it should answer locally. A channel registered by a function the client-mode
- * branch calls (`clientRegistrars`) is local from source even when the snapshot
- * predates it.
- */
 export function clientBehavior(row, clientReport, embeddedReport, clientRegistrars = new Set()) {
   if (row.perWebContents) return 'per-webcontents';
   const has = (report) => {
@@ -1184,11 +1045,6 @@ const REJECTED = new Set(['unsupported', 'no-handler', 'dropped']);
 
 const LOCAL = new Set(['local', 'local-source']);
 
-/**
- * Host work grouped by domain (the A-rule or C-rule reason): channels of one
- * domain usually need the same Host service, so batches are cut by domain.
- * Ranked by real calls, then by channel count.
- */
 export function hostFamilies(hostRows, usage) {
   const families = new Map();
   for (const row of hostRows) {
@@ -1304,24 +1160,15 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
 
 function code(text) {
   const value = String(text);
-  // GFM splits table cells before parsing code spans: \| is special even
-  // inside backticks. HTML entities preserve literal slashes, pipes and ticks
-  // without changing escape parity or letting the input close the code element.
   if (!/[\\`|&<>\r\n]/.test(value)) return `\`${value}\``;
   const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '|': '&#124;',
     '\\': '&#92;', '`': '&#96;', '\r': '&#13;', '\n': '&#10;' };
   return `<code>${value.replace(/[&<>|\\`\r\n]/g, (char) => entities[char])}</code>`;
 }
 const label = (row) => (subKey(row) ? SUB_LABELS[subKey(row)] : row.category);
-// Code-unit order, not localeCompare: the committed doc must sort the same under every locale.
 const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byChannel = (a, b) => byCodeUnit(a.channel, b.channel) || byCodeUnit(a.kind, b.kind);
 
-/**
- * The committed doc: static explanations plus one line per channel, sorted by channel name, so
- * parallel PRs that add or reclassify channels touch separate lines and git merges them. Every
- * count and ranking lives in renderSummary (stdout, CI job summary) and --json instead.
- */
 export function renderMarkdown(summary) {
   const { rows } = summary;
   const lines = [];
@@ -1390,7 +1237,6 @@ export function renderMarkdown(summary) {
   return `${lines.join('\n')}\n`;
 }
 
-/** Counts, rankings and per-module tables: printed to stdout and the CI job summary, never committed. */
 export function renderSummary(summary, { usageSource, clientSource } = {}) {
   const { rows, totals, subs, basis, groups, unresolved, adapters, missingContract, ranking, usedTotals, hostWork, windowStatus, families = [] } = summary;
   const lines = [];
@@ -1461,10 +1307,6 @@ function readReport(explicit, fallbackRel) {
   return { report, source: `\`${rel}\`（${report.source}；${report.mode} 模式，${report.startedAt.slice(0, 10)}）` };
 }
 
-/**
- * CI drift guard invariants for Host client-mode channel coverage.
- * Returns a list of human-readable violations; empty means healthy.
- */
 export function checkCoverageInvariants(summary) {
   const issues = [];
   if (summary.unresolved.length > 0) {
