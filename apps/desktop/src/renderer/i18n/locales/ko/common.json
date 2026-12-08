@@ -15208,7 +15208,8 @@
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
         "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
-        "manageByok": "자체 API 키"
+        "manageByok": "자체 API 키",
+        "repeatAfterReconnect": "연결이 복구되었습니다. 방금 말씀을 이어서 보내지 못했으니 다시 말씀해 주세요."
       },
       "openConversation": "대화 열기",
       "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",

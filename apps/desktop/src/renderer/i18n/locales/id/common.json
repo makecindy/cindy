@@ -15262,7 +15262,8 @@
         "standardOptionHint": "Sekitar {{price}}/menit · Tingkat Standar, respons cepat, sesuai pemakaian",
         "proOptionHint": "Sekitar {{price}}/menit · Tingkat Pro, pemahaman lebih kuat, sesuai pemakaian",
         "byokHint": "Kamu juga bisa memakai API key sendiri (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, atau Proxy yang kompatibel).",
-        "manageByok": "Bawa API key sendiri"
+        "manageByok": "Bawa API key sendiri",
+        "repeatAfterReconnect": "Koneksi pulih. Ulangi yang baru saja dikatakan."
       },
       "openConversation": "Buka obrolan",
       "dragFloatingBar": "Seret untuk memindahkan, klik ganda untuk mengatur ulang",

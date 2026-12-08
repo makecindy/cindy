@@ -15208,7 +15208,8 @@
         "standardOptionHint": "通常約 {{price}} / 分鐘 · 標準方案，回應快、依實際用量計費",
         "proOptionHint": "通常約 {{price}} / 分鐘 · 進階方案，理解與指令遵循更強、依實際用量計費",
         "byokHint": "亦支援自備 OpenAI、阿里雲百煉、智譜 GLM 或相容的 API 中轉服務的 API Key。",
-        "manageByok": "自備 API Key"
+        "manageByok": "自備 API Key",
+        "repeatAfterReconnect": "連線已恢復，剛才的話沒收全，請再說一遍。"
       },
       "openConversation": "開啟對話",
       "dragFloatingBar": "拖曳調整位置，連按兩下重設",

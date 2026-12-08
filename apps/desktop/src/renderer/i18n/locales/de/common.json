@@ -15278,7 +15278,8 @@
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
         "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
-        "manageByok": "Eigener API-Schlüssel"
+        "manageByok": "Eigener API-Schlüssel",
+        "repeatAfterReconnect": "Verbindung wiederhergestellt. Sag das eben Gesagte noch einmal."
       },
       "openConversation": "Gespräch öffnen",
       "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
