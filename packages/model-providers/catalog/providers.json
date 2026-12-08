@@ -1253,6 +1253,14 @@
           "contextWindow": 1000000,
           "supportsImageInput": true,
           "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["low", "high", "max"],
+              "defaultEffort": "high"
+            },
             "codex": {
               "supportsImageInput": false
             }
@@ -1373,6 +1381,14 @@
           "contextWindow": 1000000,
           "supportsImageInput": true,
           "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["low", "high", "max"],
+              "defaultEffort": "high"
+            },
             "codex": {
               "supportsImageInput": false
             }

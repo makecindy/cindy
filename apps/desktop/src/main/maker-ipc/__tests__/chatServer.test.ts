@@ -466,10 +466,15 @@ describe('Chat Server result delivery and refresh', () => {
     };
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     let executions: Record<string, unknown>[] = [];
+    let mainRead = '0';
     const failedAt = '2026-10-03T00:05:00Z';
     const newerAt = '2026-10-03T00:10:00Z';
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
+      if (route.endsWith('/read') && method === 'POST') {
+        mainRead = body.readSeq;
+        return { body: { readSeq: mainRead, following: false, muted: false } };
+      }
       if (route.endsWith('/executions')) return { body: executions };
       if (route.endsWith('/snapshot')) return { body: { ...response(route).body,
         members: [
@@ -481,7 +486,7 @@ describe('Chat Server result delivery and refresh', () => {
         ],
         messages: [{ id: execution.source_message_id, seq: '1', authorId: peerId, author: { kind: 'human', name: 'YC' },
           content: [{ type: 'text', text: 'Question' }], origin: 'user', createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }],
-        reads: [{ thread_key: 'main', read_seq: '1' }] } };
+        reads: [{ thread_key: 'main', read_seq: mainRead }] } };
       return response(route);
     });
 
@@ -496,6 +501,11 @@ describe('Chat Server result delivery and refresh', () => {
     executions = [{ ...execution, bot_id: botId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
     const ownBotFailed = await service.getGroup(roomId);
     expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+
+    expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: execution.source_message_id } })).ok).toBe(true);
+    expect(mainRead).toBe('1');
+    const afterLegacyRead = await service.getGroup(roomId);
+    expect(afterLegacyRead.ok && afterLegacyRead.group.teammateActivity?.phase).toBe('error');
 
     onChanged.mockClear();
     acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse('2026-10-03T00:00:00Z');
