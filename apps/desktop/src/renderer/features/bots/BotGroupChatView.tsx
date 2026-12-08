@@ -10,7 +10,7 @@ import {
 import { BotGroupRouteDetailContext, newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
-import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
+import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeBotGroupReadingFailures, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, latestBotGroupMainReadMessage, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -58,6 +58,7 @@ import { toast } from '@/lib/toast';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
   BotGroupAttachment,
+  BotGroupFailureAlert,
   BotGroupMemberView,
   BotGroupDetail,
   BotGroupMessageView,
@@ -146,13 +147,21 @@ import {
   continuableRoundEndId,
   findFirstUnreadBotGroupMessageId,
   hasUnreadBotGroupMessages,
+  groupOwnBotGroupMessageFailures,
   mergeBotGroupMessages,
-  projectBotGroupExecutionFailures,
   mergeBotGroupPlans,
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
 import { applyOptimisticBotGroupMainRead, botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import {
+  dismissAllGroupFailures,
+  dismissGroupFailureKeys,
+  getPendingInChatGroupFailures,
+  pinGroupFailureBaseline,
+  resolveGroupFailureBaseline,
+  useBotGroupFailureAlertsRevision,
+} from './botGroupFailureAlerts';
 import {
   isRecoverableOnAuthStateChange,
   isSameOwnerAuthenticatedState,
@@ -893,7 +902,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   );
 
   const tailMessages = useMemo(
-    () => (state.kind === 'ready' ? projectBotGroupExecutionFailures(mergeBotGroupMessages(state.older, state.group.messages), state.group.executionFailures) : []),
+    () => (state.kind === 'ready' ? mergeBotGroupMessages(state.older, state.group.messages) : []),
     [state],
   );
   const owner = getDataOwnerGeneration();
@@ -923,8 +932,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         applyBufferedMessageUpdates(result.group.messages, readMessageSeq, historyRevision),
         readAttachmentSeq,
       );
-      return { messages: projectBotGroupExecutionFailures(patched, result.group.executionFailures),
-        plans: result.group.plans, next: result.group.forwardCursor };
+      return {
+        messages: patched,
+        plans: result.group.plans,
+        executionFailures: result.group.executionFailures,
+        next: result.group.forwardCursor,
+      };
   }, [groupId, historyRevision, owner, reading, applyBufferedAttachments, applyBufferedMessageUpdates]);
   const loadForward = useCallback(() => {
     if (start === null) return;
@@ -937,6 +950,18 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const realMessages = useMemo(() => separate ? page.messages
     : start !== null ? mergeReadingMessages(page.messages, tailMessages) : tailMessages,
   [separate, page.messages, start, tailMessages]);
+  const selfActorId = useMemo(
+    () => members.find(member => member.isSelf === true)?.actorId ?? members.find(member => member.isSelf === true)?.botId,
+    [members],
+  );
+  const failuresBySource = useMemo(() => {
+    const combined = mergeBotGroupReadingFailures(
+      tailMessages,
+      state.kind === 'ready' ? state.group.executionFailures : undefined,
+      page.executionFailures,
+    );
+    return groupOwnBotGroupMessageFailures(realMessages, combined, members, selfActorId);
+  }, [state, tailMessages, page.executionFailures, realMessages, members, selfActorId]);
   const sharedReplies = useMemo(() => {
     const shares = new Map<string, { messageId: string; bySelf: boolean }>();
     for (const message of realMessages) {
@@ -1369,6 +1394,136 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (entry.threadRootId) onOpenThread(entry.threadRootId, entry.messageId);
     else void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: null });
   }, [onOpenThread]);
+  const failureAlertsRevision = useBotGroupFailureAlertsRevision();
+  const failureBaseline = group ? resolveGroupFailureBaseline(group) : 0;
+  const pendingFailures = useMemo(
+    () => (group && !direct ? getPendingInChatGroupFailures(group) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [group, direct, failureAlertsRevision],
+  );
+  useEffect(() => {
+    if (group && !direct && pendingFailures.length > 0) {
+      pinGroupFailureBaseline(group.id, failureBaseline);
+    }
+  }, [group, direct, pendingFailures.length, failureBaseline]);
+  const failurePillVisible = Boolean(
+    group && !direct && !sharing && !group.archived && !messageNavigationVisible && pendingFailures.length > 0,
+  );
+  const seenFailuresOnVisitRef = useRef<{
+    groupId: string;
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    alerts: Map<string, BotGroupFailureAlert>;
+    baseline: number;
+  } | null>(null);
+  const recordSeenFailures = useCallback(() => {
+    if (!group || !failurePillVisible || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    const current = seenFailuresOnVisitRef.current;
+    const alerts = current && current.groupId === group.id ? current.alerts : new Map<string, BotGroupFailureAlert>();
+    for (const alert of pendingFailures) alerts.set(alert.key, alert);
+    seenFailuresOnVisitRef.current = {
+      groupId: group.id,
+      owner: getDataOwnerGeneration(),
+      alerts,
+      baseline: current && current.groupId === group.id ? current.baseline : failureBaseline,
+    };
+  }, [group, failurePillVisible, pendingFailures, failureBaseline]);
+  useEffect(() => () => {
+    const seen = seenFailuresOnVisitRef.current;
+    seenFailuresOnVisitRef.current = null;
+    if (!seen || seen.groupId !== groupId || seen.alerts.size === 0 || !isDataOwnerGenerationCurrent(seen.owner)) return;
+    dismissAllGroupFailures(seen.groupId, [...seen.alerts.values()], seen.baseline);
+  }, [groupId, direct]);
+  const dismissVisibleFailures = useCallback(() => {
+    if (!group || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    recordSeenFailures();
+    const scroller = scrollRef.current;
+    const scrollRect = scroller?.getBoundingClientRect();
+    const hasViewport = !!scrollRect && scrollRect.height > 0;
+    const visible: BotGroupFailureAlert[] = [];
+    for (const alert of pendingFailures) {
+      if (alert.threadRootId) {
+        if (effectiveThreadRootId === alert.threadRootId) visible.push(alert);
+        continue;
+      }
+      if (!hasViewport || !contentRef.current) continue;
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(alert.sourceMessageId)
+        : alert.sourceMessageId.replace(/["\\]/g, '\\$&');
+      const element = contentRef.current.querySelector<HTMLElement>(`[data-bot-group-message-id="${escaped}"]`);
+      if (!element) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > scrollRect.top && rect.top < scrollRect.bottom) {
+        visible.push(alert);
+      }
+    }
+    if (visible.length > 0) dismissGroupFailureKeys(group.id, visible, failureBaseline);
+  }, [group, pendingFailures, effectiveThreadRootId, failureBaseline, recordSeenFailures]);
+  const scrollDismissRafRef = useRef<number | null>(null);
+  const scheduleDismissVisibleFailures = useCallback(() => {
+    if (scrollDismissRafRef.current !== null) return;
+    scrollDismissRafRef.current = requestAnimationFrame(() => {
+      scrollDismissRafRef.current = null;
+      dismissVisibleFailures();
+    });
+  }, [dismissVisibleFailures]);
+  useEffect(() => () => {
+    if (scrollDismissRafRef.current !== null) {
+      cancelAnimationFrame(scrollDismissRafRef.current);
+      scrollDismissRafRef.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    if (!pendingFailures.length) return;
+    recordSeenFailures();
+    const frame = requestAnimationFrame(dismissVisibleFailures);
+    window.addEventListener('focus', dismissVisibleFailures);
+    document.addEventListener('visibilitychange', dismissVisibleFailures);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('focus', dismissVisibleFailures);
+      document.removeEventListener('visibilitychange', dismissVisibleFailures);
+    };
+  }, [pendingFailures.length, recordSeenFailures, dismissVisibleFailures, realMessages.length]);
+  const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
+    if (!group) return;
+    const locateOwner = getDataOwnerGeneration();
+    const navigateMain = () => {
+      void actionsRef.current.locateQuoted({ messageId: alert.sourceMessageId, sequence: null }).then((found) => {
+        if (found && isDataOwnerGenerationCurrent(locateOwner)) {
+          dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        }
+      });
+    };
+    if (typeof alert.threadRootId === 'string') {
+      dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+      onOpenThread(alert.threadRootId, alert.sourceMessageId);
+      return;
+    }
+    if (alert.threadRootId === null) {
+      navigateMain();
+      return;
+    }
+    const loaded = realMessages.find(message => message.id === alert.sourceMessageId);
+    if (loaded) {
+      if (loaded.deleted) {
+        dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        toast.info(t('bots.groupChat.quote.deleted'));
+        return;
+      }
+      if (loaded.threadRootId) {
+        dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        onOpenThread(loaded.threadRootId, alert.sourceMessageId);
+      } else {
+        navigateMain();
+      }
+      return;
+    }
+    void loadRef.current();
+  }, [group, failureBaseline, onOpenThread, realMessages, t]);
+  const dismissFailures = useCallback(() => {
+    if (!group || pendingFailures.length === 0) return;
+    dismissAllGroupFailures(group.id, pendingFailures, failureBaseline);
+  }, [group, pendingFailures, failureBaseline]);
   const locateLoadedHistoryMention = useCallback((entry: GroupMaskMention) => {
     const current = stateRef.current;
     if (entry.threadRootId || current.kind !== 'ready' ||
@@ -1527,7 +1682,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       applyBufferedMessageUpdates(messages, readMessageSeq, historyRevision),
       readAttachmentSeq,
     );
-    return { messages: projectBotGroupExecutionFailures(patched, executionFailures), plans, next: hasMoreBefore && oldest ? String(oldest) : null };
+    return { messages: patched, plans, executionFailures, next: hasMoreBefore && oldest ? String(oldest) : null };
   }).catch(() => toast.error(t('bots.groupChat.timeline.loadEarlierFailed')));
 
   const loadOlder = async (beforeSequence?: number, rereadOnly = false): Promise<{ messages: BotGroupMessageView[]; nextBefore: number | null } | null> => {
@@ -1602,30 +1757,34 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  const locateQuoted = async (quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>) => {
+  const locateQuoted = async (quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>): Promise<boolean> => {
     entryScroll.current.settled = true;
-    if (locatingRef.current) return;
+    if (locatingRef.current) return false;
     const generation = quoteLocateGeneration.current;
     const find = (list: readonly BotGroupMessageView[]) => list.find(message => message.id === quote.messageId && !message.threadRootId);
-    const settle = (original: BotGroupMessageView | undefined) => {
-      if (original && !original.deleted) setJumpTarget(original.id);
-      else toast.info(t(original ? 'bots.groupChat.quote.deleted' : 'bots.groupChat.quote.unavailable'));
+    const settle = (original: BotGroupMessageView | undefined): boolean => {
+      if (original && !original.deleted) {
+        setJumpTarget(original.id);
+        return true;
+      }
+      toast.info(t(original ? 'bots.groupChat.quote.deleted' : 'bots.groupChat.quote.unavailable'));
+      return false;
     };
     const base = stateRef.current;
-    if (base.kind !== 'ready') return;
+    if (base.kind !== 'ready') return false;
     if (separate) {
       const original = find(page.messages);
-      if (original) { settle(original); return; }
+      if (original) return settle(original);
       reading.showLatest();
     }
     const latest = find(base.group.messages);
-    if (latest) { settle(latest); return; }
+    if (latest) return settle(latest);
     locatingRef.current = true;
     const paged = find(base.older);
     if (paged) {
       try {
         const read = await loadOlder(paged.sequence + 1, true);
-        if (!read || generation !== quoteLocateGeneration.current) return;
+        if (!read || generation !== quoteLocateGeneration.current) return false;
         const original = find(read.messages);
         if (original) setUnverifiedOriginals((previous) => {
           if (!previous.has(original.id)) return previous;
@@ -1633,24 +1792,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           next.delete(original.id);
           return next;
         });
-        settle(original);
+        return settle(original);
       } finally {
         locatingRef.current = false;
       }
-      return;
     }
     try {
       let hasMore = timelineHasMoreBefore(base);
       let before: number | undefined;
       for (let page = 0; hasMore && page < QUOTE_LOCATE_MAX_PAGES; page += 1) {
         const read = await loadOlder(before);
-        if (!read || generation !== quoteLocateGeneration.current) return;
+        if (!read || generation !== quoteLocateGeneration.current) return false;
         const original = find(read.messages);
-        if (original) { settle(original); return; }
+        if (original) return settle(original);
         hasMore = read.nextBefore !== null && (quote.sequence === null || read.nextBefore > quote.sequence);
         before = read.nextBefore ?? undefined;
       }
-      settle(undefined);
+      return settle(undefined);
     } finally {
       locatingRef.current = false;
     }
@@ -2058,6 +2216,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           setNearBottom(atBottom);
           jumpDown.onScroll(element.scrollTop - previousScrollTop.current, atBottom);
           previousScrollTop.current = element.scrollTop;
+          scheduleDismissVisibleFailures();
           if (atBottom) acknowledgeSoon();
         }}
         className="min-h-0 flex-1 overflow-y-auto pb-4 pt-4 [scrollbar-gutter:stable_both-edges]"
@@ -2182,6 +2341,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   onPlanAutoContinue={isOpenPlanCard && plan?.autoContinue !== undefined && !group.archived && !group.dissolvedAt
                     ? onPlanAutoContinue : undefined}
                   joinedNames={joinedNamesByMessageId.get(message.id)}
+                  runtimeFailures={failuresBySource.get(message.id)}
                   assistantEnabled={group.assistantEnabled}
                   onMentionMember={!direct && !sharing ? onMentionMember : undefined}
                   onMemberContextMenu={!direct && !sharing ? onMemberContextMenu : undefined}
@@ -2210,15 +2370,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       <div className="relative shrink-0">
         <div data-group-bottom-bubbles inert={messageNavigationVisible}
           className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
-          {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (
+          {(group.threads?.length || mentionHistory || pendingFailures.length > 0) && !sharing && !group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
-                <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
+                <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !pendingFailures.length && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
                   onOpenList={group.serverBacked && !direct ? openThreadList : undefined}
                   mentions={mentionHistory?.unreadMentions} onLocateMention={locateMention}
                   onReadMentions={mentionHistory ? () => mentionHistory.markMentionsRead() : undefined}
-                  onRetryMentionRead={mentionHistory?.retryRead} saving={mentionHistory?.saving} />
+                  onRetryMentionRead={mentionHistory?.retryRead} saving={mentionHistory?.saving}
+                  failures={pendingFailures} onLocateFailure={locateFailure} onDismissFailures={dismissFailures} />
               </div>
             </div>
           ) : null}

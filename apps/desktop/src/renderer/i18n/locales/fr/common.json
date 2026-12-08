@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Application locale · Accès complet",
+    "clientPermissions": "Application locale · Outils de l’application uniquement",
+    "permissionsManaged": "L’application locale contrôle les autorisations de cette tâche.",
     "createVisibleSessions": "Créer des tâches visibles dans Cindy",
     "createVisibleSessionsHint": "S'applique aux tâches que cette app ouvrira désormais. Les messages sont enregistrés dans Cindy ; les tâches existantes sont conservées si l'option est désactivée.",
     "saveFailed": "Impossible d'enregistrer ce paramètre. Réessayez.",
@@ -14746,6 +14749,16 @@
           "release": "Version",
           "repo": "Dépôt"
         }
+      },
+      "failureHint": {
+        "title": "Réponses échouées",
+        "one": "{{name}} n’a pas pu répondre",
+        "oneAnonymous": "1 réponse échouée",
+        "many_one": "{{count}} réponse échouée",
+        "many_many": "{{count}} réponses échouées",
+        "many_other": "{{count}} réponses échouées",
+        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre",
+        "dismissAll": "Tout effacer"
       }
     },
     "joined": {

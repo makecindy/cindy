@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "本机应用 · 完全访问",
+    "clientPermissions": "本机应用 · 仅应用工具",
+    "permissionsManaged": "此任务的权限由本机应用控制。",
     "createVisibleSessions": "在 Cindy 中创建可见任务",
     "createVisibleSessionsHint": "仅影响该应用之后打开的任务。消息会保存在 Cindy 中，关闭后已有任务仍保留。",
     "saveFailed": "保存设置失败，请重试。",
@@ -14543,6 +14546,15 @@
           "release": "发行版",
           "repo": "仓库"
         }
+      },
+      "failureHint": {
+        "title": "回复失败",
+        "one": "{{name}} 回复失败",
+        "oneAnonymous": "1 条回复失败",
+        "many_one": "{{count}} 条回复失败",
+        "many_other": "{{count}} 条回复失败",
+        "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
+        "dismissAll": "全部清除"
       }
     },
     "joined": {

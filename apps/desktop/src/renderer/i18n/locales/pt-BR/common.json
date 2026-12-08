@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "App local · Acesso total",
+    "clientPermissions": "App local · Apenas ferramentas do app",
+    "permissionsManaged": "O app local controla as permissões desta tarefa.",
     "createVisibleSessions": "Criar tarefas visíveis no Cindy",
     "createVisibleSessionsHint": "Aplica-se às tarefas que este aplicativo abrir daqui em diante. As mensagens são salvas no Cindy; as tarefas existentes são mantidas ao desativar.",
     "saveFailed": "Não foi possível salvar esta configuração. Tente novamente.",
@@ -14746,6 +14749,16 @@
           "release": "Versão",
           "repo": "Repositório"
         }
+      },
+      "failureHint": {
+        "title": "Respostas com falha",
+        "one": "{{name}} falhou ao responder",
+        "oneAnonymous": "1 resposta com falha",
+        "many_one": "{{count}} resposta com falha",
+        "many_many": "{{count}} respostas com falha",
+        "many_other": "{{count}} respostas com falha",
+        "inlineMany": "{{names}} e {{count}} amigos falharam ao responder",
+        "dismissAll": "Limpar tudo"
       }
     },
     "joined": {

@@ -759,5 +759,14 @@
     "unknownMember": "メンバー",
     "you": "あなた",
     "formerMember": "退出済み"
+  },
+  "failureHint": {
+    "title": "返信に失敗",
+    "one": "{{name}} の返信に失敗",
+    "oneAnonymous": "1 件の返信に失敗",
+    "many_one": "{{count}} 件の返信に失敗",
+    "many_other": "{{count}} 件の返信に失敗",
+    "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+    "dismissAll": "すべてクリア"
   }
 }

@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "로컬 앱 · 전체 접근",
+    "clientPermissions": "로컬 앱 · 앱 도구만",
+    "permissionsManaged": "이 작업의 권한은 로컬 앱에서 관리합니다.",
     "createVisibleSessions": "Cindy에 표시되는 작업 생성",
     "createVisibleSessionsHint": "앞으로 이 앱이 여는 작업에 적용됩니다. 메시지는 Cindy에 저장되며 꺼도 기존 작업은 유지됩니다.",
     "saveFailed": "설정을 저장하지 못했습니다. 다시 시도해 주세요.",
@@ -14543,6 +14546,15 @@
           "release": "릴리스",
           "repo": "저장소"
         }
+      },
+      "failureHint": {
+        "title": "답변 실패",
+        "one": "{{name}} 답변 실패",
+        "oneAnonymous": "답변 실패 1건",
+        "many_one": "답변 실패 {{count}}건",
+        "many_other": "답변 실패 {{count}}건",
+        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
+        "dismissAll": "모두 지우기"
       }
     },
     "joined": {

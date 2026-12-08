@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Lokale App · Vollzugriff",
+    "clientPermissions": "Lokale App · Nur App-Werkzeuge",
+    "permissionsManaged": "Die lokale App verwaltet die Berechtigungen für diese Aufgabe.",
     "createVisibleSessions": "Sichtbare Aufgaben in Cindy erstellen",
     "createVisibleSessionsHint": "Gilt für Aufgaben, die diese App ab sofort öffnet. Nachrichten werden in Cindy gespeichert; vorhandene Aufgaben bleiben beim Ausschalten erhalten.",
     "saveFailed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut.",
@@ -14612,6 +14615,15 @@
           "release": "Release",
           "repo": "Repository"
         }
+      },
+      "failureHint": {
+        "title": "Fehlgeschlagene Antworten",
+        "one": "{{name}} konnte nicht antworten",
+        "oneAnonymous": "1 fehlgeschlagene Antwort",
+        "many_one": "{{count}} fehlgeschlagene Antwort",
+        "many_other": "{{count}} fehlgeschlagene Antworten",
+        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
+        "dismissAll": "Alle löschen"
       }
     },
     "joined": {

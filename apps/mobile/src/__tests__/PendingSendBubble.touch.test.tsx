@@ -798,13 +798,14 @@ it('retries failed uncreated-session outbox records in place without navigating 
   };
   outbox.records = [uncreated];
   let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  const alive = { current: 'task-uncreated' };
   function Harness() {
     hooks = usePendingOutboxActions({
       deviceId: 'pc',
       deviceName: 'Mac Studio',
       sessionId: 'task-uncreated',
       router: { push },
-      outboxSessionAliveRef: { current: 'task-uncreated' },
+      outboxSessionAliveRef: alive,
       setError: vi.fn(),
       setQueueSelectedClientId: select,
       t: ((key: string) => key) as TFunction,
@@ -893,6 +894,32 @@ it('retries failed uncreated-session outbox records in place without navigating 
     outbox.records = [cleanupFailed];
     await act(async () => hooks.retryOutboxItem('a'));
     expect(outbox.update).toHaveBeenLastCalledWith(cleanupFailed, { state: 'confirming', error: undefined });
+
+    const ordinaryDelete = vi.fn();
+    outbox.alert.mockClear();
+    outbox.update.mockClear();
+    const worktree = { workingDir: '/repo', recoveryKey: 'keep-key', worktreeAccountId: 'test', createStarted: true };
+    const worktreeFailure = { ...uncreated, creation: { ...uncreated.creation!, worktree } };
+    outbox.records = [worktreeFailure];
+    await act(async () => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(worktreeFailure, expect.objectContaining({
+      state: 'confirming', cancelRequested: true, creation: expect.objectContaining({ worktree }),
+    }));
+    expect(outbox.alert).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
+    outbox.records = [{ ...uncreated, creation: undefined }];
+    await act(async () => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    expect(outbox.update).toHaveBeenCalledOnce();
+    expect(ordinaryDelete).not.toHaveBeenCalled();
+    act(() => hooks.deleteConfirmedSession(undefined, ordinaryDelete));
+    expect(ordinaryDelete).toHaveBeenCalledOnce();
+    outbox.records = [uncreated];
+    let finishWrite!: () => void;
+    outbox.update.mockImplementationOnce(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    act(() => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    alive.current = 'different-task';
+    await act(async () => finishWrite());
+    expect(deleted).not.toHaveBeenCalled();
   } finally {
     outbox.records = [];
     remoteSessionStore.clear();

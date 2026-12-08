@@ -7,6 +7,7 @@ import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostRe
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
@@ -26,6 +27,7 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   ghostsFamily,
   gitGithubFamily,
   imBindingsAssembly,
+  learnAssembly,
   localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,

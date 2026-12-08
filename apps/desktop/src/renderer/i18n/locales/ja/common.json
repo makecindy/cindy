@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "ローカルアプリ · フルアクセス",
+    "clientPermissions": "ローカルアプリ · アプリのツールのみ",
+    "permissionsManaged": "このタスクの権限はローカルアプリが管理しています。",
     "createVisibleSessions": "Cindy に表示するタスクを作成",
     "createVisibleSessionsHint": "今後このアプリが開くタスクに適用します。メッセージは Cindy に保存され、オフにしても既存のタスクは残ります。",
     "saveFailed": "設定を保存できませんでした。もう一度お試しください。",
@@ -14543,6 +14546,15 @@
           "release": "リリース",
           "repo": "リポジトリ"
         }
+      },
+      "failureHint": {
+        "title": "返信に失敗",
+        "one": "{{name}} の返信に失敗",
+        "oneAnonymous": "1 件の返信に失敗",
+        "many_one": "{{count}} 件の返信に失敗",
+        "many_other": "{{count}} 件の返信に失敗",
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+        "dismissAll": "すべてクリア"
       }
     },
     "joined": {
