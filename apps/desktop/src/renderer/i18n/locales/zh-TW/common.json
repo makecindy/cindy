@@ -23395,6 +23395,10 @@
       "remoteCodexNoSourceDescription": "遠端裝置「{{device}}」尚未連線 Codex 可用的模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」登入 OpenAI 或連線其他來源後重試。",
       "remoteCcNoSourceTitle": "遠端電腦 Claude 暫無可用來源",
       "remoteCcNoSourceDescription": "遠端裝置「{{device}}」尚未連線可用的 Claude 模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」連線來源後重試。",
+      "remoteModelUnavailableTitle": "無法使用此模型",
+      "remoteModelUnavailableDescription": "暫時無法讀取這個模型。請稍後重試，或換成其他模型繼續。",
+      "remotePiNoSourceTitle": "遠端電腦 Pi 暫無可用來源",
+      "remotePiNoSourceDescription": "遠端裝置「{{device}}」尚未連線可用的 Pi 模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」連線來源後重試。",
       "gotIt": "知道了"
     },
     "fileTypes": {
