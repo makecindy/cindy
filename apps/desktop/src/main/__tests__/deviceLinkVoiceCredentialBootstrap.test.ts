@@ -286,13 +286,6 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       ts.isPropertyAssignment(property) && property.name.getText(deviceLinkSource) === 'onReopened');
     expect(onReopened && ts.isPropertyAssignment(onReopened)).toBe(true);
 
-    const callback = new Script(ts.transpileModule(
-      (onReopened as ts.PropertyAssignment).initializer.getText(deviceLinkSource),
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
-    ).outputText).runInNewContext({
-      broadcast: vi.fn(),
-      DEVICE_LINK_PUSH,
-    }) as (deviceId: string) => void;
     const broadcast = vi.fn();
     const isolatedCallback = new Script(ts.transpileModule(
       (onReopened as ts.PropertyAssignment).initializer.getText(deviceLinkSource),
@@ -302,7 +295,6 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     isolatedCallback('remote-device');
 
     expect(broadcast).not.toHaveBeenCalled();
-    expect(callback).toBeTypeOf('function');
   });
 
   it.each([
