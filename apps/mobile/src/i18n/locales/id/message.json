@@ -600,7 +600,11 @@
   "learning": {
     "memory": "Diingat: {{title}}",
     "skillCreated": "Skill dibuat: {{title}}",
-    "skillUpdated": "Skill diperbarui: {{title}}"
+    "skillUpdated": "Skill diperbarui: {{title}}",
+    "memoryReads_other": "Membaca {{count}} memori",
+    "memoryScopeUser": "Tentangmu",
+    "memoryScopeProject": "Proyek",
+    "memoryReads_one": "Membaca {{count}} memori"
   },
   "richAnswer": {
     "send": "Kirim pesan",

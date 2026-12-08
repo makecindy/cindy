@@ -210,6 +210,7 @@ import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError, refreshHostSession } from './auth/refresh.mjs';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
+import { createHostMemoryReceipts } from './agent/memory-receipts.js';
 import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
@@ -1185,6 +1186,7 @@ const botModelChainStore = createBotModelChainStore({
   log: hostLog,
 });
 let makerMemory: ReturnType<typeof createHostMemoryManager> | null = null;
+const memoryReceipts = createHostMemoryReceipts();
 let account: { authenticated: boolean; realm: string | null; error?: string } = { authenticated: false, realm: null };
 
 async function ensureRuntime(ownerId: string): Promise<void> {
@@ -1746,7 +1748,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       await claudeProxy.ready();
     }
     const gatewayOwner = pluginGateway;
-    const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
+    const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({
+      readsAccountHistory: hostTools.readsAccountHistory,
+      deviceId: () => currentDeviceId ?? '',
+      searchProviders: taskPlugins.searchGhostRuntimeMemories,
+      beginWrite: memoryReceipts.beginWrite,
+      beginRead: memoryReceipts.beginRead,
+    }), orcaMcp.bridge, pluginGateway.provider]);
     currentMcpProviders = mcpProviders;
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
@@ -2212,6 +2220,7 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  memoryReceipts,
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
@@ -3094,6 +3103,11 @@ const ipcRoute = createSkillhubHostIpcRoute({
       profileDir,
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
+    memoryEntries: {
+      ...taskWriteAdmission,
+      getManager: () => makerMemory,
+      profileHold: () => inputQueue.profileHoldReason(),
+    },
     memorySettings: {
       ...taskWriteAdmission,
       profileDir,

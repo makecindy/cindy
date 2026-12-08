@@ -321,7 +321,17 @@ export interface MemoryMcpDeps {
   searchProviders?: (query: string, opts: { type?: 'user' | 'feedback' | 'project' | 'reference'; limit?: number },
     context: LiziMcpSessionContext | undefined) => Promise<MemoryProviderHit[] | MemoryProviderSearchResult> | undefined;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
-  beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: { key: string; title: string; action: 'created' | 'updated' }) => void);
+  beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    action: 'created' | 'updated';
+    scope?: 'user' | 'project';
+  }) => void);
+  beginRead?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    scope?: 'user' | 'project';
+  }) => void);
 
   getManager(): import('@cindy/maker-core').MakerMemoryManager;
   workdir: string;
