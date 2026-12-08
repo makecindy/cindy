@@ -16,7 +16,7 @@ import {
   type GhostHarnessModelProtocol,
   type GhostHarnessUsage,
 } from '@cindy/plugin-protocol';
-import { AgentStartupStoppedError } from '@cindy/maker-core';
+import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 
 import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
@@ -40,6 +40,9 @@ export interface PluginHarnessHostModelProxyConfig {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  byokRelay?: { revoke(): void; current(): boolean };
 }
 
 export interface PluginHarnessSpawnOptions {
@@ -60,6 +63,7 @@ export interface PluginHarness {
   hostModelRouting?: GhostHarnessHostModelRouting;
   hostModelRoutingDeclared?: true;
   standaloneProvider?: true;
+  byokModelRelay?: true;
   key: string;
   ghostId: string;
   harnessId: string;
@@ -83,6 +87,7 @@ export interface PluginHarnessRegistry {
 
 export interface PluginHarnessRegistryDeps {
   listGhosts(): InstalledGhost[];
+  canRelayByokModels?(ghostId: string): boolean;
   isAvailable(ghostId: string): boolean;
   readAvailability(ghostId: string): unknown;
   uiLocale(): string;
@@ -144,12 +149,13 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ghostId, error: error instanceof Error ? error.message : String(error),
       });
     }
+    const canRelayByok = ghost.approvedByokModelRelay?.length
+      && deps.canRelayByokModels?.(ghostId);
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
-      const activeHostModelRouting = status?.available === true
-        ? (status.hostModelRouting ?? harness.hostModelRouting)
-        : undefined;
+      const available = status?.available === true;
+      const activeHostModelRouting = available ? (status.hostModelRouting ?? harness.hostModelRouting) : undefined;
       const hostModelRoutingDeclared = Boolean(
         harness.hostModelRouting?.protocols.length || status?.hostModelRouting?.protocols.length,
       );
@@ -177,6 +183,8 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
+        ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
+          ? { byokModelRelay: true as const } : {}),
         ...(activeHostModelRouting ? {
           hostModelRouting: {
             protocols: [...activeHostModelRouting.protocols],
@@ -561,7 +569,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           throw new Error('[REMOTE_AGENT_UNSUPPORTED] This plugin engine does not support application tools only.');
         }
         if (options?.hostModelProxy) {
-          if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
+          const { byokRelay, protocol } = options.hostModelProxy;
+          if (byokRelay && (!current.byokModelRelay
+            || !current.hostModelRouting?.protocols.includes('anthropic-messages') || !byokRelay.current())) {
+            throw new AcpConnectionClosedError({
+              reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+            });
+          }
+          if (!current.hostModelRouting?.protocols.includes(protocol)) {
             throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
           }
         }
@@ -606,6 +621,7 @@ const UNCONFIGURED: PluginHarnessRegistryDeps = {
 let registryDeps: PluginHarnessRegistryDeps = UNCONFIGURED;
 const registry = createPluginHarnessRegistry({
   listGhosts: () => registryDeps.listGhosts(),
+  canRelayByokModels: (ghostId) => registryDeps.canRelayByokModels?.(ghostId) === true,
   isAvailable: (ghostId) => registryDeps.isAvailable(ghostId),
   readAvailability: (ghostId) => registryDeps.readAvailability(ghostId),
   uiLocale: () => registryDeps.uiLocale(),

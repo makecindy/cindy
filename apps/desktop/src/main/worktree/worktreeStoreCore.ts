@@ -162,7 +162,7 @@ export async function removePendingSafeDirectoryCleanups(paths: readonly string[
 export async function set(
   sessionId: string,
   meta: WorktreeMeta,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
   options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
@@ -179,13 +179,17 @@ export async function set(
   }
 }
 
-export async function del(sessionId: string, expected?: Pick<WorktreeMeta, 'path' | 'generation'>): Promise<void> {
+export async function del(
+  sessionId: string,
+  expected?: Pick<WorktreeMeta, 'path' | 'generation'>,
+  beforeMutation?: () => void | Promise<void>,
+): Promise<void> {
   if (!sessionId) return;
   await mutateRegistry((map) => {
     const current = map[sessionId];
     if (expected && (!current || current.path !== expected.path || current.generation !== expected.generation)) return;
     delete map[sessionId];
-  });
+  }, beforeMutation);
 }
 
 export async function replace(
@@ -193,7 +197,7 @@ export async function replace(
   sessionId: string,
   meta: WorktreeMeta,
   expected?: WorktreeMeta,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.replace: sessionId is required');
   const owner = storePorts().getOwnerStamp();
@@ -223,13 +227,14 @@ export async function replace(
 
 async function mutateRegistry(
   mutate: (map: Record<string, WorktreeMeta>) => void,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
 ): Promise<void> {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   await withCrossProcessLock(path.join(os.tmpdir(), `cindy-worktree-registry-${uid}.lock`),
     { label: 'worktree-registry' }, async (status) => {
       if (!status.held) throw new Error('worktree registry is busy');
-      if (beforeMutation) await beforeMutation();
+      const pending = beforeMutation?.();
+      if (pending) await pending;
       const map = readMap();
       mutate(map);
       writeMap(map);

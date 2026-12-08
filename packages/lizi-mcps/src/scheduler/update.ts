@@ -278,7 +278,7 @@ export function registerScheduleUpdateTool(
         const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
-        const updated = await scheduler.updateFromCurrent(id, async (existing) => {
+        const update = () => scheduler.updateFromCurrent(id, async (existing) => {
           const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
             ? input.useWorktree
             : existing.useWorktree;
@@ -317,6 +317,9 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        const caller = getSessionContext?.().sessionId;
+        const updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
+          ? deps.withReplyOrigin(caller, update) : update());
         await authorizeDelivery?.(updated);
         await authorizeGroupDelivery?.(updated);
         return attachMultiPrSessionWarning(scheduler, updated);

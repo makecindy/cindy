@@ -4,6 +4,7 @@ import type { UsageSnapshot } from '../../types/events.js';
 export interface UsageSegment {
   id?: string;
   model?: string;
+  requestModel?: string;
   modelConfirmed?: boolean;
   priceVariant?: 'standard' | 'priority' | 'fast' | 'batch' | 'ultrafast';
   ambiguousPriceVariant?: true;

@@ -222,6 +222,9 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.listRecentWorkdirs() };
     }
     if (url.pathname === '/api/sessions/create') {
+        if (deps.sshTaskPort && context.runSshTask && body?.remoteHostId) {
+          return context.runSshTask(201, check => deps.sshTaskPort.create(body, check));
+        }
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
@@ -455,7 +458,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/enqueue') {
-        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}, body.options) };
+        const id = String(body.sessionId ?? '');
+        if (deps.sshTaskPort && context.runSshTask) {
+          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, body.options, check));
+        }
+        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, body.options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };

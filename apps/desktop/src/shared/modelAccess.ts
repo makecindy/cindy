@@ -1,4 +1,4 @@
-import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
+import type { ModelDisplayPricing, RealtimeEndpoint, RealtimePurpose, RealtimeVoiceDefaults } from '@cindy/model-providers';
 export type { RealtimeVoiceDefaults };
 
 export type ModelAccessSyncState =
@@ -132,6 +132,8 @@ export interface ModelGroupPricing {
 }
 
 export interface ModelAccessGatewayModel extends ModelGroupPricing {
+  realtimePurpose?: RealtimePurpose;
+  realtimeEndpoints?: RealtimeEndpoint[];
   displayPricing?: ModelDisplayPricing;
   id: string;
   availability?: 'available' | 'requires_payment';
