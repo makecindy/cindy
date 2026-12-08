@@ -43,6 +43,7 @@ export const PREVIEW_PANEL_STYLE = {
   left: PANEL_SIDE,
   right: PANEL_SIDE,
   overflow: 'hidden',
+  pointerEvents: 'auto',
   '--preview-width': `min(calc(100vw - ${PREVIEW_PANEL_MARGIN * 2}px), ${PREVIEW_PANEL_MAX_WIDTH}px)`,
   '--preview-height': `calc(100vh - ${PREVIEW_PANEL_MARGIN * 2}px)`,
 } as CSSProperties;
@@ -101,7 +102,7 @@ export function PreviewScrim({ onClose, zIndex = Z_INDEX_LAYERS.fullscreen }: { 
       aria-hidden
       data-preview-scrim
       className="modal-scrim fixed inset-0"
-      style={{ ...WINDOW_NO_DRAG_STYLE, zIndex }}
+      style={{ ...WINDOW_NO_DRAG_STYLE, zIndex, pointerEvents: 'auto' }}
       onClick={onClose}
     >
       <div

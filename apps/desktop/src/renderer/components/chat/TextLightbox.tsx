@@ -520,6 +520,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         transition: 'opacity 200ms ease',
         opacity: isVisible ? 1 : 0,
         cursor: 'default',
+        pointerEvents: 'auto',
       }}
     >
       <PreviewScrim onClose={handleClose} zIndex={0} />
