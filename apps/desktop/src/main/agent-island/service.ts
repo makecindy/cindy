@@ -405,6 +405,7 @@ export class AgentIslandService {
   private sidebarVisibility: {
     hiddenSessionIds: Set<string>;
     knownSessionIds: Set<string>;
+    taskCreatedOnlyHiddenSessionIds: Set<string>;
     fallbackRules: AgentIslandSidebarVisibilityFallbackRules;
   } | null = null;
   private readonly sidebarFacts = new Map<string, AgentIslandSessionSidebarFacts | null>();
@@ -954,6 +955,7 @@ export class AgentIslandService {
     this.sidebarVisibility = {
       hiddenSessionIds: new Set(snapshot.hiddenSessionIds),
       knownSessionIds: new Set(snapshot.knownSessionIds),
+      taskCreatedOnlyHiddenSessionIds: new Set(snapshot.taskCreatedOnlyHiddenSessionIds ?? []),
       fallbackRules: { ...snapshot.fallbackRules },
     };
     const changed = this.syncSidebarVisibilityState();
@@ -2308,12 +2310,21 @@ export class AgentIslandService {
   ): boolean {
     const visibility = this.sidebarVisibility;
     if (!visibility) return false;
-    if (visibility.hiddenSessionIds.has(sessionId)) return true;
-    if (visibility.knownSessionIds.has(sessionId)) return false;
-    if (!this.hasActiveSidebarFallbackRules()) return false;
     const activity = activityOverride !== undefined
       ? activityOverride
       : (readSessionActivityFlags(this.state, [sessionId]).get(sessionId) ?? null);
+    if (visibility.hiddenSessionIds.has(sessionId)) {
+      if (
+        visibility.taskCreatedOnlyHiddenSessionIds.has(sessionId)
+        && activity
+        && isSessionRightStatusWaitingOrError(resolveSessionRightStatus(activity))
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (visibility.knownSessionIds.has(sessionId)) return false;
+    if (!this.hasActiveSidebarFallbackRules()) return false;
     const facts = this.sidebarFacts.get(sessionId);
     if (facts) {
       return isLocalSessionHiddenByFallbackRules(facts, visibility.fallbackRules, activity);
@@ -2373,7 +2384,9 @@ export class AgentIslandService {
     const nextHidden = new Set<string>();
     if (this.sidebarVisibility) {
       for (const sessionId of this.sidebarVisibility.hiddenSessionIds) {
-        nextHidden.add(sessionId);
+        if (this.isLocalSessionSidebarHidden(sessionId)) {
+          nextHidden.add(sessionId);
+        }
       }
       for (const [sessionId, session] of this.state.sessions) {
         if (session.sourceDeviceId !== null) continue;

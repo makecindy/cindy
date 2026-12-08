@@ -9,7 +9,7 @@ import {
   buildAgentIslandSidebarVisibilityInput,
 } from '../agentIslandRemoteSessions';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, type RemoteSessionActivity } from '../remoteSessionActivityStore';
-import { parseAgentIslandRemoteSessions } from '../../../../shared/agentIsland';
+import { parseAgentIslandRemoteSessions, parseAgentIslandSidebarVisibility } from '../../../../shared/agentIsland';
 import { agentIslandCompletionToken, buildAgentIslandDisplayState, createAgentIslandState, syncAgentIslandDeviceSessions } from '../../../../main/agent-island/state';
 import { normalizeActivityText } from '../../../../main/agent-island/activityTextStream';
 import { SessionActivityRelay } from '../../../../main/agent-island/sessionActivityRelay';
@@ -528,11 +528,18 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
         { id: 'l-child-perm', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
         { id: 'l-child-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
         { id: 'l-child-done', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-auto-child', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'scheduler', createdBySession: childOrigin } as Session,
       ],
-      context,
+      { ...context, rules: { ...context.rules, hideAutomations: true } },
       { dataOwnerId: 'owner-1', ownerGeneration: 3 },
     );
-    expect(localVisibility.hiddenSessionIds).toEqual(['l-child-done']);
-    expect(localVisibility.knownSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done']);
+    expect(localVisibility.hiddenSessionIds).toEqual(['l-child-done', 'l-auto-child']);
+    expect(localVisibility.taskCreatedOnlyHiddenSessionIds).toEqual(['l-child-done']);
+    expect(localVisibility.knownSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done', 'l-auto-child']);
+    expect(parseAgentIslandSidebarVisibility(localVisibility)).toMatchObject({
+      hiddenSessionIds: ['l-child-done', 'l-auto-child'],
+      taskCreatedOnlyHiddenSessionIds: ['l-child-done'],
+    });
+    expect(parseAgentIslandSidebarVisibility({ ...localVisibility, taskCreatedOnlyHiddenSessionIds: [123] })).toBeNull();
   });
 });

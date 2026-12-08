@@ -8874,4 +8874,84 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       'child-perm',
     ]);
   }, 20_000);
+
+  it('reveals and plays sound immediately when an already-hidden task-created session enters permission, plugin_setup, input_handoff, or error even with main window closed', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound,
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        attention: customSound('attention.wav'),
+        error: customSound('error.wav'),
+        complete: customSound('complete.wav'),
+      },
+    });
+    service.setSidebarVisibility({
+      hiddenSessionIds: ['child-perm', 'child-plugin', 'child-handoff', 'child-err', 'auto-child'],
+      knownSessionIds: ['child-perm', 'child-plugin', 'child-handoff', 'child-err', 'auto-child'],
+      taskCreatedOnlyHiddenSessionIds: ['child-perm', 'child-plugin', 'child-handoff', 'child-err'],
+      fallbackRules: { hideAutomations: true, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+    });
+
+    for (const id of ['child-perm', 'child-plugin', 'child-handoff', 'child-err', 'auto-child']) {
+      service.handleAgentEvent({ sessionId: id, agentKind: 'codex' }, {
+        type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+      });
+    }
+    playSound.mockClear();
+
+    handleInteractionRequestForTest(service, { sessionId: 'auto-child', agentKind: 'codex' }, {
+      requestId: 'req-auto',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'echo auto' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('auto-child');
+    expect(playSound).not.toHaveBeenCalled();
+
+    handleInteractionRequestForTest(service, { sessionId: 'child-perm', agentKind: 'codex' }, {
+      requestId: 'req-child-perm',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf tmp' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
+    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+
+    service.handlePluginSetupInteraction('child-plugin', 'req-plugin', 'Configure plugin', 'plugin_setup');
+    service.handlePluginSetupInteraction('child-handoff', 'req-handoff', 'Need user input', 'input_handoff');
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-plugin');
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-handoff');
+
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'child-err', agentKind: 'codex' }, {
+      type: 'error',
+      source: 'codex',
+      data: { message: 'upstream failed' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-err');
+    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+
+    playSound.mockClear();
+    service.handleInteractionDismissed('child-perm', 'req-child-perm');
+    service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+  }, 20_000);
 });

@@ -104,7 +104,14 @@ export function buildAgentIslandSidebarVisibilityInput(
   ownerStamp: DataOwnerPushStamp,
 ): AgentIslandSidebarVisibilityInput {
   const isHidden = createSidebarVisibilityMatcher(context);
+  const isHiddenWithoutTaskCreated = context.rules.hideTaskCreated
+    ? createSidebarVisibilityMatcher({
+      ...context,
+      rules: { ...context.rules, hideTaskCreated: false },
+    })
+    : null;
   const hiddenSessionIds: string[] = [];
+  const taskCreatedOnlyHiddenSessionIds: string[] = [];
   const knownSessionIds: string[] = [];
   const seen = new Set<string>();
   for (const session of localSessions) {
@@ -115,6 +122,9 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds.push(session.id);
     if (isHidden(session)) {
       hiddenSessionIds.push(session.id);
+      if (isHiddenWithoutTaskCreated && !isHiddenWithoutTaskCreated(session)) {
+        taskCreatedOnlyHiddenSessionIds.push(session.id);
+      }
     }
   }
   return {
@@ -122,6 +132,7 @@ export function buildAgentIslandSidebarVisibilityInput(
     ownerGeneration: ownerStamp.ownerGeneration,
     hiddenSessionIds,
     knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds.length > 0 ? { taskCreatedOnlyHiddenSessionIds } : {}),
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
       hideIm: context.rules.hideIm === true,
