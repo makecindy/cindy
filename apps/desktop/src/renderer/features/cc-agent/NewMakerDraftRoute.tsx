@@ -74,6 +74,7 @@ import type { Theme as ColorTheme } from '@/themes/types';
 import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
+import { useNewMakerWorkspaceVisibility } from './hooks/useNewMakerWorkspaceVisibility';
 import {
   WorktreeChipsRow,
   type DivergedBranchResolveInfo,
@@ -130,7 +131,6 @@ import { useCCSessionsSummary } from '@/hooks/useCCSessions';
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
 import { useAttachments } from '@/hooks/useAttachments';
 import {
-  useNewMakerDraft,
   switchVendor,
   getDraft,
   rebaseDraftFromStorage,
@@ -781,7 +781,7 @@ export function NewMakerDraftRoute() {
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
-  const savedDraft = useNewMakerDraft();
+  const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility();
   const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
   );
@@ -3794,7 +3794,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       (location.state as { workspacePrompt?: string } | null)?.workspacePrompt === 'generic';
     const defaultDir = isGenericPrompt
       ? dialogueTargetRequest.deviceId === null
-        ? getDefaultNewTaskWorkingDir(dataOwnerId)
+        ? visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null)
         : (dialogueTargetRequest.workingDir ?? null)
       : null;
     const explicitDialogue =
@@ -3830,7 +3830,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       replace: true,
       state: consumeNewMakerDialogueTargetRequest(location.state),
     });
-  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate]);
+  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
 
   useLayoutEffect(() => {
     if (!dataOwnerId || dialogueTargetRequest) return;
@@ -3846,17 +3846,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const workspace = getLastCreatedTaskWorkspace(dataOwnerId);
       if (workspace) {
         modePickerSelectionSeqRef.current += 1;
-        applyDraftTarget({ ...workspace, explicitNoProject: workspace.workingDir === null });
+        const workingDir = visibleWorkingDir(workspace.workingDir, workspace.deviceId, workspace.remoteHostId);
+        applyDraftTarget({ ...workspace, workingDir, explicitNoProject: workingDir === null });
       }
       const { restoreLastCreatedWorkspace: _consumed, ...state } = location.state;
       navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state });
       return;
     }
-    const defaultDir = getDefaultNewTaskWorkingDir(dataOwnerId);
+    const defaultDir = visibleWorkingDir(getDefaultNewTaskWorkingDir(dataOwnerId), null);
     if (defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, getDraft())) {
       applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir });
     }
-  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate]);
+  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
 
   const handleRemoteProjectAdded = useCallback(
     async (target: RemoteProjectTarget) => {
@@ -4888,12 +4889,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         deviceId,
         deviceId === null ? getDefaultNewTaskWorkingDir(dataOwnerId) : null,
       );
+      const workingDir = visibleWorkingDir(nextWorkspace.workingDir, deviceId, nextWorkspace.remoteHostId);
       applyDraftTarget({
         deviceId,
         deviceName,
-        workingDir: nextWorkspace.workingDir,
+        workingDir,
         remoteHostId: nextWorkspace.remoteHostId,
-        explicitNoProject: nextWorkspace.explicitNoProject,
+        explicitNoProject: workingDir === null,
       });
     },
     [
@@ -4903,6 +4905,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveRemoteHostId,
       effectiveWorkingDir,
       applyDraftTarget,
+      visibleWorkingDir,
     ],
   );
   const handleOpenRemoteProject = useCallback((deviceId?: string) => {
