@@ -142,6 +142,8 @@ export function useSyncedComposerDraft(
   const applyingRemoteRef = useRef(false);
   const scopeEpochRef = useRef(0);
   const clearEpochRef = useRef(0);
+  const inFlightLocalClearsRef = useRef(0);
+  const localClearRevisionRef = useRef(0);
 
   const mergeAttachmentsWithLocal = useCallback(
     (incoming: readonly ComposerDraftAttachment[]): RemoteSerializedAttachment[] => {
@@ -304,6 +306,11 @@ export function useSyncedComposerDraft(
   const applyCleared = useCallback(
     (targetDeviceId: string, targetSessionKey: string, revision: number) => {
       if (revision < revisionRef.current) return;
+      if (inFlightLocalClearsRef.current > 0 || revision <= localClearRevisionRef.current) {
+        revisionRef.current = Math.max(revisionRef.current, revision);
+        localClearRevisionRef.current = Math.max(localClearRevisionRef.current, revision);
+        return;
+      }
       revisionRef.current = revision;
       clearEpochRef.current += 1;
       lastSyncedTextRef.current = '';
@@ -341,6 +348,7 @@ export function useSyncedComposerDraft(
         clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
         return { ok: true };
       }
+      inFlightLocalClearsRef.current += 1;
       try {
         const res = await invokeMutate(targetDeviceId, {
           op: 'clear',
@@ -365,10 +373,17 @@ export function useSyncedComposerDraft(
           return { ok: false };
         }
         revisionRef.current = Math.max(revisionRef.current, res.revision);
+        if (res.applied) {
+          localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
+        }
         clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
         return { ok: true, res };
       } catch {
         return { ok: false };
+      } finally {
+        if (scopeEpochRef.current === epoch) {
+          inFlightLocalClearsRef.current = Math.max(0, inFlightLocalClearsRef.current - 1);
+        }
       }
     },
     [invokeMutate],
@@ -444,6 +459,8 @@ export function useSyncedComposerDraft(
   useEffect(() => {
     scopeEpochRef.current += 1;
     clearEpochRef.current += 1;
+    inFlightLocalClearsRef.current = 0;
+    localClearRevisionRef.current = 0;
     const epoch = scopeEpochRef.current;
     revisionRef.current = 0;
     lastSyncedTextRef.current = null;
@@ -949,6 +966,7 @@ export function useSyncedComposerDraft(
         clearedAt,
         reason,
       });
+      inFlightLocalClearsRef.current += 1;
       void invokeMutate(targetDeviceId, {
         op: 'clear',
         sessionKey: targetSessionKey,
@@ -965,6 +983,9 @@ export function useSyncedComposerDraft(
           }
           if (res) {
             revisionRef.current = Math.max(revisionRef.current, res.revision);
+            if (res.applied) {
+              localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
+            }
             const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
             if (current?.pendingClear?.clearedAt === clearedAt) {
               clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
@@ -973,7 +994,12 @@ export function useSyncedComposerDraft(
             clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (scopeEpochRef.current === epoch) {
+            inFlightLocalClearsRef.current = Math.max(0, inFlightLocalClearsRef.current - 1);
+          }
+        });
     },
     [invokeMutate],
   );
@@ -985,4 +1011,69 @@ export function useSyncedComposerDraft(
     clearSyncedDraft,
     flushPendingText,
   };
+}
+
+export interface UseRemoteDraftImagePreviewsOptions {
+  enabled: boolean;
+  scopeKey: string;
+  attachments: ReadonlyArray<{ id: string; category: string; url?: string }>;
+  attachmentPreviews: Readonly<Record<string, string>>;
+  setAttachmentPreviews: (
+    updater: (current: Record<string, string>) => Record<string, string>,
+  ) => void;
+  resolvePreviewUrl: (url: string) => Promise<string | undefined | null>;
+}
+
+export function useRemoteDraftImagePreviews(options: UseRemoteDraftImagePreviewsOptions): void {
+  const epochRef = useRef(0);
+  const inFlightUrlsRef = useRef<Map<string, string>>(new Map());
+  const attachmentsRef = useRef(options.attachments);
+  const setAttachmentPreviewsRef = useRef(options.setAttachmentPreviews);
+  const resolvePreviewUrlRef = useRef(options.resolvePreviewUrl);
+  attachmentsRef.current = options.attachments;
+  setAttachmentPreviewsRef.current = options.setAttachmentPreviews;
+  resolvePreviewUrlRef.current = options.resolvePreviewUrl;
+
+  useEffect(() => {
+    epochRef.current += 1;
+    inFlightUrlsRef.current.clear();
+    return () => {
+      epochRef.current += 1;
+      inFlightUrlsRef.current.clear();
+    };
+  }, [options.scopeKey, options.enabled]);
+
+  useEffect(() => {
+    if (!options.enabled) return;
+    const epoch = epochRef.current;
+    for (const attachment of options.attachments) {
+      if (attachment.category !== 'image') continue;
+      if (options.attachmentPreviews[attachment.id]) continue;
+      const url = attachment.url;
+      if (!url || !url.startsWith('cindy-media://blobs/')) continue;
+      if (inFlightUrlsRef.current.get(attachment.id) === url) continue;
+      inFlightUrlsRef.current.set(attachment.id, url);
+      void resolvePreviewUrlRef
+        .current(url)
+        .then((resolvedUrl) => {
+          if (epochRef.current !== epoch || !resolvedUrl) return;
+          const stillPresent = attachmentsRef.current.some(
+            (item) => item.id === attachment.id && item.url === url,
+          );
+          if (!stillPresent) return;
+          setAttachmentPreviewsRef.current((current) =>
+            current[attachment.id] ? current : { ...current, [attachment.id]: resolvedUrl },
+          );
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (
+            epochRef.current === epoch &&
+            inFlightUrlsRef.current.get(attachment.id) === url
+          ) {
+            inFlightUrlsRef.current.delete(attachment.id);
+          }
+        });
+    }
+  }, [options.attachments, options.attachmentPreviews, options.enabled, options.scopeKey]);
 }

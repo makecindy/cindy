@@ -92,6 +92,7 @@ import {
   isSharedTaskPeer,
 } from '@cindy/device-link';
 import {
+  useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
@@ -5018,33 +5019,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
   });
   syncedComposerDraftRef.current = syncedComposerDraft;
-  const resolvingRemotePreviewIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!selectedDeviceId || deviceLinkStatus !== 'online' || deviceAvailable === false) return undefined;
-    let cancelled = false;
-    for (const attachment of attachments) {
-      if (attachment.category !== 'image') continue;
-      if (attachmentPreviews[attachment.id]) continue;
-      const url = attachment.url;
-      if (!url || !url.startsWith('cindy-media://blobs/')) continue;
-      if (resolvingRemotePreviewIdsRef.current.has(attachment.id)) continue;
-      resolvingRemotePreviewIdsRef.current.add(attachment.id);
-      void resolveComposerMedia({ kind: 'image', url, previewable: false, thumbnail: true })
-        .then((resolved) => {
-          if (cancelled || !resolved.url) return;
-          setAttachmentPreviews((current) =>
-            current[attachment.id] ? current : { ...current, [attachment.id]: resolved.url },
-          );
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          resolvingRemotePreviewIdsRef.current.delete(attachment.id);
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [attachments, attachmentPreviews, deviceAvailable, deviceLinkStatus, resolveComposerMedia, selectedDeviceId]);
+  useRemoteDraftImagePreviews({
+    enabled: Boolean(selectedDeviceId && deviceLinkStatus === 'online' && deviceAvailable !== false),
+    scopeKey: selectedDeviceId ?? '',
+    attachments,
+    attachmentPreviews,
+    setAttachmentPreviews,
+    resolvePreviewUrl: (url) =>
+      resolveComposerMedia({ kind: 'image', url, previewable: false, thumbnail: true }).then(
+        (resolved) => resolved.url,
+      ),
+  });
   const composerGalleryImages = useMemo<MobileMessageGalleryImage[]>(() => {
     const images: MobileMessageGalleryImage[] = [];
     for (const attachment of attachments) {

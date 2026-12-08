@@ -784,4 +784,90 @@ describe('composerDraftSyncBridge', () => {
     await restarted.markRemoteDeviceReconnected('mac-mini');
     expect(flushedAfterRestart).toEqual(['AB']);
   });
+
+  it('preserves post-clear edits when the locally initiated clear push echoes before or after RPC completion, while honoring later remote clears', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    const clearResolvers: Array<(value: unknown) => void> = [];
+    remoteInvoke.mockImplementation((_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'clear') {
+          return new Promise((resolve) => {
+            clearResolvers.push(resolve);
+          });
+        }
+        if (mut.op === 'setText') {
+          return Promise.resolve({
+            applied: true,
+            revision: 3,
+            draft: {
+              sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+              text: mut.text ?? '',
+              attachments: [],
+              revision: 3,
+              updatedAt: 3000,
+            },
+          });
+        }
+      }
+      return Promise.resolve({ draft: null, revision: 2 });
+    });
+
+    const clearPromise = bridge.pushClear(key, 'sent');
+    const nextDoc = plainTextToComposerDocument('next message after clear');
+    activeText.set(key, nextDoc);
+    const pushTextPromise = bridge.pushText(key, nextDoc);
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'clear',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      },
+    });
+
+    expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('next message after clear');
+
+    for (const resolve of clearResolvers) {
+      resolve({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+    }
+    await clearPromise;
+    await pushTextPromise;
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'clear',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      },
+    });
+    expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('next message after clear');
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'clear',
+        draft: null,
+        revision: 4,
+        updatedAt: 4000,
+        clearedAt: 4000,
+      },
+    });
+    expect(activeText.get(key)).toBeNull();
+  });
 });

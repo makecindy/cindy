@@ -250,6 +250,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const pendingRemoteRemovedByKey = new Map<string, PendingRemoteRemovedAttachmentsEntry>();
   const knownRemoteDeviceByKey = new Map<string, string>();
   const clearEpochByKey = new Map<string, number>();
+  const inFlightLocalClearsByKey = new Map<string, number>();
+  const localClearRevisionByKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentIds = new Set<string>();
@@ -446,6 +448,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = scopedKey(localKey);
     const prevRev = lastRevisionByKey.get(key) ?? 0;
     if (revision < prevRev) return;
+    const inFlightLocal = inFlightLocalClearsByKey.get(key) ?? 0;
+    const localClearedRev = localClearRevisionByKey.get(key) ?? 0;
+    if (inFlightLocal > 0 || revision <= localClearedRev) {
+      lastRevisionByKey.set(key, Math.max(prevRev, revision));
+      localClearRevisionByKey.set(key, Math.max(localClearedRev, revision));
+      return;
+    }
     lastRevisionByKey.set(key, revision);
     bumpClearEpoch(key);
     lastSyncedTextByKey.delete(key);
@@ -550,6 +559,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);
       return true;
     }
+    inFlightLocalClearsByKey.set(key, (inFlightLocalClearsByKey.get(key) ?? 0) + 1);
     try {
       const res = await invokeMutate(
         { kind: 'remote', deviceId: pending.deviceId, sessionKey: pending.sessionKey },
@@ -564,6 +574,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
       if (!res) return false;
       lastRevisionByKey.set(key, Math.max(lastRevisionByKey.get(key) ?? 0, res.revision));
+      if (res.applied) {
+        localClearRevisionByKey.set(
+          key,
+          Math.max(localClearRevisionByKey.get(key) ?? 0, res.revision),
+        );
+      }
       if (pendingRemoteClearsByKey.get(key)?.clearedAt === pending.clearedAt) {
         pendingRemoteClearsByKey.delete(key);
       }
@@ -571,6 +587,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return true;
     } catch {
       return false;
+    } finally {
+      if (isOwnerGenerationCurrent(ownerId, generation)) {
+        const nextCount = (inFlightLocalClearsByKey.get(key) ?? 0) - 1;
+        if (nextCount > 0) inFlightLocalClearsByKey.set(key, nextCount);
+        else inFlightLocalClearsByKey.delete(key);
+      }
     }
   }
 
@@ -1131,6 +1153,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, null, clearedAt);
     }
 
+    inFlightLocalClearsByKey.set(key, (inFlightLocalClearsByKey.get(key) ?? 0) + 1);
     try {
       const res = await invokeMutate(target, {
         op: 'clear',
@@ -1142,6 +1165,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
       if (res) {
         lastRevisionByKey.set(key, Math.max(lastRevisionByKey.get(key) ?? 0, res.revision));
+        if (res.applied) {
+          localClearRevisionByKey.set(
+            key,
+            Math.max(localClearRevisionByKey.get(key) ?? 0, res.revision),
+          );
+        }
         if (pendingRemoteClearsByKey.get(key)?.clearedAt === clearedAt) {
           pendingRemoteClearsByKey.delete(key);
         }
@@ -1154,6 +1183,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     } catch (err) {
       log.debug('pushClear failed', { localKey, error: String(err) });
+    } finally {
+      if (isOwnerGenerationCurrent(ownerAtStart, generation)) {
+        const nextCount = (inFlightLocalClearsByKey.get(key) ?? 0) - 1;
+        if (nextCount > 0) inFlightLocalClearsByKey.set(key, nextCount);
+        else inFlightLocalClearsByKey.delete(key);
+      }
     }
   }
 
@@ -1226,6 +1261,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pendingRemoteRemovedByKey.clear();
     knownRemoteDeviceByKey.clear();
     clearEpochByKey.clear();
+    inFlightLocalClearsByKey.clear();
+    localClearRevisionByKey.clear();
     inFlightAddIdsByKey.clear();
     cancelledAddIdsByKey.clear();
     inFlightAttachmentIds.clear();

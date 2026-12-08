@@ -95,6 +95,7 @@ import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cance
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import {
+  useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
@@ -5112,33 +5113,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     },
   });
   syncedComposerDraftRef.current = syncedComposerDraft;
-  const resolvingRemotePreviewIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!deviceId || !remoteHistoryAvailable) return undefined;
-    let cancelled = false;
-    for (const attachment of attachments) {
-      if (attachment.category !== 'image') continue;
-      if (attachmentPreviews[attachment.id]) continue;
-      const url = attachment.url;
-      if (!url || !url.startsWith('cindy-media://blobs/')) continue;
-      if (resolvingRemotePreviewIdsRef.current.has(attachment.id)) continue;
-      resolvingRemotePreviewIdsRef.current.add(attachment.id);
-      void resolveRemoteMedia({ kind: 'image', url, thumbnail: true })
-        .then((resolved) => {
-          if (cancelled || !resolved.url) return;
-          setAttachmentPreviews((current) =>
-            current[attachment.id] ? current : { ...current, [attachment.id]: resolved.url },
-          );
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          resolvingRemotePreviewIdsRef.current.delete(attachment.id);
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [attachments, attachmentPreviews, deviceId, remoteHistoryAvailable, resolveRemoteMedia]);
+  useRemoteDraftImagePreviews({
+    enabled: Boolean(deviceId && remoteHistoryAvailable),
+    scopeKey: `${deviceId ?? ''}\u0000${sessionId}`,
+    attachments,
+    attachmentPreviews,
+    setAttachmentPreviews,
+    resolvePreviewUrl: (url) =>
+      resolveRemoteMedia({ kind: 'image', url, thumbnail: true }).then((resolved) => resolved.url),
+  });
 
   const shareLightboxImage = useCallback(async (
     media: { kind: 'image' | 'video' | 'audio'; url: string; previewable: boolean;

@@ -46,6 +46,7 @@ import {
 } from '@/session/syncedComposerDraftStore';
 import {
   resetUseSyncedComposerDraftForTest,
+  useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
   type UseSyncedComposerDraftOptions,
   type UseSyncedComposerDraftResult,
@@ -802,5 +803,217 @@ describe('useSyncedComposerDraft', () => {
 
     expect(ops).toContainEqual({ op: 'removeAttachment', id: 'att-m-inflight' });
     expect(attachments).toEqual([]);
+  });
+
+  it('preserves edits made after a locally initiated clear across both push-first and ack-first echoes, while still honoring genuine remote clears', async () => {
+    let text = 'first message';
+    let clearedCount = 0;
+    let resolveClear!: (value: unknown) => void;
+    const sentTexts: string[] = [];
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey: 'sess-clear-echo',
+          revision: 1,
+          draft: {
+            sessionKey: 'sess-clear-echo',
+            text: 'first message',
+            attachments: [],
+            revision: 1,
+            updatedAt: 1000,
+          },
+        };
+      }
+      const mut = args[0] as { op: string; text?: string };
+      if (mut.op === 'clear') {
+        return new Promise((resolve) => {
+          resolveClear = resolve;
+        });
+      }
+      if (mut.op === 'setText') {
+        sentTexts.push(mut.text ?? '');
+        return {
+          applied: true,
+          revision: 3,
+          draft: {
+            sessionKey: 'sess-clear-echo',
+            text: mut.text ?? '',
+            attachments: [],
+            revision: 3,
+            updatedAt: 3000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 2 };
+    });
+
+    const hook = mountHook({
+      deviceId: 'mac-mini',
+      sessionKey: 'sess-clear-echo',
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => {
+        text = next;
+      },
+      onApplyRemoteAttachments: () => undefined,
+      onRemoteCleared: () => {
+        clearedCount += 1;
+        text = '';
+      },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    text = '';
+    hook.current.clearSyncedDraft('sent');
+    text = 'typed right after send';
+    hook.current.syncText(text);
+
+    act(() => {
+      emitPush('mac-mini', {
+        sessionKey: 'sess-clear-echo',
+        op: 'clear',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      });
+    });
+
+    expect(clearedCount).toBe(0);
+    expect(text).toBe('typed right after send');
+
+    await act(async () => {
+      resolveClear({ applied: true, draft: null, revision: 2, clearedAt: 2000 });
+      await Promise.resolve();
+    });
+
+    act(() => {
+      emitPush('mac-mini', {
+        sessionKey: 'sess-clear-echo',
+        op: 'clear',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      });
+    });
+    expect(clearedCount).toBe(0);
+    expect(text).toBe('typed right after send');
+
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      await Promise.resolve();
+    });
+    expect(sentTexts).toEqual(['typed right after send']);
+
+    act(() => {
+      emitPush('mac-mini', {
+        sessionKey: 'sess-clear-echo',
+        op: 'clear',
+        draft: null,
+        revision: 4,
+        updatedAt: 4000,
+        clearedAt: 4000,
+      });
+    });
+    expect(clearedCount).toBe(1);
+    expect(text).toBe('');
+  });
+
+  it('keeps concurrent remote image preview resolutions alive across preview state updates and discards stale scope results', async () => {
+    const resolvers = new Map<string, (url: string) => void>();
+    const fetchCalls: string[] = [];
+    const blob1 = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const blob2 = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const blob3 = `cindy-media://blobs/${'3'.repeat(64)}.png`;
+
+    let latestPreviews: Record<string, string> = {};
+
+    function Harness(props: {
+      scopeKey: string;
+      enabled: boolean;
+      attachments: ReadonlyArray<{ id: string; category: string; url?: string }>;
+    }) {
+      const [previews, setPreviews] = React.useState<Record<string, string>>({});
+      latestPreviews = previews;
+      useRemoteDraftImagePreviews({
+        enabled: props.enabled,
+        scopeKey: props.scopeKey,
+        attachments: props.attachments,
+        attachmentPreviews: previews,
+        setAttachmentPreviews: setPreviews,
+        resolvePreviewUrl: (url) => {
+          fetchCalls.push(url);
+          return new Promise<string>((resolve) => {
+            resolvers.set(url, resolve);
+          });
+        },
+      });
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const twoImages = [
+      { id: 'img-1', category: 'image', url: blob1 },
+      { id: 'img-2', category: 'image', url: blob2 },
+    ];
+
+    act(() => {
+      root.render(React.createElement(Harness, { scopeKey: 'dev1:s1', enabled: true, attachments: twoImages }));
+    });
+    expect(fetchCalls).toEqual([blob1, blob2]);
+
+    await act(async () => {
+      resolvers.get(blob1)?.('file:///thumb-1.png');
+      await Promise.resolve();
+    });
+    expect(latestPreviews).toEqual({ 'img-1': 'file:///thumb-1.png' });
+
+    await act(async () => {
+      resolvers.get(blob2)?.('file:///thumb-2.png');
+      await Promise.resolve();
+    });
+    expect(latestPreviews).toEqual({
+      'img-1': 'file:///thumb-1.png',
+      'img-2': 'file:///thumb-2.png',
+    });
+    expect(fetchCalls).toEqual([blob1, blob2]);
+
+    act(() => {
+      root.render(
+        React.createElement(Harness, {
+          scopeKey: 'dev1:s1',
+          enabled: true,
+          attachments: [...twoImages, { id: 'img-3', category: 'image', url: blob3 }],
+        }),
+      );
+    });
+    expect(fetchCalls).toEqual([blob1, blob2, blob3]);
+
+    act(() => {
+      root.render(
+        React.createElement(Harness, {
+          scopeKey: 'dev2:s2',
+          enabled: true,
+          attachments: [],
+        }),
+      );
+    });
+    await act(async () => {
+      resolvers.get(blob3)?.('file:///stale-3.png');
+      await Promise.resolve();
+    });
+    expect(latestPreviews['img-3']).toBeUndefined();
+
+    act(() => {
+      root.unmount();
+    });
   });
 });
