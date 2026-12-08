@@ -12,7 +12,7 @@ import {
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
-import { getActiveCatalog } from './active-catalog.js';
+import { getActiveCatalog, getBaseOfficialCatalog } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
@@ -563,6 +563,25 @@ function stripCustomProviderModelPrefix(modelId: string, providerId: string, sto
   return trimmed;
 }
 
+function buildHostProxyProvider(config: CustomProviderConfig) {
+  const provider = buildUserProvider(config);
+  const openCodeAgents = RUNTIME_PREFERENCE.filter(agent => {
+    const presetId = config.runtimes[agent]?.catalogPresetId;
+    return presetId === 'opencode' || presetId === 'opencode-go';
+  });
+  if (openCodeAgents.length === 0) return provider;
+  const { presets, modelRegistry } = getBaseOfficialCatalog();
+  const runtimes = Object.fromEntries(
+    openCodeAgents.map(agent => [agent, config.runtimes[agent]]),
+  );
+  const openCode = buildUserProvider({ ...config, runtimes }, { presets, modelRegistry });
+  return {
+    ...provider,
+    routing: { ...provider.routing, ...openCode.routing },
+    models: { ...provider.models, ...openCode.models },
+  };
+}
+
 export async function resolveHostModelProxyRoute(
   input: {
     hostProviderId: string;
@@ -648,7 +667,7 @@ export async function resolveHostModelProxyRoute(
     throw new Error(`Provider ${custom.name} OAuth mode is not supported for plugin harness routing`);
   }
 
-  const provider = buildUserProvider(custom);
+  const provider = buildHostProxyProvider(custom);
   const candidateModelId = stripCustomProviderModelPrefix(trimmedModel, hostProviderId, storedId);
   let matched: (ResolvedCustomRuntimeTarget & { upstreamModelId: string }) | null = null;
   let modelListedOnAnyRuntime = false;
@@ -704,7 +723,7 @@ export async function resolveHostModelProxyRoute(
         revokeProxy: true,
       });
     }
-    const liveProvider = buildUserProvider(liveCustom);
+    const liveProvider = buildHostProxyProvider(liveCustom);
     const liveWireModel = liveCustom.runtimes[agent]?.models?.some((item) => item.id === upstreamModelId)
       ? upstreamModelId
       : modelListedOnAnyRuntime

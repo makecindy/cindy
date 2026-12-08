@@ -108,8 +108,8 @@ vi.mock('@/lib/toast', () => ({
   toast: { error: toastError, success: vi.fn() },
 }));
 
-vi.mock('@/lib/customProviders', () => ({
-  deleteCustomProvider: vi.fn(),
+vi.mock('@/lib/customProviders', async (importOriginal) => ({
+  deleteCustomProvider: (await importOriginal<typeof import('@/lib/customProviders')>()).deleteCustomProvider,
   providerViewToCustomProviderConfig: (provider: ProviderView) => ({
     id: provider.id,
     name: provider.name,
@@ -270,6 +270,8 @@ beforeEach(() => {
       listProviders: vi.fn(async () => ({ providers: providersState.providers, providerOrder: providersState.order, dataOwnerId: 'owner', ownerGeneration: 1 })),
       setProviderPresentation: vi.fn(async () => ({ ok: true })),
       providerOAuthLogout: vi.fn(async () => ({ ok: true })),
+      disconnectCustomProvider: vi.fn(),
+      deleteCustomProvider: vi.fn(),
       onProviderOAuthProgress: vi.fn(() => () => undefined),
       auth: { logout: codexAuthActions.logout },
       scanLocalCli: vi.fn(async () => ({ detections: [] })),
@@ -861,6 +863,38 @@ describe('ProvidersSection — 深链定位', () => {
       expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
       expect(window.electronAPI.maker.setProviderPresentation).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(['disconnect', 'delete'] as const)('sends only the confirmed owner scope to the custom provider %s bridge', async (action) => {
+    const id = 'fixture-custom';
+    providersState.providers = [makeProvider(id, {
+      source: 'user', connected: true, auth: { method: 'apiKey' },
+      models: { 'claude-code': [{ id: 'test-model', name: 'Test', contextWindow: 100, efforts: [], defaultEffort: null }] },
+    })];
+    const maker = window.electronAPI.maker;
+    const bridge = vi.mocked(action === 'disconnect' ? maker.disconnectCustomProvider : maker.deleteCustomProvider);
+    bridge.mockResolvedValueOnce({ ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 })
+      .mockResolvedValueOnce({ ok: true });
+    confirmSpy.mockResolvedValueOnce(false);
+    renderAt(`?tab=providers&connect=${id}`);
+    async function clickAction() {
+      if (action === 'disconnect') {
+        fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+      } else {
+        fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.custom.deleteAria' }));
+      }
+    }
+    await clickAction();
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(bridge).not.toHaveBeenCalled();
+    await clickAction();
+    const scope = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    await waitFor(() => expect(bridge.mock.calls).toEqual([
+      [id, scope, { source: 'manual-settings' }],
+      [id, scope, { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' }],
+    ]));
+    expect(confirmSpy).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, true])('busy disconnect retries only after explicit task interruption confirmation (%s)', async (interrupt) => {

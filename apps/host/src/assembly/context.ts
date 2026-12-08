@@ -2,6 +2,7 @@ import type { createHostProfile } from '../ipc-bindings/profile.js';
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { OwnerLocationResetPorts } from './owner-location-resets.js';
+import type { HostLearnAssemblyPorts } from './learn.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
@@ -37,6 +38,7 @@ export interface HostAssemblyContext {
   readonly remoteSsh: RemoteSshDeps;
   readonly canPublishSkillhub: () => boolean;
   readonly ownerLocationResets?: () => OwnerLocationResetPorts;
+  readonly learn?: HostLearnAssemblyPorts;
   readonly profile: ReturnType<typeof createHostProfile>;
   readonly ownerId: () => string | null;
   readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
@@ -64,6 +66,7 @@ export interface HostAssemblySources {
   readonly remoteSsh?: RemoteSshDeps;
   readonly canPublishSkillhub?: () => boolean;
   readonly ownerLocationResets?: () => OwnerLocationResetPorts;
+  readonly learn?: HostLearnAssemblyPorts;
   readonly profile: ReturnType<typeof createHostProfile>;
   readonly runtime: { readonly owner: string | null };
   readonly companionCloudReads?: () => CompanionCloudReadPort | undefined;
@@ -93,7 +96,12 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     providerGroup: () => sources.providerGroup?.() ?? null,
     ownerLocationResets: sources.ownerLocationResets,
-    profile: sources.profile,
+    get learn() {
+      return sources.learn;
+    },
+    get profile() {
+      return sources.profile;
+    },
     ownerId: () => sources.runtime.owner ?? null,
     companionCloudReads: () => sources.companionCloudReads?.(),
     assertWritable: () => sources.assertWritable(),
