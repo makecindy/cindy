@@ -715,6 +715,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
   const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
   const threadIndexRevisions = new Map<string, string>();
+  const pendingEditReruns = new Map<string, { clientId: string; targetRevision: number; continueOpId: string; createdAt: number }>();
   const forgetRoomThreadIndex = (roomId: string) => {
     threads.forgetRoom(roomId);
     threadIndexCache.forget(roomId);
@@ -2941,67 +2942,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             threadIndexCache.save(room, { ...cachedIndex, entries: nextEntries });
           }
         };
-        const source = await api<Message>(`/conversations/${room}/messages/${i.messageId}`);
-        if (source.deleted) {
-          await history()?.mergeMessage(room, source).catch(() => undefined);
-          invalidateMessage(i.messageId, source.threadRootId, true);
-          changed(room);
-          return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
+        const rerunKey = `${room}:${i.messageId}`;
+        const now = Date.now();
+        for (const [key, entry] of pendingEditReruns) {
+          if (now - entry.createdAt > 5 * 60_000) pendingEditReruns.delete(key);
         }
-        if (source.origin === 'system') return { ok: false, errorCode: 'SYSTEM_MESSAGE_READ_ONLY' };
-        if (source.authorId !== selfId) return { ok: false, errorCode: 'AUTHOR_REQUIRED' };
-        const currentRevision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision > 0
-          ? source.revision : 1;
-        const built = buildEditedBotGroupContent(source.content, i.text);
-        if (currentRevision !== i.expectedRevision) {
-          await history()?.mergeMessage(room, source).catch(() => undefined);
-          invalidateMessage(i.messageId, source.threadRootId, false);
-          changed(room);
-          // Retry after a timed-out PATCH whose write already committed on the server:
-          // content already matches the user's submission, so treat it as idempotent success.
-          if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
-            return { ok: true, revision: currentRevision, unchanged: true };
-          }
-          return {
-            ok: false,
-            errorCode: 'REVISION_CONFLICT',
-            latestRevision: currentRevision,
-            latestText: displayText(source),
-          };
-        }
-        if (!built.ok) return { ok: false, errorCode: built.errorCode };
-        if (built.unchanged) return { ok: true, revision: currentRevision, unchanged: true };
-        const hasLocalPlanning = planning.get(room)?.sourceMessageId === i.messageId;
-        const wantsRerun = i.rerunIfActive === true
-          || (i.rerunIfActive !== false && (hasLocalPlanning || executionCore.hasActiveSource(room, i.messageId)));
-        // Re-check authoritative server executions right before PATCH so a turn that finished
-        // moments before save, was already manually stopped, is awaiting computer choice
-        // (`needs_input`), or belongs to a plan never gets spuriously re-run.
-        const shouldRerun = wantsRerun && (
-          hasLocalPlanning
-          || await api<Execution[]>(`/conversations/${room}/executions`)
-            .then(list => list.some(e => e.source_message_id === i.messageId && !e.plan_id && ['queued', 'running'].includes(e.status)))
-            .catch(() => executionCore.hasActiveSource(room, i.messageId))
-        );
-        try {
-          const patched = z.object({ id, revision: z.number().int().positive() }).parse(
-            await api(`/conversations/${room}/messages/${i.messageId}`, 'PATCH', {
-              operationId: i.clientId,
-              expectedRevision: i.expectedRevision,
-              content: built.content,
-            }),
-          );
-          const updated: Message = { ...source, content: built.content, revision: patched.revision };
-          await history()?.mergeMessage(room, updated).catch(() => undefined);
-          if (!connected || !rooms.has(room)) history()?.invalidate(room);
-          invalidateMessage(i.messageId, source.threadRootId, false);
-          if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
-          executionCore.checkRoomLeases(room);
-          changed(room);
-          if (!shouldRerun) return { ok: true, revision: patched.revision };
-          // Mirror session edit: once the edited message's old execution finishes stopping,
-          // re-queue a fresh round on the updated message via the server's continue endpoint.
-          const continueOpId = randomUUID();
+        const runPendingEditRerun = async (continueOpId: string) => {
           const deadline = Date.now() + 12_000;
           const delays = [150, 250, 400, 500];
           let attempt = 0;
@@ -3035,9 +2981,92 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             }
           }
           if (!current() && rerun !== 'restarted') rerun = 'skipped';
+          return rerun;
+        };
+        const source = await api<Message>(`/conversations/${room}/messages/${i.messageId}`);
+        if (source.deleted) {
+          pendingEditReruns.delete(rerunKey);
+          await history()?.mergeMessage(room, source).catch(() => undefined);
+          invalidateMessage(i.messageId, source.threadRootId, true);
+          changed(room);
+          return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
+        }
+        if (source.origin === 'system') return { ok: false, errorCode: 'SYSTEM_MESSAGE_READ_ONLY' };
+        if (source.authorId !== selfId) return { ok: false, errorCode: 'AUTHOR_REQUIRED' };
+        const currentRevision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision > 0
+          ? source.revision : 1;
+        const built = buildEditedBotGroupContent(source.content, i.text);
+        if (currentRevision !== i.expectedRevision) {
+          await history()?.mergeMessage(room, source).catch(() => undefined);
+          invalidateMessage(i.messageId, source.threadRootId, false);
+          changed(room);
+          if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
+            const pending = pendingEditReruns.get(rerunKey);
+            if (pending && pending.clientId === i.clientId && pending.targetRevision === currentRevision) {
+              if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
+              executionCore.checkRoomLeases(room);
+              const rerun = await runPendingEditRerun(pending.continueOpId);
+              pendingEditReruns.delete(rerunKey);
+              return { ok: true, revision: currentRevision, unchanged: true, rerun };
+            }
+            return { ok: true, revision: currentRevision, unchanged: true };
+          }
+          return {
+            ok: false,
+            errorCode: 'REVISION_CONFLICT',
+            latestRevision: currentRevision,
+            latestText: displayText(source),
+          };
+        }
+        if (!built.ok) return { ok: false, errorCode: built.errorCode };
+        if (built.unchanged) return { ok: true, revision: currentRevision, unchanged: true };
+        const hasLocalPlanning = planning.get(room)?.sourceMessageId === i.messageId;
+        const wantsRerun = i.rerunIfActive === true
+          || (i.rerunIfActive !== false && (hasLocalPlanning || executionCore.hasActiveSource(room, i.messageId)));
+        const shouldRerun = wantsRerun && (
+          hasLocalPlanning
+          || await api<Execution[]>(`/conversations/${room}/executions`)
+            .then(list => list.some(e => e.source_message_id === i.messageId && !e.plan_id && ['queued', 'running'].includes(e.status)))
+            .catch(() => executionCore.hasActiveSource(room, i.messageId))
+        );
+        const existingPending = pendingEditReruns.get(rerunKey);
+        const continueOpId = shouldRerun
+          ? (existingPending && existingPending.clientId === i.clientId && existingPending.targetRevision === currentRevision + 1
+              ? existingPending.continueOpId
+              : randomUUID())
+          : undefined;
+        if (continueOpId) {
+          pendingEditReruns.set(rerunKey, {
+            clientId: i.clientId,
+            targetRevision: currentRevision + 1,
+            continueOpId,
+            createdAt: Date.now(),
+          });
+        } else {
+          pendingEditReruns.delete(rerunKey);
+        }
+        try {
+          const patched = z.object({ id, revision: z.number().int().positive() }).parse(
+            await api(`/conversations/${room}/messages/${i.messageId}`, 'PATCH', {
+              operationId: i.clientId,
+              expectedRevision: i.expectedRevision,
+              content: built.content,
+            }),
+          );
+          const updated: Message = { ...source, content: built.content, revision: patched.revision };
+          await history()?.mergeMessage(room, updated).catch(() => undefined);
+          if (!connected || !rooms.has(room)) history()?.invalidate(room);
+          invalidateMessage(i.messageId, source.threadRootId, false);
+          if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
+          executionCore.checkRoomLeases(room);
+          changed(room);
+          if (!continueOpId) return { ok: true, revision: patched.revision };
+          const rerun = await runPendingEditRerun(continueOpId);
+          pendingEditReruns.delete(rerunKey);
           return { ok: true, revision: patched.revision, rerun };
         } catch (error) {
           if (error instanceof ChatResponseError && error.message === 'REVISION_CONFLICT') {
+            pendingEditReruns.delete(rerunKey);
             const fresh = await api<Message>(`/conversations/${room}/messages/${i.messageId}`).catch(() => undefined);
             if (fresh) {
               await history()?.mergeMessage(room, fresh).catch(() => undefined);
@@ -3056,10 +3085,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             return { ok: false, errorCode: 'REVISION_CONFLICT' };
           }
           if (error instanceof ChatResponseError && error.message === 'MESSAGE_DELETED') {
+            pendingEditReruns.delete(rerunKey);
             invalidateMessage(i.messageId, source.threadRootId, true);
             history()?.invalidate(room);
             changed(room);
             return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
+          }
+          if (error instanceof ChatResponseError && !retryableResponse(error)) {
+            pendingEditReruns.delete(rerunKey);
           }
           throw error;
         }
@@ -3591,7 +3624,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       attentionInFlight.clear();
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
-      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear();
+      threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); pendingEditReruns.clear();
       clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);

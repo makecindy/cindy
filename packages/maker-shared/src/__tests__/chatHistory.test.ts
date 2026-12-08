@@ -593,8 +593,6 @@ describe('durable chat history', () => {
     expect(snap.cursor).toBe('999');
   });
 
-  // Unit: mergeMessage applies a local PATCH edit immediately by revision without advancing cursor
-  // or regressing a newer revision already received via realtime changes.
   it('merges a single edited message in place without moving cursor or regressing revision', async () => {
     const f = fixture(); const cache = f.open();
     await cache.page('room', f.page);

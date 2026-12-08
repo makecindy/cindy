@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：经由真实 `useBotGroupMessageEdit`、`BotGroupTimelineItem`（原地 `BotGroupMessageEditBox`）
- *   与同页 `BotGroupComposer`，验证气泡原地编辑不干扰底部草稿与运行中停止按钮、群内活跃任务提示、
- *   多端并发冲突（静默同步 / 冲突保留输入 + 加载最新 / 覆盖保存）、原消息删除退场、弱网重试幂等 `clientId`
- *   以及自己/他人气泡的「已编辑」标识。
- * - Bug／规则依据：docs/product-rules/bot-group-chat.md（群聊原地编辑对齐 session `UserMessageEditBox`，按 revision 更新、适配群内运行中任务与并发冲突）。
- * - 现有覆盖缺口：此前无群消息原地编辑的 UI 状态机与组件测试。
- * - 最小失败输入：带已有底部草稿与 running=true 时在气泡内原地编辑后 Esc 退出；远端推送 revision+1 与 409 REVISION_CONFLICT；原消息 deleted=true。
- * - tier：unit（jsdom 内存组件渲染，无真实网络/进程）。
- */
 import { useState, type ReactNode } from 'react';
 import { cleanup, fireEvent, render as renderUI, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -233,35 +222,28 @@ describe('BotGroupMessageEdit', () => {
     render(<Harness messages={[makeMessage()]} running speakers={[speaker]} />);
     const composerInput = screen.getByRole('textbox') as HTMLTextAreaElement;
 
-    // Type an ordinary unsent draft in the bottom composer first.
     fireEvent.change(composerInput, { target: { value: 'Unsent normal draft' } });
     expect(composerInput.value).toBe('Unsent normal draft');
 
-    // Enter inline edit mode on a message with an in-progress group task.
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
     const editInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
     expect(editInput.value).toBe('Original text');
     expect(screen.getByTestId('bot-group-edit-box')).toBeTruthy();
     expect(screen.getByTestId('bot-group-edit-active-work')).toBeTruthy();
 
-    // Bottom composer draft stays untouched while editing inline.
     expect(composerInput.value).toBe('Unsent normal draft');
 
-    // Clearing inline text disables Save without affecting the bottom composer.
     fireEvent.change(editInput, { target: { value: '' } });
     expect(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' })).toHaveProperty('disabled', true);
 
-    // Clearing the bottom composer while running still keeps its own Stop button independent of inline edit.
     fireEvent.change(composerInput, { target: { value: '' } });
     expect(screen.getByRole('button', { name: 'bots.groupChat.composer.stop' })).toBeTruthy();
 
-    // Restore a bottom draft and cancel via Escape: inline edit closes while composer draft stays intact.
     fireEvent.change(composerInput, { target: { value: 'Unsent normal draft' } });
     fireEvent.keyDown(editInput, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
     expect(composerInput.value).toBe('Unsent normal draft');
 
-    // Re-enter edit while speaker is active and save: passes rerunIfActive=true and surfaces stop_timeout notice cleanly.
     mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 2, rerun: 'stop_timeout' });
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
     const editInput2 = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
@@ -286,7 +268,6 @@ describe('BotGroupMessageEdit', () => {
     };
     const { rerender } = render(<Harness messages={[makeMessage()]} running speakers={[stoppingSpeaker]} />);
 
-    // Already-stopping speaker shows no active-work warning and sends rerunIfActive=false.
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
     const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
     expect(screen.queryByTestId('bot-group-edit-active-work')).toBeNull();
@@ -298,7 +279,6 @@ describe('BotGroupMessageEdit', () => {
       rerunIfActive: false,
     })));
 
-    // Open plan with active speaker shows stop_only copy and sends rerunIfActive=false.
     const activeSpeaker: BotGroupSpeaker = { ...stoppingSpeaker, stopping: false };
     rerender(<Harness messages={[makeMessage({ revision: 2, content: 'Edited while stopping' })]} running speakers={[activeSpeaker]} hasOpenPlan />);
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
@@ -315,7 +295,6 @@ describe('BotGroupMessageEdit', () => {
     })));
     await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith('bots.groupChat.server.edit.rerunBlockedByPlan'));
 
-    // assistantDeviceWaits also classifies as stop_only (never triggers rerunIfActive=true).
     rerender(<Harness
       messages={[makeMessage({ revision: 3, content: 'Edited with open plan' })]}
       assistantDeviceWaits={[{ sourceMessageId: MSG_ID, reason: 'unbound' } as unknown as BotGroupAssistantDeviceWait]}
@@ -339,18 +318,15 @@ describe('BotGroupMessageEdit', () => {
     const editInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
     expect(editInput.value).toBe('V1');
 
-    // While clean (no local edits), remote revision 2 updates the inline editor silently.
     rerender(<Harness messages={[makeMessage({ content: 'V2 from phone', revision: 2, edited: true })]} />);
     await waitFor(() => expect(editInput.value).toBe('V2 from phone'));
     expect(screen.queryByTestId('bot-group-edit-conflict')).toBeNull();
 
-    // Local edits + remote revision 3 raises conflict without clobbering user input.
     fireEvent.change(editInput, { target: { value: 'My desktop edit' } });
     rerender(<Harness messages={[makeMessage({ content: 'V3 from phone', revision: 3, edited: true })]} />);
     await waitFor(() => expect(screen.getByTestId('bot-group-edit-conflict')).toBeTruthy());
     expect(editInput.value).toBe('My desktop edit');
 
-    // Overwrite uses latestRevision=3; first attempt fails with transient error and second reuses the same clientId.
     mocks.editMessage
       .mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' })
       .mockResolvedValueOnce({ ok: true, revision: 4 });
@@ -370,7 +346,6 @@ describe('BotGroupMessageEdit', () => {
     await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
     expect(mocks.onSaved).toHaveBeenCalled();
 
-    // Re-enter edit and test remote deletion exiting cleanly.
     rerender(<Harness messages={[makeMessage({ content: 'My desktop edit', revision: 4, edited: true })]} />);
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
     await waitFor(() => expect(screen.getByTestId('bot-group-edit-box')).toBeTruthy());
@@ -446,5 +421,34 @@ describe('BotGroupMessageEdit', () => {
     render(<SelfAndPeer />);
     expect(screen.getAllByTestId('bot-group-edited-mark')).toHaveLength(2);
     expect(screen.getByTestId('bot-group-self-bubble')).toBeTruthy();
+  });
+
+  it('re-checks remote edits and deletions that arrive while a save is in flight and then fails', async () => {
+    let resolveFirstSave!: (value: unknown) => void;
+    mocks.editMessage.mockImplementationOnce(() => new Promise(resolve => { resolveFirstSave = resolve; }));
+
+    const { rerender } = render(<Harness messages={[makeMessage({ content: 'V1', revision: 1 })]} />);
+    fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
+    const editInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: 'Local in-flight edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(1));
+
+    rerender(<Harness messages={[makeMessage({ content: 'Remote rev 2 during save', revision: 2, edited: true })]} />);
+    expect(screen.queryByTestId('bot-group-edit-conflict')).toBeNull();
+
+    resolveFirstSave({ ok: false, errorCode: 'REQUEST_TIMEOUT' });
+    await waitFor(() => expect(screen.getByTestId('bot-group-edit-conflict')).toBeTruthy());
+    expect(editInput.value).toBe('Local in-flight edit');
+
+    let resolveSecondSave!: (value: unknown) => void;
+    mocks.editMessage.mockImplementationOnce(() => new Promise(resolve => { resolveSecondSave = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.overwrite' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(2));
+
+    rerender(<Harness messages={[makeMessage({ content: '', revision: 3, deleted: true })]} />);
+    resolveSecondSave({ ok: false, errorCode: 'REQUEST_TIMEOUT' });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
+    expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.server.edit.deleted');
   });
 });

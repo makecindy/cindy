@@ -537,15 +537,6 @@ describe('server group feature parity', () => {
     expect(fixture.urls.some(url => url.endsWith('before=151'))).toBe(true);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：通过 `service.chatServer.editMessage` 验证群消息编辑全链路：保留 quote/media 块发 PATCH、
-   *   revision 冲突（预检与 409 竞态）返回最新正文/版本、已删消息与非作者/系统消息拒绝、未改动跳过 PATCH、以及编辑进行中任务消息后立即检查租约。
-   * - Bug／规则依据：docs/product-rules/bot-group-chat.md（显式编辑按 revision 更新正文，不破坏非文本块、同步中止旧执行）。
-   * - 现有覆盖缺口：此前 chatServer 无 editMessage 通道与冲突/任务联动覆盖。
-   * - 最小失败输入：带 quote+media 的消息编辑正文；expectedRevision 落后于服务端；PATCH 返回 409 REVISION_CONFLICT；editing 正在执行的 sourceMessageId。
-   * - tier：unit（内存 mock HTTP/WS，无真实外部网络）。
-   */
   it('edits own message while preserving quote/media blocks, handles revision conflicts/deletions, and checks active execution leases', async () => {
     arrange();
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
@@ -573,6 +564,7 @@ describe('server group feature parity', () => {
       origin: 'user',
     };
     let forcePatchConflict = false;
+    let forcePatchTimeoutAfterCommit = false;
     let editedOnce = false;
     const patchCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
     const continueCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
@@ -604,6 +596,10 @@ describe('server group feature parity', () => {
         }
         editedOnce = true;
         storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        if (forcePatchTimeoutAfterCommit) {
+          forcePatchTimeoutAfterCommit = false;
+          throw new Error('REQUEST_TIMEOUT');
+        }
         return { body: { id: msgId, revision: storedMessage.revision } };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
@@ -627,19 +623,16 @@ describe('server group feature parity', () => {
       return base(route, method, body);
     });
 
-    // Claim an active execution tied to msgId so editing triggers an immediate lease check and auto-rerun.
     fixture.download.mockImplementation(async (_room, id) => ({ id, name: 'spec.png', category: 'file', path: '/test/spec.png', url: null }));
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
 
-    // Unchanged text skips PATCH completely.
     const unchanged = await service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'original text', expectedRevision: 1, clientId: 'edit-op-unchanged-1',
     });
     expect(unchanged).toEqual({ ok: true, revision: 1, unchanged: true });
     expect(patchCalls).toHaveLength(0);
 
-    // Editing a message with active work preserves quote + media, aborts the old run, retries DISCUSSION_ACTIVE, and restarts via /continue.
     const editedPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'updated text', expectedRevision: 1, clientId: 'edit-op-normal-1',
     });
@@ -657,14 +650,13 @@ describe('server group feature parity', () => {
     await vi.waitFor(() => expect(leaseChecksAfterEdit.length).toBeGreaterThan(0));
     await vi.waitFor(() => expect(deps.abortLane).toHaveBeenCalled());
 
-    // Idempotent retry after a timed-out PATCH whose write already committed (rev 2 has identical text) succeeds without spurious conflict.
     const idempotentRetry = await service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'updated text', expectedRevision: 1, clientId: 'edit-op-normal-1',
     });
     expect(idempotentRetry).toEqual({ ok: true, revision: 2, unchanged: true });
     expect(patchCalls).toHaveLength(1);
+    expect(continueCalls).toHaveLength(2);
 
-    // Stale expectedRevision with different text returns REVISION_CONFLICT with latest revision & text without issuing PATCH.
     const precheckConflict = await service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'stale edit', expectedRevision: 1, clientId: 'edit-op-stale-1',
     });
@@ -676,33 +668,45 @@ describe('server group feature parity', () => {
     });
     expect(patchCalls).toHaveLength(1);
 
-    // Stale renderer rerunIfActive=true skips /continue when server executions already finished, are stopping, or are needs_input.
+    serverExecutions = [{ id: execution.id, source_message_id: msgId, status: 'running', plan_id: null }];
+    forcePatchTimeoutAfterCommit = true;
+    const lostResponse = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'retry rerun edit', expectedRevision: 2, clientId: 'edit-op-timeout-rerun-1', rerunIfActive: true,
+    });
+    expect(lostResponse.ok).toBe(false);
+    expect(storedMessage.revision).toBe(3);
+    expect(continueCalls).toHaveLength(2);
+    serverExecutions = [];
+    const resumedAfterTimeout = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'retry rerun edit', expectedRevision: 2, clientId: 'edit-op-timeout-rerun-1', rerunIfActive: true,
+    });
+    expect(resumedAfterTimeout).toEqual({ ok: true, revision: 3, unchanged: true, rerun: 'restarted' });
+    expect(continueCalls).toHaveLength(3);
+
     serverExecutions = [
       { id: execution.id, source_message_id: msgId, status: 'succeeded', plan_id: null },
       { id: '90000000-0000-4000-8000-000000000002', source_message_id: msgId, status: 'needs_input', plan_id: null },
       { id: '90000000-0000-4000-8000-000000000003', source_message_id: msgId, status: 'stopping', plan_id: null },
     ];
     const finishedNoRerun = await service.chatServer!.editMessage!({
-      groupId: roomId, messageId: msgId, text: 'after finish edit', expectedRevision: 2, clientId: 'edit-op-finished-1', rerunIfActive: true,
+      groupId: roomId, messageId: msgId, text: 'after finish edit', expectedRevision: 3, clientId: 'edit-op-finished-1', rerunIfActive: true,
     });
-    expect(finishedNoRerun).toEqual({ ok: true, revision: 3 });
-    expect(continueCalls).toHaveLength(2);
+    expect(finishedNoRerun).toEqual({ ok: true, revision: 4 });
+    expect(continueCalls).toHaveLength(3);
 
-    // When /continue hits 409 PLAN_OPEN, edit still succeeds and explicitly reports blocked_by_plan without retrying.
     serverExecutions = [{ id: execution.id, source_message_id: msgId, status: 'running', plan_id: null }];
     continueErrorMode = 'plan_open';
     const planBlocked = await service.chatServer!.editMessage!({
-      groupId: roomId, messageId: msgId, text: 'plan blocked edit', expectedRevision: 3, clientId: 'edit-op-plan-1', rerunIfActive: true,
+      groupId: roomId, messageId: msgId, text: 'plan blocked edit', expectedRevision: 4, clientId: 'edit-op-plan-1', rerunIfActive: true,
     });
-    expect(planBlocked).toEqual({ ok: true, revision: 4, rerun: 'blocked_by_plan' });
-    expect(continueCalls).toHaveLength(3);
+    expect(planBlocked).toEqual({ ok: true, revision: 5, rerun: 'blocked_by_plan' });
+    expect(continueCalls).toHaveLength(4);
     continueErrorMode = 'normal';
     serverExecutions = [];
 
-    // Concurrent 409 from server PATCH re-reads authoritative copy and returns latestRevision & latestText.
     forcePatchConflict = true;
     const raceConflict = await service.chatServer!.editMessage!({
-      groupId: roomId, messageId: msgId, text: 'race edit', expectedRevision: 4, clientId: 'edit-op-race-1',
+      groupId: roomId, messageId: msgId, text: 'race edit', expectedRevision: 5, clientId: 'edit-op-race-1',
     });
     expect(raceConflict).toEqual({
       ok: false,
@@ -711,18 +715,32 @@ describe('server group feature parity', () => {
       latestText: 'concurrent edit',
     });
 
-    // Author check rejects editing someone else's message.
     const notAuthor = await service.chatServer!.editMessage!({
       groupId: roomId, messageId: otherMsgId, text: 'hack', expectedRevision: 1, clientId: 'edit-op-other-1',
     });
     expect(notAuthor).toEqual({ ok: false, errorCode: 'AUTHOR_REQUIRED' });
 
-    // Deleted message returns MESSAGE_DELETED.
     storedMessage = { ...storedMessage, deleted: true };
     const deleted = await service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'after delete', expectedRevision: 3, clientId: 'edit-op-del-1',
     });
     expect(deleted).toEqual({ ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true });
+  });
+
+  it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {
+    arrange();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    let dispatchAttempts = 0;
+    vi.mocked(deps.dispatch).mockImplementation(async (input) => {
+      dispatchAttempts += 1;
+      if (dispatchAttempts === 1) {
+        throw new Error('Session restart is in progress');
+      }
+      await input.onAccepted?.();
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'group' };
+    });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(dispatchAttempts).toBeGreaterThanOrEqual(2);
   });
 
 });

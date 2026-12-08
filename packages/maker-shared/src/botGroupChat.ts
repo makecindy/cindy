@@ -249,9 +249,7 @@ export interface BotGroupMessageView {
   process?: BotGroupProcessRef;
   maskAttribution?: { self: ChatMaskIdentity; companion: ChatMaskIdentity; sourceMessageId: string };
   deleted?: boolean;
-  /** Chat Server message revision (1 on creation, incremented on each edit). */
   revision?: number;
-  /** True when the message has been edited (`revision > 1`). */
   edited?: boolean;
   isSelf?: boolean;
   threadRootId?: string | null;
@@ -1444,18 +1442,12 @@ export interface ChatServerApi {
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
   reply(input: { groupId: string; rootId: string; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
-  /**
-   * Edit an existing group message written by the current user. Uses `expectedRevision` for
-   * optimistic concurrency; on `REVISION_CONFLICT`, returns the server's latest revision/text
-   * so the UI can let the user reload or overwrite without losing unsaved edits.
-   */
   editMessage?(input: {
     groupId: string;
     messageId: string;
     text: string;
     expectedRevision: number;
     clientId: string;
-    /** When true (or when main observes active work on this message), wait for the stopped execution and re-run it on the edited text. */
     rerunIfActive?: boolean;
   }): Promise<
     | { ok: true; revision: number; unchanged?: boolean; rerun?: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'skipped' }

@@ -290,10 +290,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   const plans = createChatExecutionPlans(ports, cancelLocalRun);
   const isSessionRestartInProgress = (error: unknown) =>
-    error instanceof Error && (error.name === 'SessionRestartInProgressError' || error.message.includes('Session restart is still in progress'));
+    error instanceof Error && (
+      error.name === 'SessionRestartInProgressError'
+      || error.message.includes('Session restart is in progress')
+      || error.message.includes('Session restart is still in progress')
+    );
 
-  // An aborted run's native runtime can take a brief moment to finish closing after the server marks
-  // it cancelled; wait through that short restart fence before failing a newly claimed follow-up run.
   async function dispatchWithRestartRetry(run: Running, input: Parameters<typeof deps.dispatch>[0]) {
     const deadline = Date.now() + 8_000;
     let attempt = 0;
@@ -749,7 +751,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           : t('bots.groupChat.assistant.modelFallbackUnnamed');
       }
       const dispatched = await dispatchWithRestartRetry(run, { groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
-        // The requester's own words are the request this turn speaks for; the group's messages are background.
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,

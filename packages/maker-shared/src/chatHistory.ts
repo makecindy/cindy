@@ -545,7 +545,6 @@ export function createChatHistory(input: {
       await save(room, state);
       return state.cursor;
     }),
-    /** Apply an already-authorized single-message update (e.g. our own PATCH edit) without moving the cursor. */
     mergeMessage: (room: string, message: ChatHistoryMessage): Promise<void> => serial(room, async () => {
       const state = states.get(room) ?? await restore(room);
       if (!state || !state.messages[message.id]) return;

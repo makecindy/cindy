@@ -1,16 +1,7 @@
-/**
- * 群聊消息编辑的共享判据与 content blocks 重组（Main / Renderer 共用，零运行时依赖）。
- *
- * Chat Server 的 `PATCH /conversations/:roomId/messages/:messageId` 接收完整的新
- * `content` 数组并校验 `expectedRevision`。编辑正文时必须原样保留原有 `cindy.quote`
- * 引用卡和 `media` 附件块，并拒绝携带 `plan` / `thread-share` / `task` 等结构化卡片
- * 的消息，避免覆盖或破坏非文本内容。
- */
 import { BOT_GROUP_QUOTE_NAMESPACE, BOT_GROUP_QUOTE_SCHEMA_REVISION } from './botGroupQuote.js';
 import type { BotGroupAssistantDeviceWait, BotGroupMessageView, BotGroupSpeaker } from './botGroupChat.js';
 
 export const BOT_GROUP_EDIT_TEXT_MAX_CHARS = 8_000;
-/** Matches Chat Server `contracts/index.ts` `content` byte budget. */
 export const BOT_GROUP_MESSAGE_CONTENT_MAX_BYTES = 64 * 1024;
 
 export interface BotGroupRawContentBlock {
@@ -35,11 +26,6 @@ function isQuoteCardBlock(block: BotGroupRawContentBlock): boolean {
     && block.schemaRevision === BOT_GROUP_QUOTE_SCHEMA_REVISION;
 }
 
-/**
- * Only messages composed solely of plain `text`, `media` attachments, and an optional
- * `cindy.quote` card may be edited as text. Any other card (`plan`, `thread-share`, `task`,
- * capability notices) or `code` block is refused so editing never strips structured blocks.
- */
 export function hasEditableBotGroupContentBlocks(blocks: readonly BotGroupRawContentBlock[]): boolean {
   if (blocks.length === 0) return false;
   return blocks.every(block =>
@@ -49,7 +35,6 @@ export function hasEditableBotGroupContentBlocks(blocks: readonly BotGroupRawCon
   );
 }
 
-/** Whether the UI may offer editing for a projected timeline/thread message. */
 export function isBotGroupMessageEditable(
   message: Pick<
     BotGroupMessageView,
@@ -81,13 +66,6 @@ export function isBotGroupMessageEditable(
     && !message.maskAttribution;
 }
 
-/**
- * Rebuilds the message's `content` blocks for a text edit:
- * - Preserves any `cindy.quote` card (leading) and `media` blocks (trailing, original order).
- * - Replaces all existing `text` blocks with a single trimmed `text` block (or removes text
- *   entirely when attachments exist and the user cleared the caption text).
- * - Refuses empty text when no attachments exist, oversized text/payload, or non-editable blocks.
- */
 export function buildEditedBotGroupContent(
   originalBlocks: readonly BotGroupRawContentBlock[],
   nextText: string,
@@ -128,15 +106,6 @@ export function buildEditedBotGroupContent(
 
 export type BotGroupEditActiveWorkMode = 'none' | 'rerun' | 'stop_only';
 
-/**
- * Classifies how saving an edit to `messageId` affects in-flight group work:
- * - `'rerun'`: non-stopping active speaker(s) tied to this message and no open plan blocking `/continue`;
- *   saving stops the current run and restarts with the updated text.
- * - `'stop_only'`: either an open plan blocks automatic `/continue`, or this message is only awaiting
- *   group-Cindy computer selection (`assistantDeviceWaits`, where restarting would post a duplicate
- *   choose-computer card).
- * - `'none'`: no active non-stopping work (including speakers already marked `stopping`).
- */
 export function classifyBotGroupMessageActiveWork(
   messageId: string,
   state: {
@@ -162,11 +131,6 @@ export function classifyBotGroupMessageActiveWork(
   return 'none';
 }
 
-/**
- * True when editing this message will stop in-flight group work tied to it
- * (queued/running teammate turns, local planning, or pending group-Cindy computer choice).
- * Already-stopping speakers return false so editing does not resurrect a manually stopped turn.
- */
 export function botGroupMessageHasActiveWork(
   messageId: string,
   state: {

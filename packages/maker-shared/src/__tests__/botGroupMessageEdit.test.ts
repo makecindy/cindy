@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 `isBotGroupMessageEditable`、`buildEditedBotGroupContent` 与 `botGroupMessageHasActiveWork` 的可编辑门禁、块重组及群内活跃任务判定。
- * - Bug／规则依据：docs/product-rules/bot-group-chat.md（显式编辑按 revision 更新正文，不破坏非文本卡片/附件、不重跑执行）及 Chat Server `PATCH /conversations/:roomId/messages/:messageId` 64 KiB/blocks 契约。
- * - 现有覆盖缺口：此前客户端没有群消息编辑实现，无对应契约覆盖。
- * - 最小失败输入：带 `cindy.quote` 与 `media` 的消息编辑正文、含 `cindy.plan` 卡片的消息、纯文本清空、超长正文、挂着运行中 speaker 的消息。
- * - tier：unit（纯函数，进程内零 IO）。
- */
 import { describe, expect, it } from 'vitest';
 import {
   BOT_GROUP_EDIT_TEXT_MAX_CHARS,

@@ -1,13 +1,3 @@
-/**
- * 群聊消息编辑状态机（主时间线与话题面板共用）。
- *
- * 负责：
- * - 单条消息的编辑生命周期（进入、修改、提交、取消）与账号/群/模式切换清理；
- * - 乐观并发控制（`expectedRevision`）与跨设备更新冲突（未改动时静默同步，已改动时保留输入并提供加载最新 / 覆盖保存）；
- * - 弱网/超时重试复用同一 `operationId`（仅内容与目标版本不变时）；
- * - 原消息被删除、群归档/解散、进入分享选择时自动退场；
- * - 群内任务联动提示：目标消息正有运行/排队/规划/选电脑中的工作时提醒用户保存会停掉当前回复。
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -60,7 +50,6 @@ interface EditSession {
 
 export function useBotGroupMessageEdit(options: {
   groupId: string;
-  /** Resets active edit when switching group or thread root. */
   scopeKey: string;
   messages: readonly BotGroupMessageView[];
   enabled: boolean;
@@ -97,7 +86,6 @@ export function useBotGroupMessageEdit(options: {
     setSession(null);
   }, []);
 
-  // Reset when switching group/thread, becoming read-only, losing server support, or entering share mode.
   useEffect(() => {
     if (sessionRef.current) clearSession();
   }, [scopeKey, enabled, clearSession]);
@@ -111,22 +99,20 @@ export function useBotGroupMessageEdit(options: {
     [messages, session],
   );
 
-  // React to remote edits or deletions arriving while this message is being edited.
+  const isSaving = session?.saving ?? false;
+
   useEffect(() => {
     const current = sessionRef.current;
-    if (!current || !liveMessage) return;
+    if (!current || !liveMessage || current.saving) return;
     if (liveMessage.deleted) {
-      if (!current.saving) {
-        clearSession();
-        toast.warning(t('bots.groupChat.server.edit.deleted'));
-      }
+      clearSession();
+      toast.warning(t('bots.groupChat.server.edit.deleted'));
       return;
     }
     const liveRevision = typeof liveMessage.revision === 'number' && liveMessage.revision > 0
       ? liveMessage.revision
       : 1;
     if (liveRevision <= current.expectedRevision) return;
-    if (current.saving) return;
     const dirty = draftTextRef.current.trim() !== current.baselineText.trim();
     if (!dirty) {
       const nonce = ++nextNonceRef.current;
@@ -152,7 +138,7 @@ export function useBotGroupMessageEdit(options: {
       conflict: { latestRevision: liveRevision, latestText: liveMessage.content },
       error: null,
     } : prev);
-  }, [liveMessage, clearSession, t]);
+  }, [liveMessage, isSaving, clearSession, t]);
 
   const startEdit = useCallback((message: BotGroupMessageView) => {
     if (!enabled || readOnly || sharing) return;

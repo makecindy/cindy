@@ -674,7 +674,6 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     ),
     onSaved: onSent,
   });
-  // A component reply belongs to this thread; the composer's “also send” choice and draft stay intact.
   const sendRichAnswer = async (text: string, sourceMessageId: string) => {
     if (readOnly || sharing) return false;
     const owner = getDataOwnerGeneration();

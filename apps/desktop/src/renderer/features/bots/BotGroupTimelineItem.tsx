@@ -338,7 +338,6 @@ export interface BotGroupTimelineItemProps {
   onLocateQuote?: (quote: BotGroupQuoteView) => void;
   onQuote?: (messageId: string) => void;
   onEdit?: (messageId: string) => void;
-  /** Active inline edit session when this message bubble is currently being edited in place. */
   edit?: BotGroupInlineEditProps;
   onOpenThread?: (messageId: string, focusMessageId?: string) => void;
   menuActions?: Parameters<typeof ChatMessageHoverActions>[0]['menuActions'];
@@ -679,7 +678,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
                       {showEdited ? (
                         <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
-                          <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--msg-user-text)] opacity-55">
+                          <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--text-tertiary)]">
                             {t('bots.groupChat.server.edit.edited')}
                           </span>
                         </div>
@@ -832,7 +831,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         </time>
       ) : null}
       {showEdited ? (
-        <span data-testid="bot-group-edited-mark" className="shrink-0 select-none text-11 leading-4 text-[var(--text-tertiary)]">
+        <span data-testid="bot-group-edited-mark" className="shrink-0 select-none text-11 leading-[1.455] text-[var(--text-tertiary)]">
           {t('bots.groupChat.server.edit.edited')}
         </span>
       ) : null}
@@ -927,7 +926,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     {!share && <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />}
                     <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
                     {continued && showEdited ? (
-                      <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-4 text-[var(--text-tertiary)]">
+                      <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-[1.455] text-[var(--text-tertiary)]">
                         {t('bots.groupChat.server.edit.edited')}
                       </span>
                     ) : null}

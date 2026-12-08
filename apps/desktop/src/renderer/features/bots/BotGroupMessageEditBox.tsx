@@ -1,13 +1,3 @@
-/**
- * BotGroupMessageEditBox
- * ---------------------------------------------------------------------------
- * 群聊消息的原地 inline 编辑态（对齐 session 的 UserMessageEditBox 交互与视觉）：
- *
- * - 点击编辑后在原气泡位置原地展开为编辑框，不占用底部主输入框，也不打断草稿或运行状态栏；
- * - 保留原有引用卡片与媒体附件的只读展示；
- * - 内置语音输入、活动任务取消提示、跨端修订冲突（加载最新 / 仍然保存）与错误反馈；
- * - 键盘遵循主输入框发送习惯（默认 Enter 保存、Shift+Enter 换行、Esc 取消）。
- */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BOT_GROUP_EDIT_TEXT_MAX_CHARS } from '../../../shared/botGroupChat';
@@ -25,9 +15,7 @@ import type { BotGroupInlineEditProps } from './useBotGroupMessageEdit';
 
 export interface BotGroupMessageEditBoxProps {
   edit: BotGroupInlineEditProps;
-  /** Original quote card preserved read-only while editing the text body. */
   quote?: ReactNode;
-  /** Original media/file attachments preserved read-only while editing the text body. */
   attachments?: ReactNode;
 }
 
@@ -51,7 +39,6 @@ export function BotGroupMessageEditBox({
     [edit.onDraftTextChange],
   );
 
-  // Sync text when entering edit, receiving a silent remote update, or clicking "Load latest".
   useEffect(() => {
     if (lastLoadNonceRef.current === edit.loadNonce) return;
     lastLoadNonceRef.current = edit.loadNonce;
@@ -65,7 +52,6 @@ export function BotGroupMessageEditBox({
     return () => cancelAnimationFrame(frame);
   }, [edit.loadNonce, edit.loadText]);
 
-  // Autofocus with caret at end and scroll into view on mount (same as UserMessageEditBox).
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -82,7 +68,6 @@ export function BotGroupMessageEditBox({
     disabled: edit.saving,
   });
 
-  // Auto-resize height to fit content, capped by CSS max-h-[40vh].
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -188,7 +173,7 @@ export function BotGroupMessageEditBox({
       {attachments}
       <FieldVoiceInputNotice {...voice.noticeProps} />
       {errorMessage ? (
-        <p role="alert" className="text-12 leading-4 text-[var(--status-error)]">
+        <p role="alert" className="text-12 leading-[1.333] text-[var(--status-error)]">
           {errorMessage}
         </p>
       ) : null}
@@ -235,7 +220,7 @@ export function BotGroupMessageEditBox({
           <span
             data-testid="bot-group-edit-active-work"
             data-mode={edit.activeWorkMode}
-            className="min-w-0 flex-1 text-left text-11 leading-4 text-[var(--text-tertiary)]"
+            className="min-w-0 flex-1 text-left text-11 leading-[1.455] text-[var(--text-tertiary)]"
           >
             {t(
               edit.activeWorkMode === 'rerun'
