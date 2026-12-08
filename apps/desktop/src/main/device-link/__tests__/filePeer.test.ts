@@ -842,6 +842,60 @@ describe('authorized file peer source', () => {
       setFilePeerStreamTransport(() => false);
     }
   });
+  it.each([
+    ['relay' as const, 2],
+    ['direct' as const, 4],
+  ])('caps desktop stream-read pipelining on %s path to %d in-flight blocks', async (routePath, expectedMaxInFlight) => {
+    const big = Buffer.alloc(1.5 * 1024 * 1024, 3);
+    await writeFile(file, big);
+    mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/octet-stream', maxBytes: 4 * 1024 * 1024 });
+    let activeReads = 0;
+    let maxInFlight = 0;
+    let gateOpen = false;
+    const pendingReads: Array<() => void> = [];
+    const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+      if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+      return requestFilePeer('device-ctl', args[0], hostInvoke);
+    };
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { action: string };
+      if (req.action === 'stream-read') {
+        activeReads += 1;
+        maxInFlight = Math.max(maxInFlight, activeReads);
+        try {
+          if (!gateOpen) {
+            await new Promise<void>((resolve) => {
+              pendingReads.push(resolve);
+            });
+          }
+          return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+        } finally {
+          activeReads -= 1;
+        }
+      }
+      try { return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) }; }
+      catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: String(error) } }; }
+    });
+    setFilePeerStreamTransport(() => true, () => routePath);
+    try {
+      const transfer = tryPeerFile(`device-pipe-${routePath}`, 'xdt-file://local/?path=/test', invoke);
+      await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(pendingReads.length).toBe(expectedMaxInFlight);
+      gateOpen = true;
+      for (const release of pendingReads.splice(0)) release();
+      const received = await transfer;
+      expect(received?.size).toBe(big.length);
+      expect(Buffer.compare(await readFile(received!.path), big)).toBe(0);
+      await received?.dispose();
+      expect(maxInFlight).toBe(expectedMaxInFlight);
+    } finally {
+      gateOpen = true;
+      for (const release of pendingReads.splice(0)) release();
+      setFilePeerStreamTransport(() => false);
+      stopFilePeers();
+    }
+  });
   it('carries the next download on a reused session connection with that download\'s own calls', async () => {
     const content = Buffer.alloc(300 * 1024, 5);
     await writeFile(file, content);
