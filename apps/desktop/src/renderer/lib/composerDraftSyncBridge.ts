@@ -393,12 +393,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (op !== 'hydrate') adapter.flushEditor(localKey);
     const snapshot = adapter.getDraftSnapshot(localKey);
     const currentPlain = composerDocumentToPlainText(snapshot.text);
+    const currentRichKey = JSON.stringify(snapshot.text ?? null);
     const prevSyncedPlain = lastSyncedTextByKey.get(key) ?? '';
+    const prevSyncedRichKey = lastSyncedRichByKey.get(key) ?? 'null';
     const hasUnsyncedLocalText =
       dirtyRemoteTextByKey.has(key) ||
       queuedLocalTextByKey.has(key) ||
       (snapshot.hasPendingLocalTextTimer &&
-        (currentPlain !== prevSyncedPlain || inFlightTextByKey.has(key)));
+        (currentPlain !== prevSyncedPlain ||
+          currentRichKey !== prevSyncedRichKey ||
+          inFlightTextByKey.has(key)));
 
     const pendingRemovedIds = pendingRemoteRemovedByKey.get(key)?.ids;
     const cancelledAddIds = cancelledAddIdsByKey.get(key);
@@ -433,7 +437,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     lastSyncedTextByKey.set(key, nextPlain);
     lastSyncedRichByKey.set(key, nextRichKey);
 
-    if (hasUnsyncedLocalText && currentPlain !== nextPlain) {
+    if (hasUnsyncedLocalText && (currentPlain !== nextPlain || currentRichKey !== nextRichKey)) {
       adapter.applySyncedState(localKey, {
         op: 'addAttachment',
         attachments: nextAttachments,

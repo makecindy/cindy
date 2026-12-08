@@ -36,6 +36,7 @@ describe('composerDraftSyncBridge', () => {
   const ownerPrefix = `owner:${encodeURIComponent('user-1')}:`;
   let activeText = new Map<string, JSONContent | null>();
   let activeAttachments = new Map<string, AttachedFile[]>();
+  let pendingLocalTimerKeys = new Set<string>();
   let appliedCalls: Array<{ localKey: string; update: Parameters<DraftSyncAdapter['applySyncedState']>[1] }> = [];
   let taggedCalls: Array<{ localKey: string; attachmentId: string; info: { deviceId: string; mediaUrl?: string; stagedPath?: string; sourceUrl?: string; sourcePath?: string } }> = [];
   let localPushCb: ((event: unknown, ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number }) => void) | null = null;
@@ -51,7 +52,7 @@ describe('composerDraftSyncBridge', () => {
       getDraftSnapshot: (localKey) => ({
         text: activeText.get(localKey) ?? null,
         attachments: activeAttachments.get(localKey) ?? [],
-        hasPendingLocalTextTimer: false,
+        hasPendingLocalTextTimer: pendingLocalTimerKeys.has(localKey),
       }),
       flushEditor: () => undefined,
       applySyncedState: (localKey, update) => {
@@ -71,6 +72,7 @@ describe('composerDraftSyncBridge', () => {
     localStorage.clear();
     activeText = new Map();
     activeAttachments = new Map();
+    pendingLocalTimerKeys = new Set();
     appliedCalls = [];
     taggedCalls = [];
     localPushCb = null;
@@ -1112,5 +1114,113 @@ describe('composerDraftSyncBridge', () => {
 
     expect(dispatchedOps).not.toContain('setText');
     expect(dispatchedOps).not.toContain('addAttachment');
+  });
+
+  it('preserves pending local rich-document edits when incoming draft has identical plain text', async () => {
+    const key = 'sess-rich-mention';
+    const firstMentionDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'mention',
+              attrs: { id: '/first/config.json', label: 'config.json' },
+            },
+          ],
+        },
+      ],
+    };
+    const secondMentionDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'mention',
+              attrs: { id: '/second/config.json', label: 'config.json' },
+            },
+          ],
+        },
+      ],
+    };
+    expect(composerDocumentToPlainText(firstMentionDoc)).toBe(
+      composerDocumentToPlainText(secondMentionDoc),
+    );
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    let resolveFirstPush!: (value: unknown) => void;
+    const firstPushPromise = new Promise((resolve) => {
+      resolveFirstPush = resolve;
+    });
+    localMutate.mockImplementationOnce(() => firstPushPromise);
+
+    activeText.set(key, firstMentionDoc);
+    const inFlightFirst = bridge.pushText(key, firstMentionDoc);
+    await Promise.resolve();
+
+    activeText.set(key, secondMentionDoc);
+    pendingLocalTimerKeys.add(key);
+
+    localPushCb?.({
+      sessionKey: key,
+      op: 'setText',
+      draft: {
+        sessionKey: key,
+        text: composerDocumentToPlainText(firstMentionDoc),
+        richDoc: firstMentionDoc,
+        richDocText: composerDocumentToPlainText(firstMentionDoc),
+        attachments: [],
+        revision: 1,
+        updatedAt: 1000,
+      },
+      revision: 1,
+      updatedAt: 1000,
+    });
+
+    expect(activeText.get(key)).toEqual(secondMentionDoc);
+
+    localMutate.mockResolvedValueOnce({
+      applied: true,
+      revision: 2,
+      draft: {
+        sessionKey: key,
+        text: composerDocumentToPlainText(secondMentionDoc),
+        richDoc: secondMentionDoc,
+        richDocText: composerDocumentToPlainText(secondMentionDoc),
+        attachments: [],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+    resolveFirstPush({
+      applied: true,
+      revision: 1,
+      draft: {
+        sessionKey: key,
+        text: composerDocumentToPlainText(firstMentionDoc),
+        richDoc: firstMentionDoc,
+        richDocText: composerDocumentToPlainText(firstMentionDoc),
+        attachments: [],
+        revision: 1,
+        updatedAt: 1000,
+      },
+    });
+    await inFlightFirst;
+
+    pendingLocalTimerKeys.delete(key);
+    await bridge.pushText(key, secondMentionDoc);
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        op: 'setText',
+        sessionKey: key,
+        richDoc: secondMentionDoc,
+      }),
+    );
+    expect(activeText.get(key)).toEqual(secondMentionDoc);
   });
 });
