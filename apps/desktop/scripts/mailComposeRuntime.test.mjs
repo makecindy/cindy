@@ -11,8 +11,6 @@ const source = fs.readFileSync(new URL("../src/main/cindy-brain/runtime/mailComp
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const { DOMParser } = new JSDOM('').window;
 
-// Behavioral adapter contract, not real-provider integration. Exercise three
-// different identity/receipt shapes through the same production flow.
 function fixture({
   providerName = "QQ 邮箱",
   draftStorage = "server",
@@ -111,14 +109,13 @@ function fixture({
           const stored = cards.findLast(c => c.draft && c.callId === card.callId);
           if (!stored || !allowCardRead) return { ok: false };
           const draft = copy(stored.draft);
-          // Host persists status-only patches as part of the same card.
           for (const update of cards.slice(cards.indexOf(stored) + 1)) {
             if (update.callId === card.callId && update.statusOnly) Object.assign(draft, copy(update.statusOnly));
           }
           return { ok: true, draft };
         }
         cards.push(copy(card));
-        return { ok: acceptCard || !card.statusOnly?.pendingSend };
+        return { ok: acceptCard || !(card.statusOnly?.pendingSend || card.draft?.pendingSend) };
       },
       agent: {
         async run(event) {
@@ -286,8 +283,6 @@ function fixture({
   };
 }
 
-// Reading before an AI edit must not publish the old mail at the new tool call.
-// The saved revision is presented only after the provider update completes.
 for (const providerName of ['Gmail', 'QQ 邮箱']) test(providerName + ': unchanged reads keep the existing card until an update is ready', async () => {
   const f = fixture({ providerName, richText: true });
   await f.present();
@@ -312,7 +307,6 @@ test('a draft read in another task still presents its own card', async () => {
   assert.equal(f.cards.at(-1).callId, 'agent-call');
 });
 
-// The plain quote editor and HTML MIME alternative must describe the same reply.
 for (const quote of ['Updated <quote>\nSecond line', '']) test('editing the plain quote updates or clears its HTML alternative: ' + JSON.stringify(quote), async () => {
   const f = fixture({ richText: true });
   f.externalEdit({ quote: 'Original quote', quoteHtml: '<blockquote><b>Original quote</b></blockquote>' });
@@ -325,8 +319,6 @@ for (const quote of ['Updated <quote>\nSecond line', '']) test('editing the plai
   assert.equal(sent.quote, quote);
   assert.equal(sent.quoteHtml, quote ? '<div>Updated &lt;quote&gt;<br>Second line</div>' : '');
 });
-// A saved reply can have correct lineage and no quoted MIME content. Both
-// card actions and model sends must operate on the observed saved draft.
 test('an omitted quote is visible and can be restored without sending; an intentional removal stays removed', async () => {
   const original = { quote: '\n\nSender wrote:\n> Original', quoteHtml: '<blockquote>Original</blockquote>' };
   const lookups = [];
@@ -373,7 +365,7 @@ test('a newly requested missing quote is saved and verified before the shared se
   assert.ok((await f.tool('send')).ok);
   assert.deepEqual(f.writes.map(w => w.send), [false, true]);
   assert.equal(f.writes.at(-1).fields.quote, original.quote);
-  assert.ok(f.cards.some(c => c.statusOnly?.pendingSend));
+  assert.ok(f.cards.some(c => c.draft?.pendingSend || c.statusOnly?.pendingSend));
 });
 
 for (const losesAgain of [false, true]) test('a confirmed save that drops the quote is repaired only once: ' + losesAgain, async () => {
@@ -389,7 +381,7 @@ for (const losesAgain of [false, true]) test('a confirmed save that drops the qu
   assert.equal(result.ok, !losesAgain);
   assert.equal(f.writes.filter(w => !w.send).length, 2);
   assert.equal(f.writes.filter(w => w.send).length, losesAgain ? 0 : 1);
-  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), !losesAgain);
+  assert.equal(f.cards.some(c => Boolean(c.draft?.pendingSend || c.statusOnly?.pendingSend)), !losesAgain);
 });
 
 test('a provider that keeps reintroducing intentionally removed history cannot send it', async () => {
@@ -401,7 +393,7 @@ test('a provider that keeps reintroducing intentionally removed history cannot s
   await f.card('change', { ...f.values(), quote: '', quoteHtml: '' });
   assert.equal((await f.tool('send')).ok, false);
   assert.deepEqual(f.writes.map(w => w.send), [false, false]);
-  assert.ok(!f.cards.some(c => c.statusOnly?.pendingSend));
+  assert.ok(!f.cards.some(c => c.draft?.pendingSend || c.statusOnly?.pendingSend));
 });
 
 test('an adapter can return a custom quote inside the verified body without duplicating it on send', async () => {
@@ -429,9 +421,6 @@ test('editing other fields preserves authored HTML quotes byte for byte', async 
   assert.equal(f.writes.find(x => x.send).fields.quoteHtml, quoteHtml);
 });
 
-// Regression: the real sent reply nested a full HTML document inside its quote.
-// Existing adapter tests covered edits, not outgoing HTML structure or CID integrity.
-// Unit tier: production present/send entries, fake providers, no network or real sends.
 for (const providerName of ['Gmail', 'QQ 邮箱']) test(providerName + ': shared formatting repairs quoted documents before preview/save/send', async () => {
   const f = fixture({ providerName, richText: true });
   f.externalEdit({
@@ -461,7 +450,6 @@ test('shared send blocks broken inline images and permits an explicit correction
   assert.equal(blocked.ok, false);
   assert.equal(blocked.execution, 'not_executed');
   assert.equal(f.writes.length, 0);
-  // The assistant can correct the draft instead of being stuck behind validation.
   assert.equal(await f.tool('update'), null);
   await f.card('change', { ...f.values(), bodyHtml: '<p>Hello</p>' });
   assert.ok((await f.tool('send')).ok);
@@ -479,8 +467,6 @@ test('shared formatting derives missing plain text and replaces a preview URL wi
   assert.doesNotMatch(sent.bodyHtml, /cindy-media:/);
 });
 
-// #6404: src/background/inline-style tests missed stylesheet and srcset paths.
-// Production tool/card send entries must inspect body and quote using one policy.
 for (const name of ['bodyHtml', 'quoteHtml']) for (const syntax of ['css', 'srcset'])
   for (const url of ['cid:missing@test', 'file:///private/image.png'])
     test(`shared send validates ${name} ${syntax} image ${url}`, async () => {
@@ -608,8 +594,6 @@ test("card send alone continues with the provider receipt; model send does not s
       assert.equal(f.continuations[0].userActionToken, "host-click-token");
       assert.equal(f.continuations[0].event.provider, "Outlook");
       assert.equal(f.continuations[0].event.receipt.delivery_confirmed, false);
-      // Regression: the internal send receipt appeared as a user bubble. Use
-      // the shared desktop/mobile visibility rule while retaining Agent input.
       const request = f.continuations[0];
       const prompt = request.promptTemplate.replace(/\{\{user_message\}\}|\{\{event_json\}\}/g,
         key => key === "{{user_message}}" ? request.userMessage : JSON.stringify(request.event));
@@ -824,8 +808,6 @@ test('restart with an external change preserves local typing and never overwrite
   assert.match(f.cards.at(-1).draft.status, /正文/);
 });
 
-// Regression: restore/save treated every changed provider fingerprint as a
-// conflict. Exercise actual card/model entry points, including restart (unit).
 test('revision-only changes and one-sided edits reconnect without conflicts', async () => {
   for (const change of [{}, { subject: 'Remote subject' }]) {
     const f = fixture(); await f.present(); const original = f.values();
@@ -864,7 +846,7 @@ test('mailbox changes during countdown get a fresh preview and full undo period'
   const pending = f.tool('send'); await f.waitCountdown();
   f.externalEdit({ subject: 'Updated while waiting' });
   await f.advance(10000); await f.waitCountdown();
-  assert.equal(f.writes.length, 1); // Rejected precondition; no mail sent.
+  assert.equal(f.writes.length, 1);
   assert.equal(f.cards.findLast(c => c.draft).draft.fields.find(f => f.name === 'subject').value, 'Updated while waiting');
   await f.card('cancel');
   assert.equal((await pending).cancelled, true);
@@ -906,8 +888,6 @@ test('HTML style and typing changes merge while preview-only attachment changes 
   assert.equal(f.cards.at(-1).draft.state, 'draft');
 });
 
-// The whole-body editor emits a document; outgoing mail uses a fragment.
-// Saving between keystrokes must not look like a concurrent body replacement.
 test('typing across autosaves merges document HTML against its outgoing fragment', async () => {
   const f = fixture({ richText: true }); await f.present();
   const values = f.values();
@@ -949,7 +929,7 @@ test('normalizing HTML still refuses overlapping mailbox edits and preserves the
   assert.equal(f.current().editor.body, 'Remote');
   assert.equal(f.cards.at(-1).draft.state, 'error');
   assert.equal(f.cards.at(-1).draft.fields.find(f => f.name === 'body').value, 'Local');
-  assert.equal(f.writes.length, 1); // Rejected precondition, no overwrite/retry.
+  assert.equal(f.writes.length, 1);
 });
 
 
@@ -968,7 +948,6 @@ test('unknown writes allow inspecting the mailbox without unlocking or repeating
   assert.equal(f.writes.length, 1);
 });
 
-// Regression: both entry points must expose a real undo interval, not send first.
 test("send waits ten seconds; cancel retains draft; send-now and concurrent requests send once", async () => {
   for (const entry of ["card", "model"]) {
     const f = fixture({ autoSend: false });
@@ -1030,7 +1009,9 @@ for (const action of ['cancel', 'now']) test(`stale countdown ${action} restores
   await f.present();
   void f.tool('send');
   await f.waitCountdown();
-  assert.equal(f.cards.at(-1).statusOnly.state, 'sending');
+  const latest = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(latest.state, 'sending');
+  assert.ok(latest.pendingSend);
   f.restart();
   await f.card(action, undefined, { formValues: undefined });
   assert.equal(f.reads.length, 1);
@@ -1099,8 +1080,6 @@ test('delete waits for an in-flight save and uses its replacement IMAP UID', asy
   assert.equal(f.cards.at(-1).statusOnly.state, 'deleted');
 });
 
-// Regression: an old card silently refused deletion on any provider revision
-// change. Discard targets the logical draft, including newer content (unit tier).
 test('old cards delete the latest draft after restart, without saving or sending edits', async () => {
   for (const fields of [{}, { bodyHtml: '<p>Updated</p>', attachments: [{ key: 'image', filename: 'card.png', bytes: 42 }] }]) {
     const f = fixture({ richText: true });
@@ -1160,12 +1139,6 @@ test('readonly or mismatched drafts are not deleted; unknown deletion is never r
   assert.equal(await legacy.tool('delete'), null);
 });
 
-// User regression (unit): clicking Send while a rich-text draft is syncing gave
-// no card feedback, treated the browser's full HTML document wrapper as a fresh
-// edit (cancelling an already-queued send and forcing extra provider writes),
-// and flashed back to draft before entering the countdown.
-// Production entry: cindyMail handleCard('change'/'send'/'cancel') with a slow
-// fake adapter. Existing tests only sent after flush or via tool('send').
 test('clicking Send during rich-text sync shows cancellable preparing state immediately, avoids duplicate writes, and enters countdown cleanly', async () => {
   let release, started;
   const ready = new Promise(resolve => { started = resolve; });
@@ -1188,7 +1161,6 @@ test('clicking Send during rich-text sync shows cancellable preparing state imme
   await ready;
   assert.equal(f.cards.at(-1).draft.state, 'syncing');
 
-  // Click Send while syncing, then click a second time with the same HTML doc.
   const firstSend = f.card('send', edited);
   for (let i = 0; i < 50 && f.cards.at(-1).statusOnly?.state !== 'sending'; i++) await Promise.resolve();
   const preparing = f.cards.at(-1).statusOnly;
@@ -1202,13 +1174,11 @@ test('clicking Send during rich-text sync shows cancellable preparing state imme
   await saving;
   await f.waitCountdown();
 
-  // Only one draft save occurred (no duplicate write from HTML wrapper diff)
-  // and no intermediate draft/Send-button flash between preparing and countdown.
   assert.equal(f.writes.filter(w => !w.send).length, 1);
   assert.equal(f.writes.filter(w => w.send).length, 0);
   const transitions = f.cards.slice(beforeRelease);
   assert.equal(transitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  assert.ok(f.cards.at(-1).draft?.pendingSend || f.cards.at(-1).statusOnly?.pendingSend);
 
   await f.advance(10000);
   await Promise.all([firstSend, secondSend]);
@@ -1216,8 +1186,6 @@ test('clicking Send during rich-text sync shows cancellable preparing state imme
   assert.equal(f.continuations.length, 1);
 });
 
-// User regression (unit): cancelling a queued send while the in-flight draft
-// save is still running (record.state === 'pending') previously returned early.
 test('cancelling a preparing send during an in-flight sync cancels sending while letting the draft save finish', async () => {
   let release, started;
   const ready = new Promise(resolve => { started = resolve; });
@@ -1246,12 +1214,9 @@ test('cancelling a preparing send during an in-flight sync cancels sending while
   assert.equal(f.cards.at(-1).draft.state, 'draft');
   assert.equal(f.current().editor.body, 'Keep saving');
   assert.equal(f.writes.filter(w => w.send).length, 0);
-  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), false);
+  assert.equal(f.cards.some(c => Boolean(c.draft?.pendingSend || c.statusOnly?.pendingSend)), false);
 });
 
-// User regression (unit): (1) a slower mail:change finishing after mail:send
-// starts must not overwrite the card back to waiting/draft or re-arm autosave;
-// (2) clicking Send after a transient not_executed save failure must retry.
 test('a slower change event never clobbers an immediate Send, and Send retries transient not_executed save errors', async () => {
   let failSave = true;
   const f = fixture({
@@ -1270,21 +1235,18 @@ test('a slower change event never clobbers an immediate Send, and Send retries t
   assert.equal(f.cards.at(-1).draft.state, 'error');
   assert.equal(f.writes.length, 1);
 
-  // Retry Send without editing further after the transient failure clears.
   failSave = false;
   const retry = f.card('send', edited);
   await f.waitCountdown();
   assert.equal(f.writes.filter(w => !w.send).length, 2);
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const retryCountdown = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(retryCountdown?.state, 'sending');
+  assert.ok(retryCountdown?.pendingSend);
   await f.advance(10000);
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
 });
 
-// PR #13384 review family 1: early prepare() failures after showing preparingSend
-// (e.g. selectAccount failure before writeDraft) must unlock the card into a
-// retryable error state instead of leaving it stuck in preparingSend.
 test('prepare() restores a retryable error state when runMailDraft fails early after showing preparingSend', async () => {
   let rejectAccount = false;
   const f = fixture({
@@ -1305,20 +1267,17 @@ test('prepare() restores a retryable error state when runMailDraft fails early a
   assert.equal(afterFailure?.pendingSend, undefined);
   assert.equal(f.writes.length, 0);
 
-  // Recovering the account allows clicking Send again to save and enter countdown.
   rejectAccount = false;
   const retry = f.card('send', edited);
   await f.waitCountdown();
   assert.equal(f.writes.filter(w => !w.send).length, 1);
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const recoverCountdown = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(recoverCountdown?.state, 'sending');
+  assert.ok(recoverCountdown?.pendingSend);
   await f.advance(10000);
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
 
-  // Symmetric interleaving: an in-flight autosave publishes a preparingSend card
-  // update while holding the lock, succeeds without unlocking, and then prepare()'s
-  // queued runMailDraft fails in selectAccount() — card must still unlock to error.
   let holdSaveCopy = false;
   let releaseSaveCopy;
   let failQueuedSelect = false;
@@ -1342,13 +1301,10 @@ test('prepare() restores a retryable error state when runMailDraft fails early a
   const autosave = f2.advance(2000);
   while (!releaseSaveCopy) await new Promise((r) => setImmediate(r));
 
-  // Click Send while autosave is paused before its preparing-aware showMailDraft().
   const queuedSend = f2.card('send', edited2);
   for (let i = 0; i < 50 && f2.cards.at(-1).statusOnly?.state !== 'sending'; i++) await Promise.resolve();
   assert.equal(f2.cards.at(-1).statusOnly?.cancelLabel, '撤销');
 
-  // Drop account authorization before prepare()'s runMailDraft acquires the lock,
-  // then release autosave so it renders preparingSend via showMailDraft and finishes.
   failQueuedSelect = true;
   releaseSaveCopy();
   await autosave;
@@ -1361,9 +1317,6 @@ test('prepare() restores a retryable error state when runMailDraft fails early a
   assert.equal(unlocked?.pendingSend, undefined);
 });
 
-// PR #13384 review family 2: delayed /app-context (mailCopy) inside showMailDraft
-// must never let a stale mail:change or cancelled prepare() preview overwrite a
-// newer countdown or restored draft card.
 test('delayed mailCopy inside showMailDraft never overwrites a live send countdown or cancelled draft', async () => {
   const heldContexts = [];
   let holdAfter = -1;
@@ -1386,61 +1339,144 @@ test('delayed mailCopy inside showMailDraft never overwrites a live send countdo
   });
   await f.present();
 
-  // Case A: mail:change passes selectAccount and pauses inside showMailDraft's
-  // mailCopy(); meanwhile mail:send finishes saving and enters countdown.
   const edited = { ...f.values(), body: 'Delayed change publish' };
-  armHoldAfterOnSelect = 0; // hold the mailCopy() immediately inside showMailDraft()
+  armHoldAfterOnSelect = 0;
   const changePromise = f.card('change', edited);
   while (heldContexts.length === 0) await new Promise((r) => setImmediate(r));
 
   const sendPromise = f.card('send', edited);
   await f.waitCountdown();
-  const countdownUpdate = f.cards.at(-1);
-  assert.equal(countdownUpdate.statusOnly?.state, 'sending');
-  assert.ok(countdownUpdate.statusOnly?.pendingSend);
+  const countdownUpdate = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(countdownUpdate?.state, 'sending');
+  assert.ok(countdownUpdate?.pendingSend);
 
-  // Release the stale mail:change showMailDraft() — it must NOT clobber countdown.
   heldContexts.shift()();
   await changePromise;
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const afterStaleChange = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(afterStaleChange?.state, 'sending');
+  assert.ok(afterStaleChange?.pendingSend);
 
-  // Clean up Case A by cancelling countdown (draft is now already synced).
   await f.card('cancel');
   await sendPromise;
   assert.equal(f.cards.at(-1).draft?.state, 'draft');
 
-  // Case B: prepare() enters its preview showMailDraft() and pauses on mailCopy();
-  // meanwhile mail:cancel cancels sending and restores draft. Releasing the stale
-  // preview must NOT overwrite the restored draft with sending or error.
   let selectCount = 0;
+  const heldSelects = [];
   const f2 = fixture({
     autoSend: false,
     selectAccount: async () => {
       selectCount++;
-      // selectCount 1 = runMailDraft (already synced, returns early),
-      // selectCount 2 = prepare() right before mailCopy() + preview showMailDraft().
-      if (selectCount === 2) holdAfter = 1; // skip prepare()'s mailCopy(), hold showMailDraft()'s mailCopy()
+      if (selectCount === 1) {
+        await new Promise((resolve) => heldSelects.push(resolve));
+      }
       return undefined;
-    },
-    appContext: async () => {
-      if (holdAfter < 0) return;
-      if (holdAfter > 0) { holdAfter--; return; }
-      holdAfter = -1;
-      await new Promise((resolve) => heldContexts.push(resolve));
     },
   });
   await f2.present();
   const send2 = f2.card('send', f2.values());
-  while (heldContexts.length === 0) await new Promise((r) => setImmediate(r));
+  while (heldSelects.length === 0) await new Promise((r) => setImmediate(r));
 
   await f2.card('cancel');
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
   const countAfterCancel = f2.cards.length;
 
-  heldContexts.shift()();
+  heldSelects.shift()();
   await send2;
   assert.equal(f2.cards.length, countAfterCancel);
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
   assert.equal(f2.writes.filter(w => w.send).length, 0);
+});
+
+test('clean Send enters countdown atomically without intermediate flash, and Send Now never flashes back to draft', async () => {
+  let selectCalls = 0;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => { selectCalls++; return undefined; },
+  });
+  await f.present();
+  const beforeSend = f.cards.length;
+  selectCalls = 0;
+
+  const sendPromise = f.card('send', f.values());
+  await f.waitCountdown();
+  const sendTransitions = f.cards.slice(beforeSend);
+  assert.equal(sendTransitions.length, 1);
+  assert.equal(selectCalls, 1);
+  assert.equal(sendTransitions[0].draft?.state, 'sending');
+  assert.ok(sendTransitions[0].draft?.pendingSend);
+
+  const beforeNow = f.cards.length;
+  await f.card('now', undefined, { formValues: undefined });
+  await sendPromise;
+  const nowTransitions = f.cards.slice(beforeNow);
+  assert.equal(nowTransitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
+  assert.equal(nowTransitions[0].draft?.state, 'sending');
+  assert.equal(nowTransitions[0].draft?.pendingSend, undefined);
+  assert.equal(nowTransitions[0].draft?.status, '正在发送…');
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+});
+
+test('cold-plugin Send shows cancellable preparingSend before slow readDraft, supports cancel, and recovers on failure', async () => {
+  let releaseRead;
+  let readStarted;
+  const onReadStart = () => new Promise((resolve) => { readStarted = resolve; });
+  let failRead = false;
+  const f = fixture({
+    autoSend: false,
+    read: async () => {
+      readStarted?.();
+      await new Promise((resolve) => { releaseRead = resolve; });
+      if (failRead) return { ok: false, message: 'Mailbox timeout' };
+      return undefined;
+    },
+  });
+  await f.present();
+
+  f.restart();
+  let readGate = onReadStart();
+  const sendCancelled = f.card('send', f.values());
+  await readGate;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  assert.equal(f.cards.at(-1).statusOnly?.cancelLabel, '撤销');
+  const cancelPromise = f.card('cancel', undefined, { formValues: undefined });
+  releaseRead();
+  await Promise.all([sendCancelled, cancelPromise]);
+  assert.equal(f.cards.at(-1).draft?.state, 'draft');
+  assert.equal(f.writes.length, 0);
+
+  f.restart();
+  failRead = true;
+  readGate = onReadStart();
+  const sendFailed = f.card('send', f.values());
+  await readGate;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  releaseRead();
+  await sendFailed;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'error');
+  assert.equal(f.writes.length, 0);
+});
+
+test('account failure during Send Now recovers card to retryable error state', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: '账号授权已过期' } : undefined),
+  });
+  await f.present();
+  const sendPromise = f.card('send', f.values());
+  await f.waitCountdown();
+
+  rejectAccount = true;
+  await f.card('now', undefined, { formValues: undefined });
+  await sendPromise;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'error');
+  assert.equal(f.cards.at(-1).statusOnly?.status, '账号授权已过期');
+  assert.equal(f.writes.length, 0);
+
+  rejectAccount = false;
+  const retry = f.card('send', f.values());
+  await f.waitCountdown();
+  await f.card('now', undefined, { formValues: undefined });
+  await retry;
+  assert.equal(f.writes.filter(w => w.send).length, 1);
 });

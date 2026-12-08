@@ -6,11 +6,6 @@ import { hasCachedSessionMessages, replaceCachedSessionMessages } from './mobile
 import { clearHistoryDisk, hasHistoryDisk, historyDiskAuthority, peekHistoryDiskCached } from './remoteHistoryDiskCache';
 import { clearRemoteHistoryViews, findRemoteHistoryView } from './remoteHistoryViews';
 
-/**
- * Locally cached history for an exact (account, deviceId, sessionId) tuple lets
- * a previously opened task mount its chat surface immediately while metadata
- * verification runs in the background. Never grants dispatch or file-route access.
- */
 export function useCachedSessionHistory(deviceId: string, sessionId: string, enabled = true): boolean {
   const { user, accountGeneration } = useAuth();
   const owner = getMobileAuthOwner();
@@ -46,7 +41,6 @@ export function useCachedSessionHistory(deviceId: string, sessionId: string, ena
   return eligible && (syncCached || diskHitScope === scope);
 }
 
-/** Drop local cached history for a task that remote verification denied, deleted, or hid. */
 export function forgetCachedSessionHistory(deviceId: string, sessionId: string): void {
   if (!deviceId || !sessionId) return;
   clearRemoteHistoryViews(deviceId, sessionId);

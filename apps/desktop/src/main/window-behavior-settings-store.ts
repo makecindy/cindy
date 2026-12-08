@@ -1,22 +1,4 @@
 import { validateAdditionalSettingsOverrides } from '../shared/settingsEditableCatalog.js';
-/**
- * window-behavior-settings-store —— main 进程对窗口交互行为开关的持久化。
- *
- * File: <userData>/window-behavior-settings.json
- *
- * Defaults:
- *  - swallowActivationClick: false (首次点击直接透传,双屏用户默认更顺手;
- *    这是相对 PR #446 / macOS 原生 acceptFirstMouse:false 的行为变更,想要
- *    防误触的用户需在设置里显式打开)
- *  - windowsCloseBehavior: null (Windows 首次关闭时弹窗询问,选择后持久化)
- *  - linuxCloseBehavior: null (Linux 首次关闭时弹窗询问,选择后持久化)
- *  - awayGuard: false (macOS「离开时继续工作」;开启后由 remote-desktop/awayGuard 执行)
- *  - awayGuardDelaySeconds: null (离开多久后遮住;null 跟随系统熄屏时间)
- *
- * swallowActivationClick 仍由 renderer localStorage 承担运行时事实标准,main
- * 侧文件只供下次创建 BrowserWindow 时读取。平台关闭行为则完全由 main 侧
- * 持久化与执行,renderer 通过 IPC 读写同一份状态。
- */
 
 import { app } from 'electron';
 import path from 'node:path';
@@ -128,11 +110,7 @@ export function writeAwayGuardDelay(awayGuardDelaySeconds: AwayGuardDelaySeconds
 
 export const __testing = { normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
-// The away guard needs this computer's own Accessibility grant, like remote desktop,
-// so neither the toggle nor its per-computer delay is copied over.
 export const windowBehaviorPortableSettings = portableOverrideSettings(store, {
   omitKeys: ['awayGuard', 'awayGuardDelaySeconds'],
 });
-/** Internal Host settings adapter; no new IPC or persistence location. */
 export function getWindowBehaviorSettingsStore() { return store; }

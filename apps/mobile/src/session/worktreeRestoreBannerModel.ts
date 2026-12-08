@@ -6,7 +6,12 @@ export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' 
 export type MobileWorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
   | { state: 'no-worktree' }
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+  | {
+      state: 'restorable';
+      worktreePath: string;
+      hasSnapshot: boolean;
+      autoRestoreFailed?: boolean;
+    }
   | { state: 'gone'; worktreePath: string };
 
 export interface MobileWorktreeRestoreResult {
@@ -19,7 +24,6 @@ export interface MobileWorktreeRestoreResult {
 const STORAGE_KEY_PREFIX = 'cindy:worktreeRestoreDismissal:';
 const dismissedMemory = new Map<string, string>();
 
-/** Extract managed worktree folder name from POSIX or Windows absolute path. */
 export function worktreeNameFromPath(worktreePath: string): string {
   return worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? '';
 }
@@ -33,10 +37,15 @@ export function worktreeRestoreBannerSignature(
 
 export function resolveWorktreeRestoreBannerVariant(
   status: MobileWorktreeRestoreStatus | null | undefined,
-): { variant: WorktreeRestoreBannerVariant; worktreePath: string } | null {
+): { variant: WorktreeRestoreBannerVariant; worktreePath: string; autoRestoreFailed: boolean } | null {
   if (!status || typeof status !== 'object') return null;
   if (status.state === 'restorable' && typeof status.worktreePath === 'string' && status.worktreePath) {
-    return { variant: 'missing', worktreePath: status.worktreePath };
+    if (status.autoRestoreFailed === false) return null;
+    return {
+      variant: 'missing',
+      worktreePath: status.worktreePath,
+      autoRestoreFailed: status.autoRestoreFailed === true,
+    };
   }
   if (
     status.state === 'present'
@@ -44,7 +53,7 @@ export function resolveWorktreeRestoreBannerVariant(
     && typeof status.worktreePath === 'string'
     && status.worktreePath
   ) {
-    return { variant: 'pending', worktreePath: status.worktreePath };
+    return { variant: 'pending', worktreePath: status.worktreePath, autoRestoreFailed: false };
   }
   return null;
 }
@@ -92,7 +101,6 @@ export async function dismissWorktreeRestoreBanner(
   try {
     await AsyncStorage.setItem(`${STORAGE_KEY_PREFIX}${key}`, signature);
   } catch {
-    // Memory cache still suppresses repeat prompts for this session.
   }
 }
 
@@ -105,7 +113,6 @@ export async function clearWorktreeRestoreBannerDismissal(
   try {
     await AsyncStorage.removeItem(`${STORAGE_KEY_PREFIX}${key}`);
   } catch {
-    // Non-fatal storage cleanup failure.
   }
 }
 

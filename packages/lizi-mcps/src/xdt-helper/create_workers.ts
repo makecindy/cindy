@@ -1,10 +1,3 @@
-/**
- * xdt-helper/create_workers.ts —— 确定性批量创建 Orca workers。
- *
- * 批次按序执行，慢调用提供可查询的进度，最终汇总逐项结果，并在首次命中
- * hard limit 后停止调用 host，避免同批剩余项继续产生无效重试。
- */
-
 import { randomUUID } from 'node:crypto';
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -107,7 +100,6 @@ function hostNotReadySuggestions(): string[] {
   return [`等待 ${BRAND_NAME} 主进程协同服务就绪后，只重试未创建项。`];
 }
 
-/** 已创建 Worker 的首条任务到了哪一步；只列非零项，让用户看到的是事实而不是「已在运行」。 */
 function describeInitialTasks(states: readonly InitialTaskState[]): string {
   if (states.length === 0) return '';
   const count = (state: InitialTaskState) => states.filter((item) => item === state).length;
@@ -137,7 +129,6 @@ function buildUserReport(params: {
   const notCreatedCount = params.failureCount + params.skippedCount;
   const unconfirmed = params.unknownCount ? `，另有 ${params.unknownCount} 个创建结果未确认，请勿重复创建` : '';
   const base = `本批请求创建 ${params.requestCount} 个 Worker，实际创建成功 ${params.successCount} 个，创建失败 ${params.failureCount} 个，未尝试 ${params.skippedCount} 个，共 ${notCreatedCount} 个未创建${unconfirmed}`;
-  // 提前结束的批次里，已创建的 Worker 同样要说明首条任务到了哪一步（Lead 逐字转告这句汇总）。
   const tasks = describeInitialTasks(params.initialTaskStates);
   if (params.stopReason === 'WORKER_LIMIT_HARD_EXCEEDED' && params.limit) {
     return `${base}；当前 hard limit 为 ${params.limit.workerHardLimit}，已占用 ${params.limit.occupiedSlots} 个槽位。可在协同设置中提高 hard limit、复用已有 Worker，或归档不再需要的 Worker 后分批执行剩余任务。${tasks}`;
@@ -148,13 +139,9 @@ function buildUserReport(params: {
   return `${base}。${tasks}`;
 }
 
-// Only slow calls need a retrievable receipt. Key by the authenticated Lead so a
-// replacement MCP connection can recover it without knowing the lost batch ID.
 type BatchReceipt = { batch_id: string; status: string; results: object[]; user_report: string };
 type StoredReceipt = BatchReceipt | { snapshot: () => BatchReceipt; settled: AbortSignal };
 type BatchStore = Map<string, Map<string, StoredReceipt>>;
-/** Construct once at host composition and share across MCP engines. A database
- * owner generation identifies the receipt scope even when session IDs coincide. */
 export function createWorkerBatchStore(currentOwner: () => object | null) {
   const owners = new WeakMap<object, BatchStore>();
   return () => {
@@ -171,7 +158,6 @@ export function createWorkerBatchStore(currentOwner: () => object | null) {
 
 export interface WorkerBatchContext {
   getWorkerBatchStore?: ReturnType<typeof createWorkerBatchStore>;
-  /** A mutation admitted for the current turn must finish before reporting back to it. */
   requiresActiveBatchTurn?: () => boolean;
 }
 
@@ -179,7 +165,6 @@ export function readWorkerCreationBatches(store: BatchStore | undefined, lead: s
   return Array.from(store?.get(lead)?.values() ?? [], receipt => 'snapshot' in receipt ? receipt.snapshot() : receipt);
 }
 
-/** Wait on the existing batch, leaving room for MCP transport overhead. */
 export async function waitForWorkerCreationBatch(store: BatchStore | undefined, lead: string, id: string) {
   const receipt = store?.get(lead)?.get(id);
   if (!receipt || !('settled' in receipt) || receipt.settled.aborted) return;
@@ -239,8 +224,6 @@ async function runBatch(
       initialTask: worker.initial_task,
       ...(worker.initial_task ? { retryRejectedInitialTask: true } : {}),
     });
-    // Remote open can lose its acknowledgement after committing. The caller
-    // must inspect this item instead of treating it as an uncreated worker.
     if (!result.ok && result.errorCode === 'DELIVERY_UNKNOWN') {
       unknownCount += 1;
       results.push({ ...baseResult(worker), status: 'unknown', initial_task_state: worker.initial_task ? 'unknown' : 'none',
@@ -372,8 +355,6 @@ export function registerCreateWorkersTool(
           ? '本批创建中断，最后尝试项的创建与首单结果未确认。请核对后再操作。'
           : '本批仍在按序创建。请在本轮用 list_workers 的 wait_for_batch 参数传入本 batch_id，取得终态后汇报，请勿重复创建或派发。',
       });
-      // Keep the original per-item authority/context. Timing out the wait must
-      // neither cancel admission nor start a second loop.
       let timer: ReturnType<typeof setTimeout>;
       let receipts: Map<string, StoredReceipt> | undefined;
       const settled = new AbortController();

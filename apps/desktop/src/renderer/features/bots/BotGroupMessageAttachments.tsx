@@ -3,14 +3,7 @@ import {
   type AttachmentCollectionItem,
 } from '@/components/chat/AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
-import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
-/**
- * 群聊消息的附件（docs/product-rules/bot-group-chat.md §3.1），主群时间线与 Thread 共用。
- *
- * 和任务里用户消息的附件同一套呈现：图片是同款附件图（点开看图器，右键复制 / 定位），
- * 文件是同款 chip（文本预览或交系统应用，右键菜单）。服务器附件还没取到这台电脑时，
- * 在原位置显示「正在加载」或「暂时无法加载」，不让附件悄悄消失，也不把它写回正文。
- */
+import { ImageGalleryContext, type GalleryImage } from '@/components/chat/ImageGalleryContext';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -34,12 +27,16 @@ export function BotGroupMessageAttachments({
   attachments,
   align,
   onRetryAttachment,
+  resolveAttachmentPath,
+  recoverAttachmentImage,
+  resolveAttachmentImage,
 }: {
   attachments: readonly BotGroupAttachment[];
-  /** `end` under the user's own bubble; `start` beside an avatar. */
   align: 'start' | 'end';
-  /** Re-triggers a failed remote attachment download without reloading the whole room. */
   onRetryAttachment?: (attachment: BotGroupAttachment) => void;
+  resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
+  recoverAttachmentImage?: (attachment: BotGroupAttachment) => Promise<boolean>;
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState<{ path: string; name: string } | null>(null);
@@ -47,7 +44,6 @@ export function BotGroupMessageAttachments({
   const rows = botGroupAttachmentRows(attachments);
   if (rows.length === 0) return null;
   const untitled = t('bots.groupChat.files.untitled');
-  // Keyed by attachment id in the sent order: an arriving attachment replaces only its own slot.
   const renderSlot = (slot: BotGroupAttachmentSlot) => {
     const name = slot.attachment.name || untitled;
     if (slot.kind === 'image') {
@@ -57,6 +53,9 @@ export function BotGroupMessageAttachments({
           src={slot.url}
           filename={name}
           variant="user-attached"
+          recoverImage={slot.url.startsWith('xdt-file://local/') && recoverAttachmentImage
+            ? () => recoverAttachmentImage(slot.attachment) : undefined}
+          resolveImage={resolveAttachmentImage && (() => resolveAttachmentImage(slot.attachment, slot.url))}
         />
       );
     }
@@ -77,22 +76,25 @@ export function BotGroupMessageAttachments({
       <UserAttachmentChip
         key={slot.attachment.id}
         file={{ name, path: slot.path }}
-        onOpenTextPreview={(chip) => {
-          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(slot.path)) {
-            void openHtmlFileByPreference('', slot.path, t, undefined, 'external');
+        resolvePath={resolveAttachmentPath && (() => resolveAttachmentPath(slot.attachment, slot.path))}
+        onOpenTextPreview={(chip, path) => {
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(path)) {
+            void openHtmlFileByPreference('', path, t, undefined, 'external');
             return;
           }
           chipRef.current = chip;
-          setTextPreview({ path: slot.path, name });
+          setTextPreview({ path, name });
         }}
       />
     );
   };
   const gallery = rows
     .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot) =>
-      slot.kind === 'image' ? [{ src: slot.url, galleryId: slot.attachment.id }] : [],
-    );
+    .flatMap((slot): GalleryImage[] => slot.kind === 'image' ? [{
+      src: slot.url,
+      galleryId: slot.attachment.id,
+      resolveActionSource: resolveAttachmentImage && ((src) => resolveAttachmentImage(slot.attachment, src)),
+    }] : []);
   const collection: AttachmentCollectionItem[] = rows
     .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
     .flatMap((slot): AttachmentCollectionItem[] =>
@@ -150,7 +152,6 @@ export function BotGroupMessageAttachments({
   );
 }
 
-/** A file that is not on this computer yet: the same chip shape, not openable, with its state. */
 function PendingAttachmentChip({
   state,
   name,
@@ -178,7 +179,6 @@ function PendingAttachmentChip({
       ) : (
         <FileTypeIcon name={name} size={14} className="shrink-0" />
       )}
-      {/* 名字先让出宽度；窄气泡里较长的状态译文（西语、法语等）也可省略，完整内容在 title 里。 */}
       <span className="min-w-0 shrink-[3] truncate">{name}</span>
       <span aria-hidden="true" className="min-w-0 truncate font-normal text-[var(--text-tertiary)]">
         {status}

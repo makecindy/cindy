@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
-// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
-// 混合余额是菜单用量的辅助读取，不在这几条用例的范围里：读不到时菜单照旧按单个账号显示。
 vi.mock('@/session/useSessionMixedBalance', () => ({ useSessionMixedBalance: () => null }));
 vi.mock('react-native-svg', () => ({
   default: ({ children, ...props }: any) => createElement('svg', props, children),
@@ -141,9 +139,6 @@ vi.mock("@/session/SheetSurface", () => ({
 }));
 vi.mock("@/session/messageActions", () => ({ writeClipboardText: vi.fn(), formatModelShortLabel: (id: string) => id }));
 
-// Unit: the new primary-menu entry must open the linked PR/MR even if its status
-// lookup fails. Existing context/rename tests never exercised linked destinations.
-// Minimal input: one GitHub PR plus a self-hosted GitLab MR with unknown status.
 it('opens linked PRs and MRs from the primary menu with status labels and handles open failures', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   await i18n.changeLanguage('en');
@@ -179,9 +174,6 @@ it('opens linked PRs and MRs from the primary menu with status labels and handle
   }
 });
 
-// Unit: #10106 originally reused a fresh cache after details-page edits. Render
-// the real menu and PR hook, change the remote association reply while hidden,
-// then reopen inside the cache TTL; the old link must be replaced immediately.
 it('shows edited associations when returning from details to the primary menu', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   await i18n.changeLanguage('en');
@@ -253,7 +245,6 @@ it("reopening the primary menu after info does not initialize an engine, but ent
       root.render(<SessionMenuSheet {...props} initialView="menu" />),
     );
     expect(reader.getContextUsage).toHaveBeenCalledOnce();
-    // Both surfaces stay mounted. The primary card is the first summary entry.
     const search = host.querySelector('[data-testid="session.detailsSearch"]');
     expect(search).not.toBeNull();
     await act(async () => (search as HTMLElement).click());
@@ -282,5 +273,4 @@ it("reopening the primary menu after info does not initialize an engine, but ent
   }
 });
 
-// These menu tests exercise the entry only; the project form owns native media dependencies.
 vi.mock('../session/ProjectSettingsSheet', () => ({ ProjectSettingsSheet: () => null }));

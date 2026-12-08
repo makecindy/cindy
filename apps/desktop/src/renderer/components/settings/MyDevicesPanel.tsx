@@ -2,21 +2,6 @@ import { remoteControlSettings } from './RemoteControlSection.settings-search';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-/**
- * MyDevicesPanel —— 「远程控制」页统一的「我的设备」面板。
- * ---------------------------------------------------------------------------
- * 合并原 ControlThisMacPanel(inbound)+ ControllableDevicesPanel(outbound):同一份同账号设备
- * 列表,每台设备一张卡,在一处管理两个方向 + 设备本身(重命名 / 删除)。
- *
- *  - 首行「本机」:承载本机重命名、「允许其他设备控制本机」总开关(总闸)+ relay 连接状态。
- *  - 其余每台设备按方向分两行胶囊(统一授权 B 方案,2026-11-03):
- *      · 「我可以:控制它」(outbound = controlEnabled):对方已拒绝本机时整行**不展示**(不让用户看到
- *        控不了的选中态而纠结);对方未开被控时仍可编辑(本地偏好独立于对方状态),附「对方未开启被控」说明;
- *      · 「它可以:控制本机」(inbound = revoke/restore 的反面):总开关关时置灰。
- *    以后的模型 key 同步、模型共享也作为「它可以」行的胶囊加入。
- *
- * 模型 = 总闸 + 逐设备例外。底层全部复用 useDeviceLinkSettings,本面板只做组装与展示。
- */
 
 import {
   useCallback,
@@ -38,6 +23,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useDeleteDeviceDialog } from './useDeleteDeviceDialog';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import {
   DeviceUpdateDialog,
@@ -106,80 +92,37 @@ function deviceSubtitle(
   return parts.join(' · ');
 }
 
-/**
- * Cloud instance operations on their device cards, supplied by features/cloud-settings or
- * features/cloud-computers. Absent, the panel renders ordinary devices only.
- */
 export interface MyDevicesCloudSlot {
-  /**
-   * A cloud instance/computer still managed here: pinned with this computer outside the
-   * collapsed list, and its directory entry cannot be deleted directly here.
-   */
   isManaged(deviceId: string): boolean;
-  /** Cloud lifecycle allows connecting remote desktop (not asleep, starting or waiting for login). */
   remoteDesktopReady(deviceId: string): boolean;
-  /** Optional: cloud lifecycle allows remote Settings & Update actions (defaults to true). */
   remoteActionsReady?(deviceId: string): boolean;
-  /** Optional: suppress universal Settings & Update buttons when the slot owns its own menu (legacy CIS). */
   hideUniversalActions?(deviceId: string): boolean;
-  /**
-   * The instance's state from CIS or Cloud Computer, in place of the directory's online / last seen on its card;
-   * null for other devices.
-   */
+  hostUpdateComputerId?(deviceId: string): string | null;
   status(
     deviceId: string,
   ): {
     label: string;
     live: boolean;
     progress?: boolean;
-    /** Optional: still being read; a spinner goes before the subtitle. */
     pending?: boolean;
-    /** Optional control right after the subtitle (a retry beside a read failure). */
     action?: ReactNode;
   } | null;
-  /** Optional small badge rendered right beside the device title (e.g. 「云主机」 / 「已停止发放」). */
   titleBadge?(deviceId: string): ReactNode;
-  /** Optional extra spec/location summary shown in the card subtitle (e.g. 「4 vCPU · 8 GB · 新加坡」). */
   subtitleMeta?(deviceId: string): string | null;
-  /**
-   * Optional: the name a managed cloud instance shows everywhere (its card, menu, dialogs, remote
-   * desktop), with the usual 「(n)」 when another device has the same name; null for other devices.
-   */
   displayName?(device: { deviceId: string; name: string }): string | null;
-  /** Optional: that name without the 「(n)」, where a rename of the card starts; null for others. */
   baseName?(device: { deviceId: string; name: string }): string | null;
-  /**
-   * Optional: where a cloud card or extra row goes among the cloud cards (name order); absent,
-   * directory cards come first and the extra rows after them.
-   */
   order?(deviceId: string): number;
-  /** The instance's rows between the card header and its access controls; null for other devices. */
   extras(device: DeviceLinkDeviceView): ReactNode;
-  /** Optional instance actions in the header row, before remote desktop; absent, the row is unchanged. */
   headerActions?(device: DeviceLinkDeviceView): ReactNode;
-  /**
-   * Optional: the instance's own actions as menu rows (DropdownMenuItem / Separator), placed in the
-   * device's shared 「⋯」 menu (card button, right-click, detail header). When present, that menu
-   * replaces headerActions in the device cards; null for other devices (or when it has no rows).
-   * `place` says where the menu opened: rows that act on the open details (展开 / 收起详情) only
-   * belong in `details`, since a click on the card is what opens them.
-   */
   menuItems?(device: DeviceLinkDeviceView, place: DeviceMenuPlace): ReactNode;
-  /** Optional footer below the access rows (e.g. Cloud Computer renewal strip and details). */
   footer?(device: DeviceLinkDeviceView): ReactNode;
-  /** Cards after the directory's instances: unlinked/stopped cloud computers or CIS-only instances. */
   extraRows: readonly { deviceId: string; node: ReactNode }[];
-  /** 尚未进入 Device Link 目录的云主机精简卡片模型，供统一网格与详情抽屉复用。 */
   standaloneCards?: readonly MyDevicesStandaloneCloudCard[];
-  /** List read failure notice, shown above the extra rows. */
   notice: string | null;
-  /** Optional: the list could not be read and there is no card; the device list's own error line. */
   listError?: ReactNode;
-  /** Optional: the list's 「刷新」 also reads the instances again; absent, it reads the directory only. */
   refresh?(): void;
 }
 
-/** Where a device's shared 「⋯」 menu opened: on its card (button or right-click) or in its open details. */
 export type DeviceMenuPlace = 'card' | 'details';
 
 export interface MyDevicesStandaloneCloudCard {
@@ -192,17 +135,11 @@ export interface MyDevicesStandaloneCloudCard {
   systemLabel?: string | null;
   badge?: ReactNode;
   headerActions?: ReactNode;
-  /** Optional: the same actions as menu rows for the card's shared 「⋯」 menu (see MyDevicesCloudSlot.menuItems). */
   menuItems?: (place: DeviceMenuPlace) => ReactNode;
   extras?: ReactNode;
   footer?: ReactNode;
 }
 
-/**
- * 深链聚焦某台设备:行渲染出来后滚入视野。等两帧再滚 —— 设置页自己的
- * section 深链滚动(父组件 effect,同帧 rAF)会先把容器滚到「我的设备」顶部,
- * 这里要排在它之后,否则被它盖掉。每个 focusRequestKey 只聚焦一次。
- */
 function useFocusDeviceRow(
   rowRefs: MutableRefObject<Map<string, HTMLLIElement>>,
   focusDeviceId: string | null | undefined,
@@ -218,8 +155,6 @@ function useFocusDeviceRow(
       second = window.requestAnimationFrame(() => {
         const row = rowRefs.current.get(focusDeviceId);
         if (!row) return;
-        // 真正滚到后才记为已处理:列表刷新等让 effect 在两帧之间被清理时,
-        // 重新运行仍会再定位一次,不会因提前记账而永远跳过。
         handledKeyRef.current = focusRequestKey;
         const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
         row.scrollIntoView?.({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
@@ -232,7 +167,6 @@ function useFocusDeviceRow(
   }, [focusDeviceId, focusRequestKey, rowRefs, rowRendered]);
 }
 
-/** 设备卡内的一条控件行:左标签(可带原因副文案)+ 右控件。 */
 function ControlRow({
   label,
   reason,
@@ -253,10 +187,6 @@ function ControlRow({
   );
 }
 
-/**
- * 设备卡里的一项权限:可切换的胶囊。选中 = chip 填充 + 对勾,未选 = 描边。
- * 语义与原 Switch 相同(aria-pressed 代替 switch 的 checked),点击即生效、不弹确认。
- */
 function AccessPill({
   label,
   ariaLabel,
@@ -279,7 +209,6 @@ function AccessPill({
       onClick={() => onToggle(!pressed)}
       className={cn(
         'inline-flex h-7 select-none items-center gap-1 whitespace-nowrap rounded-full border text-12 transition-colors duration-[var(--motion-fast,150ms)]',
-        // 全局 *:focus-visible 去掉了 outline,焦点环与 Switch 一样用 ring。
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
         'disabled:cursor-not-allowed disabled:opacity-40',
         pressed
@@ -293,7 +222,6 @@ function AccessPill({
   );
 }
 
-/** 一个方向一行:左边「我可以 / 它可以」,右边该方向的胶囊,原因副文案在胶囊下面。 */
 function AccessRow({
   label,
   reason,
@@ -314,34 +242,18 @@ function AccessRow({
   );
 }
 
-/**
- * variant:
- *  - 'all'    完整面板(本机卡 + 刷新 + 其它设备),独立使用时的默认形态
- *  - 'self'   仅本机卡(重命名 + 被控总开关 + relay 状态)——供折叠布局把本机常驻外层
- *  - 'others' 仅刷新按钮 + 其它设备列表——折叠区内容(白名单账号不含云实例)
- *  - 'cloud'  仅云实例(目录里的云实例卡 + 只在云端列表里的实例 + 领取入口)——与本机卡一起
- *             常驻折叠区外,「我的设备」收起时也可见;没有 cloud 时不渲染
- * 'self' 与 'others' 成对使用时传同一个 s,数据单源;两实例的重命名编辑态互不相干
- * (同一时刻只会编辑其中一边的设备)。
- */
 type MyDevicesPanelProps = {
   s: DeviceLinkSettings;
   variant?: 'all' | 'self' | 'others' | 'cloud';
   selfSettings?: ReactNode;
-  /** SSH to the other devices (this computer as controller); absent, the cards have no SSH row. */
   sshHosts?: {
     hosts: ReadonlyMap<string, SshDeviceHostView>;
     restore: (deviceId: string) => Promise<void>;
   };
-  /** 深链要聚焦的设备(本实例渲染了该设备时才处理)。 */
   focusDeviceId?: string | null;
-  /** 聚焦请求的唯一键;同一设备被再次请求时随之变化。 */
   focusRequestKey?: string | null;
-  /** 云主机 / 云实例运维槽位;缺省时与普通账号完全一致。 */
   cloud?: MyDevicesCloudSlot;
-  /** 「我的设备」折叠态，供远程设置返回路径保留展开状态。 */
   devicesOpen?: boolean;
-  /** 传入后「其它设备」区域直接复用与状态弹窗一致的卡片网格与详情面板。 */
   peerLinks?: PeerLinksState;
   relayName?: string;
   onDeviceRemoved?: (deviceId: string) => void;
@@ -388,11 +300,15 @@ function MyDevicesPanelBody({
     [s],
   );
   const { requestDelete, deleting, dialog } = useDeleteDeviceDialog(removeDevice);
-  // 被对方撤销了本机访问权限的设备(控制端内存推导)。
   const revokedByPeer = useSyncExternalStore(
     revokedDevicesStore.subscribe,
     revokedDevicesStore.getSnapshot,
     revokedDevicesStore.getSnapshot,
+  );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
   );
   const peerUpdateSnapshot = useSyncExternalStore(
     peerUpdateStore.subscribe,
@@ -407,10 +323,7 @@ function MyDevicesPanelBody({
 
   const self = (s.devices ?? []).find((d) => d.isSelf);
   const selfName = self ? selfDeviceName(self) : '';
-  // 与切换栏同一排序规则:按稳定身份(名字 → deviceId),不跟服务端的「在线/lastSeen 倒序」——
-  // 短期上下线 / 心跳不再让顺序跳动,设备只在原位改在线点。本机单独置顶(下面单独渲染)。
   const allOthers = (s.devices ?? []).filter((d) => !d.isSelf).sort(compareDevicesByName);
-  // 白名单账号的云实例常驻在 'cloud' 里,不出现在折叠的其它设备列表中。
   const cloudDevices = cloud ? allOthers.filter((d) => cloud.isManaged(d.deviceId)) : [];
   const others = cloud ? allOthers.filter((d) => !cloud.isManaged(d.deviceId)) : allOthers;
   const revokedControllers = new Set(s.revokedControllers);
@@ -431,10 +344,8 @@ function MyDevicesPanelBody({
   );
   useFocusDeviceRow(rowRefs, focusDeviceId, focusRequestKey, focusRowRendered);
 
-  // 连接问题(鉴权失效/被顶号/超限/版本不符/反复掉线)时不再显示笼统的 connecting 黄点。
   const activeConnectionIssue = resolveActiveConnectionIssue(s.linkStatus, s.connectionIssue);
   const identityConflict = useDeviceIdentityConflict();
-  // 已确认另一台电脑在用本机身份时，下方的冲突说明已经讲清原因，不再叠一句笼统的「被取代 / 反复断开」。
   const connectionIssueText = activeConnectionIssue
     && !(identityConflict && (activeConnectionIssue.kind === 'replaced' || activeConnectionIssue.kind === 'unstable'))
     ? t(`settings.devices.connectionIssue.${activeConnectionIssue.kind}`)
@@ -454,14 +365,11 @@ function MyDevicesPanelBody({
       : allOthers.find((d) => d.deviceId === deviceId)?.name.trim() ?? '';
     setEditingId(null);
     if (name === currentName) return;
-    // A cloud card starts from its own name, which may come from CIS: unchanged, nothing to save.
     const listed = allOthers.find((d) => d.deviceId === deviceId);
     if (name && listed && name === cloud?.baseName?.(listed)) return;
     await s.rename(deviceId, name || null);
   };
 
-  // 关掉「允许它控制本机」= 撤销访问权限;打开 = 恢复。设置页是有意操作,**不弹二次确认** ——
-  // 撤销确认只留给 ControlledBanner 那种「选项外的浮层提示」侧边按钮(防误点)。
   const onInboundChange = async (deviceId: string, next: boolean) => {
     if (next) await s.restore(deviceId);
     else await s.revoke(deviceId);
@@ -512,7 +420,6 @@ function MyDevicesPanelBody({
               {cloud.listError}
             </li>
           ) : null}
-          {/* Directory cards and standalone cloud rows together, in the slot's order (stable otherwise). */}
           {[
             ...cloudDevices.map((d) => ({ deviceId: d.deviceId, node: () => renderDevice(d) })),
             ...cloud.extraRows.map((row) => ({
@@ -569,7 +476,6 @@ function MyDevicesPanelBody({
             : t(remoteControlSettings.devices.titleKey)
         }
       >
-        {/* 本机:承载重命名 + 被控总开关 + relay 状态 */}
         {variant !== 'others' && (
         <li
           ref={self ? bindRow(self.deviceId) : undefined}
@@ -667,7 +573,6 @@ function MyDevicesPanelBody({
                   : `${t('settings.devices.thisDevice')} · ${t(`settings.devices.linkStatus.${s.linkStatus}`)}`}
               </span>
               {activeConnectionIssue?.kind === 'device-removed' && activeConnectionIssue.rejoinable ? (
-                // 官方网络上被移除:在本机点「重新加入」就回来,不需要重新登录。
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-11 text-[var(--error-fg)]">
                     {t('settings.devices.rejoin.hint')}
@@ -727,7 +632,6 @@ function MyDevicesPanelBody({
         </li>
         )}
 
-        {/* 其余同账号设备 */}
         {variant === 'self' ? null : s.listError ? (
           <li className="rounded-xl border border-[var(--border-default)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
             {s.listError}
@@ -751,9 +655,9 @@ function MyDevicesPanelBody({
     </div>
   );
 
-  // One device card, shared by the other-devices list and the cloud instance list.
   function renderDevice(d: DeviceLinkDeviceView) {
             const peerRevoked = revokedByPeer.has(d.deviceId);
+            const identityUntrusted = d.online && untrustedTransport.has(d.deviceId);
             const control = controlToggleState(d);
             const inbound = inboundToggleState(s.enabled, revokedControllers.has(d.deviceId));
             const isControlling = controlling.has(d.deviceId);
@@ -761,7 +665,6 @@ function MyDevicesPanelBody({
             const titleBadge = cloud?.titleBadge?.(d.deviceId) ?? null;
             const extraMeta = cloud?.subtitleMeta?.(d.deviceId) ?? null;
             const sshView = sshHosts?.hosts.get(d.deviceId) ?? null;
-            // A cloud instance's own name (one per instance, as everywhere else it shows).
             const title =
               cloud?.displayName?.(d) ?? deviceLabel({ ...d, name: deviceDisplayName(d.deviceId, d.name, s.devices ?? []) }, t);
             const controlReason =
@@ -795,18 +698,19 @@ function MyDevicesPanelBody({
                 data-device-id={d.deviceId}
                 className={cardClass}
               >
-                {/* header: 状态点 + 名字(可编辑) + 元信息 + 远程设置/更新/远程桌面/重命名/删除 */}
                 <div className="flex items-center gap-3">
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${isControlling ? 'animate-pulse' : ''}`}
                     style={{
-                      backgroundColor: isControlling
-                        ? 'var(--status-bar-accent)'
-                        : cloudStatus?.progress
-                          ? 'var(--remote-status-progress)'
-                          : (cloudStatus ? cloudStatus.live : d.online)
-                            ? 'var(--remote-status-ready)'
-                            : 'var(--remote-status-disconnected)',
+                      backgroundColor: identityUntrusted
+                        ? 'var(--error-fg)'
+                        : isControlling
+                          ? 'var(--status-bar-accent)'
+                          : cloudStatus?.progress
+                            ? 'var(--remote-status-progress)'
+                            : (cloudStatus ? cloudStatus.live : d.online)
+                              ? 'var(--remote-status-ready)'
+                              : 'var(--remote-status-disconnected)',
                     }}
                     aria-hidden
                   />
@@ -850,8 +754,6 @@ function MyDevicesPanelBody({
                       </div>
                     )}
                     {cloudStatus?.pending ? (
-                      // Still being read: the spinner goes right before the state, as the local
-                      // version rows put it before their status (HarnessVersionMenuRow).
                       <span className="break-words text-11 text-[var(--text-tertiary)]">
                         {deviceSubtitle(d, t, { isControlling, statusOverride: '', extraMeta })}
                         {' · '}
@@ -866,8 +768,14 @@ function MyDevicesPanelBody({
                         {cloudStatus.action}
                       </span>
                     ) : (
-                      <span className="break-words text-11 text-[var(--text-tertiary)]">
-                        {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus?.label, extraMeta })}
+                      <span className={cn('break-words text-11', identityUntrusted ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]')}>
+                        {deviceSubtitle(d, t, {
+                          isControlling,
+                          statusOverride: identityUntrusted
+                            ? t('settings.remoteControl.v2.attention.identityUntrusted')
+                            : cloudStatus?.label,
+                          extraMeta,
+                        })}
                       </span>
                     )}
                   </div>
@@ -912,6 +820,7 @@ function MyDevicesPanelBody({
                                   deviceName: title,
                                   appVersion: d.appVersion,
                                   platform: d.platform,
+                                  cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                                 })
                               }
                               className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
@@ -953,7 +862,6 @@ function MyDevicesPanelBody({
                       >
                         <Pencil size={13} />
                       </button>
-                      {/* CIS / 云主机不提供直接删除目录档案:通过云主机菜单或网页端释放。 */}
                       {!cloud?.isManaged(d.deviceId) && (
                       <button data-settings-search-action="Open confirmation to remove this device"
                         type="button"
@@ -969,10 +877,14 @@ function MyDevicesPanelBody({
                   )}
                 </div>
 
+                {identityUntrusted ? (
+                  <p className="mt-2 text-12 leading-[1.5] text-[var(--error-fg)]">
+                    {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+                  </p>
+                ) : null}
+
                 {cloud?.extras(d) ?? null}
 
-                {/* 两个方向各一行。手机等「不可被控」的设备、以及对方已拒绝本机的设备,都不展示「我可以」行
-                    (前者永远控不了;后者避免让用户看到一个控不了的选中态而纠结)。 */}
                 <div className="mt-3 grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-4 gap-y-2 border-t border-[var(--border-default)] pt-3">
                   {canBeControlledPlatform(d.platform, d.app) && !peerRevoked && (
                     <AccessRow label={t('settings.remoteControl.myDevices.iCan')} reason={controlReason}>
@@ -996,7 +908,6 @@ function MyDevicesPanelBody({
                       onToggle={(v) => void onInboundChange(d.deviceId, v)}
                     />
                   </AccessRow>
-                  {/* SSH to that device, kept by this computer (shown once that device offered SSH access). */}
                   {sshView && sshHosts && (
                     <AccessRow label={t('settings.remoteControl.sshAccess.device.rowName')}>
                       <SshDeviceHostRow view={sshView} name={title} onRestore={sshHosts.restore} />

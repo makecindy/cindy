@@ -247,7 +247,6 @@ describe('sidebar project visibility', () => {
   });
 });
 
-// Unit: hidden projects must retain group task entry points for both stored workspace kinds.
 it.each(['dialogue', 'project'] as const)('keeps a hidden group project task visible as dialogue (%s)', kind => {
   const task = { ...session({ workingDir: '/group-repo', workspaceKind: kind }),
     companion: { id: 'buddy', role: 'group', taskProjectDir: '/group-repo' } } as Session;

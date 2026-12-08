@@ -1,9 +1,3 @@
-/**
- * hook-control bindings 单测: os.tmpdir 临时文件(规则 23: 测试路径一律走系统
- * 临时目录, 收尾清理)。重点是「只存 externalKey -> sessionId」这条不变量 ——
- * 绑定里不留任何授权状态, 能否复用每次由 dispatcher 现场按工作目录映射判定。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,7 +82,6 @@ describe('hook binding store', () => {
 
     store.set('conn-1', 'k', 'sess-1');
     expect(store.get('conn-1', 'k')).toBe('sess-1');
-    // 另一个坏命名空间不受影响, 直到它自己被写入时才重建
     store.set('conn-2', 'k', 'sess-2');
     expect(store.get('conn-2', 'k')).toBe('sess-2');
   });
@@ -97,11 +90,9 @@ describe('hook binding store', () => {
     const store = makeStore();
     store.set('conn-1', '__proto__', 'sess-evil');
 
-    // 写进去的是自有键, 不是原型
     expect(({} as Record<string, unknown>).sessionId).toBeUndefined();
     expect(Object.getPrototypeOf({})).toBe(Object.prototype);
     expect(store.get('conn-1', '__proto__')).toBe('sess-evil');
-    // 普通键不受影响, 且没被原型上的东西串味
     expect(store.get('conn-1', 'constructor')).toBeNull();
 
     store.set('conn-1', 'normal', 'sess-1');

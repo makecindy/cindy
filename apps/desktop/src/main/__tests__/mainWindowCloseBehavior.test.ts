@@ -74,10 +74,6 @@ function createFallbackHarness<TBehavior>(initialBehavior: TBehavior | null, fal
 }
 
 describe('main window close behavior prompt', () => {
-  // #6091: minimize is a no-op on Hyprland. Exercise the production policy with
-  // that exact window behavior; previous coverage only asserted minimize calls.
-  // Unit tier: visible state, fullscreen events and tray failures are in-memory.
-  // Standalone Vitest duration: 0.158s (macOS, 2026-10-30).
   function hyprlandHarness() {
     const listeners = new Map<string, Set<() => void>>();
     const window = {
@@ -88,7 +84,7 @@ describe('main window close behavior prompt', () => {
       hide() {
         this.visible = false;
       },
-      minimize: vi.fn(), // Hyprland intentionally does nothing.
+      minimize: vi.fn(),
       isDestroyed() {
         return this.destroyed;
       },
@@ -124,8 +120,6 @@ describe('main window close behavior prompt', () => {
     return { window, options, listeners };
   }
 
-  // PR #8051 review: reopen before leave-full-screen must override the old hide.
-  // The earlier fullscreen coverage only tested completion/destruction, not reopening.
   it.each(['explicit reopen', 'show', 'focus', 'closed'])(
     'invalidates a pending fullscreen hide on %s',
     (event) => {
@@ -272,7 +266,6 @@ describe('main window close behavior prompt', () => {
     },
   );
 
-  // Unit: a refused settings write must leave the native close action usable.
   it('uses the first close choice once when saving the preference is refused', () => {
     const harness = createFallbackHarness<'quit' | 'minimize'>(null, 'minimize');
     const refusal = new Error('[ATTACHED_LOCAL_WRITE_REFUSED] fixture refusal');
@@ -319,10 +312,6 @@ describe('main window close behavior prompt', () => {
   });
 });
 
-// Unit, the real close-once branch of the 'window-close' handler with fake windows.
-// Test value: when the close dialog could not save the chosen behavior, the renderer
-// asks Main to apply it to this close only. Minimal failing input: a secondary window,
-// an untrusted sender, or an unknown behavior that still closes or hides the main window.
 describe('applyCloseOnce', () => {
   const main = { id: 'main' };
   const other = { id: 'other' };

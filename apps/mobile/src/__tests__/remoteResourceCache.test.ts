@@ -5,11 +5,14 @@ const disk = vi.hoisted(() => new Map<string, string>());
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => disk.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => { disk.set(key, value); }),
+  mergeItem: vi.fn(async (key: string, value: string) => {
+    disk.set(key, JSON.stringify({ ...JSON.parse(disk.get(key) ?? '{}'), ...JSON.parse(value) }));
+  }),
   removeItem: vi.fn(async (key: string) => { disk.delete(key); }),
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
-import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, isRemoteResourceUnread, markRemoteResourceRead, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { failureReadScope, projectChatRosterRow, cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, isRemoteResourceUnread, markRemoteResourceRead, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { chatReadAt, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
@@ -42,8 +45,6 @@ it('does not restore routines from an old offline snapshot while retaining compa
   await cacheRemoteResourceHome('alice', home);
   expect((await readRemoteResourceSnapshot('alice')).home.map((item) => item.id)).toEqual(['teammates']);
 });
-// Task rows draw the teammate mark from the roster's `following` links (desktop useSessionFollowers).
-// The same task id on another computer, or a link the host withdrew, must never keep a mark.
 it('finds the teammates following a task on its own computer, by name, and drops withdrawn links', async () => {
   const follower = (deviceId: string, id: string, title: string, sessionIds: string[]) => ({
     key: JSON.stringify([deviceId, 'teammates', 'bot', id]), host: { deviceId, deviceName: deviceId },
@@ -59,7 +60,6 @@ it('finds the teammates following a task on its own computer, by name, and drops
   await cacheRemoteResourceItems('alice', 'teammates', [follower('home', 'lizi', 'LiZi', []), follower('home', 'cindy', 'Cindy', ['task'])]);
   expect(cachedTaskFollowers('alice', 'home', 'task').map((row) => row.item.ref.id)).toEqual(['cindy']);
 });
-// A task row can ask before the disk cache answers on a cold start (#7066 review).
 it('tells rows that read before the saved roster loaded once it arrives', async () => {
   disk.set('cindy.remoteResources.v1.alice', JSON.stringify({ items: { teammates: [{
     key: JSON.stringify(['home', 'teammates', 'bot', 'cindy']), host: { deviceId: 'home', deviceName: 'home' },
@@ -88,8 +88,6 @@ it('keeps device-qualified read positions and treats only later host replies as 
   expect(isRemoteResourceUnread('alice', 'home', 'writer', 200)).toBe(false);
   expect((await readRemoteResourceSnapshot('bob')).items).toEqual({});
 });
-// Reading the companion on the computer (or another device) advances the computer's position;
-// the phone's badge must clear from that alone, and an older host position never rewinds it.
 it('clears a reply read on the computer from the host read position, never rewinding', async () => {
   const withHostRead = (lastReplyAt: number, lastReadAt: number) => rows('home', lastReplyAt)
     .map(row => ({ ...row, item: { ...row.item, display: { ...row.item.display, lastReadAt } } }));
@@ -130,8 +128,6 @@ it('stays silent when a read mark or roster refresh leaves the cache unchanged',
   const revision = remoteResourceCacheRevision();
   vi.mocked(storage.setItem).mockClear();
   try {
-    // An open companion chat re-acknowledges the same reply on every render; these
-    // must not notify subscribers, or the re-render acknowledges again (idle CPU loop).
     await markRemoteResourceRead('alice', 'home', 'writer', 100);
     await markRemoteResourceRead('alice', 'home', 'writer', 50);
     await cacheRemoteResourceItems('alice', 'teammates', rows('home', 100));
@@ -161,7 +157,6 @@ it('retries a failed cache write on the next unchanged update without notifying'
   const listener = vi.fn();
   const unsubscribe = subscribeRemoteResourceCache(listener);
   try {
-    // A later unchanged update (roster refresh or the same read mark) repairs the disk copy.
     await markRemoteResourceRead('alice', 'home', 'writer', 200);
     expect(persistedRead()).toBe(200);
     expect(listener).not.toHaveBeenCalled();
@@ -186,6 +181,29 @@ it('restores portable roster data after process restart and never persists runti
   expect(JSON.stringify(restored)).not.toContain('online');
   await fresh.clearRemoteResourceCache();
   expect(disk.size).toBe(0);
+});
+
+it('reprojects each cached failure from its own read position after restarting offline', async () => {
+  const room: ChatSnapshot['room'] = { id: 'group', name: 'Group', kind: 'group', archived: false,
+    created_at: '2026-10-01', updated_at: '2026-10-02', revision: 1, response_mode: 'all', speaking_mode: 'auto' };
+  const at = '2026-10-02T12:00:00Z';
+  const row = { ...chatRoomRow(room, undefined, undefined, { phase: 'error' }),
+    failureActivity: { phase: 'error' as const, otherwise: 'idle' as const,
+      failures: [1, 2].map(epoch => ({ id: 'run', epoch, updated_at: at })) } };
+  await cacheChatRoster('alice', 'global', [row], [room.id]);
+  const mark = (epoch: number) => markRemoteResourceRead('alice', failureReadScope('global'), `thread:failure.group.run.${epoch}`, Date.parse('2026-10-01T00:00:00Z'));
+  await mark(1);
+  expect(projectChatRosterRow('alice', 'global', row).item.display.teammateActivity?.phase).toBe('error');
+  await mark(2);
+  await Promise.all(Array.from({ length: 2001 }, (_, i) => markRemoteResourceRead('alice', 'home', 'resource-' + i, i + 1)));
+  await Promise.all(Array.from({ length: 2001 }, (_, i) =>
+    markRemoteResourceRead('alice', failureReadScope('global'), 'thread:failure.another.run' + i + '.1', i + 1)));
+  const saved = new Map(disk);
+  await clearRemoteResourceCache();
+  for (const [key, value] of saved) disk.set(key, value);
+  const restored = (await readCachedChatRoster('alice', 'global'))!.items[0]!;
+  expect(projectChatRosterRow('alice', 'global', restored).item.display.teammateActivity?.phase).toBe('idle');
+  expect(projectChatRosterRow('alice', 'cn', restored).item.display.teammateActivity?.phase).toBe('error');
 });
 
 it('resolves cached join notices in the current language without fetching the roster again', async () => {
@@ -217,8 +235,6 @@ it('resolves cached join notices in the current language without fetching the ro
   }
 });
 
-// Review regression (unit): valid group/member data can exceed the shared 256 KiB
-// budget. Exercise persistence and cold read, not just the in-memory mirror.
 it('persists a bounded recent roster when group avatars exceed the disk budget', async () => {
   await cacheRemoteResourceItems('alice', 'teammates', rows('home', 1000));
   const groups = Array.from({ length: 100 }, (_, index) => ({
@@ -261,7 +277,6 @@ it('coalesces concurrent updates queued while a disk write is in flight into one
   const fourth = markRemoteResourceRead('alice', 'home', 'writer', 400);
   finishFirst();
   await Promise.all([first, second, third, fourth]);
-  // One in-flight write + one coalesced trailing write for the 3 queued mutations.
   expect(storage.setItem).toHaveBeenCalledTimes(2);
   expect(isRemoteResourceUnread('alice', 'home', 'writer', 400)).toBe(false);
   expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display.lastReplyAt).toBe(400);
@@ -287,7 +302,6 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
 
   const savedInitial = disk.get('cindy.remoteResources.v1.alice')!;
   expect(savedInitial.length).toBeLessThanOrEqual(256 * 1024);
-  // Live in-memory plugins remain intact even though the disposable disk copy was trimmed.
   expect((await readRemoteResourceSnapshot('alice')).items.plugins).toHaveLength(8);
   expect(JSON.parse(savedInitial).items.teammates).toHaveLength(1);
 
@@ -295,13 +309,10 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
   const stringifySpy = vi.spyOn(JSON, 'stringify');
   vi.mocked(storage.setItem).mockClear();
   try {
-    // Unchanged read mark does zero serialization and zero disk I/O.
     await markRemoteResourceRead('alice', 'home', 'writer', 500);
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(parseSpy).not.toHaveBeenCalled();
 
-    // Advancing a read mark trims the oversized disk mirror without JSON.parse round-tripping,
-    // without stringifying the full 480 KB snapshot, and without re-measuring cached plugin rows.
     stringifySpy.mockClear();
     await markRemoteResourceRead('alice', 'home', 'writer', 2_000);
     expect(storage.setItem).toHaveBeenCalledTimes(1);
@@ -310,7 +321,6 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
       result => result.type === 'return' && typeof result.value === 'string' && result.value.length > 256 * 1024,
     );
     expect(serializedOversizedSnapshot).toBe(false);
-    // Individual untouched plugin rows must reuse their cached lengths instead of re-stringifying.
     expect(stringifySpy.mock.calls.some(([arg]) => (arg as { item?: { ref?: { collectionId?: string } } })?.item?.ref?.collectionId === 'plugins')).toBe(false);
     const savedAfter = disk.get('cindy.remoteResources.v1.alice')!;
     expect(savedAfter.length).toBeLessThanOrEqual(256 * 1024);

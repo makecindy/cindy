@@ -1,9 +1,3 @@
-/**
- * Desktop Electron wiring for the shared WOL service core.
- *
- * Uses static top-level imports only (architecture-invariants.md §2) and binds
- * device directory / remote invoke ports lazily at runtime to avoid startup cycles.
- */
 import { app } from 'electron';
 import { WOL_WAKE_CHANNEL, type WolPeerLinkIdentity, type WolRequest } from '@cindy/device-link';
 import * as authManager from '../authManager.js';

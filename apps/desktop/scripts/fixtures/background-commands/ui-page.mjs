@@ -104,7 +104,6 @@ const failedE2e = bash('e2e', 'tu-e2e', 'Run the e2e smoke tests', {
   outputFile: '/tmp/claude-501/tasks/e2e.output',
 });
 
-/** Background commands: the status text opens a popover; the tasks panel shows one command in detail. */
 export default {
   name: 'background-commands',
   entry: './fixture.tsx',
@@ -182,7 +181,6 @@ export const useSessionTaskInputs = () => (__inputs ??= {
           'an ended command has no stop button',
         );
       } else if (ui.case === 'detail-service') {
-        // The address card and the output both show it.
         await detail.getByRole('button', { name: await ui.t('rightSidebar.backgroundTasks.openInSidebar') }).waitFor();
         await detail.getByText('http://localhost:5173/').first().waitFor();
       } else if (ui.case === 'detail-remote-service') {
@@ -197,7 +195,6 @@ export const useSessionTaskInputs = () => (__inputs ??= {
         await detail.getByText(await ui.t('rightSidebar.backgroundTasks.runsOn', { name: 'bobo-workbook' })).waitFor();
       } else {
         await detail.getByText('❯ src/main/__tests__/worktreeManagerCreate.test.ts 18/36', { exact: false }).waitFor();
-        // The output follows the newest line.
         const atBottom = await page.locator('[data-background-command-full-output]').evaluate(
           (el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 24,
         );
@@ -215,11 +212,9 @@ export const useSessionTaskInputs = () => (__inputs ??= {
       await popover.getByText('pnpm --filter desktop test:unit -- --reporter=dot').waitFor();
       await popover.getByText('❯ src/main/__tests__/worktreeManagerCreate.test.ts 18/36').waitFor();
     } else if (ui.case === 'several') {
-      // 「长驻服务」is both the group header and the service row's kind label.
       await popover.getByText(await ui.t('chat.backgroundCommands.groupService')).first().waitFor();
       await popover.getByText('localhost:5173').waitFor();
       await popover.getByText('• notarizing      file=release/mac-arm64/Cindy.app').waitFor();
-      // Rows stay collapsed with several commands: the full command appears only when expanded.
       assert.equal(await popover.getByText('pnpm --filter desktop build:mac --arm64').count(), 0);
     } else {
       await popover.getByText(await ui.t('chat.backgroundCommands.footerService')).waitFor();

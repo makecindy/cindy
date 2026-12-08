@@ -1,12 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-/**
- * 伙伴默认窗口的两处来源：伙伴资料里自己的值优先，没存值时回落到这台电脑的
- * 「默认上下文上限」（设置页那一行，管所有没单独设置的伙伴）。
- *
- * 这里直接跑真实入口 `readBotContextWindowBudget`，只把数据库与设置文件换成受控值：
- * 要锁住的是「谁的会话」这一条边界 —— 不是伙伴会话时不能因为机器上设过默认值就换窗口。
- */
 let rows: Array<{ capabilitiesJson: string }> = [];
 let machineDefault: number | null = null;
 
@@ -61,7 +54,6 @@ describe('readBotContextWindowBudget', () => {
     expect(await readBotContextWindowBudget('session-1')).toBeNull();
   });
 
-  // 库读不了不能连带让会话起不来：预算缺席时引擎回退到模型级上限 / 目录默认。
   it('survives an unreadable profile row', async () => {
     rows = [{ capabilitiesJson: '{ not json' }];
     machineDefault = 262_144;

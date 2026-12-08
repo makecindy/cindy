@@ -1,6 +1,3 @@
-/** Standard tier: owner-only account management, wire validation and path confinement.
- * Native process calls and metadata persistence are replaced; the production parser/path builder run unchanged.
- */
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -179,8 +176,6 @@ import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeS
 registerSubscriptionAccountsIpc();
 const invoke = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)!({}, command);
 
-// Unit: CLI-origin accounts were rejected by the actual placement writer. Moving out and back
-// must persist like any account while the official CLI home and history remain unchanged.
 it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement without relocating its home', async kind => {
   const directory = accountDirectory(kind, 'default');
   const provider = await createSubscriptionProvider(kind, 'default', 'Account', () => '12345678');
@@ -192,8 +187,6 @@ it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement with
   expect(accountDirectory(kind, 'default')).toBe(directory);
 });
 
-// #10286 review: preserve the exact reset target through the real owner push
-// adapter; ordinary pool/load events retain their original payload.
 it('forwards scoped reset invalidation without marking ordinary pool changes', () => {
   const listener = vi.mocked(onSubscriptionAccountsChanged).mock.calls[0][0];
   listener('openai', 'second');
@@ -232,8 +225,6 @@ beforeEach(() => {
   h.pluginModelTurnedOff.clear();
 });
 
-// Unit, duplicate-account regression: one account can retain two native homes. The production
-// placement entry must commit their move/take-out together; prior cases only moved one home.
 it('moves and takes out all homes of an account atomically, including failed writes', async () => {
   const first = `cindy-${accountOwnerPrefix()}-11111111-1111-4111-8111-111111111111`;
   const second = `cindy-${accountOwnerPrefix()}-22222222-2222-4222-8222-222222222222`;
@@ -247,7 +238,6 @@ it('moves and takes out all homes of an account atomically, including failed wri
   expect(h.placement).toEqual(before);
   expect(h.created).toEqual({});
   h.placementWriteFails = false;
-  // One concurrent eligibility change while the automatic move waits for the placement lock.
   let eligible = true;
   h.beforeWrite = () => { eligible = false; };
   await expect(placeSubscriptionAccount('openai', [first, second], 'openai-target', () => {
@@ -268,8 +258,6 @@ it('moves and takes out all homes of an account atomically, including failed wri
 });
 
 describe('legacy Codex account upgrade', () => {
-  // PR #10405, unit: full routing derives historical model membership from the persisted source;
-  // an update must invalidate that index without admitting bindings from another provider kind.
   it('indexes persisted historical accounts by their actual source and follows binding writes', async () => {
     expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual([]);
     await writeAccountBindings(['native:first'], 'openai', 'second', 'openai-sub-12345678');
@@ -279,7 +267,6 @@ describe('legacy Codex account upgrade', () => {
     expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual(['third']);
     expect([...readProviderBoundAccountIds('anthropic', 'openai-sub-12345678')]).toEqual([]);
   });
-  // PR #10271, unit: moving a remote legacy task must not bypass the destination's own grants.
   it('checks the merged route model and remote grants independently of the old connection', () => {
     expect(openAiRouteAllowsModel('gpt-model', { remote: true, ownComputer: true })).toBe(false);
     h.remoteAllowed.add('openai');
@@ -303,14 +290,12 @@ describe('legacy Codex account upgrade', () => {
     h.remoteAllowed.add('openai-a');
     expect(legacyCodexAccountCanRun('openai-a', 'other-model', { remote: true, newRoute: true })).toBe(true);
     h.access.disabledProviders['openai-a'] = true;
-    // Pausing allocation must not block a bound task switching to an allowed model.
     expect(legacyCodexAccountCanRun('openai-a', 'other-model', { remote: false, newRoute: false, modelSwitch: true })).toBe(true);
     expect(legacyCodexAccountCanRun('openai-a', undefined, { remote: false, newRoute: true })).toBe(false);
     setLegacyCodexAccountPaused('openai-a', false);
     expect(legacyCodexAccountCanRun('openai-a', undefined, { remote: false, newRoute: true })).toBe(true);
   });
 
-  // 2026-11-18 user decision: 「允许被远程调用」 is the only switch; own computers and guests read the same one.
   it('admits imported accounts for own computers and guests by the same remote-use switch', () => {
     expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, ownComputer: true, newRoute: true })).toBe(false);
     h.remoteAllowed.add('openai-a');
@@ -318,8 +303,6 @@ describe('legacy Codex account upgrade', () => {
     expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, newRoute: true })).toBe(true);
   });
 
-  // PR #9900, standard: a provider switch alone must not bypass the imported
-  // connection's per-model remote grant, including revalidation of an existing route.
   it('keeps remote model exclusions when an imported account joins the pool', () => {
     h.remoteAllowed.add('openai-a');
     h.remoteModels = ['model-b'];
@@ -341,8 +324,6 @@ describe('legacy Codex account upgrade', () => {
     expect(readLegacyCodexAccountId('openai-excess')).toBeUndefined();
     expect(readLegacyCodexAccountId('../escape')).toBeUndefined();
   });
-  // User regression 2026-11-11, standard: the real metadata/path entry must import
-  // two old connections without moving credentials. Existing IPC tests only covered new profiles.
   it('imports old connections once, preserves preferences and resolves their original homes', async () => {
     await migrateLegacyCodexAccounts([{ providerId: 'openai-a' }, { providerId: 'openai-b', paused: true }], {
       preserveDefault: false, legacyDefault: false,
@@ -373,11 +354,6 @@ describe('legacy Codex account upgrade', () => {
     expect(JSON.stringify(h.pools)).toBe(before);
   });
 
-  // 2026-11-13 user decision (subscription-account-pools.md 合并与拿出由用户决定), standard: the
-  // v0.1.135 upgrade merged connections without asking (reproduced with its real metadata writer).
-  // Restoring through the real placement entry must keep homes and pool accounts, turn a pause or
-  // removal into a disabled connection, keep a merge the user chose, wait while placement cannot be
-  // read, and undo an older client merging again after a downgrade.
   it('restores upgrade-merged connections to their own accounts and keeps merges the user chose', async () => {
     await migrateLegacyCodexAccounts(
       ['openai-a', 'openai-b', 'openai-c', 'openai-d'].map((providerId) => ({ providerId })),
@@ -412,8 +388,6 @@ describe('legacy Codex account upgrade', () => {
     const settled = JSON.stringify([h.pools, h.placement]);
     expect(await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled })).toBe(false);
     expect(JSON.stringify([h.pools, h.placement])).toBe(settled);
-    // Review regression: a pause the user sets in a restored connection's account list stays a pause;
-    // only a leftover pause on a connection already turned off (an interrupted restore) is converted.
     const pause = (accountId: string) => { h.pools.openai!.accounts = h.pools.openai!.accounts
       .map((account) => (account.id === accountId ? { ...account, paused: true } : account)); };
     pause(ids.a);
@@ -425,13 +399,11 @@ describe('legacy Codex account upgrade', () => {
       ['default', false], [ids.a, true], [ids.b, false], [ids.d, false],
     ]);
 
-    // An older client merges a connection again after a downgrade; the next load restores it.
     await migrateLegacyCodexAccounts([{ providerId: 'openai-e' }], { preserveDefault: true, legacyDefault: false });
     expect(readMergedLegacyCodexAccountId('openai-e')).toBeDefined();
     await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled });
     expect(readMergedLegacyCodexAccountId('openai-e')).toBeUndefined();
     expect(readMergedLegacyCodexAccountId('openai-d')).toBe(ids.d);
-    // CLI-origin profiles can move like every other account; malformed entries still fail closed.
     expect(normalizePlacementFile({ accounts: {
       'openai:default': 'openai-a', 'openai:../escape': 'openai-a', [`openai:${ids.a}`]: 'Not An Id',
       [`anthropic:${ids.a}`]: 'claude-work',
@@ -441,15 +413,12 @@ describe('legacy Codex account upgrade', () => {
 describe('upgrade split repair', () => {
   const account = (id: string, paused = false) => ({ id, paused, limit: 4, weight: 1 });
   const pooledId = () => `cindy-${accountOwnerPrefix()}-12345678-1234-1234-1234-123456789abc`;
-  // The id the 0.1.137–0.1.139 upgrade derived for an account (the removed placement.ts split).
   const splitId = (kind: 'openai' | 'anthropic', id: string) =>
     `${kind}-sub-${createHash('sha256').update(`${kind}:${id}:0`).digest('hex').slice(0, 8)}`;
   const deps = (patch: Partial<UpgradeSplitRepairDeps> = {}): UpgradeSplitRepairDeps => ({
     signInEvidence: () => 'signed-out', remoteInvocationAllowed: () => false, sharedProviderIds: () => new Set(),
     hasProviderGroup: () => false, renamed: () => false, disabled: () => false, ...patch,
   });
-  // The field report's state after the upgrade: paused, signed-out default left in the built-in provider,
-  // the only usable account in the provider the upgrade made for it.
   const split = (kind: 'openai' | 'anthropic') => {
     const id = pooledId();
     const providerId = splitId(kind, id);
@@ -462,31 +431,23 @@ describe('upgrade split repair', () => {
     h.pools = {}; h.placement = {}; h.created = {}; h.repaired = {}; h.placementUnreadable = false; h.poolUnreadable = false;
   });
 
-  // 2026-11-17 field report / 2026-11-18 user decision (subscription-account-pools.md 升级拆坏的自动并回), unit:
-  // nothing put the account back, so groups and shares naming the built-in provider stayed broken.
-  // Real placement/pool/repair-record stores; minimal input: one untouched split, built-in left unusable.
-  // Review findings: a merged split stays as an alias, so a later take-out reuses its id and must not be
-  // merged again; a started merge that did not go through must stay eligible.
   it.each(['anthropic', 'openai'] as const)('puts back an untouched %s split and never undoes a later take-out', async kind => {
     const owner = `${h.owner}:${h.generation}`;
     const { id, providerId } = split(kind);
     expect(findUpgradeSplitRepair(deps())).toEqual({ kind, providerId });
-    // Signed out instead of paused qualifies the same way.
     h.pools[kind]!.accounts = [account('default'), account(id)];
     expect(findUpgradeSplitRepair(deps({ signInEvidence: (_k, accountId) => accountId === 'default' ? 'signed-out' : 'signed-in' })))
       .toEqual({ kind, providerId });
     await recordUpgradeSplitRepairStarted(providerId, owner);
     await settleUpgradeSplitRepairs(owner);
     expect(findUpgradeSplitRepair(deps())).toEqual({ kind, providerId });
-    h.placement[`${kind}:${id}`] = kind; // what the merge command records
+    h.placement[`${kind}:${id}`] = kind;
     await settleUpgradeSplitRepairs(owner);
     expect(h.repaired).toEqual({ [providerId]: 'done' });
-    h.placement[`${kind}:${id}`] = providerId; // the user takes it out again
+    h.placement[`${kind}:${id}`] = providerId;
     expect(findUpgradeSplitRepair(deps())).toBeNull();
   });
 
-  // Same rule for a split the user merged back by hand on this version; and a record is never written
-  // into another owner's file (review finding: an owner switch mid-run).
   it('treats a split the user merged back as done and keeps records per owner', async () => {
     const owner = `${h.owner}:${h.generation}`;
     const { id, providerId } = split('anthropic');
@@ -499,8 +460,6 @@ describe('upgrade split repair', () => {
     expect(h.repaired).toEqual({});
   });
 
-  // Same decision: anything showing the user uses the split, or that the built-in provider still
-  // serves or was turned off, leaves it alone. One guard per row on the otherwise qualifying input.
   it.each([
     ['the built-in default account is signed in', () => deps({ signInEvidence: (_k, accountId) => accountId === 'default' ? 'signed-in' : 'signed-out' }), 'unpause'],
     ['the built-in default account was not read yet', () => deps({ signInEvidence: () => 'unknown' }), 'unpause'],
@@ -528,8 +487,6 @@ describe('upgrade split repair', () => {
 });
 
 describe('subscription management boundary', () => {
-  // #13769, unit: exercise the settings IPC, including its caller context and input parser.
-  // The runtime cache test alone cannot catch a remote read being upgraded to an explicit retry.
   it('forwards valid plugin status retries only for local settings reads', async () => {
     const read = { action: 'read', providerId: 'acp-plugin:antigravity:agy' };
     const accountId = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
@@ -550,8 +507,6 @@ describe('subscription management boundary', () => {
     expect(h.execute).toHaveBeenLastCalledWith(read);
   });
 
-  // Unit: the optional query is additive and owner-only, including named pools;
-  // old quota and availability replies were covered, anonymous scheduling was not.
   it('scopes anonymous scheduling to the owner and never accepts a path as a pool', async () => {
     const quota = h.handlers.get('maker:subscription-pool:quota')!;
     const summary = { version: 1, accounts: 2, running: 0, totalRunning: 4, full: false, urgency: null, fiveHourTight: false };
@@ -572,9 +527,6 @@ describe('subscription management boundary', () => {
     await expect(quota({}, 'openai', 'gpt-model', { scheduling: 1, ownComputer: true })).rejects.toThrow('PERMISSION_DENIED');
     expect(h.scheduling).toHaveBeenCalledTimes(2);
   });
-  // #9833, unit: new optional model query keeps old caller shape and the
-  // owner-only boundary. An aggregate/guest reply cannot authorize recovery.
-  // PR #9837 review: local grants cannot authorize a remote cooldown recovery.
   it('supports model availability without changing old quota replies or admitting guests', async () => {
     const quota = h.handlers.get('maker:subscription-pool:quota')!;
     expect(await quota({}, 'anthropic')).toEqual({ providerId: 'anthropic', pooled: false, usage: null });
@@ -593,8 +545,6 @@ describe('subscription management boundary', () => {
     expect(h.availability).toHaveBeenCalledTimes(2);
   });
 
-  // Standard: a wrong browser account must survive IPC as an actionable error,
-  // and its original identity guard must survive metadata normalization/restart.
   it.each([
     ['account_mismatch', 'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH'],
     ['account_identity_unknown', 'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN'],
@@ -608,16 +558,12 @@ describe('subscription management boundary', () => {
     expect(mapIpcErrorToI18nKey(error)).toBe(`ipcError.${code}`);
   });
 
-  // #9517, unit: CLI provider-managed auth must survive the real handler and
-  // renderer decoder as actionable copy, not the generic CLI/network failure.
   it('reports provider-managed authentication through the owner IPC error protocol', async () => {
     h.execute.mockRejectedValue(new Error('codex_provider_managed_auth'));
     const error = await invoke({ action: 'connect', target: 'default', providerId: 'openai', loginKey: 'login' }).catch(error => error);
     expect(mapIpcErrorToI18nKey(error)).toBe('ipcError.SUBSCRIPTION_CODEX_PROVIDER_AUTH');
   });
 
-  // A saved row can move or disappear between displaying it and clicking Sign in.
-  // #13706 (unit): exercise the registered add handler with a classified plugin login failure.
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
     const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
     h.execute.mockRejectedValue(new Error('login_invalid_secret'));
@@ -634,9 +580,6 @@ describe('subscription management boundary', () => {
       .rejects.toThrow('[NOT_FOUND]');
   });
 
-  // 2026-11-18 user report, unit: an unreachable account service reached the renderer as the
-  // generic "check the CLI login" error and left no cause in the log. Minimal input: the command
-  // rejects with the classified network failure, or with an unknown error carrying file text.
   it('reports an unreachable account service as such and logs only a classified reason', async () => {
     h.execute.mockRejectedValue(new AccountServiceUnreachableError('Codex account request failed'));
     const error = await invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'offline' }).catch(error => error);
@@ -661,9 +604,6 @@ describe('subscription management boundary', () => {
     await expect(invoke(command)).rejects.toThrow('PERMISSION_DENIED');
     expect(h.execute).toHaveBeenCalledTimes(2);
   });
-  // 2026-11-11 (unit, protocol): the read-only task-account query shares the owner channel. It
-  // must keep that gate (identity is owner-only), validate ids, and never reach the management
-  // executor; older hosts reject the unknown action, which callers treat as "keep old readers".
   it('serves the task-account read to the owner only, with validated ids', async () => {
     const query = { action: 'session', providerId: 'openai', sessionId: 'task-1', nativeSessionId: 'sdk-1' };
     await expect(invoke(query)).resolves.toEqual({ providerId: 'anthropic', state: 'legacy' });
@@ -671,7 +611,6 @@ describe('subscription management boundary', () => {
     h.context = { controllerDeviceId: 'own-mac' };
     const remoteQuery = { action: 'session', providerId: 'anthropic', nativeSessionId: 'sdk-1', model: 'claude-sonnet' };
     await invoke(remoteQuery);
-    // PR #10150 review: the account-switch probe for the owner's other computer honours the own-computer switch.
     expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', remoteQuery, { remote: true, ownComputer: true });
     const legacyQuery = { ...query, model: 'gpt-model', legacyProviderId: 'old-codex' };
     await invoke(legacyQuery);
@@ -679,7 +618,6 @@ describe('subscription management boundary', () => {
     const freshLegacyQuery = { action: 'session', providerId: 'openai', legacyProviderId: 'old-codex', model: 'gpt-model' };
     await invoke(freshLegacyQuery);
     expect(h.sessionRead).toHaveBeenLastCalledWith('openai', freshLegacyQuery, { remote: true, ownComputer: true });
-    // PR #10405: a route-aware query keeps the owner boundary and cannot mix both source forms.
     const routeQuery = { ...remoteQuery, routeProviderId: 'anthropic-sub-12345678' };
     await invoke(routeQuery);
     expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', routeQuery, { remote: true, ownComputer: true });
@@ -704,8 +642,6 @@ describe('subscription management boundary', () => {
     expect(h.sessionRead).toHaveBeenCalledTimes(6);
     expect(h.execute).not.toHaveBeenCalled();
 
-    // 2026-11-28 (plugin-harnesses.md §6): plugin engine `session` probe enforces owner-only /
-    // own-computer boundaries, rejects provider-share peers and alias fields, and binds remote admission.
     const pluginProvider = 'acp-plugin:antigravity:agy';
     const pluginQuery = { action: 'session', providerId: pluginProvider, nativeSessionId: 'acp-sess-1', model: 'gemini-4-neon' };
     h.context = { controllerDeviceId: 'own-mac' };
@@ -762,7 +698,6 @@ describe('subscription management boundary', () => {
       );
     expect(h.execute).not.toHaveBeenCalled();
   });
-  // Unit, 2026-11-11: "No limit" clears the account setting; null must survive the owner parser.
   it('passes a cleared concurrency limit and a chosen limit through to the account service', async () => {
     for (const limit of [null, 16]) {
       const command = { action: 'configure', providerId: 'anthropic', accountId: 'default', limit };
@@ -770,8 +705,6 @@ describe('subscription management boundary', () => {
       expect(h.execute).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'configure', accountId: 'default', limit }));
     }
   });
-  // The new intent must survive the real owner IPC parser. An old "add" fallback
-  // could silently attach the detected default instead of opening another login.
   it.each(['anthropic', 'openai'])(
     'preserves explicit %s preview/default/new intent across owner IPC',
     async (providerId) => {
@@ -785,8 +718,6 @@ describe('subscription management boundary', () => {
       }
     },
   );
-  // #12999, unit: transfer/export must still find native history after removal and reload,
-  // without making the external login usable or exposing discovery to a provider-sharing guest.
   it('keeps linked native history in its chosen directory and hides discovery from guests', async () => {
     const id = `cindy-${accountOwnerPrefix()}-12345678-1234-4123-8123-123456789abc`;
     const directory = path.join(homedir(), '.claude-person');
@@ -839,9 +770,6 @@ describe('subscription management boundary', () => {
   });
 });
 
-// Unit: production batch selection must refresh placement once, not once per account.
-// Incident: synchronous placement metadata amplification; existing move tests never counted checks.
-// Minimal input: two accounts, then a replaced owner/config image on the next independent batch.
 it.each(['provider', 'siblings'] as const)('checks one placement image per %s batch and observes replacement', mode => {
   const accounts = [{ id: 'default' }, { id: 'other' }];
   h.placement = { 'openai:default': 'target', 'openai:other': 'openai' };
@@ -856,8 +784,6 @@ it.each(['provider', 'siblings'] as const)('checks one placement image per %s ba
   expect(h.placementChecks).toHaveBeenCalledTimes(2);
 });
 
-// Unit: after upstream API-key pools join placement, mixed native/key batch selection
-// must agree with direct ownership without checking the membership file per account.
 it.each(['provider', 'siblings'] as const)('preserves API-key ownership in one %s batch snapshot', mode => {
   const accounts = [{ id: 'default' }, { id: 'key-a' }, { id: 'key-b' }];
   h.placement = { 'openai:default': 'target', 'openai:key-a': 'stale' };
@@ -874,10 +800,6 @@ it.each(['provider', 'siblings'] as const)('preserves API-key ownership in one %
   expect(h.apiChecks).toHaveBeenCalledTimes(2);
 });
 
-/* 测试价值：订阅账号此前不能单独自定义显示名，且新字段不能写入旧版每次启动重写的 subscription-accounts.json。
- * 真实入口：IPC maker:subscription-accounts (configure) 与 placement.ts (writeSubscriptionAccountName / normalizePlacementFile / deleteCreatedSubscriptionProvider)。
- * 可观察结果：合法 label 经 IPC 修剪透传，空串/控制字符/缺 accountId 被拒绝；placement 持久层读写、null 重置与删除新建供应商同步清理。
- * 最小失败输入：configure { providerId: 'openai', accountId: 'default', label: '  主力号  ' } 及删除新建供应商。tier：unit。 */
 it('validates custom subscription account labels over IPC and stores them in placement metadata', async () => {
   await invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: '  主力号  ' });
   expect(h.execute).toHaveBeenLastCalledWith({
@@ -910,8 +832,6 @@ it('validates custom subscription account labels over IPC and stores them in pla
   expect(readSubscriptionAccountName('openai', accountId)).toBeUndefined();
 });
 
-// #15376, unit: permanent subscription deletion must remove precisely its display slot.
-// A refused placement write leaves the provider and its previous slot available for retry.
 it('keeps the slot on failed subscription deletion and removes it on retry', async () => {
   const a = await createSubscriptionProvider('anthropic', 'default', 'A', () => 'aaaaaaaa');
   const b = await createSubscriptionProvider('openai', 'default', 'B', () => 'bbbbbbbb');
@@ -926,13 +846,6 @@ it('keeps the slot on failed subscription deletion and removes it on retry', asy
   expect(h.order).toEqual(['xd', b, 'hidden']);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：SUBSCRIPTION_ACCOUNTS_CHANNEL 新增只读 action:'usage'，仅同账号电脑可调用并返回
-//   readSubscriptionUsage 的脱敏白名单投影；拒绝共享任务访客、供应商分享受邀者、多余字段及切号期间的读数。
-// - Bug／规则依据：docs/product-rules/agent-user-parity.md（get_subscription_usage 跨电脑脱敏与权限边界）。
-// - 现有覆盖缺口：此前 IPC 仅覆盖管理命令与 session 查询，未覆盖 action:'usage'。
-// - 最小失败输入：同账号设备 / 共享任务访客 / provider-share 对端 / 非法 providerId / 多余字段 / 途中切号。
-// - tier：unit（内存 IPC handler harness，无网络与磁盘）。
 it('serves desensitized subscription usage only to own computers and rejects guests, share peers, invalid args, and owner switches', async () => {
   vi.mocked(readSubscriptionUsage).mockClear();
   h.context = { controllerDeviceId: 'own-macbook' };
@@ -947,18 +860,15 @@ it('serves desensitized subscription usage only to own computers and rejects gue
   expect(readSubscriptionUsage).toHaveBeenNthCalledWith(1, undefined);
   expect(readSubscriptionUsage).toHaveBeenNthCalledWith(2, 'openai');
 
-  // 共享任务访客与供应商分享受邀者不可调用
   h.context = { controllerDeviceId: 'guest', sharedTask: { sessionId: 's1' } as never };
   await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
   h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
   await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
 
-  // 严格参数校验：拒绝多余字段与非法 providerId
   h.context = { controllerDeviceId: 'own-macbook' };
   await expect(invoke({ action: 'usage', extra: true })).rejects.toThrow('[INVALID_PARAMS]');
   await expect(invoke({ action: 'usage', providerId: 'Invalid/Id' })).rejects.toThrow('[INVALID_PARAMS]');
 
-  // 读取途中切号必须拒绝，不返回旧账号数据
   vi.mocked(readSubscriptionUsage).mockImplementationOnce(async () => {
     h.owner = 'owner-b';
     return { scope: 'local', accounts: [] };

@@ -1,10 +1,3 @@
-/**
- * listSessionTasks 单测 —— 「后台任务」面板任务枚举纯函数。
- * 覆盖:配对 / 去重 / 孤儿 gating / 历史 completed 推导 / 后台 Bash 识别 /
- * 分区排序 / 未知 taskType。构造最小 Message / AgentTaskUpdate 字面量,
- * 不触碰 store / transport。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
@@ -13,11 +6,6 @@ import type { Message } from '@/lib/ccAgent.types';
 import type { AgentTaskUpdate } from '@/lib/makerChatStore';
 
 import { listSessionTasks } from '../listSessionTasks';
-
-// ---------------------------------------------------------------------------
-// 构造器:Message 必填字段(id/clientId/sessionId/role/content/toolUseId/
-// agentMeta/createdAt)全给默认值,测试只声明差异部分。
-// ---------------------------------------------------------------------------
 
 function baseMessage(partial: Partial<Message> & Pick<Message, 'clientId' | 'role'>): Message {
   return {
@@ -31,7 +19,6 @@ function baseMessage(partial: Partial<Message> & Pick<Message, 'clientId' | 'rol
   } as Message;
 }
 
-/** tool_use 行:DB 形态,toolName/input 存 content 对象里。 */
 function toolUse(
   clientId: string,
   toolUseId: string | null,
@@ -62,17 +49,12 @@ function makeUpdate(partial: Partial<AgentTaskUpdate> & Pick<AgentTaskUpdate, 't
   };
 }
 
-/** 模拟 store reducer 的多 key 别名:taskId 与 parentToolUseId 指向同一 update。 */
 function aliasedMap(update: AgentTaskUpdate): Map<string, AgentTaskUpdate> {
   const map = new Map<string, AgentTaskUpdate>();
   map.set(update.taskId, update);
   if (update.parentToolUseId) map.set(update.parentToolUseId, update);
   return map;
 }
-
-// ---------------------------------------------------------------------------
-// 配对
-// ---------------------------------------------------------------------------
 
 describe('listSessionTasks 配对', () => {
   it('Task toolCall 按 toolUseId 配上 update,一行,key = taskId', () => {
@@ -157,8 +139,6 @@ describe('listSessionTasks 配对', () => {
   });
 
   it('无 update 的历史回放读取持久化终态(与聊天卡同源,避免重载后终态漂移)', () => {
-    // tool_use 行的 agentMeta.agentTaskStatus 是 messagePersistBroadcaster 落库的
-    // 权威终态:重载(update 清空)后列表必须读它,而不是只看 isSubagentResultError。
     const persisted = (status: 'completed' | 'failed' | 'stopped', clientId: string, toolUseId: string) =>
       baseMessage({
         clientId,
@@ -178,16 +158,11 @@ describe('listSessionTasks 配对', () => {
       isSessionStreaming: false,
     });
 
-    // 持久化 stopped 优先于错误回执(与 deriveAgentTaskStatus 的 persistedStatus 语义一致)。
     expect(completed.find((it) => it.toolUseId === 'toolu-stopped')?.status).toBe('stopped');
-    // 持久化 completed 也优先于错误回执 —— 与聊天卡同源,不会重载后一边失败一边完成。
     expect(completed.find((it) => it.toolUseId === 'toolu-completed')?.status).toBe('completed');
   });
 
   it('无 update 且未 settled 时,持久化终态(仅写 agentTaskStatus、无 tool result)优先', () => {
-    // 启动失败只写回 tool-use 的 agentTaskStatus、未产生 tool result:settled 与 update
-    // 都为 false。此时必须无条件采用持久化终态,而不是空闲显示 stopped / 流式显示
-    // running —— 与聊天卡(MessageStream 传终态)同口径。
     const persistedOnly = (status: 'completed' | 'failed' | 'stopped', clientId: string, toolUseId: string) =>
       baseMessage({
         clientId,
@@ -202,7 +177,7 @@ describe('listSessionTasks 配对', () => {
         persistedOnly('stopped', 'c-stop', 'toolu-stop'),
       ],
       taskUpdates: undefined,
-      isSessionStreaming: true, // 即便流式,持久化 failed/stopped 也不得退化成 running
+      isSessionStreaming: true,
     });
 
     expect(completed.find((it) => it.toolUseId === 'toolu-fail')?.status).toBe('failed');
@@ -260,7 +235,6 @@ describe('listSessionTasks 配对', () => {
   });
 
   it('workflow 条目携带 resultPreview(保留换行、截断);非 workflow 不带', () => {
-    // 详情视图降级兜底(事件树与 wf 文件都拿不到时)的数据来源。
     const longTail = 'x'.repeat(3000);
     const { completed } = listSessionTasks({
       messages: [
@@ -286,7 +260,6 @@ describe('listSessionTasks 配对', () => {
         toolUse('c1', 'toolu-wf', 'Workflow'),
         toolResult('r1', 'toolu-wf', 'Workflow launched in background. Task ID: w9gvjxzk1'),
       ],
-      // update 只按 taskId 建 key(配对查不到 → 本会走孤儿通道)
       taskUpdates: new Map([['w9gvjxzk1', orphan]]),
       isSessionStreaming: true,
     });
@@ -311,17 +284,13 @@ describe('listSessionTasks 配对', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 去重
-// ---------------------------------------------------------------------------
-
 describe('listSessionTasks 去重', () => {
   it('同一任务的 toolCall 与多 key 别名 update 只出一行(不再当孤儿补渲染)', () => {
     const update = makeUpdate({ taskId: 'task-1', parentToolUseId: 'toolu-1' });
     const { running, completed } = listSessionTasks({
       messages: [toolUse('c1', 'toolu-1', 'Task', { description: 'd' })],
-      taskUpdates: aliasedMap(update), // 两个 key 指向同一 update
-      isSessionStreaming: true, // 孤儿通道开着也不得重复
+      taskUpdates: aliasedMap(update),
+      isSessionStreaming: true,
     });
     expect(running.length + completed.length).toBe(1);
   });
@@ -351,10 +320,6 @@ describe('listSessionTasks 去重', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 孤儿 gating
-// ---------------------------------------------------------------------------
-
 describe('listSessionTasks 孤儿 gating', () => {
   const orphan = makeUpdate({ taskId: 'orphan-1', title: 'Codex collab', provider: 'codex' });
 
@@ -368,11 +333,10 @@ describe('listSessionTasks 孤儿 gating', () => {
     const orphanItem = running.find((it) => it.taskId === 'orphan-1');
     expect(orphanItem).toMatchObject({
       key: 'orphan-1',
-      kind: 'agent', // 无 taskType 的孤儿默认 agent(codex collab 典型形态)
+      kind: 'agent',
       provider: 'codex',
       title: 'Codex collab',
     });
-    // 孤儿排最后:orderIndex 大于消息窗口内条目
     expect(orphanItem!.orderIndex).toBeGreaterThan(running.find((it) => it.taskId !== 'orphan-1')!.orderIndex);
   });
 
@@ -403,10 +367,6 @@ describe('listSessionTasks 孤儿 gating', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 历史 completed 推导(无 update)
-// ---------------------------------------------------------------------------
-
 describe('listSessionTasks 历史条目状态推导', () => {
   it('有 tool_result(toolUseId 命中)→ completed;没有且非流式 → stopped(死任务不转圈)', () => {
     const { running, completed } = listSessionTasks({
@@ -414,7 +374,6 @@ describe('listSessionTasks 历史条目状态推导', () => {
         toolUse('c1', 'toolu-done', 'Task', { description: 'done task' }),
         assistant('a1'),
         toolUse('c2', 'toolu-open', 'Task', { description: 'open task' }),
-        // 结果行不紧邻(orphan tool_result append 到末尾),toolUseId 查表仍要配上
         toolResult('r1', 'toolu-done'),
       ],
       taskUpdates: undefined,
@@ -423,8 +382,6 @@ describe('listSessionTasks 历史条目状态推导', () => {
     expect(running).toHaveLength(0);
     expect(completed).toHaveLength(2);
     expect(completed.find((it) => it.title === 'done task')).toMatchObject({ status: 'completed' });
-    // 强杀/崩溃留下的 tool_use(无结果、无 update、会话非流式):同步 Task 永远
-    // 不会再有结果,断言 running 会永久转圈 —— 按 stopped(被中断)呈现。
     expect(completed.find((it) => it.title === 'open task')).toMatchObject({ status: 'stopped' });
   });
 
@@ -503,12 +460,10 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
         { parentToolUseId: 'toolu-gone', status: 'failed' },
       ]),
     };
-    // 空闲态:终态孤儿是陈旧残留,不列出。
     expect(listSessionTasks({ ...input, isSessionStreaming: false })).toEqual({
       running: [],
       completed: [],
     });
-    // 运行中:作为 LIVE 占位列在终态区。
     const live = listSessionTasks({ ...input, isSessionStreaming: true });
     expect(live.running).toHaveLength(0);
     expect(live.completed[0]).toMatchObject({ taskId: 'agent-1', status: 'failed' });
@@ -527,10 +482,6 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
     expect(running[0]).toMatchObject({ taskId: 'bash-1', status: 'running' });
   });
 });
-
-// ---------------------------------------------------------------------------
-// 后台 Bash 识别
-// ---------------------------------------------------------------------------
 
 describe('listSessionTasks 后台 Bash', () => {
   it('run_in_background=true 的 Bash 进列表,kind=bash,标题 description ?? command', () => {
@@ -565,10 +516,6 @@ describe('listSessionTasks 后台 Bash', () => {
     expect(completed).toHaveLength(0);
   });
 });
-
-// ---------------------------------------------------------------------------
-// 分区排序
-// ---------------------------------------------------------------------------
 
 describe('listSessionTasks 分区排序', () => {
   it('running 按出现顺序升序;failed/stopped/completed 全进 completed 区', () => {
@@ -611,7 +558,6 @@ describe('listSessionTasks 分区排序', () => {
     ]);
     const { completed } = listSessionTasks({
       messages: [
-        // 两条无 update 的历史条目(有结果 → completed,无时间戳)
         toolUse('h1', 'tu-h1', 'Task', { description: 'history early' }),
         toolResult('r1', 'tu-h1'),
         toolUse('h2', 'tu-h2', 'Task', { description: 'history late' }),
@@ -623,17 +569,13 @@ describe('listSessionTasks 分区排序', () => {
       isSessionStreaming: false,
     });
     expect(completed.map((it) => it.taskId ?? it.toolUseId)).toEqual([
-      't-new', // updatedAt 最新
+      't-new',
       't-old',
-      'tu-h2', // 无时间戳:orderIndex 倒序
+      'tu-h2',
       'tu-h1',
     ]);
   });
 });
-
-// ---------------------------------------------------------------------------
-// 未知 taskType
-// ---------------------------------------------------------------------------
 
 describe('listSessionTasks 未知 taskType', () => {
   it("词表外 taskType → kind 'other',不隐藏(toolCall 配对与孤儿两条路径)", () => {

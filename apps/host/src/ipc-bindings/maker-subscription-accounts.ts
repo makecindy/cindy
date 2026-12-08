@@ -1,14 +1,3 @@
-/**
- * Host IPC binding for `maker:subscription-accounts`.
- *
- * Client mode runs tasks on the Host, so the owner-scoped subscription store and
- * credentials this channel reads are the Host's. The read subset mirrors the
- * Device Link handler in device-link-usage-plugins.ts (task session, stored usage,
- * pool view). Existing-login discovery/attachment and every pool mutation are not
- * migrated yet: they answer UNSUPPORTED_CAPABILITY here instead of silently using
- * the desktop's own store.
- */
-
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { PluginEngineSessionAccountQuery, SubscriptionProvider, SubscriptionSessionAccountQuery } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import {

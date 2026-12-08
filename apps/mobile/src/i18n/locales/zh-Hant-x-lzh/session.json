@@ -426,6 +426,7 @@
     "discardQueueEdit": "棄排隊訊之修改",
     "savingHint": "方存所改，畢後再為。",
     "composerPlaceholder": "書遠端之訊",
+    "holdToTalkPlaceholder": "且續談之，或按住而言",
     "openSessionMenu": "啟差事選單",
     "searchTitle": "尋此差事",
     "searchPlaceholder": "尋此差事之訊",
@@ -476,6 +477,7 @@
     "workspaceProject": "案",
     "selectProject": "擇案",
     "composerPlaceholder": "今日欲展何宏圖？吾候君令~",
+    "holdToTalkPlaceholder": "今日何為？或按住而言",
     "voiceSelectDeviceFirst": "請擇裝置，再用語音輸入。",
     "creatingSession": "方立差事",
     "slowSend": {
@@ -707,6 +709,7 @@
     "readableHistoryRecoveryDescription": "攜言談錄續行，原差事仍存。請於新差事重遣方才之訊。",
     "requestFormatError": "應用程式所送請求格式有誤，此回覆未能完成。",
     "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+    "companionModelRequired": "同伴之主機尚無可用模型。請於彼機「規制 → 模型供方 → 智慧路由 → 同伴之模型」擇已啟之模型，再試原訊息。",
     "replyFailed": "回覆未竟",
     "usageLimitReached": "模型名籍，耗用已達上限",
     "showErrorDetails": "謬誤詳情",
@@ -1068,6 +1071,7 @@
   },
   "worktreeRestore": {
     "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
+    "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
     "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",
     "restoreAction": "復 worktree",
     "applySnapshotAction": "復更改",

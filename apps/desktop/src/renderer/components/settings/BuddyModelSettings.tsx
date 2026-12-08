@@ -1,9 +1,3 @@
-/**
- * 「模型供应商 → 智能路由」页里的伙伴一栏(2026-11-26 用户裁决，方案 B「默认为主」)：这台电脑的伙伴默认模型，
- * 只列单独设置了模型的伙伴；其他电脑上的伙伴每台电脑一行，点进去是那台电脑同样的一页(RemoteBuddyModelsPage)，
- * 在这里改、保存到那台电脑，不跳到伙伴的设置页。伙伴的设置页里只留一行说明和入口。
- * 存下的形状与伙伴自己的设置相同(botModelChainPatch)。
- */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -50,7 +44,6 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const profiles = useBotProfiles();
   const rosterRemote = useRemoteBots();
   const cloud = useCompanionCloud();
-  // 与伙伴页同一份名册：交给别的电脑运行的本机副本不在这里改，每个云端伙伴只在它的主力电脑上列一行。
   const roster = useMemo(() => withoutShadowedBots(profiles.filter((bot) => bot.status !== 'archived'), cloud), [profiles, cloud]);
   const devices = useMemo(() => {
     const byDevice = new Map<string, { deviceId: string; name: string; count: number }>();
@@ -59,17 +52,13 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
       entry.count += 1;
       byDevice.set(bot.deviceId, entry);
     }
-    // 按电脑名排，名册更新时顺序不跳。
     return [...byDevice.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [cloud, rosterRemote]);
   const defaultChain = localBotSettingsTarget.useDefaultModelChain();
-  // 还没读到(null)时也给恢复入口，读失败不能把它藏起来。
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
   const { providers } = useProviders();
   const budgetDefault = useBuddyContextWindowDefault();
-  // 只把「单独设置过」的伙伴逐行列出：其余伙伴由下面那一行「默认上下文上限」统一管
-  // （2026-12-01 用户裁决，与「默认模型」同一结构）。
   const budgetGroups = useMemo(
     () =>
       splitBuddyContextWindowBudgets(
@@ -85,15 +74,12 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   );
   const { own: budgetRows, following: budgetCandidates } = budgetGroups;
   const defaultBudgetRoute = defaultChain[0] ?? null;
-  // 默认行在「设置过默认值」或「默认模型解得出窗口」时出现；两者都不成立时整块不出。
   const defaultBudgetVisible = botContextWindowBudgetRowVisible(
     { providers },
     defaultBudgetRoute,
     budgetDefault,
   );
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
-  // 刚被选中「单独设置」的伙伴先落一个显式值（选「跟随模型默认」时不会走到这里）：
-  // 与「默认模型」那儿把默认链写成自己的链同构——先让这一行出现，再在行里改。
   const seedBuddyBudget = (id: string) => {
     const row = budgetCandidates.find((item) => item.id === id);
     if (!row) return;
@@ -172,7 +158,6 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
                       followedWindow={budgetDefault}
                       onChange={(next) => {
                         void localBotSettingsTarget.profile
-                          // 只发这一个字段：主进程按最新资料合并，整份快照会把别处刚改的模型/工具回写成旧值。
                           .update(id, { capabilities: { contextWindowBudget: next } })
                           .catch(failed);
                       }}

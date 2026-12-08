@@ -39,8 +39,6 @@ import {
   type UnifiedCommand,
 } from '../../../lib/slashCommands';
 
-// Execute the actual SessionView send callback up to its before-enqueue boundary.
-// A disconnected old Harness must not prevent main from restoring the saved one.
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   join(__dirname, '../CCAgentSessionView.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, ts.Expression>();
@@ -63,7 +61,6 @@ const slashCode = callbackCode('maybeDispatchDesktopSlashCommand');
 const catalogCode = callbackCode('getHelpCommandsSnapshot');
 
 function bindSend(env: Record<string, unknown>) {
-  // These cases exercise baseline recovery and normal dispatch without a managed route.
   return runInNewContext(code, {
     window,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
@@ -74,7 +71,7 @@ function bindSend(env: Record<string, unknown>) {
 it.each(['recovery', 'gateway-recovery', 'gateway-running', 'ordinary', 'missing-offer', 'pending', 'new-provider', 'new-model', 'new-intent', 'no-composer-offer'])(
   'defers old-Harness authentication only for the unchanged recovery route (%s)', async (scenario) => {
     const auth = vi.fn(async () => ({ proceed: false }));
-    const beforeEnqueue = vi.fn(async () => false); // Stop before unrelated persistence/workdir work.
+    const beforeEnqueue = vi.fn(async () => false);
     const gateway = scenario.startsWith('gateway-');
     const route = { agentKind: 'codex', model: 'retired', providerId: gateway ? 'xd' : 'removed' };
     const session = { source: gateway || scenario === 'ordinary' ? 'desktop' : 'bot',
@@ -116,10 +113,6 @@ it('authenticates the recovered Harness on subsequent sends after a legacy proje
   expect(beforeEnqueue).toHaveBeenCalledOnce();
 });
 
-// Ordinary sends (a working directory, no built-in skill dispatch): the composer
-// clears on click, so the store must show the bubble before the vendor readiness
-// check waits on main. The check runs as the store's beforeEnqueue, and its
-// rejection rolls the bubble back so the composer restores the draft.
 function setup(options: {
   proceed: boolean; remoteDeviceId?: string | null; rebalance?: boolean; status?: string;
   catalogDeviceId?: string; remoteHostId?: string; gate?: ReturnType<typeof useVendorAuthGate>;
@@ -188,10 +181,6 @@ function setup(options: {
   return { send, auth, storeSend, dispatchCommand, dispatchPendingSlash, insertSystemCard, recordRebalance, order, loadAllCommands: environment.loadAllCommands, getStoreOpts: () => storeOpts };
 }
 
-// PR #10998 P1: execute the real send callback and catalog resolver while the
-// palette is still loading. Existing literal-text cases bypassed command dispatch.
-// Minimal unit input: a steer-mode /help with a deferred catalog; it must reach
-// Desktop dispatch once, never the model-input store, for each supported Harness.
 it.each(['codex', 'claude-code', 'pi'] as const)(
   'dispatches %s /help on Desktop after the pending catalog loads under the steer default', async (agentKind) => {
     let finish!: (commands: UnifiedCommand[]) => void;
@@ -211,7 +200,6 @@ it.each(['codex', 'claude-code', 'pi'] as const)(
   },
 );
 
-// Unit: steer through the real send callback with a stale command snapshot.
 it.each(['withdrawn', 'current', 'not selected'] as const)(
   'revalidates explicitly selected /help before steer (%s)', async (scenario) => {
     vi.stubGlobal('electronAPI', { hostClientMode: true });
@@ -258,10 +246,6 @@ it.each([false, true])('does not dispatch Desktop /help after an explicit first-
   expect(dispatchCommand).not.toHaveBeenCalled();
 });
 
-// PR #10998 / discussion 4609117751: execute the real send callback and navigation
-// handler. The /help test only covered broadcast commands, not renderer-owned
-// navigation. Minimal unit input: a valid /jump-session with the steer default;
-// it must change the route without sending to the model or the no-op registry entry.
 it.each(['queue', 'steer'] as const)('navigates /jump-session independently of %s delivery', async (deliveryMode) => {
   const get = vi.fn(async () => ({ id: 'jump-target', status: 'active', source: 'user' }));
   vi.stubGlobal('electronAPI', { hostClientMode: true, localDb: { sessions: { get } } });
@@ -289,8 +273,6 @@ it('uses the parent unscoped detail call for embedded navigation', async () => {
   expect(storeSend).not.toHaveBeenCalled();
 });
 
-// §3.2 unit: the real navigation callback must discard an admitted read if
-// the displayed account changes before its reply arrives.
 it('discards /jump-session across a change of renderer owner generation', async () => {
   setDataOwnerGeneration('first', 1);
   let reply!: (session: { id: string; status: string; source: string }) => void;
@@ -308,7 +290,6 @@ it('discards /jump-session across a change of renderer owner generation', async 
   expect(storeSend).not.toHaveBeenCalled();
 });
 
-// §3.2: window fallback and scoped reply rejection through the real send.
 it('keeps client /help local and preserves the composer without the directory', async () => {
   vi.stubGlobal('electronAPI', { hostClientMode: true });
   const { send, storeSend, insertSystemCard } = setup({ proceed: true });
@@ -333,7 +314,6 @@ it.each(['queue', 'steer'] as const)(
       literalText: true, deliveryMode,
     })).resolves.toBe(true);
     expect(storeSend).toHaveBeenCalledOnce();
-    // Steer joins the running turn, so it never offers an account rebalance.
     expect(order).toEqual(deliveryMode === 'steer' ? ['auth', 'store'] : ['store', 'auth', 'rebalance']);
   });
 
@@ -353,9 +333,6 @@ it('leaves device-link sends to the task computer without a renderer check', asy
   expect(getStoreOpts()?.beforeEnqueue).toBeUndefined();
 });
 
-// Regression: a denied send must not reach auto-unarchive or local steer dispatch.
-// Existing queue tests only exercised store rollback; these precheck paths must
-// return false before any persistence or input dispatch (unit tier).
 it.each(['archived', 'steer'] as const)('rejects %s sends before dispatch or unarchive', async (scenario) => {
   const { send, order, storeSend } = setup({ proceed: false,
     status: scenario === 'archived' ? 'archived' : 'active' });
@@ -366,10 +343,6 @@ it.each(['archived', 'steer'] as const)('rejects %s sends before dispatch or una
   expect(storeSend).not.toHaveBeenCalled();
 });
 
-// #10183 / unit: execute the actual existing-session callback and actual auth hook.
-// Previous boundary tests stubbed the whole gate, missing the local-credential fallback.
-// Minimum input: local workspace, remote Codex ready, controller unauthenticated.
-// Provider/status IPC and persistence are synthetic; no credentials or real network are used.
 it.each([
   ['queue', 'source-mac', undefined],
   ['steer', 'source-mac', undefined],
@@ -435,8 +408,6 @@ it.each([undefined, 'ssh-host'])('keeps local/SSH sends on the existing local re
   expect(invoke).not.toHaveBeenCalled();
 });
 
-// A location switch remains an intent until enqueue. Gate the selected next location,
-// even if the previous location is offline; null explicitly selects local execution.
 it.each([
   ['old-remote', null, undefined],
   ['old-remote', 'next-remote', undefined],
@@ -471,9 +442,6 @@ it.each([
   }
 });
 
-// Greptile #11177: a steer joins the current turn without consuming the next-send
-// location intent. Exercise the actual callback/hook with the pending peer offline
-// (and the inverse), proving both successful dispatch and the current-route denial.
 it.each([
   [undefined, 'next-remote', undefined, true, undefined],
   ['current-remote', null, undefined, true, undefined],
@@ -511,14 +479,6 @@ it.each([
   expect(confirm).toHaveBeenCalledTimes(ready ? 0 : 1);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 CCAgentSessionView.handleSend + 真实 useVendorAuthGate；
-//   受智能路由托管的远程落点离线时，携带 managedSourceRecovery 的 queue 发送应跳过离线设备探测直达发送队列，
-//   而 steer 仍按当前离线设备拦截并弹出「模型读取失败」。
-// - Bug／规则依据：2026-12-06 任务「个人版」发前被离线远程鉴权弹窗阻断，未能进入宿主自动换源。
-// - 现有覆盖缺口：既有 offline 远程鉴权测试仅测了非托管任务，未覆盖 allowManagedSourceSwitch + managedSourceRecovery。
-// - 最小失败输入：catalogDeviceId='offline-mac'、deviceLink.invoke 抛 DEVICE_OFFLINE、allowManagedSourceSwitch=true。
-// - tier：unit。
 it('skips offline remote vendorAuthGate for managed queue recovery while keeping steer gated', async () => {
   const invoke = vi.fn(async () => { throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE'); });
   vi.stubGlobal('electronAPI', { deviceLink: { invoke } });

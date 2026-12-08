@@ -90,13 +90,6 @@ async function requestMobileVoiceCallMicPermission(
   });
 }
 
-/**
- * Root-level host for companion realtime voice calls.
- *
- * Lives above the navigation stack so an ongoing voice call survives screen
- * switches while showing a compact floating pill outside its owning session,
- * and tears down cleanly on sign-out, account switch, or app backgrounding.
- */
 export function MobileVoiceCallHost() {
   const auth = useAuth();
   const deviceLink = useDeviceLink();
@@ -279,8 +272,6 @@ export function MobileVoiceCallHost() {
           });
         },
         createSpeakerGate: (onFiltered) => createMobileSpeakerGate(onFiltered),
-        // Suppress automatic spoken greeting on Phone when VoiceOver/TalkBack is
-        // active so it does not collide with live-region "Listening" announcements.
         shouldPlayOpeningGreeting: () => isCarPlay || isWatch || !screenReaderEnabledRef.current,
         shouldEmitLevel: () => isWatchAudio || AppState.currentState === 'active',
         isQuestionPending: () =>
@@ -301,9 +292,6 @@ export function MobileVoiceCallHost() {
         void controller.start();
         return;
       }
-      // Wait briefly for any prior call's remote `end` & native audio `stop` to settle
-      // (e.g. mid-call CarPlay buddy switch on the same host computer) so Desktop Main
-      // does not reject the new call with `busy`, bounded so an unreachable old host never stalls.
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       void Promise.race([
         waitPreviousEnd,
@@ -375,7 +363,6 @@ export function MobileVoiceCallHost() {
     };
   }, [disposeController, startCall, takeBackgroundHold, trackEnd]);
 
-  // Tear down immediately on sign-out or account switch.
   const accountKey =
     auth.isAuthenticated && auth.user?.id
       ? `${auth.user.id}:${auth.accountGeneration}`
@@ -402,9 +389,6 @@ export function MobileVoiceCallHost() {
     }
   }, [accountKey, disposeController]);
 
-  // Pause & release hardware mic/speaker when app moves to the background.
-  // Calls remain active across phone screen lock whenever initiated from CarPlay
-  // or Apple Watch, or while CarPlay is actively connected.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
       setAppActive(next === 'active');
@@ -420,8 +404,6 @@ export function MobileVoiceCallHost() {
     return () => sub.remove();
   }, []);
 
-  // Dynamically opt phone-originated calls into background retention when CarPlay
-  // connects mid-call, and release retention cleanly when CarPlay disconnects.
   useEffect(() => {
     const controller = controllerRef.current;
     const target = activeTargetRef.current;
@@ -465,7 +447,6 @@ export function MobileVoiceCallHost() {
     }
     if (callState.settingsOpen) {
       if (!callState.target.botId) {
-        // Ordinary task calls inherit global voice settings directly.
         const targetDeviceId = callState.target.deviceId;
         mobileVoiceCallStore.closeSettings();
         navigateToGlobalVoiceSettings(targetDeviceId);
@@ -475,7 +456,6 @@ export function MobileVoiceCallHost() {
     }
   }, [callState.target, callState.settingsOpen, navigateToGlobalVoiceSettings]);
 
-  // Notify controller if the host device permanently disconnects or revokes access.
   useEffect(() => {
     return subscribeRemoteVoiceCallHostDisconnected((deviceId) => {
       if (activeTargetRef.current?.deviceId === deviceId) {
@@ -484,7 +464,6 @@ export function MobileVoiceCallHost() {
     });
   }, []);
 
-  // Track software keyboard height so dragged floating overlays never sit underneath it.
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
@@ -514,7 +493,6 @@ export function MobileVoiceCallHost() {
       callState.inlineOwner.sessionId === callState.target.sessionId
     );
 
-  // Reset floating dock mode when a call ends or switches sessions.
   const activeCallKey = callState.target
     ? `${callState.target.deviceId}:${callState.target.sessionId}`
     : null;
@@ -524,7 +502,6 @@ export function MobileVoiceCallHost() {
     barYAnim.setValue(dockTopRef.current);
   }, [activeCallKey, barYAnim]);
 
-  // Auto-expand collapsed pill when an attention-requiring banner appears.
   const requiresAttentionBanner =
     callState.snapshot.phase === 'error' ||
     callState.snapshot.phase === 'paused' ||
@@ -543,7 +520,6 @@ export function MobileVoiceCallHost() {
     }
   }, [requiresAttentionBanner, floatingMode, barYAnim]);
 
-  // Keep docked/floating Y and collapsed pill position clamped across rotation & keyboard changes.
   useEffect(() => {
     if (floatingMode === 'docked') {
       barYRef.current = dockTop;
@@ -570,8 +546,6 @@ export function MobileVoiceCallHost() {
     }
   }, [barYAnim, dockTop, floatingMode, maxBarY, maxPillY, pillAnim, pillWidth, windowWidth]);
 
-  // Publish top dock inset while the bar is docked so Home, Settings, and other chats push
-  // their content cleanly underneath with zero occlusion.
   useEffect(() => {
     const inset = showFloating && floatingMode === 'docked' ? barHeight + spacing.sm : 0;
     mobileVoiceCallStore.setFloatingDockTopInset(inset);

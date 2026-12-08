@@ -18,11 +18,6 @@ function isScheduleLike(value: unknown): value is Schedule {
   );
 }
 
-/**
- * Detect when an active PR follow-up schedule shares `targetSessionId` with another active
- * PR follow-up schedule watching a different PR URL. Cross-repo paired PRs may legitimately
- * share one task, so this returns a structured non-breaking advisory rather than blocking.
- */
 export async function attachMultiPrSessionWarningWithList(
   listActive: () => Promise<Schedule[]>,
   schedule: Schedule,
@@ -68,11 +63,6 @@ export async function attachMultiPrSessionWarning(
   );
 }
 
-/**
- * Same non-breaking advisory for remote `schedule_create` / `schedule_update`:
- * runs only when the saved remote schedule is active, bound to a session, and
- * watches a PR, so non-PR remote writes incur zero extra RPCs.
- */
 export async function attachRemoteMultiPrSessionWarning(
   deps: Pick<SchedulerMcpDeps, 'remote'>,
   deviceId: string,

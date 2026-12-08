@@ -10,7 +10,9 @@
 **后台命令状态**：本机 Claude Code 的后台命令以会话任务快照为准，不依赖开始、结束事件成对到达。后台工作监听将状态同步到 Agent Island 和 Node Host 活动追踪器，因此本机、远程控制端和手机任务列表一致显示运行中；SSH 远程工作区尚未接入。
 
 **Codex 原生审批策略**：线程级 `auto_review.policy` 只覆盖核验过的版本，保留原生租户策略优先权及用户／项目自定义策略，不修改 sandbox、审批者或用户配置。未知版本保留原生策略；升级打包版本时用 `native-auto-review-policy.test.ts` 检查版本表（Codex 0.174.0 已核验，复用 0.153.4 的租户策略）。
+
 **重复工具调用复核**：辅助模型在后台复核，Agent 不暂停；模型回答 STOP 时中断，CONTINUE 时给予 20 次普通结果的宽限。复核缺席、无候选、失败、超时或回答无效时，仅当调度工具连续四次以相同参数收到相同的结构化 `INVALID_ARGS` 拒绝才中断；成功轮询、截图与可恢复错误仍有宽限。每个 turn 最多复核三次（Claude Code 子代理共享），用尽后按复核缺席处理，硬上限仍有效。日志 `outcome` 记录模型判断、失败或跳过原因，`decision` 记录守卫动作。
 
 **同轮插话**：共享 `Session.steer` 仅在交给原生 handle 的普通输入末尾追加固定上下文说明；提醒模型同时考虑原请求与新增内容，替换要求时以新要求为准。不改 system prompt、显示／落库原文、来源、授权或审核意图（审核使用追加前的 `AUTO_REVIEW_SOURCE_CONTENT`）；普通排队发送、原生斜杠命令、空输入和宿主内部控制信号保持原样。
-**会话上下文上限**：伙伴级默认上下文上限只在伙伴设置里配置；伙伴自己的值存伙伴资料 `capabilities.contextWindowBudget`（非法值丢弃＝跟随默认），本机默认存 owner 作用域 `buddy-context-window-default.json`。优先级唯一口径「显式带值（远程／IM／定时任务）> 任务级已保存档位 > 伙伴自己的值 > 本机默认上下文上限 > 模型级上限／目录默认」，由 `sessionContextBudgetCore.ts` 的 `applySessionContextWindowBudgetToCreateOpts` 一处收敛，并按目录物理上限与用户在该路由上设过的模型级上限夹紧。伙伴级只覆盖伙伴自己的会话，本机默认只在确认是伙伴会话后套用；读不出、端口缺席（Node Host 没有伙伴库）一律按未设置处理，会话照常启动。改动后用 `session-context-window-budget.test.ts` 与 setter 守卫检查口径。
+
+**会话上下文上限**：伙伴级默认上下文上限只在伙伴设置里配置；伙伴自己的值存伙伴资料 `capabilities.contextWindowBudget`（非法值丢弃＝跟随默认），本机默认存 owner 作用域 `buddy-context-window-default.json`。优先级唯一口径「显式带值（远程／IM／定时任务）> 任务级已保存档位 > 伙伴自己的值 > 本机默认上下文上限 > 模型级上限／目录默认」，由 `sessionContextBudgetCore.ts` 的 `applySessionContextWindowBudgetToCreateOpts` 一处收敛，并按目录物理上限与用户在该路由上设过的模型级上限夹紧。伙伴级只覆盖伙伴自己的会话，本机默认只在确认是伙伴会话后套用；读不出、端口缺席（Node Host 没有伙伴库）一律按未设置处理，会话照常启动。改动后用 `sessionContextBudgetPriority.test.ts`、`botContextWindowBudgetDefault.test.ts`、`sessionContextWindowBudgetReconcile.test.ts` 与 setter 守卫检查口径。

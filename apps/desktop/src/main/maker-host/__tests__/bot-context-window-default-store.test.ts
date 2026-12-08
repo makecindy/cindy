@@ -24,7 +24,6 @@ describe('buddy context window default store', () => {
     fs.rmSync(FILE, { force: true });
   });
 
-  // 「没设置过」必须是缺席，不是某个快照值：模型目录把窗口调大后，没设置过的伙伴要直接吃到新默认。
   it('starts at follow-model-default and round-trips a written value', async () => {
     expect(readBuddyContextWindowDefault()).toBeNull();
     expect(await writeBuddyContextWindowDefault(500_000)).toBe(500_000);
@@ -36,11 +35,9 @@ describe('buddy context window default store', () => {
     await writeBuddyContextWindowDefault(500_000);
     expect(await writeBuddyContextWindowDefault(null)).toBeNull();
     expect(readBuddyContextWindowDefault()).toBeNull();
-    // 清除 = 不留下任何数字（文件不存在 / 没有该键），而不是写一个当前默认值的快照。
     expect(fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf-8')) : {}).toEqual({});
   });
 
-  // 手改文件也是正式契约：mtime / 大小守卫让下一次读取生效；不可用的值按未设置处理。
   it('follows a hand-edited file and ignores unusable values', async () => {
     fs.writeFileSync(FILE, JSON.stringify({ contextWindowBudget: 262_144 }), 'utf-8');
     expect(readBuddyContextWindowDefault()).toBe(262_144);

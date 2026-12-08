@@ -5,9 +5,6 @@ import postcss from 'postcss';
 import tailwindcss from 'tailwindcss';
 import rendererTailwindConfig from '../../../tailwind.config';
 
-// Load production CSS as a behavioral fixture, not a source-text assertion.
-// jsdom cannot parse Tailwind/layer syntax. Keep the actual selection rules in
-// their original order and specificity, without copying their selector lists.
 const source = postcss.parse(readFileSync(resolve(__dirname, '../../renderer/styles/globals.css'), 'utf8'));
 const selectionStyles = postcss.root();
 source.walkRules(rule => {
@@ -26,10 +23,6 @@ export function installRendererSelectionStyles(doc: Document = document): HTMLSt
   return style;
 }
 
-// Compile actual production classes; jsdom cannot match escaped arbitrary
-// Tailwind class names. Alias class tokens in both CSS and the rendered fixture,
-// retaining actual declarations/combinators/specificity. Native-browser checks
-// use the unmodified compiler output.
 let rendererUtilities: Promise<{ css: string; aliases: Map<string, string> }> | undefined;
 export async function installRendererClipboardStyles(root: Element): Promise<HTMLStyleElement> {
   rendererUtilities ??= postcss([tailwindcss({
@@ -37,9 +30,6 @@ export async function installRendererClipboardStyles(root: Element): Promise<HTM
     content: ['MarkdownMermaidBlock', 'VideoSitePreview', 'GhostSummonCard', 'GeneratedFilesCard', 'SystemCard'].map(name =>
       resolve(__dirname, `../../renderer/components/chat/${name}.tsx`)),
   })]).process('@tailwind utilities;', { from: undefined }).then(result => {
-    // jsdom leaves gap custom properties unresolved. Use the actual generated
-    // spacing tokens for these geometry declarations; native fixtures load the
-    // unmodified tokens and compiler output instead.
     const spacingTokens = new Map<string, string>();
     postcss.parse(readFileSync(resolve(__dirname, '../../renderer/styles/generated/tokens.css'), 'utf8'))
       .walkDecls(decl => { if (decl.prop.startsWith('--space-')) spacingTokens.set(decl.prop, decl.value); });
@@ -70,8 +60,6 @@ export async function installRendererClipboardStyles(root: Element): Promise<HTM
   return style;
 }
 
-// Dispatch through the rendered view's actual event ownership, never call the
-// handler directly; a missing onCopy must leave the event unhandled.
 export function copyRenderedSelection(element: Element) {
   const doc = element.ownerDocument;
   const selection = doc.getSelection()!;
@@ -88,8 +76,6 @@ export function copyRenderedSelection(element: Element) {
   return { event, formats };
 }
 
-// Load the installed production stylesheet as behavior, never assert its text.
-// Vite's test CSS stub returns an empty string even for ?raw imports.
 export function installKatexClipboardStyles(doc: Document = document): HTMLStyleElement {
   const style = doc.createElement('style');
   style.dataset.copyTest = '';
@@ -98,8 +84,6 @@ export function installKatexClipboardStyles(doc: Document = document): HTMLStyle
   return style;
 }
 
-// Exercise RichAnswer control/layout rules as CSS behavior in jsdom, whose
-// Vite CSS imports are stubbed. Conditional viewport rules are outside this fixture.
 export function installRichAnswerClipboardStyles(doc: Document = document): HTMLStyleElement {
   const source = postcss.parse(readFileSync(resolve(__dirname, '../../renderer/components/chat/rich-answer.css'), 'utf8'));
   const rules = postcss.root();
