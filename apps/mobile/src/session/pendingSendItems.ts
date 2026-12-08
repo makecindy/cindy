@@ -1,5 +1,6 @@
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { UnsentInput } from '@cindy/device-link';
+import type { DeferredHistoryWork } from '@cindy/maker-shared/message-window';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { isHiddenPendingQueueClientId, queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
 import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
@@ -15,6 +16,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isLaterOutboxHostOrder, isOutboxHostTimelineRow, matchesOutboxHostPredecessor, outboxHistoryTerminalId, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -66,6 +68,9 @@ export interface MobilePendingSendItem {
   unsentGeneration?: string;
   pendingDelivery?: boolean;
   historyConfirmation?: MobileOutboxDisplayItem['historyConfirmation'];
+  historyAnchor?: MobileOutboxDisplayItem['historyAnchor'];
+  timelineAnchor?: MobileOutboxDisplayItem['timelineAnchor'];
+  dispatchedOutbox?: true;
   waitingForRemoteAccount?: true;
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
@@ -129,6 +134,135 @@ export function appendPendingSendItems<T extends { key: string }>(
   return remaining.length === 0 ? rendered : [...rendered, ...remaining];
 }
 
+function isAgentSwitchRenderItem(item: MobileMessageRenderItem | undefined): boolean {
+  return item?.type === 'message' && item.message.source.role === 'agent_switch';
+}
+
+function timelineOrderAt(ms: number, rowid?: number): OutboxTimelineOrder {
+  return Number.isFinite(ms) ? { ms, rowid } : undefined;
+}
+
+function renderGroupTimelineOrder(items: Iterable<OutboxTimelineOrder>): OutboxTimelineOrder {
+  let hasLive = false;
+  let latest: Exclude<OutboxTimelineOrder, 'live' | undefined> | undefined;
+  for (const order of items) {
+    if (order === 'live') hasLive = true;
+    else if (order && isLaterOutboxHostOrder(order, latest)) latest = order;
+  }
+  return latest ?? (hasLive ? 'live' : undefined);
+}
+
+function renderHistoryGroupTimelineOrder(
+  children: readonly MobileMessageRenderItem[], deferred: DeferredHistoryWork | undefined,
+): OutboxTimelineOrder {
+  return renderGroupTimelineOrder([
+    ...children.map(renderItemTimelineOrder),
+    ...(deferred?.timelineBoundaries?.map(({ endedAtMs, isStreaming }) =>
+      isStreaming ? 'live' as const : endedAtMs > 0 ? timelineOrderAt(endedAtMs) : undefined) ?? []),
+  ]);
+}
+
+function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineOrder {
+  switch (item.type) {
+    case 'message':
+    case 'thinking':
+      return readOutboxTimelineOrder(item.message.source);
+    case 'tool_group':
+    case 'tool_media':
+      return renderGroupTimelineOrder(item.tools.map(({ source }) => readOutboxTimelineOrder(source)));
+    case 'todo':
+    case 'agent_task':
+      return timelineOrderAt(Date.parse(item.createdAt ?? ''));
+    case 'work_group':
+      return renderHistoryGroupTimelineOrder(item.children, item.deferred);
+    case 'subagent_group':
+      return renderHistoryGroupTimelineOrder(item.childItems, item.deferred);
+    case 'pending_send':
+      return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
+    case 'fork_origin':
+    case 'bot_started_tasks':
+      return undefined;
+  }
+}
+
+function renderItemMatchesClientIds(
+  item: MobileMessageRenderItem,
+  targets: ReadonlySet<string>,
+): boolean {
+  switch (item.type) {
+    case 'message':
+    case 'thinking':
+      return matchesOutboxHostPredecessor(item.message.source, targets)
+        || (item.type === 'message' && isOutboxHostTimelineRow(item.message.source)
+          && item.collapsedClientIds?.some((id) => targets.has(id)) === true);
+    case 'tool_group':
+    case 'tool_media': {
+      const lastTool = item.tools.at(-1);
+      return lastTool !== undefined && matchesOutboxHostPredecessor(lastTool.source, targets);
+    }
+    case 'agent_task':
+      return item.toolCall ? matchesOutboxHostPredecessor(item.toolCall.source, targets) : false;
+    case 'work_group':
+    case 'subagent_group': {
+      const boundaries = item.deferred?.timelineBoundaries;
+      if (boundaries?.length) return boundaries.every(({ lastMessageId, isStreaming }) =>
+        !isStreaming && targets.has(outboxHistoryTerminalId(lastMessageId)));
+      const lastChild = (item.type === 'work_group' ? item.children : item.childItems).at(-1);
+      return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
+        : item.type === 'subagent_group' && item.sourceClientId !== undefined && targets.has(item.sourceClientId);
+    }
+    case 'pending_send':
+      return Boolean(item.historyAnchor) && targets.has(item.clientId);
+    default:
+      return false;
+  }
+}
+
+function insertAnchoredOutboxItems(
+  timeline: readonly MobileMessageRenderItem[],
+  anchored: readonly MobilePendingSendItem[],
+): readonly MobileMessageRenderItem[] {
+  if (anchored.length === 0) return timeline;
+  const result = [...timeline];
+  let minCursor = 0;
+  while (result[minCursor]?.type === 'fork_origin') minCursor += 1;
+
+  for (const item of anchored) {
+    if (item.historyAnchor) {
+      const insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      result.splice(insertAt, 0, item);
+      minCursor = insertAt + 1;
+      continue;
+    }
+
+    const anchor = item.timelineAnchor;
+    if (!anchor) continue;
+    if (anchor.firstInSession === true) {
+      let insertAt = minCursor;
+      while (isAgentSwitchRenderItem(result[insertAt])) insertAt += 1;
+      result.splice(insertAt, 0, item);
+      minCursor = insertAt + 1;
+      continue;
+    }
+
+    const idSet = new Set(anchor.precedingClientIds);
+    const tailStart = result.findLastIndex(item => item.type !== 'bot_started_tasks'
+      && !(item.type === 'pending_send' && item.unsentGeneration)) + 1;
+    const end = Math.max(minCursor, tailStart);
+    let insertAt = findOutboxTimelineInsertionIndex(result, minCursor, end, anchor,
+      renderItemTimelineOrder, item => idSet.size > 0 && renderItemMatchesClientIds(item, idSet));
+    while (
+      insertAt < end && (result[insertAt]?.type === 'bot_started_tasks'
+        || isAgentSwitchRenderItem(result[insertAt]))
+    ) {
+      insertAt += 1;
+    }
+    result.splice(insertAt, 0, item);
+    minCursor = insertAt + 1;
+  }
+
+  return result;
+}
 export function mergePendingSendItems(
   rendered: readonly MobileMessageRenderItem[],
   pending: readonly MobilePendingSendItem[],
@@ -146,13 +280,21 @@ export function mergePendingSendItems(
       return entry.historyConfirmation ? { ...item, historyConfirmation: entry.historyConfirmation } : item;
     });
   const retained = pending.filter(item => item.unsentGeneration);
-  if (retained.length === 0) return appendPendingSendItems(replaced, pending);
+  const anchoredOutbox = pending.filter(
+    item => !item.unsentGeneration && item.dispatchedOutbox && (item.historyAnchor || item.timelineAnchor),
+  );
+  if (retained.length === 0 && anchoredOutbox.length === 0) return appendPendingSendItems(replaced, pending);
   const seen = new Set(replaced.map(item => item.key));
   const unsent = retained.filter(item => !seen.has(item.key));
-  const timeline = insertUnsentInputs<MobileMessageRenderItem>(replaced, unsent,
-    item => item.type === 'message' && item.message.kind === 'user'
-      ? Date.parse(item.message.source.createdAt ?? '') : NaN,
-    item => item.type === 'pending_send' ? item.sentAt ?? NaN : NaN);
+  let timeline = unsent.length === 0
+    ? replaced
+    : insertUnsentInputs<MobileMessageRenderItem>(replaced, unsent,
+      item => item.type === 'message' && item.message.kind === 'user'
+        ? Date.parse(item.message.source.createdAt ?? '') : NaN,
+      item => item.type === 'pending_send' ? item.sentAt ?? NaN : NaN);
+  for (const item of unsent) seen.add(item.key);
+  const unrenderedAnchored = anchoredOutbox.filter(item => !seen.has(item.key));
+  timeline = insertAnchoredOutboxItems(timeline, unrenderedAnchored);
   return appendPendingSendItems(timeline, pending);
 }
 
@@ -317,6 +459,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
   const checkingHistory = new Set(input.outbox.filter((item) => item.historyConfirmation).map((item) => item.clientId));
   const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
     && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
+  const outboxByClientId = new Map(input.outbox.map((item) => [item.clientId, item]));
 
   const pushQueued = (item: QueuedRemoteMessage, phase: MobilePendingSendPhase, queueIndex: number | null,
     unsent?: UnsentInput<QueuedRemoteMessage>) => {
@@ -330,6 +473,10 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const agentText = pendingSendAgentText(item);
     const synthetic = pendingSendSyntheticKind(item, agentText) !== null;
     const replyQuote = item.persistedContent ? queuedMessageReplyQuote({ persistedContent: item.persistedContent }) : undefined;
+    const resolvedPhase = acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase;
+    const outboxMatch = outboxByClientId.get(item.clientId);
+    const carryAnchor = !unsent && outboxMatch !== undefined
+      && (resolvedPhase === 'accepted' || resolvedPhase === 'settling' || Boolean(outboxMatch.historyAnchor));
     items.push({
       type: 'pending_send',
       key: pendingSendItemKey(item.clientId),
@@ -341,8 +488,12 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
         pastedTextRanges: item.chatMessage.pastedTextRanges,
         slashCommandRanges: item.chatMessage.slashCommandRanges,
       }),
-      phase: acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase,
+      phase: resolvedPhase,
       ...(unsent ? { unsentGeneration: unsent.generation, sentAt: unsent.receivedAt } : {}),
+      ...(carryAnchor && outboxMatch.historyAnchor ? { historyAnchor: outboxMatch.historyAnchor } : {}),
+      ...(carryAnchor && outboxMatch.timelineAnchor ? { timelineAnchor: outboxMatch.timelineAnchor } : {}),
+      ...(carryAnchor && (outboxMatch.historyAnchor || outboxMatch.timelineAnchor)
+        ? { dispatchedOutbox: true as const } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
       queueIndex,
       thumbs: attachments.thumbs,
@@ -371,6 +522,12 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
       ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
       : null;
+    const dispatchedOutbox = Boolean(
+      item.deliveryAccepted
+      || item.historyAnchor
+      || item.historyConfirmation
+      || (item.dispatching && !item.failed),
+    );
     items.push({
       type: 'pending_send',
       key: pendingSendItemKey(item.clientId),
@@ -380,6 +537,10 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       phase: item.historyConfirmation || item.failed ? 'failed'
         : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
       ...(item.historyConfirmation ? { historyConfirmation: item.historyConfirmation } : {}),
+      ...(item.historyAnchor ? { historyAnchor: item.historyAnchor } : {}),
+      ...(item.timelineAnchor ? { timelineAnchor: item.timelineAnchor } : {}),
+      ...(dispatchedOutbox && (item.historyAnchor || item.timelineAnchor)
+        ? { dispatchedOutbox: true as const } : {}),
       ...(waitingFor ? { waitingFor } : {}),
       ...(item.sentAt !== undefined ? { sentAt: item.sentAt } : {}),
       queueIndex: null,

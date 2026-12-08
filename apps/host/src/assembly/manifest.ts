@@ -23,7 +23,7 @@ import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
+const families = [
   companionCloudAssembly,
   ghostsFamily,
   gitGithubFamily,
@@ -43,7 +43,10 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   providerCustomFamily,
   remoteSshAssembly,
   worktreeLifecycleFamily,
-];
+] as const satisfies readonly HostFamilyAssembly[];
+
+export type ManifestFamily = (typeof families)[number];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = families;
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
   BUILTIN_API_KEY_REPLY_SCOPE,
