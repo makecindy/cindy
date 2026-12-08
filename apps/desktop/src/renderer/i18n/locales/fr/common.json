@@ -14178,7 +14178,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement et de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connectez votre Cindy pour que Cindy puisse travailler pour vous (aucun de vos Cindy n'est en ligne pour le moment).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, choisissez un ordinateur pour ce groupe afin de poursuivre cette demande.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} ne peut pas répondre ici : son modèle actuel ne permet pas d’ouvrir le projet en lecture seule. Le propriétaire de l’ami peut, pour ce groupe, passer à un modèle Codex, Claude Code ou Pi sur son ordinateur."
         }
       },
       "settings": {
@@ -21703,6 +21704,9 @@
       "manualTrigger": "Déclenchement manuel",
       "deferredBanner": "{{reason}} · reporté {{count}} fois depuis {{since}}",
       "recentRuns": "EXÉCUTIONS RÉCENTES · {{count}}",
+      "runsBreakdown": "{{executed}} exécutées · {{skipped}} ignorées",
+      "totalTokensSummary": "Total {{tokens}} jetons",
+      "highRoundsNotice": "Fréquence d’exécution élevée ({{count}})",
       "noRunsHeading": "Aucune exécution",
       "noRunsHint": "Cliquez sur Exécuter maintenant ou attendez le prochain déclenchement planifié.",
       "runsLoadFailed": "Échec du chargement : {{error}}",

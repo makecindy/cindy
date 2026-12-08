@@ -13985,7 +13985,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连接你的 Cindy 后才能让 Cindy 替你干活（你的电脑上现在没有在线的 Cindy）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请先选择本群的执行电脑，选好后会继续这条请求。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群选的执行电脑已离线。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群选的执行电脑已离线。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
         }
       },
       "settings": {
@@ -21314,6 +21315,9 @@
       "manualTrigger": "手动触发",
       "deferredBanner": "{{reason}}；自 {{since}} 起已顺延 {{count}} 次",
       "recentRuns": "最近运行 · {{count}}",
+      "runsBreakdown": "执行 {{executed}} 次 · 跳过 {{skipped}} 次",
+      "totalTokensSummary": "累计 Token {{tokens}}",
+      "highRoundsNotice": "高频运行（{{count}} 轮）",
       "noRunsHeading": "暂无运行记录",
       "noRunsHint": "点击「立即运行」，或等待下次定时触发。",
       "runsLoadFailed": "加载失败：{{error}}",
