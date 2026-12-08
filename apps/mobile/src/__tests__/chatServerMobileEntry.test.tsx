@@ -221,6 +221,42 @@ describe('opening a group the account already knows', () => {
     expect(roster.error).toBe('CHAT_LIST_FAILED');
     expect(activity()).toBe('idle');
   });
+  it.each([
+    { creatorId: self, status: 'running', ownFailure: true },
+    { creatorId: id, status: 'running', ownFailure: false },
+    { creatorId: self, status: 'dismissed', ownFailure: false },
+  ])('uses off-page plan provenance for both the roster and the group read ($status, own failure: $ownFailure)', async ({ creatorId, status, ownFailure }) => {
+    const visiblePlanId = '00000000-0000-4000-8000-000000000030';
+    const failedPlanId = '00000000-0000-4000-8000-000000000031';
+    const failureAt = '2026-10-10T00:00:00Z';
+    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
+      content: [{ type: 'card', namespace: 'cindy.plan', schemaRevision: 1, data: { planId: visiblePlanId }, fallback: 'Visible plan' }],
+      createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
+    const visiblePlan = { id: visiblePlanId, revision: 1, organizer_id: id, creator_id: id, status: 'running', steps: [],
+      current_step: null, created_at: message.createdAt, updated_at: message.createdAt };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, source_message_id: id, bot_id: id, plan_id: failedPlanId, status: 'failed', updated_at: failureAt }];
+      if (path.endsWith(`/plans?ids=${failedPlanId}`)) return [{ ...visiblePlan, id: failedPlanId, creator_id: creatorId, status }];
+      if (path.endsWith('/plans') || path.endsWith(`/plans?ids=${visiblePlanId}`)) return [visiblePlan];
+      if (path.endsWith('/read')) return { readSeq: '2' };
+      if (path.includes('/messages?')) return [message];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: '1' }] } : result;
+    });
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    await render();
+    expect(activity()).toBe(ownFailure ? 'error' : 'idle');
+    showChat = true;
+    await render();
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { plans: [{ id: visiblePlanId }] } });
+    expect(chat.state.kind === 'ready' && chat.state.group.latestFailureAt).toBe(ownFailure ? Date.parse(failureAt) : undefined);
+    await act(async () => { await chat.markRead!([message.id]); });
+    expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(ownFailure ? Date.parse(failureAt) : 0);
+    showChat = false;
+    await render();
+    expect(activity()).toBe('idle');
+  });
   it('keeps a newer group failure unread when the delayed local read echoes after returning to the roster', async () => {
     const socket = sockets();
     const firstFailureAt = '2026-10-10T00:00:00Z';

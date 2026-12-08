@@ -2226,6 +2226,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     id.parse(roomId);
     const attentionGeneration = generation(roomId);
     const attentionConnection = snapshotConnection;
+    const detailIsCurrent = () => current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection;
     const o = z.object({ conversationKind: z.literal('direct').optional(), beforeSequence: z.number().int().positive().optional(), afterSequence: z.string().regex(/^\d+$/).optional(), limit: z.number().int().min(1).max(100).optional(),
       sourceMessageIds: z.array(id).optional(),
       shownShares: z.array(z.object({ id, messageId: id, threadRootId: id, sharerId: z.string().min(1).max(200).optional() })).optional(),
@@ -2261,8 +2262,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const rawSnapshot = initialSnapshot ?? await snapshotRead;
     const s = shownSnapshot(rawSnapshot);
     const inactive = isInactiveRoom(s.room);
-    if (!direct && s.room.archived === false && !s.room.dissolved_at
-      && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) {
+    if (!direct && s.room.archived === false && !s.room.dissolved_at && detailIsCurrent()) {
       resumeUnarchivedUpgrade(roomId);
     }
     fenceReceipts(s);
@@ -2298,7 +2298,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const executionFailures = await executionFailuresRead;
     const serverPlans = await plansRead;
     const metadataRetryAt = Math.max(metadata?.executions.retryAt ?? 0, metadata?.failures.retryAt ?? 0, metadata?.plans.retryAt ?? 0);
-    if (metadata && current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) {
+    if (metadata && detailIsCurrent()) {
       if (metadataRetryAt) {
         if (!deps.chatHistoryStore && s.cursor) metadata.page = { query: query.toString(), messages: fullPage };
         incompleteDetails.set(roomId, metadata);
@@ -2368,7 +2368,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       return detail(roomId, options, summaryOnly, attempt + 1);
     }
     const threadShareUpdates = shares?.updates;
-    if (current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) publishGroupAttention(s);
+    if (detailIsCurrent()) publishGroupAttention(s);
     const reads = threadReads(s);
     if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, s.mentionReadIds);
     const loadedThreadIndex = await threadIndexRead;
@@ -2409,13 +2409,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const latestFailureAt = direct || s.room.archived ? 0 : latestRelevantBotGroupFailureAt({
       executions: answerableExecutions, plans: serverPlans, lastMessageAt, isOwnFailure,
     });
-    if (latestFailureAt > 0) latestFailures.set(roomId, latestFailureAt);
-    else latestFailures.delete(roomId);
+    const publishFailure = detailIsCurrent() && !metadata?.executions.retryAt && !metadata?.plans.retryAt;
+    if (publishFailure) {
+      if (latestFailureAt > 0) latestFailures.set(roomId, latestFailureAt);
+      else latestFailures.delete(roomId);
+    }
     const errorReadAt = Math.max(workspace?.errorReadAt ?? 0, readErrors.get(roomId) ?? 0);
     const teammateActivity = teammateChatActivity({ executions: answerableExecutions, plans: serverPlans, planning: !!deciding,
       archived: s.room.archived, lastMessageAt, lastReadAt: errorReadAt, isOwnFailure });
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
-      teammateActivity, ...(!summaryOnly && latestFailureAt > errorReadAt && teammateActivity.phase === 'error' ? { latestFailureAt } : {}),
+      teammateActivity, ...(!summaryOnly && publishFailure && latestFailureAt > errorReadAt && teammateActivity.phase === 'error' ? { latestFailureAt } : {}),
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
       ...(!direct && supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       ...(!direct && supportsGroupProject ? { supportsGroupProject: true, project: readGroupRepository(s.room.project), ...(supportsGroupProjectGit ? { supportsGroupProjectGit: true } : {}) } : {}),

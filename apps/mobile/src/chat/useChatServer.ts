@@ -15,7 +15,7 @@ import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, clearCoveredChatFailure, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, peekRemoteResourceReadSequence, readCachedChatRoster, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
-import { chatAccessLost, chatCursor, chatFailureAt, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
+import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
 import type { ChatRosterActivity } from './chatServerClient';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, mainChatReadAdvanced, type ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -1293,23 +1293,23 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       void forgetRemoteResource(api.userId, groupId);
     }
   }), [api, identity, groupId]);
+  const visibleFailureAt = state.identity === identity && state.value.kind === 'ready' ? state.value.group.latestFailureAt ?? 0 : 0;
   const markRead = useCallback(async (messageIds: readonly string[]) => {
     const latest = page.current;
     if (!api.current() || active.current !== identity || !latest || latest.identity !== identity) return;
     const seen = new Set(messageIds);
     const messages = latest.page.messages.filter(message => seen.has(message.id));
     if (!threadRootId) {
-      const failureAt = chatFailureAt(latest.page.snapshot, latest.page.executions ?? [], latest.page.plans ?? [], latest.self);
       await markRemoteResourceRead(api.userId, '', groupId, chatLastReplyAt(messages, latest.self), chatLastReplySequence(messages, latest.self));
-      if (api.current() && active.current === identity && failureAt > 0)
-        await markRemoteResourceErrorRead(api.userId, '', groupId, failureAt);
+      if (api.current() && active.current === identity && visibleFailureAt > 0)
+        await markRemoteResourceErrorRead(api.userId, '', groupId, visibleFailureAt);
     }
     if (!api.current() || active.current !== identity) return;
     try { await api.client.markRead(groupId, latest.page, messageIds); }
     catch {
       if (api.current() && active.current === identity) freshRead.current = false;
     }
-  }, [api, groupId, identity]);
+  }, [api, groupId, identity, threadRootId, visibleFailureAt]);
   const acceptListState = useCallback(async (value: unknown) => {
     if (!api.current()) throw new Error('OWNER_CHANGED');
     if ((value as { conversationId?: unknown } | null)?.conversationId !== groupId) throw new Error('INVALID_CHAT_LIST_STATE');

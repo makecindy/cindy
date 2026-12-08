@@ -558,6 +558,54 @@ describe('Chat Server result delivery and refresh', () => {
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
   });
 
+  it.each([false, true])('keeps the observed failure when a stale list finishes last (older failure: %s)', async olderFailure => {
+    const message = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
+      content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
+    const failed = { ...execution, status: 'failed', updated_at: '2026-10-03T00:00:05Z' };
+    let executions = olderFailure ? [failed] : [];
+    let holdPlans = false;
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    fixture.handle.mockImplementation((route, method) => {
+      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '1' }] };
+      if (route.endsWith('/executions')) return { body: executions };
+      if (route.endsWith('/plans') && holdPlans) {
+        holdPlans = false;
+        started.resolve();
+        return released.promise.then(() => ({ body: [] }));
+      }
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body, messages: [message] } };
+      if (route.includes('/messages?')) return { body: [message] };
+      if (route.endsWith('/read') && method === 'POST') return { body: { readSeq: '1' } };
+      return response(route);
+    });
+    await service.getGroup(roomId);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets.at(-1)!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    holdPlans = true;
+    const staleList = service.listGroups();
+    await started.promise;
+    const newer = { ...failed, updated_at: '2026-10-03T00:00:10Z' };
+    executions = [newer];
+    socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2',
+      changes: [{ type: 'conversation.updated', entityId: roomId }] }));
+    await vi.advanceTimersByTimeAsync(0);
+    const failureReadAt = Date.parse(newer.updated_at);
+    try {
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { latestFailureAt: failureReadAt } });
+    } finally {
+      released.resolve();
+      await staleList;
+    }
+    expect(await service.chatServer!.manage({ groupId: roomId,
+      action: { type: 'read', messageId: message.id, failureReadAt } })).toMatchObject({ ok: true });
+    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: failureReadAt });
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
+  });
+
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
     const planId = '60000000-0000-4000-8000-000000000001';
     const plan = { id: planId, revision: 4, kind: 'talk', source_message_id: execution.source_message_id,
