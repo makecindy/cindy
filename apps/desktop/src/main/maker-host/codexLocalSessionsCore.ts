@@ -442,13 +442,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (!states.length) continue;
       if (!states[0]!.isFile() || (await fsp.realpath(home)) !== home) return;
       const db = openReadonlyDb(path.join(home, states[0]!.name));
-      let row;
+      let rolloutPath;
       try {
-        row = db.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(threadId) as
-          { rollout_path: string } | undefined;
+        rolloutPath = queryThreadRolloutPath(db, threadId);
       } finally { db.close(); }
-      if (!row) continue;
-      const file = normalizeCodexWindowsPath(row.rollout_path);
+      if (rolloutPath === undefined) continue;
+      const file = normalizeCodexWindowsPath(rolloutPath);
       if (candidate || !path.isAbsolute(file) || !isCanonicalCodexRolloutPath(file, threadId)) return;
       const historyHome = historyHomeForRollout(file);
       if (!homes.includes(historyHome) || readPrivateRolloutPathState(historyHome, file) !== 'non-empty-file'
@@ -464,7 +463,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   async function matchesCompletedCodexTurn(file: string, turnId: string): Promise<boolean> {
     const handle = await fsp.open(file, 'r');
     try {
-      const { size } = await handle.stat();
+      const stats = await handle.stat({ bigint: true });
+      if (stats.size > BigInt(Number.MAX_SAFE_INTEGER)) return false;
+      const size = Number(stats.size);
       const length = Math.min(size, 2 * 1024 * 1024);
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await handle.read(buffer, 0, length, size - length);
@@ -4921,14 +4922,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     for (const row of rows) insert.run(row);
   }
 
+  function queryThreadRolloutPath(db: Database.Database, threadId: string): string | undefined {
+    const row = db.prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ? LIMIT 1')
+      .get(threadId) as { rolloutPath: string } | undefined;
+    return row?.rolloutPath;
+  }
+
   function readThreadRolloutPath(dbPath: string, threadId: string): string | null {
     let db: Database.Database | null = null;
     try {
       db = openReadonlyDb(dbPath);
       if (!tableExists(db, 'threads')) return null;
-      const row = db.prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ? LIMIT 1')
-        .get(threadId) as { rolloutPath?: string } | undefined;
-      return row?.rolloutPath ?? null;
+      return queryThreadRolloutPath(db, threadId) ?? null;
     } catch {
       return null;
     } finally {

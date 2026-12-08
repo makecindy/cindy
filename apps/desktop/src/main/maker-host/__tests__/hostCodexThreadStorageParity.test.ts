@@ -216,7 +216,7 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
     'recovers a zero-filled owner index only from verified native state (%s)',
     async (scenario) => {
       const ownerDb = new Database(':memory:');
-      onTestFinished(() => ownerDb.close());
+      onTestFinished(() => { ownerDb.close(); });
       ownerDb.exec('CREATE TABLE sessions (id TEXT, sdk_session_id TEXT, agent_kind TEXT, remote_host_id TEXT); CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, agent_meta TEXT)');
       ownerDb.prepare("INSERT INTO sessions VALUES ('task', ?, 'codex', NULL)").run(id);
       const anchor = { turnCompleted: true, nativeForkAnchor: { kind: 'turn', id: 'latest-turn', sdkSessionId: id, agentKind: 'codex' } };
