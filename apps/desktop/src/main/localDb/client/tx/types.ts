@@ -3,7 +3,10 @@ import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shar
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
 
+import type { RegisterDirectoryInput } from '../../worker/opHandlers/registerLocalDirectory.js';
+
 export type DbTxName =
+  | 'recentWorkdirs.registerDirectory'
   | 'mcpApps.viewState.save'
   | 'pluginTasks.createPage'
   | 'pluginTasks.updatePage'
@@ -1260,6 +1263,7 @@ export type DbTxArgsByName = {
   'sessions.renameTitles': SessionsRenameTitlesArgs;
   'sessions.setStatus': SessionsSetStatusArgs;
   'sessions.setTerminalStatus': SessionsSetTerminalStatusArgs;
+  'recentWorkdirs.registerDirectory': RegisterDirectoryInput;
   'recentWorkdirs.mergeWindowsIdentity': RecentWorkdirsMergeWindowsIdentityArgs;
   'recentWorkdirs.removeWindowsIdentity': RecentWorkdirsRemoveWindowsIdentityArgs;
   'pluginUsage.execute': PluginUsageTransaction;
@@ -1374,6 +1378,7 @@ export type DbTxResultByName = {
   'sessions.renameTitles': SessionsRenameTitleResult[];
   'sessions.setStatus': SessionsSetStatusResultItem[];
   'sessions.setTerminalStatus': SessionsSetTerminalStatusResult;
+  'recentWorkdirs.registerDirectory': string[] | null;
   'recentWorkdirs.mergeWindowsIdentity': undefined;
   'recentWorkdirs.removeWindowsIdentity': { changes: number };
   'pluginUsage.execute': PluginUsageHandle | null;

@@ -65,6 +65,7 @@ beforeEach(() => {
   sqlite.exec(`
     CREATE TABLE recent_workdirs (
       path TEXT PRIMARY KEY NOT NULL,
+      directory_identity TEXT,
       last_used_at INTEGER NOT NULL
     );
     CREATE INDEX idx_recent_workdirs_last_used_at ON recent_workdirs(last_used_at);

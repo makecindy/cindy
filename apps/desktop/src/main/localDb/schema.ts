@@ -1198,6 +1198,7 @@ export const recentWorkdirs = sqliteTable(
   'recent_workdirs',
   {
     path: text('path').primaryKey(),
+    directoryIdentity: text('directory_identity'),
     lastUsedAt: integer('last_used_at').notNull(),
   },
   (t) => ({

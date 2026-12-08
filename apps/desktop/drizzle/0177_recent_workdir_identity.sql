@@ -1,0 +1,1 @@
+ALTER TABLE `recent_workdirs` ADD `directory_identity` text;

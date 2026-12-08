@@ -176,6 +176,7 @@ import { formatImCliFailure } from './im-cli-errors.mjs';
 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
+import { setProjectRelocationListener } from '../../desktop/src/main/projectCatalogEvents.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
 import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
@@ -1989,6 +1990,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 }
 
 const eventHub = createEventHub();
+setProjectRelocationListener((client, path, sessionIds) => {
+  if (isAppSessionBoundaryPending() || getCurrentDbClientSnapshot()?.client !== client) return;
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  for (const sessionId of sessionIds) eventHub.publish({ type: 'session_changed', sessionId, patch: { projectDir: path } });
+  eventHub.publish({ type: 'plugin_push', channel: 'local-db:project-aliases:changed', payload: {}, ownerStamp });
+  eventHub.publish({ type: 'plugin_push', channel: 'local-db:recent-workdirs:changed', payload: { path }, ownerStamp });
+});
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
   readOwnerStamp: getActiveDataOwnerPushStamp,

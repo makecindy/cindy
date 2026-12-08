@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
@@ -9,7 +9,7 @@ import { recentWorkdirs, sessions } from '../schema';
 import { createLogger } from '../../logger';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
-import { emitProjectCatalogChanged } from '../../projectCatalogEvents';
+import { emitProjectCatalogChanged, emitLocalProjectRelocated } from '../../projectCatalogEvents';
 
 const log = createLogger('recentWorkdirs');
 
@@ -63,6 +63,23 @@ export async function upsertRecentWorkdir(
   if (!normalized) return false;
   try {
     const targetClient = client ?? getDbClient();
+    const entry = await lstat(normalized, { bigint: true }).catch(() => null);
+    if (entry?.isDirectory() && entry.dev > 0n && entry.ino > 0n && entry.birthtimeNs > 0n &&
+      normalizeRecentWorkdirPath(await realpath(normalized).catch(() => null)) === normalized) {
+      const sessionIds = await targetClient.tx('recentWorkdirs.registerDirectory', {
+        path: normalized, lastUsedAt: atMs, identity: [entry.dev, entry.ino, entry.birthtimeNs].join(':'),
+        foldCase: isCaseInsensitiveWindowsPath(normalized, localPlatform),
+      }, undefined, preSend);
+      if (sessionIds) {
+        try {
+          emitLocalProjectRelocated(targetClient, normalized, sessionIds);
+        } catch (error) {
+          log.warn('Could not refresh relocated project', { error: String(error) });
+        }
+      }
+      emitProjectCatalogChanged();
+      return true;
+    }
     if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
       const input = {
         path: normalized,
@@ -80,7 +97,7 @@ export async function upsertRecentWorkdir(
       .values({ path: normalized, lastUsedAt: atMs })
       .onConflictDoUpdate({
         target: recentWorkdirs.path,
-        set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
+        set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})`, directoryIdentity: null },
       });
     emitProjectCatalogChanged();
     return true;
@@ -96,7 +113,7 @@ export async function upsertRecentWorkdir(
 
 async function dirExists(path: string): Promise<boolean> {
   try {
-    return (await stat(path)).isDirectory();
+    return (await stat(path, { bigint: true })).isDirectory();
   } catch {
     return false;
   }
@@ -110,7 +127,8 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
 
 export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
   const db = client.drizzle;
-  const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
+  const rows = await db.select({ path: recentWorkdirs.path, lastUsedAt: recentWorkdirs.lastUsedAt })
+    .from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
   const sessionRows = await db
     .selectDistinct({
       workingDir: sessions.workingDir,

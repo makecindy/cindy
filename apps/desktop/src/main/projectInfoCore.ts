@@ -6,9 +6,8 @@ import {
 import {
   upsertRecentWorkdir,
   hasRecentWorkdir,
-  removeRecentWorkdir,
 } from './localDb/ipc/recentWorkdirsCore.js';
-import { restoreLocalProjectVisibility } from './sidebarSettingsStoreCore.js';
+import { restoreLocalProjectVisibility, setLocalProjectHidden } from './sidebarSettingsStoreCore.js';
 import { readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
 import {
   projectAliasComparisonKey,
@@ -312,7 +311,7 @@ async function writeProjectInfo(
       assertCurrent();
       const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
-      let registered = false;
+      let restoredVisibility = false;
       let directoriesWritten = false;
       let iconWritten = false;
       let mutedWritten = false;
@@ -348,6 +347,8 @@ async function writeProjectInfo(
         }
         assertCurrent();
         if (body.create) {
+          restoredVisibility = await restoreLocalProjectVisibility(projectKey.slice(6), owner, assertCurrent);
+          assertCurrent();
           if (
             !(await upsertRecentWorkdir(
               projectKey.slice(6),
@@ -358,9 +359,6 @@ async function writeProjectInfo(
             ))
           )
             throwIpcError('INVALID_PARAMS', 'Could not register project directory');
-          registered = true;
-          assertCurrent();
-          await restoreLocalProjectVisibility(projectKey.slice(6), owner, assertCurrent);
         }
       } catch (error) {
         assertCurrent();
@@ -370,8 +368,8 @@ async function writeProjectInfo(
             assertCurrent,
             ...(preSend && { preSend }),
           });
-        if (registered && !previouslyRegistered)
-          await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
+        if (restoredVisibility)
+          await setLocalProjectHidden(projectKey.slice(6), true, owner, assertCurrent);
         if (directoriesWritten)
           await setProjectDirectories(projectKey, previousDirectories, assertCurrent);
         if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);

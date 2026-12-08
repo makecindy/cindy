@@ -66,6 +66,7 @@ CREATE TABLE skill_usage_exposures (
 );
 CREATE TABLE recent_workdirs (
   path TEXT PRIMARY KEY NOT NULL,
+  directory_identity TEXT,
   last_used_at INTEGER NOT NULL
 );
 CREATE TABLE project_aliases (
@@ -1636,6 +1637,29 @@ describe('db worker tx handlers', () => {
         agent_meta: JSON.stringify({ uuid: 'pi-user-entry', ...hostAgentMeta }),
       });
     }, { useInlineWorker });
+  });
+
+  it.each([false, true])('reregisters a verified rename after reopening the worker (inline=%s)', async (useInlineWorker) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-worker-')));
+    try {
+      const source = path.join(root, 'Original');
+      const target = path.join(root, 'Renamed');
+      fs.mkdirSync(source);
+      const stat = fs.lstatSync(source, { bigint: true });
+      const registration = { identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':'), lastUsedAt: 1, foldCase: false };
+      await withClient(async (client, reopen) => {
+        expect(await client.tx('recentWorkdirs.registerDirectory', { ...registration, path: source })).toBeNull();
+        await client.exec('INSERT INTO project_aliases VALUES (?, ?, 1)', ['local:' + source, 'Workspace']);
+        fs.renameSync(source, target);
+        const restarted = await reopen();
+        expect(await restarted.tx('recentWorkdirs.registerDirectory', { ...registration, path: target })).toEqual([]);
+        expect(await restarted.query('SELECT alias, project_key FROM project_aliases')).toEqual([
+          { alias: 'Workspace', project_key: 'local:' + target },
+        ]);
+      }, { useInlineWorker });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([false, true])(

@@ -1,0 +1,82 @@
+import type Database from 'better-sqlite3';
+import type { BigIntStats } from 'node:fs';
+
+export interface RegisterDirectoryInput {
+  path: string;
+  lastUsedAt: number;
+  identity: string;
+  foldCase: boolean;
+}
+
+export function registerLocalDirectory(
+  db: Database.Database,
+  input: RegisterDirectoryInput,
+  lstat: (path: string, options: { bigint: true }) => BigIntStats,
+  realpath: (path: string) => string,
+  worktreeContainers: readonly string[],
+): string[] | null {
+  const { path, identity, lastUsedAt, foldCase } = input;
+  const key = (value: string) => foldCase ? value.replaceAll('\\', '/').toLowerCase() : value;
+  const matches = (left: string, right: string) => key(left) === key(right);
+  const transaction = db.transaction(() => {
+    const rows = db.prepare('SELECT path, directory_identity AS identity FROM recent_workdirs').all() as
+      Array<{ path: string; identity: string | null }>;
+    const fingerprint = (stat: BigIntStats) => [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+    const stat = lstat(path, { bigint: true });
+    if (!stat.isDirectory() || !matches(realpath(path), path) || fingerprint(stat) !== identity) {
+      throw new Error('Project directory changed during registration');
+    }
+    const destinations = rows.filter(row => matches(row.path, path));
+    if (destinations.length) {
+      const destination = destinations[0]!;
+      db.prepare(`UPDATE recent_workdirs SET last_used_at = MAX(last_used_at, ?),
+        directory_identity = CASE WHEN directory_identity = ? THEN directory_identity END WHERE path = ?`)
+        .run(lastUsedAt, identity, destination.path);
+      return null;
+    }
+    const sources = rows.filter(row => row.identity === identity);
+    const source = sources.length === 1 ? sources[0]!.path : null;
+    const register = () => {
+      db.prepare('INSERT INTO recent_workdirs (path, last_used_at, directory_identity) VALUES (?, ?, ?)')
+        .run(path, lastUsedAt, identity);
+      return null;
+    };
+    if (!source) return register();
+    try {
+      const previous = lstat(source, { bigint: true });
+      if (!previous.isDirectory() || fingerprint(previous) !== identity ||
+        source.toLowerCase() !== path.toLowerCase() || realpath(source) !== realpath(path)) return register();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return register();
+    }
+    const sessions = db.prepare(`SELECT id, working_dir AS workingDir, project_dir AS projectDir
+      FROM sessions WHERE remote_host_id IS NULL AND workspace_kind = 'project'`).all() as
+      Array<{ id: string; workingDir: string | null; projectDir: string | null }>;
+    const sessionIds: string[] = [];
+    for (const session of sessions) {
+      const belongsTo = (root: string) => {
+        if (session.projectDir != null) return matches(session.projectDir, root);
+        if (!session.workingDir) return false;
+        return matches(session.workingDir, root) || worktreeContainers.some(container =>
+          key(session.workingDir!).startsWith(key(root + '/' + container + '/')));
+      };
+      if (belongsTo(path)) return register();
+      if (belongsTo(source)) sessionIds.push(session.id);
+    }
+    const aliases = db.prepare('SELECT project_key AS projectKey FROM project_aliases').all() as
+      Array<{ projectKey: string }>;
+    const previousAliases = aliases.filter(row => matches(row.projectKey, 'local:' + source));
+    if (previousAliases.length > 1 || (previousAliases.length && aliases.some(row =>
+      matches(row.projectKey, 'local:' + path)))) return register();
+    db.prepare('UPDATE recent_workdirs SET path = ?, last_used_at = MAX(last_used_at, ?) WHERE path = ?')
+      .run(path, lastUsedAt, source);
+    const update = db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?');
+    for (const id of sessionIds) update.run(path, id);
+    if (previousAliases.length) {
+      db.prepare('UPDATE project_aliases SET project_key = ? WHERE project_key = ?')
+        .run('local:' + path, previousAliases[0]!.projectKey);
+    }
+    return sessionIds;
+  });
+  return transaction.immediate();
+}
