@@ -14,14 +14,19 @@ export default {
     'cold-archive': scenario(false, false),
     'warm-dissolved': scenario(true, true),
     'cold-dissolved': scenario(false, true),
+    'archive-list-first': { about: 'Open stale active summary with a cache miss and archived list before detail', data: { warm: true, dissolved: false, listFirst: true } },
   },
   async ready(page) { await page.getByRole('button', { name: 'Project Atlas', exact: true }).waitFor(); },
   async check(page, ui) {
-    const { warm, dissolved } = this.cases[ui.case].data;
+    const { warm, dissolved, listFirst } = this.cases[ui.case].data;
     await page.getByRole('button', { name: 'Project Atlas', exact: true }).click();
     const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
     const dialog = page.getByRole('dialog');
-    if (warm) {
+    if (listFirst) {
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-list-response')));
+      await page.waitForFunction(() => document.querySelector('[data-testid="list-delivered"]')?.textContent === 'true');
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-detail-response')));
+    } else if (warm) {
       await page.getByTestId('bot-group-content-header').getByRole('button', { name: /Project Atlas/ }).click();
       await dialog.getByTestId('chat-group-invite').waitFor();
       const control = dialog.getByRole('combobox', { name: await ui.t('bots.groupChat.server.settings.notifications.title') });
@@ -32,7 +37,7 @@ export default {
     await page.getByText(notice, { exact: true }).first().waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event('fixture-list-response')));
     await page.waitForFunction(() => document.querySelector('[data-testid="list-delivered"]')?.textContent === 'true');
-    if (!warm) await settings.click();
+    if (!warm || listFirst) await settings.click();
     const count = await ui.t('bots.groupChat.memberCount', { count: 3 });
     assert.equal(await page.getByTestId('bot-group-header-summary').textContent(), count);
     await dialog.getByText(count, { exact: false }).waitFor();

@@ -36,10 +36,10 @@ export function BotsFeatureLayout() {
     const previous = previousGroup.current;
     previousGroup.current = { group: displayedGroup, confirmed };
     if (displayedGroup?.archived && previous.group?.id === displayedGroup.id && !previous.group.archived
-      && (!showingDetail || previous.confirmed)) {
+      && previous.confirmed) {
       navigate('/bots/list', { replace: true });
     }
-  }, [displayedGroup, showingDetail, confirmed, navigate]);
+  }, [displayedGroup, confirmed, navigate]);
   useEffect(() => {
     if (!focused || !history || deviceId || !botId || history.current.ignoredLocationKey === location.key) return;
     const bot = bots.find(candidate => candidate.id === botId);

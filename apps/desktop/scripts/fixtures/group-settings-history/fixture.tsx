@@ -36,18 +36,20 @@ function GroupEntry() {
 
 function renderGroupSettingsHistory() {
   let reads = 0;
+  const listResponse = new Promise(resolve => window.addEventListener('fixture-list-response', resolve, { once: true }));
+  const detailResponse = new Promise(resolve => window.addEventListener('fixture-detail-response', resolve, { once: true }));
   const detail = { ...room, revision: 6, archived: true, dissolvedAt: ctx.data.dissolved ? '2026-10-10T00:00:00Z' : null,
     members: roster.slice(0, 3) };
   registerHost({ maker: {
     listBotGroups: async () => {
       reads += 1;
       if (ctx.data.warm && reads === 1) return { ok: true, groups: [{ ...room, notificationMode: 'mentions' }] };
-      await new Promise(resolve => window.addEventListener('fixture-list-response', resolve, { once: true }));
-      return { ok: true, groups: [room, { ...room, id: 'other' }] };
+      await listResponse;
+      return { ok: true, groups: [ctx.data.listFirst ? detail : room, { ...room, id: 'other' }] };
     },
     getBotGroup: async (_id: string, options?: { cacheOnly?: boolean }) => {
-      if (options?.cacheOnly) return ctx.data.warm ? { ok: true, group: room } : { ok: false, errorCode: 'GROUP_NOT_FOUND' };
-      if (ctx.data.warm) await new Promise(resolve => window.addEventListener('fixture-detail-response', resolve, { once: true }));
+      if (options?.cacheOnly) return ctx.data.warm && !ctx.data.listFirst ? { ok: true, group: room } : { ok: false, errorCode: 'GROUP_NOT_FOUND' };
+      if (ctx.data.warm) await detailResponse;
       return { ok: true, group: detail };
     },
   } });
