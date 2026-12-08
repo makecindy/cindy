@@ -1,13 +1,3 @@
-/**
- * Organization ("团队共享") plugin detail on the 「发布插件」 page (#1541).
- *
- * Sections and wording follow the product prototype (makecindy/cindy#12495 「产品交互对照」): 本地版本
- * → 可见范围 → 维护者 → 已上架 → 当前提审 → 发布记录, with what only organization plugins have (#1504
- * permission table): the visibility audience and maintainers (creator adds and removes, maintainers
- * only view), delist / list (an administrator's delisting can only be undone by an administrator)
- * and cancelling a pending review. The public detail moved to a version rail in #12773; this one
- * keeps the prototype's sections (product decision) with the redesign's header, type and spacing.
- */
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -66,39 +56,19 @@ export function TeamPluginDetail({
   refreshSignal,
 }: {
   pluginId: string;
-  /** The signed-in member's membership id: their own maintainer row reads 「（你）」. */
   memberId: string | null;
-  /** For 「{企业名}全部成员」. */
   orgName: string;
-  /** The member's local development copies that may be published to team sharing. */
   localPlugins: readonly GhostPluginListItem[];
   onStartPublish: (instanceId: string) => Promise<boolean>;
   renderHeaderAction?: (refresh: () => void, loading: boolean) => ReactNode;
-  /**
-   * Places the page around the detail: the header action (refresh) goes to the page's top bar
-   * instead of the header, as on the redesigned plugin pages (#12773).
-   */
   renderFrame?: (headerAction: ReactNode, body: ReactNode) => ReactNode;
-  /**
-   * Changes when this plugin may have changed elsewhere (the organization change signal, a team
-   * publish that succeeded); the open detail then reads again.
-   */
   refreshSignal?: string;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const api = window.electronAPI.pluginAuthor;
-  // A minimized or hidden window can still report visibilityState 'visible' while background
-  // throttling is off, so Main's window-hidden signal must also say the window is shown.
   const visible = useWindowShown();
   const [detail, setDetail] = useState<PersonalPluginDetail | null>(null);
-  // Maintainers and the department list each have one owner here (useOwnedRead): data, a running
-  // read and a failure live together, each recovers on its own, and the audience editor reads the
-  // department list from this owner instead of keeping its own (#14405 Greptile r4750926581 /
-  // r4750926590).
-  // The maintainers are on screen whenever the detail is, so they are always needed. The department
-  // list is needed while the saved audience names departments, or the audience editor needs it (its
-  // picker is open or its draft has departments); otherwise a failure waits without reading.
   const maintainers = useOwnedRead(() => api.maintainers(pluginId), visible, true);
   const [editorNeedsDepartments, setEditorNeedsDepartments] = useState(false);
   const savedAudience = detail?.visibilityAudience;
@@ -106,18 +76,9 @@ export function TeamPluginDetail({
   const departments = useOwnedRead(() => api.departments(), visible, savedNeedsDepartments || editorNeedsDepartments);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
-  /** The last detail read failed (writes report through `failure` too, but never recover by reading). */
   const [readFailed, setReadFailed] = useState(false);
-  /**
-   * A failed write started from the audience dialog or the add-maintainer search: shown there, next
-   * to the choice the user is still looking at, not at the top of the page behind the dialog.
-   */
   const [placedFailure, setPlacedFailure] = useState<{ place: FailurePlace; key: string } | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
-  /**
-   * The audience being edited, and the server audience when the dialog opened (`base`). Only a
-   * difference from `base` is the user's change; a refresh never counts as one.
-   */
   const [audienceDialog, setAudienceDialog] = useState<{
     draft: AudienceDraft; base: AudienceDraft; changedElsewhere: boolean;
   } | null>(null);
@@ -131,7 +92,6 @@ export function TeamPluginDetail({
   const historyRequest = useRef(0);
   const request = useRef(0);
   const mounted = useRef(true);
-  // Closes open confirmations when the page goes away (owner switches remount this component).
   const lifetime = useRef(new AbortController());
   useEffect(() => {
     mounted.current = true;
@@ -142,17 +102,12 @@ export function TeamPluginDetail({
       lifetime.current.abort();
     };
   }, []);
-  /** A confirmation answered after the page or account went away must not send anything. */
   const confirmStill = async (options: Parameters<typeof confirm>[0]) => {
     const signal = lifetime.current.signal;
     const accepted = await confirm(options, signal);
     return accepted && mounted.current && !signal.aborted;
   };
 
-  /**
-   * 「发布记录」 starts expanded (product prototype) and is read with the detail, then page by page on
-   * demand; collapsing drops it and reopening reads it again.
-   */
   const historyStarted = useRef(false);
   const loadHistory = useCallback((cursor: string | null) => {
     if (!cursor) historyStarted.current = true;
@@ -175,7 +130,6 @@ export function TeamPluginDetail({
     );
   }, [api, pluginId]);
 
-  /** The detail itself; its failure is cleared when a read starts, so recovery never repeats it. */
   const loadDetail = useCallback(() => {
     const id = ++request.current;
     setLoading(true);
@@ -204,10 +158,6 @@ export function TeamPluginDetail({
     if (!historyStarted.current) loadHistory(null);
   }, [loadHistory]);
   const historyPanel = useRef<HTMLDetailsElement>(null);
-  /**
-   * Release history read before a refresh may be stale (a new review result, a cancelled
-   * submission): reread it now when 「发布记录」 is open, otherwise drop it so opening reads again.
-   */
   const reload = useCallback(() => {
     loadDetail();
     loadMaintainers();
@@ -219,16 +169,11 @@ export function TeamPluginDetail({
       setHistory(null);
     }
   }, [loadDetail, loadMaintainers, loadHistory]);
-  // Every section whose read failed reads again when the page recovers, each through its own owner
-  // and only that section: the detail and a page of 「发布记录」 here, maintainers and departments in
-  // their useOwnedRead. A running read clears its failure first, so it is never asked twice.
   useRecoverWhenShown((readFailed && !loading) || Boolean(history?.failed && !history.loading), visible, () => {
     if (readFailed && !loading) loadDetail();
     if (history?.failed && !history.loading) loadHistory(history.nextCursor);
   });
 
-  // A publish started from this page, or any other change, must not leave the detail (and its
-  // submit button) on the old state (Greptile review on #12469). The first value is the mount read.
   const seenSignal = useRef(refreshSignal);
   useEffect(() => {
     if (seenSignal.current === refreshSignal) return;
@@ -236,12 +181,6 @@ export function TeamPluginDetail({
     reload();
   }, [refreshSignal, reload]);
 
-  // Like the public plugin detail: opening the detail while the window is shown reads its review
-  // result, and a dot beside 「当前提审」 marks it for the rest of this visit — but only once the
-  // detail on screen carries that event (first review round R5; Greptile r4736885241 after the
-  // prototype rework dropped the check). The unread key is the server's latestReviewEvent.id
-  // (organizationReviewDecision), so a newer result arriving meanwhile stays unread while
-  // `refreshSignal` reloads, and stays unread if that reload fails.
   const reviews = usePluginReviewUpdates();
   const unreadReview = reviews.updates.find((item) =>
     item.unread && item.pluginId === `${ORGANIZATION_REVIEW_ID_PREFIX}${pluginId}`);
@@ -259,10 +198,6 @@ export function TeamPluginDetail({
     () => (detail ? draftOf(detail.visibilityAudience, detail.visibilityAudienceMembers ?? []) : null),
     [detail],
   );
-  // Greptile review on #12495: a refresh while the dialog is open must not turn the old copy into
-  // a "change" that, once saved, restores an audience someone else has just narrowed. When the
-  // server audience moved away from the one the dialog opened with, the dialog says so and starts
-  // over from the latest audience; saving needs a new edit.
   useEffect(() => {
     if (!audienceDraft || busy === 'audience') return;
     setAudienceDialog((current) => {
@@ -271,9 +206,6 @@ export function TeamPluginDetail({
       return { draft: audienceDraft, base: audienceDraft, changedElsewhere: true };
     });
   }, [audienceDraft, busy]);
-  // Department names for the saved audience and the save notice. The audience editor reads the same
-  // owner (and asks it for the first read when its picker opens or its draft gains a department), so
-  // the notice names a department added in the dialog without another request (Greptile r4750583756).
   const needsDepartments = (audienceDraft?.departmentIds.length ?? 0) > 0;
   const loadDepartments = departments.load;
   useEffect(() => {
@@ -287,7 +219,6 @@ export function TeamPluginDetail({
       setFound(null);
       return;
     }
-    // The colleague search rejects longer text, and such text cannot match anyone anyway.
     if (keyword.length > COLLEAGUE_SEARCH_MAX_LENGTH) {
       setFound([]);
       return;
@@ -296,7 +227,6 @@ export function TeamPluginDetail({
     const timer = setTimeout(() => {
       api.searchColleagues(keyword).then(
         (members) => { if (!cancelled) setFound(members.filter((member) => member.active)); },
-        // A failed search is not "nobody matched".
         () => { if (!cancelled) { setFound([]); setSearchFailed(true); } },
       );
     }, SEARCH_DEBOUNCE_MS);
@@ -306,7 +236,6 @@ export function TeamPluginDetail({
     };
   }, [api, adding, keyword]);
 
-  /** Runs one write, then rereads; failures show the shared contribution error wording. */
   const write = async (kind: Busy, action: () => Promise<unknown>, place?: FailurePlace): Promise<boolean> => {
     if (busy) return false;
     setBusy(kind);
@@ -320,7 +249,6 @@ export function TeamPluginDetail({
       return true;
     } catch (error) {
       if (!mounted.current) return false;
-      // The dialog or search stays open with the user's choice; the error is shown inside it.
       if (place) setPlacedFailure({ place, key: contributionErrorKey(error) });
       else setFailure(contributionErrorKey(error));
       return false;
@@ -329,7 +257,6 @@ export function TeamPluginDetail({
     }
   };
 
-  // Closing the dialog or the search drops its error; it is not carried to the page.
   useEffect(() => {
     if ((placedFailure?.place === 'audience' && audienceDialog === null) || (placedFailure?.place === 'addMaintainer' && !adding)) {
       setPlacedFailure(null);
@@ -352,7 +279,6 @@ export function TeamPluginDetail({
             <p role="alert" className="text-14 leading-[1.714] text-[var(--text-secondary)]">
               {t(failure, { defaultValue: t(`${copy}.loadFailed`) })}
             </p>
-            {/* The header refresh only appears with a loaded detail; a first failed read retries here. */}
             <Button variant="secondary" size="sm" loading={loading} disabled={loading} onClick={reload}>
               {t(`${audienceCopy}.picker.retry`)}
             </Button>
@@ -371,18 +297,10 @@ export function TeamPluginDetail({
   const listing = teamListingActions(detail);
   const isCreator = detail.myRole === 'creator';
   const current = detail.currentRelease ?? null;
-  // Same words as the publish dialog's rows (product prototype): 「这个版本正在审核」 /
-  // 「0.3.0 正在审核」 / 「该版本已经提审…」.
   const localBlocker = localPlugin ? teamLocalBlocker(detail, localPlugin.version) : null;
 
-  // 当前提审 shows the latest submission like the public detail, whatever its result: its version
-  // and state, when it was submitted, and why it was returned. Times and reasons the detail does not
-  // carry come from the release history, which is read with the page.
   const latest = detail.latestRelease ?? pending ?? null;
   const latestFromHistory = latest ? history?.releases.find((release) => release.id === latest.id) : undefined;
-  // A failed upload (cindy-server #1708) is only known from the history entry's uploadFailure; the
-  // detail's latestRelease does not carry it. Until the history is read, or without the field, the
-  // state stays as reported (nothing is inferred from rejected + no review record).
   const latestFailure = latestFromHistory?.uploadFailure ?? null;
   const latestKey = latestFailure ? 'review.failed'
     : latest ? teamLatestStateKey({ ...detail, latestRelease: latest }) : null;
@@ -411,15 +329,12 @@ export function TeamPluginDetail({
       : names.join(t(`${audienceCopy}.separator`));
   };
   const nextAudience = audienceDialog ? audienceOf(audienceDialog.draft) : null;
-  // As sets: unticking an item and ticking it again is no change (Greptile r4750583751).
   const audienceChanged = Boolean(nextAudience && audienceDialog &&
     !sameAuthorAudience(nextAudience, audienceOf(audienceDialog.base)));
-  // Over the protocol's per-kind limit the save would only fail on the server; it stays disabled.
   const audienceSavable = audienceChanged && audienceDialog !== null && !audienceOverLimit(audienceDialog.draft);
 
   const confirmListing = async (next: 'active' | 'disabled') => {
     const accepted = await confirmStill({
-      // Product prototype: 「上架插件」 asks without the name; 下架「{{name}}」？ names it.
       title: next === 'active' ? t(`${teamCopy}.listTitle`) : t(`${teamCopy}.delistTitle`, { name: detail.name }),
       description: t(`${teamCopy}.${next === 'active' ? 'listDescription' : 'delistDescription'}`),
       confirmText: t(`${teamCopy}.${next === 'active' ? 'list' : 'delist'}`),
@@ -451,7 +366,6 @@ export function TeamPluginDetail({
   const closeAddMaintainer = () => { setAdding(false); setSearch(''); };
   const candidates = (found ?? []).filter((member) => !maintainers.data?.some((item) => item.membershipId === member.membershipId));
 
-  // Section rhythm and headings of the redesigned plugin details (#12773).
   const sectionClass = 'space-y-3';
   const heading = 'text-16 font-medium leading-normal text-[var(--text-primary)]';
   const body = 'text-14 leading-[1.714] text-[var(--text-secondary)]';
@@ -467,7 +381,6 @@ export function TeamPluginDetail({
         <PluginDetailHero id={detail.id} name={detail.name} iconDataUrl={teamPluginIconUrl(detail)}
           versionLabel="listed" version={market.state === 'available' ? market.version : null}
           status={market.state === 'available' ? undefined : t(`${copy}.market.${market.state}`)}
-          // Download and use counts only mean something once a version has been listed.
           usage={current ? { downloadCount: detail.downloadStatistics?.requestCount, usageCount: detail.usageStatistics?.usageCount } : undefined}
           actions={renderFrame ? undefined : headerAction} />
       </header>
@@ -488,7 +401,6 @@ export function TeamPluginDetail({
             {localPlugin && !localBlocker && detail.status !== 'archived' ? (
               <Button variant="cta" size="sm" loading={busy === 'publish'} disabled={busy !== null}
                 onClick={() => {
-                  // Opens the confirmation screen; the publish itself continues in Main.
                   setBusy('publish');
                   setFailure(null);
                   void onStartPublish(localPlugin.id).then((started) => {
@@ -602,7 +514,6 @@ export function TeamPluginDetail({
               if (!historyStarted.current) loadHistory(null);
               return;
             }
-            // Collapsing drops the list and any read still on its way, so opening again reads anew.
             historyRequest.current += 1;
             historyStarted.current = false;
             setHistory(null);
@@ -615,21 +526,15 @@ export function TeamPluginDetail({
             {history?.releases.length ? (
               <ol aria-label={t(`${copy}.history`)} className="space-y-3">
                 {history.releases.map((release) => {
-                  // A failed upload (cindy-server #1708) reads 「上传失败」 after the version with the
-                  // server's explanation below. Without uploadFailure (older servers, or a version
-                  // that did not fail) nothing is inferred from rejected + no review record.
                   const failure = release.uploadFailure ?? null;
                   const outcome = failure ? 'failed' : release.review?.outcome
                     ?? (release.reviewStatus === 'pending' ? 'pending' : null);
                   const reason = failure ? failure.message.trim()
                     : release.review?.outcome === 'rejected' ? release.review.reason?.trim() : null;
-                  // The listed version reads 「已上架」 / 「已下架」, as in 当前提审 and the list.
                   const listedKey = release.id === current?.id && (outcome === 'approved' || release.reviewStatus === 'approved')
                     ? detail.status === 'active' ? 'review.published' : detail.status === 'disabled' ? 'market.disabled' : null
                     : null;
                   return (
-                    // Card of the redesigned version panel (#12773); content as in the prototype: version
-                    // and result, when it was submitted, then the reason, without headings.
                     <li key={release.id} className="min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-4">
                       <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         <span className="text-16 font-medium leading-normal tabular-nums text-[var(--text-primary)]">{release.version}</span>
@@ -681,7 +586,6 @@ export function TeamPluginDetail({
                   departments={departments} onNeedsDepartmentsChange={setEditorNeedsDepartments}
                   onChange={(draft) => setAudienceDialog((current) => current && { ...current, draft })} />
               ) : null}
-              {/* Only here: who can install after saving, and what happens to people left out. */}
               {audienceSavable && audienceDialog ? (
                 <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">
                   {t(`${teamCopy}.saveImpact`, { audience: describeAudience(audienceDialog.draft) })}
@@ -696,8 +600,6 @@ export function TeamPluginDetail({
               <Button variant="primary" palette="confirmation" size="lg" loading={busy === 'audience'} disabled={!audienceSavable || busy !== null}
                 onClick={() => {
                   if (!nextAudience) return;
-                  // Closed with the saved answer, before the detail shows it, so the saved audience is
-                  // not mistaken for a change made elsewhere.
                   void write('audience', async () => {
                     const saved = await api.updatePlugin(detail.id, { visibilityAudience: nextAudience });
                     if (mounted.current) setAudienceDialog(null);

@@ -74,9 +74,6 @@ describe('git-review gitRunner', () => {
     expect(spawnedArgs().some((args) => args.includes('--global') || args.includes('safe.directory'))).toBe(false);
   });
 
-  // 2026-11-13 group checkout stall: `git pull` timed out but the runner waited ~8 more minutes,
-  // because the `fetch` it started still held the output pipes. A timeout now settles at once and
-  // ends the whole process group when asked to. Unit: the real runner over a child that never closes.
   it('settles a timeout at once and ends the process group', async () => {
     vi.useFakeTimers();
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
@@ -96,8 +93,6 @@ describe('git-review gitRunner', () => {
     }
   });
 
-  // #15173, unit: the pull timeout case cannot detect clone progress or a
-  // constantly refreshed absolute deadline. Drive Git's CR-delimited stderr.
   it.each(['complete', 'idle', 'absolute'] as const)('observes clone progress until %s', async (outcome) => {
     vi.useFakeTimers();
     try {
@@ -151,8 +146,6 @@ describe('git-review gitRunner', () => {
   });
 });
 
-// #15627, unit: drive the real runner's Windows clone lifecycle. The previous
-// timeout tests never exercised tree termination or the exit/cleanup ordering.
 describe('Windows clone termination', () => {
   beforeEach(() => {
     vi.mocked(spawn).mockReset();
@@ -177,7 +170,6 @@ describe('Windows clone termination', () => {
       expect(execFile).toHaveBeenCalledWith('taskkill.exe', ['/PID', '4242', '/T', '/F'],
         { windowsHide: true, timeout: 5000 }, expect.any(Function));
       expect(child.kill).not.toHaveBeenCalled();
-      // A close event may race the taskkill result; neither alone is enough.
       child.emit('close', 1);
       await vi.advanceTimersByTimeAsync(0);
       expect(returned).toBe(false);

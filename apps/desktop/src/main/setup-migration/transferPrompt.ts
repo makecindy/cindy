@@ -1,9 +1,3 @@
-/**
- * The question the other computer asks before copying keys or authorizing an SSH key for a new
- * computer (docs/product-rules/new-device-setup-migration.md). Native dialog on that computer's own
- * screen: it cannot be answered remotely through this request, and closes itself (as a refusal)
- * when nobody answers in time.
- */
 import { Notification, dialog, type BrowserWindow } from 'electron';
 
 import { t } from '../i18n.desktop.js';
@@ -63,8 +57,6 @@ export async function confirmSetupTransfer(
       window.show();
       window.focus();
     }
-    // Raise an OS notification when the window wasn't already focused so the user notices
-    // the 2-minute confirmation window even if Cindy was minimized or behind another app.
     try {
       if (!wasFocused && !isLocalPrivacyScreenActive() && Notification.isSupported()) {
         const notice = new Notification({
@@ -74,7 +66,6 @@ export async function confirmSetupTransfer(
         showLocalDesktopNotification(notice);
       }
     } catch {
-      // Best-effort attention cue; the modal confirmation dialog still governs approval.
     }
     const options = {
       type: 'warning' as const,

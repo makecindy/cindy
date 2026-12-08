@@ -4,20 +4,6 @@ import {
   validModelMetadata,
   type DiscoveredModel,
 } from '@cindy/model-providers';
-/**
- * custom-provider-store —— 用户自定义供应商**非凭证配置**的 localDb CRUD。
- *
- * 存储：localDb `custom_providers` 表。DB 文件本身按 userId 切片
- * （`<userData>/xdt-maker-<userId>.db`，换账号 closeDb 重开），故本表天然账号隔离、
- * 无 owner 列（与 `sessions` 一致）。API key 与 runtime headers 均不在此——按 runtime
- * 单独走 safeStorage（见 custom-provider-header-secrets / routing）。
- *
- * 形状：行 ↔ `@cindy/model-providers` 的 `CustomProviderConfig`（per-runtime）。`runtimes` 列以
- * TEXT 存 JSON，出入口转换、反序列化失败安全兜底（{}），不抛错。
- *
- * 验证（`validateCustomProviderConfig`）是纯函数，便于单测；CRUD 经 `getDbClient().drizzle`
- * （测试用 `setCurrentDbClient` 注入内存 db，见 __tests__）。
- */
 
 import { and, asc, eq, isNull } from 'drizzle-orm';
 
@@ -45,21 +31,12 @@ import { getDbClient } from '../localDb/client/current.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
 
-/** provider id slug 规则（与 safeStorage key 名 `provider_key_<id>_<agent>` 合法字符对齐）。 */
 export const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]+$/;
-/** 不可占用的内置来源 id。 */
-// 'cindy' 是 pi models.json 里网关 provider 的保留 id;自定义 provider 撞名会让其模型
-// 既被排除出网关块又不写入原生块 → --model 校验失败,故一并保留。
 const RESERVED_IDS = new Set(['anthropic', 'openai', 'xai', 'xd', 'cindy']);
 const VALID_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 const MAX_ID_LEN = 40;
 const MAX_NAME_LEN = 60;
 
-/**
- * SQLite's INTEGER affinity still permits legacy text values in a non-STRICT
- * table. Keep the write boundary numeric so a malformed stored timestamp cannot
- * turn `updatedAt + 1` into NaN and poison the NOT NULL column.
- */
 function nextUpdatedAt(now: number, stored: unknown): number {
   const current = Number.isSafeInteger(now) ? now : Date.now();
   const previous =
@@ -69,15 +46,10 @@ function nextUpdatedAt(now: number, stored: unknown): number {
         ? Number(stored)
         : Number.NaN;
   if (!Number.isSafeInteger(previous)) return current;
-  // CAS contract: every successful write must produce a strictly different
-  // updated_at. When previous is at MAX_SAFE_INTEGER, incrementing is
-  // impossible; return current (a real timestamp) which is guaranteed to
-  // differ from the stale MAX_SAFE_INTEGER snapshot.
   if (previous >= Number.MAX_SAFE_INTEGER) return current;
   return Math.max(current, previous + 1);
 }
 
-/** 验证结果：ok 或带 code + message（供 handler 映射成 throwIpcError）。 */
 export type ValidationResult =
   { ok: true } | { ok: false; code: 'INVALID_PARAMS'; message: string };
 
@@ -199,7 +171,6 @@ function isAllowedWireProtocol(agent: string, value: unknown): value is Provider
   );
 }
 
-/** ProviderPreset.id is an opaque, non-empty string in the catalog contract. */
 function isCatalogPresetId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
@@ -353,8 +324,6 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
     return invalid("runtime 'pi' wireProtocol required");
   }
   if (r.wireProtocol !== undefined) {
-    // Pi 是多协议 harness；Codex 也具备 Responses / Chat / Anthropic bridge。
-    // Claude Code 只接受原生 Anthropic Messages。
     if (!isAllowedWireProtocol(agent, r.wireProtocol)) {
       return invalid(`runtime '${agent}' wireProtocol invalid`);
     }
@@ -412,7 +381,6 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
   return { ok: true };
 }
 
-/** 校验用户填写的鉴权描述符（OAuth 部分与目录校验保持同规则）。 */
 function validateAuthSection(auth: unknown): ValidationResult {
   if (!auth || typeof auth !== 'object') return invalid('auth must be an object');
   const a = auth as Record<string, unknown>;
@@ -488,7 +456,6 @@ function validateAuthSection(auth: unknown): ValidationResult {
     }
     try {
       const u = new URL(o[field] as string);
-      // OAuth 端点强制 https:回调虽在回环,但授权码/token 交换绝不能明文出网。
       if (u.protocol !== 'https:' || u.username || u.password) {
         return invalid(`auth.oauth.${field} must be https`);
       }
@@ -540,7 +507,6 @@ function validateAuthSection(auth: unknown): ValidationResult {
   return { ok: true };
 }
 
-/** 纯函数：校验一份自定义供应商配置的结构合法性（per-runtime）。 */
 export function validateCustomProviderConfig(
   config: unknown,
   options: { allowLegacyXai?: boolean } = {},
@@ -601,7 +567,6 @@ export function validateCustomProviderConfig(
   );
 }
 
-/** 规整单个 runtime（trim baseUrl、去重 models、裁 headers）。 */
 function normalizeRuntime(
   agent: AgentKind,
   rt: CustomProviderRuntimeConfig,
@@ -678,7 +643,6 @@ function normalizeRuntime(
   return out;
 }
 
-/** 把校验通过的输入收敛成规整的 CustomProviderConfig（按固定 agent 序）。 */
 function normalizeConfig(config: CustomProviderConfig): CustomProviderConfig {
   const runtimes: Partial<Record<AgentKind, CustomProviderRuntimeConfig>> = {};
   for (const agent of VALID_AGENTS) {
@@ -686,7 +650,6 @@ function normalizeConfig(config: CustomProviderConfig): CustomProviderConfig {
     if (rt) runtimes[agent] = normalizeRuntime(agent, rt);
   }
   const out: CustomProviderConfig = { id: config.id, name: config.name.trim(), runtimes };
-  // auth 规整：apiKey（默认形态）不落 auth 字段；none / oauth 显式落盘。
   if (config.auth?.method === 'oauth' && config.auth.native) {
     out.auth = { method: 'oauth', native: config.auth.native };
   } else if (config.auth?.method === 'oauth' && config.auth.oauth) {
@@ -724,17 +687,10 @@ function normalizeConfig(config: CustomProviderConfig): CustomProviderConfig {
   return out;
 }
 
-/**
- * 官方目录标记只适用于用户尚未改写的预设快照。所有写入口都在 main 再比一次旧值，
- * 避免非当前设置页（移动端、旧 renderer、异步发现）改了路由或模型后仍保留 marker，
- * 继而在 Pi 启动时用官方模型整条覆盖用户显式配置。
- */
 function invalidateEditedProviderMetadata(
   previous: CustomProviderConfig,
   next: CustomProviderConfig,
 ): CustomProviderConfig {
-  // Discovery quotes belong to a route. Editing an endpoint must not relabel its old price.
-  // Fresh discoveries with changed values are preserved; explicit user prices live elsewhere.
   const routeKey = (runtime: CustomProviderRuntimeConfig, model: ProviderRuntimeModelConfig) => JSON.stringify([
     (model.route?.baseUrl ?? runtime.baseUrl).replace(/\/+$/, ''),
     model.route?.wireProtocol ?? runtime.wireProtocol,
@@ -748,8 +704,6 @@ function invalidateEditedProviderMetadata(
       JSON.stringify([runtime.baseUrl, runtime.modelsUrl, runtime.headers, runtime.wireProtocol, runtime.requestPath,
         auth?.method === 'apiKey' || !auth ? null : auth]);
     if (context(before, previous.auth) !== context(after, next.auth)) {
-      // A different endpoint is a different catalog: drop source receipts and the
-      // #11298 upstream-listing marker so its absences are never offered as withdrawals.
       after.models = after.models.map(({ discoveredSource: _source, listedUpstream: _listed, missingUpstream: _missing, ...model }) => model);
     }
     after.models = after.models.map(model => {
@@ -774,9 +728,6 @@ function invalidateEditedProviderMetadata(
   )
     return next;
   const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, '');
-  // Removing some models (e.g. confirmed withdrawals, #11298) leaves the remaining
-  // catalog-backed rows untouched; official metadata is looked up per remaining ID.
-  // Replacements, additions alongside removals and emptying the list still clear it.
   const previousPiIds = new Set(previousPi.models.map((model) => model.id));
   const nextPiIds = new Set(nextPi.models.map((model) => model.id));
   const onlyRemoved = nextPiIds.size > 0 && [...nextPiIds].every((id) => previousPiIds.has(id))
@@ -792,12 +743,6 @@ function invalidateEditedProviderMetadata(
   return { ...next, runtimes: { ...next.runtimes, pi } };
 }
 
-/**
- * Apply user-confirmed withdrawals (#11298) to the latest saved connection. Only rows
- * that are still marked `listedUpstream`, have no per-model route and no manual name
- * are removed; anything changed since the review (re-listed elsewhere, new endpoint or
- * key cleared the marker, edited into a manual route) is kept.
- */
 export function removeConfirmedWithdrawnModels(
   latest: CustomProviderConfig,
   targets: readonly { agent: AgentKind; modelId: string }[],
@@ -810,7 +755,6 @@ export function removeConfirmedWithdrawnModels(
     const ids = new Set(targets.filter((target) => target.agent === agent).map((target) => target.modelId));
     if (!ids.size) continue;
     runtime.models = runtime.models.filter((model) => {
-      // missingUpstream is the latest refresh's absence receipt; a relisted row lost it.
       if (!ids.has(model.id) || model.listedUpstream !== true || model.missingUpstream !== true
         || model.route || model.nameExplicit) return true;
       removed.push({ agent, modelId: model.id });
@@ -822,11 +766,6 @@ export function removeConfirmedWithdrawnModels(
   return { config, removed, goneIds };
 }
 
-/**
- * 把授权后自动发现的模型 additions-only 合并进自定义供应商配置的指定 runtime（纯函数）。
- * 已有 id first-wins（用户手填 / 上次发现的条目不被覆盖）；无新增返回 null（调用方免写库）。
- * 持久化发现结果是自定义 OAuth 供应商「重启后模型仍在」的保证——内存 augment 会随进程消失。
- */
 export function mergeDiscoveredModelsIntoConfig(
   config: CustomProviderConfig,
   agent: AgentKind,
@@ -843,7 +782,6 @@ export function mergeDiscoveredModelsIntoConfig(
       };
 }
 
-/** Called only after an explicit native login commits a different identity. */
 export function clearCodexAccountUltrafast(config: CustomProviderConfig): CustomProviderConfig {
   const runtime = config.runtimes.codex;
   if (config.auth?.native !== 'codex' || !runtime) return config;
@@ -852,7 +790,6 @@ export function clearCodexAccountUltrafast(config: CustomProviderConfig): Custom
   } } };
 }
 
-/** A CAS miss/owner switch rejects the replacement login instead of keeping an old grant. */
 export async function revokeCodexAccountUltrafast(
   providerId: string,
   sameOwner: () => boolean,
@@ -863,7 +800,6 @@ export async function revokeCodexAccountUltrafast(
   return updateCustomProviderIfUnchanged(providerId, previous, clearCodexAccountUltrafast(previous));
 }
 
-/** 安全解析 auth 列 JSON（坏数据 / 结构不完整兜底为 undefined = API key 历史形态）。 */
 function parseAuth(raw: string | null): CustomProviderConfig['auth'] {
   if (!raw) return undefined;
   let v: unknown;
@@ -879,14 +815,6 @@ function parseAuth(raw: string | null): CustomProviderConfig['auth'] {
   return undefined;
 }
 
-/**
- * 计算写回的 `updatedAt`：既要严格大于库里的旧值（`updateCustomProviderIfUnchanged` 依赖它
- * 做乐观锁），也要不早于当前时刻。
- *
- * 必须先转数值再 +1：`updated_at` 列声明为 INTEGER，但 SQLite 非 STRICT 表允许存入文本，
- * 而 `rowToConfig` 只读 id/name/runtimes/auth、不校验该列。一旦某行存的是字符串，
- * `existing.updatedAt + 1` 会退化成字符串拼接，`Math.max` 得到 NaN，写入 NOT NULL 整数列
-/** 安全解析 runtimes JSON（坏数据兜底为 {}，逐字段防御）。 */
 function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRuntimeConfig>> {
   let v: unknown;
   try {
@@ -960,8 +888,6 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
     ) {
       entry.wireProtocol = r.wireProtocol;
     } else if (agent === 'pi' && r.wireProtocol === undefined) {
-      // 旧版把 Pi 的缺省协议解释为 Chat。新写入口已要求显式 wireProtocol；仅在读取
-      // 历史持久化记录时把旧语义物化，避免运行时重新猜测或按供应商穷举兼容。
       entry.wireProtocol = 'openai-chat';
     }
     if (r.supportsDeferredTools === true && isClaudeMessagesRuntime(agent, r.wireProtocol)) {
@@ -994,9 +920,6 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
 function rowToConfig(row: typeof customProviders.$inferSelect): CustomProviderConfig {
   const auth = parseAuth(row.auth);
   const runtimes = parseRuntimes(row.runtimes);
-  // #527 之前保存的远程 auth:none 记录保留原始表单数据，供设置页展示和修复。
-  // buildUserProvider 会把不满足当前 loopback 边界的 runtime 标成 disabled；路由解析
-  // 一律拒绝 disabled 描述符，因此不会把历史远程 endpoint 重新解释成 API-key 路由。
   return {
     id: row.id,
     name: row.name,
@@ -1005,7 +928,6 @@ function rowToConfig(row: typeof customProviders.$inferSelect): CustomProviderCo
   };
 }
 
-/** 列出当前账号的全部自定义供应商（按 sortOrder 升序，再按 createdAt）。 */
 export async function listCustomProviders(): Promise<CustomProviderConfig[]> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -1015,11 +937,6 @@ export async function listCustomProviders(): Promise<CustomProviderConfig[]> {
   return rows.map(rowToConfig);
 }
 
-/**
- * The exact row each config was read from. A migration that must scrub plaintext headers
- * uses it to CAS its UPDATE: a concurrent edit (the desktop renaming the provider, say) makes
- * the write match zero rows instead of silently overwriting the newer values.
- */
 export interface CustomProviderRowIdentity {
   name: string;
   runtimes: string;
@@ -1027,7 +944,6 @@ export interface CustomProviderRowIdentity {
   updatedAt: number;
 }
 
-/** List configs together with the raw row identity for migration CAS writes. */
 export async function listCustomProvidersWithRowIdentity(): Promise<
   Array<{ config: CustomProviderConfig; identity: CustomProviderRowIdentity }>
 > {
@@ -1042,31 +958,29 @@ export async function listCustomProvidersWithRowIdentity(): Promise<
   }));
 }
 
-/** 取单个；不存在返回 null。 */
 export async function getCustomProvider(id: string): Promise<CustomProviderConfig | null> {
   const db = getDbClient().drizzle;
   const row = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
   return row ? rowToConfig(row) : null;
 }
 
-/** 该 id 是否已存在。 */
 export async function customProviderExists(id: string): Promise<boolean> {
   return (await getCustomProvider(id)) != null;
 }
 
-/**
- * 新建。调用方须先 `validateCustomProviderConfig` + 处理重名（`customProviderExists`）。
- * 返回入库后的规整配置。
- */
 export async function createCustomProvider(
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void },
 ): Promise<CustomProviderConfig> {
   const c = normalizeConfig(config);
-  const db = getDbClient().drizzle;
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
   const rows = await db.select({ sortOrder: customProviders.sortOrder }).from(customProviders);
   const nextOrder = rows.reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1;
-  await db.insert(customProviders).values({
+  options?.assertWritable?.();
+  await writer.insert(customProviders).values({
     id: c.id,
     name: c.name,
     runtimes: JSON.stringify(c.runtimes),
@@ -1074,14 +988,10 @@ export async function createCustomProvider(
     sortOrder: nextOrder,
     createdAt: now,
     updatedAt: now,
-  });
+  }).run();
   return c;
 }
 
-/**
- * 更新（id 不可改）。调用方须先 `validateCustomProviderConfig`。返回更新后的规整配置；
- * 行不存在时返回 null（handler 映射成 NOT_FOUND）。
- */
 export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
@@ -1090,8 +1000,6 @@ export async function updateCustomProvider(
 ): Promise<CustomProviderConfig | null> {
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
-  // The scoped builder binds the guard as WorkerThreadTransport's dispatch-time preSend, so a
-  // proxy write that is still queued refuses before its SQL leaves the main process.
   const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
   const expected = options?.expectedRow;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -1102,8 +1010,6 @@ export async function updateCustomProvider(
     const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';
     if (nativeAccount && c.runtimes.codex) {
-      // Settings snapshots cannot grant or revoke account-discovered capabilities.
-      // Only the main-owned discovery/revocation CAS path may change this field.
       const models = new Map(previous.runtimes.codex?.models.map(model => [model.id, model]));
       c.runtimes.codex.models = c.runtimes.codex.models.map(model => ({
         ...model,
@@ -1121,8 +1027,6 @@ export async function updateCustomProvider(
           eq(customProviders.updatedAt, expected.updatedAt),
         ]
       : [];
-    // Same turn as the dispatch: in-process clients execute right after this, and a queued
-    // proxy write rechecks through its bound preSend before the SQL is sent.
     options?.assertWritable?.();
     const result = await writer
       .update(customProviders)
@@ -1138,33 +1042,27 @@ export async function updateCustomProvider(
       .run();
     if (result.changes === 1) return c;
     if (expected) {
-      // Another writer replaced the row we read (a desktop rename during the header migration,
-      // say). Keep its values and answer with the newest row instead of overwriting it.
       const latest = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
       return latest ? rowToConfig(latest) : null;
     }
     if (!nativeAccount) return c;
-    // A discovery/revocation raced this write. Merge against the latest grant.
   }
   throw new Error('Provider changed while saving settings; retry the update');
 }
 
-/**
- * 仅当配置仍与调用方读取的快照一致时更新。供 OAuth 登录后的异步模型发现使用：
- * 用户若在网络请求期间编辑了供应商，旧结果不能覆盖新配置。
- */
 export async function updateCustomProviderIfUnchanged(
   id: string,
   expected: CustomProviderConfig,
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void; restoreSnapshot?: boolean },
 ): Promise<boolean> {
   const expectedConfig = normalizeConfig({ ...expected, id });
-  const nextConfig = invalidateEditedProviderMetadata(
-    expectedConfig,
-    normalizeConfig({ ...config, id }),
-  );
-  const db = getDbClient().drizzle;
+  const normalized = normalizeConfig({ ...config, id });
+  const nextConfig = options?.restoreSnapshot ? normalized : invalidateEditedProviderMetadata(expectedConfig, normalized);
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
   const existing = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
   if (!existing) return false;
   const expectedRuntimes = JSON.stringify(expectedConfig.runtimes);
@@ -1175,7 +1073,8 @@ export async function updateCustomProviderIfUnchanged(
     existing.auth !== expectedAuth
   )
     return false;
-  const result = await db
+  options?.assertWritable?.();
+  const result = await writer
     .update(customProviders)
     .set({
       name: nextConfig.name,
@@ -1188,8 +1087,9 @@ export async function updateCustomProviderIfUnchanged(
   return result.changes === 1;
 }
 
-/** 删除（幂等：不存在也不报错）。 */
-export async function deleteCustomProvider(id: string): Promise<void> {
-  const db = getDbClient().drizzle;
-  await db.delete(customProviders).where(eq(customProviders.id, id));
+export async function deleteCustomProvider(id: string, options?: { assertWritable?: () => void }): Promise<void> {
+  const dbClient = getDbClient();
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : dbClient.drizzle;
+  options?.assertWritable?.();
+  await writer.delete(customProviders).where(eq(customProviders.id, id)).run();
 }

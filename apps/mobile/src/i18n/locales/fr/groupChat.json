@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Discussions de groupe masquées",
+    "empty": "Aucune discussion de groupe masquée",
+    "restore": "Afficher",
+    "loading": "Chargement…",
+    "conflict": "La visibilité du groupe a changé. Réessayez."
+  },
   "assistant": {
     "actingFor": "{{name}} · pour {{person}}"
   },
@@ -501,6 +508,9 @@
     "hintMany_many": "Nouvelles réponses dans {{count}} fils",
     "hintMany_other": "Nouvelles réponses dans {{count}} fils",
     "syncingHistory": "Chargement des fils précédents…",
+    "loadMore": "Charger plus de fils",
+    "loadingMore": "Chargement d’autres fils…",
+    "loadFailed": "Échec du chargement, réessayer",
     "rootKind": {
       "task": "Tâche",
       "image": "Image",
@@ -656,6 +666,8 @@
     "nickname": "Mon nom dans ce groupe",
     "nicknameHint": "Affiché uniquement ici. Laissez vide pour utiliser le nom de votre profil.",
     "groupAvatarHint": "Affiché uniquement dans ce groupe. Votre compte et les autres groupes restent inchangés. Réinitialisez pour utiliser l’avatar de votre compte.",
+    "changeGroupPicture": "Changer la photo du groupe",
+    "resetGroupPicture": "Afficher les photos des membres",
     "companionTitle": "{{name}} dans ce groupe",
     "accessQuestion": "Comment les autres membres peuvent-ils utiliser {{name}} ?",
     "accessNoneTitle": "Vous uniquement",
@@ -685,6 +697,7 @@
     "changeAvatar": "Modifier ma photo dans ce groupe",
     "resetAvatar": "Utiliser la photo par défaut",
     "avatarFailed": "Impossible de modifier votre photo dans ce groupe. Réessayez.",
+    "groupPictureFailed": "Impossible de changer la photo du groupe. Réessayez.",
     "inviteLinkNote": "Envoyez le lien à un ami. Il rejoindra le groupe après confirmation.",
     "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
     "copy": "Copier",

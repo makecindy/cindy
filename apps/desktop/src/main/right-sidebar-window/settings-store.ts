@@ -1,11 +1,3 @@
-/**
- * right-sidebar-window 进程内状态。
- *
- * detached / lastOpen 只服务当前客户端进程，用于窗口状态机和隐藏复用；客户端重启后
- * 一律回到主窗口。启动时还会删除旧版本留下的分离偏好文件，避免继续恢复历史状态。
- * 窗口尺寸与位置由独立的 window-state 文件管理，不受这里影响。
- */
-
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,7 +39,6 @@ export function writeRsbWindowSettingsPatch(patch: Partial<RsbWindowSettings>): 
   runtimeSettings = normalizeRsbWindowSettings({ ...runtimeSettings, ...patch });
 }
 
-/** 新进程重置分离状态，并清理旧版本遗留的持久化偏好。 */
 export function resetRsbWindowSettingsForStartup(): void {
   runtimeSettings = { ...DEFAULTS };
   const legacyFile = settingsFilePath();

@@ -4,9 +4,6 @@ import type {
   BrowserControlRuntime,
 } from './types.js';
 
-/**
- * Placeholder runtime used until a host wires the upstream-synced browser core.
- */
 export function createUnavailableBrowserRuntime(
   message = 'Browser automation runtime is not configured.',
 ): BrowserControlRuntime {

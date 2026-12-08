@@ -5,14 +5,11 @@ import {
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 
+import { DashScopeRealtimeBridge } from './dashscopeRealtime.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 
 const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
 
-/**
- * Guard against Whisper / 4o-transcribe echoing a comma-separated prompt list
- * verbatim when captured audio is silence or low-energy noise.
- */
 export function isPromptEchoTranscript(transcript: string, prompt?: string): boolean {
   const rawPrompt = prompt?.trim();
   const rawTranscript = transcript.trim();
@@ -32,8 +29,6 @@ export function isPromptEchoTranscript(transcript: string, prompt?: string): boo
     ),
   );
   if (terms.length < 4) return false;
-  // Detect partial prompt-list echoes: >= 4 distinct terms appearing in exact
-  // prompt order while accounting for >= 80% of the normalized transcript.
   let cursor = 0;
   let orderedMatches = 0;
   let matchedChars = 0;
@@ -84,11 +79,10 @@ export function realtimeHeaders(
   return headers;
 }
 
-/** Use a single call language tag, only on Cindy AI Gateway connections. */
 export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
   const tag = locale?.trim().replaceAll('_', '-');
   if (
-    binding.protocol !== 'openai-realtime' ||
+    (binding.protocol !== 'openai-realtime' && !binding.gatewayNative) ||
     binding.diagnostics?.credentialSource !== 'gateway' ||
     !tag || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(tag)
   ) {
@@ -97,11 +91,6 @@ export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: 
   return { ...binding, headers: { ...binding.headers, 'Accept-Language': tag } };
 }
 
-/**
- * Default server-side VAD silence threshold (ms). 1200ms absorbs natural
- * mid-sentence thinking pauses (~0.9–1.1s in Chinese/bilingual decisions)
- * without triggering premature false commits.
- */
 export const DEFAULT_REALTIME_VAD_SILENCE_MS = 1_200;
 
 const handoff = {
@@ -241,7 +230,6 @@ const fullCallTools = [
   manageQueueTool,
 ] as const;
 
-// GLM lacks call_id tagging and only tolerates a single tool per turn; keep a compact 4-tool set.
 const compactCallTools = [handoff, getChatStateTool, stopChatTool, manageQueueTool] as const;
 
 function toGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
@@ -286,7 +274,6 @@ function mapGeminiUsage(raw: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-/** Stateful 16 → 24 kHz linear conversion. Fractional positions carry across capture frames. */
 export class RealtimePcmResampler {
   private samples: number[] = [];
   private position = 0;
@@ -381,16 +368,32 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
       };
       break;
     }
-    case 'qwen-audio-realtime':
+    case 'qwen-audio-realtime': {
+      const speed = options.speed;
+      const range = options.speedRange;
       session = {
-        ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
+        ...instructions,
+        modalities: ['text', 'audio'],
+        output_audio_format: 'pcm',
+        ...(voice ? { voice } : {}),
+        ...(speed !== undefined &&
+        range &&
+        Number.isFinite(speed) &&
+        speed >= range.min &&
+        speed <= range.max
+          ? { speech_rate: speed }
+          : {}),
         ...(call && {
           input_audio_format: 'pcm',
-          tools: fullCallTools.map((tool) => ({ type: 'function', function: tool })),
+          tools:
+            options.toolsSupported === false
+              ? []
+              : fullCallTools.map((tool) => ({ type: 'function', function: tool })),
         }),
         turn_detection: call ? { ...vad, threshold: 0.5 } : null,
       };
       break;
+    }
     case 'glm-realtime':
       session = {
         ...instructions, model, modalities: ['audio', 'text'], voice,
@@ -451,10 +454,15 @@ function toolRequest(event: WireEvent, requestKey: string): RealtimeToolRequest 
   };
 }
 
-// Every socket (including previews) owns its codec state. Only normalized event names
-// reach the session and playback consumers. Shared conversation semantics live there.
+export type RealtimeProtocolAdapterOptions = {
+  gatewayNative?: boolean;
+  locale?: string;
+};
+
 export class RealtimeProtocolAdapter {
+  readonly gatewayNative: boolean;
   private readonly resampler?: RealtimePcmResampler;
+  private readonly dashScope?: DashScopeRealtimeBridge;
   private geminiModel?: string;
   private geminiSeq = 0;
   private geminiUserInputSeq = 0;
@@ -471,22 +479,39 @@ export class RealtimeProtocolAdapter {
   private geminiExpectingExplicitTurn = false;
   private geminiPendingUsage: Record<string, unknown> | null = null;
 
-  constructor(readonly protocol: RealtimeProtocol) {
+  constructor(readonly protocol: RealtimeProtocol, options?: RealtimeProtocolAdapterOptions) {
+    this.gatewayNative = Boolean(options?.gatewayNative);
     if (protocol === 'openai-realtime') this.resampler = new RealtimePcmResampler();
+    if (protocol === 'qwen-audio-realtime') {
+      this.dashScope = new DashScopeRealtimeBridge(options?.locale);
+    }
   }
 
   get isGeminiLive() { return this.protocol === 'gemini-live'; }
+  get isDashScope() { return this.protocol === 'qwen-audio-realtime'; }
+  get dashScopeBridge() { return this.dashScope; }
   get untaggedToolResults() { return this.protocol === 'glm-realtime'; }
   get requestsUserResponses() { return this.protocol === 'glm-realtime'; }
-  get supportsItemDeletion() { return this.protocol === 'openai-realtime'; }
+  get supportsItemDeletion() {
+    return this.protocol === 'openai-realtime' || this.protocol === 'qwen-audio-realtime';
+  }
 
   deleteItem(id: string) {
     return { type: 'conversation.item.delete', item_id: id };
   }
 
+  dashScopeMessage(role: 'system' | 'user' | 'assistant', text: string) {
+    return {
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role,
+        content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }],
+      },
+    };
+  }
+
   checkCallAcknowledgement(event: WireEvent) {
-    // A provider that enables automatic generation could attach its response to
-    // a different explicit request. Never bind work under that configuration.
     if (this.requestsUserResponses && event.session?.turn_detection?.create_response === true)
       throw new Error('realtime_turn_detection_mismatch');
   }
@@ -516,7 +541,18 @@ export class RealtimeProtocolAdapter {
     return sessionUpdate(this.protocol, options);
   }
 
+  encodeEvents(event: WireEvent, options?: { historyReplay?: boolean }): string[] {
+    if (this.dashScope) {
+      return this.dashScope.prepareOutgoing(event, options).map((frame) => JSON.stringify(frame));
+    }
+    const encoded = this.encode(event);
+    return encoded === null ? [] : [encoded];
+  }
+
   encode(event: WireEvent): string | null {
+    if (this.dashScope) {
+      return this.encodeEvents(event).at(-1) ?? null;
+    }
     if (this.protocol === 'gemini-live') {
       if (event.setup) return JSON.stringify(event);
       if (event.type === 'input_audio_buffer.append' && typeof event.audio === 'string') {
@@ -565,7 +601,11 @@ export class RealtimeProtocolAdapter {
     if (this.protocol === 'gemini-live') {
       return this.decodeGeminiEvents(raw);
     }
-    return [this.decode(raw)];
+    const event = this.parseWireEvent(raw);
+    if (this.dashScope) {
+      return this.dashScope.handleIncoming(event);
+    }
+    return [event];
   }
 
   private finishGeminiTranscription(out: WireEvent[], allowUnmarked: boolean): void {
@@ -584,8 +624,6 @@ export class RealtimeProtocolAdapter {
   private ensureGeminiResponse(out: WireEvent[]): void {
     if (this.geminiActiveResponseId) return;
     if (!this.geminiExpectingExplicitTurn) {
-      // A new automatic reply establishes a new turn even when the previous
-      // provider transcription never arrived.
       if (this.geminiUserInput?.responseEnded) this.geminiUserInput = undefined;
       const input = this.geminiUserInput ??= {
         id: `gusr_${++this.geminiUserInputSeq}`,
@@ -644,8 +682,6 @@ export class RealtimeProtocolAdapter {
     const serverContent =
       msg.serverContent && typeof msg.serverContent === 'object' ? msg.serverContent : undefined;
 
-    // Voice activity and server interruption are independent evidence of new
-    // speech. Audio appends alone can contain silence throughout playback.
     const activity = msg.voiceActivity?.type ?? msg.voiceActivity?.voiceActivityType;
     if (this.geminiUserInput?.committed &&
         (activity === 'ACTIVITY_START' || serverContent?.interrupted === true)) {
@@ -759,8 +795,6 @@ export class RealtimeProtocolAdapter {
     }
 
     if (serverContent?.turnComplete) {
-      // Input transcription has its own lifecycle and may follow turnComplete.
-      // Keep the committed item for a late subtitle, including across tools.
       if (this.geminiUserInput?.committed && serverContent.interactionStatus !== 'IN_PROGRESS') {
         this.geminiUserInput.responseEnded = true;
         this.finishGeminiTranscription(out, true);
@@ -797,10 +831,7 @@ export class RealtimeProtocolAdapter {
     return out;
   }
 
-  decode(raw: string): WireEvent {
-    if (this.protocol === 'gemini-live') {
-      return this.decodeGeminiEvents(raw)[0] ?? { type: 'gemini.noop' };
-    }
+  private parseWireEvent(raw: string): WireEvent {
     const event = JSON.parse(raw);
     if (!event || typeof event.type !== 'string') throw new Error('invalid_event');
     switch (event.type) {
@@ -811,13 +842,22 @@ export class RealtimeProtocolAdapter {
     return event;
   }
 
+  decode(raw: string): WireEvent {
+    if (this.protocol === 'gemini-live') {
+      return this.decodeGeminiEvents(raw)[0] ?? { type: 'gemini.noop' };
+    }
+    const event = this.parseWireEvent(raw);
+    if (this.dashScope) {
+      return this.dashScope.handleIncoming(event)[0] ?? { type: 'dashscope.noop' };
+    }
+    return event;
+  }
+
   inputAudio(pcm: ArrayBuffer) {
     const bytes = this.resampler ? this.resampler.convert(pcm) : Buffer.from(pcm);
     return { bytes, durationMs: bytes.length / (this.resampler ? 48 : 32) };
   }
 
-  // GLM acknowledges function outputs without a call_id. Wait for the complete
-  // response and require one distinct output before any host work is dispatched.
   private pendingGlmTool?: { responseId: string; index: number; event: WireEvent };
 
   readTool(event: WireEvent): RealtimeToolRequest | undefined {
@@ -852,12 +892,6 @@ export class RealtimeProtocolAdapter {
     } };
   }
 
-  /**
-   * Build a `response.create` event. For host-initiated continuations on
-   * OpenAI Realtime (function_call_output confirmations, taskResult or
-   * taskProgress narration), disable tools at the protocol layer so the model
-   * cannot re-invoke `handoff_task` during its own confirmation/narration turn.
-   */
   createResponse(options?: { disableTools?: boolean }): Record<string, unknown> {
     if (this.protocol === 'openai-realtime' && options?.disableTools) {
       return { type: 'response.create', response: { tool_choice: 'none' } };

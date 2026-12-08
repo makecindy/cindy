@@ -60,21 +60,16 @@ describe('classifyTurnOverload', () => {
   });
 
   it('matches the upstream wording that only says the engine is overloaded', () => {
-    // Kimi 在编码端点回的原文：既带 `rate limit exceeded` 又说明是服务过载。
-    // 只认 `at capacity` / `overloaded_error` 时这里会落到限额通道，把 2 分钟冷却
-    // 拉成 30 分钟（issue #7897）。
     expect(
       classifyTurnOverload({
         message: 'rate limit exceeded: The engine is currently overloaded, please try again later',
       }),
     ).toBe(true);
     expect(classifyTurnOverload({ message: 'The engine is currently overloaded' })).toBe(true);
-    // 上游可能把短语放在句首, 大小写不敏感(与 maker-core / renderer 三处同步)。
     expect(classifyTurnOverload({ message: 'Currently overloaded, retry shortly' })).toBe(true);
   });
 
   it('does NOT match a real account rate limit (different recovery timing)', () => {
-    // 限额要等账号周期重置(小时级),不能走过载的一分钟短窗口。
     expect(classifyTurnOverload({ sdkError: 'rate_limit', message: 'rate limit reached' })).toBe(false);
     expect(classifyTurnOverload({ message: 'HTTP 429: Too Many Requests', errorStatus: 429 })).toBe(false);
   });
@@ -97,16 +92,12 @@ describe('classifyTurnOverload', () => {
   });
 
   it('结构化 codexErrorInfo 命中时不依赖文案措辞', () => {
-    // 这条锁的是「codex 改了过载文案后 goal 侧仍能自动续跑」。message 故意完全不含
-    // `at capacity`：只认文案时这里会返回 false，finalizeTurn 就把 goal 判 blocked，
-    // 而不是走 OVERLOAD_RESUME_DELAY_MS 的短窗口续跑 —— 可自愈的容量抖动变成死局。
     expect(
       classifyTurnOverload({
         message: 'The upstream declined this request.',
         codexErrorInfo: 'serverOverloaded',
       }),
     ).toBe(true);
-    // 连 message 都没有时同样成立（host 合成的错误可能不带文案）。
     expect(classifyTurnOverload({ codexErrorInfo: 'serverOverloaded' })).toBe(true);
   });
 
@@ -117,7 +108,6 @@ describe('classifyTurnOverload', () => {
         reason: 'upstream-overload',
       }),
     ).toBe(true);
-    // telegram-bot-parity.md: 大写 UPSTREAM_OVERLOADED 仅作展示文案映射，不触发自动重试。
     expect(
       classifyTurnOverload({
         message: 'stream disconnected before completion',
@@ -127,7 +117,6 @@ describe('classifyTurnOverload', () => {
   });
 
   it('非过载的结构化 tag 不误判成过载', () => {
-    // usageLimitExceeded 要走限额通道等账号周期重置，不能被拽进一分钟短窗口。
     expect(classifyTurnOverload({ message: 'boom', codexErrorInfo: 'usageLimitExceeded' })).toBe(false);
     expect(classifyTurnOverload({ message: 'boom', codexErrorInfo: 'contextWindowExceeded' })).toBe(false);
     expect(
@@ -136,22 +125,16 @@ describe('classifyTurnOverload', () => {
   });
 
   it('529 命中两条判定，靠调用方优先判过载来消歧', () => {
-    // controller 必须先问 classifyTurnOverload：走限额分支会因为账号并未被限流而
-    // 拿不到 resetAt，目标就停在 usageLimited 等人手动 resume。
     const data = { message: 'Authorization: [REDACTED]', errorStatus: 529 };
     expect(classifyTurnOverload(data)).toBe(true);
     expect(classifyTurnUsageLimit(data)).toBe(true);
   });
 
   it('过载续跑窗口保持在分钟级', () => {
-    // agent 侧已就地退避过，这里只是第二次机会；调大等于让目标长时间假死。
     expect(OVERLOAD_RESUME_DELAY_MS).toBe(60_000);
   });
 
   it('连续过载上限保持在小数值', () => {
-    // 这是唯一不依赖用户配置的止损闸门：生产默认 maxTurns / budgetTokens 都是
-    // null，noProgressStreak 又不被过载轮推进，三道预算护栏一道都拦不住。
-    // 调大直接等比放大容量故障期的请求量与额度消耗。
     expect(MAX_CONSECUTIVE_OVERLOAD_TURNS).toBe(3);
   });
 });
@@ -169,7 +152,6 @@ describe('classifyTurnUsageLimit (Codex structured tag)', () => {
     expect(classifyTurnUsageLimit({ codexErrorInfo: 'usageLimitExceeded', message: 'Upgrade to Pro' })).toBe(true);
   });
 
-  // Plugin-engine structured reasons must route to usage-limit vs overload without depending on wording.
   it('matches ACP plugin structured usage-limit and overload reasons', () => {
     expect(classifyTurnUsageLimit({ reason: 'acp-usage-limit', message: 'upstream text' })).toBe(true);
     expect(

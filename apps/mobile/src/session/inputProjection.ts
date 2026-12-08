@@ -155,21 +155,17 @@ function readNetworkRecoveryWait(value: unknown): InputProjection['networkRecove
   return reason ? { expiresAt, reason } : { expiresAt };
 }
 
-/** 宽松解析凭证切换等待态:非对象/blockedBySessionIds 缺失或为空一律视作无等待。 */
 function readCredentialSwitchWait(
   value: unknown,
 ): InputProjection['credentialSwitchWait'] {
   const record = readRecord(value);
   if (!record) return null;
   const blockedBySessionIds = readStringArray(record.blockedBySessionIds);
-  // 空列表 = 没有任何挡路任务:返回 truthy 对象会让排队区渲染出无法消除的常驻
-  // 「等待其它 Codex 任务」横幅,必须归一化为 null。
   if (blockedBySessionIds.length === 0) return null;
   const clientId = readString(record.clientId) ?? undefined;
   return { ...(clientId ? { clientId } : {}), blockedBySessionIds };
 }
 
-/** Resolve confirmed composer atoms at delivery; plain typed slash text stays literal. */
 export async function buildQueuedMessageForEngine(
   maker: Pick<MobileMakerTransport, 'listAgentSkills'>,
   ...args: Parameters<typeof buildQueuedTextMessage>
@@ -222,7 +218,6 @@ export function buildQueuedTextMessage(
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
     slashCommandRanges?: Array<{ start: number; end: number }>;
-    /** 伙伴私聊引用回复：写进信封，宿主据此给伙伴附上原消息。 */
     replyQuote?: ChatReplyQuote;
   } = {},
 ): QueuedRemoteMessage {
@@ -248,7 +243,6 @@ export function buildQueuedTextMessage(
   );
   const createdAt = now.toISOString();
   const uiLanguage = resolveSystemLocale(i18n.resolvedLanguage || i18n.language);
-  // 文言界面与简体 / 繁體中文界面的文风分开记忆;每轮只随当前界面语境的取值上报。
   const classicalStyle = replyStyleFamilyOf(uiLanguage)
     ? currentClassicalStyleForLocale(uiLanguage) ?? defaultClassicalReplyStyleFor(uiLanguage)
     : undefined;
@@ -287,12 +281,6 @@ export function buildQueuedTextMessage(
       permissionMode,
       fastMode: session.fastMode,
       displayReasoning: 'summarized',
-      // 被控端 lazy-create(桌面 app 重启后 live session 不在内存)直接用本 createOpts
-      // 起会话,不从 DB 兜底 resumeSessionId——缺它会另起全新 SDK thread,上文全丢
-      // (review P1)。对齐桌面 buildQueuedMessage / sendUiTrigger:带上持久化的
-      // sdkSessionId;live session 在内存时该字段被忽略,新会话 sdkSessionId 为空
-      // 不带,行为不变。同样补 providerId / remoteHostId(缺失时 lazy-create 会
-      // 丢来源路由、把远端 SSH 会话的 workingDir 当本地路径,桌面 sendUiTrigger 同款)。
       ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
       ...(session.providerId ? { providerId: session.providerId } : {}),
       ...(session.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
@@ -322,7 +310,6 @@ function stringifyUserContent(
   });
 }
 
-/** 排队编辑整条替换时沿用原消息的引用回复：引用属于这条消息，不属于被编辑的正文。 */
 export function queuedMessageReplyQuote(
   message: Pick<QueuedRemoteMessage, 'persistedContent'>,
 ): ChatReplyQuote | undefined {
@@ -333,7 +320,6 @@ export function queuedMessageReplyQuote(
   }
 }
 
-/** 排队编辑时从持久化信封恢复引用标志，避免整条替换后 marker 退化为正文。 */
 export function queuedMessageHasEncodedQuotes(
   message: Pick<QueuedRemoteMessage, 'persistedContent'>,
 ): boolean {
@@ -344,7 +330,6 @@ export function queuedMessageHasEncodedQuotes(
   }
 }
 
-/** 排队引用消息进入 composer 时的可见文本与无损提交基线。 */
 export interface QueueEditTextState {
   visibleText: string;
   encodedText: string;
@@ -377,10 +362,6 @@ export function createQueueEditTextState(
   };
 }
 
-/**
- * 文档未改时复用原持久化正文与 metadata；修改后从结构化文档重新序列化，
- * 保留仍存在的引用 / 粘贴文本 / Slash atom，删除的 atom 则自然退出 metadata。
- */
 export function resolveQueueEditTextSubmission(
   state: QueueEditTextState,
   document: ComposerDocument,
@@ -438,8 +419,6 @@ function readQueuedMessages(value: unknown): QueuedRemoteMessage[] {
   const out: QueuedRemoteMessage[] = [];
   for (const item of value) {
     if (!isQueuedRemoteMessage(item)) continue;
-    // projection 只服务展示/交互，永远不携带引用历史正文。即使本地乐观队列或
-    // 异常旧被控端回包夹带可信字段，也在进入 mobile store 前统一剥离。
     const projected = { ...(item as QueuedRemoteMessage) };
     delete projected.trustedSessionReferenceContexts;
     delete projected.sessionReferencesRequireTrustedSnapshot;

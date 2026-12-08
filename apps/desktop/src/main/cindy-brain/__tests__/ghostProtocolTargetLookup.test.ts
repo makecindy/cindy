@@ -1,9 +1,3 @@
-/**
- * cindy-ghost:// 请求的目标复核（#5983）：每个面板资源请求前后各复核一次目标，
- * /wake 也要查一次。用生产里接到协议 handler 的回调 + 真实 GhostManager，
- * 装多个插件，断言稳定注册后的目标请求只读目标实例，不因其他插件做全量扫描；
- * 同时守住实例隔离和失效语义。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +27,6 @@ const mutateSnapshot: NonNullable<GhostManagerOptions['mutateSnapshot']> = async
   await runGhostSnapshotWorkerRequest(request, parentDir);
 };
 
-/** Each setup owns its async continuation and drains it before deleting its files (#8991). */
 function createProtocolFixture() {
   const workDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-protocol-target-')));
   const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts'), mutateSnapshot });
@@ -68,8 +61,6 @@ function createProtocolFixture() {
     await installTarget();
     manager.list();
   })();
-  // A timed-out beforeEach is still running. Teardown owns this promise even
-  // if Vitest has already moved on; a failed setup must still release its files.
   async function cleanup(): Promise<void> {
     await ready.catch(() => {});
     await fs.promises.rm(workDir, { recursive: true, force: true });
@@ -135,8 +126,6 @@ describe('cindy-ghost:// target lookup', () => {
     expect(expected).not.toBeNull();
     const list = vi.spyOn(manager, 'list');
     const readdir = vi.spyOn(fs, 'readdirSync');
-    // A panel open loads dozens of static files; each request checks its
-    // target before it runs and again before it answers.
     for (let request = 0; request < 40; request += 1) {
       expect(store.isTargetCurrent(TARGET, expected)).toBe(true);
       expect(store.isTargetCurrent(TARGET, expected)).toBe(true);
@@ -180,7 +169,6 @@ describe('cindy-ghost:// target lookup', () => {
     expect(root).not.toBe(organization);
     expect(store.isTargetCurrent(rootKey!, organization)).toBe(false);
     expect(store.isTargetCurrent(TARGET, root)).toBe(false);
-    // The bare plugin id names two installs, so it opens neither.
     expect(store.captureTarget('canvas')).toBeNull();
   });
 
@@ -216,15 +204,6 @@ describe('cindy-ghost:// target lookup', () => {
     expect(list).toHaveBeenCalled();
   });
 
-  /* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：单实例目标校验不得触发完整实例投影与市场账本读盘）
-   * - 生产入口与可观察结果：生产接线 ghostInstallMutationTargetFor / setGhostKvStore(isTargetCurrent/read) + 真实 GhostManager；
-   *   命中精确实例键时跳过 sourcesForInstance、isTrustedBundledId 与完整投影，同时对 receipt 篡改/删除、会话不可用立即拒绝。
-   * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3/§5（绝不凭时间/mtime 跳过批准验盘，安全边界零退化）。
-   * - 现有覆盖缺口：原用例仅断言不调用 list()/readdirSync()，未挂接 sourcesForInstance/isTrustedBundledId 与 receipt 篡改回归。
-   * - 最小失败输入：安装带 sourcesForInstance/isTrustedBundledId 的目标插件并连续复核目标，随后同长度篡改 receipt、删除 receipt、测试 isConnectTargetCurrent 与登出态账号门禁。
-   * - tier：unit（临时目录、真实 GhostManager 与生产回调提取）。
-   * - 实测耗时：~4.5s（整个 ghostProtocolTargetLookup.test.ts 墙钟，本用例 ~1.1s）。
-   */
   it('checks target, oauth connect target, kv guard, and logged-out availability without projecting sources or seed roots', async (context) => {
     const fixture = fixtures.get(context)!;
     let sourceCalls = 0;
@@ -342,7 +321,6 @@ describe('cindy-ghost:// target lookup', () => {
       }
       expect(callbacks.store.captureTarget(rootKey!)).not.toBe(captured);
 
-      // isConnectTargetCurrent：校验精确 OAuth 声明、expectedConnectTarget 缺失与变更拒绝，零完整投影。
       const oauthToken = callbacks.store.captureTarget(oauthKey);
       expect(oauthToken).not.toBeNull();
       expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, oauthToken)).toBe(true);
@@ -350,7 +328,6 @@ describe('cindy-ghost:// target lookup', () => {
       expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', { ...oauthDecl, clientId: 'other' }, oauthToken)).toBe(false);
       expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, 'stale-token')).toBe(false);
 
-      // 登出态（默认 canUseCindyAccountServices === false）：经 readInstalledInstanceApproval 拦截需账号插件，不走 findInstalledInstance 完整投影。
       const findSpy = vi.spyOn(instrumentedManager, 'findInstalledInstance');
       try {
         expect(isGhostAvailableForSessionIn(instrumentedManager, oauthKey)).toBe(false);
@@ -363,7 +340,6 @@ describe('cindy-ghost:// target lookup', () => {
       expect(sourceCalls).toBe(0);
       expect(seedChecks).toBe(0);
 
-      // 会话不可用时必须立即拒绝目标、OAuth 连接目标与 KV 读取。
       sessionAvailable = false;
       expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
       expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, oauthToken)).toBe(false);
@@ -371,7 +347,6 @@ describe('cindy-ghost:// target lookup', () => {
       sessionAvailable = true;
       expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(true);
 
-      // 篡改批准 receipt（同长度替换 revision 字符）必须立即失效，不复用旧目标。
       const receiptPath = path.join(fixture.workDir, 'ghosts-install-state', '_ns', 'acme', 'canvas.json');
       const rawReceipt = fs.readFileSync(receiptPath, 'utf8');
       const parsed = JSON.parse(rawReceipt) as { revision: string };
@@ -381,7 +356,6 @@ describe('cindy-ghost:// target lookup', () => {
       fs.writeFileSync(receiptPath, tampered, 'utf8');
       expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
 
-      // 删除 receipt 降级为 legacy-unapproved：captureTarget 必须返回 null，而 ghostInstalled 回退原路径仍识别在装目录。
       fs.rmSync(receiptPath, { force: true });
       expect(callbacks.store.captureTarget(TARGET)).toBeNull();
       expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
@@ -392,8 +366,6 @@ describe('cindy-ghost:// target lookup', () => {
   });
 });
 
-// #8991: the original six cases only exercise sequential hooks. This unit
-// regression uses real GhostManager installs and controls just one completion.
 describe('protocol fixture lifecycle regression (#8991)', () => {
   it('drains an abandoned setup without writing into the next fixture', async () => {
     const install = GhostManager.prototype.install;
@@ -412,13 +384,10 @@ describe('protocol fixture lifecycle regression (#8991)', () => {
       return result;
     });
     const abandoned = createProtocolFixture();
-    // Observe a rejection immediately, including when an assertion below fails.
     const abandonedResult = abandoned.ready.then(() => null, (error: unknown) => error);
     let next: ReturnType<typeof createProtocolFixture> | undefined;
     let cleanup: Promise<void> | undefined;
     try {
-      // Packaging or the first install can reject before the held completion
-      // signal. Propagate that setup error instead of waiting until timeout.
       await Promise.race([pending, abandoned.ready]);
       const abandonedDirectory = abandoned.workDir;
       cleanup = abandoned.cleanup();
@@ -441,8 +410,6 @@ describe('protocol fixture lifecycle regression (#8991)', () => {
       release();
       try {
         await abandonedResult;
-        // Observe an already-started cleanup without awaiting its rejection
-        // before attempting the next fixture. Retain every deletion error.
         const results = await Promise.allSettled([
           cleanup ?? abandoned.cleanup(),
           next?.cleanup(),

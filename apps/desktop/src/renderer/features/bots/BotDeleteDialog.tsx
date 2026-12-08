@@ -6,11 +6,6 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import type { BotProfile } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 
-/**
- * Shared destructive confirmation for the roster and teammate settings.
- * Built on the shared ConfirmDialog (DESIGN.md §4 Dialog & Modal): no parallel
- * dialog shell, no top-right × beside Cancel.
- */
 export function BotDeleteDialog({
   bot,
   onOpenChange,
@@ -58,8 +53,6 @@ export function BotDeleteDialog({
   return (
     <ConfirmDialog
       open
-      // The confirm action closes the AlertDialog right after onConfirm; keep it
-      // open while the deletion runs so a failure can be shown in place.
       onOpenChange={(open) => {
         if (!open && inFlight.current) return;
         onOpenChange(open);

@@ -4,7 +4,6 @@ import {
   type ForcedUpdateRecheckDeps,
 } from './forcedUpdateRecheck';
 
-/** 有效的 /latest 记录;默认带门槛(当前 version 1.0.0 < 2.0.0 → 仍强更)。 */
 function latestRecord(overrides: Record<string, unknown> = {}) {
   return {
     version: '2.0.0',
@@ -33,7 +32,6 @@ function makeDeps(overrides: Partial<ForcedUpdateRecheckDeps> = {}) {
   return deps;
 }
 
-/** 模拟一次「切后台再回前台」。 */
 function resume(rechecker: ReturnType<typeof createForcedUpdateRechecker>) {
   rechecker.handleAppStateChange('background');
   return rechecker.handleAppStateChange('active');
@@ -57,8 +55,6 @@ describe('createForcedUpdateRechecker 触发条件', () => {
   });
 
   it('挂载时已在后台(阻断态被迟到的 /latest 置位)→ 回前台第一次就核对', async () => {
-    // 没有这条 seeding,本实例见不到 'background' 事件,回前台首次会被 wasBackground
-    // 门挡掉,用户得再走一个完整的切后台→回前台周期才自愈。
     const deps = makeDeps({ getAppState: () => 'background' });
     const rechecker = createForcedUpdateRechecker(deps, { minIntervalMs: 0 });
     deps.advance(1);
@@ -86,7 +82,7 @@ describe('createForcedUpdateRechecker 触发条件', () => {
   it('挂载时已在后台但用户很快回来 → 节流仍然生效(刚查过,重查冗余)', () => {
     const deps = makeDeps({ getAppState: () => 'background' });
     const rechecker = createForcedUpdateRechecker(deps, { minIntervalMs: 30_000 });
-    deps.advance(1000); // 远小于节流间隔
+    deps.advance(1000);
     expect(rechecker.handleAppStateChange('active')).toBeNull();
   });
 
@@ -95,7 +91,7 @@ describe('createForcedUpdateRechecker 触发条件', () => {
     const rechecker = createForcedUpdateRechecker(deps, { minIntervalMs: 1000 });
     deps.advance(1001);
     await resume(rechecker);
-    deps.advance(1); // 远小于间隔
+    deps.advance(1);
     expect(resume(rechecker)).toBeNull();
     expect(deps.fetchLatest).toHaveBeenCalledOnce();
   });
@@ -122,9 +118,9 @@ describe('createForcedUpdateRechecker 定时兜底', () => {
   it('在后台被置位、用户在节流窗口内回来 → 那次 active 被丢掉,但 tick 随后补上', async () => {
     const deps = makeDeps({ getAppState: () => 'background' });
     const rechecker = createForcedUpdateRechecker(deps, { minIntervalMs: 1000 });
-    deps.advance(500); // 窗口内回前台
+    deps.advance(500);
     expect(rechecker.handleAppStateChange('active')).toBeNull();
-    deps.advance(600); // 窗口过去
+    deps.advance(600);
     expect(rechecker.handleTick()).not.toBeNull();
   });
 
@@ -167,7 +163,6 @@ describe('createForcedUpdateRechecker 解除判定', () => {
   });
 
   it('落地时回传发起时的 revision(compare-and-set 的依据)', async () => {
-    // 发起后 store 被更新的观察改写时,revision 会变;这里断言回传的是**发起时**读到的值。
     let rev = 7;
     const deps = makeDeps({
       getRevision: () => rev,
@@ -209,8 +204,6 @@ describe('createForcedUpdateRechecker 解除判定', () => {
   });
 
   it('读到比阻断目标更旧的记录(CDN 边缘旧值)→ 维持阻断,不解除', async () => {
-    // /latest 背后是可变指针且请求不带 cache-buster,边缘可能回一条旧记录;
-    // 旧记录没有 minVersion,若照它解除就会把仍需强更的用户放进业务树。
     const deps = makeDeps({
       fetchLatest: vi.fn(async () => latestRecord({ version: '1.5.0', minVersion: undefined })),
       getHeldTarget: () => ({ version: '2.0.0' }),
@@ -221,9 +214,6 @@ describe('createForcedUpdateRechecker 解除判定', () => {
   });
 
   it('阻断目标缺 version(理论不可达)→ 不做版本比较,也不死锁', async () => {
-    // evaluateBundleUpdate 要求 record 带 version 才判 forced,所以正常路径下 held.version
-    // 必然非空。万一为空,也不能靠"维持阻断"兜着 —— 那会把用户永久钉在阻断屏上,
-    // 定时与回前台核对都过不去。此时退化成无新鲜度约束,照常评估门槛。
     const deps = makeDeps({
       fetchLatest: vi.fn(async () => latestRecord({ version: '1.5.0', minVersion: undefined })),
       getHeldTarget: () => ({ version: '' }),
@@ -288,8 +278,6 @@ describe('createForcedUpdateRechecker 解除判定', () => {
   });
 
   it('服务端 404(整包记录被撤下)→ 解除阻断(冷启动同样不会阻断,运行中不该更严)', async () => {
-    // fetchLatestRelease 只在 404 时返回 null(网络 / 5xx 都抛错),这是服务端明确声明
-    // "该平台当前没有整包记录" —— 记录不存在,门槛也不存在。
     const deps = makeDeps({ fetchLatest: vi.fn(async () => null) });
     await expect(runOnce(deps)).resolves.toBe('cleared');
     expect(deps.onCleared).toHaveBeenCalledWith(7);
@@ -360,7 +348,7 @@ describe('createForcedUpdateRechecker 解除判定', () => {
     const pending = resume(rechecker);
     expect(pending).not.toBeNull();
     current = false;
-    release(latestRecord({ minVersion: undefined })); // 已不再强更,但屏已卸载
+    release(latestRecord({ minVersion: undefined }));
     await expect(pending!).resolves.toBe('still-forced');
     expect(deps.onCleared).not.toHaveBeenCalled();
   });

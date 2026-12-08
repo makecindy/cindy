@@ -1,4 +1,3 @@
-// Application-owned Feishu cards. Never feed a submission into interaction.decision.
 export const HOOK_FEATURE_FEISHU_CARDS = 'feishu-cards-v1';
 
 export const HOOK_FEATURE_FEISHU_BOUND_CARD = 'feishu-bound-card-v1';
@@ -17,7 +16,6 @@ export interface FeishuCardAction {
   name: string;
   label: CardText;
   mode: 'once' | 'repeat';
-  /** Omit for independent buttons. When present, submit this named form. */
   form?: string;
 }
 export interface FeishuCard {
@@ -30,7 +28,6 @@ export interface FeishuCard {
 export type FeishuCardAudience = { kind: 'respondent' | 'chat' } | { kind: 'members'; openIds: string[] };
 export type FeishuCardFields = Record<string, string | boolean | string[]>;
 export interface FeishuCardRef {
-  /** Inbound dispatch or the logical bound:<UUID> creation; never a caller-selected recipient. */
   requestId: string;
   cardId: string;
   revision: number;
@@ -63,7 +60,6 @@ export function parseBoundCardCreate(args: Record<string, unknown>): { target: B
       !/^bound:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(fields.requestId) || !fields.requestId.startsWith('bound:')) return null;
   const allowed = ['requestId', 'operationId', 'cardId', 'revision', 'expiresAt', 'card', 'audience', 'streaming'];
   if (Object.keys(fields).some(key => !allowed.includes(key))) return null;
-  // Bound the whole tool payload, including nested extension fields, before fingerprinting or persistence.
   if (new TextEncoder().encode(JSON.stringify(args)).byteLength > 64 * 1024) return null;
   const request = { ...fields, op: 'create' as const };
   if (validateFeishuCardFrame('feishu.card.request', request)) return null;
@@ -124,7 +120,6 @@ function calendarDate(v: unknown): v is string {
   const instant = new Date(v + 'T00:00:00Z');
   return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === v;
 }
-/** Apply the definition registered for this revision before persisting or delivering callback values. */
 export function validateFeishuCardAnswers(card: FeishuCard, action: string, fields: FeishuCardFields): boolean {
   const button = card.actions?.find(a => a.name === action);
   if (!button || !namedValues(fields)) return false;

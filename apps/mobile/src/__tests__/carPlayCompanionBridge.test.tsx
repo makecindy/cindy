@@ -1,20 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value:
- * - Entry point & observable behavior: mounted `CarPlayCompanionBridge` + `MobileVoiceCallHost`
- *   + `MobileVoiceCallController` + `mobileVoiceCallStore` driving CarPlay voice calls over the
- *   shared `device-link:voice:call` / `device-link:voice:call:event` protocol, plus
- *   `useCarPlayLaunchGate` and `selectCarPlayCompanion`.
- * - Bug / rule basis: docs/product-rules/companion-voice-mode.md (CarPlay & mobile realtime voice
- *   call) and docs/dev-rules/credentials-and-local-storage.md (locked CarPlay cold start).
- * - Coverage gap: mobileVoiceCallController.test.ts tests the controller standalone without
- *   CarPlay scene lifecycle, `local-db:bots:get` canonical resolution, locked-phone `AppState`
- *   background retention, or CarPlay error/state projection.
- * - Minimal failing inputs: phone `AppState` moving to `background` during a CarPlay call vs a
- *   phone call, duplicate start taps, companion switch, disconnect mid-start, account switch
- *   before late downlink audio, older host `CHANNEL_NOT_ALLOWED`, and missing realtime model.
- * - Tier: unit (jsdom because it mounts the real React host + bridge hooks).
- */
 import { useContext } from 'react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -443,6 +427,20 @@ async function mountBoth() {
 }
 
 describe('CarPlay root companion bridge on shared mobile voice call', () => {
+  it('attaches when the first CarPlay scene connects after the phone app has mounted', async () => {
+    native.enabled = false;
+    await mountBoth();
+    expect(native.attach).not.toHaveBeenCalled();
+
+    await act(async () => {
+      native.enabled = true;
+      h.events.get('enabledChanged')?.(undefined);
+    });
+
+    expect(native.attach).toHaveBeenCalledTimes(1);
+    expect(native.getConnection).toHaveBeenCalledTimes(1);
+  });
+
   it('auto-connects directly to the previously saved buddy on CarPlay launch', async () => {
     h.saved = 'another';
     await mountBoth();
@@ -479,21 +477,17 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     });
     expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('phone-session');
     expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:bots:get')).toHaveLength(1);
-    // CarPlay displays the actual active phone-call buddy ('another') instead of saved 'cindy'.
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'another', 'ready');
 
-    // Disconnecting CarPlay while unlocked keeps the phone-originated call alive on the phone.
     await emitConnection(false, false);
     expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('phone-session');
     expect(h.audioHandle.stop).not.toHaveBeenCalled();
 
-    // Reconnecting CarPlay re-projects the active phone call; tapping End Call on CarPlay ends it.
     await emitConnection(true, true);
     expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening');
     await emitCommand('cancel');
     expect(mobileVoiceCallStore.getState().target).toBeNull();
     expect(h.audioHandle.stop).toHaveBeenCalledOnce();
-    // Returning to idle restores the driver's saved buddy selection ('cindy').
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'ready');
   });
 
@@ -505,18 +499,15 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     ).length;
     expect(startsAfterLaunch).toBe(1);
 
-    // Driver switches to Apple Maps (connected=true, active=false): call stays live.
     await emitConnection(true, false);
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
     expect(h.audioHandle.stop).not.toHaveBeenCalled();
 
-    // Assistant speaks while driver is in Maps: CarPlay state keeps syncing.
     await act(async () => {
       h.audioCallbacks?.onPlaybackLevel({ itemId: 'item-maps', level: 0.4, playedMs: 100 });
     });
     expect(native.update).toHaveBeenLastCalledWith(h.scope, 'speaking');
 
-    // Driver returns to Cindy on CarPlay: active call stays intact without redialing.
     await emitConnection(true, true);
     expect(
       h.invoke.mock.calls.filter(
@@ -524,7 +515,6 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
       ),
     ).toHaveLength(1);
 
-    // Driver hangs up manually, switches to Maps, and returns: stays ready without auto-redialing.
     await emitCommand('cancel');
     expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
     await emitConnection(true, false);
@@ -680,7 +670,6 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     await emitCommand('cancel');
     expect(h.audioHandle.stop).toHaveBeenCalledTimes(1);
 
-    // Disconnect CarPlay: phone-origin call has no background capture and pauses on screen lock.
     await emitConnection(false, false);
     h.appState = 'active';
     await act(async () => {
@@ -700,7 +689,6 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('paused');
     expect(h.audioHandle.stop).toHaveBeenCalledTimes(2);
 
-    // Phone-origin call dynamically opts into background retention when CarPlay connects mid-call.
     h.appState = 'active';
     await act(async () => {
       mobileVoiceCallStore.startCall({
@@ -720,7 +708,6 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
     expect(h.audioHandle.stop).toHaveBeenCalledTimes(2);
 
-    // Disconnecting CarPlay while phone is locked releases background retention and pauses cleanly.
     await emitConnection(false, false);
     expect(h.audioHandle.setAllowBackground).toHaveBeenLastCalledWith(false);
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('paused');
@@ -764,11 +751,9 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     await mountBoth();
     await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
 
-    // Re-selecting the already-active buddy mid-call must NOT drop or restart the call.
     await emitCommand('select:cindy');
     expect(firstEndInvoked).toBe(false);
 
-    // Selecting another buddy mid-call ends the first call and waits for `end` before dialing the second.
     await emitCommand('select:another');
     expect(h.saved).toBe('another');
     expect(firstEndInvoked).toBe(true);
@@ -910,7 +895,6 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
   });
 });
 
-// Same startup lifecycle: car activity is not proof of an unlocked Keychain.
 it('waits for protected data without changing identity, then keeps the mounted runtime on lock', async () => {
   h.prepared = false;
   const view = renderHook(() => useCarPlayLaunchGate());
@@ -939,7 +923,29 @@ it('re-checks CarPlay launch gate when the phone app becomes active after unlock
   expect(view.result.current).toBe(true);
 });
 
-// Prepared attributes alone cannot prove first unlock since reboot; require a real read.
+it('checks credentials when CarPlay connects after startup and waits for unlock', async () => {
+  native.enabled = false;
+  h.readable = false;
+  const view = renderHook(() => useCarPlayLaunchGate());
+  expect(view.result.current).toBeNull();
+  expect(native.prepareConnectionCredentials).not.toHaveBeenCalled();
+
+  await act(async () => {
+    native.enabled = true;
+    h.events.get('enabledChanged')?.(undefined);
+  });
+  expect(view.result.current).toBe(false);
+  expect(native.prepareConnectionCredentials).toHaveBeenCalledTimes(1);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('unlock');
+
+  await act(async () => {
+    h.readable = true;
+    h.events.get('protectedData')?.(undefined);
+  });
+  expect(view.result.current).toBe(true);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('connecting');
+});
+
 it('allows migrated locked cold startup, but holds startup when Keychain rejects reads', async () => {
   h.prepared = true;
   h.readable = false;
@@ -1115,8 +1121,6 @@ describe('CarPlay mute toggle and state update throttling', () => {
     const updateCountAtListening = native.update.mock.calls.length;
     const transcriptCountAtListening = native.setTranscript.mock.calls.length;
     const stringifySpy = vi.spyOn(JSON, 'stringify');
-    // Simulate rapid 60ms audio input level updates during listening — CarPlay state stays 'listening'
-    // and unchanged transcripts skip payload reconstruction / JSON.stringify completely.
     const pcm = new ArrayBuffer(640);
     for (let i = 0; i < 4; i++) {
       await act(async () => {
@@ -1130,12 +1134,10 @@ describe('CarPlay mute toggle and state update throttling', () => {
     expect(stringifySpy).not.toHaveBeenCalled();
     stringifySpy.mockRestore();
 
-    // Tapping Mute on CarPlay toggles the voice call mute state and updates native CarPlay chrome.
     await emitCommand('toggleMute');
     await vi.waitFor(() => expect(native.setMuted).toHaveBeenLastCalledWith(h.scope, true));
     expect(h.audioHandle.setCaptureMuted).toHaveBeenCalledWith(true);
 
-    // Tapping Unmute restores microphone capture and clears native muted chrome.
     await emitCommand('toggleMute');
     await vi.waitFor(() => expect(native.setMuted).toHaveBeenLastCalledWith(h.scope, false));
     expect(h.audioHandle.setCaptureMuted).toHaveBeenLastCalledWith(false);
@@ -1156,7 +1158,6 @@ describe('CarPlay mute toggle and state update throttling', () => {
 
   it('streams live call transcript newest-first during calls and clears transcript when idle', async () => {
     await mountBoth();
-    // Idle state must never expose transcript entries.
     expect(native.setTranscript).toHaveBeenLastCalledWith(h.scope, { liveDraft: '', items: [] });
 
     await emitCommand('start');
@@ -1192,7 +1193,6 @@ describe('CarPlay mute toggle and state update throttling', () => {
       items: Array<Record<string, string>>;
     };
     expect(latestPayload.liveDraft).toBe('正在查看构建进度');
-    // Newest-first order: assistant reply at index 0, user turn + handoff state at index 1.
     expect(latestPayload.items.map((item) => item.id)).toEqual(['a1', 'u1']);
     expect(latestPayload.items[0]).toMatchObject({ kind: 'assistant', text: '所有测试都通过了' });
     expect(latestPayload.items[1]).toMatchObject({
@@ -1201,7 +1201,6 @@ describe('CarPlay mute toggle and state update throttling', () => {
       handoffState: 'completed',
     });
 
-    // Ending the call clears the live transcript back to empty.
     await emitCommand('cancel');
     await vi.waitFor(() =>
       expect(native.setTranscript).toHaveBeenLastCalledWith(h.scope, { liveDraft: '', items: [] }),

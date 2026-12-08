@@ -3,7 +3,6 @@ import { act, createElement, Fragment } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
-  // React Native bundles preset PNG requires; replace only that native asset boundary.
   vi.stubGlobal('require', (path: string) => { if (path.endsWith('.png')) return 1; throw new Error('Unexpected native asset'); });
   return { remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, saved: vi.fn(), failImage: null as null | (() => void),
     auth: { user: { id: 'owner' }, accountGeneration: 1, apiFetch: vi.fn() } };
@@ -48,9 +47,16 @@ let root: Root | undefined;
 beforeEach(() => { clearRemoteCompanionAvatarMemoryCache(); h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
 
-// Product rule §5/§8.2: previous coverage only exercised single-member image sources.
-// Render the real shared row/header mark: two members expose reversed occlusion;
-// three expose truncation, four/five expose cluster geometry, six expose the cap (unit).
+it.each(['row', 'strip', 'header'] as const)('shows the group picture instead of the member collage in the %s mark', async (variant) => {
+  const host = document.createElement('div'); root = createRoot(host);
+  const members = [0, 1, 2].map((index) => ({ botId: String(index), name: `Member ${index}`, avatarUrl: `https://avatars.example.invalid/${index}.png` }));
+  const url = 'https://avatars.example.invalid/group.png';
+  await act(async () => root!.render(createElement(BotGroupDuoAvatar, { deviceId: '', members, online: true, variant, picture: { name: 'Crew', url } })));
+  expect(Array.from(host.querySelectorAll('img'), (img) => img.getAttribute('src'))).toEqual([url]);
+  await act(async () => root!.render(createElement(BotGroupDuoAvatar, { deviceId: '', members, online: true, variant, picture: { name: 'Crew', url: null } })));
+  expect(host.querySelectorAll('img')).toHaveLength(3);
+});
+
 it.each(['row', 'header'] as const)('keeps the first members in front inside the %s mark as membership changes', async (variant) => {
   const host = document.createElement('div'); root = createRoot(host);
   const members = Array.from({ length: 6 }, (_, index) => ({ botId: String(index), name: `Member ${index}`, avatarUrl: `https://avatars.example.invalid/${index}.png` }));
@@ -62,7 +68,6 @@ it.each(['row', 'header'] as const)('keeps the first members in front inside the
     const frame = host.firstElementChild as HTMLElement;
     const box = parseFloat(frame.style.width);
     const layers = images.map((img) => img.parentElement!);
-    // Paint order only implies foreground when layers are siblings with no overriding z-index.
     expect(layers.every((layer) => layer.parentElement === frame && layer.style.position === 'absolute' && !layer.style.zIndex)).toBe(true);
     if (count === 2) continue;
     const centers = layers.map((layer) => {
@@ -76,7 +81,7 @@ it.each(['row', 'header'] as const)('keeps the first members in front inside the
       const next = centers[(index + 1) % centers.length];
       expect(Math.hypot(point.x, point.y)).toBeCloseTo(Math.hypot(centers[0].x, centers[0].y));
       const distance = Math.hypot(next.x - point.x, next.y - point.y);
-      expect(distance).toBeLessThan(point.size); // neighboring circles actually overlap
+      expect(distance).toBeLessThan(point.size);
       return distance;
     });
     distances.forEach((distance) => expect(distance).toBeCloseTo(distances[0]));
@@ -104,9 +109,6 @@ it('renders a server member public avatar without computer resolution and recove
   expect(host.querySelector('img')?.getAttribute('src')).toBe(snapshot.members[0].avatar);
 });
 
-// Regression: direct Chat Server rendering was covered, but the computer's
-// group block lost avatarUrl during parsing (PR #6807). Exercise that boundary
-// through the real identity hook and image component, including reset (unit).
 it('renders the computer group avatar and its reset to the account avatar', async () => {
   let avatarUrl: string | null = 'https://avatars.example.invalid/group.png';
   const Probe = () => {
@@ -165,15 +167,12 @@ it.each(['https://avatars.example.invalid/bot.png', 'cindy://avatar/preset/cindy
     row: chatRoomRow(snapshot.room, snapshot, 'owner'), online: true, onPress: () => {},
   })));
   if (avatar.startsWith('https:')) expect(host.querySelector('img')?.getAttribute('src')).toBe(avatar);
-  // The Vitest native-asset transform exposes the bundled file path instead of Metro's numeric asset ID.
   else if (avatar.startsWith('cindy:')) expect(host.querySelector('img')?.getAttribute('data-asset')).toMatch(/[\\/]bot-presets[\\/]cindy\.png$/);
   else { expect(host.querySelector('img')).toBeNull(); expect(host.textContent).toBe(avatar); }
   expect(h.remoteMedia).not.toHaveBeenCalled(); expect(h.invoke).not.toHaveBeenCalled();
   expect(host.querySelectorAll('img').length).toBe(avatar === '🦊' ? 0 : 1);
 });
 
-// Cold/offline remount uses the same production avatar component as companion and
-// group rows. Existing tests only covered live resolver rendering (unit).
 it.each(['media', 'public'] as const)('restores a %s avatar before checking presence and isolates accounts', async (kind) => {
   h.store = true;
   h.remoteMedia.mockResolvedValue({ url: 'data:image/png;base64,fixture', previewable: true, mimeType: 'image/png' });
@@ -228,8 +227,6 @@ it.each(['computer', 'public'] as const)('shares %s avatar recovery after disk e
   expect(h.remoteMedia).toHaveBeenCalledTimes(source === 'computer' ? 1 : 0);
 });
 
-// V9 unit regression: roster avatars had no 88pt preview contour or missing-image slot coverage.
-// Render the production invitation identity; no fixture members enter App code.
 it('centers all 1–5 preview contours without changing their membership or first-member foreground', async () => {
   const host = document.createElement('div'); root = createRoot(host);
   const members = Array.from({ length: 6 }, (_, i) => ({ avatar: `https://avatars.example.invalid/${i}.png`, initial: String(i) }));

@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Ausgeblendete Gruppenchats",
+    "empty": "Keine ausgeblendeten Gruppenchats",
+    "restore": "Einblenden",
+    "loading": "Wird geladen…",
+    "conflict": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut."
+  },
   "assistant": {
     "actingFor": "{{name}} · für {{person}}"
   },
@@ -491,6 +498,9 @@
     "hintMany_one": "Neue Antworten in {{count}} Thread",
     "hintMany_other": "Neue Antworten in {{count}} Threads",
     "syncingHistory": "Ältere Threads werden geladen…",
+    "loadMore": "Mehr Threads laden",
+    "loadingMore": "Weitere Threads werden geladen…",
+    "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
     "rootKind": {
       "task": "Aufgabe",
       "image": "Bild",
@@ -646,6 +656,8 @@
     "nickname": "Mein Name in dieser Gruppe",
     "nicknameHint": "Nur hier sichtbar. Lass das Feld leer, um deinen Profilnamen zu verwenden.",
     "groupAvatarHint": "Nur in dieser Gruppe sichtbar. Dein Konto und andere Gruppen bleiben unverändert. Setze das Bild zurück, um dein Kontoprofilbild zu verwenden.",
+    "changeGroupPicture": "Gruppenbild ändern",
+    "resetGroupPicture": "Mitgliederbilder anzeigen",
     "companionTitle": "{{name}} in dieser Gruppe",
     "accessQuestion": "Wie dürfen andere Mitglieder {{name}} nutzen?",
     "accessNoneTitle": "Nur du",
@@ -675,6 +687,7 @@
     "changeAvatar": "Mein Profilbild in der Gruppe ändern",
     "resetAvatar": "Standardfoto verwenden",
     "avatarFailed": "Dein Profilbild in dieser Gruppe konnte nicht geändert werden. Versuche es erneut.",
+    "groupPictureFailed": "Das Gruppenbild konnte nicht geändert werden. Versuche es erneut.",
     "inviteLinkNote": "Sende den Link an einen Freund. Nach der Bestätigung tritt er der Gruppe bei.",
     "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
     "copy": "Kopieren",

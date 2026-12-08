@@ -1,11 +1,3 @@
-/**
- * Host admission for a plugin task's saved model route.
- *
- * The Host runs plugin tasks on this computer only; it rejects another computer at
- * execution and cannot revalidate a remote catalog for a new plugin-task choice.
- * An already-saved remote route therefore stays editable in every other preference,
- * while changing where or what runs still fails closed.
- */
 import {
   isUnchangedSavedRemotePluginTaskRoute,
   type PluginTaskSavedModelRoute,

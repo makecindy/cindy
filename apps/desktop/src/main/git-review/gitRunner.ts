@@ -1,10 +1,3 @@
-/**
- * git-review git runner.
- *
- * Unlike worktree/gitExec, this runner supports stdin, timeouts, allowed
- * non-zero exit codes, and explicit stdout guards for large diff reads.
- */
-
 import { observeCloneProgress } from './cloneProgress.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -28,10 +21,8 @@ export class GitRunError extends Error {
   readonly exitCode: number | null;
   readonly stdout: string;
   readonly stderr: string;
-  /** Set only when this runner's deadline expires. */
   readonly timeoutMs?: number;
   readonly cloneStalled?: boolean;
-  /** False when Windows clone termination could not be confirmed; retain its directory. */
   readonly cloneCleanupSafe?: boolean;
   readonly cause?: Error;
 
@@ -74,11 +65,6 @@ export interface GitRunOptions {
   allowedExitCodes?: readonly number[];
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
-  /**
-   * Run git in its own process group and end the whole group on timeout or abort. Network commands
-   * (`pull` starts `fetch`, which starts the transport helper) otherwise leave children running that
-   * hold the output pipes; POSIX only, except project clones also terminate their Windows tree.
-   */
   killProcessGroup?: boolean;
 }
 
@@ -86,12 +72,6 @@ export interface GitRunBufferOptions extends GitRunOptions {
   maxStdoutBytes?: number;
 }
 
-/**
- * Request-scoped Git execution surface. SSH review installs one of these for
- * the lifetime of an IPC request, while local review keeps using spawn below.
- * AsyncLocalStorage prevents concurrent local/remote review panes from sharing
- * a host or working directory.
- */
 export interface GitExecutionBackend {
   run(args: readonly string[], opts?: GitRunOptions): Promise<GitRunResult>;
   runBuffer(args: readonly string[], opts?: GitRunBufferOptions): Promise<GitRunBufferResult>;
@@ -105,15 +85,13 @@ export function withGitExecutionBackend<T>(backend: GitExecutionBackend, task: (
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-/** Ends a git process: its whole group when it has one, else itself. */
 function stopChild(child: ChildProcess, group: boolean) {
   if (group && child.pid !== undefined) {
-    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { /* the group is already gone */ }
+    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { }
   }
   child.kill();
 }
 
-/** Keep the clone root alive until taskkill has traversed this request's tree. Never retry a PID. */
 function stopWindowsClone(child: ChildProcess): Promise<boolean> {
   if (child.pid === undefined || child.exitCode != null || child.signalCode != null) return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -141,7 +119,6 @@ function stopWindowsClone(child: ChildProcess): Promise<boolean> {
     }, (error) => {
       if (done) return;
       if (error) {
-        // Only the original ChildProcess handle may be used for the fallback.
         child.kill();
         finish(false);
         return;
@@ -164,7 +141,6 @@ function buildEnv(extraEnv?: Record<string, string | undefined>): NodeJS.Process
 }
 
 interface GitTextRunOptions extends GitRunOptions {
-  /** For project clone --progress only. Consume progress without retaining its output. */
   cloneIdleTimeoutMs?: number;
 }
 
@@ -234,7 +210,6 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
       });
     };
 
-    // Ordinary commands settle immediately; Windows clones get a bounded tree-exit wait.
     const expire = (budget: number, cloneStalled = false) => {
       rejectStopped({
         args,
@@ -255,7 +230,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
     opts.signal?.addEventListener('abort', abort, { once: true });
 
     child.stdout.on('data', (chunk: Buffer) => {
-      if (settled || readProgress) return; // Clone results only need the exit status.
+      if (settled || readProgress) return;
       stdoutBytes += chunk.length;
       if (opts.maxStdoutBytes !== undefined && stdoutBytes > opts.maxStdoutBytes) {
         stdoutTooLarge = true;
@@ -374,7 +349,6 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
       });
     };
 
-    // A timeout settles right away: children of git that outlive it may keep the pipes open.
     timer = setTimeout(() => {
       stopChild(child, group);
       finish(() => reject(new GitRunError({

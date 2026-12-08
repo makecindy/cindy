@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { BotGroupChangedPayload, BotGroupDetail, BotGroupSummary } from '../../../../shared/botGroupChat';
-import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, syncBotGroupSummaryFromDetail } from '../botGroupStore';
+import type { BotGroupChangedPayload, BotGroupDetail, BotGroupSummary, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
+import { applyOptimisticBotGroupMainRead, applyOptimisticBotGroupThreadRead, getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail } from '../botGroupStore';
+import { beginBotGroupDetailRead, cachedBotGroupDetail } from '../botGroupDetailCache';
 import { getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotLastReadAt, markBotRead, resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus } from '../botReadState';
@@ -13,6 +14,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: dataOwner.generation }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === dataOwner.generation,
   isDataOwnerPushCurrent: () => true,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 
 const summary = (name: string): BotGroupSummary => ({
@@ -52,7 +54,38 @@ afterEach(() => {
 });
 
 describe('group list mirror', () => {
-  // R3 / unit: a stale list and personal hide are not deletion authority for shared read positions.
+  it.each([6, 99])('updates read markers without guessing the group count from a partial thread and a count of %s', async count => {
+    const group = { ...summary('Group'), serverUnread: { count, mentioned: true } };
+    const thread: BotGroupThreadSummary = {
+      rootId: 'thread', rootAuthorName: 'Peer', rootAuthorBotId: null, rootText: 'Topic',
+      replyCount: 10, unread: { count: 10, mentioned: true }, following: false, lastReply: null,
+    };
+    const detail: BotGroupDetail = { ...group, messages: [], hasMoreBefore: true, readSequence: '1',
+      round: { status: 'idle', speakers: [], canContinue: false }, plans: [], threads: [thread] };
+    listBotGroups.mockResolvedValue({ ok: true, groups: [group] });
+    refreshBotGroups();
+    await vi.advanceTimersByTimeAsync(0);
+    beginBotGroupDetailRead({ dataOwnerId: 'owner', generation: 1 }, 'g1', false)(detail);
+    const cleared = vi.fn();
+    const stop = subscribeOptimisticBotGroupThreadRead(cleared);
+    try {
+      const settle = applyOptimisticBotGroupMainRead('g1', '3');
+      expect(cachedBotGroupDetail('g1', false)?.readSequence).toBe('3');
+      expect(getBotGroupListSnapshot().groups[0]?.serverUnread).toEqual(group.serverUnread);
+      settle(false);
+      expect(cachedBotGroupDetail('g1', false)?.readSequence).toBe('1');
+      applyOptimisticBotGroupThreadRead('g1', 'thread');
+      expect(cleared).toHaveBeenCalledExactlyOnceWith('g1', 'thread');
+      expect(cachedBotGroupDetail('g1', false)?.threads?.[0]?.unread).toEqual({ count: 0, mentioned: false });
+      expect(getBotGroupListSnapshot().groups[0]?.serverUnread).toEqual(group.serverUnread);
+      const projected = { count: count === 99 ? 99 : 5, mentioned: false };
+      listBotGroups.mockResolvedValue({ ok: true, groups: [{ ...group, serverUnread: projected }] });
+      refreshBotGroups();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getBotGroupListSnapshot().groups[0]?.serverUnread).toEqual(projected);
+    } finally { stop(); }
+  });
+
   it('retains a newly discovered group acknowledgement across a stale list and hiding another group', async () => {
     resetBotReadStateForTests();
     const reads = botReadStateFixture();
@@ -90,8 +123,6 @@ describe('group list mirror', () => {
       expect(chatDisplayCache.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
     } finally { stop(); window.history.replaceState({}, '', '/'); }
   });
-  // #8084: a deletion observed while a different room is open must also release thread media.
-  // Unit: real sync push entry, without mounting the deleted group's chat view.
   it.each(['deleted', 'hidden'] as const)('discards closed thread drafts on an authoritative %s push', async boundary => {
     const scope = botGroupThreadDraftKey('g1', 'closed-root');
     const url = 'cindy-media://blobs/closed-thread.png';
@@ -106,7 +137,6 @@ describe('group list mirror', () => {
     stop();
   });
 
-  // Integration tier: disk and server can resolve in either order at cold startup.
   it('shows saved groups during a pending refresh and does not resurrect a fresh deletion', async () => {
     let finish!: (value: unknown) => void;
     listBotGroups.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -127,9 +157,6 @@ describe('group list mirror', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(getBotGroupListSnapshot().groups).toEqual([]);
   });
-  // Unit regression: the public sync entry must recover a completed companion's
-  // sidebar state after its final push triggers a failed read. Previously only
-  // successful push bursts were covered; no later push should be required.
   it.each(['response', 'exception'])('recovers a stale running row after a failed %s without another push', async failure => {
     const running: BotGroupSummary = { ...summary('工作测试群'), speakingBotIds: ['Lucky'],
       openPlan: { id: 'plan', status: 'running', currentStep: 3, stepCount: 4, currentBotName: 'Lucky', currentStepStatus: 'running' } };
@@ -162,7 +189,6 @@ describe('group list mirror', () => {
     expect(listBotGroups).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(300);
     expect(listBotGroups).toHaveBeenCalledTimes(2);
-    // Same list: no re-render for the sidebar or the Dock badge.
     expect(listener).not.toHaveBeenCalled();
     expect(getBotGroupListSnapshot()).toBe(first);
     listBotGroups.mockResolvedValue({ ok: true, groups: [summary('读书会')] });
@@ -282,8 +308,6 @@ describe('group list mirror', () => {
     stop();
   });
 
-  // Regression: when main reports a 429 cooldown deadline (retryAt), sidebar list retries
-  // and passive push bursts must wait until that deadline instead of hammering listBotGroups.
   it('waits until retryAt when listBotGroups fails with a rate-limit deadline', async () => {
     const retryAt = Date.now() + 60_000;
     listBotGroups
@@ -303,8 +327,50 @@ describe('group list mirror', () => {
     stop();
   });
 
-  // Regression: cold-started archived groups carry empty members from listGroups(); opening one
-  // hydrates its summary from getBotGroup() detail so BotGroupSettingsDrawer shows owner/unarchive controls.
+  it.each([false, true])('keeps concurrent detail across an older list (summary present: %s)', async warm => {
+    const old = { ...summary('Atlas'), serverBacked: true, revision: 5 };
+    const detail: BotGroupDetail = { ...old, revision: 6, archived: true, members: [{
+      botId: 'self', name: 'Robin', avatar: '', avatarColor: 'gray', status: 'active',
+    }], messages: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } };
+    if (warm) {
+      listBotGroups.mockResolvedValueOnce({ ok: true, groups: [old] });
+      refreshBotGroups();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    let finish!: (value: unknown) => void;
+    listBotGroups.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    refreshBotGroups();
+    syncBotGroupSummaryFromDetail(detail);
+    const other = { ...old, id: 'other' };
+    finish({ ok: true, groups: [old, other] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups).toEqual([
+      expect.objectContaining({ revision: 6, archived: true, members: detail.members }), other,
+    ]);
+    const restored = { ...old, revision: 7, archived: false };
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [restored] });
+    refreshBotGroups();
+    syncBotGroupSummaryFromDetail(detail);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups).toEqual([restored]);
+  });
+
+  it('discards a pending room projection across owner generations', async () => {
+    let finish!: (value: unknown) => void;
+    listBotGroups.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    refreshBotGroups();
+    const old = summary('First account');
+    syncBotGroupSummaryFromDetail({ ...old, serverBacked: true, revision: 9, archived: true,
+      messages: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } });
+    dataOwner.generation++;
+    const next = { ...old, name: 'Second account', revision: 1 };
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [next] });
+    refreshBotGroups();
+    finish({ ok: true, groups: [old] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups).toEqual([next]);
+  });
+
   it('hydrates an archived group summary from loaded detail without leaking detail-only fields', async () => {
     listBotGroups.mockResolvedValueOnce({
       ok: true,
@@ -339,8 +405,6 @@ describe('group list mirror', () => {
     stop();
   });
 
-  // Regression (Greptile P2): a passive push scheduled or queued while a list read is in flight
-  // must not fire or run a follow-up IPC call once that read fails with a rate-limit retryAt.
   it.each(['pushTimer pending before failure', 'passive refresh queued before failure'] as const)(
     'does not break retryAt cooldown when a passive push races an in-flight failure (%s)',
     async mode => {
@@ -369,9 +433,6 @@ describe('group list mirror', () => {
     },
   );
 
-  // Regression (Codex P2): cold-started archived groups return members: [] from listGroups();
-  // botGroupStore must preserve persisted member projections from chatDisplayCache so sidebar
-  // search by member name continues working after restart.
   it('preserves persisted archived-group members when cold-start listBotGroups returns empty members', async () => {
     const persistedMember = {
       botId: 'alice-1', actorId: 'alice-1', actorKind: 'human' as const, isSelf: false, role: 'member' as const,
@@ -404,8 +465,6 @@ describe('group list mirror', () => {
     stop();
   });
 
-  // Regression (b825d1c99ec70c39): local-mode or unauthenticated/unauthorized windows previously
-  // entered an unbounded 30s backoff loop on AUTH_REQUIRED / PERMISSION_DENIED (749 IPC/WARN in 6h).
   it.each(['AUTH_REQUIRED', 'PERMISSION_DENIED'] as const)(
     'stops automatic timed retries on non-retryable %s responses and IPC rejections',
     async errorCode => {
@@ -415,12 +474,10 @@ describe('group list mirror', () => {
       expect(listBotGroups).toHaveBeenCalledTimes(1);
       expect(getBotGroupListSnapshot()).toEqual({ groups: [], loaded: true });
 
-      // Advancing 10 minutes must never trigger timed retries.
       await vi.advanceTimersByTimeAsync(600_000);
       expect(listBotGroups).toHaveBeenCalledTimes(1);
       stop();
 
-      // IPC rejection carrying a non-retryable auth/permission code must also halt automatic retries.
       listBotGroups.mockClear();
       const rejection = errorCode === 'PERMISSION_DENIED'
         ? new Error("Error invoking remote method 'maker:bot-group:list': Error: [PERMISSION_DENIED] denied")
@@ -451,35 +508,28 @@ describe('group list mirror', () => {
     stop();
   });
 
-  // Regression: after AUTH_REQUIRED stops timed retries, recovery must trigger immediately when
-  // same-owner auth is restored (including racing an in-flight request), on owner change, push,
-  // or explicit refresh; PERMISSION_DENIED must not re-fire on routine auth state notifications.
   it('recovers from AUTH_REQUIRED on same-owner auth restore, push, owner switch, or explicit refresh', async () => {
     listBotGroups.mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
     const stop = startBotGroupSync();
     await vi.advanceTimersByTimeAsync(0);
     expect(listBotGroups).toHaveBeenCalledTimes(1);
 
-    // Mismatched owner or generation auth pushes must not trigger a premature read on the old owner.
     authChanged?.({ isAuthenticated: true, dataOwnerId: 'other-owner', ownerGeneration: 1 });
     authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 2 });
     authChanged?.({ isAuthenticated: false, dataOwnerId: 'owner', ownerGeneration: 1 });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(listBotGroups).toHaveBeenCalledTimes(1);
 
-    // Same-owner authentication restore immediately recovers the group list.
     listBotGroups.mockResolvedValueOnce({ ok: true, groups: [summary('登录后群聊')] });
     authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 1 });
     await vi.advanceTimersByTimeAsync(0);
     expect(listBotGroups).toHaveBeenCalledTimes(2);
     expect(getBotGroupListSnapshot().groups[0]?.name).toBe('登录后群聊');
 
-    // Routine auth state updates after recovery must not emit extra reads.
     authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 1 });
     await vi.advanceTimersByTimeAsync(0);
     expect(listBotGroups).toHaveBeenCalledTimes(2);
 
-    // Racing an in-flight AUTH_REQUIRED with a same-owner auth restore performs one follow-up read.
     let settleStale!: (value: unknown) => void;
     listBotGroups
       .mockImplementationOnce(() => new Promise(resolve => { settleStale = resolve; }))
@@ -492,7 +542,6 @@ describe('group list mirror', () => {
     expect(listBotGroups).toHaveBeenCalledTimes(4);
     expect(getBotGroupListSnapshot().groups[0]?.name).toBe('竞态恢复群');
 
-    // PERMISSION_DENIED ignores routine auth state notifications, but explicit refresh, push, or owner switch still recovers.
     listBotGroups.mockResolvedValue({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED' });
     refreshBotGroups();
     await vi.advanceTimersByTimeAsync(0);
@@ -507,7 +556,6 @@ describe('group list mirror', () => {
     expect(listBotGroups).toHaveBeenCalledTimes(6);
     expect(getBotGroupListSnapshot().groups[0]?.name).toBe('推送恢复群');
 
-    // Owner switch resets auth halt and loads the new owner's groups on sync.
     listBotGroups.mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
     refreshBotGroups();
     await vi.advanceTimersByTimeAsync(0);

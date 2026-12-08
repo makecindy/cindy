@@ -92,7 +92,6 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
           setLoadError(null);
           return;
         }
-        // Finish paging the current snapshot before starting one for an in-place edit.
         const restart = revision !== undefined && previous?.finished !== undefined;
         const cursor = restart ? undefined : previous?.cursor;
         const pageRevision = cursor ? previous?.revision : revision;
@@ -159,7 +158,6 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     alive.current = visible && foreground;
     if (!visible || !foreground) return () => { alive.current = false; scope.current++; };
     setLoading(true);
-    // Chained reads keep one request in flight and stop when the sheet closes.
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const poll = async () => {
@@ -204,7 +202,6 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       }
       readEpoch.current++;
       if (action !== 'stop') setDrafts(current => ({ ...current, [draftKey]: '' }));
-      // No optimistic stopped status: the data-owning device supplies the next state.
       await read(true);
     } catch (cause) {
       if (isCurrent()) {

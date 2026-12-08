@@ -1,5 +1,3 @@
-// #15627, git-integration: a real smart-HTTP clone starts index-pack and stalls
-// with tmp_pack open. Unit children cannot reproduce Windows sharing locks.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -66,7 +64,6 @@ it.runIf(process.platform === 'win32')('ends the stalled clone tree before remov
     await vi.waitFor(async () => {
       expect((await readdir(path.join(destination, '.git', 'objects', 'pack'))).some((name) => name.startsWith('tmp_pack_'))).toBe(true);
     });
-    // Bind the native descendants to this clone before it is terminated.
     const processes = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       'Get-CimInstance Win32_Process -Filter "Name LIKE \'git%\'" | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress'],
     { windowsHide: true, encoding: 'utf8', timeout: 10_000 })) as Array<{ ProcessId: number; ParentProcessId: number; CommandLine: string }>;

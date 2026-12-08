@@ -2,7 +2,6 @@ import { isAccountUsageLimitReachedText, readProviderBillingCode } from './error
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
 import { allDeepLinkSchemes, buildTaskDeepLink } from './brandIdentity.js';
 
-/** The recovery action the host has scheduled. Older hosts omit this display hint. */
 export type ModelRecoveryAction = 'retry' | 'retry-source' | 'switch-source';
 
 export function readModelRecoveryAction(value: unknown): ModelRecoveryAction | undefined {
@@ -27,7 +26,6 @@ export function formatModelRecoveryAction(
   return modelRetryCounts(attempt, maxAttempts) ? `${label} · ${attempt}/${maxAttempts}` : label;
 }
 
-/** A route may switch accounts while retaining the same public model name. */
 export function formatModelSourceSwitch(
   swap: { from: string; to: string; cause: string },
   t: (key: string, names: { from: string; to: string }) => string,
@@ -37,14 +35,12 @@ export function formatModelSourceSwitch(
     { from: swap.from, to: swap.to });
 }
 
-/** A retry can be confirmed even when the engine does not supply a valid counter. */
 export function modelRetryCounts(attempt: unknown, maxAttempts: unknown): { attempt: number; maxAttempts: number } | null {
   return typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt > 0
     && typeof maxAttempts === 'number' && Number.isSafeInteger(maxAttempts) && maxAttempts >= attempt
     ? { attempt, maxAttempts } : null;
 }
 
-/** Only an explicit retry event represents scheduled work. Diagnostic and terminal errors can carry old counters. */
 export function readModelRequestRetry(data: unknown): { attempt?: number; maxAttempts?: number } | null {
   if (!data || typeof data !== 'object') return null;
   const event = data as Record<string, unknown>;
@@ -52,7 +48,6 @@ export function readModelRequestRetry(data: unknown): { attempt?: number; maxAtt
   const value = event.errorStatus ?? event.status;
   const status = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : undefined;
   const message = [event.message, event.sdkError].filter(value => typeof value === 'string').join(' ');
-  // Preserve actionable account errors even when a daemon keeps retrying the rejected request.
   if (status === 401 || status === 402 || event.reason === 'acp-auth-required' || event.codexErrorInfo === 'usageLimitExceeded'
     || isAccountUsageLimitReachedText(message) || readProviderBillingCode(status, message)
     || /\b401\b|\bunauthori[sz]ed\b|Missing bearer|authentication_(?:error|failed)|invalid[\s_-]*api[\s_-]*key|api key not valid/i.test(message)) return null;
@@ -62,55 +57,56 @@ export function readModelRequestRetry(data: unknown): { attempt?: number; maxAtt
   return legacy ? modelRetryCounts(Number(legacy[1]), Number(legacy[2])) ?? {} : {};
 }
 
-/** Stable cross-client marker for a retryable local Codex resume preflight. */
 export const CODEX_RESUME_NOT_READY_MARKER = '[CODEX_RESUME_NOT_READY]';
 
-/** Readable fallback for older clients that do not yet localize the marker. */
 export const CODEX_RESUME_NOT_READY_WIRE_MESSAGE =
   `${CODEX_RESUME_NOT_READY_MARKER} Codex can't resume this task right now. Try again shortly.`;
 
-/** Keep host diagnostics out of projections while letting each client localize the error. */
 export function isCodexResumeNotReadyProjectionError(error: string): boolean {
   return error.includes(CODEX_RESUME_NOT_READY_MARKER);
 }
 
-/** Maximum copied target-message text kept in one Composer reference. */
+export function isWorkdirMissingProjectionError(error: string | null | undefined): boolean {
+  return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
+}
+
+export function worktreeRestoreRecheckKey(error: string | null | undefined, recovery: unknown): string | null {
+  if (!isWorkdirMissingProjectionError(error)) return null;
+  if (recovery && typeof recovery === 'object' && 'kind' in recovery && recovery.kind === 'queue-head'
+    && 'workdirFailureId' in recovery && typeof recovery.workdirFailureId === 'string' && recovery.workdirFailureId) {
+    return recovery.workdirFailureId;
+  }
+  return error ?? null;
+}
+
 export const AGENT_MESSAGE_REFERENCE_MAX_CHARS = 12_000;
 
-/** Common source range for a structured Composer reference. */
 interface AgentInputReferenceBase {
-  /** Offsets in the persisted/wire `text`, before quote-marker projection. */
   start: number;
   end: number;
-  /** Cindy deep link retained only as stable location metadata. */
   href: string;
 }
 
-/** One message-anchor chip and the readable target message it represents. */
 export interface AgentInputMessageReference extends AgentInputReferenceBase {
   kind: 'message';
   sessionId: string;
   messageClientId: string;
-  /** Readable target body. Main may hydrate this before queue acceptance. */
   text?: string;
   truncated?: boolean;
 }
 
-/** One whole-session chip. It identifies a conversation; it does not imply transcript import. */
 export interface AgentInputSessionReference extends AgentInputReferenceBase {
   kind: 'session';
   sessionId: string;
   title?: string;
 }
 
-/** One project chip with the decoded filesystem location. */
 export interface AgentInputProjectReference extends AgentInputReferenceBase {
   kind: 'project';
   name: string;
   workingDir: string;
 }
 
-/** One live tab in Cindy's built-in browser for the current task. */
 export interface AgentInputBrowserTabReference extends AgentInputReferenceBase {
   kind: 'browser-tab';
   tabId: string;
@@ -118,7 +114,6 @@ export interface AgentInputBrowserTabReference extends AgentInputReferenceBase {
   url: string;
 }
 
-/** One currently open operating-system application window. */
 export interface AgentInputDesktopWindowReference extends AgentInputReferenceBase {
   kind: 'desktop-window';
   windowId: number;
@@ -127,7 +122,6 @@ export interface AgentInputDesktopWindowReference extends AgentInputReferenceBas
   title?: string;
 }
 
-/** One opaque business object selected from an explicitly scoped Plugin search. */
 export interface AgentInputPluginResourceReference extends AgentInputReferenceBase {
   kind: 'plugin-resource';
   ghostId: string;
@@ -138,16 +132,13 @@ export interface AgentInputPluginResourceReference extends AgentInputReferenceBa
   description?: string;
 }
 
-/** One persistent Cindy Bot selected as the intended collaboration target. */
 export interface AgentInputBotReference extends AgentInputReferenceBase {
   kind: 'bot';
   botId: string;
   name: string;
-  /** Ephemeral state added by Main when the queued input is accepted. */
   hostSnapshot?: AgentInputBotHostSnapshot;
 }
 
-/** One of the teammate's own Todo items, quoted by its owner from the teammate's 近况 panel. */
 export interface AgentInputTodoReference extends AgentInputReferenceBase {
   kind: 'todo';
   botId: string;
@@ -158,15 +149,11 @@ export interface AgentInputTodoReference extends AgentInputReferenceBase {
 export interface AgentInputBotHostSnapshot {
   availability: 'ready' | 'degraded' | 'failed' | 'unverified' | 'unavailable';
   activity: 'working' | 'idle' | 'unknown';
-  /** Always 0 since V1 teammate background tasks were retired; kept for older readers. */
   activeDelegations: number;
-  /** The teammate's main chat on this computer; messages to it go through send_to_session. */
   mainSessionId?: string;
-  /** Bounded host diagnosis; never raw capability or transcript data. */
   reason?: string;
 }
 
-/** Structured Composer references preserved beside the human-facing wire text. */
 export type AgentInputReference =
   | AgentInputMessageReference
   | AgentInputSessionReference
@@ -177,24 +164,12 @@ export type AgentInputReference =
   | AgentInputBotReference
   | AgentInputTodoReference;
 
-/** Immutable inputs required to derive the text sent to semantic consumers. */
 export interface AgentFacingTextSource {
   text: string;
   quotesEncoded?: boolean;
   agentReferences?: readonly AgentInputReference[];
-  /**
-   * Optional `sessionId -> source deviceId` map for referenced conversations whose
-   * raw link in `text` omitted `?device=` (e.g., sticky remote tasks or controller-local
-   * tasks forwarded to another computer).
-   */
   sessionRefDevices?: Readonly<Record<string, string>>;
-  /** Host-verified route for replying to a referenced conversation. */
   sendToSession?: AgentSendToSessionHint;
-  /**
-   * Host-verified route for reading referenced conversations on demand via `cindy_helper`.
-   * When omitted while `sendToSession` is supplied, read capability defaults to the same
-   * engine and remote scope so existing callers stay compatible.
-   */
   sessionRead?: AgentSessionReadHint;
 }
 
@@ -203,22 +178,13 @@ export interface AgentSendToSessionHint {
   supportsRemote: boolean;
 }
 
-/** Host-verified route for reading a referenced conversation on demand via `cindy_helper`. */
 export interface AgentSessionReadHint {
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
-  /** Whether cross-device `deviceId::sessionId` reads are supported on this host. */
   supportsRemote: boolean;
-  /** Whether `get_task_digest` is registered on `cindy_helper` (true on Desktop; false on Host). */
   supportsTaskDigest?: boolean;
-  /** Local device ID of this host; links pointing at `selfDeviceId` are treated as local. */
   selfDeviceId?: string;
 }
 
-/**
- * Derive the send_to_session capability from the same session-start facts used
- * to mount the helper. Review sessions, SSH Claude/Codex sessions, and plugin
- * engines without the Cindy bridge must not be told to call a missing tool.
- */
 export function resolveAgentSendToSessionHint(options: {
   agentKind?: string;
   remoteHostId?: string | null;
@@ -237,13 +203,6 @@ export function resolveAgentSendToSessionHint(options: {
   };
 }
 
-/**
- * Derive on-demand session-reading capability from the session's mounted `cindy_helper` MCP.
- * Covers built-in local engines, SSH Pi, SSH Bot sessions with `botHelperEnabled`, Cindy Host
- * sessions (local `get_chat_history` only), and ACP sessions that accepted `cindy_helper`.
- * Review sessions, ordinary SSH Claude/Codex sessions, local-application sessions, and ACP
- * endpoints without `cindy_helper` return `undefined`.
- */
 export function resolveAgentSessionReadHint(options: {
   agentKind?: string;
   remoteHostId?: string | null;
@@ -273,13 +232,11 @@ export function resolveAgentSessionReadHint(options: {
   };
 }
 
-/** Bounded readable message text plus an explicit truncation bit. */
 export interface BoundedAgentReferenceText {
   text: string;
   truncated: boolean;
 }
 
-/** Keep message-reference payloads bounded without using the compact UI label. */
 export function boundAgentReferenceText(
   value: string,
   cap = AGENT_MESSAGE_REFERENCE_MAX_CHARS,
@@ -289,27 +246,16 @@ export function boundAgentReferenceText(
   return { text: text.slice(0, cap), truncated: true };
 }
 
-/** Stable identity of one quoted message across the composer and the session-reference resolver. */
 export function agentInputMessageReferenceKey(sessionId: string, messageClientId: string): string {
   return `${sessionId}\u0000${messageClientId}`;
 }
 
-/**
- * Messages whose body already reaches the model verbatim inside the user
- * message. The quoted-history payload must not deliver those bodies a second
- * time: a duplicate copy spends the shared quote budget and can arrive
- * trimmed, so the model would see the same message twice — once complete,
- * once mutilated.
- */
 export function collectInlineMessageReferenceKeys(
   references: readonly AgentInputReference[] | undefined,
 ): Set<string> {
   const keys = new Set<string>();
   for (const reference of references ?? []) {
     if (reference.kind !== 'message') continue;
-    // Only skip when no inline body was captured; a body bounded at the 12k
-    // inline cap already carries its content + `[Content truncated]` marker
-    // and must not be duplicated a second time via side-channel hydration.
     if (!reference.text?.trim()) continue;
     keys.add(agentInputMessageReferenceKey(reference.sessionId, reference.messageClientId));
   }
@@ -442,7 +388,6 @@ export function parseDesktopWindowReferenceHref(
   return { pid, windowId, appName };
 }
 
-/** Remove a trailing slash run in one linear pass over untrusted deep-link input. */
 function stripTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
@@ -544,9 +489,6 @@ function readReference(
   const start = candidate.start as number;
   const end = candidate.end as number;
   if (start < 0 || end <= start || end > sourceText.length) return null;
-  // The metadata must still point at the exact persisted deep-link span. This
-  // rejects stale offsets after arbitrary queue edits instead of replacing
-  // unrelated user text with a semantic block.
   if (!referenceSpanMatchesHref(sourceText.slice(start, end), candidate.href)) return null;
 
   if (candidate.kind === 'message') {
@@ -707,7 +649,6 @@ function readBotHostSnapshot(value: unknown): AgentInputBotHostSnapshot | null {
   };
 }
 
-/** Validate untrusted persisted/remote reference metadata against its wire text. */
 export function readAgentInputReferences(
   value: unknown,
   sourceText: string,
@@ -733,7 +674,6 @@ function oneLine(value: string): string {
 
 const MESSAGE_REFERENCE_LABEL_MAX = 240;
 
-/** The compact label shared by the rich chip and collapsed-message projection. */
 export function visibleAgentReferenceLabel(reference: AgentInputReference, messageFallback: string, sessionFallback: string): string {
   if (reference.kind === 'message') {
     const text =
@@ -804,7 +744,6 @@ function parsePlainSessionQuery(rawQuery: string): {
       if (key === 'message') messageClientId = decoded;
       else deviceId = decoded;
     } catch {
-      // Ignore malformed parameter values.
     }
   }
   return { cleanQuery, trailingPunctuation, messageClientId, deviceId };
@@ -869,7 +808,6 @@ function formatSessionReferenceAction(
   return null;
 }
 
-/** Build one O(1) guidance line for plain-text session links or cold-start conversation blocks. */
 export function formatPlainSessionLinksReadNote(
   readHint: AgentSessionReadHint,
   options: {
@@ -915,7 +853,6 @@ function projectPlainSessionLinksInLiteral(
     }
     if (!sessionId) return fullMatch;
     const parsedQuery = parsePlainSessionQuery(rawQuery ?? '');
-    // Raw `?message=` links are anchored messages, not plain conversation links.
     if (parsedQuery.messageClientId) return fullMatch;
     const rawDeviceId = parsedQuery.deviceId ?? sessionRefDevices?.[sessionId] ?? null;
     const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
@@ -925,8 +862,6 @@ function projectPlainSessionLinksInLiteral(
       else hasLocalLink = true;
     }
 
-    // Preserve the resolved source device in model-facing text when the raw
-    // link omitted `?device=`, without mutating persisted user text or offsets.
     if (!parsedQuery.deviceId && effectiveDeviceId) {
       const encodedDevice = `device=${encodeURIComponent(effectiveDeviceId)}`;
       if (rawQuery === undefined) {
@@ -946,10 +881,6 @@ function sessionReferenceLinkDevice(href: string): string | null {
   return query ? new URLSearchParams(query).get('device') : null;
 }
 
-/**
- * Fallback read-guidance note for turns projected before the live session existed
- * (e.g., first turn of a brand-new task or right after an engine switch).
- */
 export function buildLateSessionReferenceReadNote(
   wireText: string,
   readHint: AgentSessionReadHint | undefined,
@@ -1034,7 +965,6 @@ function formatReference(
     ].join('\n');
   }
   if (reference.kind === 'session') {
-    // The session ID alone cannot locate a task on another device or under a guest grant.
     const queryDeviceId = sessionReferenceLinkDevice(reference.href);
     const rawDeviceId = queryDeviceId || sessionRefDevices?.[reference.sessionId] || null;
     const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
@@ -1123,8 +1053,6 @@ function formatReference(
       '[/Referenced todo]',
     ].join('\n');
   }
-  // Remote project links store the sidebar identity. Its prefix identifies the
-  // host and is not part of the native working directory.
   const scoped = /^(device|remote):([^:]+):([\s\S]+)$/.exec(reference.workingDir);
   return [
     '[Referenced project]',
@@ -1139,13 +1067,6 @@ function projectLiteralText(text: string, quotesEncoded: boolean): string {
   return quotesEncoded ? stripChatQuoteMarkerLines(text) : text;
 }
 
-/**
- * Derive immutable agent-facing text from Composer wire data.
- *
- * The persisted text remains untouched. Quote markers are removed only when
- * their persisted flag is true, while structured reference spans are replaced
- * in source order with readable semantic blocks.
- */
 export function projectAgentFacingText(source: AgentFacingTextSource): string {
   const references = readAgentInputReferences(source.agentReferences, source.text);
   const stripMarkers = source.quotesEncoded === true;
@@ -1203,19 +1124,6 @@ export function projectAgentFacingText(source: AgentFacingTextSource): string {
   return body;
 }
 
-/**
- * 只取用户自己写下的正文:引用 span 被整段剔除(而不是像
- * {@link projectAgentFacingText} 那样替换成 `[Referenced ...]` 语义块),引用块
- * marker 行按 quotesEncoded 剥离。
- *
- * 用途是判定「这条消息里有没有真正可用于起名的文字」。会话/项目引用展开后的
- * 语义块是给模型看的机器格式,既不该出现在标题里,也不该被当成"用户打了字"
- * 的证据 —— 拿它去起名会得到 `[Referenced conversation] Title: ...` 这种标题,
- * 或让标题模型对着一坨元数据硬编。
- *
- * 注意:选中文字引用(blockquote)的正文**会**保留 —— 那是真实文字内容,可以
- * 起出有意义的标题。
- */
 export function projectLiteralUserText(source: AgentFacingTextSource): string {
   const references = readAgentInputReferences(source.agentReferences, source.text);
   const stripMarkers = source.quotesEncoded === true;
@@ -1231,7 +1139,6 @@ export function projectLiteralUserText(source: AgentFacingTextSource): string {
   return parts.join('').trim();
 }
 
-/** 被引用对象的可读名字(会话标题 / 项目名 / 被引用消息正文)。取不到 → null。 */
 export function describeAgentInputReference(reference: AgentInputReference): string | null {
   if (reference.kind === 'session') return oneLine(reference.title ?? '') || null;
   if (reference.kind === 'project') return oneLine(reference.name) || null;
@@ -1245,11 +1152,6 @@ export function describeAgentInputReference(reference: AgentInputReference): str
   return oneLine(reference.text ?? '') || null;
 }
 
-/**
- * Project the persisted `{text, quotesEncoded, agentReferences}` envelope.
- * Returns null for non-user/unknown shapes so callers can keep their existing
- * assistant/tool extraction logic.
- */
 export function projectPersistedAgentFacingUserText(content: unknown): string | null {
   let value = content;
   if (typeof value === 'string') {
@@ -1269,9 +1171,6 @@ export function projectPersistedAgentFacingUserText(content: unknown): string | 
     agentReferences: readAgentInputReferences(record.agentReferences, record.text),
   });
 }
-/** Retained inputs stay before newer user turns without becoming turn
- * boundaries themselves. Append them after the last turn when no anchor
- * is loaded, ahead of the still-runnable queue. */
 export function insertUnsentInputs<T>(
   history: readonly T[],
   unsent: readonly T[],

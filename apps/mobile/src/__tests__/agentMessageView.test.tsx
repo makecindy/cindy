@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：`AgentMessageView`（Mobile 渲染宿主盖章 Orca 行的组件，`MessageRenderer` 的 OrcaAgentMessage
- *   只给它传正文渲染与打开回调）。按正文实测高度决定折叠：超过 5 行显示折叠正文、渐隐与底部箭头，点发送方一行或箭头展开；
- *   短正文没有展开控件；自动回传 / 异常终止显示对应图标，异常终止的细线为 statusError；无发送任务时没有打开按钮。
- * - 规则依据：docs/product-rules/message-source.md「协同任务里 Agent 发来的消息（2026-12-04）」，与 Desktop AgentMessage 同形。
- * - 现有覆盖缺口：orcaCollab.test.ts 只测旧卡片的标题与正文抽取，没有任何折叠或发送方一行的用例。
- * - 最小失败输入：正文自然高 200、行高 22（5 行 = 110）→ 必须折叠；高 40 → 不得出现展开控件。替身按 Yoga 实机行为
- *   把 maxHeight 父层下普通子 View 的 onLayout 钳在 110（2026-12-04 iPhone Air 实机：按子 View 量高永远不折叠），
- *   只有 ScrollView 内容尺寸回报真实高度；列表回收换 blockKey 时须重新量高。
- * - tier：unit（jsdom，react-native 原语替身）。
- */
 import { act, createElement, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +15,6 @@ vi.mock('react-native', async () => {
   const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
     ? Object.assign({}, ...style.map(flatten)) : typeof style === 'function' ? flatten(style({ pressed: false }))
       : (style as Record<string, unknown>) ?? {};
-  // Like Yoga on device: a View's own layout never exceeds the folded maxHeight above it.
   const View = ({ children, testID, onLayout, style, accessibilityLabel }: Props) => {
     useEffect(() => { onLayout?.({ nativeEvent: { layout: { width: 300, height: Math.min(h.contentHeight, h.clamp) } } }); });
     const flat = flatten(style);
@@ -37,7 +24,6 @@ vi.mock('react-native', async () => {
   const Pressable = ({ children, onPress, testID, accessibilityState, accessibilityLabel }: Props) =>
     el('button', { onClick: onPress, 'data-testid': testID, 'aria-expanded': accessibilityState?.expanded,
       'aria-label': accessibilityLabel }, children);
-  // A ScrollView's content container is unconstrained: it reports the natural height.
   const ScrollView = ({ children, testID, style, onContentSizeChange }: Props & {
     onContentSizeChange?: (width: number, height: number) => void;
   }) => {

@@ -13,13 +13,50 @@ export default {
     'enterprise-narrow': { about: 'Enterprise filters at a narrow content width.', viewport: { width: 560, height: 640 } },
     'enterprise-wrap': { about: 'At the narrowest width the choices wrap instead of hiding in a scroller.', viewport: { width: 400, height: 640 } },
     'enterprise-search': { about: 'Search keeps the market title; the smaller filters sit apart from the sort menu.' },
+    'sticky-wallpaper': { about: 'Catalog tabs stay on the same wallpaper while the list scrolls underneath.', viewport: { width: 720, height: 340 } },
+    'installed-wallpaper': { about: 'The installed list and device picker share the sticky catalog backdrop.', viewport: { width: 720, height: 340 } },
     personal: { about: 'Personal market shows All, Official and Community as the same flat choices.' },
   },
   async ready(page) {
     await page.locator('[data-plugin-id]').first().waitFor();
   },
   async check(page, ui) {
-    // The --compare baseline still has the source menu, so the flat-choice assertions do not apply.
+    if (ui.case.endsWith('-wallpaper')) {
+      const heading = page.locator('[data-catalog-region="heading"]');
+      const scroller = page.getByRole('main');
+      await scroller.evaluate(el => { el.scrollTop = 160; });
+      await page.waitForFunction(() => {
+        const main = document.querySelector('main');
+        const header = document.querySelector('[data-catalog-region="heading"]');
+        return main.scrollTop > 0 && Math.abs(main.getBoundingClientRect().top - header.getBoundingClientRect().top) < 1;
+      });
+      await ui.capture('scrolled');
+      if (ui.role === 'before') return;
+      const backdrop = heading.locator(':scope > [aria-hidden="true"]');
+      const wallpaper = await page.locator('body').evaluate(el => getComputedStyle(el, '::before').backgroundImage);
+      assert.notEqual(wallpaper, 'none');
+      const headerImage = await heading.evaluate(el => getComputedStyle(el.querySelector(':scope > [aria-hidden="true"]') ?? el).backgroundImage);
+      assert.equal(headerImage, wallpaper);
+      assert.ok(await backdrop.isVisible());
+      assert.ok(await backdrop.evaluate(el => getComputedStyle(el).backgroundAttachment.split(', ').every(value => value === 'fixed')));
+      for (const mode of ['wallpaperMotion', 'wallpaperBlur', 'desktopBackground']) {
+        await page.evaluate(key => {
+          const root = document.documentElement;
+          if (key === 'desktopBackground') delete root.dataset.wallpaperActive;
+          root.dataset[key] = key === 'wallpaperMotion' ? 'dynamic' : 'true';
+        }, mode);
+        await scroller.evaluate(el => { el.scrollTop = 160; });
+        await backdrop.waitFor({ state: 'visible' });
+        assert.notEqual(await backdrop.evaluate(el => getComputedStyle(el).backdropFilter), 'none');
+        await scroller.evaluate(el => { el.scrollTop = 0; });
+        await backdrop.waitFor({ state: 'hidden' });
+        await page.evaluate(key => { delete document.documentElement.dataset[key]; }, mode);
+      }
+      assert.equal(await heading.evaluate(el => getComputedStyle(el).backgroundColor), await scroller.evaluate(el => getComputedStyle(el).backgroundColor));
+      await page.evaluate(() => { document.documentElement.dataset.wallpaperActive = 'true'; });
+      await scroller.evaluate(el => { el.scrollTop = 160; });
+      return;
+    }
     if (ui.role === 'before') return;
     const filters = page.getByRole('radiogroup', { name: await ui.t('settings.ghosts.page.filtersAria') });
     const choice = async key => filters.getByRole('radio', { name: new RegExp(`^${await ui.t(key)}`) });
@@ -29,7 +66,6 @@ export default {
     await (await choice('settings.ghosts.market.publisherKind.community')).hover();
     await ui.capture('hover-community');
     await page.mouse.move(0, 0);
-    // Arrow keys move the choice and show the keyboard focus ring, which must not be clipped.
     await (await choice('settings.ghosts.market.publisherKind.official')).focus();
     await page.keyboard.press('ArrowRight');
     assert.equal(await (await choice('settings.ghosts.market.publisherKind.community')).getAttribute('aria-checked'), 'true');
