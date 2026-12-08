@@ -208,8 +208,9 @@ export function createHostSessionUpdate(deps: {
       ? { snoozedUntil: result.snoozedUntil, snoozedAt: result.snoozedAt } : {};
     const archive = patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { archivedAt: result.archivedAt } : {};
-    const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
-    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
+    const pin = patch.status === 'archived' && row.status === 'archived'
+      ? { pinnedAt: result.pinnedAt, summary: result.summary } : patch.pinnedAt === null ? { summary: null } : {};
+    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...pin, ...snooze, ...archive, ...handled }, status: row.status });
     if (hasBudget) {
       try {
         await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });

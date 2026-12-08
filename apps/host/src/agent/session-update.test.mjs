@@ -929,6 +929,8 @@ test('task snooze: the Host update saves, rejects and clears the date like the d
     archivedAt: archived.archivedAt,
     snoozedUntil: null,
     snoozedAt: null,
+    pinnedAt: null,
+    summary: null,
   });
 });
 
@@ -990,6 +992,26 @@ test('send: only a registered project becomes recent and is announced; an unchan
   await touch('sent', 6_000);
   assert.equal(f.events.length, events, 'nothing is announced once the owner changed during the send');
   assert.equal((await f.row('sent')).userSendAt, 6_000, 'the entry\'s own database is still stamped');
+});
+
+test('status-only archive publishes the stored pin and summary for pinned and unpinned tasks', async t => {
+  const f = await fixture(t);
+  for (const [id, pinnedAt, summary] of [['pinned', 1000, null], ['unpinned', null, 'existing summary']]) {
+    await f.task(id);
+    await f.database.drizzle.update(sessions).set({ pinnedAt, summary: 'existing summary' }).where(eq(sessions.id, id));
+
+    const result = await f.update(id, { status: 'archived' });
+    assert.equal(result.status, 'archived');
+    assert.equal(result.pinnedAt, null);
+    assert.equal(result.summary, summary);
+    assert.equal((await f.row(id)).pinnedAt, null);
+    assert.equal((await f.row(id)).summary, summary);
+    assert.deepEqual(movedEvents(f, id).map(event => event.patch), [{
+      status: 'archived',
+      snoozedUntil: null, snoozedAt: null, archivedAt: result.archivedAt,
+      pinnedAt: null, summary,
+    }]);
+  }
 });
 
 test('archive and soft-delete use terminal transaction, guard deleteTarget, stop runtime and broadcast unpin summary', async t => {

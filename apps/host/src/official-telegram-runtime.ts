@@ -238,8 +238,11 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           async archiveSessionRow(id) {
             assertCurrent();
             assertTaskNotBusyForArchive(id, ports.isBusyForArchive);
-            await ports.owner.client.tx('sessions.setStatus', { sessionIds: [id], status: 'archived' });
-            if (ports.isCurrent()) ports.publish({ type: 'session_changed', action: 'update', sessionId: id, patch: { status: 'archived' } });
+            const [archived] = await ports.owner.client.tx('sessions.setStatus', { sessionIds: [id], status: 'archived' });
+            if (ports.isCurrent()) ports.publish({
+              type: 'session_changed', action: 'update', sessionId: id,
+              patch: { status: 'archived', pinnedAt: null, ...(archived?.unpinned && { summary: null }) },
+            });
           },
           resolveInteraction: resolveHookInteraction,
           accountInitiallyActive: false,
