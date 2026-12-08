@@ -3337,11 +3337,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
+    setTypedComposerDraft(action.text);
     if (action.type === 'send') {
       void sendLatestRef.current?.({ draftOverride: action.text });
       return;
     }
-    setTypedComposerDraft(action.text);
     if (action.type !== 'edit') return;
     const input = composerInputRef.current;
     requestAnimationFrame(() => {
@@ -14206,6 +14206,7 @@ function SessionComposerInput({
   const voiceIsListening = voiceState === 'listening';
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
+  const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const composerQuoteCount = composerDocumentQuotes(composerDocument).length;
   const composerLayout = useMemo(() => buildSessionComposerLayout({
     attachmentBusy: false,
@@ -14281,9 +14282,9 @@ function SessionComposerInput({
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
-  const canOpenVoiceSettings = holdToTalk.notice
+  const voiceSettingsActionVisible = holdToTalk.notice
     ? holdToTalk.notice === 'micDenied'
-    : isMobileVoiceMicPermissionError(voiceError);
+    : canOpenVoiceSettings;
   const voiceStatusText = holdToTalk.noticeText
     ?? voiceError
     ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
@@ -14508,7 +14509,7 @@ function SessionComposerInput({
                     <Text style={styles.voiceStatusText} testID="session.voiceStatus">
                       {voiceStatusText}
                     </Text>
-                    {canOpenVoiceSettings ? (
+                    {voiceSettingsActionVisible ? (
                       <RouteActionButton
                         accessibilityLabel={t('session.common.openMicPermission')}
                         hitSlop={COMPOSER_CONTROL_HIT_SLOP}

@@ -579,19 +579,33 @@ final class HoldToTalkDictation {
   #endif
 
   private static func wait(for task: Task<Void, Never>, upTo limit: Duration) async -> Bool {
-    await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        await task.value
-        return true
-      }
-      group.addTask {
-        guard (try? await Task.sleep(for: limit)) != nil else { return false }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+      let first = HoldToTalkFirstResult(continuation)
+      let timer = Task {
+        guard (try? await Task.sleep(for: limit)) != nil, first.resolve(false) else { return }
         task.cancel()
-        return false
       }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
+      Task {
+        await task.value
+        if first.resolve(true) { timer.cancel() }
+      }
     }
+  }
+}
+
+private final class HoldToTalkFirstResult: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Bool, Never>?
+
+  init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+
+  func resolve(_ value: Bool) -> Bool {
+    let pending = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+      defer { continuation = nil }
+      return continuation
+    }
+    guard let pending else { return false }
+    pending.resume(returning: value)
+    return true
   }
 }

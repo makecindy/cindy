@@ -2100,6 +2100,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
   });
+  const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const composerVoicePlacement = voiceUiAvailable
     ? resolveMobileComposerVoiceButtonPlacement({
       hasTrailingAction: composerShowCreateButton,
@@ -2244,9 +2245,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
     ? t('session.new.holdToTalkPlaceholder')
     : t('session.new.composerPlaceholder');
-  const canOpenVoiceSettings = holdToTalk.notice
+  const voiceSettingsActionVisible = holdToTalk.notice
     ? holdToTalk.notice === 'micDenied'
-    : isMobileVoiceMicPermissionError(voiceError);
+    : canOpenVoiceSettings;
   const voiceStatusText = holdToTalk.noticeText
     ?? voiceError
     ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
@@ -7277,7 +7278,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   <Text style={styles.voiceStatusText} testID="newSession.voiceStatus">
                     {voiceStatusText}
                   </Text>
-                  {canOpenVoiceSettings ? (
+                  {voiceSettingsActionVisible ? (
                     <Pressable
                       accessibilityLabel={t('session.common.openMicPermission')}
                       accessibilityRole="button"
