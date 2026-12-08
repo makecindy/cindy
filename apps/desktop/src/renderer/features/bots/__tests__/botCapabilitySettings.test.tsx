@@ -238,6 +238,28 @@ it('offers turning on an unavailable tool and keeps tool settings in the group h
   expect(view.queryByRole('switch', { name: 'Computer' })).toBeNull();
 });
 
+it('invalidates inherited MCP controls when retrying another catalog and the whole reload fails', async () => {
+  h.session.mockResolvedValueOnce({ agentKind: 'pi' }).mockRejectedValueOnce(new Error('Session unavailable'));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: async () => ({
+      agentKind: 'pi', servers: [{ id: 'saved', name: 'Saved MCP', available: true }],
+    }), listAgentSkills: async () => ({ success: true, skills: [] }),
+    plugins: { list: async () => { throw new Error('Tool catalog unavailable'); } } },
+  } });
+  const onChange = vi.fn();
+  const view = render(<BotCapabilitySettings expanded bot={{ id: 'bot', canonicalSessionId: 'session' } as BotProfile}
+    capabilities={{ modelChain: [], mcpMode: 'inherit', mcpServers: ['saved'], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={onChange} />);
+  expect((await view.findByRole('switch', { name: 'Saved MCP' }) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(view.getByRole('button', { name: 'bots.retry' }));
+  await view.findByRole('button', { name: 'bots.retry' });
+  const saved = view.getByRole('switch', { name: 'saved' }) as HTMLButtonElement;
+  expect(saved.disabled).toBe(true);
+  fireEvent.click(saved);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it('offers no capability selection for a V2 teammate', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {

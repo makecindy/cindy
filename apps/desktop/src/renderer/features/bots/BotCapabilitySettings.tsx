@@ -211,9 +211,10 @@ export function BotCapabilitySettings({
   const groups: ReactNode[] = [];
 
   const projectMode = capabilities.projectMode === true;
-  const mcpFailed = error && catalog.key === catalogKey && !entries.mcp;
+  const mcpFailed = error && target.kind === 'local' && catalog.key === catalogKey && !entries.mcp;
   const retryButton = (
-    <Button variant="secondary" size="md" tone="danger" compact type="button" onClick={() => setRetryCount(count => count + 1)}>
+    <Button variant="secondary" size="md" tone="danger" compact type="button"
+      onClick={mcpFailed ? () => setRetryCount(count => count + 1) : refresh}>
       {t('bots.retry')}
     </Button>
   );

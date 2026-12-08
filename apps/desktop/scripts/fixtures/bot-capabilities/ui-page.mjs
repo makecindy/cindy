@@ -23,6 +23,7 @@ export default {
       await page.getByRole('switch', { name: 'diagnose-moviepilot-missing-episodes' }).waitFor({ state: 'hidden' });
       await ui.capture('search-during-failure');
       await page.getByRole('button', { name: await ui.t('bots.retry') }).click();
+      await page.getByText(await ui.t('bots.capabilities.loading'), { exact: true }).waitFor({ state: 'hidden' });
       await alert.waitFor({ state: 'hidden' });
       await skill.waitFor();
       await ui.capture('recovered');
