@@ -16,6 +16,7 @@ on:
       - '.github/workflows/host-release.yml'
       - 'apps/host/package.json'
       - 'apps/host/scripts/build.mjs'
+      - 'apps/host/scripts/host-package-inputs.json'
       - 'apps/host/scripts/host-package-*.ts'
       - 'apps/host/scripts/release-region.e2e.mjs'
       - 'apps/host/scripts/ipc-route.e2e.mjs'

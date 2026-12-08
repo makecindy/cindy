@@ -1,0 +1,17 @@
+{
+  "main": "apps/host/src/main.ts",
+  "shim": "apps/web/shim.js",
+  "rendererConfig": "apps/desktop/vite.renderer.config.ts",
+  "endpoints": ["config/endpoint.json", "config/endpoint.global.json"],
+  "additionalPrInputs": [
+    "apps/host/src/background.mjs",
+    "apps/host/src/control.mjs",
+    "apps/host/src/profile-path.mjs",
+    "apps/host/src/runtime-layout.mjs",
+    "apps/host/src/runtime-lock.ts",
+    "apps/host/src/ipc-route.mjs",
+    "apps/host/src/server.mjs",
+    "apps/host/src/web-client-build.mjs",
+    "scripts/shared/client-endpoint-build-env.mjs"
+  ]
+}
