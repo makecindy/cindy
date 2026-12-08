@@ -212,6 +212,22 @@ describe('extractMarkdownHeadings', () => {
     ]);
   });
 
+  it.each([
+    ['list comment', '- item\n\n  <!--\n  comment\n\n## Visible\n\n## Next'],
+    ['list fence', '1. item\n\n   ~~~\n   # hidden\n\n## Visible\n\n## Next'],
+    ['nested list', '- outer\n  - inner\n    <!--\n    ## hidden\n  outer again\n## Visible\n\n## Next'],
+    ['quoted list', '> - item\n>\n>   <!--\n>   ## hidden\n> outside\n## Visible\n\n## Next'],
+  ])('ends a block opened on a continuation line of a %s', (_name, md) => {
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-6', level: 2, text: 'Visible', line: 6 },
+      { id: 'h-8', level: 2, text: 'Next', line: 8 },
+    ]);
+  });
+
+  it('keeps a top-level comment open after a list ends', () => {
+    expect(extractMarkdownHeadings('- item\noutside\n  <!--\n\n## Hidden')).toEqual([]);
+  });
+
   it('skips HTML comments before recognizing fences and ignores comment markers inside real fences', () => {
     const md = [
       '# Guide',
