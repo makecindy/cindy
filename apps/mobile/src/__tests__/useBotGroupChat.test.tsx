@@ -243,16 +243,23 @@ it.each([undefined, 200])('forwards the measured message and observed failure ti
   expect(reads()).toHaveLength(1);
 });
 
-it('acknowledges a failure after viewing a remote timeline with only a self-authored message and a synthetic failure', async () => {
+it.each([
+  { targets: [] },
+  { targets: ['deleted'] },
+  { targets: ['execution-failure:e1:1', 'reply', 'deleted'] },
+])('acknowledges a remote failure with fallback when supplied targets are $targets', async ({ targets }) => {
   const own = { id: 'prompt', sequence: 1, kind: 'message', authorKind: 'user', isSelf: true,
     authorName: 'Me', content: 'check', mentions: { all: false, botIds: [] }, files: [], attachments: [], createdAt: 100 };
   const failure = { ...own, id: 'execution-failure:e1:1', sequence: 2, kind: 'notice', authorKind: 'system', runtimeFailureCode: 'AUTH_REQUIRED' };
-  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true, latestFailureAt: 200, messages: [own, failure] };
+  const deleted = { ...own, id: 'deleted', sequence: 3, deleted: true, isSelf: false };
+  const reply = { ...own, id: 'reply', sequence: 4, threadRootId: own.id, isSelf: false };
+  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true, latestFailureAt: 200, messages: [own, failure, deleted, reply] };
   h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
     ? { ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] } : { effects: [] });
   await render();
-  expect(result.state).toMatchObject({ kind: 'ready', group: { latestFailureAt: 200, messages: [{ id: 'prompt' }, { id: failure.id }] } });
-  await act(async () => { await result.markRead!([]); });
+  expect(result.state).toMatchObject({ kind: 'ready', group: { latestFailureAt: 200,
+    messages: [{ id: 'prompt' }, { id: failure.id }, { id: deleted.id, deleted: true }, { id: reply.id, threadRootId: own.id }] } });
+  await act(async () => { await result.markRead!(targets); });
   const request = h.link.invoke.mock.calls.find(call => call[1] === 'maker:remote-resources:invoke')!;
   expect(request[2][0]).toMatchObject({ actionId: 'read', input: { messageId: 'prompt', failureReadAt: 200 } });
 });

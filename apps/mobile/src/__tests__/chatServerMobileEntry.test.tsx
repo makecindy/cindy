@@ -313,6 +313,41 @@ describe('opening a group the account already knows', () => {
       await act(async () => { await pending; });
     }
   });
+  it.each(['actor', 'conversation'])('acknowledges a remote read in an open group through the %s subscription', async scope => {
+    const socket = sockets();
+    const failureAt = '2026-10-10T00:00:00Z';
+    let readSeq = '1';
+    let actorHead = '1';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) return [];
+      if (path.startsWith('/v1/changes?')) return { head: actorHead, cursor: actorHead, changes: [], hasMore: false };
+      if (path.endsWith('/executions')) return [{ id, source_message_id: self, bot_id: id, requester_id: self, status: 'failed', updated_at: failureAt }];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, reads: [{ thread_key: 'main', read_seq: readSeq }] } : result;
+    });
+    await render();
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('error');
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { latestFailureAt: Date.parse(failureAt) } });
+    const receive = (cursor: string, data: unknown) => socket.frame({ type: 'changes',
+      scope: scope === 'actor' ? `actor:${self}` : `conversation:${id}`, cursor,
+      changes: [{ type: 'read.changed', entityId: id, data }] });
+    await receive('2', { readSeq: '1', threadRootId: null, muted: true, following: false });
+    await receive('3', { readSeq: '2', threadRootId: self, muted: false, following: true });
+    expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(0);
+    readSeq = '2'; actorHead = '4';
+    await receive('4', { readSeq, threadRootId: null, muted: true, following: false });
+    expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(failureAt));
+    showChat = false;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(activity()).toBe('idle');
+  });
   it('keeps participation and refreshes links after editing a reply found only by backfill', async () => {
     const socket = sockets();
     const rootId = '00000000-0000-4000-8000-000000000017';

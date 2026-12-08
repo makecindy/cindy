@@ -373,6 +373,12 @@ function chatActivityInput(snapshot: ChatSnapshot, executions: readonly ChatExec
   };
 }
 
+export function chatPageFailureAt(page: ChatPage, selfId: string): number {
+  const { room } = page.snapshot;
+  if (room.kind !== 'group' || room.archived || room.dissolved_at || page.threadRootId || page.metadataIncomplete) return 0;
+  return latestRelevantBotGroupFailureAt({ ...chatActivityInput(page.snapshot, page.executions ?? [], selfId), plans: page.failurePlans ?? page.plans ?? [] });
+}
+
 export function chatThreadMetadata(page: ChatPage, selfId: string) {
   const known = new Map([...page.snapshot.messages, ...(page.previewMessages ?? []), ...page.messages].map(message => [message.id, message]));
   const shares: Record<string, { messageId: string; bySelf: boolean }> = {};
@@ -713,9 +719,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const plans = (page.plans ?? []).map(plan => chatPlanView(plan, page.snapshot, selfId));
   const open = plans.find(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
   const currentStep = open?.steps.find(step => step.position === open.currentStep);
-  const latestFailureAt = room.kind === 'group' && !room.archived && !room.dissolved_at && !page.threadRootId && !page.metadataIncomplete
-    ? latestRelevantBotGroupFailureAt({ ...chatActivityInput(serverPage.snapshot, page.executions ?? [], selfId), plans: page.failurePlans ?? page.plans ?? [] })
-    : 0;
+  const latestFailureAt = chatPageFailureAt(serverPage, selfId);
   return { ...(page.snapshot.assistantComputers ? { assistantComputers: page.snapshot.assistantComputers, assistantDeviceId: room.assistant_device_id ?? null } : {}),
     ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}), id: room.id, conversationKind: room.kind === 'direct' ? 'direct' : 'group',
     name: room.kind === 'direct' ? active.filter(member => member.id !== selfId).map(member => memberName(member, [])).join(', ') || room.name : room.name,
