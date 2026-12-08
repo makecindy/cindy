@@ -5118,14 +5118,22 @@ export class DeviceLinkClient {
   }
 
   private notifyAbandonedLinkAccept(dst: string): void {
-    const isUnclaimed = () => {
-      if (this.getPeerLinkGeneration(dst) !== 0 || this.pendingInboundLinkOffers.has(dst)) return false;
-      for (const pending of this.pending.values()) {
-        if (pending.dst === dst && pending.expectKind === 'link-accept') return false;
-      }
-      return true;
-    };
+    const isUnclaimed = () => !this.isPeerLinkHeld(dst);
     if (isUnclaimed()) this.notifyLinkClosed(dst, 'user', { isAuthorized: isUnclaimed });
+  }
+
+  private isPeerLinkHeld(dst: string): boolean {
+    if (this.pendingInboundLinkOffers.has(dst) || this.hasPendingRequestsTo(dst)) return true;
+    for (const pending of this.pending.values()) {
+      if (pending.dst === dst && pending.expectKind === 'link-accept') return true;
+    }
+    const peer = this.peerTransport.get(dst);
+    if (!peer || peer.explicitlyClosed || peer.linkGeneration === 0) return false;
+    if (peer.reliable) {
+      return peer.sendPhase !== 'down' || peer.receiveReady || peer.linkAcceptedInbound
+        || peer.pendingLinkConfirmation !== null || peer.pending.size > 0;
+    }
+    return this.peerOfflineNotifiedGeneration.get(dst)?.linkGeneration !== peer.linkGeneration;
   }
 
   private rejectPendingPreSend(dst: string, id: string, pending: PendingRequest, error: unknown): void {
