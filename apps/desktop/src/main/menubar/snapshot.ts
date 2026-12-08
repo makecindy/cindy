@@ -1150,6 +1150,7 @@ class Builder {
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    detailGroupId?: string;
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
@@ -1158,6 +1159,9 @@ class Builder {
     const poolMember = this.poolMemberOf(source, models, state);
     const remaining = state.limit?.remaining ?? null;
     const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
+    const detailGroupId = models?.length
+      ? this.poolForWindow(source, (state.limit ?? state.cycleLimit)?.window)?.id
+      : undefined;
     return {
       cell,
       remaining: source.lastSeenAtMs ? null : narrowed === undefined ? this.remaining(source) : narrowed.limit?.remaining ?? null,
@@ -1165,6 +1169,7 @@ class Builder {
       shortWindowBlocked: isShortWindowBlocked(state),
       ...(poolMember ? { poolMember } : {}),
       ...(cycleExpiring && remaining !== null ? { cycleExpiring } : {}),
+      ...(detailGroupId ? { detailGroupId } : {}),
     };
   }
 
@@ -1200,6 +1205,23 @@ class Builder {
     return base.endsWith(suffix) ? base : `${base}${suffix}`;
   }
 
+  private poolForWindow(
+    source: MenubarSubscriptionInput,
+    window: MenubarWindowInput | undefined,
+  ): { id: string; name: string } | undefined {
+    if (!window) return undefined;
+    const pools = groupPoolWindows(source.family, this.state(source).windows);
+    if (!pools) return undefined;
+    const targetRaw = window.displayLabel ?? window.label ?? '';
+    const matched = pools.find((pool) =>
+      pool.entries.some((entry) =>
+        entry.state.window === window
+        || (targetRaw
+          && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw
+          && entry.state.window.windowMinutes === window.windowMinutes)));
+    return matched ? { id: matched.id, name: matched.name } : undefined;
+  }
+
   private expiringMeta(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
     title: string;
     subtitle?: string;
@@ -1212,21 +1234,11 @@ class Builder {
       ? account
       : `${provider} · ${account}`;
     const state = this.state(source);
-    const governing = models === undefined ? (state.cycleLimit ?? state.limit) : this.narrowedState(source, models).cycleLimit;
-    const pools = groupPoolWindows(source.family, state.windows);
-    let detailGroupId: string | undefined;
-    let subtitle: string | undefined;
-    if (pools && governing) {
-      const targetRaw = governing.window.displayLabel ?? governing.window.label ?? '';
-      const matched = pools.find((pool) =>
-        pool.entries.some((entry) =>
-          entry.state.window === governing.window
-          || (targetRaw && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw && entry.state.window.windowMinutes === governing.window.windowMinutes)));
-      if (matched) {
-        detailGroupId = matched.id;
-        subtitle = matched.name;
-      }
-    }
+    const narrowed = models === undefined ? null : this.narrowedState(source, models);
+    const governing = narrowed ? (narrowed.cycleLimit ?? narrowed.limit) : (state.cycleLimit ?? state.limit);
+    const matched = this.poolForWindow(source, governing?.window);
+    const detailGroupId = matched?.id;
+    let subtitle = matched?.name;
     if (!subtitle && governing?.window.kind === 'scoped' && governing.window.label?.trim()) {
       subtitle = governing.window.label.trim();
     }

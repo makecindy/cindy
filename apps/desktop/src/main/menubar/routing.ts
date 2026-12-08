@@ -146,6 +146,7 @@ export interface MenubarRoutingHost {
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    detailGroupId?: string;
   };
   shortDuration(ms: number): string;
   displayName(name: string): string;
@@ -287,7 +288,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const { cell: baseCell, remaining: value, backed, shortWindowBlocked, poolMember, cycleExpiring } = host.read(source, models);
+    const {
+      cell: baseCell,
+      remaining: value,
+      backed,
+      shortWindowBlocked,
+      poolMember,
+      cycleExpiring,
+      detailGroupId: readDetailGroupId,
+    } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
@@ -303,7 +312,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       emphasized: false,
       ...(cellShowsExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
-    const meta = expiringInfo || models?.length ? host.expiringMeta?.(source, models) : undefined;
+    const meta = expiringInfo || (models?.length && !readDetailGroupId) ? host.expiringMeta?.(source, models) : undefined;
+    const nodeDetailGroupId = models?.length ? (readDetailGroupId ?? meta?.detailGroupId) : undefined;
     const expiringKey = accountKeyOf(source);
     const { cycleFill: _droppedCycleFill, ...expiringBaseCell } = cell;
     const expiring: ExpiringLeaf[] = expiringInfo
@@ -343,7 +353,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlineAlert: false,
       childIds: [],
       detailId: source.id,
-      ...(models?.length && meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
+      ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
     const poolMembers = poolMember ? [poolMember] : [];

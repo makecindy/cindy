@@ -2226,4 +2226,45 @@ describe('buildMenubarView All models tab', () => {
     expect(unknownDetail?.defaultGroupId).toBe(unknownGroupB?.id);
     expect(unknownDetail?.saySecondary).toBeNull();
   });
+
+  it('aligns routed detailGroupId with the selected limiting pool while keeping cycle-based detailGroupId for expiring entries', () => {
+    const providerId = 'acp-plugin:antigravity:multi-gemini';
+    const agySpent = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Pro · weekly', models: ['gemini-2.5-pro'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Pro · 5h', models: ['gemini-2.5-pro'], usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'Gemini Flash · weekly', models: ['gemini-2.5-flash'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Flash · 5h', models: ['gemini-2.5-flash'], usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+      ],
+    });
+    const spentView = buildMenubarView(input([agySpent]));
+    const flashGroup = spentView.details[providerId]?.groups?.find((group) => group.label === 'Gemini Flash');
+    expect(flashGroup).toBeDefined();
+    expect(spentView.sources[0]).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(spentView.details[providerId]?.defaultGroupId).toBe(flashGroup!.id);
+    expect(spentView.routing!.nodes['a:' + providerId]).toMatchObject({
+      cell: { fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR },
+      detailGroupId: flashGroup!.id,
+    });
+
+    const agyExpiring = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Pro · weekly', models: ['gemini-2.5-pro'], usedPercent: 20, resetsAtMs: NOW + 6 * HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Flash · weekly', models: ['gemini-2.5-flash'], usedPercent: 10, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const expiringView = buildMenubarView(input([agyExpiring]));
+    const proGroup = expiringView.details[providerId]?.groups?.find((group) => group.label === 'Gemini Pro');
+    expect(proGroup).toBeDefined();
+    expect(expiringView.routing!.nodes['a:' + providerId].detailGroupId).toBe(proGroup!.id);
+    expect(expiringView.routing!.scopes[0]?.expiringItems).toEqual([
+      expect.objectContaining({ detailId: providerId, detailGroupId: proGroup!.id }),
+    ]);
+  });
 });
