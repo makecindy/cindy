@@ -4123,7 +4123,7 @@ function readRelaunchActivitySources(): RelaunchBusyActivitySources {
 }
 
 const authCredentialRecovery = createAuthCredentialRecovery({
-  enabled: process.platform === 'darwin' && app.isPackaged,
+  enabled: (process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged,
   argv: process.argv.slice(1),
   needsRecovery: () => authManager.needsCredentialProcessRecovery(),
   readScreenState: () => powerMonitor.getSystemIdleState(1),

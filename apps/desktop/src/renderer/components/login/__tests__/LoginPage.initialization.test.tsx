@@ -50,11 +50,13 @@ let epoch: number;
 function Harness({
   addAccount = false,
   credentialStoreUnavailable = false,
+  recoveringSession = false,
   hostUnavailableReason,
   initialState = null,
 }: {
   addAccount?: boolean;
   credentialStoreUnavailable?: boolean;
+  recoveringSession?: boolean;
   hostUnavailableReason?: HostStartFailureReason | null;
   initialState?: DesktopLoginState | null;
 }) {
@@ -63,6 +65,7 @@ function Harness({
   auth.value = {
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
     ...(hostUnavailableReason !== undefined
       ? { hostUnavailableReason }
       : {}),
@@ -266,6 +269,37 @@ describe('login initialization ownership', () => {
       'login.errors.AUTH_SERVICE_UNAVAILABLE',
     );
     expect(auth.loadLoginState).not.toHaveBeenCalled();
+  });
+
+  it('holds the recovering screen without auto-loading providers until recovery ends or user switches to manual sign-in', async () => {
+    const { rerender } = render(<Harness recoveringSession />);
+
+    expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
+    expect(auth.loadLoginState).toHaveBeenCalledOnce();
+  });
+
+  it('switches from recovering screen to ordinary sign-in when user chooses Sign in another way', async () => {
+    auth.dispatchLoginAction.mockImplementationOnce(async () => ({
+      success: true,
+      state: { step: 'entry' },
+    }));
+    const { rerender } = render(<Harness recoveringSession />);
+
+    expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+    expect(auth.loadLoginState).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('login-recovering-manual'));
+    await waitFor(() =>
+      expect(auth.dispatchLoginAction).toHaveBeenCalledWith({ type: 'back' }),
+    );
+    await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalledOnce());
+
+    rerender(<Harness recoveringSession={false} />);
+    await screen.findByTestId('login-panel-identifier');
   });
 });
 

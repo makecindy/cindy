@@ -11771,6 +11771,9 @@
     "completeSignIn": "ログインを完了",
     "preparing": "ログインサービスに接続中",
     "preparingSubtitle": "この地域で利用可能な方法を読み込んでいます",
+    "recoveringTitle": "ログイン状態を復元しています",
+    "recoveringSubtitle": "保存済みのログイン状態は維持され、接続が回復すると自動で再開します",
+    "signInAnotherWay": "別のアカウントでログイン",
     "unavailable": "現在ログインできません",
     "hostUnavailable": {
       "title": "Cindy バックグラウンドサービス未起動",

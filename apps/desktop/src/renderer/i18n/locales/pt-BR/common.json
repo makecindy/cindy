@@ -11936,6 +11936,9 @@
     "completeSignIn": "Concluir login",
     "preparing": "Conectando ao login",
     "preparingSubtitle": "Carregando os métodos disponíveis para esta região",
+    "recoveringTitle": "Restaurando seu acesso",
+    "recoveringSubtitle": "Seu acesso salvo foi mantido e será retomado automaticamente assim que reconectar",
+    "signInAnotherWay": "Usar outra conta",
     "unavailable": "Login indisponível no momento",
     "hostUnavailable": {
       "title": "Serviço em segundo plano da Cindy",

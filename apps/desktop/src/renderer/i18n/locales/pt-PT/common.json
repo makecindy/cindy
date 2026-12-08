@@ -11936,6 +11936,9 @@
     "completeSignIn": "Concluir início de sessão",
     "preparing": "A preparar o início de sessão",
     "preparingSubtitle": "A carregar os métodos disponíveis para esta região",
+    "recoveringTitle": "A restaurar o início de sessão",
+    "recoveringSubtitle": "O seu início de sessão guardado é mantido e será retomado automaticamente ao ligar",
+    "signInAnotherWay": "Usar outra conta",
     "unavailable": "Início de sessão indisponível agora",
     "hostUnavailable": {
       "title": "Serviço em segundo plano da Cindy",

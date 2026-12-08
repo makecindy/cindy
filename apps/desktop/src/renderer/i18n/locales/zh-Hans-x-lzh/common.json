@@ -11771,6 +11771,9 @@
     "completeSignIn": "毕登门",
     "preparing": "方连登录服务",
     "preparingSubtitle": "将为君载当前区域可用之登录方式",
+    "recoveringTitle": "复其登录中",
+    "recoveringSubtitle": "已存原有登录之态，通网即自动入内",
+    "signInAnotherWay": "改以他号登录",
     "unavailable": "暂不能登录",
     "hostUnavailable": {
       "title": "Cindy 后台服务没有启动",
