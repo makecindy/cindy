@@ -22,6 +22,18 @@ const RESET_MS = BASE_MS + 5 * 86_400_000;
 const WEEK_MINUTES = 10_080;
 
 describe('subscriptionCapacity', () => {
+  it('starts a sourced interval without billing the gap from a legacy baseline', () => {
+    const quota = { accountScopeKey: 'openai:default', poolKey: 'weekly', resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 49, atMs: BASE_MS }).record;
+    const booked = recordCapacityTurn(start, { ...quota, usd: 10, tokens: 1_000, atMs: BASE_MS + 1 });
+    const restored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: booked } }).pools.weekly;
+    const result = observeCapacityQuota(restored, {
+      ...quota, quotaSource: 'codex-app-server', usedPercent: 65, atMs: BASE_MS + 2,
+    });
+    expect(result.sampleEmitted).toBe(false);
+    expect(result.record.active).toMatchObject({ baselineUsedPercent: 65, segmentUsd: 0, quotaSource: 'codex-app-server' });
+  });
+
   it('ignores unbracketed turns before any baseline quota snapshot exists', () => {
     const afterTurn = recordCapacityTurn(undefined, {
       accountScopeKey: 'anthropic:default',

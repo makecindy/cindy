@@ -671,6 +671,59 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(store.readPoolRecords('anthropic:default')[0]?.active?.segmentUsd).toBe(0);
   });
 
+  it.each(['openai-web', 'codex-app-server'] as const)('keeps the %s baseline across a second source and restart', first => {
+    const file = () => path.join(tmpDir, 'capacity.json');
+    const now = Date.now();
+    const reset = Math.floor(now / 1000) + 86_400;
+    const scope = 'openai:default';
+    let store = new SubscriptionCapacityStore(file);
+    const observe = (source: string, usedPercent: number, at: number, resetsAt = reset) => {
+      const bucket = { limitId: 'codex', source, secondary: { usedPercent, windowMinutes: 10_080, resetsAt } };
+      if (source === 'openai-web') observeCodexProviderCapacityQuota('openai', bucket, at, store);
+      else observeCodexCapacityQuota('default', { appServerBuckets: { codex: bucket } }, at, store);
+    };
+    const baseline = first === 'openai-web' ? 49 : 65;
+    const second = first === 'openai-web' ? 'codex-app-server' : 'openai-web';
+    observe(first, baseline, now);
+    store.recordTurn({ accountScopeKey: scope, poolKey: 'weekly', atMs: now + 1, usd: 10, tokens: 1_000 });
+    store.flush();
+    store = new SubscriptionCapacityStore(file);
+    observe(second, baseline === 49 ? 65 : 49, now + 2);
+    expect(store.readPoolRecords(scope)[0]).toMatchObject({
+      active: { baselineUsedPercent: baseline, segmentUsd: 10 }, samples: [],
+    });
+    observe(first, baseline + 20, now + 3);
+    expect(store.readEstimate(scope, 'weekly', { nowMs: now + 3 })).toMatchObject({ status: 'ready', fullUsd: 50 });
+    observe(second, 1, reset * 1000 + 1, reset + 604_800);
+    expect(store.readPoolRecords(scope)[0]).toMatchObject({
+      active: { baselineUsedPercent: 1, quotaSource: second }, samples: [{ fullUsd: 50 }],
+    });
+    store.flush();
+  });
+
+  it('retains a bound capacity pool after restart and clears it on conflicting or unknown identity', () => {
+    const file = () => path.join(tmpDir, 'account.json');
+    const scope = 'openai:default';
+    let store = new SubscriptionCapacityStore(file);
+    const seed = () => store.observeQuota({ accountScopeKey: scope, poolKey: 'weekly',
+      usedPercent: 20, resetsAtMs: null, atMs: Date.now(), windowMinutes: 10_080 });
+    store.reconcileCodexAccount(scope, 'account-a', null);
+    seed();
+    store.flush();
+    store = new SubscriptionCapacityStore(file);
+    store.reconcileCodexAccount(scope, 'account-a', null);
+    expect(store.readPoolRecords(scope)).toHaveLength(1);
+    store.reconcileCodexAccount(scope, 'account-a', 'account-b');
+    expect(store.readPoolRecords(scope)).toEqual([]);
+    seed();
+    store.reconcileCodexAccount(scope, 'account-b', null);
+    expect(store.readPoolRecords(scope)).toEqual([]);
+    seed();
+    store.reconcileCodexAccount(scope, null, null);
+    expect(store.readPoolRecords(scope)).toEqual([]);
+    store.flush();
+  });
+
   it('calibrates Codex from the generic bucket without mixing model-specific turns or quota updates', () => {
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'codex-pools.json'), 0);
     const now = Date.UTC(2026, 11, 2, 12);
