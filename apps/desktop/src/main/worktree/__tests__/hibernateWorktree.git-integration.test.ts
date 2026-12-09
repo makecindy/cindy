@@ -25,10 +25,14 @@ import { commitVolatileAppSession } from '../../appSessionState';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { captureWorktreeContent, listSnapshotRefs, SNAPSHOT_REF_PREFIX } from '../contentSnapshot';
 import {
+  assertNoUncapturedGitDirState,
   findAlreadyHibernatedWorktree,
   hibernateManagedWorktreeWith,
   preflightHibernateManagedWorktree,
   residualFilesCovered,
+  verifyDiskInventoryUnchanged,
+  type DiskEntry,
+  type HibernateFsOps,
 } from '../hibernateWorktreeCore';
 import { readRecycleRecord } from '../recycleJournal';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
@@ -519,6 +523,28 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       code: 'WORKTREE_UNSUPPORTED_STATE',
       reason: 'uncaptured-git-state',
     });
+
+    const fCaseRefs = await createWorktreeFixture('gitdir-case-refs');
+    const caseRefsGitDir = git(fCaseRefs.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    await fs.rm(path.join(caseRefsGitDir, 'refs'), { recursive: true, force: true });
+    await fs.mkdir(path.join(caseRefsGitDir, 'Refs'), { recursive: true });
+    expect(await assertNoUncapturedGitDirState(caseRefsGitDir, fs, { platform: 'linux' })).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    await fs.writeFile(path.join(caseRefsGitDir, 'Refs', 'pin'), `${git(fCaseRefs.worktreePath, 'rev-parse', 'HEAD')}\n`);
+    expect(await assertNoUncapturedGitDirState(caseRefsGitDir, fs, { platform: 'win32' })).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect(await runHibernate(fCaseRefs.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect((await fs.lstat(path.join(caseRefsGitDir, 'Refs', 'pin'))).isFile()).toBe(true);
   }, 20_000);
 
   it('aborts and preserves files when a new unsnapshotted file appears during final coverage hashing', async () => {
@@ -582,6 +608,82 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await fs.readFile(lateMergeMsgPath, 'utf8')).toBe('late-merge-msg\n');
     expect((await fs.lstat(fMidGitdir.worktreePath)).isDirectory()).toBe(true);
     expect(await readRecycleRecord(fMidGitdir.worktreePath, fMidGitdir.sessionId)).toBeNull();
+
+    const fMidIndex = await createWorktreeFixture('late-index-during-verify');
+    const patchPath = path.join(root, 'index-only.patch');
+    await fs.writeFile(
+      patchPath,
+      [
+        'diff --git a/README.md b/README.md',
+        '--- a/README.md',
+        '+++ b/README.md',
+        '@@ -1 +1 @@',
+        '-base',
+        '+staged-only',
+        '',
+      ].join('\n'),
+    );
+    let indexOpenCount = 0;
+    const wrappedIndexFs = {
+      ...fs,
+      open: async (...args: Parameters<typeof fs.open>) => {
+        indexOpenCount += 1;
+        if (indexOpenCount === 2) {
+          git(fMidIndex.worktreePath, 'apply', '--cached', patchPath);
+        }
+        return fs.open(...args);
+      },
+    };
+    const indexRes = await hibernateManagedWorktreeWith(fMidIndex.meta, {
+      fsOps: wrappedIndexFs,
+      ownerId: OWNER_ID,
+      assertAdmission: () => {},
+      withRuntimeGuard: (task) => task(() => true),
+      withScheduleFence: (task) => task(),
+      canHibernate: async () => ({ ok: true }),
+    });
+    expect(indexRes).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_BUSY',
+      reason: 'worktree-changed-before-removal',
+    });
+    expect((await fs.lstat(fMidIndex.worktreePath)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(fMidIndex.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
+    expect(git(fMidIndex.worktreePath, 'diff', '--cached', '--name-only')).toBe('README.md');
+    expect(await readRecycleRecord(fMidIndex.worktreePath, fMidIndex.sessionId)).toBeNull();
+
+    const fLateWalkIndex = await createWorktreeFixture('late-walk-index');
+    let walkLstatCount = 0;
+    let appliedDuringFinalWalk = false;
+    const wrappedWalkFs: HibernateFsOps = {
+      ...fs,
+      lstat: (async (...args: Parameters<typeof fs.lstat>) => {
+        if (String(args[0]) === path.join(fLateWalkIndex.worktreePath, 'README.md')) {
+          walkLstatCount += 1;
+          if (walkLstatCount === 6 && !appliedDuringFinalWalk) {
+            appliedDuringFinalWalk = true;
+            git(fLateWalkIndex.worktreePath, 'apply', '--cached', patchPath);
+          }
+        }
+        return (fs.lstat as (...a: Parameters<typeof fs.lstat>) => ReturnType<typeof fs.lstat>)(...args);
+      }) as HibernateFsOps['lstat'],
+    };
+    const lateWalkRes = await hibernateManagedWorktreeWith(fLateWalkIndex.meta, {
+      fsOps: wrappedWalkFs,
+      ownerId: OWNER_ID,
+      assertAdmission: () => {},
+      withRuntimeGuard: (task) => task(() => true),
+      withScheduleFence: (task) => task(),
+      canHibernate: async () => ({ ok: true }),
+    });
+    expect(appliedDuringFinalWalk).toBe(true);
+    expect(lateWalkRes).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_BUSY',
+      reason: 'worktree-changed-before-removal',
+    });
+    expect((await fs.lstat(fLateWalkIndex.worktreePath)).isDirectory()).toBe(true);
+    expect(git(fLateWalkIndex.worktreePath, 'diff', '--cached', '--name-only')).toBe('README.md');
   }, 20_000);
 
   it('rejects fallback residual removal when file bytes changed even with backdated mtime, while accepting unmodified subsets', async () => {
@@ -617,5 +719,70 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.rmdir(path.join(f.worktreePath, 'empty-subdir'));
 
     expect(await residualFilesCovered(f.meta, snapshot, fs)).toBe(true);
+
+    const resolvedGitDir = git(f.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    await fs.unlink(path.join(f.worktreePath, '.git'));
+    await fs.writeFile(path.join(resolvedGitDir, 'config.worktree'), '[user]\n\tname = Preserved\n');
+    expect(await residualFilesCovered(f.meta, snapshot, fs, { gitDir: resolvedGitDir })).toBe(false);
+    expect((await fs.lstat(path.join(resolvedGitDir, 'config.worktree'))).isFile()).toBe(true);
+    await fs.unlink(path.join(resolvedGitDir, 'config.worktree'));
+    expect(await residualFilesCovered(f.meta, snapshot, fs, { gitDir: resolvedGitDir })).toBe(true);
+
+    const stagedOnlyPatch = path.join(root, 'residual-index.patch');
+    await fs.writeFile(
+      stagedOnlyPatch,
+      [
+        'diff --git a/keep.txt b/keep.txt',
+        '--- a/keep.txt',
+        '+++ b/keep.txt',
+        '@@ -1 +1 @@',
+        '-original-bytes',
+        '+staged-after-git-pointer-unlinked',
+        '',
+      ].join('\n'),
+    );
+    git(f.repoDir, '--git-dir', resolvedGitDir, 'apply', '--cached', stagedOnlyPatch);
+    expect(await residualFilesCovered(f.meta, snapshot, fs, { gitDir: resolvedGitDir })).toBe(false);
   }, 20_000);
+
+  it('distinguishes 64-bit NTFS inodes above Number.MAX_SAFE_INTEGER using BigIntStats', async () => {
+    const baseIno = 1n << 60n;
+    const bumpedIno = baseIno + 1n;
+    expect(Number(baseIno)).toBe(Number(bumpedIno));
+
+    const makeBigIntStat = (ino: bigint) => ({
+      mode: 0o100644n,
+      size: 5n,
+      mtimeNs: 1000n,
+      ctimeNs: 1000n,
+      ino,
+      dev: 7n,
+      isFile: () => true,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+    }) as unknown as DiskEntry['stat'];
+
+    const worktreeRoot = path.join(root, 'bigint-stat-virtual');
+    const filePath = path.join(worktreeRoot, 'README.md');
+    let activeIno = baseIno;
+    const mockFs: HibernateFsOps = {
+      lstat: (async (target: Parameters<typeof fs.lstat>[0], opts?: { bigint?: boolean }) => {
+        if (!opts?.bigint) throw new Error('expected bigint lstat');
+        if (String(target) === filePath) return makeBigIntStat(activeIno);
+        throw new Error(`unexpected lstat target: ${String(target)}`);
+      }) as HibernateFsOps['lstat'],
+      readdir: (async () => ['README.md']) as unknown as HibernateFsOps['readdir'],
+      readlink: fs.readlink,
+      open: fs.open,
+      rm: fs.rm,
+    };
+
+    const baseline = new Map<string, DiskEntry>([
+      ['README.md', { relPath: 'README.md', fullPath: filePath, stat: makeBigIntStat(baseIno) }],
+    ]);
+    expect(await verifyDiskInventoryUnchanged(worktreeRoot, baseline, mockFs)).toBe(true);
+
+    activeIno = bumpedIno;
+    expect(await verifyDiskInventoryUnchanged(worktreeRoot, baseline, mockFs)).toBe(false);
+  });
 });
