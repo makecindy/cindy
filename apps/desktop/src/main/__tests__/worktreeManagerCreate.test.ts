@@ -927,7 +927,13 @@ describe('createWorktree naming authority', () => {
       ]);
     });
 
-    it('cleans up registered partial worktree and orphan branch when git multibox add is aborted mid-flight', async () => {
+    it.each([
+      { registration: 'listed', removes: true },
+      { registration: 'unavailable', removes: false },
+    ])('rolls back an aborted multibox worktree in a Unicode path when registration is $registration (removes=$removes)', async ({ registration, removes }) => {
+      const unicodeRepo = path.join(tmpRoot, '中文仓库');
+      fs.renameSync(baseRepo, unicodeRepo);
+      baseRepo = unicodeRepo;
       useMultiboxRepo();
       const wtPath = path.join(baseRepo, '.cindy-worktrees', 'mb-aborted');
       const sourceCommit = '1111111111111111111111111111111111111111';
@@ -944,8 +950,9 @@ describe('createWorktree naming authority', () => {
           return { stdout: `${sourceCommit}\n`, stderr: '' };
         }
         if (args[0] === 'worktree' && args[1] === 'list' && args[2] === '--porcelain') {
+          if (registration === 'unavailable') throw new Error('worktree registration lookup failed');
           return {
-            stdout: registered ? `worktree ${baseRepo}\n\nworktree ${wtPath}\n` : `worktree ${baseRepo}\n`,
+            stdout: registered ? `worktree ${baseRepo}\0\0worktree ${wtPath}\0\0` : `worktree ${baseRepo}\0\0`,
             stderr: '',
           };
         }
@@ -983,12 +990,23 @@ describe('createWorktree naming authority', () => {
           args.join(' ') === `-c core.longpaths=true multibox remove -f ${wtPath}` &&
           cwd === baseRepo,
       );
+      if (!removes) {
+        expect(removeCall).toBeUndefined();
+        expect(fs.existsSync(wtPath)).toBe(true);
+        expect(registered).toBe(true);
+        expect(branchTip).toBe(sourceCommit);
+        return;
+      }
       expect(removeCall).toBeDefined();
+      expect(gitExecMock.mock.calls.some(([args, cwd]) =>
+        Array.isArray(args) && args.join(' ') === 'worktree list --porcelain -z' && cwd === baseRepo,
+      )).toBe(true);
       const removeEnv = (removeCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
       const removeCount = Number.parseInt(removeEnv?.GIT_CONFIG_COUNT ?? '', 10);
       expect(removeEnv?.[`GIT_CONFIG_KEY_${removeCount - 1}`]).toBe('core.fsmonitor');
       expect(removeEnv?.[`GIT_CONFIG_VALUE_${removeCount - 1}`]).toBe('false');
       expect(fs.existsSync(wtPath)).toBe(false);
+      expect(registered).toBe(false);
       expect(branchTip).toBeNull();
     });
 

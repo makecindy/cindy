@@ -687,19 +687,15 @@ interface CreatedSnapshot {
 }
 
 async function isRegisteredWorktreePath(baseRepo: string, worktreePath: string): Promise<boolean> {
-  try {
-    const { stdout } = await gitExec(['worktree', 'list', '--porcelain'], baseRepo);
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line.startsWith('worktree ')) continue;
-      const candidate = line.slice('worktree '.length).trim();
-      if (candidate && (await sameNormalizedPath(candidate, worktreePath))) {
-        return true;
-      }
+  const { stdout } = await gitExec(['worktree', 'list', '--porcelain', '-z'], baseRepo);
+  for (const field of stdout.split('\0')) {
+    if (!field.startsWith('worktree ')) continue;
+    const candidate = field.slice('worktree '.length);
+    if (candidate && (await sameNormalizedPath(candidate, worktreePath))) {
+      return true;
     }
-    return false;
-  } catch {
-    return false;
   }
+  return false;
 }
 
 async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?: () => void): Promise<boolean> {
