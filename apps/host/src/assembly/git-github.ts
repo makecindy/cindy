@@ -39,9 +39,14 @@ function githubFor(ctx: HostAssemblyContext) {
   return github;
 }
 
-export const gitGithubFamily: HostFamilyAssembly = {
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly github: HostGithubAssemblyPorts; }
+}
+
+export const gitGithubFamily = {
+  ports: { github: 'eager' },
   ...gitGithubReplyClaim(githubFor),
   resultFields: GIT_GITHUB_RESULT_FIELDS,
   bind: ctx => gitGithubIpcBindings({ github: githubFor(ctx) }),
   nativeOwnerPushChannels: [connectedChannel],
-};
+} satisfies HostFamilyAssembly;

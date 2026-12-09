@@ -2487,6 +2487,20 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  it('validates a page asset directory without hiding other approval changes', () => {
+    const page = base.mcpApps.ui.resources[0];
+    const manifest = (assetRoot: string, connectDomains = page.csp.connectDomains) => ({
+      ...base, mcpApps: { ui: { ...base.mcpApps.ui, resources: [{ ...page, assetRoot, csp: { connectDomains } }] } },
+    });
+    expect(validateGhostManifest(manifest('ui')).ok).toBe(true);
+    for (const invalid of ['.', '/ui', '../ui', 'other', 'ui/planner.html', '.private']) {
+      expect(validateGhostManifest(manifest(invalid)).ok).toBe(false);
+      expect(getPluginToolUi(manifest(invalid))?.resources[0]).toEqual(page);
+    }
+    expect(pluginUiPermissionsExpand(base, manifest('ui'))).toBe(false);
+    expect(pluginUiPermissionsExpand(manifest('ui', []), manifest('ui'))).toBe(true);
+    expect(getPluginToolUi(base)?.resources[0]).toEqual(page);
+  });
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
     { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },

@@ -981,6 +981,25 @@ describe('provider routes', () => {
       target: { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
       crossLocation: true,
     });
+    const readOnlyLane = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy-readonly',
+      {
+        source: 'bot',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        model: 'gemini-4-neon',
+        readOnlyLocal: true,
+        sdkSessionId: 'native-1',
+        lastTurnEndedAt: 950_000,
+      },
+    );
+    expect(readOnlyLane).not.toMatchObject({ action: 'switch' });
 
     const boundRemoteKey = modelGroupCandidateKey({
       agentKind: 'acp',

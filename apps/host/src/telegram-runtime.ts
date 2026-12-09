@@ -144,6 +144,8 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       check();
       await selection.applyPendingAgentSwitch(sessionId, { signal });
       check();
+      await input.contextRecoveryRollover()?.prepareUnhealthySession(sessionId);
+      check();
       return release;
     } catch (error) {
       release();
