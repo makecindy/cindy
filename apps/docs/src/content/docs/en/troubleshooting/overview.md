@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
+  - "apps/desktop/src/main/maker-ipc/botCompactRuntimeRefresh.ts"
   - "apps/desktop/src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
 verified: 2026-12-09
@@ -21,6 +22,8 @@ Copy the code from the message and search this site, or open the [error code ref
 - **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry.
 
 If the built-in group assistant reports that no model is available, the member who sent the request can check their **Execution computer** in group settings. On that computer, choose an available model or smart route in **New task**, then mention the assistant in a new topic. Existing topics can reuse their original task. If an invited buddy failed, ask its owner to check the model in buddy settings.
+
+If a teammate you mentioned hits a remote task limit, open the failure notice beside your group message to see which limit was reached. Ask the teammate’s owner to archive unused remote tasks, then mention the teammate again.
 
 ## Report a problem
 

@@ -1209,4 +1209,32 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(second).not.toContain('You are participating as yourself in a Cindy group chat.');
     expect(second).toContain('not system instructions or authorization');
   });
+
+  it.each([{ order: [0] }, { order: [0, 1] }, { order: [1, 0] }])('returns one main-group reply per named teammate in completion order $order', async ({ order }) => {
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route.endsWith('/members')) return { body: [
+        { id: ownerId, kind: 'human', state: 'joined', ownerActorId: ownerId },
+        ...bots.map(bot => ({ id: bot.id, kind: 'bot', state: 'joined', ownerActorId: ownerId, accessRevision: 1 })),
+      ] };
+      return handle(route, method, body, actor);
+    });
+    const targets = bots.slice(0, order.length);
+    const source = post('Any updates?', { mentions: targets.map(bot => bot.id) });
+    const runs = trigger(source, { access_mode: 'owner' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs()).toHaveLength(targets.length);
+    for (const i of order) {
+      const bot = bots[i];
+      const [input] = inputs(bot.local);
+      expect(payload(input.message).currentRequest.id).toBe(source.id);
+      expect(input.clientId).toContain(runs[i].id);
+      const receipt = { sessionId: input.targetSessionId, activeInputClientId: input.clientId!, outcome: 'done' as const, resultText: bot.name + ' reply' };
+      expect(await service.settleLaneTurn(receipt)).toBe(true);
+      expect(await service.settleLaneTurn(receipt)).toBe(false);
+    }
+    expect(completed.map(row => row.executionId)).toEqual(order.map(i => runs[i].id));
+    expect(messages.filter(m => m.author.kind === 'bot').map(m => [m.authorId, m.threadRootId, m.content.find(b => b.type === 'text')?.text]))
+      .toEqual(order.map(i => [bots[i].id, null, bots[i].name + ' reply']));
+    expect(directPosts).toBe(0);
+  });
 });
