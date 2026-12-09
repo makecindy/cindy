@@ -12357,6 +12357,7 @@
         "hook-generation": "自動化指令碼",
         "automation-verification": "匯入驗證",
         "plugin-text": "插件文字請求",
+        "decisions": "決策模型",
         "voice-dialogue": "語音對話",
         "voice-exit": "語音結束判斷",
         "voice-refinement": "語音潤飾",
@@ -13976,7 +13977,15 @@
         "placeholderQueueRunning": "說的話會帶給正在說的{{name}}…",
         "tooManyAttachments": "附件太多了，一則訊息最多 {{max}} 個",
         "attachmentsFailed": "附件沒能送出，請檢查檔案是否還在，或移除後重試",
-        "folderNotSupported": "資料夾不能作為附件，請選擇其中的檔案"
+        "folderNotSupported": "資料夾不能作為附件，請選擇其中的檔案",
+        "topicPlaceholder": "發布新話題…",
+        "topicTitlePlaceholder": "話題標題（選填）",
+        "topicTitleLabel": "話題標題",
+        "addTopicTitle": "新增話題標題",
+        "removeTopicTitle": "移除話題標題",
+        "topicPostManagersOnly": "僅群主和管理員可發布新話題，點進已有話題即可參與討論。",
+        "newTopic": "新增話題",
+        "closeNewTopic": "收合發文框"
       },
       "outbox": {
         "sending": "傳送中…",
@@ -14014,7 +14023,11 @@
         "planDone_one": "{{count}} 步都做完了",
         "planDone_other": "{{count}} 步都做完了",
         "planDoneGeneric": "分工做完了",
-        "endTalk": "結束"
+        "endTalk": "結束",
+        "deleteMessage": "刪除",
+        "deleteMessageTitle": "刪除此訊息？",
+        "deleteMessageHint": "刪除後群內所有成員都將不再看到這則訊息的內容。",
+        "deleteMessageFailed": "無法刪除訊息。"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14144,7 +14157,11 @@
         "lastOwner": "請先轉讓群主或解散群聊，再退出。",
         "allBotsMentionDisabled": "群主尚未開啟 @所有夥伴。",
         "allHumansMentionForbidden": "僅群主和管理員可以 @所有人。",
-        "turnAlreadyStarted": "這位夥伴已開始執行，不能略過"
+        "turnAlreadyStarted": "這位夥伴已開始執行，不能略過",
+        "topicPostForbidden": "僅群主和管理員可以發布新話題。",
+        "threadShareForbidden": "話題模式下不支援將話題回覆貼回主群。",
+        "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
+        "messageDeleteForbidden": "無權刪除這則訊息。"
       },
       "organizer": "負責人",
       "plan": {
@@ -14617,7 +14634,19 @@
               "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
               "resume": "恢復"
             }
-          }
+          },
+          "topicModeSection": "話題模式",
+          "topicMode": "話題模式",
+          "topicModeHint": "主時間軸每則訊息作為一個話題，所有討論留在對應話題內。群主和管理員可隨時切換。",
+          "topicModeSwitchTitle": "切換為話題模式？",
+          "topicModeSwitchHint": "為避免大群產生過多自動回覆，切換後將同時把無 @ 接話改為「只有被 @ 的回答」。後續可隨時在群管理中調整。",
+          "topicModeSwitchConfirm": "切為話題模式",
+          "topicPostPermission": "誰可以發布新話題",
+          "topicPostPermissionAll": "所有成員",
+          "topicPostPermissionManagers": "僅群主和管理員",
+          "topicPostPermissionAllHint": "所有群成員都可以發布新話題。",
+          "topicPostPermissionManagersHint": "僅群主和管理員可發布新話題；其他成員仍可在已有話題內回覆。",
+          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。"
         }
       },
       "lifecycle": {
@@ -14656,6 +14685,11 @@
         "many_other": "{{count}} 則回覆失敗",
         "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
         "dismissAll": "全部清除"
+      },
+      "topicCard": {
+        "replyTopic": "回覆話題",
+        "expand": "展開",
+        "collapse": "收合"
       }
     },
     "joined": {

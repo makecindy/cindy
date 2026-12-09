@@ -12523,6 +12523,7 @@
         "hook-generation": "Scripts de automatización",
         "automation-verification": "Verificación de importación",
         "plugin-text": "Texto de complementos",
+        "decisions": "Modelos de decisión",
         "voice-dialogue": "Conversaciones de voz",
         "voice-exit": "Decisiones de salida de voz",
         "voice-refinement": "Mejora de texto de voz",
@@ -14168,7 +14169,15 @@
         "placeholderQueueRunning": "Lo que digas se enviará a {{name}}, que está hablando…",
         "tooManyAttachments": "Demasiados archivos adjuntos. El límite es de {{max}} por mensaje.",
         "attachmentsFailed": "No se enviaron los archivos adjuntos. Comprueba que los archivos aún existan o quítalos e inténtalo de nuevo.",
-        "folderNotSupported": "No se pueden adjuntar carpetas. Elige los archivos que contienen."
+        "folderNotSupported": "No se pueden adjuntar carpetas. Elige los archivos que contienen.",
+        "topicPlaceholder": "Publicar un nuevo tema…",
+        "topicTitlePlaceholder": "Título del tema (opcional)",
+        "topicTitleLabel": "Título del tema",
+        "addTopicTitle": "Añadir título de tema",
+        "removeTopicTitle": "Quitar título de tema",
+        "topicPostManagersOnly": "Solo el propietario y los administradores pueden crear nuevos temas. Abre un tema existente para participar.",
+        "newTopic": "Nuevo tema",
+        "closeNewTopic": "Cerrar cuadro de tema"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14207,7 +14216,11 @@
         "planDone_other": "Los {{count}} pasos están completos",
         "planDoneGeneric": "División del trabajo terminada",
         "endTalk": "Finalizar",
-        "planDone_many": "Todos los pasos de {{count}} están realizados."
+        "planDone_many": "Todos los pasos de {{count}} están realizados.",
+        "deleteMessage": "Eliminar",
+        "deleteMessageTitle": "¿Eliminar este mensaje?",
+        "deleteMessageHint": "Este mensaje se eliminará para todos los miembros del grupo.",
+        "deleteMessageFailed": "No se pudo eliminar el mensaje."
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",
@@ -14337,7 +14350,11 @@
         "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
         "allBotsMentionDisabled": "El propietario del grupo aún no ha habilitado @Todos los amigos.",
         "allHumansMentionForbidden": "Solo el dueño del grupo y los administradores pueden usar @todos.",
-        "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir"
+        "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir",
+        "topicPostForbidden": "Solo el propietario y los administradores pueden crear nuevos temas.",
+        "threadShareForbidden": "En modo temas no se pueden compartir respuestas al canal principal.",
+        "topicRootDeleted": "Este tema fue eliminado. No se admiten nuevas respuestas.",
+        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
       },
       "organizer": "Organizador",
       "plan": {
@@ -14816,7 +14833,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Modo temas",
+          "topicMode": "Modo temas",
+          "topicModeHint": "Cada publicación principal abre un tema y las respuestas se mantienen dentro. El propietario y los administradores pueden cambiarlo en cualquier momento.",
+          "topicModeSwitchTitle": "¿Cambiar a modo temas?",
+          "topicModeSwitchHint": "Para evitar respuestas automáticas excesivas en grupos grandes, las respuestas sin @mención cambiarán a solo cuando se mencione. Puedes cambiarlo después.",
+          "topicModeSwitchConfirm": "Cambiar a modo temas",
+          "topicPostPermission": "Quién puede crear nuevos temas",
+          "topicPostPermissionAll": "Todos los miembros",
+          "topicPostPermissionManagers": "Solo propietario y administradores",
+          "topicPostPermissionAllHint": "Todos los miembros del grupo pueden crear nuevos temas.",
+          "topicPostPermissionManagersHint": "Solo el propietario y los administradores pueden crear nuevos temas; los demás miembros pueden responder en los temas existentes.",
+          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita."
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -14860,6 +14889,11 @@
         "many_other": "{{count}} respuestas fallidas",
         "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
         "dismissAll": "Borrar todo"
+      },
+      "topicCard": {
+        "replyTopic": "Responder al tema",
+        "expand": "Expandir",
+        "collapse": "Contraer"
       }
     },
     "joined": {
