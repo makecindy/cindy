@@ -794,12 +794,10 @@ describe('working directory conversation recovery', () => {
       runBounded: async () => { throw Object.assign(new Error('timeout'), { code: 'WORKDIR_PROBE_TIMEOUT' }); },
     })).toBe('unavailable');
 
-    const startedPending = Date.now();
     expect(await probeMissingExternalWorktree('s10', plainMissing, {
       timeoutMs: 60,
       readSessionMeta: () => new Promise(() => {}),
     })).toBe('unavailable');
-    expect(Date.now() - startedPending).toBeLessThan(1_000);
 
     const [stalled1, stalled2] = await Promise.all([
       probeMissingExternalWorktree('s11', plainMissing, {

@@ -737,6 +737,21 @@ describe('isCwdIndependentPrGateCommand', () => {
       'win32',
     )).toBe(true);
     expect(isCwdIndependentPrGateCommand(
+      `node "\\\\?\\C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "%CD%\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "%CD%\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
       `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
       {},
       'darwin',

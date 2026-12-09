@@ -307,8 +307,7 @@ function tokenizeSimpleHookCommand(
   command: string,
   platform: NodeJS.Platform = process.platform,
 ): string[] | null {
-  if (!command || /[\r\n$`]/.test(command)) return null;
-  if (platform === 'win32' && command.includes('%')) return null;
+  if (!command || /[\r\n$`%]/.test(command)) return null;
   const tokens: string[] = [];
   let current = '';
   let inToken = false;
@@ -375,7 +374,7 @@ function tokenizeSimpleHookCommand(
 
 function isCwdIndependentAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
   if (platform === 'win32') {
-    return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+    return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/?*<>|"]+\\[^\\/?*<>|"]+/.test(value);
   }
   return value.startsWith('/');
 }
