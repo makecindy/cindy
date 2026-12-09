@@ -18180,6 +18180,8 @@
       "byokInstalling": "A instalar",
       "byokInstallFailed": "Falha na instalação",
       "byokUnsupported": "Não suportado neste dispositivo",
+      "byokConfirmationRequired": "A instalação requer aprovação",
+      "byokReviewInstall": "Rever e instalar",
       "byokRetryInstall": "Tentar instalar novamente",
       "group": "Motores de plugins",
       "genericName": "Motor de plugin",

@@ -43,6 +43,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.pluginEngines.defaultModel': 'Default model',
         'newChat.pluginEngines.defaultModelHint': 'Uses the engine’s own default',
         'newChat.pluginEngines.unavailable': 'Unavailable',
+        'newChat.pluginEngines.byokReviewInstall': 'Review and install',
         'newChat.pluginEngines.engineMissing': 'The plugin that provides this engine is turned off or uninstalled.',
         'todaySpend.unit.day': 'd',
         'todaySpend.unit.hour': 'h',
@@ -1048,6 +1049,32 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
       providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
     }));
+  });
+
+  it('opens install review for the exact hidden plugin from a plugin-only BYOK model row', async () => {
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [] }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, modelAccess: { ...prevApi?.modelAccess, retryByok } } as typeof window.electronAPI;
+    const pluginId = 'c' + 'a'.repeat(24);
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'confirmation-required',
+      byokPluginEngine: { market: 'organization', pluginId, ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    try {
+      render(React.createElement(ModelSelectorContent, {
+        purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+        onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+        pluginEngines: { engines: [], active: null, onSelect: vi.fn() },
+      }));
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Bound Sonnet')).toBeTruthy();
+      await act(async () => { fireEvent.click(list.getByRole('button', { name: 'Review and install' })); });
+      expect(retryByok).toHaveBeenCalledExactlyOnceWith(pluginId);
+    } finally {
+      window.electronAPI = prevApi;
+    }
   });
 
   it('keeps the unavailable label when only another source knows the model', () => {

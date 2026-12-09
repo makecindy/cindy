@@ -128,7 +128,8 @@ export function createByokRuntime(
   let installedDirectory: readonly ByokProvider[] = [];
   let installedOrganization: string | null = null;
   let liveDirectory = false;
-  setByokPluginDirectoryReader(() => ({ organizationId: installedOrganization, live: liveDirectory, providers: installedDirectory }));
+  let authoritativeDirectory = false;
+  setByokPluginDirectoryReader(() => ({ organizationId: installedOrganization, live: liveDirectory, authoritative: authoritativeDirectory, providers: installedDirectory }));
   setReadyByokOrganizationReader(providerId =>
     installed.some(entry => entry.provider.id === providerId) ? installedOrganization : null);
   setByokCredentialReader((providerId, agent) => {
@@ -212,7 +213,7 @@ export function createByokRuntime(
       log.debug('byok.sync.request_succeeded', 'path=' + logLabel, 'elapsedMs=' + (Date.now() - startedAt));
       return response;
     },
-    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live = false) => {
+    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live = false, authoritative = live) => {
       const bindings = (providers: readonly ByokProvider[]) => providers.filter(p => p.pluginEngine || p.invalidPluginEngine)
         .map(p => [p.id, p.pluginEngine, p.invalidPluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]);
       const previousBindings = bindings(installedDirectory);
@@ -223,6 +224,7 @@ export function createByokRuntime(
       if (!live || installedOrganization !== (owner?.organizationId ?? null)) resetByokPluginInstallStates();
       installedOrganization = owner?.organizationId ?? null;
       liveDirectory = live;
+      authoritativeDirectory = authoritative;
       if (
         !bindingStateChanged && isDeepStrictEqual(installed, connections) &&
         isDeepStrictEqual(installedDirectory, directory)

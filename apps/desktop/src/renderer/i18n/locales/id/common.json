@@ -17990,6 +17990,8 @@
       "byokInstalling": "Menginstal",
       "byokInstallFailed": "Instalasi gagal",
       "byokUnsupported": "Tidak didukung di perangkat ini",
+      "byokConfirmationRequired": "Instalasi memerlukan persetujuan",
+      "byokReviewInstall": "Tinjau dan instal",
       "byokRetryInstall": "Ulangi instalasi",
       "group": "Mesin plugin",
       "genericName": "Mesin plugin",

@@ -52,8 +52,8 @@ export function normalizeByokInferenceBase(endpoint: string | null): string | nu
   return endpoint?.trim().replace(/\/+$/, '').replace(/\/v1$/, '') || null;
 }
 
-let pluginDirectoryReader: () => { organizationId: string | null; live: boolean; providers: readonly ByokProvider[] } =
-  () => ({ organizationId: null, live: false, providers: [] });
+let pluginDirectoryReader: () => { organizationId: string | null; live: boolean; authoritative: boolean; providers: readonly ByokProvider[] } =
+  () => ({ organizationId: null, live: false, authoritative: false, providers: [] });
 
 export function setByokPluginDirectoryReader(next: typeof pluginDirectoryReader): void {
   pluginDirectoryReader = next;
@@ -87,7 +87,7 @@ export function setByokPluginInstallChanged(listener: () => void): void {
 
 export function hasInvalidByokBinding(providers: readonly ByokProvider[], ghostId: string, providerIds: readonly string[] = [], bindingId?: string): boolean {
   return providers.some(provider => provider.invalidPluginEngine !== undefined
-    && (providerIds.includes(provider.id) || (bindingId !== undefined && provider.invalidPluginEngine.pluginId === bindingId) || !provider.invalidPluginEngine.ghostId || provider.invalidPluginEngine.ghostId === ghostId));
+    && (providerIds.includes(provider.id) || (bindingId !== undefined && provider.invalidPluginEngine.pluginId === bindingId) || provider.invalidPluginEngine.ghostId === ghostId));
 }
 
 export function boundByokModelsForRecord(
@@ -98,7 +98,7 @@ export function boundByokModelsForRecord(
   if (hasInvalidByokBinding(directory.providers, record.ghostId, record.byokBindingProviderIds, record.byokBindingId ?? record.pluginId)) return {};
   const bound = candidates.filter(provider => provider.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId));
   if (!bound.length && candidates.length) return {};
-  if (!bound.length) return record.byokManaged ? {} : undefined;
+  if (!bound.length) return record.byokManaged || (!directory.authoritative && record.byokBindingProviderIds?.length) ? {} : undefined;
   return Object.fromEntries(bound.map(provider => [
     provider.id, directory.live ? provider.models.filter(model => model.pluginEngine?.wireProtocol === "anthropic-messages").map(model => model.id) : [],
   ]));

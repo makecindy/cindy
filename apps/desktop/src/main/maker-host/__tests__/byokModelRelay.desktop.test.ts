@@ -121,7 +121,7 @@ async function setupAuthority() {
   runtime.setOwner(owner);
   let revision = 0;
   async function sync(provider: ProviderFixture = initial, apiKey = 'invalid-fixture-key') {
-    state.fetch.mockResolvedValueOnce({ schemaVersion: provider.pluginEngine ? 3 : 1, organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
+    state.fetch.mockResolvedValueOnce({ schemaVersion: 3, capabilities: ['byok_plugin_engines'], organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
       .mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', credentials: [{
         providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey,
       }] });
@@ -173,7 +173,8 @@ describe('Desktop BYOK relay authority and accounting', () => {
     const provider = state.providers[0]!;
     expect(provider.models['claude-code']).toBeUndefined();
     expect(matchingHostRoutedPluginHarnesses(state.registry?.list() ?? [{
-      key: harnessKey, availability: { state: 'available' }, byokModelRelay: true,
+      key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Droid', protocol: 'acp',
+      availability: { state: 'available' }, byokModelRelay: true,
       hostModelRouting: { protocols: ['anthropic-messages'] }, boundByokModels: state.boundByokModels,
     }], { providerId, modelId, capabilities: {} }, null, provider)).toHaveLength(1);
     const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');

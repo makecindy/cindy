@@ -4588,7 +4588,7 @@ export function readBoundByokModels(ghostId: string): Record<string, string[]> |
     || record.source !== 'market' || record.ghostId !== result.facts.ghostId || record.namespace !== result.facts.namespace
     || record.sha256 !== result.facts.approvedPackageSha256) return undefined;
   if (!directory.organizationId || record.organizationId !== directory.organizationId
-    || byokModelRelayOrganization(result.facts) !== directory.organizationId) return record.byokManaged ? {} : undefined;
+    || byokModelRelayOrganization(result.facts) !== directory.organizationId) return record.byokManaged || record.byokBindingProviderIds?.length ? {} : undefined;
   return boundByokModelsForRecord(record, directory);
 }
 

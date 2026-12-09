@@ -78,6 +78,7 @@ export interface ByokProvider {
 }
 export interface ByokProvidersResponse {
   schemaVersion: 1 | 2 | 3;
+  capabilities?: string[];
   organizationId: string;
   revision: string;
   providers: ByokProvider[];
@@ -390,6 +391,9 @@ export function parseByokProvidersResponse(
     ok: true,
     value: {
       schemaVersion: value.schemaVersion,
+      ...(value.schemaVersion === 3 && capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY)
+        && Array.isArray(value.capabilities) && value.capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY)
+        ? { capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY] } : {}),
       organizationId: value.organizationId,
       revision: value.revision,
       providers,

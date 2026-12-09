@@ -695,21 +695,26 @@ export interface PluginEngineTurnProbe {
   isTurnRunning?(): boolean;
 }
 
-const revokedByokStops = new Map<string, Set<Promise<void>>>();
+const revokedByokStops = new Map<string, Set<{ stop: Promise<void>; exited: Promise<void> }>>();
 
-export function trackRevokedByokEngineStop(ghostId: string, stop: Promise<void>): void {
-  const pending = revokedByokStops.get(ghostId) ?? new Set<Promise<void>>();
+export function trackRevokedByokEngineStop(ghostId: string, stop: Promise<void>, exited = stop): void {
+  const pending = revokedByokStops.get(ghostId) ?? new Set();
   revokedByokStops.set(ghostId, pending);
-  pending.add(stop);
-  void stop.finally(() => {
-    pending.delete(stop);
+  const entry = { stop, exited };
+  pending.add(entry);
+  void exited.finally(() => {
+    pending.delete(entry);
     if (!pending.size && revokedByokStops.get(ghostId) === pending) revokedByokStops.delete(ghostId);
   }).catch(() => {});
 }
 
 export async function waitForRevokedByokEngineStops(ghostId: string): Promise<void> {
   const pending = revokedByokStops.get(ghostId);
-  if (pending) await Promise.all(pending);
+  if (pending) await Promise.all([...pending].map(entry => entry.stop));
+}
+
+export function waitForRevokedByokEngineExits(ghostId: string): Promise<void> {
+  return Promise.all([...(revokedByokStops.get(ghostId) ?? [])].map(entry => entry.exited)).then(() => {});
 }
 
 const liveEngineSessions = new Map<string, Set<PluginEngineTurnProbe>>();

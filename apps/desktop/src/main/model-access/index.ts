@@ -2,6 +2,8 @@ import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
+import { createWindowGhostInstallConsentPrompt } from '../cindy-brain/index.js';
+import type { IpcMainInvokeEvent } from 'electron';
 import { registerByokIpc } from './byokIpc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
@@ -614,6 +616,7 @@ export function initModelAccess(): void {
   ipcMain.handle('model-access:get-status', () => getModelAccessStatus());
   const byokControl = {
     getStatus: () => byok.getStatus(),
+    retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender)),
     sync: () => {
       lastByokSyncStartedAt = Date.now();
       return byok.sync();

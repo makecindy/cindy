@@ -18006,6 +18006,8 @@
       "byokInstalling": "Installing",
       "byokInstallFailed": "Installation failed",
       "byokUnsupported": "Unsupported on this device",
+      "byokConfirmationRequired": "Installation needs approval",
+      "byokReviewInstall": "Review and install",
       "byokRetryInstall": "Retry installation",
       "group": "Plugin engines",
       "genericName": "Plugin engine",

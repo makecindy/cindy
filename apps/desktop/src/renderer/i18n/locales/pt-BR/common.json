@@ -18180,6 +18180,8 @@
       "byokInstalling": "Instalando",
       "byokInstallFailed": "Falha na instalação",
       "byokUnsupported": "Não compatível com este dispositivo",
+      "byokConfirmationRequired": "A instalação requer aprovação",
+      "byokReviewInstall": "Revisar e instalar",
       "byokRetryInstall": "Tentar instalar novamente",
       "group": "Mecanismos de plugins",
       "genericName": "Mecanismo de plugin",

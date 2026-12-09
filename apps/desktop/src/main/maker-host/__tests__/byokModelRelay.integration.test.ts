@@ -816,7 +816,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
     });
     const { open, state } = fixture(send);
     const root = scenario === 'streaming revocation' ? fs.mkdtempSync(path.join(os.tmpdir(), 'byok-revocation-')) : undefined;
-    let publishUnbound: (() => Promise<void>) | undefined;
+    let publishUnbound: ((acknowledged: boolean) => Promise<void>) | undefined;
     if (root) {
       const manifest = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'fixture', name: 'Fixture', version: '1.0.0',
         entry: 'main.js', node: { entry: 'worker.js', entries: ['engine.js'], protocol: 'json-rpc-stdio' },
@@ -834,16 +834,17 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
       ledger.upsertInstallation({ pluginId, ghostId: 'fixture', namespace: 'org', scope: 'organization', organizationId: 'org-fixture',
         source: 'market', installed: true, byokManaged: true, byokBindingId: pluginId, byokBindingProviderIds: ['byok-fixture'],
         releaseId: 'release', version: '1.0.0', sha256: digest, updatedAt: new Date().toISOString() });
-      let directory = { organizationId: 'org-fixture', live: false, providers: [] as readonly ByokProvider[] };
+      let directory = { organizationId: 'org-fixture', live: false, authoritative: false, providers: [] as readonly ByokProvider[] };
       let bound = true;
+      let acknowledged = true;
       const supplier = { id: 'byok-fixture', name: 'Fixture supplier', connectionRevision: 1,
         pluginEngine: { market: 'organization', pluginId, ghostId: 'fixture', name: 'Fixture' },
         models: [{ id: model, name: 'Fixture', mode: 'chat', agents: [], perAgent: {}, contextWindow: 10000, pluginEngine: { wireProtocol: 'anthropic-messages' } }] };
       const sync = createByokSync({
-        fetch: async endpoint => endpoint.includes('/providers?') ? { schemaVersion: 3, organizationId: 'org-fixture', revision: bound ? '1' : '2', providers: bound ? [supplier] : [] }
+        fetch: async endpoint => endpoint.includes('/providers?') ? { schemaVersion: 3, ...(acknowledged ? { capabilities: ['byok_plugin_engines'] } : {}), organizationId: 'org-fixture', revision: bound ? '1' : '2', providers: bound ? [supplier] : [] }
           : { schemaVersion: 1, organizationId: 'org-fixture', credentials: [{ providerId: 'byok-fixture', connectionRevision: 1, status: 'ready', endpoint: 'https://example.invalid/v1', apiKey: upstreamKey }] },
-        replace: (owner, _connections, providers = [], live = false) => {
-          directory = { organizationId: owner?.organizationId ?? '', live, providers };
+        replace: (owner, _connections, providers = [], live = false, authoritative = false) => {
+          directory = { organizationId: owner?.organizationId ?? '', live, authoritative, providers };
           state.changed();
         },
       });
@@ -856,7 +857,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
       };
       sync.setOwner({ scope: 'fixture-owner', organizationId: 'org-fixture' });
       await sync.sync();
-      publishUnbound = async () => { bound = false; await sync.sync(); };
+      publishUnbound = async (ack) => { bound = false; acknowledged = ack; await sync.sync(); };
     }
     const proxy = await open();
     const logger: Logger = { child: () => logger, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
@@ -919,7 +920,9 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
         restoreClock = () => clock.mockRestore();
         await request(proxy).then(response => expect(response.status).toBe(403), () => {});
       } else if (publishUnbound) {
-        await publishUnbound();
+        await publishUnbound(false);
+        expect(proxy.byokRelay?.current()).toBe(true);
+        await publishUnbound(true);
       } else {
         state.current = false;
         state.changed();

@@ -17913,6 +17913,8 @@
       "byokInstalling": "설치 중",
       "byokInstallFailed": "설치 실패",
       "byokUnsupported": "이 기기에서 지원하지 않음",
+      "byokConfirmationRequired": "설치 승인 필요",
+      "byokReviewInstall": "검토 후 설치",
       "byokRetryInstall": "설치 재시도",
       "group": "플러그인 엔진",
       "genericName": "플러그인 엔진",

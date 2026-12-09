@@ -3455,7 +3455,8 @@ function ModelSelectorContentView({
                   favoritesOverride={preferenceStore?.modelGroupFavorites} />
               ),
             } : {})}
-            {...(effectivePluginEngines && effectivePluginEngines.engines.length > 0 ? {
+            {...(effectivePluginEngines && (effectivePluginEngines.engines.length > 0
+              || (!deviceId && providers.some(provider => provider.byokPluginModels?.length))) ? {
               pluginEngines: effectivePluginEngines,
               onPluginEnginePicked: () => onDismiss?.(),
             } : {})}

@@ -18180,6 +18180,8 @@
       "byokInstalling": "Installation en cours",
       "byokInstallFailed": "Échec de l’installation",
       "byokUnsupported": "Non pris en charge sur cet appareil",
+      "byokConfirmationRequired": "Installation soumise à approbation",
+      "byokReviewInstall": "Examiner et installer",
       "byokRetryInstall": "Réessayer l’installation",
       "group": "Moteurs de plugins",
       "genericName": "Moteur de plugin",

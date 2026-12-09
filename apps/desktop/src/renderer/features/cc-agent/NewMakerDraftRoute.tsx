@@ -1459,7 +1459,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pluginEnginesProps = useMemo(
     () => {
       if (!(
-        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length)) ||
+        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length
+          || localProviders.some(provider => provider.byokPluginModels?.length))) ||
         controlledPluginEnginesAllowed
       )) {
         return undefined;
@@ -1716,6 +1717,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEngineList,
       pluginEngineDevices,
       pluginEngineChoices,
+      localProviders,
       activePluginEngine,
       dlPluginEngine,
       readPluginEngineCatalogues,

@@ -18008,6 +18008,8 @@
       "byokInstalling": "Wird installiert",
       "byokInstallFailed": "Installation fehlgeschlagen",
       "byokUnsupported": "Auf diesem Gerät nicht unterstützt",
+      "byokConfirmationRequired": "Installation erfordert Zustimmung",
+      "byokReviewInstall": "Prüfen und installieren",
       "byokRetryInstall": "Installation erneut versuchen",
       "group": "Plugin-Engines",
       "genericName": "Plugin-Engine",

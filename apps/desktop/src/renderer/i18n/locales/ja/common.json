@@ -17913,6 +17913,8 @@
       "byokInstalling": "インストール中",
       "byokInstallFailed": "インストールに失敗しました",
       "byokUnsupported": "この端末では非対応",
+      "byokConfirmationRequired": "インストールの承認が必要",
+      "byokReviewInstall": "確認してインストール",
       "byokRetryInstall": "インストールを再試行",
       "group": "プラグインエンジン",
       "genericName": "プラグインエンジン",

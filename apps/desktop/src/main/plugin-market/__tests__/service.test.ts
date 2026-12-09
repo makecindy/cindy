@@ -1,8 +1,8 @@
 import { market, official, rows, scenarios } from './officialModelMarketFixture.js';
-import { createServerApiClient } from '../../serverApiClient.js';
+import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../ipcError.js';
-import { setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
+import { boundByokModelsForRecord, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
@@ -876,7 +876,7 @@ it('finds canonical root and organization instance keys without listing', () => 
 });
 
 describe('PluginMarketService migration and defaultInstall', () => {
-  it.each(['unbind', 'purge'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
+  it.each(['unbind', 'purge', 'late exit', 'rebound before exit'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const items = [item];
     const removals: PluginRemovalNotice[] = [];
@@ -900,9 +900,10 @@ describe('PluginMarketService migration and defaultInstall', () => {
     let live = false;
     let bound = true;
     let invalid = false;
+    let authoritative = true;
     const canonicalId = 'c' + 'd'.repeat(24);
     const binding = { market: 'organization' as const, pluginId: canonicalId, ghostId: item.ghostId, name: 'Droid' };
-    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live, providers: bound ? [{
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live, authoritative, providers: bound ? [{
       id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], ...(invalid ? { invalidPluginEngine: { ghostId: 'wrong-ghost' } } : { pluginEngine: binding }),
     }] : [] }));
     try {
@@ -921,6 +922,12 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(runtime.uninstall).not.toHaveBeenCalled();
       expect(runtime.install).toHaveBeenCalledOnce();
       invalid = false;
+      bound = false;
+      authoritative = false;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      bound = true;
+      authoritative = true;
       live = false;
       await h.service.reconcileByokBindings();
       expect(runtime.uninstall).not.toHaveBeenCalled();
@@ -938,6 +945,29 @@ describe('PluginMarketService migration and defaultInstall', () => {
         items.length = 0;
         removals.push(removal({ pluginId: item.id, ghostId: item.ghostId, namespace: 'acme' }));
         await h.service.snapshot();
+      } else if (removalKind !== 'unbind') {
+        bound = false;
+        const stopped = Promise.withResolvers<void>();
+        const exited = deferred();
+        const ghost = runtime.ghosts[0] as unknown as InstalledGhost;
+        trackRevokedByokEngineStop(installedGhostStoragePart(ghost), stopped.promise, exited.promise);
+        const reconcile = h.service.reconcileByokBindings();
+        stopped.reject(new Error('ACP endpoint did not exit'));
+        await reconcile;
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        if (removalKind === 'rebound before exit') {
+          const identityCheck = vi.spyOn(h.ledger, 'installationForAuthorization');
+          identityCheck.mockClear();
+          bound = true;
+          exited.resolve();
+          await vi.waitFor(() => expect(identityCheck).toHaveBeenCalled());
+          await h.service.reconcileByokBindings();
+          expect(runtime.uninstall).not.toHaveBeenCalled();
+          expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+          return;
+        }
+        exited.resolve();
+        await vi.waitFor(() => expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false }));
       } else {
         bound = false;
         const stopped = deferred();
@@ -952,7 +982,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       }
       expect(runtime.uninstall).toHaveBeenCalledOnce();
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false });
-      if (removalKind === 'purge') return;
+      if (removalKind !== 'unbind') return;
       const removed = h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
       const { byokManaged: _managed, byokBindingId: _binding, byokBindingProviderIds: _providers, ...manual } = removed;
       h.ledger.upsertInstallation({ ...manual, installed: true });
@@ -962,11 +992,83 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).not.toHaveProperty('byokManaged');
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ pluginId: item.id, byokBindingId: canonicalId });
       bound = false;
+      authoritative = false;
+      await h.service.reconcileByokBindings();
+      const linked = h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
+      expect(linked.byokBindingProviderIds).toEqual(['byok-fixture']);
+      expect(boundByokModelsForRecord(linked, { organizationId: 'org-1', live, authoritative, providers: [] })).toEqual({});
+      const unknownBinding = [{ id: 'byok-unrelated', name: 'Unrelated', connectionRevision: 1, models: [], invalidPluginEngine: {} }];
+      expect(boundByokModelsForRecord(manual, { organizationId: 'org-1', live, authoritative: true, providers: unknownBinding })).toBeUndefined();
+      authoritative = true;
       await h.service.reconcileByokBindings();
       expect(runtime.uninstall).toHaveBeenCalledOnce();
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
     } finally {
-      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, providers: [] }));
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+    }
+  });
+
+  it('retries hidden BYOK delivery after a 404, reviews extra permissions, and uninstalls the confirmed managed copy on unbind', async () => {
+    const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    const h = harness([item]);
+    const raw = {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: item.ghostId, namespace: 'acme', name: item.name,
+      description: item.description, author: item.author, version: item.currentRelease.version,
+      entry: 'main.js', node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
+        byokModelRelay: { protocol: 'anthropic-messages' }, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
+      network: { hosts: ['api.example.com'] },
+    };
+    const detail = parsedDetail(item, raw);
+    const notInAudience = new ServerApiError('NOT_FOUND', 404, 'Not available to this member');
+    h.api.detail.mockRejectedValueOnce(notInAudience).mockRejectedValueOnce(notInAudience)
+      .mockImplementation(async () => {
+        runtime.inspectedManifest = detail.currentRelease.manifest as Record<string, unknown>;
+        return detail;
+      });
+    runtime.install.mockImplementation(async () => {
+      const installed = { manifest: detail.currentRelease.manifest, dir: '/fixtures/droid', namespace: 'acme', namespaceState: 'confirmed' as const, enabled: true };
+      runtime.ghosts = [installed];
+      return installed;
+    });
+    const binding = { market: 'organization' as const, pluginId: item.id, ghostId: item.ghostId, name: 'Droid' };
+    let bound = true;
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: bound ? [
+      { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], pluginEngine: binding },
+    ] : [] }));
+    try {
+      await h.service.reconcileByokBindings();
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledOnce();
+      expect(readByokPluginInstallState(item.id)).toBe('failed');
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
+      try {
+        await h.service.reconcileByokBindings();
+      } finally {
+        now.mockRestore();
+      }
+      expect(h.api.detail).toHaveBeenCalledTimes(2);
+      const decline = vi.fn(async () => false);
+      await h.service.retryByokBinding(item.id, decline);
+      expect(h.api.detail).toHaveBeenCalledTimes(3);
+      expect(decline).toHaveBeenCalledOnce();
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(readByokPluginInstallState(item.id)).toBe('confirmation-required');
+      const confirm = vi.fn(async () => true);
+      await h.service.retryByokBinding(item.id, confirm);
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initiator: 'user', origin: 'market' }));
+      expect(h.api.detail).toHaveBeenLastCalledWith(item.id, { usage: 'none' });
+      expect(h.api.catalog).not.toHaveBeenCalled();
+      expect(runtime.install).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({
+        consent: expect.objectContaining({ mode: 'confirmed' }),
+      }));
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true });
+      bound = false;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false });
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
     }
   });
 
@@ -974,7 +1076,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const h = harness([]);
     const binding = { market: 'organization' as const, pluginId: PLUGIN_ID, ghostId: 'droid', name: 'Droid' };
     let providerId = 'byok-a';
-    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, providers: [
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [
       { id: providerId, name: 'Supplier', connectionRevision: 1, models: [], pluginEngine: binding },
     ] }));
     try {
@@ -987,7 +1089,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       await h.service.reconcileByokBindings();
       expect(h.api.detail).toHaveBeenCalledTimes(2);
     } finally {
-      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, providers: [] }));
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
     }
   });
 

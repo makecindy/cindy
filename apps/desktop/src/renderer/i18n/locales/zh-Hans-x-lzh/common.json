@@ -17913,6 +17913,8 @@
       "byokInstalling": "安装中",
       "byokInstallFailed": "安装未成",
       "byokUnsupported": "此机不支持",
+      "byokConfirmationRequired": "须确认安装",
+      "byokReviewInstall": "审阅并安装",
       "byokRetryInstall": "再试安装",
       "group": "法器引擎",
       "genericName": "法器引擎",

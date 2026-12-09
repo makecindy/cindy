@@ -2094,13 +2094,13 @@ function UnifiedModelPanelContent({
       <span className="min-w-0">
         {provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName')} · {t(provider.byokPluginBindingInvalid ? 'newChat.pluginEngines.unavailable' : provider.byokPluginInstallState === 'installing'
           ? 'newChat.pluginEngines.byokInstalling' : provider.byokPluginInstallState === 'unsupported'
-            ? 'newChat.pluginEngines.byokUnsupported' : provider.byokPluginInstallState === 'failed'
+            ? 'newChat.pluginEngines.byokUnsupported' : provider.byokPluginInstallState === 'confirmation-required' ? 'newChat.pluginEngines.byokConfirmationRequired' : provider.byokPluginInstallState === 'failed'
               ? 'newChat.pluginEngines.byokInstallFailed' : 'newChat.pluginEngines.unavailable')}
       </span>
       {!provider.byokPluginBindingInvalid && provider.byokPluginInstallState !== 'installing' && provider.byokPluginInstallState !== 'installed' && (
         <Button size="sm" variant="secondary" disabled={interactionDisabled || actionPending}
-          onClick={() => void runExternal(async () => { await window.electronAPI.modelAccess.retryByok(); return true; })}>
-          {t('newChat.pluginEngines.byokRetryInstall')}
+          onClick={() => void runExternal(async () => { await window.electronAPI.modelAccess.retryByok(provider.byokPluginEngine?.pluginId); return true; })}>
+          {t(provider.byokPluginInstallState === 'confirmation-required' ? 'newChat.pluginEngines.byokReviewInstall' : 'newChat.pluginEngines.byokRetryInstall')}
         </Button>
       )}
     </div>

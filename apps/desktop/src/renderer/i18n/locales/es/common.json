@@ -18180,6 +18180,8 @@
       "byokInstalling": "Instalando",
       "byokInstallFailed": "Error de instalación",
       "byokUnsupported": "No compatible con este dispositivo",
+      "byokConfirmationRequired": "La instalación requiere aprobación",
+      "byokReviewInstall": "Revisar e instalar",
       "byokRetryInstall": "Reintentar instalación",
       "group": "Motores de complementos",
       "genericName": "Motor de complemento",

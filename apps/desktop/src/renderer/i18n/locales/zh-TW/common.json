@@ -17913,6 +17913,8 @@
       "byokInstalling": "正在安裝",
       "byokInstallFailed": "安裝失敗",
       "byokUnsupported": "本機平台不支援",
+      "byokConfirmationRequired": "需要確認安裝",
+      "byokReviewInstall": "審閱並安裝",
       "byokRetryInstall": "重試安裝",
       "group": "插件引擎",
       "genericName": "插件引擎",

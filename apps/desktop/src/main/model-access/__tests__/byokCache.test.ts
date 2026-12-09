@@ -74,7 +74,7 @@ describe('encrypted BYOK snapshot contract', () => {
     expect(h.cache.load(owner)?.capabilities).toEqual([]);
     const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
     const replace = vi.fn();
-    const fetch = vi.fn().mockResolvedValueOnce({ ...directory, schemaVersion: 3, providers: [{ ...provider, pluginEngine: binding }] })
+    const fetch = vi.fn().mockResolvedValueOnce({ ...directory, schemaVersion: 3, capabilities: ['byok_plugin_engines'], providers: [{ ...provider, pluginEngine: binding }] })
       .mockResolvedValueOnce(credentials);
     const sync = createByokSync({ cache: h.cache, fetch, replace });
     sync.setOwner({ ...owner, scope: 'generation-2' });
@@ -91,6 +91,41 @@ describe('encrypted BYOK snapshot contract', () => {
     fetch.mockRejectedValueOnce(new Error('offline'));
     await sync.sync();
     expect(replace.mock.lastCall?.[3]).toBe(true);
+  });
+
+  it.each(['cached', 'live'] as const)('keeps a %s binding through an old v3 response until an acknowledged unbind', async source => {
+    const { cache } = fixture();
+    const binding = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
+    const pluginModel = { ...provider.models[0], id: 'byok/a/plugin', agents: [], perAgent: {},
+      pluginEngine: { wireProtocol: 'anthropic-messages' as const } };
+    const confirmed = { ...directory, schemaVersion: 3 as const, capabilities: ['byok_plugin_engines'],
+      providers: [{ ...provider, pluginEngine: binding, models: [...provider.models, pluginModel] }] };
+    const replace = vi.fn();
+    const onDirectoryAccepted = vi.fn();
+    const fetch = vi.fn();
+    if (source === 'cached') {
+      const seed = createByokSync({ cache, fetch: vi.fn().mockResolvedValueOnce(confirmed).mockResolvedValueOnce(credentials), replace: vi.fn() });
+      seed.setOwner(owner);
+      await seed.sync();
+    }
+    else fetch.mockResolvedValueOnce(confirmed).mockResolvedValueOnce(credentials);
+    const runtime = createByokSync({ cache, fetch, replace, onDirectoryAccepted });
+    runtime.setOwner(owner);
+    if (source === 'live') await runtime.sync();
+    onDirectoryAccepted.mockClear();
+    fetch.mockResolvedValueOnce({ ...directory, schemaVersion: 3, providers: [{ ...provider, models: [{ ...provider.models[0], name: 'Updated chat' }] }] })
+      .mockResolvedValueOnce(credentials);
+    await runtime.sync();
+    expect(replace.mock.lastCall?.slice(2)).toEqual([[
+      expect.objectContaining({ pluginEngine: binding, models: [
+        expect.objectContaining({ name: 'Updated chat' }), expect.objectContaining({ id: pluginModel.id, agents: [], pluginEngine: pluginModel.pluginEngine }),
+      ] }),
+    ], source === 'live', false]);
+    expect(onDirectoryAccepted).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce({ ...confirmed, revision: '2', providers: [] });
+    await runtime.sync();
+    expect(replace.mock.lastCall?.slice(2)).toEqual([[], true, true]);
+    expect(onDirectoryAccepted).toHaveBeenCalledOnce();
   });
 
   it.each([
