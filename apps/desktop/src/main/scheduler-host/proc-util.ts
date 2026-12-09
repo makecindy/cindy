@@ -154,11 +154,8 @@ function createProcessOwner(
     ...options,
     terminate: settled => {
       killProcessTree(child.pid, child, delivered => {
-        // On POSIX the boundary reports signal delivery, not group disappearance.
         settled(process.platform === 'win32' && delivered);
       }, options);
-      // The existing identity-bound Windows boundary deliberately does not
-      // invoke its callback: direct child termination cannot confirm the tree.
       if (process.platform === 'win32' && options.requireWindowsIdentityBoundTermination) settled(false);
     },
   });

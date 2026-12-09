@@ -463,8 +463,6 @@ it('in-grace completion preserves observed exit independently of termination con
     expect(result.completed).toMatchObject({ code: 3, timedOut: true, tail: expect.stringContaining('final-tail') });
     expect(capture).not.toHaveBeenCalled();
   } finally {
-    // The mock root has exited; resolve any outstanding ownership without
-    // invoking a real tree kill against an already exited PID.
     kill.mockImplementation((_pid, _child, callback) => { callback?.(true); });
     await service.dispose();
     kill.mockRestore();

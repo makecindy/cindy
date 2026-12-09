@@ -1099,6 +1099,7 @@ export const schedules = sqliteTable(
     scriptConfig: text('script_config'),
     lifecycle: text('lifecycle', { enum: ['oneshot', 'resident'] }).notNull().default('oneshot'),
     residentConfig: text('resident_config'),
+    residentLease: text('resident_lease'),
     webhookTrigger: text('webhook_trigger'),
     source: text('source').default('user'),
     projectConfigId: text('project_config_id'),
@@ -1786,23 +1787,4 @@ export const githubObservations = sqliteTable('github_observations', {
   key: text('key').primaryKey(),
   state: text('state').notNull(),
   updatedAt: integer('updated_at').notNull(),
-});
-
-export const scheduleResidentLeases = sqliteTable('schedule_resident_leases', {
-  scheduleId: text('schedule_id')
-    .primaryKey()
-    .references(() => schedules.id, { onDelete: 'cascade' }),
-  generation: integer('generation').notNull().default(0),
-  state: text('state', {
-    enum: ['starting', 'ready', 'busy', 'backoff', 'circuit_open', 'stopping', 'stopped', 'completed', 'failed'],
-  })
-    .notNull()
-    .default('stopped'),
-  pid: integer('pid'),
-  startedAt: integer('started_at'),
-  lastActiveAt: integer('last_active_at').notNull().default(0),
-  restartCount: integer('restart_count').notNull().default(0),
-  restartTimestamps: text('restart_timestamps').notNull().default('[]'),
-  lastError: text('last_error'),
-  updatedAt: integer('updated_at').notNull().default(0),
 });

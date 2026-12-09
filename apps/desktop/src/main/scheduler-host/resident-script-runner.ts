@@ -169,7 +169,6 @@ export class ResidentScriptExecutor {
     try {
       owned = spawnResidentProcess(command, this.options.schedule.workingDir?.trim() || undefined, buildScriptEnv(), this.options.windowsProcessJobAddon);
     } catch (error) {
-      // The native constructor is atomic: no unowned child is started on failure.
       queueMicrotask(() => this.handleExit(null, null, error instanceof Error ? error : new Error(String(error))));
       return;
     }

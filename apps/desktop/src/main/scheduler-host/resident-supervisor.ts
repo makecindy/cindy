@@ -162,12 +162,17 @@ export class ResidentSupervisor {
 
   async release(input: ResidentExecutorReleaseInput): Promise<void> {
     const inst = this.instances.get(input.schedule.id);
-    if (!inst) return;
-    inst.schedule = input.schedule;
-    inst.desired = false;
-    inst.stopping = true;
-    inst.panelStopped = false;
-    await this.stopInstance(inst, input.signal, inst.config.stopGraceMs);
+    if (inst) {
+      inst.schedule = input.schedule;
+      inst.desired = false;
+      inst.stopping = true;
+      inst.panelStopped = false;
+      await this.stopInstance(inst, input.signal, inst.config.stopGraceMs);
+    }
+    const lease = await this.deps.leaseStore.read(input.schedule.id);
+    if (lease && !canTakeoverLease(lease)) {
+      throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor has not exited');
+    }
   }
 
   noteExternalTermination(pid: number): boolean {
@@ -993,7 +998,6 @@ export class ResidentSupervisor {
     return (await executor.waitForExit(budgetMs)) !== null;
   }
 
-  // This wait is for the supervisor's lease transition, not just process exit.
   private raceRelease(inst: Instance, signal: AbortSignal, graceMs: number): Promise<boolean> {
     if (!inst.executor || inst.executor.hasExited) return Promise.resolve(true);
     if (signal.aborted) return Promise.resolve(false);

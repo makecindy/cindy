@@ -1423,15 +1423,12 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO schedules VALUES ('saved', 'retain this prompt');`);
       expect(runMigrationReplay(db, { drizzleDir: drizzleDir() }).applied.map(migration => migration.seq)).toEqual([177]);
       expect(db.prepare('SELECT * FROM schedules').get()).toEqual({
-        id: 'saved', prompt: 'retain this prompt', lifecycle: 'oneshot', resident_config: null,
+        id: 'saved', prompt: 'retain this prompt', lifecycle: 'oneshot', resident_config: null, resident_lease: null,
       });
-      db.exec("INSERT INTO schedule_resident_leases (schedule_id) VALUES ('saved')");
-      expect(db.prepare('SELECT * FROM schedule_resident_leases').get()).toEqual({
-        schedule_id: 'saved', generation: 0, state: 'stopped', pid: null, started_at: null,
-        last_active_at: 0, restart_count: 0, restart_timestamps: '[]', last_error: null, updated_at: 0,
-      });
+      db.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?').run('{"generation":1}', 'saved');
+      expect(db.prepare('SELECT resident_lease FROM schedules').get()).toEqual({ resident_lease: '{"generation":1}' });
       db.exec("DELETE FROM schedules WHERE id = 'saved'");
-      expect(db.prepare('SELECT * FROM schedule_resident_leases').all()).toEqual([]);
+      expect(db.prepare('SELECT resident_lease FROM schedules').all()).toEqual([]);
       expect(runMigrationReplay(db, { drizzleDir: drizzleDir() }).applied).toEqual([]);
     } finally { cleanup(); }
   });

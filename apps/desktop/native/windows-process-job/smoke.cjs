@@ -1,4 +1,3 @@
-// Run after cargo build --release; no Electron or application services required.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -15,7 +14,6 @@ const jobs = [];
 const output = path.join(dir, 'output.txt');
 fs.writeFileSync(output, '');
 function launch(code, extra = {}) {
-  // Base64 keeps the command line free of nested quotes and backslashes.
   const encoded = Buffer.from(code).toString('base64');
   const job = new ProcessJob({
     application: process.execPath,

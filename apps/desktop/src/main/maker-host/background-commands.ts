@@ -646,7 +646,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             if (!physical) return settled(false);
             if (physical.kind === 'spawn-failure') return settled(true);
             if (process.platform === 'win32') return settled(delivered);
-            // Signal delivery is not proof that the process group disappeared.
             while (delivered && !groupGone() && Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, 100));
             }
@@ -784,8 +783,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         } catch {
           deps.logger.warn?.('[background-command] settled meta write failed', { runId });
         }
-        // Persist the actual observation before waiting for a shutdown report's
-        // handoff. Only a successful handoff may suppress the completion report.
         const handoff = entry.terminationHandoff;
         if (handoff) await handoff;
         if (entry.terminationDelivered) return;
@@ -824,8 +821,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       void owner.physicalCompletion.then((physical) => {
         if (physical.kind === 'exit') {
           releaseSlot();
-          // Windows has no process-group probe. Retire a naturally exited root,
-          // but do not treat exit alone as confirmation of a requested tree kill.
           if (process.platform === 'win32' && terminationDeadline === undefined) owner.confirmTree();
           return;
         }
@@ -836,7 +831,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const exit = result.kind === 'exit'
           ? { code: result.code, signal: result.signal, timedOut, outputCapped }
           : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
-        // Do not restart the reporting deadline on exit or a retry.
         if (terminationDeadline !== undefined) await owner.waitForRelease(Math.max(0, terminationDeadline - Date.now()));
         await settle(exit);
       });

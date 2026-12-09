@@ -36,7 +36,11 @@ function packageName(label: string, region: Region) {
   return `cindy-host-${label}-${target}-${region}`;
 }
 
-async function checkRelease(dir: string, region: Region) {
+function probeWindowsJobAddon(jobAddon: string, dir: string) {
+  run(process.execPath, ['-e', 'require("node:assert/strict").equal(typeof require(process.argv[1]).ProcessJob, "function")', jobAddon], dir);
+}
+
+async function checkRelease(dir: string, region: Region, probe = probeWindowsJobAddon) {
   const release = await readJson<Release>(path.join(dir, 'release.json'));
   assert.equal(release.region, region);
   assert.equal(release.platform, process.platform);
@@ -45,7 +49,8 @@ async function checkRelease(dir: string, region: Region) {
   assert.ok(release.version);
   const jobAddon = path.join(dir, 'resources', 'windows-process-job', 'cindy-windows-process-job.node');
   if (platform === 'win32') {
-    run(process.execPath, ['-e', 'require("node:assert/strict").equal(typeof require(process.argv[1]).ProcessJob, "function")', jobAddon], dir);
+    assert.ok((await lstat(jobAddon)).isFile(), 'Windows process job addon must be a regular file');
+    probe(jobAddon, dir);
   } else {
     await assert.rejects(lstat(jobAddon), { code: 'ENOENT' });
   }
@@ -137,7 +142,7 @@ async function verifyInventory(dir: string, archive: Archive) {
   assert.equal(expected.size, 0, 'Inventory contains missing files');
 }
 
-export async function unpackVerifiedHostPackages(output: string, temporary: string, commit: string) {
+export async function unpackVerifiedHostPackages(output: string, temporary: string, commit: string, probe = probeWindowsJobAddon) {
   const index = await readJson<PackageIndex>(path.join(output, 'host-package-index.json'));
   assert.equal(index.target, target);
   assert.equal(index.commit, commit);
@@ -157,7 +162,7 @@ export async function unpackVerifiedHostPackages(output: string, temporary: stri
       `Unexpected archive root for ${archive.region}: expected only ${name}`);
     const dir = path.join(regionRoot, name);
     await verifyInventory(dir, archive);
-    const release = await checkRelease(dir, archive.region);
+    const release = await checkRelease(dir, archive.region, probe);
     assert.equal(release.version, archive.version);
     releaseDirs.set(archive.region, dir);
   }

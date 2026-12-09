@@ -26,6 +26,7 @@ import {
 } from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { DrizzleResidentLeaseStore } from '../resident-lease-store';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -152,6 +153,7 @@ const SCHEDULER_DDL = [
       script_config TEXT,
       lifecycle TEXT NOT NULL DEFAULT 'oneshot',
       resident_config TEXT,
+      resident_lease TEXT,
       webhook_trigger TEXT,
       pr_trigger TEXT,
       source TEXT DEFAULT 'user',
@@ -837,10 +839,18 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         lifecycle: 'resident',
         residentConfig: { heartbeatIntervalMs: 20_000 },
       });
+      const leaseStore = new DrizzleResidentLeaseStore(() => harness.db);
+      const lease = await leaseStore.takeover('sch-resident', 1000);
+      expect(lease).toMatchObject({ generation: 1, state: 'starting' });
       const updated = await harness.storage.update('sch-resident', {
         residentConfig: { heartbeatIntervalMs: 30_000, memoryLimitMb: 512 },
       });
       expect(updated?.residentConfig).toEqual({ heartbeatIntervalMs: 30_000, memoryLimitMb: 512 });
+      expect(updated).not.toHaveProperty('residentLease');
+      expect(await harness.storage.get('sch-resident')).not.toHaveProperty('residentLease');
+      expect(await leaseStore.read('sch-resident')).toEqual(lease);
+      await harness.storage.delete('sch-resident');
+      expect(await leaseStore.list()).toEqual([]);
 
     } finally {
       harness.close();

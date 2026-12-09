@@ -883,6 +883,7 @@ describe('ResidentSupervisor lifecycle', () => {
     await expect(second.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() })).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
     expect(leaseStore.rows.get(input.id)?.generation).toBe(1);
     expect(fakes).toHaveLength(1);
+    await expect(second.release({ schedule: input, signal: signal() })).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
     const released = first.release({ schedule: input, signal: signal() });
     await vi.advanceTimersByTimeAsync(2_000);
     await released;

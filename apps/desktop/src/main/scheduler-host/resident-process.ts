@@ -44,8 +44,6 @@ export function spawnResidentProcess(command: string, cwd: string | undefined, e
             complete(error);
             return;
           }
-          // A slow reaper may leave the group observable after SIGKILL.
-          // Preserve ownership and back off instead of claiming success.
           setTimeout(poll, Date.now() < deadline ? 50 : 1_000);
         };
         poll();
@@ -83,8 +81,6 @@ export function spawnResidentProcess(command: string, cwd: string | undefined, e
       stream.once('close', () => server.close());
       servers.push(server);
       server.listen(path);
-      // Pipe binding is synchronous; the listening event is deferred by Node.
-      // Never invoke the synchronous native constructor without a bound server.
       if (!server.listening) throw new Error('Resident script pipe failed to listen');
       return path;
     });
@@ -133,9 +129,6 @@ export function spawnResidentProcess(command: string, cwd: string | undefined, e
         released = true;
         clearTimeout(timer);
         stdin.destroy();
-        // Output connections may still be queued or have buffered data.
-        // ProcessOwner drains them and destroys the streams on its deadline;
-        // each stream closes its listening server even if never connected.
         for (const waiter of waiters) waiter(true);
         waiters.clear();
         return;

@@ -502,8 +502,6 @@ export class ScriptScheduleRunner {
         if (physical.kind === 'spawn-failure') {
           return { kind: 'error', code: null, spawnError: physical.error.message };
         }
-        // Physical exit can precede stdio close indefinitely. Keep collecting
-        // output for a bounded period, then use the observed exit status.
         return await owner.drain(1_500) ?? { kind: 'close', code: physical.code, signal: physical.signal };
       }),
     ]);

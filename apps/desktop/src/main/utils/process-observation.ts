@@ -26,7 +26,6 @@ export interface ProcessObservationCallbacks {
   onError?: (error: Error, spawnFailed: boolean) => void;
 }
 
-// Unlike racing a long-lived promise, a timed-out subscription is removed immediately.
 function completionSignal<T>() {
   let value: T | undefined;
   const listeners = new Set<(result: T) => void>();
@@ -120,8 +119,6 @@ export function observeChildProcess(child: ObservedProcess, callbacks: ProcessOb
 }
 
 export interface ProcessOwnerOptions extends ProcessObservationCallbacks {
-  // Report confirmation, not merely successful signal delivery. An outstanding
-  // attempt remains in flight even if a caller's wait expires.
   terminate: (settled: (confirmed: boolean) => void) => void;
   requireTreeConfirmation?: boolean;
 }
@@ -169,7 +166,6 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
   };
   return {
     ...observation,
-    // Preserve live getters rather than copying their initial values.
     get exit() { return observation.exit; },
     get close() { return observation.close; },
     get spawnFailed() { return observation.spawnFailed; },
