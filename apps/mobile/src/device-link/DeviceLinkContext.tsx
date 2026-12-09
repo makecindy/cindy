@@ -801,6 +801,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [bumpAvailabilityVersion]);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   const [readRecoveryForegroundVersion, setReadRecoveryForegroundVersion] = useState(0);
+  const [readRecoveryResponsivenessVersion, setReadRecoveryResponsivenessVersion] = useState(0);
   const connectionEpochRef = useRef(0);
   const crossAccountEpochRef = useRef(0);
   const scopedEpochsRef = useRef(new WeakMap<PeerLinks, number>());
@@ -2272,10 +2273,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       for (const deviceId of next) {
         if (!lastUnresponsiveSnapshot.has(deviceId)) changedDeviceIds.add(deviceId);
       }
+      let recoveredAny = false;
       for (const deviceId of lastUnresponsiveSnapshot) {
-        if (!next.has(deviceId)) changedDeviceIds.add(deviceId);
+        if (!next.has(deviceId)) {
+          changedDeviceIds.add(deviceId);
+          recoveredAny = true;
+        }
       }
       lastUnresponsiveSnapshot = next;
+      if (recoveredAny) setReadRecoveryResponsivenessVersion((v) => v + 1);
       for (const deviceId of changedDeviceIds) {
         void rehydrate(deviceId);
       }
@@ -2774,11 +2780,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const getReadRecoveryGeneration = useCallback((deviceId: string) => {
     const client = clientRef.current;
     if (!client || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
+      || unresponsiveDevicesStore.has(deviceId)
       || client.isOutboundExplicitlyClosed(deviceId) || presenceAvailableByDeviceRef.current.get(deviceId) === false) return undefined;
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
-    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion, readRecoveryResponsivenessVersion]));
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current

@@ -17,6 +17,7 @@ import {
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
@@ -602,6 +603,79 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'passive']);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps optimistic suppression and queues replay on DEVICE_UNRESPONSIVE without hammering or replaying while unresponsive', async () => {
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed' as const,
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-unresp',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      deviceLinkInvokeMock.mockRejectedValue(
+        new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device dev1 is unresponsive (circuit open)'),
+      );
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      deviceLinkInvokeMock.mockClear();
+      unresponsiveDevicesStore.apply('dev1', true);
+      flushPendingRemoteReceiptsForDevice('dev1');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
+      unresponsiveDevicesStore.apply('dev1', false);
+      deviceLinkInvokeMock.mockResolvedValue(undefined as never);
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith(
+        'dev1',
+        'notification:clear-session-attention',
+        ['rs1', 'explicit'],
+      );
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
+
+  it('drains a late-rejected DEVICE_UNRESPONSIVE receipt if a recovery flush already ran while in flight', async () => {
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed' as const,
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-late',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      let rejectFirst!: (err: Error) => void;
+      deviceLinkInvokeMock
+        .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectFirst = reject; }))
+        .mockResolvedValue(undefined as never);
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+
+      flushPendingRemoteReceiptsForDevice('dev1');
+      rejectFirst(new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(2);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
     }
   });
 });
